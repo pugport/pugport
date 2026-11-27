@@ -7,6 +7,12 @@ export const RELEASE_PUBLIC_KEY: string;
 export const DEFAULT_KEY_PATH: string;
 export const LICENSE_INVENTORY: string;
 export const VERSION_FILES: string[];
+export const ENTITLEMENTS: string;
+export type MacSigning = { mode: 'ad-hoc' } | { mode: 'developer-id'; identity: string; notaryProfile: string };
+export function macSigning(env?: Record<string, string | undefined>): MacSigning;
+export function entitlementsFor(file: string, entitlements?: string): { entitlements?: string };
+export function notaryOutcome(stdout: string): { accepted: boolean; id?: string; status: string; message: string };
+export function gatekeeperAccepts(output: string): boolean;
 export function bumpInventoryVersion(text: string, version: string): string;
 export type ReleaseOptions = {
   version: string;

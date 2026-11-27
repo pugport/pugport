@@ -5,16 +5,24 @@ release ships an app bundle plus a signed update feed.
 
 ## What the release script builds
 
-`npm run release:mac` builds, ad-hoc signs, zips and signs the update manifest for one Mac release, and uploads only
-with `--upload`.
+`npm run release:mac` builds, signs, zips and signs the update manifest for one Mac release, and uploads only with
+`--upload`. It signs with a Developer ID and notarizes when [Developer ID signing](#developer-id-signing) is configured,
+and ad-hoc otherwise.
 
 1. Requires a Mac, an architecture of `arm64` or `x64`, a clean working tree, a release from the default branch (or with
-   `--allow-branch`), a signing key that loads, and `npm run typecheck` before anything changes.
+   `--allow-branch`), a signing key that loads, and `npm run typecheck` before anything changes. With Developer ID
+   signing configured, it also requires the signing identity in the keychain and a notarytool profile that works.
 2. Bumps the version, then runs the build and desktop packaging.
 3. Produces the app at `release/PugPort-darwin-<arch>/PugPort.app` for the building Mac's architecture; Apple Silicon
    builds use `arm64`, Intel builds use `x64`.
-4. Ad-hoc signs the app with `codesign --force --deep --sign -` and verifies it with `codesign --verify --deep --strict`.
-   There is no Developer ID and no notarization; the automatic update still works through the signed feed.
+4. Signs the app:
+   - with Developer ID signing configured, signs every binary from the inside out with `@electron/osx-sign`, the
+     hardened runtime and a secure timestamp. It then submits the app to Apple's notary service and waits, staples the
+     ticket to the app, and requires `spctl` to report `source=Notarized Developer ID`. A rejected submission prints
+     Apple's log and stops the release;
+   - otherwise, ad-hoc signs it with `codesign --force --deep --sign -` and verifies it with
+     `codesign --verify --deep --strict`. macOS then blocks the first launch of a downloaded copy; the automatic update
+     still works through the signed feed.
 5. Archives the bundle with `ditto -c -k --keepParent` into `release/mac/<arch>/PugPort-<version>-mac-<arch>.zip`.
 6. Writes `release/mac/<arch>/latest.json` (which contains the version, the archive URL, its sha256 and its size) and
    `latest.json.sig`, the Ed25519 detached signature over the exact `latest.json` bytes, and verifies both against the
@@ -27,6 +35,35 @@ trusts.
 
 The script warns while building when the archive is above the 300 MiB Wrangler upload limit, and refuses the upload
 (`--upload`) above it; it refuses to run outside a Mac.
+
+## Developer ID signing
+
+Set both variables in the shell that runs the release; with neither, the build is ad-hoc signed, and setting only one
+is an error:
+
+- `PUGPORT_MAC_SIGNING_IDENTITY`: the `Developer ID Application: <name> (<team ID>)` certificate name, or its SHA-1;
+- `PUGPORT_MAC_NOTARY_PROFILE`: a keychain profile saved with `xcrun notarytool store-credentials`.
+
+One-time setup on the release Mac:
+
+1. The Apple Developer Program account holder creates a Developer ID Application certificate (Xcode → Settings →
+   Accounts → Manage Certificates, or the Certificates page of the developer account), so its private key stays in this
+   Mac's login keychain. Keep an encrypted export of the certificate and key somewhere safe.
+2. Create an App Store Connect API key of the Team type and store it for notarytool:
+   `xcrun notarytool store-credentials <profile> --key <AuthKey.p8> --key-id <key ID> --issuer <issuer ID>`. The `.p8`
+   file can be downloaded only once.
+3. Check both with `security find-identity -v -p codesigning` and `xcrun notarytool history --keychain-profile <profile>`.
+
+[`scripts/mac-entitlements.plist`](../scripts/mac-entitlements.plist) holds the hardened-runtime entitlements for the app
+and its plain helper; the Renderer, GPU and Plugin helpers keep `@electron/osx-sign`'s defaults:
+
+- `com.apple.security.cs.allow-jit` for V8;
+- `com.apple.security.cs.disable-library-validation`, because PugPort also runs as Node (`ELECTRON_RUN_AS_NODE`) for
+  agents, extensions and installers, which can load native modules that another team signed or nobody signed;
+- `com.apple.security.device.audio-input` for voice messages.
+
+The first update from an ad-hoc build to a Developer ID build changes the app's signing identity, so a signed-in user
+may be asked once more for the PugPort Safe Storage keychain item. Later Developer ID updates keep the same identity.
 
 ## Local build
 

@@ -1,6 +1,7 @@
-// Build, ad-hoc sign, zip and sign the update manifest for one Mac release; upload only with --upload.
+// Build, sign (Developer ID and notarization when configured, ad-hoc otherwise), zip and sign the update manifest for
+// one Mac release; upload only with --upload.
 // The manifest layout is shared with the in-app updater (src/shared/app-update.ts); do not change it here alone.
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash, createPrivateKey, createPublicKey, sign, verify } from 'node:crypto';
 import { createReadStream, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -21,8 +22,47 @@ export const DEFAULT_KEY_PATH = join(homedir(), '.pugport-release', 'update-sign
 export const LICENSE_INVENTORY = 'docs/DEPENDENCY-LICENSES.json';
 /** Files a version bump changes; restored when a run ends without its release commit. */
 export const VERSION_FILES = ['package.json', 'package-lock.json', 'src/shared/identity.ts', LICENSE_INVENTORY];
+export const ENTITLEMENTS = 'scripts/mac-entitlements.plist';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+
+/** Developer ID signing needs both variables; with neither, the release stays ad-hoc signed. */
+export function macSigning(env = process.env) {
+  const identity = env.PUGPORT_MAC_SIGNING_IDENTITY?.trim() ?? '';
+  const notaryProfile = env.PUGPORT_MAC_NOTARY_PROFILE?.trim() ?? '';
+  if (!identity && !notaryProfile) return { mode: 'ad-hoc' };
+  if (!identity || !notaryProfile)
+    throw new Error('Set both PUGPORT_MAC_SIGNING_IDENTITY and PUGPORT_MAC_NOTARY_PROFILE, or neither for ad-hoc');
+  if (!identity.startsWith('Developer ID Application: ') && !/^[0-9A-F]{40}$/i.test(identity))
+    throw new Error('PUGPORT_MAC_SIGNING_IDENTITY must be a "Developer ID Application: …" certificate or its SHA-1');
+  return { mode: 'developer-id', identity, notaryProfile };
+}
+
+/** Chromium's Renderer, GPU and Plugin helpers keep @electron/osx-sign's own entitlements. */
+export function entitlementsFor(file, entitlements = join(root, ENTITLEMENTS)) {
+  return /PugPort Helper \((?:Renderer|GPU|Plugin)\)\.app/.test(file) ? {} : { entitlements };
+}
+
+/** Reads `notarytool submit --wait --output-format json`; only Accepted lets the release continue. */
+export function notaryOutcome(stdout) {
+  let result;
+  try {
+    result = JSON.parse(stdout);
+  } catch {
+    return { accepted: false, status: 'no result', message: stdout.trim().slice(-500) };
+  }
+  return {
+    accepted: result?.status === 'Accepted',
+    id: typeof result?.id === 'string' ? result.id : undefined,
+    status: String(result?.status ?? 'no status'),
+    message: String(result?.message ?? ''),
+  };
+}
+
+/** `spctl --assess --verbose=2` output for an app Gatekeeper opens without asking. */
+export function gatekeeperAccepts(output) {
+  return /: accepted$/m.test(output) && /^source=Notarized Developer ID$/m.test(output);
+}
 
 /** Packaging refuses a license inventory recorded for another version; only that one field changes. */
 export function bumpInventoryVersion(text, version) {
@@ -169,6 +209,60 @@ async function curlDownload(url, { keep }) {
   }
 }
 
+function checkDeveloperId({ identity, notaryProfile }) {
+  if (!output('security', ['find-identity', '-v', '-p', 'codesigning']).includes(identity))
+    throw new Error(`No valid signing identity in the keychain matches ${identity}`);
+  const history = spawnSync('xcrun', ['notarytool', 'history', '--keychain-profile', notaryProfile], {
+    encoding: 'utf8',
+  });
+  if (history.status !== 0)
+    throw new Error(
+      `notarytool cannot use the keychain profile ${notaryProfile}; store it with xcrun notarytool store-credentials`,
+    );
+}
+
+function notarize(app, notaryProfile, scratch) {
+  const upload = join(scratch, 'PugPort.zip');
+  sh('ditto', ['-c', '-k', '--keepParent', app, upload]);
+  const args = [
+    'notarytool',
+    'submit',
+    upload,
+    '--keychain-profile',
+    notaryProfile,
+    '--wait',
+    '--output-format',
+    'json',
+  ];
+  console.log(`$ xcrun ${args.join(' ')}`);
+  const submitted = spawnSync('xcrun', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] });
+  const outcome = notaryOutcome(submitted.stdout ?? '');
+  if (outcome.accepted) return outcome.id;
+  if (outcome.id)
+    spawnSync('xcrun', ['notarytool', 'log', outcome.id, '--keychain-profile', notaryProfile], { stdio: 'inherit' });
+  throw new Error(`Notarization ${outcome.status}${outcome.message ? `: ${outcome.message}` : ''}`);
+}
+
+async function signDeveloperId(app, { identity, notaryProfile }) {
+  const { sign: signApp } = await import('@electron/osx-sign');
+  console.log(`Signing ${app} as ${identity} with the hardened runtime`);
+  await signApp({ app, identity, platform: 'darwin', optionsForFile: (file) => entitlementsFor(file) });
+  sh('codesign', ['--verify', '--deep', '--strict', '--verbose=2', app]);
+  const scratch = await mkdtemp(join(tmpdir(), 'pugport-notarize-'));
+  try {
+    console.log(`Notarized as submission ${notarize(app, notaryProfile, scratch)}`);
+  } finally {
+    await rm(scratch, { recursive: true, force: true });
+  }
+  sh('xcrun', ['stapler', 'staple', app]);
+  sh('xcrun', ['stapler', 'validate', app]);
+  const assessed = spawnSync('spctl', ['--assess', '--type', 'execute', '--verbose=2', app], { encoding: 'utf8' });
+  const report = `${assessed.stdout ?? ''}${assessed.stderr ?? ''}`;
+  if (assessed.status !== 0 || !gatekeeperAccepts(report))
+    throw new Error(`Gatekeeper does not accept the signed app:\n${report}`);
+  console.log(report.trim());
+}
+
 async function main() {
   const options = parseArgs(process.argv.slice(2));
   if (process.platform !== 'darwin') throw new Error('Mac releases are built on a Mac.');
@@ -182,6 +276,9 @@ async function main() {
     throw new Error(`Release from main (now on ${branch || 'detached HEAD'}).`);
   const keyPath = process.env.PUGPORT_UPDATE_SIGNING_KEY || DEFAULT_KEY_PATH;
   const privateKey = loadSigningKey(keyPath);
+  const signing = macSigning();
+  if (signing.mode === 'developer-id') checkDeveloperId(signing);
+  else console.warn('No Developer ID configured: this build is ad-hoc signed and macOS blocks its first launch.');
   sh('npm', ['run', 'typecheck']);
 
   let committed = false;
@@ -201,9 +298,12 @@ async function main() {
     const app = join(root, 'release', `PugPort-darwin-${arch}`, 'PugPort.app');
     if (!existsSync(join(app, 'Contents', 'MacOS', 'PugPort'))) throw new Error(`No app bundle at ${app}`);
 
-    // 4. Ad-hoc signature for this machine; there is no Developer ID.
-    sh('codesign', ['--force', '--deep', '--sign', '-', app]);
-    sh('codesign', ['--verify', '--deep', '--strict', app]);
+    // 4. Signature. The archive below is made after stapling, so the notarization ticket travels inside the app.
+    if (signing.mode === 'developer-id') await signDeveloperId(app, signing);
+    else {
+      sh('codesign', ['--force', '--deep', '--sign', '-', app]);
+      sh('codesign', ['--verify', '--deep', '--strict', app]);
+    }
 
     // 5. Archive.
     const directory = join(root, 'release', 'mac', arch);
