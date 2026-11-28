@@ -740,6 +740,7 @@ remoteServerRoutes(
     sshAvailable: (alias) => localDeviceAccess.sshAvailable(alias),
     accountRoute: (alias) => devices?.serverReach(alias).account ?? false,
     nodeReading: (alias, services) => devices!.serverReading(alias, services),
+    onStatus: (server, status) => account.reportServerStatus(server.name, status),
   }),
   callerKind,
 );

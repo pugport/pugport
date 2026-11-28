@@ -4,3 +4,7 @@ verify_jwt = false
 # The handler validates the user's JWT with Auth and checks OWNER_USER_ID.
 [functions.report-problem-admin]
 verify_jwt = false
+
+# The handler checks the user's session with Auth itself; the gateway check would also refuse CORS preflights.
+[functions.delete-account]
+verify_jwt = false
