@@ -29,7 +29,13 @@ declare const __PUGPORT_COMMIT__: string;
 const compiledCommit = typeof __PUGPORT_COMMIT__ === 'string' ? __PUGPORT_COMMIT__ : 'dev';
 import type { Locale } from '../shared/i18n/index.ts';
 import { inboxText } from '../shared/inbox.ts';
-import { apiMediaModels, clearApiModelList, mergeApiModels, refreshApiModelList } from './api-model-discovery.ts';
+import {
+  apiMediaModels,
+  clearApiModelList,
+  keyListedModels,
+  mergeApiModels,
+  refreshApiModelList,
+} from './api-model-discovery.ts';
 import { syncApiModelsConfig } from './api-providers.ts';
 import {
   apiProviderIdentity,
@@ -6824,14 +6830,25 @@ export class Controller extends EventEmitter {
     const target = this.targets.find((t) => t.id === id && t.enabled),
       snapshot = this.snapshots.find((s) => s.id === id);
     if (!target || !snapshot) throw new Error('执行器未启用或尚未发现。');
+    // A paid platform's automatic guess must be one the key can call, so wait for its own model list first.
+    if (!modelId && target.gateway === 'api') {
+      try {
+        const key = readApiKey(target.id);
+        await refreshApiModelList(target, key);
+      } catch {
+        // Without a readable key the catalog default stays the automatic guess.
+      }
+    }
+    const candidates =
+      !modelId && target.gateway === 'api' ? keyListedModels(target, snapshot.models) : snapshot.models;
     const model =
       snapshot.models.find((m) => m.id === modelId) ||
       (!modelId
-        ? snapshot.models.find(
+        ? candidates.find(
             (m) =>
-              /luna|haiku|build-fast|gpt-4\.1-nano/.test(m.id) &&
+              /luna|haiku|build-fast|gpt-[\d.]+-nano/.test(m.id) &&
               !(m.noAutoApproval && (this.settings.toolApprovalMode ?? 'auto') === 'auto'),
-          ) || snapshot.models[0]
+          ) || candidates[0]
         : undefined);
     if (!model) throw new Error('指定模型尚未发现。');
     const project = join(this.dataDir, 'connection-tests');
