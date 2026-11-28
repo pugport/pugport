@@ -159,6 +159,19 @@ export function mergeApiModels(target: RuntimeTarget, models: ModelInfo[]): Mode
   ];
 }
 
+/** A paid key lists only what it may call, so an automatic pick must stay inside that list. */
+export function keyListedModels(target: RuntimeTarget, models: ModelInfo[]): ModelInfo[] {
+  const preset = apiPreset(target.apiProvider);
+  const list =
+    target.gateway === 'api' && preset?.endpoint && preset.tier !== 'free' && preset.id !== 'custom-api'
+      ? readApiModelList(target)
+      : undefined;
+  if (!preset || !list?.ids.length) return models;
+  const listed = new Set(list.ids.map((id) => `${preset.runtimeProvider}/${id}`));
+  const narrowed = mergeApiModels(target, models).filter((model) => listed.has(model.id));
+  return narrowed.length ? narrowed : models;
+}
+
 /** A corrected key must not inherit the old key's cooldown or pending result. */
 export function clearApiModelList(target: RuntimeTarget): void {
   if (!target.agentDir || (underTest() && !testPath(target.agentDir))) return;

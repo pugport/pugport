@@ -506,6 +506,57 @@ test('controller returns the catalog immediately and publishes background models
   assert.equal(snapshot.note, undefined);
 });
 
+test('an automatic connection test uses a model the key lists, not a catalog default the key cannot call', async (t) => {
+  const previous = process.env.COMBORUNNER_SECRETS_DIR;
+  process.env.COMBORUNNER_SECRETS_DIR = join(testDirectory(), 'connection-test-keys');
+  t.after(() => {
+    if (previous === undefined) delete process.env.COMBORUNNER_SECRETS_DIR;
+    else process.env.COMBORUNNER_SECRETS_DIR = previous;
+  });
+  let listing = () => new Response(JSON.stringify({ data: [] }));
+  t.mock.method(globalThis, 'fetch', async () => listing());
+  const modelTested = async (suffix: string, list: () => Response) => {
+    listing = list;
+    const target = targetFor('openai', `-test-${suffix}`);
+    await saveApiKey(target.id, key);
+    const snapshot = await createPiAdapter({ key: () => undefined }).discover(target);
+    const controller = Object.create(Controller.prototype) as Controller;
+    Object.assign(controller, {
+      closing: false,
+      closed: false,
+      targets: [target],
+      snapshots: [snapshot],
+      settings: {},
+      dataDir: join(testDirectory(), 'connection-test-data'),
+    });
+    t.mock.method(controller as any, 'assertAvailableRuntime', () => undefined);
+    t.mock.method(controller as any, 'refresh', async () => undefined);
+    t.mock.method(controller as any, 'observeConnectionTest', async () => undefined);
+    let started: { model?: string } | undefined;
+    t.mock.method(controller as any, 'start', async (input: { model?: string }) => {
+      started = input;
+      return { id: 'run' };
+    });
+    await controller.testConnection(target.id);
+    return started?.model;
+  };
+  const ids =
+    (...names: string[]) =>
+    () =>
+      new Response(JSON.stringify({ data: names.map((id) => ({ id })) }));
+  // The catalog's cheap default, gpt-4.1-nano, is absent from this key's own list: a project key that
+  // may call only some models is refused on it, while testing any listed model passes.
+  const listed = ['gpt-5.4-mini', 'gpt-5.4-nano'];
+  const picked = await modelTested('unlisted', ids(...listed));
+  assert.ok(listed.map((id) => `openai/${id}`).includes(picked!), `picked ${picked}, which this key does not list`);
+  assert.equal(await modelTested('listed', ids('gpt-4.1-nano', ...listed)), 'openai/gpt-4.1-nano');
+  assert.equal(
+    await modelTested('no-list', () => new Response('{}', { status: 401 })),
+    'openai/gpt-4.1-nano',
+    'without a list from the platform the catalog default is still the guess',
+  );
+});
+
 for (const { id, knownFlash } of [
   ...['deepseek', 'openai', 'anthropic', 'google'].map((id) => ({ id, knownFlash: false })),
   { id: 'deepseek', knownFlash: true },
