@@ -6846,7 +6846,7 @@ export class Controller extends EventEmitter {
       (!modelId
         ? candidates.find(
             (m) =>
-              /luna|haiku|build-fast|gpt-4\.1-nano/.test(m.id) &&
+              /luna|haiku|build-fast|gpt-[\d.]+-nano/.test(m.id) &&
               !(m.noAutoApproval && (this.settings.toolApprovalMode ?? 'auto') === 'auto'),
           ) || candidates[0]
         : undefined);

@@ -549,6 +549,11 @@ test('an automatic connection test uses a model the key lists, not a catalog def
   const listed = ['gpt-5.4-mini', 'gpt-5.4-nano'];
   const picked = await modelTested('unlisted', ids(...listed));
   assert.ok(listed.map((id) => `openai/${id}`).includes(picked!), `picked ${picked}, which this key does not list`);
+  assert.equal(
+    await modelTested('unlisted-larger-first', ids('gpt-5', 'gpt-5.4-nano')),
+    'openai/gpt-5.4-nano',
+    'the cheap pick still wins among listed models',
+  );
   assert.equal(await modelTested('listed', ids('gpt-4.1-nano', ...listed)), 'openai/gpt-4.1-nano');
   assert.equal(
     await modelTested('no-list', () => new Response('{}', { status: 401 })),
