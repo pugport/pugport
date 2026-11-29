@@ -146,3 +146,66 @@ test('Windows command serialization preserves empty arguments, quotes and traili
     assert.throws(() => commandLine('tool.cmd', [bad]), /unsafe-wrapper/);
   assert.throws(() => commandLine('tool.ps1', []), /unsupported-runtime-wrapper/);
 });
+
+/** How node.exe and other MSVC programs split their command line (CommandLineToArgvW rules). */
+function windowsArgv(line: string): string[] {
+  const argv: string[] = [];
+  let arg = '';
+  let quoted = false;
+  let started = false;
+  for (let index = 0; index < line.length; index++) {
+    const char = line[index]!;
+    if (char === '\\') {
+      let count = 1;
+      while (line[index + 1] === '\\') {
+        count++;
+        index++;
+      }
+      // 2n backslashes before a quote are n backslashes and the quote still delimits; 2n+1 escape it.
+      if (line[index + 1] === '"') {
+        arg += '\\'.repeat(Math.floor(count / 2));
+        if (count % 2) {
+          arg += '"';
+          index++;
+        }
+      } else arg += '\\'.repeat(count);
+      started = true;
+    } else if (char === '"') {
+      if (quoted && line[index + 1] === '"') {
+        arg += '"';
+        index++;
+      } else quoted = !quoted;
+      started = true;
+    } else if ((char === ' ' || char === '\t') && !quoted) {
+      if (started) argv.push(arg);
+      arg = '';
+      started = false;
+    } else {
+      arg += char;
+      started = true;
+    }
+  }
+  if (started) argv.push(arg);
+  return argv;
+}
+
+test('Windows .cmd wrappers hand arguments ending in a backslash to the CLI intact', () => {
+  const cases = [
+    ['D:\\'],
+    ['C:\\My Folder\\', '--next'],
+    ['D:\\', 'E:\\x'],
+    ['C:\\deep\\\\', 'after'],
+    ['plain', 'C:\\path\\file.txt', '数据\\', ''],
+    ['C:\\a\\b'],
+  ];
+  for (const args of cases) {
+    const line = windowsWrapperCommand('C:\\nodejs\\npx.cmd', args);
+    // cmd.exe /d /s /c drops the outer quotes; an npm shim passes %* on to node.exe unchanged.
+    assert.deepEqual(windowsArgv(line.slice(1, -1)), ['C:\\nodejs\\npx.cmd', ...args], line);
+  }
+  // The same arguments through commandLine (an MXC sandbox launch of a .cmd).
+  assert.deepEqual(
+    windowsArgv(commandLine('C:\\nodejs\\npx.cmd', ['D:\\', 'x']).split(' /d /s /c ')[1]!.slice(1, -1)),
+    ['C:\\nodejs\\npx.cmd', 'D:\\', 'x'],
+  );
+});
