@@ -74,6 +74,39 @@ test('one cached host inventory is shared by concurrent and repeated refreshes, 
   }
 });
 
+test('a failed inventory is tried again after ten minutes, a successful one is kept for a day', async () => {
+  const outputs = {
+    darwin: `10\n${JSON.stringify({ SPDisplaysDataType: [{ sppci_model: 'Apple M5 Ultra' }] })}`,
+    win32: JSON.stringify({ cores: 10, gpus: [{ name: 'Intel Arc Graphics' }] }),
+  };
+  for (const platform of ['darwin', 'win32'] as const) {
+    let spawns = 0;
+    let time = 1_000_000;
+    const host = fakeHost(platform, {
+      run: async () => {
+        // A busy start: system_profiler or PowerShell runs past its 10 s limit once.
+        if (spawns++ === 0) throw Object.assign(new Error('timed out'), { killed: true, signal: 'SIGTERM' });
+        return { stdout: outputs[platform], stderr: '' };
+      },
+    });
+    const cpu = () => [{ model: 'Synthetic CPU', speed: 0, times: { user: 0, nice: 0, sys: 0, idle: 0, irq: 0 } }];
+    const now = () => time;
+    assert.equal((await readHardware(host, cpu, now)).inventoryFailed, true, platform);
+    time += 9 * 60_000;
+    assert.equal((await readHardware(host, cpu, now)).inventoryFailed, true, `${platform}: still the cached failure`);
+    assert.equal(spawns, 1);
+    time += 60_000;
+    const retried = await readHardware(host, cpu, now);
+    assert.equal(spawns, 2, `${platform}: asked again after ten minutes`);
+    assert.equal(retried.inventoryFailed, undefined);
+    assert.equal(retried.cpu.cores, 10);
+    assert.equal(retried.gpus[0]?.name, platform === 'darwin' ? 'Apple M5 Ultra' : 'Intel Arc Graphics');
+    time += 23 * 60 * 60_000;
+    assert.equal(await readHardware(host, cpu, now), retried);
+    assert.equal(spawns, 2, `${platform}: a successful inventory is kept for a day`);
+  }
+});
+
 test('counter LUID selects the busiest physical GPU and caches inventory across refreshes', async () => {
   let lookups = 0;
   let spawns = 0;

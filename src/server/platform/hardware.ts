@@ -69,12 +69,21 @@ export function physicalAdapters(value: unknown): GpuHardware[] {
   });
 }
 
+/** How long a failed inventory is reused; computer-context retries its summary on the same interval. */
+export const inventoryRetryMs = 10 * 60_000;
 const cache = new WeakMap<Host, Promise<Hardware>>();
 const expires = new WeakMap<Host, number>();
-/** Daily inventory per host, including failed lookups; utilization samples reuse it. */
-export function readHardware(host: Host = currentHost(), readCpus = cpus): Promise<Hardware> {
+/**
+ * Daily inventory per host; utilization samples reuse it. A failed lookup (a busy start can run the inventory tools
+ * past their limit) is reused for ten minutes only.
+ */
+export function readHardware(
+  host: Host = currentHost(),
+  readCpus = cpus,
+  now: () => number = Date.now,
+): Promise<Hardware> {
   const cached = cache.get(host);
-  if (cached && Date.now() < (expires.get(host) ?? 0)) return cached;
+  if (cached && now() < (expires.get(host) ?? 0)) return cached;
   const pending = (async () => {
     const processors = readCpus();
     const hardware: Hardware = { cpu: { model: processors[0]?.model ?? '', threads: processors.length }, gpus: [] };
@@ -140,7 +149,10 @@ export function readHardware(host: Host = currentHost(), readCpus = cpus): Promi
     }
     return hardware;
   })();
-  expires.set(host, Date.now() + 86400000);
+  expires.set(host, now() + 86400000);
   cache.set(host, pending);
+  void pending.then((hardware) => {
+    if (hardware.inventoryFailed && cache.get(host) === pending) expires.set(host, now() + inventoryRetryMs);
+  });
   return pending;
 }

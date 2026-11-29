@@ -1,6 +1,6 @@
 import { setTimeout, clearTimeout } from 'node:timers';
 import * as os from 'node:os';
-import { readHardware, type Hardware } from './hardware.ts';
+import { inventoryRetryMs, readHardware, type Hardware } from './hardware.ts';
 import { currentHost } from './host.ts';
 import { underTest } from './under-test.ts';
 import { parseOsRelease } from '../node/hardware.ts';
@@ -65,7 +65,7 @@ export function createComputerCache(read = readComputer, now = Date.now, timeout
         clearTimeout(timer);
         pending = undefined;
         // A busy machine can time out the first read; try again soon instead of a day later.
-        if (!value) next = now() + 600000;
+        if (!value) next = now() + inventoryRetryMs;
       }
     })();
     return pending;
