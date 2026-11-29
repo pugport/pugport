@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import * as fs from 'node:fs';
 import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, posix } from 'node:path';
 import { test } from 'node:test';
 import { bridgeWording, organizeToolsFor, recycleToolFor } from '../src/server/agent-bridge.ts';
 import { piWritableTools } from '../src/server/adapters/pi.ts';
@@ -22,7 +22,7 @@ import {
   serverLockHeld,
   serverLockText,
 } from '../src/server/platform/server-lock.ts';
-import { loginShellPath, parseLoginShellPath } from '../src/server/platform/shell-env.ts';
+import { loginShellPath, parseLoginShellPath, shellQuote } from '../src/server/platform/shell-env.ts';
 import {
   availableMemory,
   gpuPercent,
@@ -217,6 +217,9 @@ test('macOS and Linux search Homebrew, npm, volta, bun, the newest nvm and snap 
   ]);
 });
 
+/** Undoes `shellQuote` on the redirect target at the end of the login shell command. */
+const pathFileIn = (command: string) => command.slice(command.lastIndexOf('> ') + 3, -1).replace(/'\\(.)'/g, '$1');
+
 /** A fake macOS host whose login shell writes `text` to the file it is given, the way the real one is asked to. */
 function macShellHost(text: string | undefined, after: () => void = () => {}) {
   const folder = mkdtempSync(join(tmpdir(), 'pugport-login-shell-'));
@@ -227,13 +230,19 @@ function macShellHost(text: string | undefined, after: () => void = () => {}) {
     fs,
     runSync: (file, args, options) => {
       calls.push({ file, args, options });
-      if (text !== undefined) fs.writeFileSync(options!.env!.PUGPORT_PATH_FILE!, text);
+      if (text !== undefined) fs.writeFileSync(pathFileIn(args[1]!), text);
       after();
       return '';
     },
   });
   return { host, calls, folder };
 }
+
+test('shellQuote keeps quotes and backslashes literal for POSIX shells and fish', () => {
+  assert.equal(shellQuote('/tmp/plain'), "'/tmp/plain'");
+  assert.equal(shellQuote("/tmp/it's"), "'/tmp/it'\\''s'");
+  assert.equal(shellQuote('/tmp/a\\b'), "'/tmp/a'\\\\'b'");
+});
 
 test('macOS adds the login shell PATH once, after PATH and before the fixed folders', () => {
   const {
@@ -246,10 +255,12 @@ test('macOS adds the login shell PATH once, after PATH and before the fixed fold
   assert.equal(calls.length, 1, 'asked once per process');
   assert.equal(calls[0]!.file, '/bin/zsh');
   assert.equal(calls[0]!.args[0], '-ilc');
-  assert.match(calls[0]!.args[1]!, /> "\$PUGPORT_PATH_FILE"$/);
+  assert.equal(posix.dirname(pathFileIn(calls[0]!.args[1]!)), folder);
+  assert.match(posix.basename(pathFileIn(calls[0]!.args[1]!)), /^pugport-path-.+\.txt$/);
   // Nothing the shell or a job it leaves running prints is waited for: the call ends when the shell exits.
   assert.equal(calls[0]!.options?.discardOutput, true);
-  assert.equal(calls[0]!.options?.env?.PATH, '/usr/bin:/bin');
+  // The shell inherits the environment; copying it would read every variable, retired keys included.
+  assert.equal(calls[0]!.options?.env, undefined);
   assert.deepEqual(readdirSync(folder), [], 'the PATH file is removed');
   rmSync(folder, { recursive: true, force: true });
   assert.ok(searchDirs(mac).indexOf('/Users/fixture/.cargo/bin') < searchDirs(mac).indexOf('/usr/local/bin'));

@@ -4,6 +4,9 @@ import { currentHost, type Host } from './host.ts';
 const marker = '__PUGPORT_PATH__';
 const cache = new WeakMap<Host, string[]>();
 
+/** Quotes a word for POSIX shells and fish alike: both read `\'` and `\\` outside quotes as the character itself. */
+export const shellQuote = (value: string) => `'${value.replace(/[\\']/g, (c) => `'\\${c}'`)}'`;
+
 /** Pulls PATH out of a login shell's output, ignoring whatever its startup files print around it. */
 export function parseLoginShellPath(output: string, host: Host = currentHost()): string[] {
   const match = new RegExp(`${marker}([^\\n]*?)${marker}`).exec(output);
@@ -25,13 +28,12 @@ export function loginShellPath(host: Host = currentHost()): string[] {
   const shell =
     configured && host.path.isAbsolute(configured) && !/[\0\r\n]/.test(configured) ? configured : '/bin/zsh';
   // The shell writes PATH to a file and its output is discarded. A job its startup files leave in the background
-  // inherits that output, and waiting for a pipe the job holds open would last until the timeout. The file is named
-  // in the environment, so its path needs no quoting in any shell's syntax.
+  // inherits that output, and waiting for a pipe the job holds open would last until the timeout. The path goes in
+  // the command rather than the environment: copying the environment reads every variable, retired keys included.
   const file = host.path.join(host.tmpdir, `pugport-path-${randomUUID()}.txt`);
   try {
-    host.runSync(shell, ['-ilc', `printf '${marker}%s${marker}\\n' "$PATH" > "$PUGPORT_PATH_FILE"`], {
+    host.runSync(shell, ['-ilc', `printf '${marker}%s${marker}\\n' "$PATH" > ${shellQuote(file)}`], {
       timeout: 3000,
-      env: { ...host.env, PUGPORT_PATH_FILE: file },
       discardOutput: true,
     });
   } catch {
