@@ -197,6 +197,36 @@ test('organize refuses UNC sources, destinations and recycle before filesystem a
   }
 });
 
+test('Windows OneDrive folders, a work account one included, and the library folders it backs up never move', () => {
+  const home = 'C:\\Users\\fixture';
+  const personal = `${home}\\OneDrive`;
+  const work = `${home}\\OneDrive - Contoso`;
+  // Windows sets these; OneDrive is the work folder when a work or school account is signed in.
+  const host = fakeHost('win32', { env: { OneDrive: work, OneDriveCommercial: work, OneDriveConsumer: personal } });
+  const fixed = '不能移动这个系统文件夹本身';
+  for (const folder of [
+    work,
+    `${work}\\Desktop`,
+    `${work}\\Documents`,
+    `${work}\\Pictures`,
+    `${personal}\\Desktop`,
+    `${personal}\\Documents`,
+    `${personal}\\Pictures`,
+    `${personal}\\Music`,
+    `${personal}\\Videos`,
+    'c:\\users\\fixture\\onedrive - contoso\\desktop',
+  ]) {
+    assert.equal(protectedReason(folder, 'from', undefined, host), fixed, folder);
+    assert.equal(protectedReason(folder, 'to', undefined, host), undefined, folder);
+  }
+  // What they hold can still be tidied, and other folders in OneDrive can still move.
+  for (const path of [`${work}\\Desktop\\report.docx`, `${work}\\Projects`, `${personal}\\Documents\\Old`])
+    assert.equal(protectedReason(path, 'from', undefined, host), undefined, path);
+  // A relative or empty value is not a folder.
+  const odd = fakeHost('win32', { env: { OneDrive: 'OneDrive', OneDriveCommercial: '' } });
+  assert.equal(protectedReason('C:\\work\\OneDrive\\Desktop', 'from', undefined, odd), undefined);
+});
+
 function tree(name: string, files: Record<string, string | Buffer>) {
   const root = join(scratch, name);
   for (const [path, content] of Object.entries(files)) {

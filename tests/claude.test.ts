@@ -545,6 +545,8 @@ for (const mode of ['bridge', 'no bridge', 'untrusted', 'simple-chat'] as const)
         if (mode === 'bridge' && pathKey) assert.equal(options?.env?.[pathKey], process.env[pathKey]);
         assert.equal(options?.cwd, ctx.input.projectPath);
         assert.equal(options?.signal, ctx.signal);
+        // A claude.cmd launch cannot carry the --settings JSON through cmd.exe; it goes in a file there.
+        assert.deepEqual(options?.wrapperFileArguments, ['--settings']);
         throw new Error('Synthetic spawn stopped');
       },
     });

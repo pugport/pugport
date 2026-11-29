@@ -41,6 +41,14 @@ confirm this action.
 that sends `access` (until then those pushes fail with `INVALID_SECRET`), and check it on a test branch with
 `tests/0009_server_access_secret_smoke.sql` (prints `SERVER ACCESS SMOKE TEST PASSED`, rolls back).
 
+`0010_account_console.sql` serves the web account console (see `docs/account-web-api.md`): `devices.app_version`,
+the owner-only `server_status` table, `server_status` in `delete_my_cloud_data()`, and `delete_account_data(uuid)`
+for the service role only. Apply it before releasing a build that writes them (until then the app retries its device
+row without `app_version` and drops status writes), and check it on a test branch with
+`tests/0010_account_console_smoke.sql` (prints `ACCOUNT CONSOLE SMOKE TEST PASSED`, rolls back). Then deploy the
+`delete-account` function (`supabase functions deploy delete-account`); it uses only the default `SUPABASE_URL` and
+`SUPABASE_SERVICE_ROLE_KEY` secrets.
+
 Legacy end-to-end encrypted tables (`records`, `user_keys`, `push_records`) stay until a later cleanup migration. A computer that still
 holds the old key imports them once and calls `finish_legacy_migration()`; after that, writes from old builds fail
 with `CLIENT_UPGRADE_REQUIRED`, and old builds can no longer create a recovery key. Apply that cleanup only after every

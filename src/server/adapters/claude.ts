@@ -982,6 +982,7 @@ export function createClaudeAdapter(overrides: Partial<Dependencies> = {}): Adap
                 signal: ctx.signal,
                 runTemp: ctx.runTemp,
                 cwd: ctx.input.projectPath,
+                wrapperFileArguments: ['--settings'],
               },
             );
         } finally {

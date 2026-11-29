@@ -27,6 +27,7 @@ import { memoryConversationPaths, memoryProjectDirectory, writeMemorySyncHelper 
 import { Store } from '../src/server/store.ts';
 import { WorkspaceStore } from '../src/server/workspace-store.ts';
 import type { Conversation, ConversationMessage, Project, RunRecord, Workflow } from '../src/shared/types.ts';
+import { fakeHost } from './helpers/fake-host.ts';
 import { listenForFetch } from './helpers/fetch-port.ts';
 
 const createdAt = '2026-09-30T10:00:00.000Z';
@@ -34,7 +35,7 @@ const createdAt = '2026-09-30T10:00:00.000Z';
 function fixture(t: TestContext) {
   // Match createProject() canonicalization, including temporary-directory path aliases.
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'comborunner-cli-memory-')));
-  const dataDir = join(root, 'data with spaces %SHOULD_NOT_EXPAND% !literal! & records');
+  const dataDir = join(root, 'data with spaces %SHOULD_NOT_EXPAND% !literal! & records 数据');
   const appRoot = join(root, 'runtime app with spaces');
   const project: Project = {
     id: randomUUID(),
@@ -412,8 +413,49 @@ test(
   },
 );
 
+test('Windows helper reads non-ASCII paths as UTF-8 even under a legacy console code page', (t) => {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'comborunner-cli-helper-')));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const project = join(root, 'project');
+  mkdirSync(project);
+  const id = randomUUID();
+  const helper = join(project, '.comborunner', 'sync-memory.cmd');
+  const windows = fakeHost('win32');
+
+  // A Chinese user name puts non-ASCII characters into every installed path (PugPort.exe, its CLI, the data folder).
+  const app = 'C:\\Users\\张三\\AppData\\Local\\Programs\\PugPort';
+  writeMemorySyncHelper(project, `${app}\\PugPort.exe`, `${app}\\cli.js`, join(root, '数据'), id, windows);
+  const lines = readFileSync(helper, 'utf8').split('\r\n');
+  const firstUnicode = lines.findIndex((line) => /[^\x00-\x7f]/.test(line));
+  const utf8 = lines.findIndex((line) => /^chcp 65001 /.test(line));
+  // cmd.exe decodes each batch line in the console code page (936, 437, ...) unless it is switched first.
+  assert.ok(utf8 >= 0 && utf8 < firstUnicode, lines.join('\n'));
+  const command = lines.findIndex((line) => line.includes('PugPort.exe'));
+  const saved = lines.findIndex((line) => line.startsWith('for /f') && line.includes('chcp'));
+  const restored = lines.findIndex((line) => /^if defined PUGPORT_CODEPAGE chcp %PUGPORT_CODEPAGE%/.test(line));
+  assert.ok(saved >= 0 && saved < utf8, 'the previous code page is read before switching');
+  assert.ok(restored > command, 'the previous code page is restored after the CLI runs');
+  assert.deepEqual(lines.slice(command + 1, command + 2), ['set "PUGPORT_EXIT=%errorlevel%"']);
+  assert.equal(lines.at(-2), 'exit /b %PUGPORT_EXIT%');
+
+  // ASCII-only paths keep the helper exactly as before.
+  writeMemorySyncHelper(project, 'C:\\node.exe', 'C:\\app\\cli.js', join(root, 'data'), id, windows);
+  assert.equal(
+    readFileSync(helper, 'utf8'),
+    [
+      '@echo off',
+      'setlocal DisableDelayedExpansion',
+      'set "ELECTRON_RUN_AS_NODE=1"',
+      `set "COMBORUNNER_DATA_DIR=${join(root, 'data')}"`,
+      `"C:\\node.exe" "C:\\app\\cli.js" "${id}"`,
+      'exit /b %errorlevel%',
+      '',
+    ].join('\r\n'),
+  );
+});
+
 test(
-  'generated Windows helper executes bundled local CLI with spaces and literal shell characters in the data path',
+  'generated Windows helper executes bundled local CLI with spaces, literal shell characters and Chinese in the data path',
   { skip: process.platform !== 'win32' },
   (t) => {
     const f = fixture(t);

@@ -25,6 +25,7 @@ import type { WorkspaceStore } from './workspace-store.ts';
 import { carriesThirdPartyWords, isThirdPartyExchange } from '../shared/external-agents.ts';
 import { taskListProgress } from '../shared/swarm.ts';
 import { buildHandoffNote, unmeasured } from './handoff-note.ts';
+import { cmdScript } from './platform/cmd-script.ts';
 import { appDirs } from './platform/dirs.ts';
 import { currentHost, type Host } from './platform/host.ts';
 import { conversationActivity } from '../shared/conversation-activity.ts';
@@ -733,15 +734,11 @@ export function writeMemorySyncHelper(
   };
   const root = resolve(projectRoot);
   const memoryRoot = directory(root, ['.comborunner']);
-  const text = [
-    '@echo off',
-    'setlocal DisableDelayedExpansion',
+  const text = cmdScript([
     'set "ELECTRON_RUN_AS_NODE=1"',
     'set "COMBORUNNER_DATA_DIR=' + resolve(dataDir).replaceAll('%', '%%') + '"',
     `${quote(node)} ${quote(entry)} ${quote(projectId)}`,
-    'exit /b %errorlevel%',
-    '',
-  ].join('\r\n');
+  ]);
   // Validate the data path as well as command arguments before writing shell source.
   quote(dataDir);
   atomicWrite(root, join(memoryRoot, 'sync-memory.cmd'), text);

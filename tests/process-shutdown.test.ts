@@ -296,3 +296,140 @@ test(
     assert.deepEqual(result, { spawnCalls: 0 });
   },
 );
+
+test(
+  'Windows: claude.cmd gets --settings JSON through an owner-only file that is removed when it exits',
+  { timeout: 20_000 },
+  async () => {
+    const result = await isolated(`
+    import assert from 'node:assert/strict';
+    import childProcess from 'node:child_process';
+    import { once } from 'node:events';
+    import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+    import { tmpdir } from 'node:os';
+    import { join } from 'node:path';
+    import { syncBuiltinESMExports } from 'node:module';
+    const posixModes = process.platform !== 'win32';
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+    const originalSpawn = childProcess.spawn;
+    const launches = [];
+    // Stands in for cmd.exe running the wrapper, or for a directly started claude.exe: up until stdin closes.
+    const standIn = ['-e', 'process.stdin.resume(); process.stdin.on("end", () => process.exit(0))'];
+    childProcess.spawn = (command, args, options) => {
+      if (String(command).endsWith('cmd.exe') || args.includes('--settings')) {
+        launches.push({ command: String(command), args });
+        return originalSpawn(process.execPath, standIn, options);
+      }
+      return originalSpawn(command, args, options);
+    };
+    syncBuiltinESMExports();
+    const { spawnTarget, shutdownOwnedProcesses } = await import(${JSON.stringify(processModuleUrl)});
+    const folder = mkdtempSync(join(tmpdir(), 'pugport-claude-cmd-'));
+    const runTemp = mkdtempSync(join(tmpdir(), 'pugport-claude-run-'));
+    try {
+      const claude = join(folder, 'claude.cmd');
+      writeFileSync(claude, '@echo off\\r\\n');
+      const settings = JSON.stringify({ autoMemoryDirectory: 'C:\\\\memory', permissions: { deny: ['Edit(~/.ssh/**)'] } });
+      const target = { id: 'claude-native', provider: 'claude', label: 'Claude', environment: 'native', enabled: true, command: claude };
+      const args = ['-p', '--settings', settings, '--model', 'sonnet'];
+      const options = { runTemp, wrapperFileArguments: ['--settings'] };
+      // cmd.exe cannot carry the quotes in the JSON.
+      await assert.rejects(spawnTarget(target, args, { runTemp }), /unsafe-wrapper-argument/);
+
+      const child = await spawnTarget(target, args, options);
+      const line = launches.at(-1).args[3];
+      const file = /"--settings" "([^"]+)"/.exec(line)?.[1];
+      assert.ok(file && file.startsWith(runTemp), line);
+      assert.equal(readFileSync(file, 'utf8'), settings);
+      // Windows reports 0o666 for every file; there the per-user temp folder's ACL keeps it private.
+      if (posixModes) assert.equal(statSync(file).mode & 0o077, 0);
+      assert.match(line, /"-p" "--settings" "[^"]+" "--model" "sonnet"/);
+      const closed = once(child, 'close');
+      child.stdin.end();
+      await closed;
+      assert.deepEqual(readdirSync(runTemp), [], 'the settings file is removed once the CLI has exited');
+
+      // A launch refused for another argument leaves no file behind.
+      await assert.rejects(spawnTarget(target, [...args, 'a&b'], options), /unsafe-wrapper-argument/);
+      assert.deepEqual(readdirSync(runTemp), []);
+
+      // claude.exe started directly still gets the JSON itself.
+      const exe = join(folder, 'claude.exe');
+      writeFileSync(exe, '');
+      const direct = await spawnTarget({ ...target, command: exe }, args, options);
+      assert.deepEqual(launches.at(-1).args, args);
+      assert.deepEqual(readdirSync(runTemp), []);
+      const exited = once(direct, 'close');
+      direct.stdin.end();
+      await exited;
+      await shutdownOwnedProcesses();
+      process.stdout.write(JSON.stringify({ wrapperFile: true, removed: true, direct: true }));
+    } finally {
+      rmSync(folder, { recursive: true, force: true });
+      rmSync(runTemp, { recursive: true, force: true });
+    }
+  `);
+    assert.deepEqual(result, { wrapperFile: true, removed: true, direct: true });
+  },
+);
+
+test('macOS and Linux still refuse a .cmd target before writing any settings file', { timeout: 20_000 }, async () => {
+  const result = await isolated(`
+    import assert from 'node:assert/strict';
+    import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+    import { tmpdir } from 'node:os';
+    import { join } from 'node:path';
+    Object.defineProperty(process, 'platform', { value: 'darwin' });
+    const { spawnTarget } = await import(${JSON.stringify(processModuleUrl)});
+    const folder = mkdtempSync(join(tmpdir(), 'pugport-claude-cmd-'));
+    try {
+      const claude = join(folder, 'claude.cmd');
+      writeFileSync(claude, '@echo off\\n', { mode: 0o755 });
+      const target = { id: 'claude-native', provider: 'claude', label: 'Claude', environment: 'native', enabled: true, command: claude };
+      await assert.rejects(
+        spawnTarget(target, ['--settings', '{"a":1}'], { runTemp: folder, wrapperFileArguments: ['--settings'] }),
+        /unsupported-runtime-wrapper/,
+      );
+      assert.deepEqual(readdirSync(folder), ['claude.cmd']);
+      process.stdout.write(JSON.stringify({ refused: true }));
+    } finally {
+      rmSync(folder, { recursive: true, force: true });
+    }
+  `);
+  assert.deepEqual(result, { refused: true });
+});
+
+test(
+  'Windows: a timed-out capture stops the CLI tree, not only a .cmd wrapper around it',
+  { timeout: 20_000 },
+  async () => {
+    const result = await isolated(`
+    import assert from 'node:assert/strict';
+    import childProcess from 'node:child_process';
+    import { syncBuiltinESMExports } from 'node:module';
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+    const originalSpawn = childProcess.spawn;
+    const treeKills = [];
+    childProcess.spawn = (command, args, options) => {
+      if (String(command).endsWith('taskkill.exe')) {
+        treeKills.push(args);
+        // Stands in for taskkill /t /f: it stops the process it is given.
+        return originalSpawn(process.execPath, ['-e', 'process.kill(Number(process.argv[1]), "SIGKILL")', args[1]], options);
+      }
+      return originalSpawn(command, args, options);
+    };
+    syncBuiltinESMExports();
+    const { captureTarget, shutdownOwnedProcesses } = await import(${JSON.stringify(processModuleUrl)});
+    // A hung metadata command (cursor-agent status on a slow network): it ignores stdin EOF and never exits.
+    const target = { id: 'mock', provider: 'cursor', label: 'Mock', environment: 'native', enabled: true, command: process.execPath };
+    const args = ['-e', 'process.stdin.resume(); setInterval(() => {}, 1000)'];
+    await assert.rejects(captureTarget(target, args, { timeoutMs: 200 }), /runtime-timeout/);
+    // child.kill() alone ends a .cmd wrapper's cmd.exe and leaves its node.exe running; only taskkill /t reaches it.
+    assert.equal(treeKills.length, 1);
+    assert.deepEqual(treeKills[0].slice(2), ['/t', '/f']);
+    await shutdownOwnedProcesses();
+    process.stdout.write(JSON.stringify({ treeKills: treeKills.length }));
+  `);
+    assert.deepEqual(result, { treeKills: 1 });
+  },
+);

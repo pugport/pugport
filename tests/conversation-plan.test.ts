@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test, type TestContext } from 'node:test';
 import { createElement } from 'react';
@@ -58,6 +61,7 @@ test('an ordinary chat’s plan links delegated members and lanes by item', () =
 });
 
 function fixture(t: TestContext) {
+  const dataDir = mkdtempSync(join(tmpdir(), 'conversation-plan-'));
   const db = new DatabaseSync(':memory:');
   const store = new WorkspaceStore(db, { recoverInterrupted: false });
   store.save('project', 'project', 'project', { id: 'project', path: 'C:/synthetic/plan' } as Project);
@@ -71,7 +75,7 @@ function fixture(t: TestContext) {
   const workspace = {
     store,
     active: new Map(),
-    controller: { dataDir: 'C:/synthetic/plan', broadcast() {}, activeRunFor: () => undefined },
+    controller: { dataDir, broadcast() {}, activeRunFor: () => undefined },
     now: () => at,
     publish: (workflow: Workflow) => store.save('workflow', workflow.id, workflow.conversationId, workflow),
     memberResult: (_workflow: Workflow, text: string) => text,
@@ -83,6 +87,7 @@ function fixture(t: TestContext) {
   t.after(async () => {
     await automation.close();
     db.close();
+    rmSync(dataDir, { recursive: true, force: true });
   });
   const settle = (status: Workflow['status']) => {
     const id = randomUUID();
