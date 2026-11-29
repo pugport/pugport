@@ -134,13 +134,16 @@ const LSOF_TIMEOUT_MS = 2000;
 const lsofRuns = new WeakMap<Run, Promise<string>>();
 /**
  * lsof inspects every open file and can block in the kernel on a mount that does not answer (an automounted /home, a
- * gone network volume), where no signal ends it. One probe at a time: callers share the running one, and a new one
- * starts only after it has exited, so a hung lsof never multiplies.
+ * gone network volume), where no signal ends it. `-b` skips the stat, lstat and readlink calls that block there (TCP
+ * sockets come from proc_pidfdinfo either way) and `-w` drops the warnings it prints instead. One probe at a time:
+ * callers share the running one, and a new one starts only after it has exited, so a hung lsof never multiplies.
  */
 function lsofOnce(run: Run, timeoutMs: number) {
   let probe = lsofRuns.get(run);
   if (!probe) {
-    probe = run('lsof', ['-nP', '-iTCP', '-sTCP:ESTABLISHED', '-Fpn'], timeoutMs).finally(() => lsofRuns.delete(run));
+    probe = run('lsof', ['-b', '-w', '-nP', '-iTCP', '-sTCP:ESTABLISHED', '-Fpn'], timeoutMs).finally(() =>
+      lsofRuns.delete(run),
+    );
     lsofRuns.set(run, probe);
   }
   return probe;
