@@ -10,7 +10,8 @@ import type {
   AccountView,
 } from '../shared/account-ui.ts';
 import { readLocalSealKey } from './account-sync-crypto.ts';
-import { PostgrestSyncRemote, type SyncRemote } from './account-sync-remote.ts';
+import { PostgrestSyncRemote, type ServerStatusRow, type SyncRemote } from './account-sync-remote.ts';
+import { APP_VERSION } from '../shared/identity.ts';
 import { secretsDirectory } from './api-providers.ts';
 import { SyncStore } from './account-sync-store.ts';
 import { SyncEngine } from './account-sync.ts';
@@ -71,6 +72,12 @@ export type AccountServiceOptions = {
 };
 /** How long a computer without the old key waits before checking whether the cloud was upgraded. */
 const upgradeCheckMs = 60000;
+/** server_status: at most one write a minute per server; an unchanged state only refreshes checked_at this often. */
+const serverStatusIntervalMs = 60000;
+const serverStatusRefreshMs = 10 * 60000;
+export type ServerStatusReport = { state: ServerStatusRow['state']; detail?: string; checkedAt: string };
+type StatusWrite = { at: number; sent?: string; next?: ServerStatusRow; timer?: ReturnType<typeof setTimeout> };
+const statusKey = (row: Pick<ServerStatusRow, 'state' | 'detail'>) => `${row.state}\0${row.detail ?? ''}`;
 
 /** No files, timers, tables or network until a configured main-process session arrives. */
 export class AccountService {
@@ -98,6 +105,7 @@ export class AccountService {
   /** This computer just emptied the cloud: the next first sync asks even with nothing local. */
   private cloudDeleted = false;
   private deviceId?: string;
+  private statusWrites = new Map<string, StatusWrite>();
   constructor(private readonly options: AccountServiceOptions) {
     this.config = options.config ?? readSyncConfig();
     this.local = new SyncStore(options.workspace, options.directory);
@@ -227,6 +235,7 @@ export class AccountService {
   }
   private clear(clearKeys = true) {
     ++this.epoch;
+    this.resetStatusWrites();
     if (this.retry) clearTimeout(this.retry);
     if (this.deviceTimer) clearTimeout(this.deviceTimer);
     this.deviceTimer = undefined;
@@ -456,6 +465,7 @@ export class AccountService {
       },
     });
     this.engine = engine;
+    this.resetStatusWrites();
     await engine.enable({ userId: this.session!.userId, generation, allowAccountChange });
     this.assertCurrent(epoch);
     if (engine.status.startsWith('error')) throw Error(engine.status.slice(7));
@@ -470,7 +480,12 @@ export class AccountService {
   private async refreshDevices(epoch: number) {
     try {
       const installed = (this.options.providers?.() ?? []).filter((p) => providers.has(p));
-      await this.engine!.upsertDevice({ name: hostname(), platform: process.platform, cli_providers: installed });
+      await this.engine!.upsertDevice({
+        name: hostname(),
+        platform: process.platform,
+        cli_providers: installed,
+        app_version: APP_VERSION,
+      });
       this.assertCurrent(epoch);
       const devices = await this.remote!.listDevices();
       this.assertCurrent(epoch);
@@ -497,6 +512,61 @@ export class AccountService {
         this.deviceTimer.unref();
       }
     }
+  }
+  /**
+   * Live server state for the web account console (public.server_status), only while signed in with sync on.
+   * Written on a change (or unchanged every ten minutes), at most once a minute per server; a failed write is retried
+   * on the next report.
+   */
+  reportServerStatus(name: string, report: ServerStatusReport) {
+    if (!this.syncReady() || !this.deviceId) return;
+    let serverId: string;
+    try {
+      serverId = this.local.opaqueId('remote-server', name);
+    } catch {
+      return;
+    }
+    const row: ServerStatusRow = {
+      server_id: serverId,
+      state: report.state,
+      detail: report.detail ?? null,
+      checked_at: report.checkedAt,
+      device_id: this.deviceId,
+    };
+    const entry = this.statusWrites.get(serverId) ?? { at: -Infinity };
+    this.statusWrites.set(serverId, entry);
+    const now = Date.now();
+    if (entry.sent === statusKey(row) && now - entry.at < serverStatusRefreshMs) {
+      entry.next = undefined;
+      return;
+    }
+    entry.next = row;
+    if (entry.timer) return;
+    const epoch = this.epoch;
+    const wait = entry.at + serverStatusIntervalMs - now;
+    if (wait <= 0) return void this.writeServerStatus(entry, epoch);
+    entry.timer = setTimeout(() => void this.writeServerStatus(entry, epoch), wait);
+    entry.timer.unref();
+  }
+  private syncReady() {
+    return !!this.remote && !!this.engine && this.state.setup === 'ready' && !this.deleting;
+  }
+  private async writeServerStatus(entry: StatusWrite, epoch: number) {
+    entry.timer = undefined;
+    const row = entry.next;
+    if (!row || epoch !== this.epoch || !this.syncReady()) return;
+    entry.next = undefined;
+    entry.at = Date.now();
+    try {
+      await this.remote!.upsertServerStatus(row);
+      entry.sent = statusKey(row);
+    } catch {
+      entry.sent = undefined;
+    }
+  }
+  private resetStatusWrites() {
+    for (const entry of this.statusWrites.values()) if (entry.timer) clearTimeout(entry.timer);
+    this.statusWrites = new Map();
   }
   async deleteCloud(confirmed: boolean) {
     return this.operation(async (epoch) => {

@@ -20,7 +20,22 @@ export type PushResult = { kind: string; id: string } & (
   | { status: 'error'; code: string }
 );
 export type SyncAccount = { generation: string; legacyPending: boolean; legacyKeyId?: string };
-export type SyncDevice = { id: string; name: string; platform: string; cli_providers: string[]; last_seen_at?: string };
+export type SyncDevice = {
+  id: string;
+  name: string;
+  platform: string;
+  cli_providers: string[];
+  last_seen_at?: string;
+  app_version?: string;
+};
+/** A row of public.server_status (0010), read by the web account console. */
+export type ServerStatusRow = {
+  server_id: string;
+  state: 'online' | 'offline' | 'unreachable' | 'unknown';
+  detail: string | null;
+  checked_at: string;
+  device_id: string;
+};
 type Secrets = Record<string, string>;
 type WireRecord = RemoteRecord & { secrets?: Secrets | null };
 type WireResult = PushResult & { secrets?: Secrets | null };
@@ -70,6 +85,7 @@ export interface SyncRemote {
   push(generation: string, changes: PushChange[]): Promise<PushResult[]>;
   upsertDevice(device: SyncDevice): Promise<void>;
   listDevices(): Promise<SyncDevice[]>;
+  upsertServerStatus(row: ServerStatusRow): Promise<void>;
   deleteMyCloudData(): Promise<void>;
 }
 export class SyncRemoteError extends Error {
@@ -86,6 +102,7 @@ export function deviceMetadata(device: SyncDevice): SyncDevice {
     cli_providers: [...new Set(device.cli_providers)]
       .filter((p) => ['codex', 'claude', 'grok', 'cursor'].includes(p))
       .sort(),
+    ...(device.app_version ? { app_version: device.app_version.slice(0, 64) } : {}),
   };
 }
 /** The callback is evaluated for every request. Refresh-token ownership stays in Electron. */
@@ -206,12 +223,20 @@ export class PostgrestSyncRemote implements SyncRemote {
     });
   }
   async upsertDevice(device: SyncDevice) {
-    await this.json(
-      'devices?on_conflict=user_id,id',
-      'POST',
-      { ...deviceMetadata(device), last_seen_at: new Date().toISOString() },
-      'resolution=merge-duplicates',
-    );
+    const row = { ...deviceMetadata(device), last_seen_at: new Date().toISOString() };
+    const write = (body: object) =>
+      this.json('devices?on_conflict=user_id,id', 'POST', body, 'resolution=merge-duplicates');
+    try {
+      await write(row);
+    } catch (error) {
+      // Until 0010 adds devices.app_version, PostgREST rejects the unknown column with 400 (PGRST204).
+      if (!row.app_version || !(error instanceof SyncRemoteError) || error.code !== 'HTTP_400') throw error;
+      const { app_version: _, ...older } = row;
+      await write(older);
+    }
+  }
+  async upsertServerStatus(row: ServerStatusRow) {
+    await this.json('server_status?on_conflict=user_id,server_id', 'POST', row, 'resolution=merge-duplicates');
   }
   async deleteMyCloudData() {
     await this.json('rpc/delete_my_cloud_data', 'POST', {});
@@ -244,6 +269,7 @@ export class MemorySyncRemote implements SyncRemote {
   /** Stand-in for Supabase Vault, keyed like `records`. */
   readonly secrets = new Map<string, Secrets>();
   readonly devices = new Map<string, SyncDevice>();
+  readonly serverStatus = new Map<string, ServerStatusRow>();
   online = true;
   /** Simulates an account that still has legacy end-to-end encrypted rows. */
   legacyKeyId?: string;
@@ -355,12 +381,17 @@ export class MemorySyncRemote implements SyncRemote {
     this.check();
     return structuredClone([...this.devices.values()]);
   }
+  async upsertServerStatus(row: ServerStatusRow) {
+    this.check();
+    this.serverStatus.set(row.server_id, structuredClone(row));
+  }
   async deleteMyCloudData() {
     this.check();
     this.records.clear();
     this.legacy.clear();
     this.secrets.clear();
     this.devices.clear();
+    this.serverStatus.clear();
     this.row = undefined;
     this.legacyKeyId = undefined;
     this.migrated = false;

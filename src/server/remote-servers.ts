@@ -193,6 +193,21 @@ const failure = (error: unknown) => {
         : '检查失败';
 };
 
+/** For the web console's server_status.detail: a fixed code, never ssh output, host names or addresses. */
+function failureCode(error: unknown): string {
+  const code = (error as { code?: unknown }).code;
+  if (error instanceof PeerUnreachable) return 'node-unreachable';
+  if (error instanceof PeerRefused) return 'node-refused';
+  if (Object.hasOwn(Object(error), 'sshOutput')) return 'tunnel-failed';
+  return code === 'ETIMEDOUT'
+    ? 'timeout'
+    : code === 'ENOENT'
+      ? 'ssh-missing'
+      : code === 255
+        ? 'ssh-failed'
+        : 'check-failed';
+}
+
 /** Each box is checked at most this often, and only while the page asks. */
 export const remoteCheckIntervalMs = 3 * 60_000;
 
@@ -203,6 +218,11 @@ export type RemoteServerAccess = {
   /** The node can be reached without this computer's own SSH (account-bound access). */
   accountRoute?: (alias: string) => boolean;
   nodeReading?: (alias: string, services: string[]) => Promise<PeerServerStatus>;
+  /** Each check's outcome, for the account's server_status row. */
+  onStatus?: (
+    server: RemoteServer,
+    status: { state: 'online' | 'unreachable'; detail?: string; checkedAt: string },
+  ) => void;
 };
 
 export class RemoteServerMonitor {
@@ -253,6 +273,14 @@ export class RemoteServerMonitor {
     };
   }
 
+  private report(server: RemoteServer, status: Parameters<NonNullable<RemoteServerAccess['onStatus']>>[1]) {
+    try {
+      this.access?.onStatus?.(server, status);
+    } catch {
+      // Reporting never changes what the card shows.
+    }
+  }
+
   private check(server: RemoteServer, key: string): Promise<void> {
     const last = this.live.get(key);
     if (last && this.clock() - Date.parse(last.checkedAt) < remoteCheckIntervalMs) return Promise.resolve();
@@ -272,14 +300,12 @@ export class RemoteServerMonitor {
         .then((reading) => {
           const at = new Date(this.clock()).toISOString();
           this.live.set(key, { ...reading, online: true, checkedAt: at, lastSeenAt: at });
+          this.report(server, { state: 'online', checkedAt: at });
         })
         .catch((error) => {
-          this.live.set(key, {
-            ...this.live.get(key),
-            online: false,
-            checkedAt: new Date(this.clock()).toISOString(),
-            reason: failure(error),
-          });
+          const at = new Date(this.clock()).toISOString();
+          this.live.set(key, { ...this.live.get(key), online: false, checkedAt: at, reason: failure(error) });
+          this.report(server, { state: 'unreachable', detail: failureCode(error), checkedAt: at });
         })
         .finally(() => this.running.delete(key));
     this.running.set(key, pending);
