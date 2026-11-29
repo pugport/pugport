@@ -4,6 +4,8 @@ import { mkdtempSync, mkdirSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createServer } from 'node:http';
+import { once } from 'node:events';
+import { Worker } from 'node:worker_threads';
 import { setTimeout as delay } from 'node:timers/promises';
 import { StartupMaintenance } from '../src/server/startup-maintenance.ts';
 import { Controller } from '../src/server/controller.ts';
@@ -29,6 +31,111 @@ function lagThreshold(baselineMs: number, absoluteLimitMs: number) {
   return Math.max(baselineMs + 400, absoluteLimitMs);
 }
 
+const lagTickMs = 10;
+// Above Windows' ~15.6 ms timer granularity and ordinary jitter, far below the 500 ms gate (#47).
+const controlStallToleranceMs = 100;
+
+type Span = readonly [start: number, end: number];
+
+// Lag samples alone cannot tell a descheduled process from a blocked loop (#47). The control thread only ticks, so a
+// gap in its ticks means the OS was not running it; only the part of a main-thread gap it lost too is removed.
+function controlStalls(ticks: readonly number[]): Span[] {
+  const stalls: Span[] = [];
+  for (let index = 1; index < ticks.length; index++) {
+    const previous = ticks[index - 1]!;
+    if (ticks[index]! - previous > controlStallToleranceMs)
+      stalls.push([previous + controlStallToleranceMs, ticks[index]!]);
+  }
+  return stalls;
+}
+
+function ownLagSamples(points: readonly number[], stalls: readonly Span[] = []) {
+  const samples: number[] = [];
+  let first = 0;
+  for (let index = 1; index < points.length; index++) {
+    const start = points[index - 1]!;
+    const end = points[index]!;
+    while (first < stalls.length && stalls[first]![1] <= start) first++;
+    let sharedMs = 0;
+    for (let stall = first; stall < stalls.length && stalls[stall]![0] < end; stall++) {
+      sharedMs += Math.min(end, stalls[stall]![1]) - Math.max(start, stalls[stall]![0]);
+    }
+    samples.push(Math.max(0, end - start - lagTickMs - sharedMs));
+  }
+  return samples;
+}
+
+function ticksWithin(ticks: readonly number[], from: number, to = Infinity) {
+  return [from, ...ticks.filter((tick) => tick > from && tick < to)];
+}
+
+function busyWait(ms: number) {
+  const end = performance.now() + ms;
+  while (performance.now() < end);
+}
+
+const controlThreadSource = `
+const { parentPort, workerData } = require('node:worker_threads');
+const { origin, tickMs, gate } = workerData;
+const now = () => Number(process.hrtime.bigint() - origin) / 1e6;
+const ticks = [now()];
+const timer = setInterval(() => ticks.push(now()), tickMs);
+parentPort.on('message', (message) => {
+  if (message === 'freeze') {
+    Atomics.store(gate, 1, 1);
+    Atomics.notify(gate, 1);
+    Atomics.wait(gate, 0, 1);
+    return;
+  }
+  clearInterval(timer);
+  parentPort.postMessage(ticks);
+});
+parentPort.postMessage('ready');`;
+
+async function startLagProbe() {
+  const origin = process.hrtime.bigint();
+  const now = () => Number(process.hrtime.bigint() - origin) / 1e6;
+  const threadCpuMs = () => {
+    const usage = process.threadCpuUsage();
+    return (usage.user + usage.system) / 1000;
+  };
+  const gate = new Int32Array(new SharedArrayBuffer(8));
+  const control = new Worker(controlThreadSource, { eval: true, workerData: { origin, tickMs: lagTickMs, gate } });
+  control.unref();
+  await once(control, 'message');
+  const mainTicks = [now()];
+  const mainCpuMs = [threadCpuMs()];
+  const timer = setInterval(() => {
+    mainTicks.push(now());
+    mainCpuMs.push(threadCpuMs());
+  }, lagTickMs);
+  let stopped: Promise<{ mainTicks: number[]; mainCpuMs: number[]; controlTicks: number[] }> | undefined;
+  return {
+    now,
+    // Stands in for the OS suspending the process: the control thread is held from before until after the main block.
+    freeze(ms: number) {
+      Atomics.store(gate, 0, 1);
+      Atomics.store(gate, 1, 0);
+      control.postMessage('freeze');
+      assert.notEqual(Atomics.wait(gate, 1, 0, 5000), 'timed-out', 'control thread did not freeze');
+      busyWait(ms);
+      Atomics.store(gate, 0, 0);
+      Atomics.notify(gate, 0);
+    },
+    stop() {
+      stopped ??= (async () => {
+        clearInterval(timer);
+        const reply = once(control, 'message');
+        control.postMessage('stop');
+        const [controlTicks] = (await reply) as [number[]];
+        await control.terminate();
+        return { mainTicks, mainCpuMs, controlTicks };
+      })();
+      return stopped;
+    },
+  };
+}
+
 test('startup lag gate tolerates two outliers but rejects repeated excess delay', () => {
   const baseline = trimmedMaxLag([5, 10, 15, 537, 626]);
   assert.equal(baseline, 15);
@@ -38,6 +145,68 @@ test('startup lag gate tolerates two outliers but rejects repeated excess delay'
   assert.ok(trimmedMaxLag([10, 20, 600, 610, 620]) > threshold);
   assert.equal(lagThreshold(300, 500), 700);
   assert.equal(lagThreshold(10, 1000), 1000);
+});
+
+test('startup lag gate removes only the time the control thread lost too', () => {
+  const main = [0, 10, 1015, 1025, 1035];
+  assert.deepEqual(ownLagSamples(main), [0, 995, 0, 0]);
+  const suspended = controlStalls([0, 10, 20, 1020, 1030]);
+  assert.deepEqual(suspended, [[120, 1020]]);
+  assert.deepEqual(ownLagSamples(main, suspended), [0, 100, 0, 0]);
+  assert.deepEqual(ownLagSamples([0, 10, 500, 1015, 1025], suspended), [0, 100, 0, 0]);
+
+  const windowsTicks = Array.from({ length: 70 }, (_, index) => index * 15.625);
+  assert.deepEqual(controlStalls(windowsTicks), []);
+  assert.deepEqual(ownLagSamples(main, controlStalls(windowsTicks)), [0, 995, 0, 0]);
+
+  const pausedInsideBlock = [
+    ...Array.from({ length: 41 }, (_, index) => index * 10),
+    ...Array.from({ length: 34 }, (_, index) => 700 + index * 10),
+  ];
+  assert.deepEqual(controlStalls(pausedInsideBlock), [[500, 700]]);
+  assert.deepEqual(ownLagSamples(main, controlStalls(pausedInsideBlock)), [0, 795, 0, 0]);
+});
+
+test('startup lag gate still rejects main-thread blocking and ignores stalls the control thread shares', async (t) => {
+  const probe = await startLagProbe();
+  t.after(() => probe.stop());
+  await delay(500);
+  const blockedFrom = probe.now();
+  for (let block = 0; block < 3; block++) {
+    busyWait(750);
+    await delay(50);
+  }
+  const frozenFrom = probe.now();
+  for (let freeze = 0; freeze < 3; freeze++) {
+    probe.freeze(750);
+    await delay(50);
+  }
+  const frozenTo = probe.now();
+  const { mainTicks, controlTicks } = await probe.stop();
+  const stalls = controlStalls(controlTicks);
+  const baselineMs = trimmedMaxLag(ownLagSamples(ticksWithin(mainTicks, mainTicks[0]!, blockedFrom), stalls));
+  const thresholdMs = lagThreshold(baselineMs, 500);
+  const blocked = ticksWithin(mainTicks, blockedFrom, frozenFrom);
+  const frozen = ticksWithin(mainTicks, frozenFrom, frozenTo);
+  const result = {
+    baselineMs,
+    thresholdMs,
+    blockedRawMs: trimmedMaxLag(ownLagSamples(blocked)),
+    blockedOwnMs: trimmedMaxLag(ownLagSamples(blocked, stalls)),
+    frozenRawMs: trimmedMaxLag(ownLagSamples(frozen)),
+    frozenOwnMs: trimmedMaxLag(ownLagSamples(frozen, stalls)),
+    controlStalls: stalls.map(([start, end]) => Math.round(end - start)),
+  };
+  t.diagnostic(JSON.stringify(result));
+  assert.ok(
+    result.blockedOwnMs >= 700 && result.blockedOwnMs > thresholdMs,
+    `main-thread blocking must still fail the gate: ${JSON.stringify(result)}`,
+  );
+  assert.ok(result.frozenRawMs > thresholdMs, `the freeze must stall the main thread: ${JSON.stringify(result)}`);
+  assert.ok(
+    result.frozenOwnMs <= thresholdMs,
+    `a stall shared with the control thread must not fail the gate: ${JSON.stringify(result)}`,
+  );
 });
 
 test('maintenance yields between budgeted slices and cancellation leaves remaining work untouched', async () => {
@@ -501,31 +670,11 @@ test(
       store.setConfig('nativeCliFactoryMigration', { providers: nativeCliProviders });
     });
     store.close();
-    let previous = performance.now();
-    let maxLagMs = 0;
-    let postListenMaxLagMs = 0;
-    const baselineSamplesMs: number[] = [];
-    const postListenSamplesMs: number[] = [];
-    let samplingBaseline = true;
-    let lastServiceTick: number | undefined;
-    const monitor = setInterval(() => {
-      const now = performance.now();
-      maxLagMs = Math.max(maxLagMs, now - previous - 10);
-      if (samplingBaseline) baselineSamplesMs.push(Math.max(0, now - previous - 10));
-      if (lastServiceTick !== undefined) {
-        postListenMaxLagMs = Math.max(postListenMaxLagMs, now - lastServiceTick - 10);
-        postListenSamplesMs.push(Math.max(0, now - lastServiceTick - 10));
-        lastServiceTick = now;
-      }
-      previous = now;
-    }, 10);
-    t.after(() => clearInterval(monitor));
+    const probe = await startLagProbe();
+    t.after(() => probe.stop());
     // Sample this process immediately before construction, with no startup maintenance running.
     await delay(5000);
-    samplingBaseline = false;
-    const baselineTrimmedMaxLagMs = trimmedMaxLag(baselineSamplesMs);
-    const effectiveLagThresholdMs = lagThreshold(baselineTrimmedMaxLagMs, postListenLagLimitMs);
-    previous = performance.now();
+    const baselineEnd = probe.now();
     const started = performance.now();
     const controller = new Controller(root, data, { readAccountIdentity: () => undefined });
     const controllerMs = performance.now() - started;
@@ -535,14 +684,13 @@ test(
     const constructedMs = performance.now() - started;
     const server = createServer((_req, res) => res.end(JSON.stringify(controller.recentState())));
     t.after(async () => {
-      clearInterval(monitor);
+      await probe.stop();
       await new Promise<void>((resolve) => server.close(() => resolve()));
       await workspace.close();
       await controller.close();
     });
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-    const listeningAt = performance.now();
-    lastServiceTick = listeningAt;
+    const listeningAt = probe.now();
     const port = (server.address() as { port: number }).port;
     assert.notEqual(port, 4317);
     const response = await fetch(`http://127.0.0.1:${port}`);
@@ -562,29 +710,61 @@ test(
       workspace.store.get<Workflow>('workflow', 'w181')?.archivedAt,
       'settled delegated tasks archive in background',
     );
-    await delay(Math.max(0, 120_000 - (performance.now() - listeningAt)));
+    await delay(Math.max(0, 120_000 - (probe.now() - listeningAt)));
+    const { mainTicks, mainCpuMs, controlTicks } = await probe.stop();
+    const observedMs = probe.now() - listeningAt;
+    const stalls = controlStalls(controlTicks);
+    const baselineSamplesMs = ownLagSamples(ticksWithin(mainTicks, mainTicks[0]!, baselineEnd), stalls);
+    const baselineTrimmedMaxLagMs = trimmedMaxLag(baselineSamplesMs);
+    const effectiveLagThresholdMs = lagThreshold(baselineTrimmedMaxLagMs, postListenLagLimitMs);
+    const firstPostListen = mainTicks.findIndex((tick) => tick > listeningAt);
+    const postListenPoints = [listeningAt, ...mainTicks.slice(firstPostListen)];
+    const postListenCpuMs = mainCpuMs.slice(firstPostListen - 1);
+    const postListenRawSamplesMs = ownLagSamples(postListenPoints);
+    const postListenSamplesMs = ownLagSamples(postListenPoints, stalls);
     const postListenTrimmedMaxLagMs = trimmedMaxLag(postListenSamplesMs);
+    const postListenRawTrimmedMaxLagMs = trimmedMaxLag(postListenRawSamplesMs);
+    const sum = (samples: number[]) => samples.reduce((total, value) => total + value, 0);
+    const largest = (samples: number[]) =>
+      samples
+        .map((_, index) => index)
+        .sort((a, b) => samples[b]! - samples[a]!)
+        .slice(0, 3);
+    // cpuMs near lagMs means the main thread was computing; near 0 means it waited (I/O, page faults, the scheduler).
+    const longestGaps = [...new Set([...largest(postListenRawSamplesMs), ...largest(postListenSamplesMs)])].map(
+      (index) => ({
+        atMs: Math.round(postListenPoints[index]! - listeningAt),
+        rawMs: Math.round(postListenRawSamplesMs[index]!),
+        ownMs: Math.round(postListenSamplesMs[index]!),
+        cpuMs: Math.round(postListenCpuMs[index + 1]! - postListenCpuMs[index]!),
+      }),
+    );
     t.diagnostic(
       JSON.stringify({
         controllerMs,
         constructedMs,
         readyMs,
-        maxLagMs,
-        postListenMaxLagMs,
+        maxLagMs: Math.max(...ownLagSamples(mainTicks)),
+        postListenMaxLagMs: Math.max(...postListenRawSamplesMs),
         baselineTrimmedMaxLagMs,
         postListenTrimmedMaxLagMs,
+        postListenRawTrimmedMaxLagMs,
+        sharedWithControlMs: sum(postListenRawSamplesMs) - sum(postListenSamplesMs),
+        controlStallCount: stalls.filter(([, end]) => end > listeningAt).length,
         effectiveLagThresholdMs,
         baselineSampleCount: baselineSamplesMs.length,
         postListenSampleCount: postListenSamplesMs.length,
+        controlTickCount: controlTicks.length,
+        longestGaps,
         cpuSpeedFactor,
         postListenLagLimitMs,
-        observedMs: performance.now() - listeningAt,
+        observedMs,
       }),
     );
     assert.ok(readyMs < 3000, `first HTTP state took ${readyMs} ms`);
     assert.ok(
       postListenTrimmedMaxLagMs <= effectiveLagThresholdMs,
-      `trimmed maximum post-listen event loop delay ${postListenTrimmedMaxLagMs} ms exceeds ${effectiveLagThresholdMs} ms (baseline ${baselineTrimmedMaxLagMs} ms + 400 ms, absolute limit ${postListenLagLimitMs} ms, CPU factor ${cpuSpeedFactor})`,
+      `trimmed maximum post-listen main-thread-only event loop delay ${postListenTrimmedMaxLagMs} ms exceeds ${effectiveLagThresholdMs} ms (raw ${postListenRawTrimmedMaxLagMs} ms before removing stalls the control thread shared; baseline ${baselineTrimmedMaxLagMs} ms + 400 ms, absolute limit ${postListenLagLimitMs} ms, CPU factor ${cpuSpeedFactor}; longest gaps ${JSON.stringify(longestGaps)})`,
     );
   },
 );
