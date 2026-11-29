@@ -4,7 +4,9 @@ const CMD_UNSAFE = /[&|<>^%!"\r\n\0]/;
 export function windowsWrapperCommand(command: string, args: string[]): string {
   const parts = [command, ...args];
   if (parts.some((part) => CMD_UNSAFE.test(part))) throw new Error('unsafe-wrapper-argument');
-  return `"${parts.map((part) => `"${part}"`).join(' ')}"`;
+  // The wrapper's CLI gets these arguments verbatim (an npm shim's %*) and reads \" as a literal quote, so "D:\"
+  // arrived as D:" and swallowed the arguments after it; a trailing backslash is doubled inside the quotes.
+  return `"${parts.map((part, index) => `"${index ? part.replace(/(\\+)$/, '$1$1') : part}"`).join(' ')}"`;
 }
 /** Windows CommandLineToArgvW quoting. CMD wrappers retain the existing stricter validation. */
 export function commandLine(command: string, args: string[], systemRoot = 'C:\\Windows'): string {
