@@ -309,6 +309,7 @@ test(
     import { tmpdir } from 'node:os';
     import { join } from 'node:path';
     import { syncBuiltinESMExports } from 'node:module';
+    const posixModes = process.platform !== 'win32';
     Object.defineProperty(process, 'platform', { value: 'win32' });
     const originalSpawn = childProcess.spawn;
     const launches = [];
@@ -340,7 +341,8 @@ test(
       const file = /"--settings" "([^"]+)"/.exec(line)?.[1];
       assert.ok(file && file.startsWith(runTemp), line);
       assert.equal(readFileSync(file, 'utf8'), settings);
-      assert.equal(statSync(file).mode & 0o077, 0);
+      // Windows reports 0o666 for every file; there the per-user temp folder's ACL keeps it private.
+      if (posixModes) assert.equal(statSync(file).mode & 0o077, 0);
       assert.match(line, /"-p" "--settings" "[^"]+" "--model" "sonnet"/);
       const closed = once(child, 'close');
       child.stdin.end();

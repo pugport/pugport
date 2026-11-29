@@ -525,8 +525,9 @@ export async function spawnTarget(
 
 /**
  * cmd.exe cannot carry a quote, so a .cmd launch refused Claude's --settings JSON (claude.cmd from nvm-windows, Volta,
- * scoop or another npm prefix). Each value of `wrapperFileArguments` goes in a new owner-only file in the run's temp
- * folder and the flag names that file instead; `remove` deletes them once the process has exited.
+ * scoop or another npm prefix). Each value of `wrapperFileArguments` goes in a new private file (mode 0600, or the
+ * per-user temp folder's ACL on Windows) in the run's temp folder and the flag names that file instead; `remove`
+ * deletes them once the process has exited.
  */
 function argumentFiles(args: string[], options: TargetSpawnOptions) {
   const flags = options.wrapperFileArguments ?? [];
