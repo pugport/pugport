@@ -21,7 +21,16 @@ export type ProtectedRoots = {
 export function protectedRoots(host: Host = currentHost()): ProtectedRoots {
   const { path, env, home } = host;
   const inHome = (...names: string[]) => names.map((name) => path.join(home, name));
-  if (host.platform === 'win32')
+  if (host.platform === 'win32') {
+    // A work or school OneDrive is "OneDrive - <organization>", and OneDrive's folder backup moves the user's real
+    // Desktop, Documents, Pictures, Music and Videos into it; Windows names each OneDrive folder in these variables.
+    const oneDrive = [env.OneDrive, env.OneDriveConsumer, env.OneDriveCommercial].filter(
+      (folder): folder is string => !!folder && path.isAbsolute(folder),
+    );
+    const backedUp = oneDrive.flatMap((folder) => [
+      folder,
+      ...['Desktop', 'Documents', 'Pictures', 'Music', 'Videos'].map((name) => path.join(folder, name)),
+    ]);
     return {
       home,
       system: [
@@ -32,9 +41,15 @@ export function protectedRoots(host: Host = currentHost()): ProtectedRoots {
         path.join(home, 'AppData'),
       ],
       allowedInside: [path.join(home, 'AppData', 'Local', 'Temp')],
-      main: inHome('Desktop', 'Documents', 'Downloads', 'Pictures', 'Videos', 'Music', 'OneDrive'),
+      main: [
+        ...new Set([
+          ...inHome('Desktop', 'Documents', 'Downloads', 'Pictures', 'Videos', 'Music', 'OneDrive'),
+          ...backedUp,
+        ]),
+      ],
       systemNames: /[\\/](?:\$Recycle\.Bin|System Volume Information)(?:[\\/]|$)/i,
     };
+  }
   const keys = inHome('.ssh', '.gnupg', '.config', '.local');
   // The temporary folder in both spellings: macOS TMPDIR is /var/folders/…, really /private/var/folders/….
   const temporary = [host.tmpdir];
