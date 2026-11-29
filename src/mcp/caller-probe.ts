@@ -21,15 +21,15 @@ export type CallerProbeDependencies = {
 
 const envNames = ['WSL_DISTRO_NAME', 'WSL_INTEROP'];
 
-/** Windows argv quoting (backslashes before quotes); ps fallback uses shell-style quoting. */
-function splitCommand(command: string, windows: boolean): string[] {
+/** Windows argv quoting (backslashes before quotes). */
+function splitCommand(command: string): string[] {
   const args: string[] = [];
   let value = '',
     quote = '',
     started = false;
   for (let i = 0; i < command.length; i++) {
     const char = command[i];
-    if (windows && char === '\\') {
+    if (char === '\\') {
       let end = i;
       while (command[end] === '\\') end++;
       const count = end - i;
@@ -43,10 +43,7 @@ function splitCommand(command: string, windows: boolean): string[] {
         i = end - 1;
       }
       started = true;
-    } else if (!windows && char === '\\' && quote !== "'") {
-      value += command[++i] ?? '';
-      started = true;
-    } else if (char === '"' || (!windows && char === "'")) {
+    } else if (char === '"') {
       if (!quote) quote = char;
       else if (quote === char) quote = '';
       else value += char;
@@ -125,8 +122,13 @@ async function collect(deps: CallerProbeDependencies): Promise<CallerProbeInput>
     const text = await run('ps', ['-o', 'ppid=,command=', '-p', String(pid)]);
     const row = text && /^\s*(\d+)\s+([^\r\n]+)/.exec(text);
     if (!row) return undefined;
-    const argv = splitCommand(row[2], false);
-    return argv[0] ? { exe: argv[0], args: argv.slice(1), ppid: Number(row[1]) } : undefined;
+    // macOS ps joins argv with spaces and quotes nothing, so quote characters are literal. `comm`, printed as the
+    // last column so it is never cut, is argv[0] whole, keeping a program under ~/Library/Application Support in one
+    // piece. An argument that itself contains spaces still cannot be told apart from two arguments.
+    const line = row[2].trimEnd();
+    const comm = (await run('ps', ['-o', 'comm=', '-p', String(pid)]))?.replace(/[\r\n]+$/, '');
+    const exe = comm && (line === comm || line.startsWith(`${comm} `)) ? comm : line.split(/\s+/)[0];
+    return exe ? { exe, args: line.slice(exe.length).split(/\s+/).filter(Boolean), ppid: Number(row[1]) } : undefined;
   }
 
   const push = (entry: ProcessEntry) => {
@@ -147,7 +149,7 @@ async function collect(deps: CallerProbeDependencies): Promise<CallerProbeInput>
         const rows = JSON.parse(text);
         if (Array.isArray(rows))
           for (const row of rows.slice(0, 5)) {
-            const argv = splitCommand(typeof row.CommandLine === 'string' ? row.CommandLine : '', true);
+            const argv = splitCommand(typeof row.CommandLine === 'string' ? row.CommandLine : '');
             const exe = typeof row.ExecutablePath === 'string' ? row.ExecutablePath : argv[0];
             if (exe) push({ exe, args: argv.slice(1), ppid: Number(row.ParentProcessId) });
           }
