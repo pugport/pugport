@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { createCallerProbe, type CallerProbeDependencies } from '../src/mcp/caller-probe.ts';
+import { inferCaller } from '../src/shared/caller-signals.ts';
 
 function fixture(platform = 'win32') {
   const opened: string[] = [];
@@ -176,18 +177,55 @@ test('POSIX proc preserves argv and parent cwd, stops cycles, reads only allowed
   assert.ok(!f.opened.some((path) => /environ|auth|credentials|\.claude\.json/.test(path)));
 });
 
+/** macOS `ps`: `command=` is argv joined by spaces with nothing quoted; `comm=`, printed last, is argv[0] whole. */
+function macProcesses(f: ReturnType<typeof fixture>, rows: Record<number, { ppid: number; command: string[] }>) {
+  f.deps.run = async (file, args, timeout) => {
+    f.calls.push({ file, args, timeout });
+    const row = rows[Number(args.at(-1))];
+    if (file !== 'ps' || !row) throw new Error('no such process');
+    return args[1] === 'comm=' ? `${row.command[0]}\n` : `${String(row.ppid).padStart(5)} ${row.command.join(' ')}\n`;
+  };
+}
+
 test('macOS ps fallback and missing configs fail softly, default CODEX_HOME is used', async () => {
   const f = fixture('darwin');
   delete f.deps.env.CODEX_HOME;
-  f.deps.run = async (file, args, timeout) => {
-    f.calls.push({ file, args, timeout });
-    return ' 0 /opt/claude --add-dir "/project with spaces"';
-  };
+  macProcesses(f, { 100: { ppid: 0, command: ['/opt/claude', '--add-dir', '/project'] } });
   const result = await createCallerProbe(f.deps)();
-  assert.deepEqual(result.chain, [{ exe: '/opt/claude', args: ['--add-dir', '/project with spaces'] }]);
+  assert.deepEqual(result.chain, [{ exe: '/opt/claude', args: ['--add-dir', '/project'] }]);
   assert.deepEqual(f.calls[0].args, ['-o', 'ppid=,command=', '-p', '100']);
+  assert.deepEqual(f.calls[1].args, ['-o', 'comm=', '-p', '100']);
   assert.ok(f.opened.includes('/home/fixture/.codex/config.toml'));
   assert.equal(result.config, undefined);
+});
+
+test('macOS ps fallback keeps an executable path with spaces whole and reads quotes literally', async () => {
+  const f = fixture('darwin');
+  delete f.deps.env.PUGPORT_CALLER;
+  // Where the Claude desktop app keeps the Claude Code it starts.
+  const claude =
+    '/Users/fixture/Library/Application Support/Claude/claude-code/2.1.0/abc123/claude.app/Contents/MacOS/claude';
+  macProcesses(f, {
+    100: { ppid: 200, command: [claude, "fix the user's bug", '--permission-mode', 'plan', '--add-dir=/data'] },
+    200: { ppid: 300, command: ['/Applications/Claude.app/Contents/Helpers/disclaimer', '--', claude] },
+    300: { ppid: 1, command: ['/Applications/Claude.app/Contents/MacOS/Claude'] },
+  });
+  const result = await createCallerProbe(f.deps)();
+  assert.equal(result.chain[0]?.exe, claude);
+  assert.deepEqual(result.chain[0]?.args, [
+    'fix',
+    'the',
+    "user's",
+    'bug',
+    '--permission-mode',
+    'plan',
+    '--add-dir=/data',
+  ]);
+  assert.equal(result.chain[2]?.exe, '/Applications/Claude.app/Contents/MacOS/Claude');
+  const caller = inferCaller(result);
+  assert.equal(caller.client, 'claude');
+  assert.equal(caller.mode, 'read-only');
+  assert.ok(caller.roots.includes('/data'));
 });
 
 test('lookup failures and invalid PIDs never trigger broad process queries', async () => {
