@@ -2,9 +2,10 @@ import { isRetiredProvider } from '../../shared/provider-registry.ts';
 import { assertTestProcess } from '../platform/under-test.ts';
 import { spawn, type ChildProcessWithoutNullStreams } from '../platform/test-process.ts';
 import { spawnPosixTask, markPosixTaskCancelled, posixTaskExecutorPid } from '../platform/posix-task.ts';
+import { randomUUID } from 'node:crypto';
 import { access } from 'node:fs/promises';
-import { constants } from 'node:fs';
-import { homedir } from 'node:os';
+import { constants, rmSync, writeFileSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
 import { StringDecoder } from 'node:string_decoder';
 import { redactToolDiagnostic } from '../tool-diagnostics.ts';
 import { delimiter, isAbsolute, join, resolve } from 'node:path';
@@ -33,6 +34,8 @@ export type TargetSpawnOptions = {
   onSandboxFailure?: (reason: string, phase: 'startup' | 'runtime') => void;
   onSandboxSuccess?: () => void;
   signal?: AbortSignal;
+  /** Flags whose value a .cmd/.bat launch passes in a private file instead (see argumentFiles). */
+  wrapperFileArguments?: readonly string[];
 };
 type OwnedProcess = {
   wsl: boolean;
@@ -473,11 +476,13 @@ export async function spawnTarget(
       completeLaunch = resolveLaunch;
     });
     pendingMxc.add(pending);
+    let moved: ReturnType<typeof argumentFiles>;
     try {
+      moved = /\.(cmd|bat)$/i.test(command) ? argumentFiles(targetArgs, options) : undefined;
       const driver = await mxcExecution.spawn(
         {
           ...request,
-          command: commandLine(command, targetArgs, process.env.SystemRoot),
+          command: commandLine(command, moved?.args ?? targetArgs, process.env.SystemRoot),
           environment: { ...request.environment, ...options.env },
         },
         options.signal,
@@ -496,7 +501,9 @@ export async function spawnTarget(
         () => options.onSandboxSuccess?.(),
       ).asChildProcess();
       registerOwned(child, true);
+      if (moved) child.once('close', moved.remove);
     } catch (error) {
+      moved?.remove();
       assertSpawnAllowed();
       if (options.signal?.aborted) throw new Error('operation-cancelled');
       if ((error as NodeJS.ErrnoException)?.code !== 'sandbox-learning-unavailable')
@@ -516,12 +523,59 @@ export async function spawnTarget(
   return child;
 }
 
+/**
+ * cmd.exe cannot carry a quote, so a .cmd launch refused Claude's --settings JSON (claude.cmd from nvm-windows, Volta,
+ * scoop or another npm prefix). Each value of `wrapperFileArguments` goes in a new private file (mode 0600, or the
+ * per-user temp folder's ACL on Windows) in the run's temp folder and the flag names that file instead; `remove`
+ * deletes them once the process has exited.
+ */
+function argumentFiles(args: string[], options: TargetSpawnOptions) {
+  const flags = options.wrapperFileArguments ?? [];
+  if (!args.some((_, index) => index > 0 && flags.includes(args[index - 1]!))) return undefined;
+  const directory = options.runTemp ?? options.sandbox?.runTemp ?? tmpdir();
+  const files: string[] = [];
+  const remove = () => {
+    for (const file of files.splice(0))
+      try {
+        rmSync(file, { force: true });
+      } catch {
+        /* Left in the temporary folder. */
+      }
+  };
+  try {
+    const moved = args.map((value, index) => {
+      if (index === 0 || !flags.includes(args[index - 1]!)) return value;
+      const file = join(directory, `pugport-argument-${randomUUID()}.json`);
+      writeFileSync(file, value, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+      files.push(file);
+      return file;
+    });
+    return { args: moved, remove };
+  } catch (error) {
+    remove();
+    throw error;
+  }
+}
+
 function spawnOrdinary(command: string, args: string[], options: TargetSpawnOptions) {
   if (options.signal?.aborted) throw new Error('operation-cancelled');
   if (/\.(cmd|bat)$/i.test(command)) {
     if (process.platform !== 'win32') throw new Error('unsupported-runtime-wrapper');
     const cmd = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'cmd.exe');
-    return rawSpawn(cmd, ['/d', '/s', '/c', windowsWrapperCommand(command, args)], options, true);
+    const moved = argumentFiles(args, options);
+    try {
+      const child = rawSpawn(
+        cmd,
+        ['/d', '/s', '/c', windowsWrapperCommand(command, moved?.args ?? args)],
+        options,
+        true,
+      );
+      if (moved) child.once('close', moved.remove);
+      return child;
+    } catch (error) {
+      moved?.remove();
+      throw error;
+    }
   } else if (/\.ps1$/i.test(command)) {
     throw new Error('unsupported-runtime-wrapper');
   } else return rawSpawn(command, args, options);
