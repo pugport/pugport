@@ -296,3 +296,38 @@ test(
     assert.deepEqual(result, { spawnCalls: 0 });
   },
 );
+
+test(
+  'Windows: a timed-out capture stops the CLI tree, not only a .cmd wrapper around it',
+  { timeout: 20_000 },
+  async () => {
+    const result = await isolated(`
+    import assert from 'node:assert/strict';
+    import childProcess from 'node:child_process';
+    import { syncBuiltinESMExports } from 'node:module';
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+    const originalSpawn = childProcess.spawn;
+    const treeKills = [];
+    childProcess.spawn = (command, args, options) => {
+      if (String(command).endsWith('taskkill.exe')) {
+        treeKills.push(args);
+        // Stands in for taskkill /t /f: it stops the process it is given.
+        return originalSpawn(process.execPath, ['-e', 'process.kill(Number(process.argv[1]), "SIGKILL")', args[1]], options);
+      }
+      return originalSpawn(command, args, options);
+    };
+    syncBuiltinESMExports();
+    const { captureTarget, shutdownOwnedProcesses } = await import(${JSON.stringify(processModuleUrl)});
+    // A hung metadata command (cursor-agent status on a slow network): it ignores stdin EOF and never exits.
+    const target = { id: 'mock', provider: 'cursor', label: 'Mock', environment: 'native', enabled: true, command: process.execPath };
+    const args = ['-e', 'process.stdin.resume(); setInterval(() => {}, 1000)'];
+    await assert.rejects(captureTarget(target, args, { timeoutMs: 200 }), /runtime-timeout/);
+    // child.kill() alone ends a .cmd wrapper's cmd.exe and leaves its node.exe running; only taskkill /t reaches it.
+    assert.equal(treeKills.length, 1);
+    assert.deepEqual(treeKills[0].slice(2), ['/t', '/f']);
+    await shutdownOwnedProcesses();
+    process.stdout.write(JSON.stringify({ treeKills: treeKills.length }));
+  `);
+    assert.deepEqual(result, { treeKills: 1 });
+  },
+);
