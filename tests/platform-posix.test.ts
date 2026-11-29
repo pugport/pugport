@@ -247,6 +247,25 @@ test('macOS adds the login shell PATH once, after PATH and before the fixed fold
   assert.deepEqual(parseLoginShellPath('no marker here', mac), []);
 });
 
+test('macOS keeps the PATH a login shell printed when a job it started in the background holds the output open', () => {
+  // `(command &)` in ~/.zshrc: the shell prints PATH at once and exits, but the job keeps the pipe open, so
+  // execFileSync waits for the 3 s timeout and throws with the answer already in its stdout.
+  let calls = 0;
+  const mac = fakeHost('darwin', {
+    env: { SHELL: '/bin/zsh' },
+    runSync: () => {
+      calls++;
+      throw Object.assign(new Error('spawnSync /bin/zsh ETIMEDOUT'), {
+        code: 'ETIMEDOUT',
+        stdout: '__PUGPORT_PATH__/Users/fixture/.local/share/mise/shims:/usr/bin__PUGPORT_PATH__\n',
+      });
+    },
+  });
+  assert.deepEqual(loginShellPath(mac), ['/Users/fixture/.local/share/mise/shims', '/usr/bin']);
+  assert.deepEqual(loginShellPath(mac), ['/Users/fixture/.local/share/mise/shims', '/usr/bin']);
+  assert.equal(calls, 1);
+});
+
 test('a CLI also sees its own folder and the search folders after PATH, so `#!/usr/bin/env node` finds node', () => {
   const mac = fakeHost('darwin', { runSync: () => '' });
   const finder = { PATH: '/usr/bin:/bin:/usr/sbin:/sbin', HOME: '/Users/fixture' };

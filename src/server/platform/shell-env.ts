@@ -29,8 +29,11 @@ export function loginShellPath(host: Host = currentHost()): string[] {
       host.runSync(shell, ['-ilc', `printf '${marker}%s${marker}\\n' "$PATH"`], { timeout: 3000 }),
       host,
     );
-  } catch {
-    // A shell that fails or hangs only means the fixed fallback folders are searched.
+  } catch (error) {
+    // A job the startup files left in the background keeps the output open after the shell has printed PATH and
+    // exited, so the run times out with the answer already received. A shell that fails or hangs without printing it
+    // only means the fixed fallback folders are searched.
+    value = parseLoginShellPath(String((error as { stdout?: unknown } | undefined)?.stdout ?? ''), host);
   }
   cache.set(host, value);
   return value;
