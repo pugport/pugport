@@ -140,6 +140,25 @@ test('on macOS netstat names the caller, and lsof runs only when it cannot, one 
   assert.equal(lsofs, 2, 'a new lsof starts once the old one has exited');
 });
 
+test('the macOS lsof fallback avoids stat and readlink, which block on a dead network mount', async () => {
+  const calls: { file: string; args: string[] }[] = [];
+  const run = async (file: string, args: string[]) => {
+    calls.push({ file, args });
+    if (file === 'lsof') return 'p42\nn127.0.0.2:5000->127.0.0.1:4317\n';
+    return file === 'ps' ? '42 12\n12 7\n7 1\n' : '';
+  };
+  const options = { remotePort: 5000, localPort: 4317, remoteAddress: '127.0.0.2', platform: 'darwin' as const };
+  assert.equal(await executorCaller({ ...options, owns: (pid) => pid === 12, run, timeoutMs: 1000 }), true);
+  assert.deepEqual(calls.find((call) => call.file === 'lsof')?.args, [
+    '-b',
+    '-w',
+    '-nP',
+    '-iTCP',
+    '-sTCP:ESTABLISHED',
+    '-Fpn',
+  ]);
+});
+
 test('process output parsers select the peer direction and address, keeping every candidate', () => {
   const netstat =
     '\r\nActive Connections\r\n\r\n  Proto  Local Address          Foreign Address        State           PID\r\n' +

@@ -62,7 +62,7 @@
     "src/server/laya-runtime.ts": 1,
     "src/server/local-memory-bootstrap.ts": 1,
     "src/server/local-memory-cli.ts": 2,
-    "src/server/local-memory.ts": 4,
+    "src/server/local-memory.ts": 3,
     "src/server/local-tools.ts": 1,
     "src/server/main.ts": 2,
     "src/server/maintainer/github-app.ts": 1,

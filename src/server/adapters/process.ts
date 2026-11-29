@@ -771,7 +771,11 @@ export async function collectProcessOutput(
       else reject(new Error(diagnostic.code ?? 'runtime-process-closed'));
     };
     const timer = setTimeout(() => {
-      child.kill();
+      // POSIX: the close hook stops the rest of the process group. Windows has no group: killing a .cmd wrapper ends
+      // only cmd.exe and leaves its CLI running, and once the wrapper is gone taskkill /t can no longer reach it.
+      const state = owned.get(child);
+      if (state && !state.closed && !state.posixGroup && !state.mxc) void terminateProcess(child).catch(() => {});
+      else child.kill();
       finish(child.exitCode, new Error('runtime-timeout'));
     }, timeoutMs);
     const onData = (chunk: Buffer) => {
