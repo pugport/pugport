@@ -1,11 +1,18 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { EventEmitter } from 'node:events';
+import { join } from 'node:path';
+import { createInterface } from 'node:readline';
 import { PassThrough } from 'node:stream';
 import { spawn as nativeSpawn } from 'node:child_process';
 import { ensureGrokBotRunning } from '../src/server/external-agents/grok-desktop.ts';
 import { grokWindowAction, startGrokBot } from '../src/electron/grok-bot-launch.ts';
-import type { SpawnOptions, spawn } from '../src/server/platform/test-process.ts';
+import type {
+  ChildProcess,
+  ChildProcessWithoutNullStreams,
+  SpawnOptions,
+  spawn,
+} from '../src/server/platform/test-process.ts';
 import { currentHost, type Host } from '../src/server/platform/host.ts';
 import { fakeHost, fakeTree } from './helpers/fake-host.ts';
 import { electronModule } from './helpers/electron-harness.ts';
@@ -233,84 +240,256 @@ test('a similarly named process is not a newly launched Grok Bot', () => {
   );
 });
 
-test(
-  'hidden PowerShell adapter skips an exited process and uses fake window APIs to minimize and refocus once',
-  {
-    // On GitHub's Windows runners PowerShell stalls before its first snapshot (issue #54).
-    skip: process.platform !== 'win32' ? true : process.env.CI ? 'stalls on GitHub runners, see #54' : false,
-  },
-  async () => {
-    const executable = 'C:\\Synthetic\\Programs\\Grok Bot\\Grok Bot.exe';
-    const host = fakeHost('win32', { env: { LOCALAPPDATA: 'C:\\Synthetic' }, fs: fakeTree({ [executable]: 'file' }) });
-    let finished!: Promise<void>;
-    let calls = '';
-    await startGrokBot(
-      host,
-      ((command: string, args: readonly string[], options: SpawnOptions) => {
-        if (command === executable) {
-          const child = Object.assign(new EventEmitter(), { pid: 123, unref() {} });
-          queueMicrotask(() => child.emit('spawn'));
-          return child;
-        }
-        // A PowerShell class stands in for the native window class, so the test needs no C# compiler
-        // (Add-Type alone took over 10 s on CI runners).
-        const script = Buffer.from(args.at(-1)!, 'base64')
-          .toString('utf16le')
-          .replace(
-            /Add-Type @'[\s\S]*?'@/,
-            () => `class GrokWindow {
+/** A real window helper process: bounded waits, and on timeout a report of what it did so far. */
+class WatchedHelper {
+  readonly started = Date.now();
+  readonly lines: string[] = [];
+  readonly sent: string[] = [];
+  stderr = '';
+  exit?: string;
+  private closed = false;
+  private readonly changed = new EventEmitter();
+
+  constructor(readonly child: ChildProcessWithoutNullStreams) {
+    const changed = () => this.changed.emit('change');
+    createInterface({ input: child.stdout }).on('line', (line) => {
+      this.lines.push(line);
+      changed();
+    });
+    child.stderr.setEncoding('utf8').on('data', (text: string) => {
+      this.stderr = (this.stderr + text).slice(-4000);
+      changed();
+    });
+    child.once('exit', (code, signal) => {
+      this.exit = `exited with code ${code}, signal ${signal}`;
+      changed();
+    });
+    child.once('error', (error) => {
+      this.exit ??= `failed to run: ${error.message}`;
+      changed();
+    });
+    child.once('close', () => {
+      this.closed = true;
+      changed();
+    });
+    const write = child.stdin.write.bind(child.stdin) as (chunk: string) => boolean;
+    child.stdin.write = ((chunk: string) => {
+      this.sent.push(chunk.trim());
+      return write(chunk);
+    }) as typeof child.stdin.write;
+  }
+
+  report(heading: string) {
+    return [
+      `window helper: ${heading} (${Date.now() - this.started} ms after start)`,
+      `process ${this.child.pid ?? 'without pid'}: ${this.exit ?? 'still running'}`,
+      `stdout lines: ${this.lines.length}, last: ${this.lines.at(-1) ?? '(none)'}`,
+      `last action sent: ${this.sent.at(-1) ?? '(none)'}`,
+      `stderr: ${this.stderr.trim() || '(empty)'}`,
+    ].join('\n');
+  }
+
+  until(phase: string, ms: number, done: () => boolean) {
+    return new Promise<void>((resolve, reject) => {
+      const finish = (error?: Error) => {
+        clearTimeout(timer);
+        this.changed.off('change', check);
+        if (error) reject(error);
+        else resolve();
+      };
+      const check = () => {
+        if (done()) finish();
+        else if (this.closed) finish(new Error(this.report(`closed before ${phase}`)));
+      };
+      const timer = setTimeout(() => finish(new Error(this.report(`no ${phase} within ${ms} ms`))), ms);
+      this.changed.on('change', check);
+      check();
+    });
+  }
+
+  /** Ends the helper and anything it started, then releases the pipes, whether or not it finished. */
+  async stop() {
+    if (!this.exit && this.child.pid) {
+      if (process.platform === 'win32') {
+        // A process the helper started can keep its pipes open after the helper itself is gone.
+        const tree = nativeSpawn(
+          join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'taskkill.exe'),
+          ['/pid', String(this.child.pid), '/t', '/f'],
+          { windowsHide: true, stdio: 'ignore', timeout: 10_000 },
+        );
+        await new Promise((resolve) => tree.once('close', resolve).once('error', resolve));
+      }
+      this.child.kill('SIGKILL');
+      await this.until('exit after stop', 5_000, () => !!this.exit).catch(() => {});
+    }
+    this.child.stdin.destroy();
+    this.child.stdout.destroy();
+    this.child.stderr.destroy();
+  }
+}
+
+/** startGrokBot on a synthetic Windows host; `spawnHelper` starts the real window helper process. */
+async function launchWatchedHelper(
+  spawnHelper: (command: string, args: readonly string[], options: SpawnOptions) => ChildProcess,
+) {
+  const executable = 'C:\\Synthetic\\Programs\\Grok Bot\\Grok Bot.exe';
+  const host = fakeHost('win32', { env: { LOCALAPPDATA: 'C:\\Synthetic' }, fs: fakeTree({ [executable]: 'file' }) });
+  let helper: WatchedHelper | undefined;
+  let failure: unknown;
+  await startGrokBot(
+    host,
+    ((command: string, args: readonly string[], options: SpawnOptions) => {
+      if (command === executable) {
+        const child = Object.assign(new EventEmitter(), { pid: 123, unref() {} });
+        queueMicrotask(() => child.emit('spawn'));
+        return child;
+      }
+      try {
+        helper = new WatchedHelper(spawnHelper(command, args, options) as ChildProcessWithoutNullStreams);
+        return helper.child;
+      } catch (error) {
+        // startGrokBot swallows helper failures (best effort), which would hide a failed assertion here.
+        failure = error;
+        throw error;
+      }
+    }) as unknown as typeof spawn,
+    Buffer.from([200, 1, 0, 0]),
+  );
+  if (failure) throw failure;
+  assert.ok(helper, 'startGrokBot did not start the window helper');
+  return helper;
+}
+
+const standInHelper = `
+process.stderr.write('stand-in started\\n');
+console.log(JSON.stringify({ foreground: '456', foregroundPid: 456, processes: [{ pid: 123, name: 'Grok Bot', startedAt: Date.now(), window: '789' }] }));
+require('node:readline').createInterface({ input: process.stdin }).once('line', (line) => {
+  process.stderr.write('read ' + line + '\\n', () => process.argv[1] === 'stall' || process.exit(0));
+});`;
+
+for (const scenario of ['exits', 'stall'] as const)
+  test(`window helper watcher with a stand-in helper that ${scenario === 'exits' ? 'exits' : 'stalls'}: bounded wait, report and cleanup`, async () => {
+    const helper = await launchWatchedHelper(() =>
+      nativeSpawn(process.execPath, ['-e', standInHelper, scenario], { stdio: 'pipe' }),
+    );
+    try {
+      await helper.until('first window snapshot', 30_000, () => helper.lines.length > 0);
+      await helper.until('echo of the action', 30_000, () => /^read /m.test(helper.stderr));
+      assert.deepEqual(JSON.parse(helper.sent[0]), { window: '789', pid: 123, refocus: false });
+      if (scenario === 'exits') {
+        await helper.until('exit', 30_000, () => !!helper.exit);
+        assert.match(helper.exit!, /code 0,/);
+      } else
+        await assert.rejects(
+          helper.until('exit', 300, () => !!helper.exit),
+          (error: Error) => {
+            assert.match(error.message, /^window helper: no exit within 300 ms \(\d+ ms after start\)$/m);
+            assert.match(error.message, /^process \d+: still running$/m);
+            assert.match(error.message, /^stdout lines: 1, last: \{"foreground":"456"/m);
+            assert.match(error.message, /^last action sent: \{"window":"789","pid":123,"refocus":false\}$/m);
+            assert.match(error.message, /^stderr: stand-in started\r?\nread \{"window":"789"/m);
+            return true;
+          },
+        );
+    } finally {
+      await helper.stop();
+    }
+    assert.ok(helper.exit);
+    assert.ok(helper.child.stdin.destroyed && helper.child.stdout.destroyed && helper.child.stderr.destroyed);
+  });
+
+// A PowerShell class stands in for the native window class, so the test needs no C# compiler. The trace lines on stderr
+// show how far the script got when a run times out.
+function fakeWindowScript(script: string) {
+  const fake = script
+    .replace(
+      /^\$ErrorActionPreference = 'Stop'\r?\n/m,
+      (line) =>
+        `${line}[Console]::Error.WriteLine('trace=started interactive=' + [Environment]::UserInteractive + ' session=' + [Diagnostics.Process]::GetCurrentProcess().SessionId)\n`,
+    )
+    .replace(
+      /Add-Type @'[\s\S]*?'@/,
+      () => `class GrokWindow {
   static [bool] IsWindowVisible([IntPtr]$hwnd) { return $hwnd.ToInt64() -eq 789 }
   static [IntPtr] GetForegroundWindow() { return [IntPtr]::new(789) }
   static [uint32] GetWindowThreadProcessId([IntPtr]$hwnd, [ref]$processId) { $processId.Value = [uint32]123; return 1 }
   static [bool] ShowWindow([IntPtr]$hwnd, [int]$command) { [Console]::Error.WriteLine('minimize=' + $hwnd + ':' + $command); return $true }
   static [bool] SetForegroundWindow([IntPtr]$hwnd) { [Console]::Error.WriteLine('focus=' + $hwnd); return $true }
 }`,
-          )
-          .replace(
-            /  \$targets = .*\r?\n/,
-            `  $exited = [PSCustomObject]@{ Id = 999; ProcessName = 'Grok Bot'; MainWindowHandle = [IntPtr]::new(789) }
+    )
+    .replace(
+      /  \$targets = .*\r?\n/,
+      () => `  $exited = [PSCustomObject]@{ Id = 999; ProcessName = 'Grok Bot'; MainWindowHandle = [IntPtr]::new(789) }
   $exited | Add-Member -MemberType ScriptProperty -Name StartTime -Value { throw 'synthetic process exited' }
   $targets = @($exited, [PSCustomObject]@{ Id = 123; ProcessName = 'Grok Bot'; StartTime = [DateTime]::Now; MainWindowHandle = [IntPtr]::new(789) })
 `,
-          );
-        assert.doesNotMatch(script, /DllImport|user32|Get-Process/);
-        assert.equal(options.windowsHide, true);
-        const started = Date.now();
-        let snapshots = 0;
-        const child = nativeSpawn(command, [...args.slice(0, -1), Buffer.from(script, 'utf16le').toString('base64')], {
-          ...options,
-          stdio: ['pipe', 'pipe', 'pipe'],
-          timeout: 30_000,
-        });
-        child.stdout.on('data', () => snapshots++);
-        child.stderr.on('data', (data) => {
-          calls += data.toString();
-        });
-        finished = new Promise((resolve, reject) => {
-          child.once('error', reject);
-          child.once('close', (code) => {
-            if (code === 0) resolve();
-            // No stdout means PowerShell never reached the window loop; otherwise the loop stalled.
-            else
-              reject(
-                new Error(
-                  `fake PowerShell exited ${code} after ${Date.now() - started} ms, ${snapshots} stdout chunks: ${calls}`,
-                ),
-              );
-          });
-        });
-        return child;
-      }) as unknown as typeof spawn,
-      Buffer.from([200, 1, 0, 0]),
+    )
+    .replace(
+      /  \$line = \[Console\]::ReadLine\(\)\r?\n/,
+      (line) =>
+        `  [Console]::Error.WriteLine('trace=snapshot written')\n${line}  [Console]::Error.WriteLine('trace=read ' + $line)\n`,
     );
-    await finished;
-    assert.deepEqual(
-      calls
-        .trim()
-        .split(/\r?\n/)
-        .filter((line) => /^(minimize|focus)=/.test(line)),
-      ['minimize=789:7', 'focus=456'],
+  assert.doesNotMatch(fake, /DllImport|user32|Get-Process/);
+  assert.equal(fake.match(/trace=/g)?.length, 3);
+  return fake;
+}
+
+/** Session, CPU time and window title of a stuck helper: they tell a blocked PowerShell from a busy one. */
+function tasklistRow(pid: number) {
+  return new Promise<string>((resolve) => {
+    let output = '';
+    const tasklist = nativeSpawn(
+      join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'tasklist.exe'),
+      ['/v', '/fo', 'csv', '/fi', `PID eq ${pid}`],
+      { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], timeout: 10_000 },
     );
+    tasklist.stdout.setEncoding('utf8').on('data', (text: string) => (output += text));
+    tasklist.stderr.setEncoding('utf8').on('data', (text: string) => (output += text));
+    tasklist.once('error', (error) => resolve(`failed: ${error.message}`));
+    tasklist.once('close', (code) => resolve(output.trim() || `exited with code ${code} and no output`));
+  });
+}
+
+test(
+  'hidden PowerShell adapter skips an exited process and uses fake window APIs to minimize and refocus once',
+  { skip: process.platform !== 'win32', timeout: 120_000 },
+  async () => {
+    const helper = await launchWatchedHelper((command, args, options) => {
+      assert.equal(options.windowsHide, true);
+      assert.equal(options.timeout, 40_000);
+      assert.deepEqual(options.env, { LOCALAPPDATA: 'C:\\Synthetic' });
+      const script = fakeWindowScript(Buffer.from(args.at(-1)!, 'base64').toString('utf16le'));
+      return nativeSpawn(command, [...args.slice(0, -1), Buffer.from(script, 'utf16le').toString('base64')], {
+        ...options,
+        // The synthetic host has a single variable; the desktop app hands PowerShell its full environment.
+        env: process.env,
+        // stderr carries the fake window calls and the trace lines for a timeout report.
+        stdio: ['pipe', 'pipe', 'pipe'],
+        // Each phase below has its own limit, and a stuck helper must still be running when it is examined.
+        timeout: undefined,
+      });
+    });
+    try {
+      await helper
+        .until('first window snapshot', 30_000, () => helper.lines.length > 0)
+        .catch(async (error: Error) => {
+          if (helper.exit) throw error;
+          const state = await tasklistRow(helper.child.pid!);
+          // If PowerShell only runs the script once stdin closes, the second report shows it.
+          helper.child.stdin.end();
+          await helper.until('exit after stdin closed', 5_000, () => !!helper.exit).catch(() => {});
+          throw new Error([error.message, `tasklist: ${state}`, helper.report('5 s after closing stdin')].join('\n'));
+        });
+      await helper.until('exit', 10_000, () => !!helper.exit);
+      assert.match(helper.exit!, /code 0,/, helper.report('did not exit cleanly'));
+      assert.deepEqual(
+        helper.stderr.split(/\r?\n/).filter((line) => /^(minimize|focus)=/.test(line)),
+        ['minimize=789:7', 'focus=456'],
+        helper.report('unexpected window calls'),
+      );
+    } finally {
+      await helper.stop();
+    }
   },
 );
 
