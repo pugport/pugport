@@ -30,8 +30,11 @@ export type Host = {
   readonly fs: typeof fs;
   /** Runs a program without a shell (execFile); rejects on a non-zero exit, like `promisify(execFile)`. */
   run(file: string, args: readonly string[], options?: RunOptions): Promise<RunResult>;
-  /** The synchronous form, returning standard output. */
-  runSync(file: string, args: readonly string[], options?: RunOptions): string;
+  /**
+   * The synchronous form, returning standard output. With `discardOutput` the output goes nowhere and '' is returned,
+   * so the call ends when the program exits even if a child it left running would keep a pipe open.
+   */
+  runSync(file: string, args: readonly string[], options?: RunOptions & { discardOutput?: boolean }): string;
   freemem(): number;
   totalmem(): number;
   /** The POSIX user id, undefined on Windows. */
@@ -83,8 +86,12 @@ const machine: Host = {
   path,
   fs,
   run,
-  runSync: (file, args, options = {}) =>
-    childProcess.execFileSync(file, [...args], { ...options, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }),
+  runSync: (file, args, { discardOutput, ...options } = {}) =>
+    childProcess.execFileSync(file, [...args], {
+      ...options,
+      encoding: 'utf8',
+      stdio: ['ignore', discardOutput ? 'ignore' : 'pipe', 'ignore'],
+    }) ?? '',
   freemem: () => os.freemem(),
   totalmem: () => os.totalmem(),
   uid: () => process.getuid?.(),

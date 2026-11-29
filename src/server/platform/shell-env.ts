@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { currentHost, type Host } from './host.ts';
 
 const marker = '__PUGPORT_PATH__';
@@ -23,18 +24,32 @@ export function loginShellPath(host: Host = currentHost()): string[] {
   const configured = host.env.SHELL;
   const shell =
     configured && host.path.isAbsolute(configured) && !/[\0\r\n]/.test(configured) ? configured : '/bin/zsh';
-  let value: string[] = [];
+  // The shell writes PATH to a file and its output is discarded. A job its startup files leave in the background
+  // inherits that output, and waiting for a pipe the job holds open would last until the timeout. The file is named
+  // in the environment, so its path needs no quoting in any shell's syntax.
+  const file = host.path.join(host.tmpdir, `pugport-path-${randomUUID()}.txt`);
   try {
-    value = parseLoginShellPath(
-      host.runSync(shell, ['-ilc', `printf '${marker}%s${marker}\\n' "$PATH"`], { timeout: 3000 }),
-      host,
-    );
-  } catch (error) {
-    // A job the startup files left in the background keeps the output open after the shell has printed PATH and
-    // exited, so the run times out with the answer already received. A shell that fails or hangs without printing it
-    // only means the fixed fallback folders are searched.
-    value = parseLoginShellPath(String((error as { stdout?: unknown } | undefined)?.stdout ?? ''), host);
+    host.runSync(shell, ['-ilc', `printf '${marker}%s${marker}\\n' "$PATH" > "$PUGPORT_PATH_FILE"`], {
+      timeout: 3000,
+      env: { ...host.env, PUGPORT_PATH_FILE: file },
+      discardOutput: true,
+    });
+  } catch {
+    // A shell that wrote PATH and then hung still leaves the file; one that never wrote it only means the fixed
+    // fallback folders are searched.
   }
+  let written = '';
+  try {
+    written = host.fs.readFileSync(file, 'utf8');
+  } catch {
+    // Not written.
+  }
+  try {
+    host.fs.rmSync(file, { force: true });
+  } catch {
+    // The temporary folder is cleaned eventually.
+  }
+  const value = parseLoginShellPath(written, host);
   cache.set(host, value);
   return value;
 }

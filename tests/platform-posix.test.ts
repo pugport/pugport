@@ -1,5 +1,9 @@
 import { productionPaths } from './helpers/production-paths.ts';
 import assert from 'node:assert/strict';
+import * as fs from 'node:fs';
+import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import { bridgeWording, organizeToolsFor, recycleToolFor } from '../src/server/agent-bridge.ts';
 import { piWritableTools } from '../src/server/adapters/pi.ts';
@@ -9,7 +13,7 @@ import { defaultImageFolders } from '../src/server/image-search.ts';
 import { requireDirectExecutable } from '../src/server/native-accounts.ts';
 import { appDirs, parseUserDirs, userFolders } from '../src/server/platform/dirs.ts';
 import { cliEnvironment, findExecutable, isDirectExecutable, searchDirs } from '../src/server/platform/executables.ts';
-import { capabilities } from '../src/server/platform/host.ts';
+import { capabilities, type RunOptions } from '../src/server/platform/host.ts';
 import { protectedInside, protectionKey } from '../src/server/platform/protected-roots.ts';
 import { restrictDirectory, restrictFile } from '../src/server/platform/secure-file.ts';
 import {
@@ -213,20 +217,41 @@ test('macOS and Linux search Homebrew, npm, volta, bun, the newest nvm and snap 
   ]);
 });
 
-test('macOS adds the login shell PATH once, after PATH and before the fixed folders', () => {
-  const calls: { file: string; args: readonly string[] }[] = [];
-  const mac = fakeHost('darwin', {
+/** A fake macOS host whose login shell writes `text` to the file it is given, the way the real one is asked to. */
+function macShellHost(text: string | undefined, after: () => void = () => {}) {
+  const folder = mkdtempSync(join(tmpdir(), 'pugport-login-shell-'));
+  const calls: { file: string; args: readonly string[]; options?: RunOptions & { discardOutput?: boolean } }[] = [];
+  const host = fakeHost('darwin', {
     env: { SHELL: '/bin/zsh', PATH: '/usr/bin:/bin' },
-    runSync: (file, args) => {
-      calls.push({ file, args });
-      return 'Last login: today\n__PUGPORT_PATH__/opt/homebrew/bin:/Users/fixture/.cargo/bin:relative:/usr/bin__PUGPORT_PATH__\n';
+    tmpdir: folder,
+    fs,
+    runSync: (file, args, options) => {
+      calls.push({ file, args, options });
+      if (text !== undefined) fs.writeFileSync(options!.env!.PUGPORT_PATH_FILE!, text);
+      after();
+      return '';
     },
   });
+  return { host, calls, folder };
+}
+
+test('macOS adds the login shell PATH once, after PATH and before the fixed folders', () => {
+  const {
+    host: mac,
+    calls,
+    folder,
+  } = macShellHost('__PUGPORT_PATH__/opt/homebrew/bin:/Users/fixture/.cargo/bin:relative:/usr/bin__PUGPORT_PATH__\n');
   assert.deepEqual(loginShellPath(mac), ['/opt/homebrew/bin', '/Users/fixture/.cargo/bin', '/usr/bin']);
   assert.deepEqual(loginShellPath(mac), ['/opt/homebrew/bin', '/Users/fixture/.cargo/bin', '/usr/bin']);
   assert.equal(calls.length, 1, 'asked once per process');
   assert.equal(calls[0]!.file, '/bin/zsh');
   assert.equal(calls[0]!.args[0], '-ilc');
+  assert.match(calls[0]!.args[1]!, /> "\$PUGPORT_PATH_FILE"$/);
+  // Nothing the shell or a job it leaves running prints is waited for: the call ends when the shell exits.
+  assert.equal(calls[0]!.options?.discardOutput, true);
+  assert.equal(calls[0]!.options?.env?.PATH, '/usr/bin:/bin');
+  assert.deepEqual(readdirSync(folder), [], 'the PATH file is removed');
+  rmSync(folder, { recursive: true, force: true });
   assert.ok(searchDirs(mac).indexOf('/Users/fixture/.cargo/bin') < searchDirs(mac).indexOf('/usr/local/bin'));
   const failing = fakeHost('darwin', {
     env: { SHELL: 'zsh' },
@@ -247,23 +272,20 @@ test('macOS adds the login shell PATH once, after PATH and before the fixed fold
   assert.deepEqual(parseLoginShellPath('no marker here', mac), []);
 });
 
-test('macOS keeps the PATH a login shell printed when a job it started in the background holds the output open', () => {
-  // `(command &)` in ~/.zshrc: the shell prints PATH at once and exits, but the job keeps the pipe open, so
-  // execFileSync waits for the 3 s timeout and throws with the answer already in its stdout.
-  let calls = 0;
-  const mac = fakeHost('darwin', {
-    env: { SHELL: '/bin/zsh' },
-    runSync: () => {
-      calls++;
-      throw Object.assign(new Error('spawnSync /bin/zsh ETIMEDOUT'), {
-        code: 'ETIMEDOUT',
-        stdout: '__PUGPORT_PATH__/Users/fixture/.local/share/mise/shims:/usr/bin__PUGPORT_PATH__\n',
-      });
-    },
+test('macOS keeps the PATH a login shell wrote even when the run then times out', () => {
+  // The shell writes PATH and then hangs or is killed at the 3 s limit: what it wrote is still used.
+  const {
+    host: mac,
+    calls,
+    folder,
+  } = macShellHost('__PUGPORT_PATH__/Users/fixture/.local/share/mise/shims:/usr/bin__PUGPORT_PATH__\n', () => {
+    throw Object.assign(new Error('spawnSync /bin/zsh ETIMEDOUT'), { code: 'ETIMEDOUT' });
   });
   assert.deepEqual(loginShellPath(mac), ['/Users/fixture/.local/share/mise/shims', '/usr/bin']);
   assert.deepEqual(loginShellPath(mac), ['/Users/fixture/.local/share/mise/shims', '/usr/bin']);
-  assert.equal(calls, 1);
+  assert.equal(calls.length, 1);
+  assert.deepEqual(readdirSync(folder), []);
+  rmSync(folder, { recursive: true, force: true });
 });
 
 test('a CLI also sees its own folder and the search folders after PATH, so `#!/usr/bin/env node` finds node', () => {
