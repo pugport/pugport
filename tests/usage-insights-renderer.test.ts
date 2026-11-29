@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { promisify } from 'node:util';
@@ -13,10 +14,11 @@ import { spendFixture } from './helpers/spend-fixture.ts';
 test(
   'Spend ledger: hidden light/dark screenshots, filters, paging and trace actions',
   { timeout: 180000 },
-  async () => {
+  async (t) => {
     const output = resolve('.design/context-insight/impl-spend');
     await mkdir(output, { recursive: true });
-    const directory = await mkdtemp(join(process.env.TEMP ?? output, 'spend-renderer-'));
+    const directory = await mkdtemp(join(tmpdir(), 'spend-renderer-'));
+    t.after(() => rm(directory, { recursive: true, force: true, maxRetries: 5 }).catch(() => {}));
     await buildRenderer({
       absWorkingDir: process.cwd(),
       entryPoints: [resolve('tests/helpers/spend-renderer.tsx')],
