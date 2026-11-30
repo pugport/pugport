@@ -152,7 +152,7 @@ window.renderFixture();`,
       assert.equal(await evaluate('new Set(window.fixture.messages.map(message=>message.createdAt)).size'), 1);
       assert.equal(await evaluate("document.querySelectorAll('.message-day').length"), 1);
       await update(
-        `const date=new Date();date.setDate(date.getDate()-1);window.fixture.messages[0].createdAt=date.toISOString();`,
+        `const date=new Date(window.fixture.messages[1].createdAt);date.setDate(date.getDate()-1);window.fixture.messages[0].createdAt=date.toISOString();`,
       );
       assert.equal(await evaluate("document.querySelectorAll('.message-day').length"), 2);
       await update(`window.fixture.messages[0].createdAt=window.fixture.messages[1].createdAt;`);
