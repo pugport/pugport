@@ -37,6 +37,11 @@ const codeArtifact =
   /\b(?:svg|css|html|react|component|canvas|matplotlib|plotly|d3|code|script|function|class|chart\.js)\b|代码|组件|脚本|图表|流程图|架构图|示意图/iu;
 const zhNoun =
   '(?:图|图片|图像|插画|插图|海报|头像|图标|logo|壁纸|封面|照片|表情包|贴纸|漫画|素描|水彩|油画|banner|横幅|商标)';
+// Text about a picture (海报的配色建议, 写一段生成猫咪图片的提示词) is a writing task, not a drawing.
+const textAbout = new RegExp(
+  `^(?:请|麻烦)?(?:帮我|给我|替我)?(?:写|起个?名|列出?|编写|润色)|${zhNoun}的(?:配色|文案|思路|创意|建议|方案|点子|灵感|提示词|描述|标题|排版|尺寸)|^(?:please\\s+)?(?:write|suggest|brainstorm|list)\\b`,
+  'iu',
+);
 const createZh = new RegExp(
   [
     // 画一张猫 / 帮我画只狐狸 / 请绘制… : 画 needs no noun, but must start the request.
@@ -70,8 +75,9 @@ const usable = (inference: IntentInput['inference']): LayaChoices | undefined =>
     : undefined;
 
 /**
- * Laya's media_output decides. Only when Laya gave no judgment does a deliberately narrow grammar recognise an
- * explicit request; anything ambiguous stays with ordinary routing. Questions about a picture never draw one.
+ * Laya's image judgments decide. When Laya gave none, or judged no image output, a deliberately narrow grammar still
+ * recognises an explicit request; anything ambiguous stays with ordinary routing. Questions about a picture never
+ * draw one.
  */
 export function imageIntent(input: IntentInput): ImageIntent | undefined {
   const judged = judgeImageIntent(input);
@@ -119,15 +125,23 @@ function judgeImageIntent(input: IntentInput): ImageIntent | undefined {
             source: 'laya',
             reason: 'Laya judged the request edits an image, but there is none to edit; drawing a new one.',
           };
-    return;
   }
-  if (howTo.test(text) || codeArtifact.test(text)) return;
+  // Laya judged 「画一只戴墨镜的柯基」 as no image output; an explicit request still draws
+  // (docs/decisions/2026-11-29-explicit-drawing-requests.md).
+  if (howTo.test(text) || codeArtifact.test(text) || textAbout.test(text)) return;
   if (createZh.test(text) || createEn.test(text)) {
     const changesAttached = input.attachedImage && /这张|这幅|照着|参考|\b(?:this|the\s+attached|my)\b/iu.test(text);
     return changesAttached
       ? { kind: 'edit', source: 'rules', reason: 'Explicit request to redraw the attached image.' }
-      : { kind: 'create', source: 'rules', reason: 'Explicit request for a new image; Laya gave no judgment.' };
+      : {
+          kind: 'create',
+          source: 'rules',
+          reason: choices
+            ? 'Explicit request for a new image, though Laya judged no image output.'
+            : 'Explicit request for a new image; Laya gave no judgment.',
+        };
   }
+  if (choices) return;
   const followUp = input.lastImage && input.lastImageIsLatestReply && text.length <= 120;
   if (followUp && (editZh.test(text) || editEn.test(text)))
     return { kind: 'edit', source: 'rules', reason: 'Short change request right after a generated image.' };

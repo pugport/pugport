@@ -47,13 +47,16 @@ after(async () => {
 
 // ---------------------------------------------------------------- intent
 
-const choices = (media_output: LayaChoices['media_output']): LayaInference => ({
+const choices = (
+  media_output: LayaChoices['media_output'],
+  task_type: LayaChoices['task_type'] = 'media',
+): LayaInference => ({
   status: 'ok',
   reason: 'accepted',
   modelVersion: 'pugport-laya-v4',
   latencyMs: 40,
   choices: {
-    task_type: 'media',
+    task_type,
     difficulty: 'simple',
     web_search: 'no',
     input_modality: 'text',
@@ -83,8 +86,27 @@ test('Laya media_output decides image intent, including an edit of the last gene
     imageIntent({ message: 'Make it brighter', inference: choices('image_edit'), lastImage: false })?.kind,
     'create',
   );
-  // Laya's judgment stands: a clear phrase it judged as no image output stays with ordinary routing.
-  assert.equal(imageIntent({ message: '画一张猫', inference: choices('none'), lastImage: false }), undefined);
+  // An explicit drawing request still draws when Laya judged no image output (2026-11-29 decision).
+  for (const task of ['media', 'conversation', 'writing', 'unclear'] as const)
+    for (const message of ['画一张猫', '画一只戴墨镜的柯基，简单卡通风格', 'Draw a fox wearing sunglasses']) {
+      const judged = imageIntent({ message, inference: choices('none', task), lastImage: false });
+      assert.deepEqual([judged?.kind, judged?.source], ['create', 'rules'], `${task}: ${message}`);
+      assert.match(judged!.reason, /Laya judged no image output/);
+    }
+  // Without an explicit request, or for words about a picture, Laya's judgment stands.
+  for (const message of [
+    '怎么画一只猫',
+    '画一张流程图',
+    'a cat wearing sunglasses',
+    '帮我做一下海报的配色建议',
+    '写一段生成猫咪图片的提示词',
+  ])
+    assert.equal(imageIntent({ message, inference: choices('none'), lastImage: false }), undefined, message);
+  assert.equal(
+    imageIntent({ message: '亮一点', inference: choices('none'), lastImage: true, lastImageIsLatestReply: true }),
+    undefined,
+    'short follow-up edits still need Laya or no judgment at all',
+  );
   // A vision question is never drawn, even if a judgment says otherwise.
   assert.equal(
     imageIntent({ message: '这张图里是什么？', inference: choices('image_create'), lastImage: true }),
@@ -143,6 +165,11 @@ test('without a Laya judgment, regression phrases in Chinese and English follow 
     'Create an SVG logo in code',
     'Make the tests pass',
     'Summarize the attached photos',
+    '帮我做一下海报的配色建议',
+    '写一段生成猫咪图片的提示词',
+    '给这张海报起个名字',
+    'Write a prompt that generates an image of a cat',
+    'Suggest poster ideas for a jazz night',
   ];
   for (const message of negative)
     assert.equal(imageIntent({ message, inference: unavailable, lastImage: false }), undefined, message);
