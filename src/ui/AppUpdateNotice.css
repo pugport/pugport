@@ -51,7 +51,18 @@
   background: var(--accent, #6b7cff);
   transition: width 0.2s ease;
 }
-.settings-row-status .app-update-notes {
+.app-update-settings-status {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  margin-top: 4px;
+  color: var(--text);
+}
+.app-update-settings-status.danger {
+  color: var(--danger, #c54b45);
+}
+.app-update-settings-status .app-update-notes {
+  white-space: nowrap;
   color: var(--accent-text);
   text-decoration: underline;
   text-underline-offset: 3px;

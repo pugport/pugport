@@ -213,7 +213,9 @@ test('settings check on demand with automatic checks off and show each result in
     onEnabled: (value: boolean) => switches.push(value),
   };
   let tree = harness.render('AppUpdateSettings', props);
+  const status = () => findNode(tree.props.description, (n) => n.props?.role === 'status');
   assert.match(text(tree), /自动检查更新当前版本 0\.0\.40。开启后每 6 小时检查一次新版本。/);
+  assert.equal(status(), undefined);
   const check = () => findNode(tree, (n) => n.type === 'button' && n.props.className === 'button secondary')!;
   assert.equal(text(check()), '检查更新');
   check().props.onClick();
@@ -223,21 +225,22 @@ test('settings check on demand with automatic checks off and show each result in
   await nextTurn();
   tree = harness.render('AppUpdateSettings', props);
   assert.equal(JSON.stringify(requests), JSON.stringify([['/api/app-update/check', {}, 'POST']]));
-  assert.equal(text(tree.props.status), '当前已是最新版本。');
+  assert.equal(text(status()), '当前已是最新版本。');
   assert.equal(check().props.disabled, false);
   answer = Promise.reject(new Error('offline'));
   check().props.onClick();
   await nextTurn();
   tree = harness.render('AppUpdateSettings', props);
-  assert.equal(text(tree.props.status), '检查更新失败，请稍后重试。');
-  assert.equal(tree.props.tone, 'danger');
+  assert.equal(text(status()), '检查更新失败，请稍后重试。');
+  assert.match(status()!.props.className, /\bdanger\b/);
   answer = { status: 'available', version: '0.0.41' };
   check().props.onClick();
   await nextTurn();
   const update = { version: '0.0.41', url: notes('0.0.41') };
   tree = harness.render('AppUpdateSettings', { ...props, update });
-  assert.match(text(tree.props.status), /PugPort 0\.0\.41 已可用更新说明/);
-  assert.equal(findNode(tree.props.status, (n) => n.type === 'a')?.props.href, notes('0.0.41'));
+  assert.match(text(status()), /PugPort 0\.0\.41 已可用更新说明/);
+  assert.doesNotMatch(status()!.props.className, /\bdanger\b/);
+  assert.equal(findNode(status(), (n) => n.type === 'a')?.props.href, notes('0.0.41'));
   const download = findNode(tree, (n) => n.type === 'a' && n.props.className === 'button secondary')!;
   assert.equal(text(download), '下载新版本');
   findNode(tree, (n) => n.type === 'input' && n.props['aria-label'] === '自动检查更新')!.props.onChange({

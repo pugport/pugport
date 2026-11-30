@@ -412,16 +412,20 @@ export function AppUpdateSettings({
   return (
     <SettingsRow
       title="自动检查更新"
-      description={`当前版本 ${version}。开启后每 6 小时检查一次新版本。`}
-      status={
-        status && (
-          <>
-            <span>{status}</span>
-            {update && step && step.kind !== 'none' && notesLink(update.version)}
-          </>
-        )
+      description={
+        <>
+          {`当前版本 ${version}。开启后每 6 小时检查一次新版本。`}
+          {status && (
+            <span
+              className={`app-update-settings-status${!step && check.result?.status === 'error' ? ' danger' : ''}`}
+              role="status"
+            >
+              <span>{status}</span>
+              {update && step && step.kind !== 'none' && notesLink(update.version)}
+            </span>
+          )}
+        </>
       }
-      tone={!step && check.result?.status === 'error' ? 'danger' : undefined}
       control={
         <>
           {action}
