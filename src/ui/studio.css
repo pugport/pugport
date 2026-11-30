@@ -1651,6 +1651,8 @@ kbd {
 .conversation-workspace {
   flex: 1;
   min-height: 0;
+  /* The mod body wrapper (display: contents) keeps `.conversation-with-side-chat > section` from reaching this. */
+  min-width: 0;
   display: flex;
   flex-direction: column;
   position: relative;
