@@ -59,3 +59,7 @@ export const APP_UPDATE_STATUS_CHANNEL = 'combo-runner:app-update-status';
 /** Windows native updater: the downloaded update (invoke to read, main to renderer when it changes). */
 export const APP_UPDATE_STATE_CHANNEL = 'pugport:app-update-state';
 export const APP_UPDATE_RESTART_CHANNEL = 'pugport:app-update-restart';
+/** Invoke: a check the user started; answers only where the Windows native updater runs. */
+export const APP_UPDATE_CHECK_CHANNEL = 'pugport:app-update-check';
+/** Main to renderer: the menu asked the page to check for updates. */
+export const APP_UPDATE_CHECK_REQUEST_CHANNEL = 'pugport:app-update-check-request';

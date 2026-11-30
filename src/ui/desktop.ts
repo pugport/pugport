@@ -9,7 +9,7 @@ import type { DiagnosticInput } from '../shared/diagnostics';
 import { redactDiagnosticText } from '../shared/diagnostics';
 import type { CrashRecord } from '../electron/crash-record';
 import { copyDiagnosticInfo } from './diagnostics';
-import type { MacUpdateStatus } from '../shared/app-update';
+import type { AppUpdateCheckResult, MacUpdateStatus } from '../shared/app-update';
 
 export function backendStateNotice(
   state: BackendWindowState,
@@ -145,6 +145,9 @@ export type ComboRunnerDesktop = {
   onSelectConversation?(listener: (id: string, runId?: string) => void): () => void;
   onAppUpdate?(listener: (update: AppState['appUpdate']) => void): () => void;
   restartToUpdate?(): Promise<void>;
+  /** A check the user started; undefined where no native updater runs (the backend checks instead). */
+  checkForUpdates?(): Promise<AppUpdateCheckResult | undefined>;
+  onCheckForUpdates?(listener: () => void): () => void;
   onBackendState?(listener: (state: BackendWindowState) => void): () => void;
   /** Answers desktop questions in the app; unsubscribe marks this renderer unavailable. */
   onConfirmation?(listener: (options: Confirmation) => Promise<boolean>): () => void;

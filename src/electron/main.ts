@@ -1,5 +1,10 @@
 import { AppUpdater, nativeUpdatesEnabled, WINDOWS_UPDATE_FEED } from './app-updater.ts';
-import { APP_UPDATE_STATE_CHANNEL, APP_UPDATE_RESTART_CHANNEL } from './channels.ts';
+import {
+  APP_UPDATE_CHECK_CHANNEL,
+  APP_UPDATE_CHECK_REQUEST_CHANNEL,
+  APP_UPDATE_RESTART_CHANNEL,
+  APP_UPDATE_STATE_CHANNEL,
+} from './channels.ts';
 import { isAppMainFrame } from './mod-frame-guard.ts';
 import {
   app,
@@ -190,6 +195,18 @@ async function reportProblem(): Promise<boolean> {
   return (reportDialogInFlight ??= showReportDialog(window).finally(() => {
     reportDialogInFlight = undefined;
   }));
+}
+/** The menu's check: the page runs it so the result shows where the update button lives. */
+function requestUpdateCheck() {
+  const window = desktop?.window;
+  if (!window || window.isDestroyed()) return;
+  desktop?.show();
+  try {
+    if (new URL(window.webContents.mainFrame.url).origin === origin)
+      window.webContents.send(APP_UPDATE_CHECK_REQUEST_CHANNEL);
+  } catch {
+    /* The start-up or error screen has no update controls. */
+  }
 }
 async function showReportDialog(window: BrowserWindow): Promise<boolean> {
   const report = reportIssue(await diagnosticInfo());
@@ -400,6 +417,7 @@ else {
         dataDir,
         diagnosticInfo,
         reportProblem,
+        checkForUpdates: requestUpdateCheck,
         takeCrashRecord: () => previousCrash,
         clearCrashRecord: () => {
           if (previousCrash) crashes?.clear(previousCrash);
@@ -484,6 +502,9 @@ else {
       ipcMain.handle(APP_UPDATE_RESTART_CHANNEL, (event) => {
         if (trustedUpdaterSender(event)) return appUpdater?.restart();
       });
+      ipcMain.handle(APP_UPDATE_CHECK_CHANNEL, (event) =>
+        trustedUpdaterSender(event) ? appUpdater?.checkNow() : undefined,
+      );
       // Mac only: one-click update. Elsewhere no handler exists and the page keeps the plain notice.
       const updateFeed = smokeDirectory ? undefined : macUpdateFeed({ packaged: app.isPackaged, env: process.env });
       if (updateFeed) {

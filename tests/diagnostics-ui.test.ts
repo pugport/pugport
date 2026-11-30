@@ -56,9 +56,10 @@ test('About copies diagnostics only on click and update switch uses existing set
   assert.equal(copied.length, 1);
   assert.doesNotMatch(copied[0]!, /private|dataDir/);
   assert.equal(notices[0].message, '已复制，未发送任何信息。');
-  const toggle = findNode(tree, (node) => node.type === 'input' && node.props['aria-label'] === '检查新版本')!;
-  assert.equal(toggle.props.checked, true);
-  toggle.props.onChange({ target: { checked: false } });
+  const updates = findNode(tree, (node) => typeof node.props?.onEnabled === 'function')!;
+  assert.equal(updates.props.enabled, true);
+  assert.equal(updates.props.version, '0.0.34');
+  updates.props.onEnabled(false);
   assert.deepEqual(settings, [false]);
   h.unmount();
 });

@@ -87,6 +87,7 @@ type Options = {
   dataDir: string;
   diagnosticInfo: () => Promise<DiagnosticInput>;
   reportProblem: () => Promise<boolean | void>;
+  checkForUpdates?: () => void;
   takeCrashRecord: () => CrashRecord | undefined;
   clearCrashRecord?: () => void;
   preload: string;
@@ -335,6 +336,7 @@ export function createDesktopShell(options: Options) {
         open: show,
         quit: () => void requestQuit(),
         reportProblem: () => void options.reportProblem(),
+        checkForUpdates: options.checkForUpdates,
         onActivity: (data) => activity.update(data),
         blackout: blackout?.toggle,
         awake,
@@ -351,6 +353,9 @@ export function createDesktopShell(options: Options) {
             ...(process.platform === 'darwin'
               ? ([
                   { type: 'separator' },
+                  ...(options.checkForUpdates
+                    ? ([{ label: t('检查更新…'), click: options.checkForUpdates }, { type: 'separator' }] as const)
+                    : []),
                   { role: 'hide' },
                   { role: 'hideOthers' },
                   { role: 'unhide' },

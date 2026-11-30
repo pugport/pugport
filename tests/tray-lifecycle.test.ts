@@ -24,6 +24,7 @@ async function fixture(
     state?: ReturnType<typeof createPowerState>;
     awake?: ReturnType<typeof createKeepAwake>;
     blackout?: () => void;
+    checkForUpdates?: () => void;
   } = {},
 ) {
   let saved = { keepAwake: false, blackout: false };
@@ -651,7 +652,8 @@ test('local background work gets its own title, activity callback and sleep bloc
 test('tray menu has only the requested entries, combined status and optional blackout', async () => {
   let running = 2,
     localRunning = 3,
-    blackouts = 0;
+    blackouts = 0,
+    checks = 0;
   const f = await fixture(
     async () => ({
       ok: true,
@@ -668,14 +670,19 @@ test('tray menu has only the requested entries, combined status and optional bla
       blackout: () => {
         blackouts++;
       },
+      checkForUpdates: () => {
+        checks++;
+      },
     },
   );
   try {
     await nextTurn();
     assert.deepEqual(
       Array.from(f.menu(), (item) => item.label ?? item.type),
-      ['打开 PugPort', '5 个任务运行中', 'separator', '立即黑屏', '不休眠', 'separator', '退出 PugPort'],
+      ['打开 PugPort', '5 个任务运行中', 'separator', '立即黑屏', '不休眠', 'separator', '检查更新…', '退出 PugPort'],
     );
+    f.menu()[6]!.click!({ checked: false });
+    assert.equal(checks, 1);
     assert.equal(f.menu()[1]!.enabled, false);
     assert.equal(f.menu()[4]!.type, 'checkbox');
     f.menu()[3]!.click!({ checked: false });

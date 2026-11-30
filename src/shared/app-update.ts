@@ -1,3 +1,5 @@
+import { GITHUB_REPO_URL } from './identity.ts';
+
 /**
  * Mac one-click update: the release feed and the key its manifests are signed with. The release scripts write the
  * same layout: `<root>/mac/<arch>/latest.json` plus `latest.json.sig`, a base64 Ed25519 signature of the exact bytes.
@@ -39,3 +41,8 @@ export function isNewerVersion(next: string, current: string): boolean {
   const differing = a.findIndex((part, index) => part !== b[index]);
   return differing >= 0 && a[differing]! > b[differing]!;
 }
+
+export type AppUpdateCheckResult =
+  { status: 'available'; version: string } | { status: 'latest' } | { status: 'error' };
+
+export const releaseNotesUrl = (version: string) => `${GITHUB_REPO_URL}/releases/tag/v${version}`;

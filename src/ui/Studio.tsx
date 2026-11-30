@@ -143,7 +143,7 @@ import {
 } from './DesktopFeatures';
 import { TaskQueue } from './TaskQueue';
 import { backendStateNotice, crashNotice, desktopBridge } from './desktop';
-import { AppUpdateNotice } from './AppUpdateNotice';
+import { AppUpdateNotice, AppUpdatePill, useUpdateCheckRequests } from './AppUpdateNotice';
 import { StartChecklistAccountsContext, StartChecklistVisibilityContext } from './StartChecklist';
 import { Logo } from './Logo';
 import { hasSideChatDrafts, mainConversations } from './side-chat';
@@ -660,6 +660,7 @@ export default function Studio() {
     if (timer.current) clearTimeout(timer.current);
     if (value.tone !== 'error') timer.current = setTimeout(() => setNotice(null), 6500);
   }, []);
+  useUpdateCheckRequests(api, notify);
   useEffect(() => {
     const tick = setInterval(() => setNow(Date.now()), 15000);
     return () => {
@@ -2585,6 +2586,7 @@ export default function Studio() {
             view={account.view}
             onOpen={() => openSettings('account', accountMergeWaiting(account.view) ? accountMergeTarget : undefined)}
           />
+          <AppUpdatePill update={state?.appUpdate} enabled={state?.settings.updateCheck !== false} />
           <span
             className={`connection-dot ${connection}`}
             aria-hidden={connection !== 'connected'}
