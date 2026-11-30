@@ -24,16 +24,24 @@ export function autoAddTerminalPath(
   discovery: string | undefined,
   decided: boolean | undefined,
   testing: boolean,
-  deps: { save: () => void; add: () => Promise<unknown>; schedule?: (callback: () => void) => void },
+  deps: {
+    save: () => void;
+    add: () => Promise<unknown>;
+    repair: () => Promise<unknown>;
+    schedule?: (callback: () => void) => void;
+  },
 ) {
-  if (!shouldAutoAddTerminalPath(root, role, discovery, decided, testing)) return;
-  deps.save();
+  if (!shouldAutoAddTerminalPath(root, role, discovery, false, testing)) return;
   const schedule =
     deps.schedule ??
     ((callback: () => void) => {
       setTimeout(callback, 3000).unref();
     });
-  schedule(() => void deps.add().catch((error) => console.error('Terminal PATH:', error)));
+  const run = (action: () => Promise<unknown>) =>
+    schedule(() => void action().catch((error) => console.error('Terminal PATH:', error)));
+  if (decided) return run(deps.repair);
+  deps.save();
+  run(deps.add);
 }
 
 export function terminalCommandRoutes(

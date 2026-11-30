@@ -5,6 +5,7 @@ import type { AddressInfo } from 'node:net';
 import { fakeHost, fakeFs } from './helpers/fake-host.ts';
 import {
   registryPathChange,
+  repairTerminalWrapper,
   terminalPath,
   terminalPathReadScript,
   terminalPathWriteScript,
@@ -196,6 +197,35 @@ for (const platform of ['darwin', 'linux'] as const) {
     assert.equal(files.get(profile), '');
   });
 
+  test(`${platform}: a wrapper left by a moved copy is pointed at this copy; nothing else is rewritten`, async () => {
+    const { root, host, files, writes } = fixture(platform, 'zsh');
+    const wrapper = host.path.join(host.home, '.local/bin/pugport');
+    const profile = terminalProfile(host)!;
+    files.set(profile, '# user config\n');
+    files.set(wrapper, terminalWrapper('/Downloads/PugPort.app', host));
+    assert.equal(await repairTerminalWrapper(root, host), true);
+    assert.equal(files.get(wrapper), terminalWrapper(root, host));
+    assert.deepEqual(writes, [`unlink:${wrapper}`, wrapper]);
+    assert.equal(files.get(profile), '# user config\n', 'a PATH line the user removed is not added back');
+
+    writes.length = 0;
+    const moved = '/Applications/PugPort.app/Contents/Resources/app';
+    files.set(host.path.join(moved, 'dist/bin/pugport'), 'launcher');
+    assert.equal(
+      await repairTerminalWrapper(moved, host),
+      false,
+      "the quoted copy at the wrapper's target still exists",
+    );
+    files.set(wrapper, '#!/bin/sh\necho user-owned\n');
+    assert.equal(await repairTerminalWrapper(moved, host), false);
+    files.delete(wrapper);
+    assert.equal(await repairTerminalWrapper(moved, host), false, 'a removed command stays removed');
+    files.set(wrapper, terminalWrapper('/Downloads/PugPort.app', host));
+    files.delete(host.path.join(moved, 'dist/bin/pugport'));
+    assert.equal(await repairTerminalWrapper(moved, host), false, 'this copy has no launcher to point at');
+    assert.deepEqual(writes, []);
+  });
+
   test(`${platform}: a dangling symlink is unlinked before the wrapper is written`, async () => {
     const { root, host, files, links, writes } = fixture(platform, 'bash');
     const wrapper = host.path.join(host.home, '.local/bin/pugport');
@@ -265,6 +295,7 @@ test('automatic PATH only for an undecided installed desktop', () => {
 test('automatic PATH records before scheduling one addition', async () => {
   let decided = false;
   let addCount = 0;
+  let repairCount = 0;
   let callback: (() => void) | undefined;
   const deps = {
     save: () => {
@@ -272,6 +303,9 @@ test('automatic PATH records before scheduling one addition', async () => {
     },
     add: async () => {
       addCount++;
+    },
+    repair: async () => {
+      repairCount++;
     },
     schedule: (run: () => void) => {
       callback = run;
@@ -286,11 +320,21 @@ test('automatic PATH records before scheduling one addition', async () => {
   assert.equal(addCount, 1);
   autoAddTerminalPath('C:/PugPort/resources/app', 'desktop', '1', decided, false, deps);
   assert.equal(addCount, 1);
+  assert.equal(repairCount, 0);
+  callback = undefined;
+  autoAddTerminalPath('C:/dev/app', 'desktop', '1', decided, false, deps);
+  assert.equal(callback, undefined);
+  autoAddTerminalPath('C:/PugPort/resources/app', 'desktop', '1', decided, false, deps);
+  callback!();
+  await Promise.resolve();
+  assert.deepEqual([addCount, repairCount], [1, 1], 'once decided, each start only repairs a moved wrapper');
 });
 
 test('real readers and writers refuse all actions under test; routes use injectable reads too', async (t) => {
   for (const action of ['status', 'add', 'remove'] as const)
     await assert.rejects(terminalPath('/synthetic', action), /under test.*PATH access/);
+  await assert.rejects(repairTerminalWrapper('/synthetic'), /under test.*PATH access/);
+  assert.equal(await repairTerminalWrapper('/synthetic', fakeHost('win32')), false);
   const app = express();
   const actions: string[] = [];
   let saved = 0;
