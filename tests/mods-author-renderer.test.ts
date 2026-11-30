@@ -71,8 +71,10 @@ app.whenReady().then(async()=>{const windows=[];try{console.log('author: ready')
 const open=async()=>{const w=new BrowserWindow({show:false,width:1100,height:900,webPreferences:{contextIsolation:true,nodeIntegration:false,sandbox:true,offscreen:true,backgroundThrottling:false}});windows.push(w);await w.loadFile(path.join(__dirname,'index.html'));console.log('author: window loaded');return w;};
 const win=await open();const read=code=>win.webContents.executeJavaScript(code);
 // A frame found by an earlier attempt may be disposed by a remount meanwhile; the check then looks it up again.
-const wait=async(check)=>{for(let i=0;i<150;i++){try{if(await check())return;}catch(error){if(!frameDisposed(error))throw error;}await new Promise(r=>setTimeout(r,20));}throw Error('Renderer condition timed out');};
-const child=async(w,selector)=>{for(const frame of srcdocFrames(w.webContents)){let timer;try{const found=await Promise.race([frame.executeJavaScript('!!document.querySelector('+JSON.stringify(selector)+')'),new Promise(resolve=>{timer=setTimeout(()=>resolve(false),500);})]);if(found)return frame;}catch{}finally{clearTimeout(timer);}}return null;};
+const wait=async(check)=>{for(let i=0,end=Date.now()+15000;i<150&&Date.now()<end;i++){try{if(await check())return;}catch(error){if(!frameDisposed(error))throw error;}await new Promise(r=>setTimeout(r,20));}throw Error('Renderer condition timed out');};
+// A call in flight when its frame is removed or replaced never settles, so a frame gets 500 ms to answer (undefined if not).
+const ask=async(frame,code)=>{let timer;try{return await Promise.race([frame.executeJavaScript(code),new Promise(resolve=>{timer=setTimeout(resolve,500);})]);}finally{clearTimeout(timer);}};
+const child=async(w,selector)=>{for(const frame of srcdocFrames(w.webContents)){try{if(await ask(frame,'!!document.querySelector('+JSON.stringify(selector)+')'))return frame;}catch{}}return null;};
 console.log('author: locating frames');let panel,sidebar;await wait(async()=>{panel=await child(win,'#notes');sidebar=await child(win,'#sidebar-input');return panel&&sidebar&&await panel.executeJavaScript('!document.getElementById("discuss").disabled');});
 assert.equal(await panel.executeJavaScript('document.getElementById("notes").value'),'saved');
 assert.equal(await panel.executeJavaScript('document.body.getBoundingClientRect().height===innerHeight'),true);
@@ -106,11 +108,14 @@ await wait(()=>read('document.getElementById("composer").value.endsWith("draft t
 assert.equal(await read('window.fixture.state.values.notes'),'draft text');
 assert.equal(await read('document.activeElement.id'),'composer');
 assert.deepEqual(await read('window.fixture.drafts'),[{text:'My reading notes:\\n\\ndraft text',mode:'append'}]);
-console.log('author: save and draft ready');const popup=await open();let popSidebar;await wait(async()=>{popSidebar=await child(popup,'#sidebar-input');return !!popSidebar;});
-console.log('author: popup sidebar ready');await popSidebar.executeJavaScript('document.getElementById("sidebar-input").value="popout input"');
+console.log('author: save and draft ready');const popup=await open();let popSidebar;
+// Until a frame's handshake, ModFrame may still replace it (its 10 s failure timer), losing what was typed.
+await wait(async()=>{const notes=await child(popup,'#notes');return notes&&await child(popup,'#sidebar-input')&&await ask(notes,'!document.getElementById("discuss").disabled')&&await popup.webContents.executeJavaScript('document.querySelector(".mod-sidebar-slot .mod-frame")?.getAttribute("aria-busy")==="false"');});
+console.log('author: popup sidebar ready');await wait(async()=>{popSidebar=await child(popup,'#sidebar-input');return popSidebar&&await ask(popSidebar,'document.getElementById("sidebar-input").value="popout input"')==='popout input';});
 console.log('author: switching main chat');await read('window.fixture.set({chat:"b"})');await wait(()=>read('document.querySelector(".mod-sidebar-slot iframe")!==window.originalFrame'));
 await wait(async()=>{sidebar=await child(win,'#sidebar-input');return sidebar&&await sidebar.executeJavaScript('document.getElementById("sidebar-input").value')==='';});
-console.log('author: checking popup retained input');assert.equal(await popSidebar.executeJavaScript('document.getElementById("sidebar-input").value'),'popout input');
+console.log('author: checking popup retained input');let popValue;await wait(async()=>{popSidebar=await child(popup,'#sidebar-input');popValue=popSidebar&&await ask(popSidebar,'document.getElementById("sidebar-input").value');return typeof popValue==='string';});
+assert.equal(popValue,'popout input');
 await read('window.fixture.set({chat:"a"})');
 await wait(async()=>{panel=await child(win,'#notes');return panel&&await panel.executeJavaScript('!document.getElementById("discuss").disabled');});
 console.log('author: independent windows ready');for(const selector of ['.mod-workspace-bar .mod-panel-menu > button','#sidebar-remove']){
