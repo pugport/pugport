@@ -137,7 +137,7 @@ import { mediaAnalysisRoutes } from './media-analysis-routes.ts';
 import { ExternalTasks, externalTaskRoutes, mcpCommand, slackTaskRunner } from './external-tasks.ts';
 import { McpConnections, mcpConnectRoutes } from './mcp-connect.ts';
 import { autoAddTerminalPath, terminalCommandRoutes } from './terminal-command.ts';
-import { terminalPath } from './platform/terminal-path.ts';
+import { repairTerminalWrapper, terminalPath } from './platform/terminal-path.ts';
 import { SlackGateway } from './slack-gateway.ts';
 import { migrateNodeSlackConfig, nodeSlackHost, slackConfigStoreFor } from './node/slack-host.ts';
 import { slackRoutes } from './slack-routes.ts';
@@ -2294,6 +2294,7 @@ listenLoopback(server, port, () => {
     {
       save: () => controller.updateSettings({ terminalPathDecided: true }),
       add: () => terminalPath(root, 'add'),
+      repair: () => repairTerminalWrapper(root),
     },
   );
   const actualPort = (server.address() as AddressInfo).port;

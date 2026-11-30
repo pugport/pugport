@@ -11,6 +11,7 @@ export type TerminalPathInfo = {
   manualLine?: string;
 };
 const shellQuote = (value: string) => `'${value.replace(/'/g, `'"'"'`)}'`;
+const ownWrapperPattern = /^#!\/bin\/sh\nexec '(.*\/dist\/bin\/pugport)' "\$@"\n$/;
 export const profileLine =
   'case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) export PATH="$HOME/.local/bin:$PATH";; esac # added by PugPort';
 
@@ -142,7 +143,7 @@ export async function terminalPath(
   const contents = readText(profile, host);
   const marked = contents.split(/\r?\n/).includes(profileLine);
   const wrapperContents = readText(wrapper, host);
-  const ownWrapper = /^#!\/bin\/sh\nexec '.*\/dist\/bin\/pugport' "\$@"\n$/.test(wrapperContents);
+  const ownWrapper = ownWrapperPattern.test(wrapperContents);
   if (action === 'add') {
     if (!ownWrapper && host.fs.existsSync(wrapper)) throw new Error('pugport 命令已被其他安装占用。');
     await host.fs.promises.mkdir(host.path.dirname(wrapper), { recursive: true });
@@ -169,4 +170,19 @@ export async function terminalPath(
     ...info,
     installed: available && (action === 'status' ? wrapperContents === expected && marked : action === 'add'),
   };
+}
+
+// Moving PugPort.app (first run from Downloads, then into Applications) leaves the wrapper exec'ing a missing copy,
+// and the one-time automatic add never runs again. Only that wrapper is rewritten; the shell profile is left as is.
+export async function repairTerminalWrapper(root: string, host: Host = currentHost()) {
+  if (underTest() && host === currentHost()) throw new UnderTestError('terminal PATH access');
+  if (host.platform === 'win32') return false;
+  const wrapper = host.path.join(host.home, '.local', 'bin', 'pugport');
+  const target = ownWrapperPattern.exec(readText(wrapper, host))?.[1].replace(/'"'"'/g, "'");
+  if (!target || host.fs.existsSync(target) || !host.fs.existsSync(host.path.join(root, 'dist', 'bin', 'pugport')))
+    return false;
+  await host.fs.promises.unlink(wrapper);
+  await host.fs.promises.writeFile(wrapper, terminalWrapper(root, host), { mode: 0o755 });
+  await host.fs.promises.chmod(wrapper, 0o755);
+  return true;
 }
