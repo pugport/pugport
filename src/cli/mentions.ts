@@ -13,7 +13,7 @@ export type MentionItem = CalledParticipant & { description?: string };
 export type SlashCommand = { name: string; description: string };
 
 /** "Claude · 本机" reads as plain "Claude" after an @ (same rule as the desktop app). */
-const executorName = (target: Pick<RuntimeTarget, 'label'>) => target.label.replace(/\s*·\s*本机$/u, '');
+export const executorName = (target: Pick<RuntimeTarget, 'label'>) => target.label.replace(/\s*·\s*本机$/u, '');
 
 export function mentionItems(
   customPresets: readonly AgentPreset[] = [],

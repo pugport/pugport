@@ -3,6 +3,8 @@ import { existsSync, readFileSync } from 'node:fs';
 import { dirname, resolve, posix, win32 } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readDesktopPort } from '../server/platform/desktop-endpoint.ts';
+import type { Host } from '../server/platform/host.ts';
+import { openFileCommand } from '../server/platform/open-file.ts';
 import { BackendError, BackendUnavailable, type PugPortClient } from './client.ts';
 
 export type LaunchPlan = { command: string; args: string[]; cwd: string; env: NodeJS.ProcessEnv };
@@ -71,6 +73,15 @@ export function launchDesktop(plan: LaunchPlan, start: typeof spawn = spawn) {
   });
   child.on('error', () => undefined);
   child.unref();
+}
+
+export function openFile(path: string, host?: Pick<Host, 'platform'>, start: typeof spawn = spawn) {
+  const plan = openFileCommand(path, host);
+  if (!plan) return false;
+  const child = start(plan.command, plan.args, { detached: true, stdio: 'ignore' });
+  child.on('error', () => undefined);
+  child.unref();
+  return true;
 }
 
 /**

@@ -21,10 +21,11 @@ import {
   parseEventStream,
   PugPortClient,
 } from '../src/cli/client.ts';
-import { desktopLaunchPlan, ensureBackend } from '../src/cli/launch.ts';
+import { desktopLaunchPlan, ensureBackend, openFile } from '../src/cli/launch.ts';
+import { fakeHost } from './helpers/fake-host.ts';
 import { mentionItems, PugAutocomplete, rankMentions } from '../src/cli/mentions.ts';
 import { namedIn, calledFields } from '../src/shared/participants.ts';
-import { askRequest, messageRouting } from '../src/cli/routing.ts';
+import { askRequest, messageRouting, pinnedRouting } from '../src/cli/routing.ts';
 
 test('writable ask recognizes AI ancestors and uses terminal for empty probes', async () => {
   const { askCallerContext } = await import('../src/cli/routing.ts');
@@ -172,8 +173,28 @@ test('arguments: chat by default, ask with its task, status/open/help/version, a
   assert.deepEqual(parseArgs(['help']), { kind: 'help' });
   assert.deepEqual(parseArgs(['ask', '--help']), { kind: 'help' });
   assert.deepEqual(parseArgs(['--version']), { kind: 'version' });
-  for (const argv of [['ask'], ['--bogus'], ['hello'], ['--agent', 'x'], ['status', '--write'], ['ask', '--agent']])
+  assert.deepEqual(parseArgs(['ask', '--agent', 'Work Key', '--model', 'openai/gpt-image-1', 'draw a pug']), {
+    kind: 'ask',
+    task: 'draw a pug',
+    write: false,
+    agent: 'Work Key',
+    model: 'openai/gpt-image-1',
+  });
+  assert.deepEqual(parseArgs(['ask', '--model=opus', 'hi']), { kind: 'ask', task: 'hi', write: false, model: 'opus' });
+  for (const argv of [
+    ['ask'],
+    ['--bogus'],
+    ['hello'],
+    ['--agent', 'x'],
+    ['status', '--write'],
+    ['ask', '--agent'],
+    ['ask', '--model'],
+    ['ask', '--model', '-'],
+    ['--model', 'opus'],
+    ['status', '--model', 'opus'],
+  ])
     assert.equal(parseArgs(argv).kind, 'error', argv.join(' '));
+  assert.match((parseArgs(['--model', 'opus']) as { message: string }).message, /\/model/);
   assert.match((parseArgs(['hello', 'world']) as { message: string }).message, /pugport ask "hello world"/);
 });
 
@@ -236,8 +257,75 @@ test('ask JSON, resume path and settled exit codes', async () => {
       executor: 'Claude',
       model: 'model',
       result: 'answer',
+      images: [],
     });
   }
+});
+
+test('ask prints the pictures a reply made after the answer, and --json lists them; nothing is opened', async () => {
+  const images = [
+    { path: '/data/attachments/a.png', mimeType: 'image/png' },
+    { path: '/data/attachments/b.webp', mimeType: 'image/webp' },
+  ];
+  const client = {
+    post: async () => ({ taskId: 'draw', conversationId: 'c' }),
+    get: async (url: string) =>
+      url.includes('/result?')
+        ? { status: 'completed', result: '已生成图片。', images: images.map((image) => ({ ...image, extra: 1 })) }
+        : { status: 'completed', executor: 'Codex', model: 'gpt-test' },
+  } as unknown as PugPortClient;
+  const plain = captured();
+  assert.equal(
+    await runAsk(
+      { task: '画一只巴哥', write: false },
+      { client, cwd: '.', theme: new Theme(false), stdout: plain, stderr: captured() },
+    ),
+    0,
+  );
+  assert.equal(plain.text, '已生成图片。\n/data/attachments/a.png\n/data/attachments/b.webp\n');
+  const json = captured();
+  await runAsk(
+    { task: '画一只巴哥', write: false, json: true },
+    { client, cwd: '.', theme: new Theme(false), stdout: json, stderr: captured() },
+  );
+  assert.deepEqual(JSON.parse(json.text).images, images);
+});
+
+test('opening a picture: open on macOS, nothing elsewhere', () => {
+  const started: Array<{ command: string; args: readonly string[] }> = [];
+  const start = ((command: string, args: readonly string[]) => {
+    started.push({ command, args });
+    return { on() {}, unref() {} };
+  }) as unknown as Parameters<typeof openFile>[2];
+  assert.equal(openFile('/data/a b.png', fakeHost('darwin'), start), true);
+  for (const platform of ['win32', 'linux'] as const)
+    assert.equal(openFile('/data/a.png', fakeHost(platform), start), false);
+  assert.deepEqual(started, [{ command: 'open', args: ['/data/a b.png'] }]);
+});
+
+test('ask --model goes to the task API with --agent, and with a resumed chat', async () => {
+  const posted: Array<{ url: string; body: any }> = [];
+  const client = {
+    post: async (url: string, body: unknown) => {
+      posted.push({ url, body });
+      return { taskId: 'task', conversationId: 'c' };
+    },
+    get: async (url: string) =>
+      url.includes('/result?') ? { status: 'completed', result: 'ok' } : { status: 'completed' },
+  } as unknown as PugPortClient;
+  const deps = { client, cwd: '/p', theme: new Theme(false), stdout: captured(), stderr: captured() };
+  await runAsk({ task: 'draw', write: false, agent: 'Work Key', model: 'openai/gpt-image-1' }, deps);
+  await runAsk({ task: 'again', write: false, agent: 'Work Key', model: 'openai/gpt-image-1', resumeId: 'c' }, deps);
+  assert.deepEqual(posted, [
+    {
+      url: '/api/external/tasks',
+      body: { task: 'draw', projectPath: '/p', caller: 'Terminal', agent: 'Work Key', model: 'openai/gpt-image-1' },
+    },
+    {
+      url: '/api/external/conversations/c/messages',
+      body: { message: 'again', write: false, executors: ['Work Key'], model: 'openai/gpt-image-1' },
+    },
+  ]);
 });
 
 test('ask JSON refreshes executor and model after a fast task settles', async () => {
@@ -564,6 +652,13 @@ test('routing: every message goes through automatic routing unless @ pins a role
       verified: false,
     },
     agent: 'Grok',
+  });
+  assert.equal(askRequest({ task: 'hi', projectPath: '/p', write: false, model: 'opus' }).model, 'opus');
+  assert.deepEqual(pinnedRouting(undefined), {});
+  assert.deepEqual(pinnedRouting({ runtimeId: 'claude-b' }), { runtimeId: 'claude-b' });
+  assert.deepEqual(pinnedRouting({ runtimeId: 'work-key', model: 'openai/gpt-4.1' }), {
+    runtimeId: 'work-key',
+    model: 'openai/gpt-4.1',
   });
 });
 

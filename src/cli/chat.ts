@@ -19,6 +19,7 @@ import type {
   RunRecord,
   Workflow,
 } from '../shared/types.ts';
+import { availableCoreTargets } from '../ui/core-runtime.ts';
 import { BackendError, BackendUnavailable, type PugPortClient, type ServerEvent } from './client.ts';
 import { ChatFooter, noteMessage, PugEditor, PugHeader, ReplyBlock, userMessage } from './components.ts';
 import {
@@ -33,6 +34,7 @@ import {
 } from './conversation-view.ts';
 import { chatHelp, slashCommandsIn } from './help.ts';
 import { mentionItems, PugAutocomplete, type MentionItem } from './mentions.ts';
+import { ModelPicker, pickChoices, pickLabel, type FixedPick } from './model-picker.ts';
 import {
   Container,
   isViewportTUI,
@@ -44,7 +46,7 @@ import {
   type TUI,
 } from './pi-tui.ts';
 import { quotaReport, totalsSummary, type QuotaView } from './quota.ts';
-import { messageRouting } from './routing.ts';
+import { messageRouting, pinnedRouting } from './routing.ts';
 import type { Theme } from './theme.ts';
 
 /** Conversations started from the terminal (and by `pugport ask`) carry this title prefix; --continue finds them. */
@@ -60,13 +62,15 @@ export type ChatDeps = {
   theme: Theme;
   /** Starts or focuses the desktop app; false when it cannot be found. */
   openDesktop: () => boolean;
+  /** Shows a picture a reply made in the computer's own viewer. */
+  openFile?: (path: string) => void;
   /** The language of /help and the slash-command descriptions; Chinese, the source text, when not given. */
   locale?: Locale;
   terminal?: Terminal;
   /** Fullscreen like Pi by default; tests pass a main-screen renderer. */
   renderer?: (terminal: Terminal) => TUI;
 };
-type Tracked = { block: ReplyBlock; view?: ReplyView; finalMessage?: ConversationMessage };
+type Tracked = { block: ReplyBlock; view?: ReplyView; finalMessage?: ConversationMessage; images?: string[] };
 
 const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));
 export const conversationTitle = (text: string) => {
@@ -78,6 +82,9 @@ export class TerminalChat {
   readonly ui: TUI;
   private readonly chat = new Container();
   private readonly editor: PugEditor;
+  /** Holds the editor, or the /model picker in its place. */
+  private readonly editorSlot = new Container();
+  private pick?: FixedPick;
   private readonly abort = new AbortController();
   private state?: AppState;
   private items: MentionItem[] = [];
@@ -134,17 +141,19 @@ export class TerminalChat {
       cwd: options.cwd,
       write: options.write,
       ...(this.conversation ? { title: this.conversation.title } : {}),
+      route: { text: pickLabel(this.pick), fixed: !!this.pick },
       quota: this.quota,
       ...(this.lastLabel() ? { last: this.lastLabel() } : {}),
       ...(this.offline ? { offline: this.offline } : {}),
     }));
+    this.editorSlot.addChild(this.editor);
     const document = new Container();
     document.addChild(header);
     document.addChild(this.chat);
     if (isViewportTUI(this.ui)) {
       // Pi's fullscreen layout: the conversation scrolls, the editor and footer stay docked at the bottom.
       this.ui.addChild(document);
-      this.ui.addChild(this.editor);
+      this.ui.addChild(this.editorSlot);
       this.ui.addChild(footer);
       this.ui.setLayoutRoot(
         new VStack([
@@ -163,7 +172,7 @@ export class TerminalChat {
           },
           {
             component: new VStack([
-              { component: this.editor, shrink: 1, minSize: 3 },
+              { component: this.editorSlot, shrink: 1, minSize: 3 },
               { component: footer, shrink: 1, minSize: 0 },
             ]),
             basis: 'auto',
@@ -175,7 +184,7 @@ export class TerminalChat {
       );
     } else {
       this.ui.addChild(document);
-      this.ui.addChild(this.editor);
+      this.ui.addChild(this.editorSlot);
       this.ui.addChild(footer);
     }
     this.ui.setFocus(this.editor);
@@ -354,9 +363,29 @@ export class TerminalChat {
       tracked.view = view;
       if (finalMessage) tracked.finalMessage = finalMessage;
       tracked.block.update(view);
+      if (view.settled && finalMessage?.generatedImages?.length && !tracked.images) void this.showImages(id, tracked);
     }
     if (missingFinal) void this.fetchMessages();
     this.syncSpinner();
+    this.render();
+  }
+
+  /** Prints where the reply's pictures are and opens each once; the task result has their files on this computer. */
+  private async showImages(id: string, tracked: Tracked) {
+    tracked.images = [];
+    try {
+      const result = await this.deps.client.get<{ images?: Array<{ path: string }> }>(
+        `/api/external/tasks/${encodeURIComponent(id)}/result?wait=0`,
+        { signal: this.abort.signal },
+      );
+      tracked.images = (result.images ?? []).map((image) => image.path);
+    } catch (error) {
+      if (!this.closed) this.note(`读不到生成的图片：${errorText(error)}`, 'error');
+      return;
+    }
+    if (this.closed || !tracked.images.length) return;
+    tracked.block.update({ ...tracked.view!, images: tracked.images });
+    for (const path of tracked.images) this.deps.openFile?.(path);
     this.render();
   }
 
@@ -460,6 +489,8 @@ export class TerminalChat {
       const called = namedIn(text, [...this.items, ...this.outside]);
       const freeChain = called.some((item) => item.id === freeChainMentionId);
       const fields = freeChain ? { freeChain: true } : calledFields(called);
+      // A role still runs on the fixed executor; anyone else called by name answers this one message instead.
+      const pinned = !freeChain && called.length <= 1 && called.every((item) => item.kind === 'role');
       const sent = await this.deps.client.post<{
         message?: ConversationMessage;
         workflow?: Workflow;
@@ -470,6 +501,7 @@ export class TerminalChat {
           clientMessageId: randomUUID(),
           content: text,
           ...messageRouting({ write: this.options.write }),
+          ...(pinned ? pinnedRouting(this.currentPick()) : {}),
           ...fields,
         },
         { signal: this.abort.signal, timeoutMs: 60_000 },
@@ -488,6 +520,7 @@ export class TerminalChat {
     const { theme, client } = this.deps;
     if (name === 'quit' || name === 'exit') return this.quit();
     if (name === 'help') return this.note(chatHelp(this.deps.locale ?? 'zh-CN'));
+    if (name === 'model') return this.openPicker();
     if (name === 'new') {
       this.conversation = undefined;
       this.replies.clear();
@@ -508,6 +541,42 @@ export class TerminalChat {
       return;
     }
     this.note(`没有 /${name} 这个命令。输入 /help 查看可用命令。`, 'warning');
+  }
+
+  private openPicker() {
+    if (!this.state) return this.note('还没读到 PugPort 的执行器，稍后再试。', 'warning');
+    const picker = new ModelPicker(this.deps.theme, pickChoices(this.state), this.pick, (choice) => {
+      this.editorSlot.clear();
+      this.editorSlot.addChild(this.editor);
+      this.ui.setFocus(this.editor);
+      if (!choice) return this.render();
+      this.pick = choice.pick;
+      this.note(
+        !choice.pick
+          ? '回到全自动：每条消息由 PugPort 按剩余额度挑选执行器和模型。'
+          : choice.pick.image
+            ? `之后的消息都用 ${choice.pick.label} 生图。@执行器 只改那一条，/model 可以换回来。`
+            : `之后的消息固定用 ${choice.pick.label}。@执行器 只改那一条，/model 可以换回来。`,
+      );
+    });
+    this.editorSlot.clear();
+    this.editorSlot.addChild(picker);
+    this.ui.setFocus(picker);
+    this.render();
+  }
+
+  /** The fixed pick, unless its executor has gone since: then back to automatic, as the desktop composer does. */
+  private currentPick() {
+    const pick = this.pick;
+    if (
+      !pick ||
+      !this.state ||
+      availableCoreTargets(this.state.targets ?? []).some((target) => target.id === pick.runtimeId)
+    )
+      return pick;
+    this.pick = undefined;
+    this.note(`${pick.label} 已不可用，这条和之后的消息改回全自动。`, 'warning');
+    return undefined;
   }
 
   /** Esc: stop every reply this terminal is still waiting for. */

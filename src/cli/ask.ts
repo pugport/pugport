@@ -18,7 +18,12 @@ type TaskStatus = {
   note?: string;
   error?: string;
 };
-type TaskResult = { status: string; result?: string; error?: string };
+type TaskResult = {
+  status: string;
+  result?: string;
+  error?: string;
+  images?: Array<{ path: string; mimeType: string }>;
+};
 export type Output = { write(text: string): unknown; isTTY?: boolean };
 
 const settled = new Set(['completed', 'blocked', 'failed', 'cancelled', 'interrupted']);
@@ -53,7 +58,7 @@ export function progressText(status: TaskStatus) {
 }
 
 export async function runAsk(
-  command: { task: string; write: boolean; agent?: string; json?: boolean; resumeId?: string },
+  command: { task: string; write: boolean; agent?: string; model?: string; json?: boolean; resumeId?: string },
   deps: {
     client: PugPortClient;
     cwd: string;
@@ -87,6 +92,7 @@ export async function runAsk(
           write: command.write,
           ...(callerContext ? { callerContext } : {}),
           ...(command.agent ? { executors: [command.agent] } : {}),
+          ...(command.model ? { model: command.model } : {}),
         },
       ]
     : [
@@ -96,6 +102,7 @@ export async function runAsk(
           projectPath: deps.cwd,
           write: command.write,
           agent: command.agent,
+          model: command.model,
           callerContext,
         }),
       ];
@@ -139,13 +146,16 @@ export async function runAsk(
       if (command.json) {
         const finalStatus = await client.get<TaskStatus>(path, { signal: deps.signal });
         stdout.write(
-          `${JSON.stringify({ taskId: created.taskId, conversationId, status: result.status, executor: finalStatus.executor, model: finalStatus.model, result: result.result, error: result.error })}\n`,
+          `${JSON.stringify({ taskId: created.taskId, conversationId, status: result.status, executor: finalStatus.executor, model: finalStatus.model, result: result.result, error: result.error, images: (result.images ?? []).map(({ path, mimeType }) => ({ path, mimeType })) })}\n`,
         );
       }
       if (result.status === 'completed') {
         stderr.write(`${theme.fg('success', '✓')} 完成${executor ? theme.fg('dim', ` · ${executor}`) : ''}\n`);
         const answer = result.result ?? '';
-        if (!command.json) stdout.write(answer.endsWith('\n') ? answer : `${answer}\n`);
+        if (!command.json) {
+          stdout.write(answer.endsWith('\n') ? answer : `${answer}\n`);
+          for (const image of result.images ?? []) stdout.write(`${image.path}\n`);
+        }
         return 0;
       }
       stderr.write(

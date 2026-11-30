@@ -1,7 +1,16 @@
 /** What the user asked `pugport` to do. */
 export type CliCommand =
   | { kind: 'chat'; write: boolean; continueLast: boolean }
-  | { kind: 'ask'; task: string; write: boolean; agent?: string; json?: boolean; resumeId?: string; stdin?: boolean }
+  | {
+      kind: 'ask';
+      task: string;
+      write: boolean;
+      agent?: string;
+      model?: string;
+      json?: boolean;
+      resumeId?: string;
+      stdin?: boolean;
+    }
   | { kind: 'status'; json?: boolean }
   | { kind: 'agents'; json?: boolean }
   | { kind: 'tasks'; json?: boolean }
@@ -92,6 +101,7 @@ export function parseArgs(argv: readonly string[]): CliCommand {
   let help = false;
   let version = false;
   let agent: string | undefined;
+  let model: string | undefined;
   let subcommand: string | undefined;
   const words: string[] = [];
   for (let index = 0; index < argv.length; index++) {
@@ -122,6 +132,11 @@ export function parseArgs(argv: readonly string[]): CliCommand {
       const value = arg === '--agent' ? argv[++index] : arg.slice('--agent='.length);
       if (!value?.trim()) return { kind: 'error', message: '--agent 后面要写执行器的名字，例如 --agent Claude。' };
       agent = value.trim();
+    } else if (arg === '--model' || arg.startsWith('--model=')) {
+      const value = arg === '--model' ? argv[++index] : arg.slice('--model='.length);
+      if (!value?.trim() || value.startsWith('-'))
+        return { kind: 'error', message: '--model 后面要写模型 ID（pugport agents 里能看到），例如 --model opus。' };
+      model = value.trim();
     } else if (arg.startsWith('-') && arg.length > 1)
       return { kind: 'error', message: `不认识的选项：${arg}。运行 pugport --help 查看用法。` };
     else if (!subcommand && !words.length && subcommands.has(arg)) subcommand = arg;
@@ -145,6 +160,7 @@ export function parseArgs(argv: readonly string[]): CliCommand {
       task,
       write,
       ...(agent ? { agent } : {}),
+      ...(model ? { model } : {}),
       ...(json ? { json } : {}),
       ...(resumeId ? { resumeId } : {}),
       ...(stdin ? { stdin } : {}),
@@ -152,6 +168,7 @@ export function parseArgs(argv: readonly string[]): CliCommand {
   }
   if (resumeId) return { kind: 'error', message: '--resume 只用于 ask。' };
   if (agent) return { kind: 'error', message: '--agent 只用于 pugport ask。对话里可以用 @ 指定执行器。' };
+  if (model) return { kind: 'error', message: '--model 只用于 pugport ask。对话里可以用 /model 固定执行器和模型。' };
   if (subcommand === 'wait') {
     if (!words.length) return { kind: 'error', message: 'pugport wait 需要任务 ID。' };
     if (words.length > 20 || words.some((id) => !/^[A-Za-z0-9-]{1,80}$/.test(id)))

@@ -11,6 +11,7 @@ import type { Theme } from './theme.ts';
 export const slashCommands = [
   { name: 'new', description: '开始新对话' },
   { name: 'status', description: '查看各账号剩余额度' },
+  { name: 'model', description: '选固定的执行器和模型，或回到全自动' },
   { name: 'open', description: '打开 PugPort 桌面应用' },
   { name: 'help', description: '显示帮助' },
   { name: 'quit', description: '退出' },
@@ -26,7 +27,7 @@ export function chatHelp(locale: Locale) {
   const t = translateFor(locale);
   return [
     t('在下面输入问题，回车发送；Shift+Enter 或 Alt+Enter 换行。'),
-    t('每条消息都由 PugPort 按剩余额度自动挑选账号回答。'),
+    t('默认每条消息都由 PugPort 按剩余额度自动挑选账号回答；用 /model 可以固定执行器和模型。'),
     t('@名字：叫一个角色或执行器来回答这一条（Tab 或方向键选择）；叫好几位时写清谁做什么，PugPort 会替你分工。'),
     ...slashCommandsIn(locale).map((command) => `/${command.name}  ${command.description}`),
     t('Esc：取消正在进行的回复 · Ctrl+C：清空输入，连按两次退出 · Ctrl+D：退出'),
@@ -53,6 +54,7 @@ const options: Row[] = [
   ['-w, --write', '允许修改当前文件夹里的文件'],
   ['-c, --continue', '接着这个文件夹里上次从终端开始的对话'],
   ['    --agent <名字>', '只用于 ask：指定执行器，例如 Claude、Codex'],
+  ['    --model <模型>', '只用于 ask：指定模型，ID 见 pugport agents，可以和 --agent 一起用'],
   ['    --json', 'ask、wait、status、agents、tasks、cancel 输出 JSON'],
   ['    --timeout <时长>', '只用于 wait：最长等多久，例如 90s、25m，默认 9m'],
   ['    --port <端口>', '只用于 wait：指定 PugPort 端口'],
@@ -85,7 +87,7 @@ ${theme.bold(t('选项'))}
 ${rows(options)}
 
 ${theme.bold(t('对话里'))}
-  ${t('/new 新对话 · /status 额度 · /open 桌面应用 · /help 帮助 · /quit 退出')}
+  ${t('/new 新对话 · /status 额度 · /model 固定或全自动 · /open 桌面应用 · /help 帮助 · /quit 退出')}
   ${t('@ 叫角色或执行器，@@ 叫设备或 Bot · Esc 取消回复 · Ctrl+C 连按两次退出')}
 
 ${t('PugPort 桌面应用没开时，pugport 会先把它打开（wait 除外）。')}

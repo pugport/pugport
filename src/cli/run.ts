@@ -10,7 +10,7 @@ import { TerminalChat } from './chat.ts';
 import { PugPortClient } from './client.ts';
 import { cliHelp } from './help.ts';
 import { cliLocale } from './locale.ts';
-import { appRoot, desktopLaunchPlan, ensureBackend, launchDesktop } from './launch.ts';
+import { appRoot, desktopLaunchPlan, ensureBackend, launchDesktop, openFile } from './launch.ts';
 import { nodeBackendPort, runNode } from './node.ts';
 import { runNodeAdd } from '../server/node-enroll.ts';
 import { quotaReport, type QuotaView } from './quota.ts';
@@ -169,6 +169,12 @@ export async function run(
   }
   return new TerminalChat(
     { cwd: process.cwd(), write: command.write, resume: command.continueLast },
-    { client, theme: createTheme(process.stdout), openDesktop, locale: deps.locale ?? cliLocale(process.env) },
+    {
+      client,
+      theme: createTheme(process.stdout),
+      openDesktop,
+      openFile: (path) => void openFile(path),
+      locale: deps.locale ?? cliLocale(process.env),
+    },
   ).run();
 }

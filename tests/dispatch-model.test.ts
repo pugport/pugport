@@ -178,6 +178,31 @@ test('follow validates executor mentions or the inherited automatic list and rep
   );
 });
 
+test("a named card's image model pins it, and list_agents lists the card's image models", async (t) => {
+  const f = fixture(t);
+  f.controller.snapshots[3].mediaModels = [
+    { id: 'openai/gpt-image-1', label: 'GPT Image 1', modality: 'image' },
+    { id: 'openai/gpt-image-0', label: 'Old image', modality: 'image', unsupported: true },
+    { id: 'openai/sora-2', label: 'Sora 2', modality: 'video', unsupported: true },
+  ];
+  await f.dispatch({ agent: 'API', model: 'OpenAI/GPT-Image-1' });
+  assert.equal(f.sent[0].runtimeId, 'api');
+  assert.equal(f.sent[0].model, 'openai/gpt-image-1');
+  assert.equal(f.sent[0].allowExecutorFallback, false);
+  for (const extra of [
+    { agent: 'API', model: 'openai/gpt-image-0' },
+    { agent: 'API', model: 'openai/sora-2' },
+    { agent: 'API', model: 'openai/gpt-image-1', effort: 'low' },
+    { agent: 'Codex A', model: 'openai/gpt-image-1' },
+    { model: 'openai/gpt-image-1' },
+  ])
+    await assert.rejects(f.dispatch(extra), /see list_agents/, JSON.stringify(extra));
+  assert.equal(f.sent.length, 1);
+  const listed = f.tasks.agents().agents;
+  assert.deepEqual(listed[3].imageModels, [{ id: 'openai/gpt-image-1', label: 'GPT Image 1' }]);
+  assert.equal(Object.hasOwn(listed[0], 'imageModels'), false);
+});
+
 test('list_agents lists only executor catalogs and task_status reports the actual model', async (t) => {
   const f = fixture(t);
   const list = f.tasks.agents();

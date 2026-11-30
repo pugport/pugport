@@ -9,11 +9,13 @@ import { TerminalChat, conversationTitle } from '../src/cli/chat.ts';
 import { PugPortClient } from '../src/cli/client.ts';
 import { ChatFooter, PugEditor, PugHeader, ReplyBlock, shortPath } from '../src/cli/components.ts';
 import { applyRunEvent, newLiveRun, replyView } from '../src/cli/conversation-view.ts';
+import { pickChoices, pickLabel } from '../src/cli/model-picker.ts';
+import { messageRouting } from '../src/cli/routing.ts';
 import { stripTerminalSequences, TuiMainScreen, visibleWidth, type Terminal, type TUI } from '../src/cli/pi-tui.ts';
 import { pugLogoLines, pugLogoWidth } from '../src/cli/pug-logo.ts';
 import { Theme } from '../src/cli/theme.ts';
 import { terminalCommandRoutes } from '../src/server/terminal-command.ts';
-import type { RunRecord, RuntimeTarget, Workflow } from '../src/shared/types.ts';
+import type { RunRecord, RuntimeSnapshot, RuntimeTarget, Workflow } from '../src/shared/types.ts';
 import { findNode, nextTurn, uiBundle, uiHarness } from './helpers/ui-harness.ts';
 import { listenForFetch } from './helpers/fetch-port.ts';
 
@@ -190,7 +192,10 @@ test('editor: the working status sits in the top rule; Esc and Ctrl+C reach the 
 });
 
 /** A fake backend for the chat: projects, conversations, messages, cancel and the live event stream. */
-async function fakeChatBackend(t: TestContext) {
+async function fakeChatBackend(
+  t: TestContext,
+  extra: { targets?: object[]; runtimes?: object[]; images?: string[] } = {},
+) {
   const token = 'fixture-session-token-chat';
   const posts: Array<{ url: string; token?: string; body: any }> = [];
   const streams = new Set<ServerResponse>();
@@ -213,8 +218,8 @@ async function fakeChatBackend(t: TestContext) {
   };
   const state: Record<string, any> = {
     app: { name: 'PugPort', version: 'test', platform: process.platform, dataDir: '' },
-    runtimes: [runtime],
-    targets: [target],
+    runtimes: [runtime, ...(extra.runtimes ?? [])],
+    targets: [target, ...(extra.targets ?? [])],
     settings: { agentPresets: [] },
     runs: [],
     workflows: [],
@@ -267,6 +272,15 @@ async function fakeChatBackend(t: TestContext) {
   app.post('/api/projects', (req, res) => res.status(201).json({ id: 'p1', name: 'app', path: req.body.path }));
   app.get('/api/conversations/c0', (_req, res) => res.json(earlier));
   app.post('/api/workflows/:id/cancel', (_req, res) => res.json({ ok: true }));
+  let resultReads = 0;
+  app.get('/api/external/tasks/w1/result', (_req, res) => {
+    resultReads++;
+    res.json({
+      status: 'completed',
+      result: 'Final hello from Claude.',
+      images: (extra.images ?? []).map((path) => ({ path, mimeType: 'image/png' })),
+    });
+  });
   app.post('/api/conversations/c0/messages', (req, res) =>
     res.status(201).json({ message: { id: 'm9', role: 'user', content: req.body.content } }),
   );
@@ -312,6 +326,24 @@ async function fakeChatBackend(t: TestContext) {
           content: 'Final hello from Claude.',
           createdAt: now,
           workflowId: 'w1',
+          ...(extra.images
+            ? {
+                attachments: extra.images.map((_, index) => ({
+                  id: `a${index}`,
+                  name: `image-${index}.png`,
+                  mimeType: 'image/png',
+                  size: 1,
+                  kind: 'image',
+                })),
+                generatedImages: extra.images.map((_, index) => ({
+                  attachmentId: `a${index}`,
+                  executor: 'Claude B',
+                  runtimeId: 'claude-b',
+                  tool: 'codex-image-gen',
+                  imageModel: null,
+                })),
+              }
+            : {}),
           replyIdentity: {
             automatic: true,
             kind: 'model',
@@ -329,7 +361,7 @@ async function fakeChatBackend(t: TestContext) {
     server.close();
   });
   t.after(publishSessionToken(token, (server.address() as AddressInfo).port));
-  return { port: (server.address() as AddressInfo).port, posts, token };
+  return { port: (server.address() as AddressInfo).port, posts, token, resultReads: () => resultReads };
 }
 
 test('terminal chat: sends through automatic routing, streams the reply with who answered, Ctrl+C on idle exits', async (t) => {
@@ -393,6 +425,212 @@ test('terminal chat: sends through automatic routing, streams the reply with who
   assert.deepEqual(opened, ['open']);
 
   terminal.type('\x03');
+  assert.equal(await finished, 0);
+});
+
+const apiCard = {
+  id: 'work-key',
+  provider: 'pi',
+  label: 'Work Key',
+  enabled: true,
+  command: 'x',
+  environment: 'native',
+  gateway: 'api',
+  apiProvider: 'openai',
+};
+const apiRuntime = {
+  ...apiCard,
+  status: 'ready',
+  models: [{ id: 'openai/gpt-4.1', label: 'GPT-4.1', efforts: [] }],
+  mediaModels: [
+    { id: 'openai/gpt-image-1', label: 'GPT Image 1', modality: 'image' },
+    { id: 'openai/gpt-image-0', label: 'Old image', modality: 'image', unsupported: true },
+    { id: 'openai/sora-2', label: 'Sora 2', modality: 'video', unsupported: true },
+  ],
+  quota: { status: 'unknown', source: 'fixture', observedAt: null, windows: [] },
+};
+
+test('/model does not call a card with expiring credit pay-per-use; its budget comes from the provider entry', () => {
+  const now = Date.parse('2026-11-30T00:00:00Z');
+  const state = {
+    targets: [apiCard] as RuntimeTarget[],
+    runtimes: [apiRuntime] as unknown as RuntimeSnapshot[],
+  };
+  const budget = {
+    policy: {
+      limitUsd: 200,
+      startedAt: '2026-11-01T00:00:00Z',
+      expiresAt: '2026-12-12T05:00:00Z',
+      perRunUsd: 1,
+      preferExpiring: true,
+    },
+    spentUsd: 0,
+    reservedUsd: 0,
+  };
+  const notes = (extra: object) =>
+    pickChoices({ ...state, ...extra } as Parameters<typeof pickChoices>[0], now).map((choice) => choice.description);
+  assert.ok(
+    notes({})
+      .slice(1)
+      .every((note) => note.includes('按次计费')),
+  );
+  assert.ok(
+    notes({ apiProviders: [{ targetId: 'work-key', budget }] })
+      .slice(1)
+      .every((note) => !note.includes('按次计费')),
+  );
+});
+
+test('/model choices: 全自动, then each usable executor with its own default, its models and its image models', () => {
+  const choices = pickChoices({
+    targets: [
+      { id: 'claude', provider: 'claude', label: 'Claude · 本机', enabled: true, command: '', environment: 'native' },
+      { id: 'cursor', provider: 'cursor', label: 'Cursor', enabled: true, command: '', environment: 'native' },
+      { id: 'off', provider: 'grok', label: 'Grok', enabled: false, command: '', environment: 'native' },
+      apiCard,
+    ] as RuntimeTarget[],
+    runtimes: [
+      { id: 'claude', status: 'ready', models: [{ id: 'opus', label: 'Opus test', efforts: [] }] },
+      { id: 'cursor', status: 'missing', models: [] },
+      apiRuntime,
+    ] as unknown as RuntimeSnapshot[],
+  });
+  assert.deepEqual(
+    choices.map((choice) => [choice.label, choice.description]),
+    [
+      ['全自动', '每条消息由 PugPort 按剩余额度挑选执行器和模型'],
+      ['Claude', '执行器自己的默认模型'],
+      ['Claude · Opus test', ''],
+      ['Work Key', '执行器自己的默认模型 · 按次计费，钉选后可用'],
+      ['Work Key · GPT-4.1', '按次计费，钉选后可用'],
+      ['Work Key · GPT Image 1', '生图 · 按次计费，钉选后可用'],
+    ],
+  );
+  assert.equal(choices[0]!.pick, undefined);
+  assert.deepEqual(choices[1]!.pick, { runtimeId: 'claude', label: 'Claude' });
+  assert.deepEqual(choices.at(-1)!.pick, {
+    runtimeId: 'work-key',
+    model: 'openai/gpt-image-1',
+    label: 'Work Key · GPT Image 1',
+    image: true,
+  });
+  assert.equal(pickLabel(undefined), '全自动');
+  assert.equal(pickLabel(choices[4]!.pick), '固定：Work Key · GPT-4.1');
+});
+
+test('terminal chat /model: the pick holds for every later message, @ overrides one, 全自动 goes back', async (t) => {
+  const backend = await fakeChatBackend(t, { targets: [apiCard], runtimes: [apiRuntime] });
+  const terminal = new FakeTerminal(110, 40);
+  const chat = new TerminalChat(
+    { cwd: process.cwd(), write: false, resume: false },
+    {
+      client: new PugPortClient(backend.port),
+      theme: new Theme(false),
+      openDesktop: () => true,
+      terminal,
+      renderer: (term): TUI => new TuiMainScreen(term),
+    },
+  );
+  t.after(() => chat.quit());
+  const finished = chat.run();
+  const enter = (text: string) => {
+    for (const key of text) terminal.type(key);
+    terminal.type('\r');
+  };
+  const shown = () => text(chat.ui.render(110));
+  const sent = async (count: number) => {
+    await until(
+      () => backend.posts.filter((post) => post.url === '/api/conversations/c1/messages').length === count,
+      `message ${count}`,
+    );
+    const { clientMessageId: _id, ...body } = backend.posts.filter(
+      (post) => post.url === '/api/conversations/c1/messages',
+    )[count - 1]!.body;
+    return body;
+  };
+  await until(() => terminal.screen.includes('额度 Claude 60%'), 'the first state');
+  assert.match(shown(), /只读 • 全自动/);
+
+  enter('/model');
+  await until(() => shown().includes('选执行器和模型'), 'the picker');
+  assert.match(shown(), /✓ 全自动/);
+  assert.match(shown(), /Work Key · GPT Image 1 +生图 · 按次计费，钉选后可用/);
+  assert.doesNotMatch(shown(), /Sora 2|Old image/);
+  enter('image');
+  await until(() => shown().includes('之后的消息都用 Work Key · GPT Image 1 生图'), 'the pick note');
+  assert.doesNotMatch(shown(), /选执行器和模型/);
+  assert.match(shown(), /只读 • 固定：Work Key · GPT Image 1/);
+
+  enter('draw a pug');
+  assert.deepEqual(await sent(1), {
+    content: 'draw a pug',
+    ...messageRouting({ write: false }),
+    runtimeId: 'work-key',
+    model: 'openai/gpt-image-1',
+  });
+  enter('@Claude B and you?');
+  assert.deepEqual(await sent(2), {
+    content: '@Claude B and you?',
+    ...messageRouting({ write: false }),
+    runtimeId: 'claude-b',
+  });
+  enter('@只读调查 look again');
+  const role = await sent(3);
+  assert.equal(role.agentPresetId, 'investigation');
+  assert.equal(role.runtimeId, 'work-key');
+  assert.equal(role.model, 'openai/gpt-image-1');
+
+  // Esc leaves the pick as it was; 全自动 goes back to today's routing.
+  enter('/model');
+  await until(() => shown().includes('选执行器和模型'), 'the picker again');
+  assert.match(shown(), /✓ Work Key · GPT Image 1/);
+  terminal.type('\x1b');
+  assert.doesNotMatch(shown(), /选执行器和模型/);
+  enter('still fixed');
+  assert.equal((await sent(4)).model, 'openai/gpt-image-1');
+  enter('/model');
+  await until(() => shown().includes('选执行器和模型'), 'the picker a third time');
+  enter('auto');
+  await until(() => shown().includes('回到全自动'), 'the automatic note');
+  assert.match(shown(), /只读 • 全自动/);
+  enter('plain');
+  assert.deepEqual(await sent(5), { content: 'plain', ...messageRouting({ write: false }) });
+
+  terminal.type('\x03');
+  terminal.type('\x03');
+  assert.equal(await finished, 0);
+});
+
+test('terminal chat: a reply with pictures prints where they are and opens each once', async (t) => {
+  const images = [join(process.cwd(), 'fixture-a.png'), join(process.cwd(), 'fixture-b.png')];
+  const backend = await fakeChatBackend(t, { images });
+  const terminal = new FakeTerminal(160, 40);
+  const opened: string[] = [];
+  const chat = new TerminalChat(
+    { cwd: process.cwd(), write: false, resume: false },
+    {
+      client: new PugPortClient(backend.port),
+      theme: new Theme(false),
+      openDesktop: () => true,
+      openFile: (path) => opened.push(path),
+      terminal,
+      renderer: (term): TUI => new TuiMainScreen(term),
+    },
+  );
+  t.after(() => chat.quit());
+  const finished = chat.run();
+  await until(() => terminal.screen.includes('额度 Claude 60%'), 'the first state');
+  for (const key of 'draw a pug') terminal.type(key);
+  terminal.type('\r');
+  await until(() => opened.length === 2, 'both pictures opened');
+  const shown = text(chat.ui.render(160));
+  assert.match(shown, /Final hello from Claude\./);
+  for (const path of images) assert.ok(shown.includes(`图片 ${path}`), path);
+  // Later state frames neither print nor open them again.
+  await new Promise((done) => setTimeout(done, 700));
+  assert.deepEqual(opened, images);
+  assert.equal(backend.resultReads(), 1);
+  chat.quit();
   assert.equal(await finished, 0);
 });
 
