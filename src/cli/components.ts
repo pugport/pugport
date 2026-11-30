@@ -180,6 +180,7 @@ export class ReplyBlock extends Container {
     }
     this.body.setText(view.text.trim());
     const notes = [
+      ...(view.images ?? []).map((path) => `${theme.fg('dim', '图片')} ${path}`),
       ...(view.note ? [theme.fg('dim', view.note)] : []),
       ...(view.error ? [theme.fg(view.status === 'cancelled' ? 'muted' : 'error', view.error)] : []),
     ];

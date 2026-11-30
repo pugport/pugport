@@ -2831,6 +2831,75 @@ test('external result HTTP preserves full text and only saves long trusted repli
   }
 });
 
+test('a completed result lists the files of the pictures its reply made', async (t) => {
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  const store = new WorkspaceStore(db, { recoverInterrupted: false });
+  const files: Record<string, { path: string; mimeType: string }> = {
+    a: { path: '/synthetic/attachments/a.png', mimeType: 'image/png' },
+    b: { path: '/synthetic/attachments/b.webp', mimeType: 'image/webp' },
+  };
+  const attachments = {
+    get: (conversationId: string, id: string) => {
+      if (conversationId !== 'synthetic-conversation' || !files[id]) throw new Error('附件不存在');
+      return { id, name: `${id}.png`, kind: 'image', size: 1, ...files[id] };
+    },
+  };
+  const tasks = new ExternalTasks({ store, controller: {}, attachments } as unknown as Workspace);
+  for (const [id, status] of [
+    ['drawn', 'completed'],
+    ['failed', 'failed'],
+  ] as const) {
+    store.save('workflow', id, 'synthetic-conversation', {
+      id,
+      conversationId: 'synthetic-conversation',
+      status,
+      input: {},
+      runIds: [],
+      finalMessageId: `${id}-reply`,
+    });
+    store.save('message', `${id}-reply`, 'synthetic-conversation', {
+      id: `${id}-reply`,
+      conversationId: 'synthetic-conversation',
+      role: 'assistant',
+      content: '已生成图片。',
+      attachments: ['a', 'gone', 'b'].map((file) => ({
+        id: file,
+        name: file,
+        mimeType: 'image/png',
+        size: 1,
+        kind: 'image',
+      })),
+      generatedImages: ['a', 'gone', 'b'].map((attachmentId) => ({
+        attachmentId,
+        executor: 'Codex',
+        runtimeId: 'codex',
+        tool: 'codex-image-gen',
+        imageModel: null,
+      })),
+    });
+  }
+  const drawn = (await tasks.result('drawn')) as { result?: string; images?: unknown };
+  assert.equal(drawn.result, '已生成图片。');
+  assert.deepEqual(drawn.images, [files.a, files.b]);
+  assert.equal(Object.hasOwn((await tasks.result('failed'))!, 'images'), false);
+  store.save('message', 'plain-reply', 'synthetic-conversation', {
+    id: 'plain-reply',
+    conversationId: 'synthetic-conversation',
+    role: 'assistant',
+    content: 'No pictures.',
+  });
+  store.save('workflow', 'plain', 'synthetic-conversation', {
+    id: 'plain',
+    conversationId: 'synthetic-conversation',
+    status: 'completed',
+    input: {},
+    runIds: [],
+    finalMessageId: 'plain-reply',
+  });
+  assert.equal(Object.hasOwn((await tasks.result('plain'))!, 'images'), false);
+});
+
 test('everyday chat follow never inherits write', async (t) => {
   const f = fixture(t);
   const context = callerContext(f.directory, 'write-anywhere');

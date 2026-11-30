@@ -192,7 +192,10 @@ test('editor: the working status sits in the top rule; Esc and Ctrl+C reach the 
 });
 
 /** A fake backend for the chat: projects, conversations, messages, cancel and the live event stream. */
-async function fakeChatBackend(t: TestContext, extra: { targets?: object[]; runtimes?: object[] } = {}) {
+async function fakeChatBackend(
+  t: TestContext,
+  extra: { targets?: object[]; runtimes?: object[]; images?: string[] } = {},
+) {
   const token = 'fixture-session-token-chat';
   const posts: Array<{ url: string; token?: string; body: any }> = [];
   const streams = new Set<ServerResponse>();
@@ -269,6 +272,15 @@ async function fakeChatBackend(t: TestContext, extra: { targets?: object[]; runt
   app.post('/api/projects', (req, res) => res.status(201).json({ id: 'p1', name: 'app', path: req.body.path }));
   app.get('/api/conversations/c0', (_req, res) => res.json(earlier));
   app.post('/api/workflows/:id/cancel', (_req, res) => res.json({ ok: true }));
+  let resultReads = 0;
+  app.get('/api/external/tasks/w1/result', (_req, res) => {
+    resultReads++;
+    res.json({
+      status: 'completed',
+      result: 'Final hello from Claude.',
+      images: (extra.images ?? []).map((path) => ({ path, mimeType: 'image/png' })),
+    });
+  });
   app.post('/api/conversations/c0/messages', (req, res) =>
     res.status(201).json({ message: { id: 'm9', role: 'user', content: req.body.content } }),
   );
@@ -314,6 +326,24 @@ async function fakeChatBackend(t: TestContext, extra: { targets?: object[]; runt
           content: 'Final hello from Claude.',
           createdAt: now,
           workflowId: 'w1',
+          ...(extra.images
+            ? {
+                attachments: extra.images.map((_, index) => ({
+                  id: `a${index}`,
+                  name: `image-${index}.png`,
+                  mimeType: 'image/png',
+                  size: 1,
+                  kind: 'image',
+                })),
+                generatedImages: extra.images.map((_, index) => ({
+                  attachmentId: `a${index}`,
+                  executor: 'Claude B',
+                  runtimeId: 'claude-b',
+                  tool: 'codex-image-gen',
+                  imageModel: null,
+                })),
+              }
+            : {}),
           replyIdentity: {
             automatic: true,
             kind: 'model',
@@ -331,7 +361,7 @@ async function fakeChatBackend(t: TestContext, extra: { targets?: object[]; runt
     server.close();
   });
   t.after(publishSessionToken(token, (server.address() as AddressInfo).port));
-  return { port: (server.address() as AddressInfo).port, posts, token };
+  return { port: (server.address() as AddressInfo).port, posts, token, resultReads: () => resultReads };
 }
 
 test('terminal chat: sends through automatic routing, streams the reply with who answered, Ctrl+C on idle exits', async (t) => {
@@ -537,6 +567,39 @@ test('terminal chat /model: the pick holds for every later message, @ overrides 
 
   terminal.type('\x03');
   terminal.type('\x03');
+  assert.equal(await finished, 0);
+});
+
+test('terminal chat: a reply with pictures prints where they are and opens each once', async (t) => {
+  const images = [join(process.cwd(), 'fixture-a.png'), join(process.cwd(), 'fixture-b.png')];
+  const backend = await fakeChatBackend(t, { images });
+  const terminal = new FakeTerminal(160, 40);
+  const opened: string[] = [];
+  const chat = new TerminalChat(
+    { cwd: process.cwd(), write: false, resume: false },
+    {
+      client: new PugPortClient(backend.port),
+      theme: new Theme(false),
+      openDesktop: () => true,
+      openFile: (path) => opened.push(path),
+      terminal,
+      renderer: (term): TUI => new TuiMainScreen(term),
+    },
+  );
+  t.after(() => chat.quit());
+  const finished = chat.run();
+  await until(() => terminal.screen.includes('额度 Claude 60%'), 'the first state');
+  for (const key of 'draw a pug') terminal.type(key);
+  terminal.type('\r');
+  await until(() => opened.length === 2, 'both pictures opened');
+  const shown = text(chat.ui.render(160));
+  assert.match(shown, /Final hello from Claude\./);
+  for (const path of images) assert.ok(shown.includes(`图片 ${path}`), path);
+  // Later state frames neither print nor open them again.
+  await new Promise((done) => setTimeout(done, 700));
+  assert.deepEqual(opened, images);
+  assert.equal(backend.resultReads(), 1);
+  chat.quit();
   assert.equal(await finished, 0);
 });
 

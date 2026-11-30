@@ -115,6 +115,7 @@ export type ReplyView = {
   tools: ToolView[];
   error?: string;
   note?: string;
+  images?: string[];
 };
 
 const waiting: Partial<Record<Workflow['status'], string>> = {

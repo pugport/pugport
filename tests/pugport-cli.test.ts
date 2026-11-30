@@ -21,7 +21,8 @@ import {
   parseEventStream,
   PugPortClient,
 } from '../src/cli/client.ts';
-import { desktopLaunchPlan, ensureBackend } from '../src/cli/launch.ts';
+import { desktopLaunchPlan, ensureBackend, openFile } from '../src/cli/launch.ts';
+import { fakeHost } from './helpers/fake-host.ts';
 import { mentionItems, PugAutocomplete, rankMentions } from '../src/cli/mentions.ts';
 import { namedIn, calledFields } from '../src/shared/participants.ts';
 import { askRequest, messageRouting, pinnedRouting } from '../src/cli/routing.ts';
@@ -256,8 +257,50 @@ test('ask JSON, resume path and settled exit codes', async () => {
       executor: 'Claude',
       model: 'model',
       result: 'answer',
+      images: [],
     });
   }
+});
+
+test('ask prints the pictures a reply made after the answer, and --json lists them; nothing is opened', async () => {
+  const images = [
+    { path: '/data/attachments/a.png', mimeType: 'image/png' },
+    { path: '/data/attachments/b.webp', mimeType: 'image/webp' },
+  ];
+  const client = {
+    post: async () => ({ taskId: 'draw', conversationId: 'c' }),
+    get: async (url: string) =>
+      url.includes('/result?')
+        ? { status: 'completed', result: '已生成图片。', images: images.map((image) => ({ ...image, extra: 1 })) }
+        : { status: 'completed', executor: 'Codex', model: 'gpt-test' },
+  } as unknown as PugPortClient;
+  const plain = captured();
+  assert.equal(
+    await runAsk(
+      { task: '画一只巴哥', write: false },
+      { client, cwd: '.', theme: new Theme(false), stdout: plain, stderr: captured() },
+    ),
+    0,
+  );
+  assert.equal(plain.text, '已生成图片。\n/data/attachments/a.png\n/data/attachments/b.webp\n');
+  const json = captured();
+  await runAsk(
+    { task: '画一只巴哥', write: false, json: true },
+    { client, cwd: '.', theme: new Theme(false), stdout: json, stderr: captured() },
+  );
+  assert.deepEqual(JSON.parse(json.text).images, images);
+});
+
+test('opening a picture: open on macOS, nothing elsewhere', () => {
+  const started: Array<{ command: string; args: readonly string[] }> = [];
+  const start = ((command: string, args: readonly string[]) => {
+    started.push({ command, args });
+    return { on() {}, unref() {} };
+  }) as unknown as Parameters<typeof openFile>[2];
+  assert.equal(openFile('/data/a b.png', fakeHost('darwin'), start), true);
+  for (const platform of ['win32', 'linux'] as const)
+    assert.equal(openFile('/data/a.png', fakeHost(platform), start), false);
+  assert.deepEqual(started, [{ command: 'open', args: ['/data/a b.png'] }]);
 });
 
 test('ask --model goes to the task API with --agent, and with a resumed chat', async () => {

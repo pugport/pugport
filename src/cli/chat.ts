@@ -62,13 +62,15 @@ export type ChatDeps = {
   theme: Theme;
   /** Starts or focuses the desktop app; false when it cannot be found. */
   openDesktop: () => boolean;
+  /** Shows a picture a reply made in the computer's own viewer. */
+  openFile?: (path: string) => void;
   /** The language of /help and the slash-command descriptions; Chinese, the source text, when not given. */
   locale?: Locale;
   terminal?: Terminal;
   /** Fullscreen like Pi by default; tests pass a main-screen renderer. */
   renderer?: (terminal: Terminal) => TUI;
 };
-type Tracked = { block: ReplyBlock; view?: ReplyView; finalMessage?: ConversationMessage };
+type Tracked = { block: ReplyBlock; view?: ReplyView; finalMessage?: ConversationMessage; images?: string[] };
 
 const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));
 export const conversationTitle = (text: string) => {
@@ -361,9 +363,29 @@ export class TerminalChat {
       tracked.view = view;
       if (finalMessage) tracked.finalMessage = finalMessage;
       tracked.block.update(view);
+      if (view.settled && finalMessage?.generatedImages?.length && !tracked.images) void this.showImages(id, tracked);
     }
     if (missingFinal) void this.fetchMessages();
     this.syncSpinner();
+    this.render();
+  }
+
+  /** Prints where the reply's pictures are and opens each once; the task result has their files on this computer. */
+  private async showImages(id: string, tracked: Tracked) {
+    tracked.images = [];
+    try {
+      const result = await this.deps.client.get<{ images?: Array<{ path: string }> }>(
+        `/api/external/tasks/${encodeURIComponent(id)}/result?wait=0`,
+        { signal: this.abort.signal },
+      );
+      tracked.images = (result.images ?? []).map((image) => image.path);
+    } catch (error) {
+      if (!this.closed) this.note(`读不到生成的图片：${errorText(error)}`, 'error');
+      return;
+    }
+    if (this.closed || !tracked.images.length) return;
+    tracked.block.update({ ...tracked.view!, images: tracked.images });
+    for (const path of tracked.images) this.deps.openFile?.(path);
     this.render();
   }
 

@@ -706,7 +706,17 @@ export class ExternalTasks {
     const savedResult = resultPath ? { resultPath } : {};
     if (!signal?.aborted && noteCollected(this.workspace.store, workflow, new Date().toISOString()))
       this.workspace.archiveSettledDispatches([workflow.conversationId]);
-    if (workflow.status === 'completed') return { status: workflow.status, result: text, ...savedResult, ...readOnly };
+    if (workflow.status === 'completed') {
+      const images =
+        final?.role === 'assistant' && final.conversationId === workflow.conversationId ? this.imageFiles(final) : [];
+      return {
+        status: workflow.status,
+        result: text,
+        ...savedResult,
+        ...(images.length ? { images } : {}),
+        ...readOnly,
+      };
+    }
     const runs = workflow.runIds
       .map((runId) => this.workspace.controller.run(runId))
       .filter((run): run is RunRecord => !!run);
@@ -714,6 +724,18 @@ export class ExternalTasks {
     const host = workflow.error ?? text;
     const error = reason && !host.includes(reason) ? [host, reason].filter(Boolean).join('\n') : host;
     return { status: workflow.status, error, ...savedResult, ...readOnly };
+  }
+
+  /** The pictures a reply made, as files on this computer: the terminal shows them, like resultPath for long text. */
+  private imageFiles(message: ConversationMessage) {
+    return (message.generatedImages ?? []).flatMap(({ attachmentId }) => {
+      try {
+        const { path, mimeType } = this.workspace.attachments.get(message.conversationId, attachmentId);
+        return [{ path, mimeType }];
+      } catch {
+        return [];
+      }
+    });
   }
 
   /** Stops the task (or the continuation it became); false when there is no such task. */
