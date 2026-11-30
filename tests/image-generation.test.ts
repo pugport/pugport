@@ -86,17 +86,21 @@ test('Laya media_output decides image intent, including an edit of the last gene
     imageIntent({ message: 'Make it brighter', inference: choices('image_edit'), lastImage: false })?.kind,
     'create',
   );
-  // A clear drawing request that Laya called a media task with no image output still draws (2026-11-29 decision).
-  for (const message of ['画一张猫', '画一只戴墨镜的柯基，简单卡通风格', 'Draw a fox wearing sunglasses']) {
-    const judged = imageIntent({ message, inference: choices('none'), lastImage: false });
-    assert.deepEqual([judged?.kind, judged?.source], ['create', 'rules'], message);
-    assert.match(judged!.reason, /Laya judged it a media task/);
-  }
-  // Otherwise Laya's judgment stands: outside a media task, or for anything the narrow grammar does not cover.
-  for (const task of ['conversation', 'coding', 'writing', 'unclear'] as const)
-    for (const message of ['画一张猫', '帮我做一下海报的配色建议'])
-      assert.equal(imageIntent({ message, inference: choices('none', task), lastImage: false }), undefined, message);
-  for (const message of ['怎么画一只猫', '画一张流程图', 'a cat wearing sunglasses'])
+  // An explicit drawing request still draws when Laya judged no image output (2026-11-29 decision).
+  for (const task of ['media', 'conversation', 'writing', 'unclear'] as const)
+    for (const message of ['画一张猫', '画一只戴墨镜的柯基，简单卡通风格', 'Draw a fox wearing sunglasses']) {
+      const judged = imageIntent({ message, inference: choices('none', task), lastImage: false });
+      assert.deepEqual([judged?.kind, judged?.source], ['create', 'rules'], `${task}: ${message}`);
+      assert.match(judged!.reason, /Laya judged no image output/);
+    }
+  // Without an explicit request, or for words about a picture, Laya's judgment stands.
+  for (const message of [
+    '怎么画一只猫',
+    '画一张流程图',
+    'a cat wearing sunglasses',
+    '帮我做一下海报的配色建议',
+    '写一段生成猫咪图片的提示词',
+  ])
     assert.equal(imageIntent({ message, inference: choices('none'), lastImage: false }), undefined, message);
   assert.equal(
     imageIntent({ message: '亮一点', inference: choices('none'), lastImage: true, lastImageIsLatestReply: true }),
@@ -161,6 +165,11 @@ test('without a Laya judgment, regression phrases in Chinese and English follow 
     'Create an SVG logo in code',
     'Make the tests pass',
     'Summarize the attached photos',
+    '帮我做一下海报的配色建议',
+    '写一段生成猫咪图片的提示词',
+    '给这张海报起个名字',
+    'Write a prompt that generates an image of a cat',
+    'Suggest poster ideas for a jazz night',
   ];
   for (const message of negative)
     assert.equal(imageIntent({ message, inference: unavailable, lastImage: false }), undefined, message);
