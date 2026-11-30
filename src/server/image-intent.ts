@@ -70,8 +70,9 @@ const usable = (inference: IntentInput['inference']): LayaChoices | undefined =>
     : undefined;
 
 /**
- * Laya's media_output decides. Only when Laya gave no judgment does a deliberately narrow grammar recognise an
- * explicit request; anything ambiguous stays with ordinary routing. Questions about a picture never draw one.
+ * Laya's media_output decides. A deliberately narrow grammar recognises an explicit request only when Laya gave no
+ * judgment or judged a media task; anything ambiguous stays with ordinary routing. Questions about a picture never
+ * draw one.
  */
 export function imageIntent(input: IntentInput): ImageIntent | undefined {
   const judged = judgeImageIntent(input);
@@ -119,15 +120,24 @@ function judgeImageIntent(input: IntentInput): ImageIntent | undefined {
             source: 'laya',
             reason: 'Laya judged the request edits an image, but there is none to edit; drawing a new one.',
           };
-    return;
+    // Laya can call 「画一只戴墨镜的柯基」 a media task yet judge no image output; with both signals the explicit grammar
+    // still draws (docs/decisions/2026-11-29-explicit-drawing-requests.md).
+    if (choices.task_type !== 'media') return;
   }
   if (howTo.test(text) || codeArtifact.test(text)) return;
   if (createZh.test(text) || createEn.test(text)) {
     const changesAttached = input.attachedImage && /这张|这幅|照着|参考|\b(?:this|the\s+attached|my)\b/iu.test(text);
     return changesAttached
       ? { kind: 'edit', source: 'rules', reason: 'Explicit request to redraw the attached image.' }
-      : { kind: 'create', source: 'rules', reason: 'Explicit request for a new image; Laya gave no judgment.' };
+      : {
+          kind: 'create',
+          source: 'rules',
+          reason: choices
+            ? 'Explicit request for a new image; Laya judged it a media task.'
+            : 'Explicit request for a new image; Laya gave no judgment.',
+        };
   }
+  if (choices) return;
   const followUp = input.lastImage && input.lastImageIsLatestReply && text.length <= 120;
   if (followUp && (editZh.test(text) || editEn.test(text)))
     return { kind: 'edit', source: 'rules', reason: 'Short change request right after a generated image.' };

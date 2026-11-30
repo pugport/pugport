@@ -47,13 +47,16 @@ after(async () => {
 
 // ---------------------------------------------------------------- intent
 
-const choices = (media_output: LayaChoices['media_output']): LayaInference => ({
+const choices = (
+  media_output: LayaChoices['media_output'],
+  task_type: LayaChoices['task_type'] = 'media',
+): LayaInference => ({
   status: 'ok',
   reason: 'accepted',
   modelVersion: 'pugport-laya-v4',
   latencyMs: 40,
   choices: {
-    task_type: 'media',
+    task_type,
     difficulty: 'simple',
     web_search: 'no',
     input_modality: 'text',
@@ -83,8 +86,23 @@ test('Laya media_output decides image intent, including an edit of the last gene
     imageIntent({ message: 'Make it brighter', inference: choices('image_edit'), lastImage: false })?.kind,
     'create',
   );
-  // Laya's judgment stands: a clear phrase it judged as no image output stays with ordinary routing.
-  assert.equal(imageIntent({ message: '画一张猫', inference: choices('none'), lastImage: false }), undefined);
+  // A clear drawing request that Laya called a media task with no image output still draws (2026-11-29 decision).
+  for (const message of ['画一张猫', '画一只戴墨镜的柯基，简单卡通风格', 'Draw a fox wearing sunglasses']) {
+    const judged = imageIntent({ message, inference: choices('none'), lastImage: false });
+    assert.deepEqual([judged?.kind, judged?.source], ['create', 'rules'], message);
+    assert.match(judged!.reason, /Laya judged it a media task/);
+  }
+  // Otherwise Laya's judgment stands: outside a media task, or for anything the narrow grammar does not cover.
+  for (const task of ['conversation', 'coding', 'writing', 'unclear'] as const)
+    for (const message of ['画一张猫', '帮我做一下海报的配色建议'])
+      assert.equal(imageIntent({ message, inference: choices('none', task), lastImage: false }), undefined, message);
+  for (const message of ['怎么画一只猫', '画一张流程图', 'a cat wearing sunglasses'])
+    assert.equal(imageIntent({ message, inference: choices('none'), lastImage: false }), undefined, message);
+  assert.equal(
+    imageIntent({ message: '亮一点', inference: choices('none'), lastImage: true, lastImageIsLatestReply: true }),
+    undefined,
+    'short follow-up edits still need Laya or no judgment at all',
+  );
   // A vision question is never drawn, even if a judgment says otherwise.
   assert.equal(
     imageIntent({ message: '这张图里是什么？', inference: choices('image_create'), lastImage: true }),
