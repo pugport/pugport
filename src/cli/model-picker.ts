@@ -34,7 +34,10 @@ const samePick = (a: FixedPick | undefined, b: FixedPick | undefined) =>
   a?.runtimeId === b?.runtimeId && a?.model === b?.model;
 
 /** The executors the desktop picker lists, each with its own default, its models and its image models. */
-export function pickChoices(state: Pick<AppState, 'targets' | 'runtimes'>, now = Date.now()): PickChoice[] {
+export function pickChoices(
+  state: Pick<AppState, 'targets' | 'runtimes' | 'apiProviders'>,
+  now = Date.now(),
+): PickChoice[] {
   const choices: PickChoice[] = [
     { label: '全自动', description: '每条消息由 PugPort 按剩余额度挑选执行器和模型', search: '全自动 auto' },
   ];
@@ -43,7 +46,13 @@ export function pickChoices(state: Pick<AppState, 'targets' | 'runtimes'>, now =
     // Not installed on this computer: the desktop still lists it, but a pin could only fail.
     if (runtime?.status === 'missing') continue;
     const name = executorName(target);
-    const paid = runtime && !automaticApiTarget(runtime, now) ? '按次计费，钉选后可用' : '';
+    // The state's runtimes leave the API budget out; the card's provider entry carries it, as on the usage page.
+    const budget =
+      runtime?.apiBudgetState ?? state.apiProviders?.find((provider) => provider.targetId === target.id)?.budget;
+    const paid =
+      runtime && !automaticApiTarget({ ...runtime, ...(budget ? { apiBudgetState: budget } : {}) }, now)
+        ? '按次计费，钉选后可用'
+        : '';
     const add = (model: { id: string; label: string } | undefined, notes: string[], image?: true) => {
       const label = model ? `${name} · ${model.label}` : name;
       const description = [...notes, paid].filter(Boolean).join(' · ');

@@ -450,6 +450,37 @@ const apiRuntime = {
   quota: { status: 'unknown', source: 'fixture', observedAt: null, windows: [] },
 };
 
+test('/model does not call a card with expiring credit pay-per-use; its budget comes from the provider entry', () => {
+  const now = Date.parse('2026-11-30T00:00:00Z');
+  const state = {
+    targets: [apiCard] as RuntimeTarget[],
+    runtimes: [apiRuntime] as unknown as RuntimeSnapshot[],
+  };
+  const budget = {
+    policy: {
+      limitUsd: 200,
+      startedAt: '2026-11-01T00:00:00Z',
+      expiresAt: '2026-12-12T05:00:00Z',
+      perRunUsd: 1,
+      preferExpiring: true,
+    },
+    spentUsd: 0,
+    reservedUsd: 0,
+  };
+  const notes = (extra: object) =>
+    pickChoices({ ...state, ...extra } as Parameters<typeof pickChoices>[0], now).map((choice) => choice.description);
+  assert.ok(
+    notes({})
+      .slice(1)
+      .every((note) => note.includes('按次计费')),
+  );
+  assert.ok(
+    notes({ apiProviders: [{ targetId: 'work-key', budget }] })
+      .slice(1)
+      .every((note) => !note.includes('按次计费')),
+  );
+});
+
 test('/model choices: 全自动, then each usable executor with its own default, its models and its image models', () => {
   const choices = pickChoices({
     targets: [
