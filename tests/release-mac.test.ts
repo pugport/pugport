@@ -1,17 +1,23 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createHash, generateKeyPairSync } from 'node:crypto';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   BUCKET,
+  ENTITLEMENTS,
   WRANGLER,
   archiveName,
   bumpInventoryVersion,
   checkRelease,
+  entitlementsFor,
+  gatekeeperAccepts,
   loadSigningKey,
+  macSigning,
   manifestBytes,
+  notaryOutcome,
+  notarySubmitArgs,
   parseArgs,
   signManifest,
   uploadPlan,
@@ -202,4 +208,69 @@ test('the license inventory version is the only field a bump changes', () => {
   const before = '{\n  "schemaVersion": 1,\n  "projectVersion": "0.0.34",\n  "packages": []\n}\n';
   assert.equal(bumpInventoryVersion(before, '0.0.35'), before.replace('0.0.34', '0.0.35'));
   assert.throws(() => bumpInventoryVersion('{}', '0.0.35'), /projectVersion/);
+});
+
+test('Developer ID signing needs both the identity and the notary profile', () => {
+  assert.deepEqual(macSigning({}), { mode: 'ad-hoc' });
+  assert.deepEqual(macSigning({ PUGPORT_MAC_SIGNING_IDENTITY: ' ', PUGPORT_MAC_NOTARY_PROFILE: '' }), {
+    mode: 'ad-hoc',
+  });
+  const identity = 'Developer ID Application: Example Person (ABCDE12345)';
+  assert.deepEqual(macSigning({ PUGPORT_MAC_SIGNING_IDENTITY: identity, PUGPORT_MAC_NOTARY_PROFILE: 'pugport' }), {
+    mode: 'developer-id',
+    identity,
+    notaryProfile: 'pugport',
+  });
+  const hash = 'A'.repeat(40);
+  assert.equal(
+    macSigning({ PUGPORT_MAC_SIGNING_IDENTITY: hash, PUGPORT_MAC_NOTARY_PROFILE: 'pugport' }).mode,
+    'developer-id',
+  );
+  assert.throws(() => macSigning({ PUGPORT_MAC_SIGNING_IDENTITY: identity }), /both/);
+  assert.throws(() => macSigning({ PUGPORT_MAC_NOTARY_PROFILE: 'pugport' }), /both/);
+  assert.throws(
+    () => macSigning({ PUGPORT_MAC_SIGNING_IDENTITY: 'Apple Development: x', PUGPORT_MAC_NOTARY_PROFILE: 'p' }),
+    /Developer ID Application/,
+  );
+});
+
+test('the app and its plain helper get PugPort entitlements; Chromium helpers keep their own', () => {
+  const app = '/r/PugPort.app';
+  const helper = (name: string) => `${app}/Contents/Frameworks/${name}.app`;
+  assert.deepEqual(entitlementsFor(app, 'e.plist'), { entitlements: 'e.plist' });
+  assert.deepEqual(entitlementsFor(helper('PugPort Helper'), 'e.plist'), { entitlements: 'e.plist' });
+  for (const name of ['PugPort Helper (Renderer)', 'PugPort Helper (GPU)', 'PugPort Helper (Plugin)'])
+    assert.deepEqual(entitlementsFor(helper(name), 'e.plist'), {});
+  const keys = [...readFileSync(ENTITLEMENTS, 'utf8').matchAll(/<key>([^<]+)<\/key>\s*<true\/>/g)].map((m) => m[1]);
+  assert.deepEqual(keys, [
+    'com.apple.security.cs.allow-jit',
+    'com.apple.security.cs.disable-library-validation',
+    'com.apple.security.device.audio-input',
+    'com.apple.security.automation.apple-events',
+  ]);
+});
+
+test('only an Accepted notarization and a notarized Gatekeeper verdict pass', () => {
+  assert.deepEqual(notaryOutcome('{"id":"abc","status":"Accepted","message":"Processing complete"}'), {
+    accepted: true,
+    id: 'abc',
+    status: 'Accepted',
+    message: 'Processing complete',
+  });
+  const invalid = notaryOutcome('{"id":"abc","status":"Invalid","message":"Processing complete"}');
+  assert.equal(invalid.accepted, false);
+  assert.equal(invalid.id, 'abc');
+  assert.equal(notaryOutcome('Error: HTTP status code: 401').accepted, false);
+  const app = '/r/PugPort.app';
+  assert.ok(gatekeeperAccepts(`${app}: accepted\nsource=Notarized Developer ID\norigin=Developer ID Application: X`));
+  assert.equal(gatekeeperAccepts(`${app}: accepted\nsource=Developer ID\n`), false);
+  assert.equal(gatekeeperAccepts(`${app}: rejected\nsource=Unnotarized Developer ID\n`), false);
+});
+
+test('notarytool waits for a verdict, but not forever', () => {
+  const args = notarySubmitArgs('/tmp/PugPort.zip', 'release');
+  assert.deepEqual(args.slice(0, 5), ['notarytool', 'submit', '/tmp/PugPort.zip', '--keychain-profile', 'release']);
+  assert.ok(args.includes('--wait'));
+  assert.equal(args[args.indexOf('--timeout') + 1], '45m');
+  assert.equal(args[args.indexOf('--output-format') + 1], 'json');
 });

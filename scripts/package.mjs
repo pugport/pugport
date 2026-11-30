@@ -65,7 +65,10 @@ if (process.argv.includes('--check-assets')) {
             appCategoryType: 'public.app-category.productivity',
             darwinDarkModeSupport: true,
             protocols: [{ name: 'PugPort conversation', schemes: ['pugport'] }],
-            usageDescription: { Microphone: 'PugPort uses the microphone when you record a voice message.' },
+            usageDescription: {
+              Microphone: 'PugPort uses the microphone when you record a voice message.',
+              AppleEvents: 'PugPort and the tools it runs for you control other apps only when a task asks for it.',
+            },
             osxSign: false,
           }
         : {}),
