@@ -108,7 +108,9 @@ const mark=label=>{step=label;console.log('STEP ModFrame: '+label);};
 const bounded=async(fn,label,ms=5000)=>{let timer;try{return await Promise.race([Promise.resolve().then(fn),new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('Timed out at '+label)),ms)})]);}finally{clearTimeout(timer);}};
 const read=code=>bounded(()=>win.webContents.executeJavaScript(code),step+' / host: '+code);
 const tick=()=>new Promise(r=>setTimeout(r,25));
-const until=async(fn,label)=>{let lastError;await bounded(async()=>{const deadline=Date.now()+5000;while(Date.now()<deadline){try{if(await fn())return;}catch(error){lastError=error;}await tick();}throw Error('Timed out at '+step+' / '+label+(lastError?' / '+lastError.message:''));},step+' / '+label);};
+// A frame call in flight when its document is replaced (author reload) never settles: give each attempt one second,
+// then look the frame up again instead of letting that one call use the whole five seconds.
+const until=async(fn,label)=>{let lastError;const deadline=Date.now()+5000;while(Date.now()<deadline){try{if(await bounded(fn,'one attempt',1000))return;}catch(error){lastError=error;}await tick();}throw Error('Timed out at '+step+' / '+label+(lastError?' / '+lastError.message:''));};
 const child=()=>srcdocFrames(win.webContents)[0];
 const frameRead=code=>bounded(()=>child().executeJavaScript(code),step+' / frame: '+code);
 win.webContents.on('did-frame-finish-load',(_event,main)=>console.log('LOAD ModFrame: '+step+' main='+main));
