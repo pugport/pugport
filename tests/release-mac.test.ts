@@ -17,6 +17,7 @@ import {
   macSigning,
   manifestBytes,
   notaryOutcome,
+  notarySubmitArgs,
   parseArgs,
   signManifest,
   uploadPlan,
@@ -245,6 +246,7 @@ test('the app and its plain helper get PugPort entitlements; Chromium helpers ke
     'com.apple.security.cs.allow-jit',
     'com.apple.security.cs.disable-library-validation',
     'com.apple.security.device.audio-input',
+    'com.apple.security.automation.apple-events',
   ]);
 });
 
@@ -263,4 +265,12 @@ test('only an Accepted notarization and a notarized Gatekeeper verdict pass', ()
   assert.ok(gatekeeperAccepts(`${app}: accepted\nsource=Notarized Developer ID\norigin=Developer ID Application: X`));
   assert.equal(gatekeeperAccepts(`${app}: accepted\nsource=Developer ID\n`), false);
   assert.equal(gatekeeperAccepts(`${app}: rejected\nsource=Unnotarized Developer ID\n`), false);
+});
+
+test('notarytool waits for a verdict, but not forever', () => {
+  const args = notarySubmitArgs('/tmp/PugPort.zip', 'release');
+  assert.deepEqual(args.slice(0, 5), ['notarytool', 'submit', '/tmp/PugPort.zip', '--keychain-profile', 'release']);
+  assert.ok(args.includes('--wait'));
+  assert.equal(args[args.indexOf('--timeout') + 1], '45m');
+  assert.equal(args[args.indexOf('--output-format') + 1], 'json');
 });

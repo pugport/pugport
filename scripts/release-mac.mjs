@@ -59,6 +59,22 @@ export function notaryOutcome(stdout) {
   };
 }
 
+/** `notarytool submit` arguments; the timeout bounds the wait, and Apple keeps processing a submission past it. */
+export function notarySubmitArgs(upload, notaryProfile) {
+  return [
+    'notarytool',
+    'submit',
+    upload,
+    '--keychain-profile',
+    notaryProfile,
+    '--wait',
+    '--timeout',
+    '45m',
+    '--output-format',
+    'json',
+  ];
+}
+
 /** `spctl --assess --verbose=2` output for an app Gatekeeper opens without asking. */
 export function gatekeeperAccepts(output) {
   return /: accepted$/m.test(output) && /^source=Notarized Developer ID$/m.test(output);
@@ -224,23 +240,38 @@ function checkDeveloperId({ identity, notaryProfile }) {
 function notarize(app, notaryProfile, scratch) {
   const upload = join(scratch, 'PugPort.zip');
   sh('ditto', ['-c', '-k', '--keepParent', app, upload]);
-  const args = [
-    'notarytool',
-    'submit',
-    upload,
-    '--keychain-profile',
-    notaryProfile,
-    '--wait',
-    '--output-format',
-    'json',
-  ];
+  const args = notarySubmitArgs(upload, notaryProfile);
   console.log(`$ xcrun ${args.join(' ')}`);
   const submitted = spawnSync('xcrun', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] });
   const outcome = notaryOutcome(submitted.stdout ?? '');
   if (outcome.accepted) return outcome.id;
   if (outcome.id)
     spawnSync('xcrun', ['notarytool', 'log', outcome.id, '--keychain-profile', notaryProfile], { stdio: 'inherit' });
-  throw new Error(`Notarization ${outcome.status}${outcome.message ? `: ${outcome.message}` : ''}`);
+  throw new Error(
+    `Notarization ${outcome.status}${outcome.message ? `: ${outcome.message}` : ''}` +
+      (outcome.id
+        ? ''
+        : `\nnotarytool cannot read its keychain profile while the screen is locked. A submission that did go through ` +
+          `is listed by xcrun notarytool history --keychain-profile ${notaryProfile}.`),
+  );
+}
+
+/** Unpacks the finished zip and checks the copy a user downloads, not only the app it was made from. */
+async function verifyArchive(archivePath, signing) {
+  const scratch = await mkdtemp(join(tmpdir(), 'pugport-archive-check-'));
+  try {
+    sh('ditto', ['-x', '-k', archivePath, scratch]);
+    const app = join(scratch, 'PugPort.app');
+    sh('codesign', ['--verify', '--deep', '--strict', app]);
+    if (signing.mode !== 'developer-id') return;
+    sh('xcrun', ['stapler', 'validate', app]);
+    const assessed = spawnSync('spctl', ['--assess', '--type', 'execute', '--verbose=2', app], { encoding: 'utf8' });
+    const report = `${assessed.stdout ?? ''}${assessed.stderr ?? ''}`;
+    if (assessed.status !== 0 || !gatekeeperAccepts(report))
+      throw new Error(`Gatekeeper does not accept the app inside ${archivePath}:\n${report}`);
+  } finally {
+    await rm(scratch, { recursive: true, force: true });
+  }
 }
 
 async function signDeveloperId(app, { identity, notaryProfile }) {
@@ -312,6 +343,7 @@ async function main() {
     for (const file of [archivePath, join(directory, 'latest.json'), join(directory, 'latest.json.sig')])
       rmSync(file, { force: true });
     sh('ditto', ['-c', '-k', '--keepParent', app, archivePath]);
+    await verifyArchive(archivePath, signing);
     const archive = { sha256: await sha256File(archivePath), size: statSync(archivePath).size };
 
     // 6. Manifest and signature, then check them with the public key the app ships.

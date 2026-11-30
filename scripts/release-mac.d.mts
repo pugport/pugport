@@ -12,6 +12,7 @@ export type MacSigning = { mode: 'ad-hoc' } | { mode: 'developer-id'; identity: 
 export function macSigning(env?: Record<string, string | undefined>): MacSigning;
 export function entitlementsFor(file: string, entitlements?: string): { entitlements?: string };
 export function notaryOutcome(stdout: string): { accepted: boolean; id?: string; status: string; message: string };
+export function notarySubmitArgs(upload: string, notaryProfile: string): string[];
 export function gatekeeperAccepts(output: string): boolean;
 export function bumpInventoryVersion(text: string, version: string): string;
 export type ReleaseOptions = {

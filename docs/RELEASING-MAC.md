@@ -60,10 +60,19 @@ and its plain helper; the Renderer, GPU and Plugin helpers keep `@electron/osx-s
 - `com.apple.security.cs.allow-jit` for V8;
 - `com.apple.security.cs.disable-library-validation`, because PugPort also runs as Node (`ELECTRON_RUN_AS_NODE`) for
   agents, extensions and installers, which can load native modules that another team signed or nobody signed;
-- `com.apple.security.device.audio-input` for voice messages.
+- `com.apple.security.device.audio-input` for voice messages;
+- `com.apple.security.automation.apple-events`, with `NSAppleEventsUsageDescription` in the app's Info.plist, because
+  the hardened runtime otherwise refuses Apple Events that agents and terminals inside PugPort send (for example
+  `osascript -e 'tell application …'`). Ad-hoc builds had no such limit.
 
 The first update from an ad-hoc build to a Developer ID build changes the app's signing identity, so a signed-in user
-may be asked once more for the PugPort Safe Storage keychain item. Later Developer ID updates keep the same identity.
+may be asked once more for the PugPort Safe Storage keychain item (Always Allow keeps it from asking again), and macOS
+asks again for microphone and folder access granted to the ad-hoc build. Later Developer ID updates keep the same
+identity.
+
+Keep the Mac unlocked while a release notarizes: notarytool cannot read its keychain profile while the screen is locked,
+and the submission then fails with "No Keychain password item found". After the zip is made, the release unpacks it and
+checks that copy again with `codesign`, `stapler validate` and `spctl`.
 
 ## Local build
 
