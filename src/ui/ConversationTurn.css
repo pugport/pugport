@@ -170,6 +170,7 @@
   text-overflow: ellipsis;
 }
 .turn-reasoning > summary > span:not(:last-child),
-.turn-reasoning > summary > svg {
+.turn-reasoning > summary > svg,
+.turn-group > button > span:not(:last-child) {
   flex-shrink: 0;
 }

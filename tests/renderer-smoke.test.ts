@@ -21,6 +21,7 @@ const checks: Record<string, RegExp> = {
   'hindsight-settings-renderer-smoke.cjs':
     /Hindsight renderer: collapsed default, configuration save, explicit enable, missing dependency, explicit project forgetting, narrow layout and screenshots passed\./,
   'incognito-renderer-smoke.cjs': /PASS incognito renderer: \d+ checks, 0 failures/,
+  'live-row-width-renderer-smoke.cjs': /PASS: a long running command keeps the conversation centered/,
   'media-workflows-ui.cjs': /PASS media workflow UI/,
   'mention-picker-renderer-smoke.cjs': /mention picker smoke passed/,
   'message-branch-renderer-smoke.cjs': /PASS renderer: render, cancel/,
