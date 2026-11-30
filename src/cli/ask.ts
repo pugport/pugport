@@ -53,7 +53,7 @@ export function progressText(status: TaskStatus) {
 }
 
 export async function runAsk(
-  command: { task: string; write: boolean; agent?: string; json?: boolean; resumeId?: string },
+  command: { task: string; write: boolean; agent?: string; model?: string; json?: boolean; resumeId?: string },
   deps: {
     client: PugPortClient;
     cwd: string;
@@ -87,6 +87,7 @@ export async function runAsk(
           write: command.write,
           ...(callerContext ? { callerContext } : {}),
           ...(command.agent ? { executors: [command.agent] } : {}),
+          ...(command.model ? { model: command.model } : {}),
         },
       ]
     : [
@@ -96,6 +97,7 @@ export async function runAsk(
           projectPath: deps.cwd,
           write: command.write,
           agent: command.agent,
+          model: command.model,
           callerContext,
         }),
       ];

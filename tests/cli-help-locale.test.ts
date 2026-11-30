@@ -23,6 +23,7 @@ const flags = [
   '-w, --write',
   '-c, --continue',
   '--agent',
+  '--model',
   '--json',
   '--timeout',
   '--port',
@@ -86,6 +87,12 @@ test('pugport --help reads in English and in Chinese with the same commands, fla
   assert.match(help.en, /Usage\n {2}pugport {17}Open the terminal chat/);
   assert.match(help.en, /\n {2}pugport ask "<task>" {4}Hand PugPort one task/);
   assert.match(help.en, /\n {6}--agent <name> {6}ask only: pick the executor, for example Claude or Codex\n/);
+  assert.match(help['zh-CN'], /\n {6}--model <模型> {6}只用于 ask：指定模型，ID 见 pugport agents/);
+  assert.match(
+    help.en,
+    /\n {6}--model <model> {5}ask only: pick the model \(IDs are in pugport agents\); works with --agent\n/,
+  );
+  assert.match(help.en, /\/model fixed or automatic/);
   assert.match(help.en, /\nOptions\n/);
   assert.match(help.en, /\nIn the chat\n/);
   assert.doesNotMatch(help.en, cjk, 'the English help has no untranslated text');
@@ -115,7 +122,7 @@ test('pugport --help reads in English and in Chinese with the same commands, fla
       .split('\n')
       .filter((line) => /^ {2,6}(pugport|-)/.test(line))
       .map((line) => line.replace(/["<].*$/, '').replace(/ {2,}\S.*$/, ''));
-  assert.equal(left(help['zh-CN']).length, 20);
+  assert.equal(left(help['zh-CN']).length, 21);
   assert.deepEqual(left(help.en), left(help['zh-CN']));
   assert.deepEqual(left(help['zh-TW']), left(help['zh-CN']));
 
@@ -132,13 +139,20 @@ test('/help in the chat reads in English and in Chinese with the same slash comm
   const en = chatHelp('en');
   const hant = chatHelp('zh-TW');
   assert.match(zh, /^在下面输入问题，回车发送；Shift\+Enter 或 Alt\+Enter 换行。\n/);
-  assert.match(zh, /\n\/new {2}开始新对话\n\/status {2}查看各账号剩余额度\n/);
+  assert.match(
+    zh,
+    /\n\/new {2}开始新对话\n\/status {2}查看各账号剩余额度\n\/model {2}选固定的执行器和模型，或回到全自动\n/,
+  );
   assert.match(hant, /\n\/new {2}開始新對話\n/);
   assert.match(en, /^Type your question below and press Enter to send/);
-  assert.match(en, /\n\/new {2}Start a new chat\n\/status {2}Show each account's usage left\n/);
+  assert.match(
+    en,
+    /\n\/new {2}Start a new chat\n\/status {2}Show each account's usage left\n\/model {2}Pick a fixed executor and model, or go back to fully automatic\n/,
+  );
+  assert.match(en, /use \/model to fix the executor and model\./);
   assert.doesNotMatch(en, cjk);
   for (const text of [zh, en, hant]) {
-    assert.equal(text.split('\n').length, 9);
+    assert.equal(text.split('\n').length, 10);
     for (const command of slashCommands) assert.match(text, new RegExp(`\\n/${command.name} {2}\\S`));
     for (const key of ['Shift+Enter', 'Alt+Enter', 'Tab', 'Esc', 'Ctrl+C', 'Ctrl+D', 'PugPort', '@'])
       assert.ok(text.includes(key), key);
@@ -146,7 +160,7 @@ test('/help in the chat reads in English and in Chinese with the same slash comm
   for (const locale of all)
     assert.deepEqual(
       slashCommandsIn(locale).map((command) => command.name),
-      ['new', 'status', 'open', 'help', 'quit'],
+      ['new', 'status', 'model', 'open', 'help', 'quit'],
     );
   assert.deepEqual(slashCommandsIn('zh-CN'), slashCommands);
   assert.equal(slashCommandsIn('en').at(-1)?.description, 'Quit');

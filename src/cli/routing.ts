@@ -1,8 +1,9 @@
 /**
  * The one place that decides how terminal messages are routed. Everything goes through PugPort's own automatic
  * routing, exactly as the desktop composer sends in its default 自动 state: no runtime, model or effort unless
- * the user @-pins a role or executor for that one message. Routing rules the app gains later then apply to the
- * terminal without changes here; a terminal rules option would also be added here.
+ * the user fixes an executor and model with /model, or @-pins a role or executor for that one message. Routing
+ * rules the app gains later then apply to the terminal without changes here; a terminal rules option would also
+ * be added here.
  */
 import { inferCaller, type CallerContext, type CallerProbeInput } from '../shared/caller-signals.ts';
 import type { MessageInput } from '../shared/types.ts';
@@ -18,6 +19,11 @@ export function messageRouting(options: { write: boolean }) {
     allowUnknownQuota: false,
     autoEscalate: true,
   } satisfies Omit<MessageInput, 'content'>;
+}
+
+/** The executor and model fixed with /model, as the desktop composer sends its executor and model chips. */
+export function pinnedRouting(pick: { runtimeId: string; model?: string } | undefined) {
+  return pick ? { runtimeId: pick.runtimeId, ...(pick.model ? { model: pick.model } : {}) } : {};
 }
 
 /** `POST /api/external/tasks` for `pugport ask`; PugPort routes it like any other task from outside. */
@@ -42,6 +48,7 @@ export function askRequest(options: {
   projectPath: string;
   write: boolean;
   agent?: string;
+  model?: string;
   callerContext?: CallerContext;
 }) {
   return {
@@ -64,5 +71,6 @@ export function askRequest(options: {
         }
       : {}),
     ...(options.agent ? { agent: options.agent } : {}),
+    ...(options.model ? { model: options.model } : {}),
   };
 }

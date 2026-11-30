@@ -17,6 +17,7 @@ import type {
   MessageInput,
   Project,
   RunRecord,
+  RuntimeSnapshot,
   RuntimeTarget,
   RemoteProgress,
   Workflow,
@@ -121,6 +122,8 @@ function taskProgress(
   };
 }
 
+const imageModels = (snapshot: RuntimeSnapshot | undefined) =>
+  (snapshot?.mediaModels ?? []).filter((model) => model.modality === 'image' && !model.unsupported);
 const modelFields = {
   model: z.string().trim().min(1).max(300).optional(),
   effort: z.string().trim().min(1).max(40).optional(),
@@ -474,11 +477,13 @@ export class ExternalTasks {
     return {
       agents: executorCards(controller.targets).map((card) => {
         const snapshot = controller.snapshots.find((item) => item.id === card.id);
+        const images = imageModels(snapshot).map(({ id, label }) => ({ id, label }));
         return {
           label: card.label,
           provider: card.provider,
           status: snapshot?.status,
           models: (snapshot?.models ?? []).map(({ id, label, efforts }) => ({ id, label, efforts })),
+          ...(images.length ? { imageModels: images } : {}),
           quota: lines.find((line) => line.id === card.id),
         };
       }),
@@ -516,6 +521,14 @@ export class ExternalTasks {
           ...(!agent ? { executionPolicy: 'cli-only' as const } : {}),
         };
     }
+    // A named card's image model pins it as the model picker does: the task then draws with that model.
+    const image =
+      agent?.runtimeId && !input.effort && cards.length
+        ? imageModels(controller.snapshots.find((snapshot) => snapshot.id === agent.runtimeId)).find(
+            (model) => model.id.toLowerCase() === input.model!.toLowerCase(),
+          )
+        : undefined;
+    if (image) return { model: image.id, allowExecutorFallback: false };
     // One card with an empty catalog must not hide the models the others offer.
     const unloaded = catalogs.every(({ models }) => !models.length) ? catalogs[0] : undefined;
     if (unloaded)

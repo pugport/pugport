@@ -86,6 +86,8 @@ export type FooterInfo = {
   cwd: string;
   write: boolean;
   title?: string;
+  /** 全自动, or the executor and model fixed with /model. */
+  route?: { text: string; fixed: boolean };
   quota: string;
   last?: string;
   offline?: string;
@@ -104,6 +106,7 @@ export class ChatFooter implements Component {
     const dot = theme.fg('dim', ' • ');
     const status = [
       info.write ? theme.fg('warning', '可改文件') : theme.fg('dim', '只读'),
+      ...(info.route ? [theme.fg(info.route.fixed ? 'accent' : 'dim', info.route.text)] : []),
       ...(info.offline ? [theme.fg('warning', info.offline)] : []),
     ].join(dot);
     // A long folder gives up its start rather than push the mode or a lost connection off the line; a title
