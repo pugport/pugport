@@ -198,5 +198,15 @@ test('executor checklist explains automatic use only for behind-pace paid credit
     const html = renderToStaticMarkup(createElement(ExecutorChecklist, { state: view, onChange() {} }));
     assert.equal(html.includes('到期额度按计划自动使用'), spentUsd === 0);
     assert.equal(html.includes('按次计费，钉选后可用'), spentUsd !== 0);
+    // The snapshot has no budget until routing reads it; the card's provider entry carries the same budget.
+    const { apiBudgetState, ...bare } = view.runtimes[0]! as (typeof view.runtimes)[0] & { apiBudgetState: unknown };
+    const fromProvider = {
+      ...view,
+      runtimes: [bare],
+      apiProviders: [{ targetId: state.targets[3]!.id, budget: apiBudgetState }],
+    } as unknown as AppState;
+    const providerHtml = renderToStaticMarkup(createElement(ExecutorChecklist, { state: fromProvider, onChange() {} }));
+    assert.equal(providerHtml.includes('到期额度按计划自动使用'), spentUsd === 0);
+    assert.equal(providerHtml.includes('按次计费，钉选后可用'), spentUsd !== 0);
   }
 });

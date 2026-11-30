@@ -62,6 +62,9 @@ export function ExecutorChecklist({
           {cards.map((card) => {
             const runtime = state.runtimes.find((runtime) => runtime.id === card.id);
             const plan = quotaPlan(runtime)?.label;
+            // A runtime snapshot carries the budget only once routing has read it; the provider entry always does.
+            const budget =
+              runtime?.apiBudgetState ?? state.apiProviders?.find((provider) => provider.targetId === card.id)?.budget;
             return (
               <tr key={card.id}>
                 <td>
@@ -76,7 +79,7 @@ export function ExecutorChecklist({
                 <td>
                   {card.gateway === 'api' && !isFreePreset(card.apiProvider) && (
                     <span>
-                      {runtime && automaticApiTarget(runtime, Date.now())
+                      {runtime && automaticApiTarget({ ...runtime, apiBudgetState: budget }, Date.now())
                         ? '到期额度按计划自动使用'
                         : '按次计费，钉选后可用'}{' '}
                     </span>
