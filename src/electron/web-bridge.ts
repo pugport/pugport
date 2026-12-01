@@ -30,7 +30,7 @@ import {
   usageSignatureSchema,
 } from '../server/external-agents/usage.ts';
 import type { WebQuota } from '../shared/external-agents.ts';
-import { grokDiagnostic } from '../shared/grok-usage.ts';
+import { grokBotPlanName, grokDiagnostic } from '../shared/grok-usage.ts';
 import { readGrokBotPageUsage } from './grok-bot-usage.ts';
 import {
   grokBotUsageAgentId,
@@ -627,13 +627,7 @@ export class WebBridge {
           result.grokDiagnostic.code === 'no-plan' ? { ...result, ok: false, quota: undefined } : active,
         );
       const quota = result.quota;
-      const grokWindow = quota?.windows.find(
-        (w) =>
-          w.id === 'grok-bot' &&
-          /^(?:SuperGrok(?: Heavy)?|Grok Bot Plan|(?:Cursor )?(?:Free|Pro|Pro\+|Ultra|Business|Enterprise|Team))$/i.test(
-            w.label,
-          ),
-      );
+      const grokWindow = quota?.windows.find((w) => w.id === 'grok-bot' && grokBotPlanName.test(w.label));
       if (quota?.status === 'known' && !quota.stale && grokWindow)
         return this.finishGrok(window, {
           ...result,

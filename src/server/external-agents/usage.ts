@@ -89,9 +89,14 @@ export function parseVisibleWebUsage(
   const observedAt = new Date(now).toISOString();
   const windows: WebQuota['windows'] = [];
   const balances: NonNullable<WebQuota['balances']> = [];
-  const grokPlan = text.match(
-    /(?:^|\n|\s)(SuperGrok(?: Heavy)?|Grok Bot Plan)[ \t\r\n]+(?:(?:Used|Usage|已使用|已用)\s*[:：]?\s*)?(\d+(?:\.\d+)?)\s*%/i,
-  );
+  // The X Subscription tiers are everyday words, so they count only at the start of a line.
+  const grokPlan =
+    text.match(
+      /(?:^|\n|\s)(SuperGrok(?: Heavy)?|Grok Bot Plan)[ \t\r\n]+(?:(?:Used|Usage|已使用|已用)\s*[:：]?\s*)?(\d+(?:\.\d+)?)\s*%/i,
+    ) ??
+    text.match(
+      /(?:^|\n)[ \t]*(Free|Plus|Premium|Super|Ultra|Teams|Enterprise)[ \t\r\n]+(?:(?:Used|Usage|已使用|已用)\s*[:：]?\s*)?(\d+(?:\.\d+)?)\s*%/i,
+    );
   if (grokPlan && Number(grokPlan[2]) <= 100) {
     const resetsAt = reset(text.slice(grokPlan.index), now);
     windows.push({

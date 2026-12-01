@@ -11,6 +11,9 @@ export function subscriptionPlan(
   const labels: Record<string, string> = {
     pro: 'Pro',
     plus: 'Plus',
+    premium: 'Premium',
+    super: 'Super',
+    teams: 'Teams',
     max: 'Max',
     ultra: 'Ultra',
     free: 'Free',

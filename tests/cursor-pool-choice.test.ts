@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { chooseCursorPool, cursorModelPool, type CursorPool } from '../src/shared/cursor-models.ts';
+import {
+  chooseCursorPool,
+  cursorModelPool,
+  cursorThirdPartyAccess,
+  type CursorPool,
+} from '../src/shared/cursor-models.ts';
 import { route, RouteUnavailableError } from '../src/server/routing.ts';
 import type { RunInput, RuntimeSnapshot, Settings } from '../src/shared/types.ts';
 
@@ -287,4 +292,142 @@ test('adult material the policy sends to Grok may use Grok through Cursor, after
     () => decide(ask(adult, { provider: 'grok' }), [grok(96), mixed]),
     (error) => error instanceof RouteUnavailableError && error.kind === 'quota',
   );
+});
+
+// An account moved to The X Subscription: one weekly pool for Composer and Grok, third-party models billed per use.
+const switched = (
+  thirdParty: 'paid' | 'unavailable' = 'paid',
+  used = 20,
+  ids = ['auto', 'claude-sonnet-5', 'claude-opus-5', 'composer-2.5', 'grok-4.7'],
+): RuntimeSnapshot => {
+  const value = snapshot(
+    'cursor-a',
+    'cursor',
+    ids.map((id) => ({ id })),
+    [
+      {
+        id: 'grok-build-included',
+        label: 'Grok Build included',
+        modelPool: 'cursor',
+        usedPercent: used,
+        durationMinutes: 10_080,
+        resetsAt: iso(2 * 86_400_000),
+      },
+    ],
+  );
+  value.quota.cursorThirdParty = thirdParty;
+  return value;
+};
+
+test('a switched account never offers the other pool as included quota', () => {
+  for (const thirdParty of ['paid', 'unavailable'] as const)
+    for (const tier of ['light', 'standard', 'strong'] as const) {
+      // Even a stale reading that shows a full frontier pool cannot bring it back.
+      const choice = chooseCursorPool({
+        tier,
+        headroom: { cursor: 12, other: 100 },
+        offered: { cursor: true, other: true },
+        reservePercent: 10,
+        pace: { cursor: 0.5, other: 3 },
+        fits: { cursor: true, other: true },
+        thirdParty,
+      });
+      assert.deepEqual(choice.order, ['cursor', 'dynamic'], `${thirdParty} ${tier}`);
+      assert.match(choice.reason!, /Grok Build 套餐内的模型/);
+    }
+  assert.match(
+    chooseCursorPool({
+      tier: 'strong',
+      headroom: {},
+      offered: { cursor: true, other: true },
+      reservePercent: 10,
+      thirdParty: 'paid',
+    }).reason!,
+    /按 API 标价另付费，不自动选用/,
+  );
+  assert.match(
+    chooseCursorPool({
+      tier: 'strong',
+      headroom: {},
+      offered: { cursor: true, other: true },
+      reservePercent: 10,
+      thirdParty: 'unavailable',
+    }).reason!,
+    /当前档位不提供/,
+  );
+  assert.deepEqual(
+    chooseCursorPool({
+      tier: 'strong',
+      headroom: {},
+      offered: { cursor: false, other: true },
+      reservePercent: 10,
+      thirdParty: 'paid',
+    }).order,
+    ['dynamic'],
+  );
+});
+
+test('third-party models are pay-per-use on a switched account and a plan pool on a legacy one', () => {
+  assert.equal(cursorModelPool('claude-sonnet-5'), 'other');
+  assert.equal(cursorModelPool('claude-sonnet-5', 'paid'), 'paid');
+  assert.equal(cursorModelPool('gpt-5.6-sol', 'unavailable'), 'paid');
+  assert.equal(cursorModelPool('composer-2.5', 'paid'), 'cursor');
+  assert.equal(cursorModelPool('grok-4.7-high', 'paid'), 'cursor');
+  assert.equal(cursorModelPool('auto', 'paid'), 'dynamic');
+  assert.equal(cursorThirdPartyAccess(cursor()), 'included');
+  assert.equal(cursorThirdPartyAccess(switched()), 'paid');
+  assert.equal(cursorThirdPartyAccess(switched('unavailable')), 'unavailable');
+  // Without a usage reading, a plan name only the new tiers use decides; shared names stay legacy.
+  const plan = (label: string) => ({
+    ...cursor(),
+    subscription: { label, source: 'fixture', observedAt: iso() },
+  });
+  assert.equal(cursorThirdPartyAccess(plan('Premium')), 'paid');
+  assert.equal(cursorThirdPartyAccess(plan('Super')), 'paid');
+  assert.equal(cursorThirdPartyAccess(plan('Plus')), 'unavailable');
+  for (const label of ['Pro', 'Pro+', 'Ultra', 'Free', 'Enterprise', 'Team'])
+    assert.equal(cursorThirdPartyAccess(plan(label)), 'included', label);
+  assert.equal(
+    cursorThirdPartyAccess({ ...switched(), subscription: { label: 'Free', source: 'fixture', observedAt: iso() } }),
+    'unavailable',
+  );
+  assert.equal(cursorThirdPartyAccess({ ...claude(10), subscription: plan('Plus').subscription }), 'included');
+});
+
+test('PugPort’s own pick on a switched account stays inside the weekly pool, whatever the difficulty', () => {
+  const pinned = { runtimeId: 'cursor-a' };
+  for (const thirdParty of ['paid', 'unavailable'] as const) {
+    assert.equal(decide(ask(routine, pinned), [switched(thirdParty)]).model, 'composer-2.5');
+    const hard = decide(ask(complex, pinned), [switched(thirdParty)]);
+    assert.doesNotMatch(hard.model!, /claude|gpt|gemini/);
+    assert.match(hard.reasons.join('\n'), /复杂任务，用 Grok Build 套餐内的模型/);
+    // Nothing but third-party models and Auto: Auto runs, never a paid model.
+    assert.equal(decide(ask(complex, pinned), [switched(thirdParty, 20, ['auto', 'claude-opus-5'])]).model, 'auto');
+    // The weekly pool used up: the task waits rather than spilling into paid models.
+    assert.throws(
+      () => decide(ask(complex, pinned), [switched(thirdParty, 95, ['claude-opus-5', 'composer-2.5'])]),
+      (error) => error instanceof RouteUnavailableError && error.kind === 'quota',
+    );
+    assert.throws(
+      () => decide(ask(complex, pinned), [switched(thirdParty, 20, ['claude-opus-5'])]),
+      RouteUnavailableError,
+    );
+  }
+  // Fully automatic routing behaves the same.
+  const codex = snapshot('codex-a', 'codex', [{ id: 'gpt-5.6-sol' }], weekly(97));
+  const automatic = decide(ask(complex), [codex, switched()]);
+  assert.equal(automatic.runtimeId, 'cursor-a');
+  assert.doesNotMatch(automatic.model!, /claude|gpt|gemini/);
+});
+
+test('a quota fallback never moves a pinned Claude task onto a switched account’s paid Claude', () => {
+  for (const thirdParty of ['paid', 'unavailable'] as const)
+    assert.throws(
+      () => decide(ask(routine, { provider: 'claude' }), [claude(96), switched(thirdParty)]),
+      (error) => error instanceof RouteUnavailableError && error.kind === 'quota',
+    );
+  // Grok is in the weekly pool, so its fallback still works.
+  const grok = snapshot('grok-a', 'grok', [{ id: 'grok-4.7' }], weekly(96));
+  const hard = decide(ask(complex, { provider: 'grok' }), [grok, switched()]);
+  assert.deepEqual([hard.runtimeId, hard.model], ['cursor-a', 'grok-4.7']);
 });

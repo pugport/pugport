@@ -2,6 +2,9 @@ export const grokUsageHint =
   'Grok Bot 由 Cursor 提供，账单在 cursor.com；请用你在 Grok Bot 里登录的同一个账号。这个窗口只读用量，看不到聊天记录。';
 export const grokPlanMismatch =
   '读到的是 Cursor 账号自带的 Grok Bot 计划，不是 SuperGrok；如果 Grok Bot 里用的是别的账号，请换那个账号登录';
+/** Plan names a Grok Bot usage reading may carry: Grok's own, Cursor's legacy plans and The X Subscription tiers. */
+export const grokBotPlanName =
+  /^(?:SuperGrok(?: Heavy)?|Grok Bot Plan|(?:Cursor )?(?:Free|Plus|Premium|Super|Pro|Pro\+|Ultra|Business|Enterprise|Teams?))$/i;
 /**
  * Whether the account behind a Grok Bot usage reading is the chat account the user confirmed. `fingerprint` is the
  * reading account's hash, present only when the usage source reports a comparable identity.

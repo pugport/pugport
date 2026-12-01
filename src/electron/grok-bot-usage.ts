@@ -1,13 +1,7 @@
 import { grokBotUsageEndpoint, parseGrokBotUsage } from '../server/cursor-usage.ts';
 import type { WebAgentResult } from '../shared/web-bridge.ts';
-import { grokDiagnostic } from '../shared/grok-usage.ts';
-const plan = (v: unknown) =>
-  typeof v === 'string' &&
-  /^(?:SuperGrok(?: Heavy)?|Grok Bot Plan|(?:Cursor )?(?:Free|Pro|Pro\+|Ultra|Business|Enterprise|Team))$/i.test(
-    v.trim(),
-  )
-    ? v.trim()
-    : undefined;
+import { grokBotPlanName, grokDiagnostic } from '../shared/grok-usage.ts';
+const plan = (v: unknown) => (typeof v === 'string' && grokBotPlanName.test(v.trim()) ? v.trim() : undefined);
 const date = (v: unknown) =>
   (typeof v === 'number' && Number.isFinite(v)) ||
   (typeof v === 'string' && /^(?:\d{1,14}|\d{4}-\d{2}-\d{2}T[\d:.Z+-]+)$/.test(v))
@@ -29,7 +23,7 @@ export const grokBotUsageScript = String.raw`(async () => {
     const text = await response.text(); if (text.length > 131072) return { outcome: 'no-data', status };
     step = 'parse';
     const json = JSON.parse(text);
-    const plan = value => typeof value === 'string' && /^(?:SuperGrok(?: Heavy)?|Grok Bot Plan|(?:Cursor )?(?:Free|Pro|Pro\+|Ultra|Business|Enterprise|Team))$/i.test(value.trim()) ? value.trim() : undefined;
+    const plan = value => typeof value === 'string' && ${grokBotPlanName}.test(value.trim()) ? value.trim() : undefined;
     const date = value => typeof value === 'number' && Number.isFinite(value) || typeof value === 'string' && /^(?:\d{1,14}|\d{4}-\d{2}-\d{2}T[\d:.Z+-]+)$/.test(value) ? value : undefined;
     return { outcome: 'success', status, payload: {
       usagePercent: typeof json.usagePercent === 'number' ? json.usagePercent : undefined,

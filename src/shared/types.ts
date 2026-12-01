@@ -44,8 +44,11 @@ export type ModelInfo = {
   /** Listed by the provider but absent from Pi's catalog; manual selection only, price unknown. */
   discovered?: boolean;
   lightweight?: boolean;
-  /** Cursor's billing pool; dynamic means Auto or an unclassified model may use either pool. */
-  quotaPool?: 'cursor' | 'other' | 'dynamic';
+  /**
+   * Cursor's billing pool; dynamic means Auto or an unclassified model may use either pool. Paid is a third-party
+   * model outside the plan (The X Subscription), billed per use.
+   */
+  quotaPool?: 'cursor' | 'other' | 'dynamic' | 'paid';
   /** The CLI falls back to asking for every tool with this model, so automatic execution cannot use it. */
   noAutoApproval?: boolean;
   /** Catalog price, USD per million tokens, when the runtime publishes one. */
@@ -152,6 +155,11 @@ export type RuntimeSnapshot = {
     note?: string;
     /** Cursor only: credit grants and on-demand spending, as cursor.com reports them (USD). */
     cursorCredits?: CursorCredits;
+    /**
+     * Cursor only, set when the account moved to The X Subscription: third-party models are outside the plan,
+     * either paid from prepaid credit or not offered on this tier.
+     */
+    cursorThirdParty?: 'paid' | 'unavailable';
     /** Grok only: prepaid extra usage credits (USD) and whether auto top-up is on; null when not reported. */
     grokCredits?: { extraUsd: number | null; autoTopup: boolean | null };
     /** Grok billing mode and whether its percentage was reported or inferred. */

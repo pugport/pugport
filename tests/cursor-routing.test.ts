@@ -64,6 +64,80 @@ const choose = (runtime: RuntimeSnapshot, model?: string) =>
     now,
   );
 
+function switchedSnapshot(thirdParty: 'paid' | 'unavailable', used = 20): RuntimeSnapshot {
+  return {
+    ...snapshot(),
+    quota: {
+      status: 'known',
+      source: 'fixture',
+      observedAt: iso(),
+      cursorThirdParty: thirdParty,
+      windows: [
+        {
+          id: 'grok-build-included',
+          label: 'Grok Build included',
+          modelPool: 'cursor',
+          usedPercent: used,
+          durationMinutes: 10_080,
+          resetsAt: iso(3 * 86_400_000),
+        },
+      ],
+    },
+  };
+}
+
+test('a switched account bills a named third-party model per use, and only when the user names it', () => {
+  const runtime = switchedSnapshot('paid');
+  // Composer and Grok draw on the one weekly pool.
+  assert.equal(choose(runtime, 'composer-2.5').model, 'composer-2.5');
+  assert.equal(choose(runtime, 'grok-4.7-high-fast').model, 'grok-4.7-high-fast');
+  assert.throws(() => choose(switchedSnapshot('paid', 95), 'composer-2.5'), /Grok Build included.*保护阈值/);
+  // PugPort's own pick never lands on the third-party model.
+  assert.doesNotMatch(choose(runtime).model!, /claude/);
+  // Named by the user: runs as paid use, not gated by the included pool and not counted against it.
+  const paid = choose(runtime, 'claude-sonnet-5');
+  assert.equal(paid.model, 'claude-sonnet-5');
+  assert.match(paid.warnings.join('\n'), /不在 Grok Build 套餐内，按 API 标价从预付余额扣费，不计入套餐额度/);
+  assert.equal(choose(switchedSnapshot('paid', 100), 'claude-sonnet-5').model, 'claude-sonnet-5');
+  // Named only by an automatic choice: refused, like a pay-per-use API card.
+  assert.throws(
+    () =>
+      route(
+        {
+          prompt: 'Implement a parser',
+          projectPath: 'C:/Fixture',
+          kind: 'general',
+          runtimeId: runtime.id,
+          model: 'claude-sonnet-5',
+          automaticExecutorSelection: true,
+        },
+        [runtime],
+        settings,
+        new Set(),
+        now,
+      ),
+    /不参与自动选择，钉选后可用/,
+  );
+  // Models already relabelled by discovery behave the same, even if the usage reading is later missing.
+  const relabelled = {
+    ...snapshot(),
+    models: models.map((model) => ({ ...model, quotaPool: cursorModelPool(model.id, 'paid') })),
+  };
+  assert.doesNotMatch(choose(relabelled).model!, /claude/);
+});
+
+test('Free and Plus on The X Subscription never offer third-party models', () => {
+  const runtime = switchedSnapshot('unavailable');
+  assert.throws(() => choose(runtime, 'claude-sonnet-5'), /第三方模型，当前 X Subscription 档位不提供/);
+  assert.doesNotMatch(choose(runtime).model!, /claude/);
+  assert.equal(choose(runtime, 'composer-2.5').model, 'composer-2.5');
+  // The plan name alone is enough when the usage reading does not say.
+  const plus = { ...snapshot(), subscription: { label: 'Plus', source: 'fixture', observedAt: iso() } };
+  assert.throws(() => choose(plus, 'claude-sonnet-5'), /当前 X Subscription 档位不提供/);
+  // A legacy account is unchanged.
+  assert.equal(choose(snapshot(), 'claude-sonnet-5').model, 'claude-sonnet-5');
+});
+
 test('Cursor named models use their own pool, so an exhausted sibling pool cannot block them', () => {
   const runtime = snapshot(20, 100);
   assert.equal(choose(runtime, 'composer-2.5').model, 'composer-2.5');

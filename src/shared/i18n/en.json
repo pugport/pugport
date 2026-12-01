@@ -10219,5 +10219,20 @@
   "正在校验…": "Verifying…",
   "正在重启…": "Restarting…",
   "自动检查更新": "Check for updates automatically",
-  "重试更新": "Retry update"
+  "重试更新": "Retry update",
+  "Claude、GPT、Gemini 等第三方模型不在套餐内，按 API 标价从预付余额扣费。": "Third-party models such as Claude, GPT and Gemini are not included in the plan; they are billed at API list price from prepaid credit.",
+  "Claude、GPT、Gemini 等第三方模型按 API 标价另付费，不自动选用": "third-party models such as Claude, GPT and Gemini are billed separately at API list price and are not picked automatically",
+  "Grok Build 套餐内额度": "Grok Build included",
+  "{0} 不在 Grok Build 套餐内，按 API 标价从预付余额扣费，不参与自动选择，钉选后可用": "{0} is not included in the Grok Build plan and is billed at API list price from prepaid credit; it is excluded from automatic selection, pin it to use it",
+  "{0} 不在 Grok Build 套餐内，按 API 标价从预付余额扣费，不计入套餐额度": "{0} is not included in the Grok Build plan; it is billed at API list price from prepaid credit and does not count against the included usage",
+  "{0} 是第三方模型，当前 X Subscription 档位不提供": "{0} is a third-party model, which this X Subscription tier does not offer",
+  "{0}，用 Grok Build 套餐内的模型（Composer、Grok）；{1}": "{0}: using the models included in the Grok Build plan (Composer, Grok); {1}",
+  "不在 Grok Build 套餐内，按 API 标价从预付余额扣费，不参与自动选择，钉选后可用": " is not included in the Grok Build plan and is billed at API list price from prepaid credit; it is excluded from automatic selection, pin it to use it",
+  "不在 Grok Build 套餐内，按 API 标价从预付余额扣费，不计入套餐额度": " is not included in the Grok Build plan; it is billed at API list price from prepaid credit and does not count against the included usage",
+  "当前档位不提供 Claude、GPT、Gemini 等第三方模型": "this tier does not offer third-party models such as Claude, GPT and Gemini",
+  "当前档位不提供 Claude、GPT、Gemini 等第三方模型。": "This tier does not offer third-party models such as Claude, GPT and Gemini.",
+  "按 API 标价付费": "Billed at API list price",
+  "是第三方模型，当前 X Subscription 档位不提供": " is a third-party model, which this X Subscription tier does not offer",
+  "此账号已转到 The X Subscription：Grok 与 Cursor 共用每周套餐额度。": "This account has moved to The X Subscription: Grok and Cursor share one weekly included usage pool.",
+  "，用 Grok Build 套餐内的模型（Composer、Grok）；": ": using the models included in the Grok Build plan (Composer, Grok); "
 }

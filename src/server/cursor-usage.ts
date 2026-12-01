@@ -245,7 +245,14 @@ export async function readCursorEditorSession(file = cursorStateDatabase()): Pro
   }
 }
 
-/** The usage summary as quota windows: one per pool (Auto and API), each resetting at the end of the billing period. */
+/** Tier names only The X Subscription uses; Free, Ultra, Teams and Enterprise also name legacy plans. */
+const xSubscriptionOnlyTier = /^(?:plus|premium|super)$/i;
+const week = 7 * 24 * 60;
+
+/**
+ * The usage summary as quota windows. A legacy plan has one window per pool (Auto and API), each resetting at the
+ * end of the billing period. An account moved to The X Subscription has one weekly pool shared with Grok.
+ */
 export function parseCursorUsage(
   payload: unknown,
   observedAt = new Date().toISOString(),
@@ -262,6 +269,23 @@ export function parseCursorUsage(
     ...(periodStartedAt ? { periodStartedAt } : {}),
   };
   const source = `${login} · cursor.com 用量`;
+  const tier = typeof root.membershipType === 'string' ? root.membershipType.trim() : '';
+  const limit = amount(plan.limit);
+  const used = amount(plan.used);
+  const total =
+    percent(plan.totalPercentUsed) ??
+    (limit !== null && limit > 0 && used !== null ? percent((used / limit) * 100) : null);
+  const auto = percent(plan.autoPercentUsed);
+  const api = percent(plan.apiPercentUsed);
+  const cycleMinutes =
+    resetsAt && periodStartedAt ? (Date.parse(resetsAt) - Date.parse(periodStartedAt)) / 60_000 : null;
+  const weekly = cycleMinutes !== null && cycleMinutes > 0 && cycleMinutes <= week + 24 * 60;
+  // The switched shape is not published. Only a new-tier name, or a weekly cycle without the two pool shares,
+  // counts as switched; anything else keeps the legacy reading.
+  const switched = xSubscriptionOnlyTier.test(tier) || (auto === null && api === null && weekly);
+  const thirdParty = switched
+    ? ({ cursorThirdParty: /^(?:free|plus)$/i.test(tier) ? 'unavailable' : 'paid' } as const)
+    : {};
   if (root.isUnlimited === true)
     return {
       status: 'known',
@@ -271,16 +295,21 @@ export function parseCursorUsage(
       unlimited: true,
       note: 'Cursor 报告当前套餐不限量。',
       cursorCredits: credits(root),
+      ...thirdParty,
     };
-  const limit = amount(plan.limit);
-  const used = amount(plan.used);
-  const total =
-    percent(plan.totalPercentUsed) ??
-    (limit !== null && limit > 0 && used !== null ? percent((used / limit) * 100) : null);
   const windows: QuotaWindow[] = [];
-  const auto = percent(plan.autoPercentUsed);
-  const api = percent(plan.apiPercentUsed);
-  if (auto !== null || api !== null) {
+  if (switched) {
+    // The billing cycle is the pool's reset only when it is itself weekly; a longer cycle is the invoice period.
+    if (total !== null)
+      windows.push({
+        id: 'grok-build-included',
+        label: 'Grok Build included',
+        modelPool: 'cursor',
+        usedPercent: total,
+        durationMinutes: week,
+        ...(weekly ? reset : { resetsAt: null, resetNotReported: true }),
+      });
+  } else if (auto !== null || api !== null) {
     windows.push({ id: 'cursor-auto', label: 'Cursor Models', modelPool: 'cursor', usedPercent: auto, ...reset });
     windows.push({ id: 'cursor-api', label: 'Other Models', modelPool: 'other', usedPercent: api, ...reset });
   } else if (total !== null) windows.push({ id: 'cursor-plan', label: '本账期用量', usedPercent: total, ...reset });
@@ -291,12 +320,29 @@ export function parseCursorUsage(
       observedAt,
       windows: [],
       note: 'Cursor 返回的用量格式无法识别，可能已改版；请在 Cursor 官网核对。',
+      ...thirdParty,
     };
-  const notes = [
-    `本账期 ${dayText(instant(root.billingCycleStart))} 至 ${dayText(resetsAt)}${total !== null ? `，合计已用 ${Math.round(total * 10) / 10}%` : ''}。`,
-    onDemand.enabled === true ? '已开启超额按量付费，用完套餐额度后会继续扣费。' : '',
-  ].filter(Boolean);
-  return { status: 'known', source, observedAt, windows, note: notes.join(''), cursorCredits: credits(root) };
+  const notes = switched
+    ? [
+        '此账号已转到 The X Subscription：Grok 与 Cursor 共用每周套餐额度。',
+        thirdParty.cursorThirdParty === 'unavailable'
+          ? '当前档位不提供 Claude、GPT、Gemini 等第三方模型。'
+          : 'Claude、GPT、Gemini 等第三方模型不在套餐内，按 API 标价从预付余额扣费。',
+        onDemand.enabled === true ? '已开启超额按量付费，用完套餐额度后会继续扣费。' : '',
+      ].filter(Boolean)
+    : [
+        `本账期 ${dayText(instant(root.billingCycleStart))} 至 ${dayText(resetsAt)}${total !== null ? `，合计已用 ${Math.round(total * 10) / 10}%` : ''}。`,
+        onDemand.enabled === true ? '已开启超额按量付费，用完套餐额度后会继续扣费。' : '',
+      ].filter(Boolean);
+  return {
+    status: 'known',
+    source,
+    observedAt,
+    windows,
+    note: notes.join(''),
+    cursorCredits: credits(root),
+    ...thirdParty,
+  };
 }
 
 /** Cents as cursor.com sends them (numbers or numeric strings), in dollars. */
