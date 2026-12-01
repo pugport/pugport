@@ -10,6 +10,8 @@ import { routeKey, routeKeyLabel } from '../shared/api-providers.ts';
 import {
   chooseCursorPool,
   cursorModelPoolLabel,
+  cursorOutsidePlan,
+  cursorThirdPartyAccess,
   quotaWindowsForModel,
   type CursorPool,
 } from '../shared/cursor-models.ts';
@@ -501,6 +503,9 @@ function pickCursorModel(
   now: number,
   options: { pick?: (models: ModelInfo[]) => ModelInfo | undefined } = {},
 ): { model: ModelInfo; group: ModelInfo[]; reason?: string } | undefined {
+  const thirdParty = cursorThirdPartyAccess(s);
+  // Models outside the plan are never PugPort's own pick: they belong to no pool here.
+  eligible = eligible.filter((model) => !cursorOutsidePlan(model, thirdParty));
   const poolOf = (model: ModelInfo) => model.quotaPool ?? 'dynamic';
   const pick = options.pick ?? ((models: ModelInfo[]) => selectAutomaticModel(models, 'cursor', demand));
   const groups = new Map(
@@ -557,6 +562,7 @@ function pickCursorModel(
       cursor: satisfies(groups.get('cursor')!.model),
       other: satisfies(groups.get('other')!.model),
     },
+    thirdParty,
   });
   for (const pool of choice.order) {
     const group = groups.get(pool)!;
@@ -1397,6 +1403,8 @@ function cursorFallback(
       modelAllowed({ ...input, automaticExecutorSelection: true }, candidate) &&
       autoPickable(candidate) &&
       !(automatic && candidate.noAutoApproval) &&
+      // A quota fallback is automatic: it never moves work onto models the Cursor plan bills per use.
+      !cursorOutsidePlan(candidate, cursorThirdPartyAccess(cursor)) &&
       sameFamily(candidate),
   );
   const reserved = reservationsFor(capacity, cursor);
@@ -1743,6 +1751,7 @@ function routeOnce(
     // Automatic execution needs the CLI's own auto mode; a model without it would stop at the first tool.
     const automatic = (input.toolApprovalMode ?? settings.toolApprovalMode ?? 'auto') === 'auto';
     const pinnedModel = s.provider === 'cursor' && input.model ? cursorModelForPin(s.models, input.model) : undefined;
+    const thirdParty = cursorThirdPartyAccess(s);
     const allowedModels = (pinnedModel ? [pinnedModel] : s.models).filter(
       (model) =>
         modelAllowed(input, model) &&
@@ -1750,6 +1759,7 @@ function routeOnce(
           ? model.id === input.model
           : !(automatic && model.noAutoApproval) &&
             autoPickable(model) &&
+            !cursorOutsidePlan(model, thirdParty) &&
             // Adult material, and tasks the category sends to Grok, go to Cursor's Grok models only.
             (!(mature || grokBound) || s.provider !== 'cursor' || /grok/.test(model.id))),
     );
@@ -1858,6 +1868,16 @@ function routeOnce(
       reject('API 模型不满足质量档要求，不能为消耗到期额度降档');
       continue;
     }
+    // Same rule as pay-per-use API cards: paid Cursor models run only when the user names the executor and model.
+    const paidCursorModel = cursorOutsidePlan(model, thirdParty);
+    if (paidCursorModel && thirdParty === 'unavailable') {
+      reject(`${model.label} 是第三方模型，当前 X Subscription 档位不提供`, 'unavailable', undefined, true);
+      continue;
+    }
+    if (paidCursorModel && automaticRoute) {
+      reject(`${model.label} 不在 Grok Build 套餐内，按 API 标价从预付余额扣费，不参与自动选择，钉选后可用`);
+      continue;
+    }
     if (automatic && model.noAutoApproval) {
       reject(`${model.label} 不支持自动执行模式；请换模型，或在设置里把工具执行改为逐项确认`);
       continue;
@@ -1923,10 +1943,12 @@ function routeOnce(
         continue;
       }
       const windows = quotaWindowsForModel(s.quota, model, s.provider);
-      if (!windows.length && !s.quota.unlimited) {
+      if (!windows.length && !s.quota.unlimited && !paidCursorModel) {
         reject('额度窗口缺失', 'refresh');
         continue;
       }
+      if (paidCursorModel)
+        warnings.push(`${model.label} 不在 Grok Build 套餐内，按 API 标价从预付余额扣费，不计入套餐额度`);
       const windowReasons: string[] = [];
       const blockingResets: number[] = [];
       const opportunityResets: number[] = [];
@@ -2057,7 +2079,7 @@ function routeOnce(
         const grant = cursorGrantWaste(s, now, burn);
         if (grant && (!waste || wasteUrgency(grant, now) > wasteUrgency(waste, now))) waste = grant;
       }
-      if (model.quotaPool === 'dynamic' && windows.some((window) => window.modelPool))
+      if (model.quotaPool === 'dynamic' && thirdParty === 'included' && windows.some((window) => window.modelPool))
         warnings.push('Cursor 将按实际使用的模型扣费；Auto 或未确认归属的模型会同时检查两池额度');
       if (unansweredBillingFailure(s)) {
         // Still a candidate (a later probe may succeed), but after every account with a real reading.

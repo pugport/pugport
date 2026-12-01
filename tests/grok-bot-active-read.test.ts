@@ -201,3 +201,32 @@ test('thrown page errors discard secrets and sanitize diagnostic URLs', async ()
   });
   assertPrivateDataAbsent(result);
 });
+
+test('the page script keeps Grok, legacy Cursor and X Subscription plan names, and drops anything else', async () => {
+  const label = async (grokPlanLabel: string, cursorPlanName?: string) =>
+    (
+      await readGrokBotPageUsage(
+        pageFixture({ body: JSON.stringify({ usagePercent: 9, grokPlanLabel, cursorPlanName }) }).page,
+        dashboard,
+      )
+    ).quota?.subscription?.label;
+  for (const plan of [
+    'SuperGrok',
+    'SuperGrok Heavy',
+    'Grok Bot Plan',
+    'Pro',
+    'Pro+',
+    'Cursor Ultra',
+    'Free',
+    'Plus',
+    'Premium',
+    'Super',
+    'Ultra',
+    'Teams',
+    'Enterprise',
+  ])
+    assert.equal(await label(plan), plan);
+  assert.equal(await label('not-a-plan', 'Premium'), 'Premium');
+  for (const other of [email, 'Premium Plus Extra', 'Superb', 'Plus\nPremium'])
+    assert.equal(await label(other), '未报告套餐', other);
+});

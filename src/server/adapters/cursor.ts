@@ -5,7 +5,7 @@ import { readFile, stat } from 'node:fs/promises';
 import { StringDecoder } from 'node:string_decoder';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import { APP_NAME, APP_VERSION } from '../../shared/identity.ts';
-import { cursorModelPool } from '../../shared/cursor-models.ts';
+import { cursorModelPool, cursorThirdPartyAccess } from '../../shared/cursor-models.ts';
 import { parseCursorModel } from '../../shared/model-family.ts';
 import type {
   Adapter,
@@ -707,6 +707,9 @@ async function discover(
         : {}),
     })
     .catch(() => undefined);
+  const thirdParty = cursorThirdPartyAccess(snapshot);
+  if (thirdParty !== 'included')
+    snapshot.models = snapshot.models.map((model) => ({ ...model, quotaPool: cursorModelPool(model.id, thirdParty) }));
   if (
     snapshot.note === 'runtime-timeout' &&
     recentCursorIdentity(snapshot.cursorVerifiedIdentity, clock()) &&

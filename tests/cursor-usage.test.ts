@@ -95,6 +95,74 @@ test('the usage summary becomes one window per pool, resetting at the end of the
   );
 });
 
+test('an account moved to The X Subscription shows one weekly Grok Build window; a legacy account keeps both pools', () => {
+  // The switched response shape is not published: these are the two signals the parser accepts, with made-up numbers.
+  const weekly = { billingCycleStart: '2026-11-24T00:00:00.000Z', billingCycleEnd: '2026-12-01T00:00:00.000Z' };
+  const byTier = parseCursorUsage({
+    ...weekly,
+    membershipType: 'premium',
+    individualUsage: { plan: { totalPercentUsed: 30 }, onDemand: { enabled: false } },
+  });
+  assert.equal(byTier.status, 'known');
+  assert.deepEqual(byTier.windows, [
+    {
+      id: 'grok-build-included',
+      label: 'Grok Build included',
+      modelPool: 'cursor',
+      usedPercent: 30,
+      durationMinutes: 10_080,
+      resetsAt: '2026-12-01T00:00:00.000Z',
+      periodStartedAt: '2026-11-24T00:00:00.000Z',
+    },
+  ]);
+  assert.equal(byTier.cursorThirdParty, 'paid');
+  assert.match(byTier.note!, /The X Subscription.*按 API 标价从预付余额扣费/);
+  // No tier name, but a weekly cycle without the two pool shares.
+  const byShape = parseCursorUsage({ ...weekly, individualUsage: { plan: { used: 100, limit: 400 } } });
+  assert.deepEqual(
+    byShape.windows.map((window) => [window.id, window.usedPercent, window.modelPool]),
+    [['grok-build-included', 25, 'cursor']],
+  );
+  // Free and Plus have no third-party models at all.
+  for (const membershipType of ['plus', 'free']) {
+    const quota = parseCursorUsage({ ...weekly, membershipType, individualUsage: { plan: { totalPercentUsed: 5 } } });
+    assert.equal(quota.cursorThirdParty, 'unavailable', membershipType);
+    assert.match(quota.note!, /当前档位不提供/);
+  }
+  // A monthly invoice period on a switched account is not the weekly pool's reset.
+  const monthly = parseCursorUsage({
+    billingCycleStart: summary.billingCycleStart,
+    billingCycleEnd: summary.billingCycleEnd,
+    membershipType: 'super',
+    individualUsage: { plan: { totalPercentUsed: 12 } },
+  });
+  assert.deepEqual(
+    monthly.windows.map((window) => [window.id, window.resetsAt, window.resetNotReported, window.durationMinutes]),
+    [['grok-build-included', null, true, 10_080]],
+  );
+  // A new tier whose usage cannot be read stays unknown, and still never treats third-party models as included.
+  const unreadable = parseCursorUsage({ membershipType: 'premium', individualUsage: { plan: {} } });
+  assert.equal(unreadable.status, 'unknown');
+  assert.match(unreadable.note!, /可能已改版/);
+  assert.equal(unreadable.cursorThirdParty, 'paid');
+  // Legacy: both monthly pools, also for tier names the two namings share, and for the old total-only shape.
+  for (const membershipType of ['pro', 'ultra', 'free', 'enterprise']) {
+    const legacy = parseCursorUsage({ ...summary, membershipType });
+    assert.deepEqual(
+      legacy.windows.map((window) => window.id),
+      ['cursor-auto', 'cursor-api'],
+      membershipType,
+    );
+    assert.equal(legacy.cursorThirdParty, undefined);
+  }
+  const oldTotal = parseCursorUsage({
+    billingCycleEnd: summary.billingCycleEnd,
+    individualUsage: { plan: { used: 1000, limit: 2000 } },
+  });
+  assert.equal(oldTotal.windows[0]!.id, 'cursor-plan');
+  assert.equal(oldTotal.cursorThirdParty, undefined);
+});
+
 test('the editor login is read from its own database, and only while it is valid', async () => {
   const live = token({ sub: 'auth0|user_TEST123', exp: Math.floor(Date.now() / 1000) + 3600 });
   const valid = editorDatabase('valid', {

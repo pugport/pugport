@@ -37,6 +37,25 @@ test('exact Grok menu formats in Chinese and English preserve the plan, used per
   }
 });
 
+test('X Subscription tier names are read as the Grok plan only at the start of a line', () => {
+  for (const plan of ['Free', 'Plus', 'Premium', 'Super', 'Ultra', 'Teams', 'Enterprise']) {
+    for (const text of [`${plan} Used 9%`, `Usage\n  ${plan}\n9%`, `${plan} 已使用 9% 4 天后重置`]) {
+      const quota = parseWebUsage(text, now);
+      assert.deepEqual(
+        [quota.windows[0]?.id, quota.windows[0]?.label, quota.windows[0]?.usedPercent],
+        ['grok-bot', plan, 9],
+      );
+    }
+    assert.equal(parseWebUsage(`${plan} 9% 4 天后重置`, now).windows[0]!.resetsAt, reset);
+  }
+  // Mid-sentence, these everyday words are not a plan; the existing names still are.
+  for (const text of ['Upgrade to Premium 20% off', 'Get Plus 50% more usage'])
+    assert.equal(parseWebUsage(text, now, true).windows.length, 0, text);
+  assert.equal(parseWebUsage('Your plan: SuperGrok Used 9%', now).windows[0]!.label, 'SuperGrok');
+  // Muse's own page is still read as Muse.
+  assert.equal(parseWebUsage(muse, now).windows[0]!.id, 'muse-weekly');
+});
+
 test('exact Muse weekly and deposit formats, English equivalents and local next-occurrence dates', () => {
   const english =
     'Free plan Used 87% Weekly limit resets on October 14 Extra usage allowance Used 0% (25.9B tokens remaining) Never expires';

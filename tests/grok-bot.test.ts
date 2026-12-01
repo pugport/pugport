@@ -10,6 +10,7 @@ import {
   grokDiagnostic,
   grokDiagnosticLine,
   grokDiagnosticMessages,
+  grokBotPlanName,
   grokPlanMismatch,
   grokUsageAccountLine,
   type GrokUsageAccount,
@@ -618,6 +619,11 @@ test('CDP observes same-origin read-only responses and reports status without st
   try {
     body = { ...payload, grokPlanLabel: 'Grok Bot Plan', token: 'SECRET' };
     assert.equal((await response(200)).quota?.subscription?.label, 'Grok Bot Plan');
+    // The X Subscription tiers keep their plan label on the watched response too.
+    for (const plan of ['Plus', 'Premium', 'Super', 'Teams']) {
+      body = { ...payload, grokPlanLabel: plan, token: 'SECRET' };
+      assert.equal((await response(200)).quota?.subscription?.label, plan);
+    }
     for (const status of [401, 403, 429, 500]) {
       const result = await response(status);
       assert.equal(result.grokDiagnostic?.code, 'refused');
@@ -807,4 +813,30 @@ test('empty Grok cards explain login and human checks outside the details in bot
       assert.match(html, /<button[^>]*>登录用量账号<\/button>/);
       assert.doesNotMatch(html, /没读到用量/);
     }
+});
+
+test('Grok Bot plan names cover Grok, legacy Cursor and The X Subscription tiers', () => {
+  for (const plan of [
+    'SuperGrok',
+    'SuperGrok Heavy',
+    'Grok Bot Plan',
+    'Free',
+    'Pro',
+    'Pro+',
+    'Ultra',
+    'Business',
+    'Enterprise',
+    'Team',
+    'Cursor Pro',
+    'Plus',
+    'Premium',
+    'Super',
+    'Teams',
+    'premium',
+  ])
+    assert.match(plan, grokBotPlanName);
+  for (const other of ['Superb', 'Premium+', 'Plus Premium', 'someone@example.test', ''])
+    assert.doesNotMatch(other, grokBotPlanName);
+  for (const plan of ['Plus', 'Premium', 'Super'])
+    assert.equal(parseGrokBotUsage({ ...payload, grokPlanLabel: plan }).subscription?.label, plan);
 });

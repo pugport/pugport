@@ -26,6 +26,14 @@ test('plan normalization does not guess an absent plan or forward account object
   for (const value of [null, {}, '', 'unknown', 'secret@example.test'])
     assert.equal(subscriptionPlan(value, 'probe', at), undefined);
   assert.equal(subscriptionPlan('max', 'probe', at)?.label, 'Max');
+  // The X Subscription tiers, as Cursor's CLI may report them.
+  for (const [value, label] of [
+    ['plus', 'Plus'],
+    ['premium', 'Premium'],
+    ['super', 'Super'],
+    ['teams', 'Teams'],
+  ])
+    assert.equal(subscriptionPlan(value, 'probe', at)?.label, label);
 });
 test('period duration does not depend on reset countdown and retains model bucket names', () => {
   const window = {
@@ -36,6 +44,10 @@ test('period duration does not depend on reset countdown and retains model bucke
     resetsAt: at,
   };
   assert.equal(quotaPeriodLabel(window), '每周额度（7 天）');
+  assert.equal(
+    quotaPeriodLabel({ ...window, id: 'grok-build-included', label: 'Grok Build included' }),
+    'Grok Build 套餐内额度',
+  );
   assert.equal(quotaPeriodLabel({ ...window, label: 'codex · 300 min', durationMinutes: 300 }), '5 小时额度');
   assert.equal(quotaPeriodLabel({ ...window, label: 'Spark · 10080 min' }), 'Spark · 每周额度（7 天）');
   assert.equal(quotaPeriodLabel({ ...window, label: 'Week' }), '每周额度');

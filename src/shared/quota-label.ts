@@ -3,6 +3,7 @@ export const quotaWindowLabel = (label: string) =>
   label
     .replace(/^Cursor Models$/i, 'Cursor 模型')
     .replace(/^Other Models$/i, '其他模型')
+    .replace(/^Grok Build included$/i, 'Grok Build 套餐内额度')
     .replace(/^(?:week|weekly)$/i, '每周额度')
     .replace(/^(?:day|daily)$/i, '每日额度')
     .replace(/^(\d+(?:\.\d+)?) hours?$/i, (_match, hours: string) => `${hours} 小时额度`);

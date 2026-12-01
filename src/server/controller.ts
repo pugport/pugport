@@ -409,6 +409,7 @@ const liveQuotaSchema = z
     subscription: quotaPlan.optional(),
     note: z.string().max(4000).optional(),
     unlimited: z.boolean().optional(),
+    cursorThirdParty: z.enum(['paid', 'unavailable']).optional(),
     grokCredits: z
       .object({ extraUsd: z.number().finite().nonnegative().nullable(), autoTopup: z.boolean().nullable() })
       .optional(),
@@ -510,6 +511,7 @@ const cursorReferenceSchema = z.object({
         label: storedQuotaText(window.label),
       })),
       unlimited: quota.unlimited,
+      cursorThirdParty: quota.cursorThirdParty,
       subscription: quota.subscription && {
         ...quota.subscription,
         label: storedQuotaText(quota.subscription.label),

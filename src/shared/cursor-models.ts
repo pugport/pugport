@@ -1,24 +1,59 @@
 import { nativeFamily } from './model-family.ts';
 import type { ModelInfo, Provider, QuotaWindow, RuntimeSnapshot } from './types.ts';
 
+/** How an account pays for Claude, GPT, Gemini and other third-party models used through Cursor. */
+export type CursorThirdParty = 'included' | 'paid' | 'unavailable';
+
 /**
- * Cursor's documented pools, verified 2026-10-04: https://cursor.com/docs/models-and-pricing.
- * Effort/speed variants retain their family's pool. Auto and new, unrecognized families remain
+ * Cursor's documented pools, verified 2026-12-01: https://docs.grok.com/build/agents-window/models-and-pricing.
+ * Legacy plans keep two monthly pools. An account moved to The X Subscription has one weekly pool (Composer, Grok),
+ * and third-party models are outside the plan: billed at API list price from prepaid credit, or not offered at all
+ * on Free and Plus. Effort/speed variants retain their family's pool. Auto and new, unrecognized families remain
  * dynamic: selecting Auto must not promise that only Cursor Models will be charged.
  */
-export function cursorModelPool(model: string): NonNullable<ModelInfo['quotaPool']> {
+export function cursorModelPool(
+  model: string,
+  thirdParty: CursorThirdParty = 'included',
+): NonNullable<ModelInfo['quotaPool']> {
   const id = model.toLowerCase().replace(/^cursor-/, '');
   if (/^composer(?:-|$)/.test(id) || /^grok-4\.[567](?:-|$)/.test(id)) return 'cursor';
   if (
     /^(?:gpt|claude|gemini|gemma|llama|qwen|deepseek|kimi|mistral|minimax|glm|muse)(?:-|\d|$)/.test(id) ||
     /^o[134](?:-|$)/.test(id)
   )
-    return 'other';
+    return thirdParty === 'included' ? 'other' : 'paid';
   return 'dynamic';
 }
 
+const newTier = /^(?:plus|premium|super)$/i;
+const noThirdPartyTier = /^(?:free|plus)$/i;
+
+/**
+ * Whether this Cursor account moved to The X Subscription, and how its tier treats third-party models. Either the
+ * usage reading says so, or the plan has a name only the new tiers use (Plus, Premium, Super).
+ */
+export function cursorThirdPartyAccess(
+  snapshot: Pick<RuntimeSnapshot, 'provider' | 'quota' | 'subscription'>,
+): CursorThirdParty {
+  if (snapshot.provider !== 'cursor') return 'included';
+  const plan = (snapshot.quota.subscription ?? snapshot.subscription)?.label.trim() ?? '';
+  const reported = snapshot.quota.cursorThirdParty;
+  if (!reported && !newTier.test(plan)) return 'included';
+  return reported === 'unavailable' || noThirdPartyTier.test(plan) ? 'unavailable' : 'paid';
+}
+
+/** A third-party model on an account whose plan does not include it. */
+export const cursorOutsidePlan = (model: Pick<ModelInfo, 'quotaPool'>, thirdParty: CursorThirdParty) =>
+  model.quotaPool === 'paid' || (thirdParty !== 'included' && model.quotaPool === 'other');
+
 export function cursorModelPoolLabel(pool: NonNullable<ModelInfo['quotaPool']>): string {
-  return pool === 'cursor' ? 'Cursor Models' : pool === 'other' ? 'Other Models' : '按实际模型扣费';
+  return pool === 'cursor'
+    ? 'Cursor Models'
+    : pool === 'other'
+      ? 'Other Models'
+      : pool === 'paid'
+        ? '按 API 标价付费'
+        : '按实际模型扣费';
 }
 
 export type CursorPool = 'cursor' | 'other';
@@ -48,8 +83,23 @@ export function chooseCursorPool(input: {
   resetInHours?: Partial<Record<CursorPool, number>>;
   /** Whether the pool's pick is at least as capable as the task needs. */
   fits?: Record<CursorPool, boolean>;
+  /** Not 'included' on an account moved to The X Subscription: third-party models are never included quota. */
+  thirdParty?: CursorThirdParty;
 }): { order: Array<CursorPool | 'dynamic'>; reason?: string } {
-  const { tier, headroom, offered, reservePercent } = input;
+  const { tier, headroom, reservePercent } = input;
+  // Paid or unavailable third-party models are never PugPort's own pick, whatever headroom a stale pool shows.
+  if ((input.thirdParty ?? 'included') !== 'included') {
+    if (!input.offered.cursor) return { order: ['dynamic'] };
+    return {
+      order: ['cursor', 'dynamic'],
+      reason: `${tier === 'light' ? '简单任务' : tier === 'strong' ? '复杂任务' : '一般任务'}，用 Grok Build 套餐内的模型（Composer、Grok）；${
+        input.thirdParty === 'unavailable'
+          ? '当前档位不提供 Claude、GPT、Gemini 等第三方模型'
+          : 'Claude、GPT、Gemini 等第三方模型按 API 标价另付费，不自动选用'
+      }`,
+    };
+  }
+  const offered = input.offered;
   const reserve = (pool: CursorPool) => input.reserveByPool?.[pool] ?? reservePercent;
   const near = (pool: CursorPool) => headroom[pool] !== undefined && headroom[pool]! < reserve(pool) + poolNearReserve;
   const spent = (pool: CursorPool) => headroom[pool] !== undefined && headroom[pool]! <= reserve(pool);

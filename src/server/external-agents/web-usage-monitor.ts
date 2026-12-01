@@ -1,5 +1,5 @@
 import { grokObservedRequest, grokObservedUsage } from '../../electron/grok-bot-usage.ts';
-import { grokDiagnostic } from '../../shared/grok-usage.ts';
+import { grokBotPlanName, grokDiagnostic } from '../../shared/grok-usage.ts';
 import { createHash } from 'node:crypto';
 import type { BrowserWindow } from 'electron';
 import type { WebAgentResult } from '../../shared/web-bridge.ts';
@@ -441,12 +441,7 @@ export class WebUsageMonitor {
       // A SPA can render usage after navigation has finished. Publish that late reading too.
       if (changed && this.options.grok && (!this.grokResult || this.grokResult.grokDiagnostic?.code === 'success')) {
         const item = quota.windows.find((item) => item.id === 'grok-bot');
-        if (
-          item &&
-          /^(?:SuperGrok(?: Heavy)?|Grok Bot Plan|(?:Cursor )?(?:Free|Pro|Pro\+|Ultra|Business|Enterprise|Team))$/i.test(
-            item.label,
-          )
-        ) {
+        if (item && grokBotPlanName.test(item.label)) {
           const result = grokObservedUsage(
             { usagePercent: item.usedPercent, grokPlanLabel: item.label, nextResetTimestampUtc: item.resetsAt },
             page.url,
