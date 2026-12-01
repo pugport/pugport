@@ -73,6 +73,7 @@ import { Workspace } from './workspace.ts';
 import { ScheduledTasks } from './scheduled-tasks.ts';
 import { scheduledTaskRoutes } from './scheduled-task-routes.ts';
 import { inboxRoutes, rollbackCliRoute } from './inbox-routes.ts';
+import { appUpdateRoutes } from './app-update-check.ts';
 import { ConversationAutomation } from './conversation-automation.ts';
 import { ProjectCliContextService } from './project-cli-context.ts';
 import { RemoteJobs } from './remote-jobs.ts';
@@ -461,6 +462,7 @@ scheduledTaskRoutes(app, scheduledTasks);
 inboxRoutes(app, controller.inbox);
 problemReportRoutes(app, problemReports);
 rollbackCliRoute(app, controller);
+appUpdateRoutes(app, controller.appUpdateCheck);
 const { callerKind, ownerLevelCaller, refuseExecutors } = callerGuards((socket) =>
   executorCaller({
     remotePort: socket.remotePort,

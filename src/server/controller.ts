@@ -2652,7 +2652,7 @@ export class Controller extends EventEmitter {
         arch: process.arch,
         packaged: process.env.COMBORUNNER_PACKAGED === '1',
       },
-      appUpdate: this.settings.updateCheck !== false ? this.appUpdateCheck?.update : undefined,
+      appUpdate: this.appUpdateCheck?.visible(),
       runtimes: measure('runtimes', () => {
         // Account folders share parents; resolve each path once for this build only.
         const paths = new Map<string, string>();

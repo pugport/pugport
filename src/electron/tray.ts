@@ -87,6 +87,7 @@ export function attachTray(options: {
   open: () => void;
   quit: () => void;
   reportProblem?: () => void;
+  checkForUpdates?: () => void;
   onActivity?: (data: TrayData, lit: boolean) => void;
   blackout?: () => void;
   awake?: ReturnType<typeof createKeepAwake>;
@@ -165,6 +166,7 @@ export function attachTray(options: {
         },
       },
       { type: 'separator' },
+      ...(options.checkForUpdates ? [{ label: t('检查更新…'), click: options.checkForUpdates }] : []),
       ...(options.reportProblem ? [{ label: t('报告问题…'), click: options.reportProblem }] : []),
       { label: t('退出 PugPort'), click: options.quit },
     ]);

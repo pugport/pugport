@@ -1,11 +1,16 @@
-import { APP_UPDATE_STATE_CHANNEL, APP_UPDATE_RESTART_CHANNEL } from './channels.ts';
+import {
+  APP_UPDATE_CHECK_CHANNEL,
+  APP_UPDATE_CHECK_REQUEST_CHANNEL,
+  APP_UPDATE_RESTART_CHANNEL,
+  APP_UPDATE_STATE_CHANNEL,
+} from './channels.ts';
 import type { AppState } from '../shared/types.ts';
 import { REPORT_PROBLEM_READY_CHANNEL } from './channels.ts';
 import { contextBridge, ipcRenderer } from 'electron';
 import { DIRECTORY_PICK_CHANNEL, FILES_PICK_CHANNEL } from './directory-picker.ts';
 import { bindQuickChat } from './quick-chat-page.ts';
 import type { QuickChatSettings, QuickChatStatus, QuickChatConversation } from '../shared/quick-chat.ts';
-import type { MacUpdateStatus } from '../shared/app-update.ts';
+import type { AppUpdateCheckResult, MacUpdateStatus } from '../shared/app-update.ts';
 import {
   APP_UPDATE_CHANNEL,
   APP_UPDATE_STATUS_CHANNEL,
@@ -113,6 +118,12 @@ if (process.isMainFrame && origin && location.origin === origin) {
     Object.freeze({
       projectTools: Object.freeze(projectTools),
       restartToUpdate: (): Promise<void> => ipcRenderer.invoke(APP_UPDATE_RESTART_CHANNEL),
+      checkForUpdates: (): Promise<AppUpdateCheckResult | undefined> => ipcRenderer.invoke(APP_UPDATE_CHECK_CHANNEL),
+      onCheckForUpdates: (listener: () => void) => {
+        const handler = () => listener();
+        ipcRenderer.on(APP_UPDATE_CHECK_REQUEST_CHANNEL, handler);
+        return () => ipcRenderer.off(APP_UPDATE_CHECK_REQUEST_CHANNEL, handler);
+      },
       onAppUpdate: (listener: (update: AppState['appUpdate']) => void) => {
         let active = true;
         const handler = (_event: unknown, update: AppState['appUpdate']) => listener(update);

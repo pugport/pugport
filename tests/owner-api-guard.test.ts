@@ -64,6 +64,7 @@ test('file token writes are restricted to the exact allowlist', async (t) => {
     '/api/devices',
     '/api/github',
     '/api/remote-servers/enrollments',
+    '/api/app-update/check',
   ]) {
     const response = await request(path);
     assert.equal(response.status, 403, path);

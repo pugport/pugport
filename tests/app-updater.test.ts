@@ -36,6 +36,7 @@ test('silent checks, once-only errors, task guard and deferred install', async (
     setFeedURL: (value: unknown) => calls.push(value),
     checkForUpdates: async () => {
       calls.push('check');
+      return null;
     },
     quitAndInstall: (silent: boolean, reopen: boolean) => calls.push(['install', silent, reopen]),
   });
@@ -83,7 +84,11 @@ test('silent checks, once-only errors, task guard and deferred install', async (
     updater.emit('error', Error('offline'));
     assert.equal(calls.filter((x) => x === 'error').length, 1);
     updater.emit('update-downloaded', { version: '0.0.35' });
-    assert.deepEqual(controller.update, { version: '0.0.35', status: 'ready' });
+    assert.deepEqual(controller.update, {
+      version: '0.0.35',
+      url: 'https://github.com/pugport/pugport/releases/tag/v0.0.35',
+      status: 'ready',
+    });
     await controller.restart();
     assert.equal(controller.update?.status, 'waiting');
     assert.equal(calls.includes('stop'), false);
@@ -91,6 +96,62 @@ test('silent checks, once-only errors, task guard and deferred install', async (
     t.mock.timers.tick(1000);
     for (let i = 0; i < 15; i++) await Promise.resolve();
     assert.deepEqual(calls.slice(-2), ['stop', ['install', true, true]]);
+  } finally {
+    controller.close();
+  }
+});
+
+test('a manual check asks electron-updater even with automatic checks off and reports what it found', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+  const calls: unknown[] = [];
+  let answer: () => Promise<{ isUpdateAvailable?: boolean; updateInfo?: { version?: string } } | null>;
+  const updater = Object.assign(new EventEmitter(), {
+    autoDownload: false,
+    autoInstallOnAppQuit: false,
+    setFeedURL() {},
+    checkForUpdates: () => {
+      calls.push('check');
+      return answer();
+    },
+    quitAndInstall: () => calls.push('install'),
+  });
+  const controller = new AppUpdater(updater, {
+    enabled: async () => false,
+    requestQuit: async (install) => {
+      install();
+      return true;
+    },
+    changed: () => calls.push('changed'),
+    error: () => calls.push('error'),
+  });
+  try {
+    await controller.check();
+    assert.equal(calls.includes('check'), false, 'automatic checks stay off');
+    answer = async () => ({ isUpdateAvailable: false, updateInfo: { version: '0.0.40' } });
+    assert.deepEqual(await controller.checkNow(), { status: 'latest' });
+    answer = async () => {
+      throw Error('offline');
+    };
+    assert.deepEqual(await controller.checkNow(), { status: 'error' });
+    assert.equal(calls.filter((x) => x === 'error').length, 1);
+    answer = async () => null;
+    assert.deepEqual(await controller.checkNow(), { status: 'error' }, 'an inactive updater is not "up to date"');
+    answer = async () => {
+      updater.emit('update-available', { version: '0.0.41' });
+      return { isUpdateAvailable: true, updateInfo: { version: '0.0.41' } };
+    };
+    assert.deepEqual(await controller.checkNow(), { status: 'available', version: '0.0.41' });
+    assert.equal(calls.filter((x) => x === 'check').length, 4);
+    assert.equal(controller.update?.url, 'https://github.com/pugport/pugport/releases/tag/v0.0.41');
+    assert.equal(controller.update?.status, undefined, 'shown while it downloads');
+    await controller.restart();
+    assert.equal(calls.includes('install'), false, 'nothing to install before the download finishes');
+    assert.deepEqual(await controller.checkNow(), { status: 'available', version: '0.0.41' });
+    assert.equal(calls.filter((x) => x === 'check').length, 4, 'a known update answers without asking again');
+    updater.emit('update-downloaded', { version: '0.0.41' });
+    assert.equal(controller.update?.status, 'ready');
+    await controller.restart();
+    assert.equal(calls.at(-1), 'install', 'a hand-checked update installs with automatic checks off');
   } finally {
     controller.close();
   }

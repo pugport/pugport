@@ -8,6 +8,7 @@ import type { Api } from './Workspace';
 import type { AppState } from '../shared/types';
 import { diagnosticInput } from '../shared/diagnostics';
 import { copyDiagnosticInfo } from './diagnostics';
+import { AppUpdateSettings } from './AppUpdateNotice';
 
 type Notify = (notice: { tone: 'success' | 'error' | 'info'; message: string }) => void;
 type AppInfo = {
@@ -80,7 +81,7 @@ export function AppSection({
   api: Api;
   notify: Notify;
   children?: React.ReactNode;
-  state: Pick<AppState, 'app' | 'runtimes'>;
+  state: Pick<AppState, 'app' | 'runtimes' | 'appUpdate'>;
   updateCheck: boolean;
   updatePending: boolean;
   onUpdateCheck: (value: boolean) => void;
@@ -171,21 +172,13 @@ export function AppSection({
       {bridge?.quickChatSettings && <QuickChatSettingsSection bridge={bridge} />}
       {children}
       <SettingsRow title="帮助" control={<ReportProblemAction />} />
-      <SettingsRow
-        title="检查新版本"
-        description="PugPort 每天向 GitHub 查询一次最新版本号。"
-        control={
-          <label className="switch">
-            <input
-              type="checkbox"
-              aria-label="检查新版本"
-              checked={updateCheck}
-              disabled={updatePending}
-              onChange={(event) => onUpdateCheck(event.target.checked)}
-            />
-            <span />
-          </label>
-        }
+      <AppUpdateSettings
+        api={api}
+        update={state.appUpdate}
+        enabled={updateCheck}
+        version={state.app.version}
+        pending={updatePending}
+        onEnabled={onUpdateCheck}
       />
       <SettingsRow
         title={<span translate="no">{`PugPort ${state.app.version} · ${state.app.commit ?? 'dev'}`}</span>}

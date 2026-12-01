@@ -581,3 +581,22 @@ test('the Mac update check offers only a verified newer manifest', async () => {
     changes: 0,
   });
 });
+
+test('a manual Mac check tells a newer release, an up-to-date app and a refused feed apart', async () => {
+  const check = async (fetcher: typeof fetch, version = '0.0.34') => {
+    const db = new DatabaseSync(':memory:');
+    const result = await new AppUpdateCheck(
+      { db, enabled: () => false, changed() {} },
+      { now: () => 1, version, fetch: fetcher, mac: feed, publicKey },
+    ).checkNow();
+    db.close();
+    return result;
+  };
+  const good = signed(manifest());
+  const files = { 'latest.json': good.body, 'latest.json.sig': good.signature };
+  assert.deepEqual(await check(serve(files)), { status: 'available', version: '0.0.35' });
+  assert.deepEqual(await check(serve(files), '0.0.35'), { status: 'latest' });
+  const forged = signed(manifest(), otherKey);
+  assert.deepEqual(await check(serve({ ...files, 'latest.json.sig': forged.signature })), { status: 'error' });
+  assert.deepEqual(await check(serve({})), { status: 'error' });
+});

@@ -3,7 +3,7 @@ import test from 'node:test';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { AppUpdateNotice } from '../src/ui/AppUpdateNotice.tsx';
-import { findNode, text, uiBundle, uiHarness } from './helpers/ui-harness.ts';
+import { findNode, nextTurn, text, uiBundle, uiHarness } from './helpers/ui-harness.ts';
 
 const render = (update?: { version: string; url: string; mac?: true }) =>
   renderToStaticMarkup(createElement(AppUpdateNotice, { update }));
@@ -115,5 +115,207 @@ test('a Mac feed entry keeps the one-click notice when the Windows updater chann
     undefined,
   );
   assert.ok(findNode(tree, (n) => n.type === 'button' && text(n) === '升级'));
+  harness.unmount();
+});
+
+const notes = (version: string) => `https://github.com/pugport/pugport/releases/tag/v${version}`;
+function macDesktop(initial: { installable: boolean; phase: string; version?: string }) {
+  const fake = {
+    actions: [] as string[],
+    push: (_status: unknown) => {},
+    bridge: {
+      pickDirectory: async () => null,
+      onAppUpdate: (listener: (update: unknown) => void) => {
+        listener(undefined);
+        return () => {};
+      },
+      appUpdate: {
+        status: async () => initial,
+        download: async () => {
+          fake.actions.push('download');
+          return initial;
+        },
+        install: async () => {
+          fake.actions.push('install');
+          return true;
+        },
+        onStatus: (listener: (status: unknown) => void) => {
+          fake.push = listener;
+          return () => {};
+        },
+      },
+    },
+  };
+  return fake;
+}
+
+test('the Mac notice links the release notes while an update waits or is ready', async () => {
+  const mac = macDesktop({ installable: true, phase: 'idle' });
+  const harness = uiHarness(await uiBundle('src/ui/AppUpdateNotice.tsx'), {
+    window: { comboRunnerDesktop: mac.bridge },
+    localStorage: { getItem: () => null, setItem: () => {} },
+  });
+  const update = { version: '0.0.41', url: 'https://download.pugport.com/mac/arm64/x.zip', mac: true as const };
+  harness.render('AppUpdateNotice', { update });
+  await nextTurn();
+  const link = () => findNode(harness.render('AppUpdateNotice', { update }), (n) => n.type === 'a');
+  assert.equal(link()?.props.href, notes('0.0.41'));
+  assert.equal(text(link()), '更新说明');
+  mac.push({ installable: true, phase: 'ready', version: '0.0.41' });
+  assert.equal(link()?.props.href, notes('0.0.41'));
+  harness.unmount();
+  const html = render(update);
+  assert.match(html, new RegExp(`href="${notes('0.0.41')}"[^>]*>更新说明<`));
+});
+
+test('the sidebar button appears only with an update and runs the Mac one-click flow', async () => {
+  const mac = macDesktop({ installable: true, phase: 'idle' });
+  const harness = uiHarness(await uiBundle('src/ui/AppUpdateNotice.tsx'), {
+    window: { comboRunnerDesktop: mac.bridge },
+  });
+  assert.equal(harness.render('AppUpdatePill', {}), null);
+  const update = { version: '0.0.41', url: 'https://download.pugport.com/mac/arm64/x.zip', mac: true as const };
+  harness.render('AppUpdatePill', { update });
+  await nextTurn();
+  let tree = harness.render('AppUpdatePill', { update });
+  assert.equal(tree.type, 'button');
+  assert.equal(tree.props.title, 'PugPort 0.0.41 已可用');
+  assert.equal(text(tree), '更新');
+  tree.props.onClick();
+  assert.deepEqual(mac.actions, ['download']);
+  mac.push({ installable: true, phase: 'downloading', version: '0.0.41', received: 50, total: 100 });
+  tree = harness.render('AppUpdatePill', { update });
+  assert.equal(text(tree), '正在下载 50%');
+  assert.equal(tree.props.disabled, true);
+  mac.push({ installable: true, phase: 'ready', version: '0.0.41' });
+  tree = harness.render('AppUpdatePill', { update });
+  assert.equal(text(tree), '重启并升级');
+  tree.props.onClick();
+  assert.deepEqual(mac.actions, ['download', 'install']);
+  mac.push({ installable: true, phase: 'error', error: 'not-newer' });
+  assert.equal(harness.render('AppUpdatePill', { update }), null);
+  harness.unmount();
+});
+
+test('settings check on demand with automatic checks off and show each result inline', async () => {
+  const requests: unknown[] = [];
+  const switches: boolean[] = [];
+  let answer: unknown = { status: 'latest' };
+  const harness = uiHarness(await uiBundle('src/ui/AppUpdateNotice.tsx'));
+  const props = {
+    api: async (...args: unknown[]) => {
+      requests.push(args);
+      return answer;
+    },
+    enabled: false,
+    version: '0.0.40',
+    pending: false,
+    onEnabled: (value: boolean) => switches.push(value),
+  };
+  let tree = harness.render('AppUpdateSettings', props);
+  const status = () => findNode(tree.props.description, (n) => n.props?.role === 'status');
+  assert.match(text(tree), /自动检查更新当前版本 0\.0\.40。开启后每 6 小时检查一次新版本。/);
+  assert.equal(status(), undefined);
+  const check = () => findNode(tree, (n) => n.type === 'button' && n.props.className === 'button secondary')!;
+  assert.equal(text(check()), '检查更新');
+  check().props.onClick();
+  tree = harness.render('AppUpdateSettings', props);
+  assert.equal(text(check()), '正在检查…');
+  assert.equal(check().props.disabled, true);
+  await nextTurn();
+  tree = harness.render('AppUpdateSettings', props);
+  assert.equal(JSON.stringify(requests), JSON.stringify([['/api/app-update/check', {}, 'POST']]));
+  assert.equal(text(status()), '当前已是最新版本。');
+  assert.equal(check().props.disabled, false);
+  answer = Promise.reject(new Error('offline'));
+  check().props.onClick();
+  await nextTurn();
+  tree = harness.render('AppUpdateSettings', props);
+  assert.equal(text(status()), '检查更新失败，请稍后重试。');
+  assert.match(status()!.props.className, /\bdanger\b/);
+  answer = { status: 'available', version: '0.0.41' };
+  check().props.onClick();
+  await nextTurn();
+  const update = { version: '0.0.41', url: notes('0.0.41') };
+  tree = harness.render('AppUpdateSettings', { ...props, update });
+  assert.match(text(status()), /PugPort 0\.0\.41 已可用更新说明/);
+  assert.doesNotMatch(status()!.props.className, /\bdanger\b/);
+  assert.equal(findNode(status(), (n) => n.type === 'a')?.props.href, notes('0.0.41'));
+  const download = findNode(tree, (n) => n.type === 'a' && n.props.className === 'button secondary')!;
+  assert.equal(text(download), '下载新版本');
+  findNode(tree, (n) => n.type === 'input' && n.props['aria-label'] === '自动检查更新')!.props.onChange({
+    target: { checked: true },
+  });
+  assert.deepEqual(switches, [true]);
+  harness.unmount();
+});
+
+test('Windows: the menu check asks the native updater, reveals a closed notice and the button restarts', async () => {
+  const calls: unknown[] = [];
+  const notices: unknown[] = [];
+  let current: unknown;
+  let listener: (update: unknown) => void = () => {};
+  const native = (update: unknown) => listener((current = update));
+  let request: () => void = () => {};
+  let answer: unknown = { status: 'latest' };
+  const storage = new Map([['pugport-dismissed-app-update', '0.0.41']]);
+  const harness = uiHarness(await uiBundle('src/ui/AppUpdateNotice.tsx'), {
+    window: {
+      comboRunnerDesktop: {
+        pickDirectory: async () => null,
+        // Like the preload: a new subscriber first hears the update the main process holds.
+        onAppUpdate: (next: typeof listener) => {
+          listener = next;
+          next(current);
+          return () => {};
+        },
+        restartToUpdate: async () => {
+          calls.push('restart');
+        },
+        checkForUpdates: async () => {
+          calls.push('native check');
+          return answer;
+        },
+        onCheckForUpdates: (listener: typeof request) => {
+          request = listener;
+          return () => {};
+        },
+      },
+    },
+    localStorage: { getItem: (key: string) => storage.get(key) ?? null, setItem: () => {} },
+  });
+  const api = async () => {
+    calls.push('backend check');
+    return { status: 'error' };
+  };
+  // Automatic checks are off: an update the native updater holds stays hidden until the user checks.
+  native({ version: '0.0.41', url: notes('0.0.41'), status: 'ready' });
+  assert.equal(harness.render('AppUpdatePill', { enabled: false }), null);
+  harness.remount();
+  harness.exports.MenuHost = (props: { api: unknown; notify: unknown }) => {
+    harness.exports.useUpdateCheckRequests(props.api, props.notify);
+    return null;
+  };
+  harness.render('MenuHost', { api, notify: (notice: unknown) => notices.push(notice) });
+  request();
+  await nextTurn();
+  assert.equal(JSON.stringify(notices), JSON.stringify([{ tone: 'success', message: '当前已是最新版本。' }]));
+  answer = { status: 'available', version: '0.0.41' };
+  request();
+  await nextTurn();
+  assert.deepEqual(calls, ['native check', 'native check']);
+  assert.equal(notices.length, 1);
+  harness.remount();
+  const tree = harness.render('AppUpdateNotice', { enabled: false });
+  assert.match(text(tree), /PugPort 0\.0\.41 已准备好/, 'the menu brings the closed notice back');
+  harness.remount();
+  const pill = harness.render('AppUpdatePill', { enabled: false });
+  assert.equal(text(pill), '重启更新');
+  pill.props.onClick();
+  assert.equal(calls.at(-1), 'restart');
+  native({ version: '0.0.42', url: notes('0.0.42') });
+  const downloading = harness.render('AppUpdatePill', { enabled: false });
+  assert.equal(text(downloading), '正在下载…');
+  assert.equal(downloading.props.disabled, true);
   harness.unmount();
 });

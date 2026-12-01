@@ -193,3 +193,96 @@ test('fake windows receive saved zoom after navigation, shortcut changes, and na
   assert.equal(window.webContents.zoom, 1);
   assert.equal(JSON.parse(readFileSync(join(dir, 'appearance.json'), 'utf8')).theme, 'system');
 });
+
+test('the macOS app menu offers 检查更新… under PugPort; other systems leave it to the tray', async (t) => {
+  for (const platform of ['darwin', 'win32'] as const) {
+    const dir = mkdtempSync(join(tmpdir(), 'pugport-update-menu-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    let menu: any[] = [];
+    let trayOptions: { checkForUpdates?: () => void } = {};
+    const session = fakeSession();
+    class Contents extends EventEmitter {
+      id = 1;
+      session = session;
+      mainFrame = { url: 'http://127.0.0.1:4317/' };
+      setWebRTCIPHandlingPolicy() {}
+      setZoomFactor() {}
+      setWindowOpenHandler() {}
+      send() {}
+      getURL() {
+        return 'http://127.0.0.1:4317/';
+      }
+      isDestroyed() {
+        return false;
+      }
+    }
+    class Window extends EventEmitter {
+      webContents = new Contents();
+      setBackgroundColor() {}
+      isDestroyed() {
+        return false;
+      }
+      destroy() {
+        this.emit('closed');
+      }
+    }
+    const { createDesktopShell } = await electronModule(
+      'src/electron/shell.ts',
+      {
+        app: Object.assign(new EventEmitter(), {
+          getPath: () => dir,
+          commandLine: { getSwitchValue: () => '', appendSwitch() {} },
+        }),
+        BrowserWindow: Window,
+        Tray: class extends EventEmitter {
+          setToolTip() {}
+          destroy() {}
+        },
+        nativeImage: { createFromBitmap: () => ({}) },
+        nativeTheme: Object.assign(new EventEmitter(), { themeSource: 'system', shouldUseDarkColors: false }),
+        powerSaveBlocker: { start: () => 1, stop() {} },
+        Menu: {
+          buildFromTemplate: (value: any[]) => {
+            menu = value;
+            return value;
+          },
+          setApplicationMenu() {},
+        },
+        ipcMain: Object.assign(new EventEmitter(), { handle() {}, removeHandler() {} }),
+      },
+      { process: { platform }, recordTray: (options: typeof trayOptions) => (trayOptions = options) },
+      {
+        './taskbar-identity.ts': 'export const applyTaskbarIdentity=()=>{};',
+        './context-menu.ts': 'export const attachContextMenu=()=>{};',
+        './window-activity.ts': 'export const createWindowActivity=()=>({title(){},dispose(){}});',
+        './tray.ts':
+          'export const attachTray=(options)=>{recordTray(options);return {dispose(){}}},launchAtLogin=()=>false,trayIcon=()=>undefined;',
+        './blackout.ts': 'export const createBlackout=()=>undefined,DEFAULT_BLACKOUT_SHORTCUT="synthetic";',
+        './quick-chat.ts': 'export const createQuickChat=()=>undefined;',
+      },
+    );
+    let checks = 0;
+    const desktop = createDesktopShell({
+      dataDir: 'synthetic',
+      diagnosticInfo: async () => ({}),
+      reportProblem: async () => {},
+      checkForUpdates: () => checks++,
+      takeCrashRecord: () => undefined,
+      origin: 'http://127.0.0.1:4317',
+      preload: 'synthetic',
+      backend: { inspect: async () => ({}), stop: async () => {} },
+    });
+    const appMenu = menu[0].submenu as Array<{ label?: string; type?: string; click?: () => void }>;
+    const item = appMenu.find((entry) => entry.label === '检查更新…');
+    if (platform === 'darwin') {
+      assert.deepEqual(
+        [...appMenu.slice(0, 4).map((entry) => entry.label ?? entry.type)],
+        ['打开窗口', 'separator', '检查更新…', 'separator'],
+      );
+      item!.click!();
+      assert.equal(checks, 1);
+    } else assert.equal(item, undefined);
+    assert.ok(trayOptions.checkForUpdates, 'the tray gets the same check');
+    desktop.dispose();
+  }
+});

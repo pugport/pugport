@@ -1,6 +1,8 @@
 import type { DatabaseSync } from 'node:sqlite';
+import type { Express } from 'express';
+import type { AppUpdateCheckResult } from '../shared/app-update.ts';
 import { APP_VERSION, GITHUB_REPO_URL } from '../shared/identity.ts';
-import { fetchMacManifest, macUpdateFeed, type MacUpdateFeed } from './platform/mac-update.ts';
+import { fetchMacManifest, macUpdateFeed, MacUpdateFailure, type MacUpdateFeed } from './platform/mac-update.ts';
 
 /** `mac` marks a signed Mac feed entry; its url is the archive, which the page offers when it cannot install. */
 export type AppUpdate = { version: string; url: string; mac?: true };
@@ -8,8 +10,9 @@ export function usesNativeWindowsUpdater(env = process.env, platform = process.p
   return env.COMBORUNNER_PACKAGED === '1' && platform === 'win32';
 }
 
-const day = 24 * 60 * 60_000;
+export const APP_UPDATE_INTERVAL = 6 * 60 * 60_000;
 const releases = `${GITHUB_REPO_URL}/releases/`;
+const failed: AppUpdateCheckResult = { status: 'error' };
 
 function semver(value: string): number[] | undefined {
   if (!/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(value)) return;
@@ -19,8 +22,12 @@ function semver(value: string): number[] | undefined {
 
 export class AppUpdateCheck {
   update?: AppUpdate;
-  private running?: Promise<void>;
+  /** The update came from a check the user started, so it shows even with automatic checks off. */
+  foundManually = false;
+  private running?: Promise<AppUpdateCheckResult>;
+  private manual?: Promise<AppUpdateCheckResult>;
   private abort?: AbortController;
+  private closed = false;
   constructor(
     private readonly host: { db: DatabaseSync; enabled(): boolean; changed(): void },
     private readonly deps: {
@@ -36,50 +43,75 @@ export class AppUpdateCheck {
       'CREATE TABLE IF NOT EXISTS app_update_check (id INTEGER PRIMARY KEY CHECK(id=1), lastCheck INTEGER NOT NULL)',
     );
   }
+  visible(): AppUpdate | undefined {
+    return this.foundManually || this.host.enabled() ? this.update : undefined;
+  }
   tick(): Promise<void> | undefined {
-    if (usesNativeWindowsUpdater() || !this.host.enabled() || this.running) return;
+    if (usesNativeWindowsUpdater() || !this.host.enabled() || this.running || this.closed) return;
     const now = (this.deps.now ?? Date.now)();
     const previous = this.host.db.prepare('SELECT lastCheck FROM app_update_check WHERE id=1').get() as
       { lastCheck: number } | undefined;
-    if (previous && now - previous.lastCheck < day) return;
+    if (previous && now - previous.lastCheck < APP_UPDATE_INTERVAL) return;
+    return this.start(false).then(() => undefined);
+  }
+  /** Ignores the throttle and the automatic-check setting, but still records the time so the next tick waits. */
+  checkNow(): Promise<AppUpdateCheckResult> {
+    return (this.manual ??= (async () => {
+      await this.running;
+      return this.closed ? failed : this.start(true);
+    })().finally(() => {
+      this.manual = undefined;
+    }));
+  }
+  private start(manual: boolean) {
     this.host.db
       .prepare(
         'INSERT INTO app_update_check(id,lastCheck) VALUES(1,?) ON CONFLICT(id) DO UPDATE SET lastCheck=excluded.lastCheck',
       )
-      .run(now);
-    this.abort = new AbortController();
-    this.running = this.check(this.abort.signal).finally(() => {
+      .run((this.deps.now ?? Date.now)());
+    const abort = (this.abort = new AbortController());
+    const running = this.check(abort, manual).finally(() => {
       this.running = undefined;
       this.abort = undefined;
     });
-    return this.running;
+    this.running = running;
+    return running;
   }
-  private async check(signal: AbortSignal) {
-    const timer = setTimeout(() => this.abort?.abort(), 10_000);
+  private publish(update: AppUpdate | undefined, manual: boolean) {
+    if (!update && !this.update) return;
+    this.update = update;
+    this.foundManually = !!update && manual;
+    this.host.changed();
+  }
+  private async check(abort: AbortController, manual: boolean): Promise<AppUpdateCheckResult> {
+    const { signal } = abort;
+    const timer = setTimeout(() => abort.abort(), 10_000);
+    const current = this.deps.version ?? APP_VERSION;
+    // A result arriving after automatic checks were turned off is dropped; one the user asked for is kept.
+    const wanted = () => !signal.aborted && (manual || this.host.enabled());
     const mac =
       this.deps.mac !== undefined
         ? this.deps.mac
         : macUpdateFeed({ packaged: process.env.COMBORUNNER_PACKAGED === '1', env: process.env });
-    if (mac) {
-      try {
-        // Signature, fields, version and address are all checked; any failure shows nothing.
-        const manifest = await fetchMacManifest(mac, {
-          currentVersion: this.deps.version ?? APP_VERSION,
-          fetch: this.deps.fetch,
-          signal,
-          publicKey: this.deps.publicKey,
-        });
-        if (signal.aborted || !this.host.enabled()) return;
-        this.update = { version: manifest.version, url: manifest.url, mac: true };
-        this.host.changed();
-      } catch {
-        // Fail closed until the next daily check.
-      } finally {
-        clearTimeout(timer);
-      }
-      return;
-    }
     try {
+      if (mac) {
+        try {
+          // Signature, fields, version and address are all checked; any failure shows nothing.
+          const manifest = await fetchMacManifest(mac, {
+            currentVersion: current,
+            fetch: this.deps.fetch,
+            signal,
+            publicKey: this.deps.publicKey,
+          });
+          if (!wanted()) return failed;
+          this.publish({ version: manifest.version, url: manifest.url, mac: true }, manual);
+          return { status: 'available', version: manifest.version };
+        } catch (error) {
+          if (!(error instanceof MacUpdateFailure) || error.reason !== 'not-newer' || !wanted()) return failed;
+          this.publish(undefined, manual);
+          return { status: 'latest' };
+        }
+      }
       const response = await (this.deps.fetch ?? fetch)(
         `https://api.github.com/repos${new URL(GITHUB_REPO_URL).pathname}/releases/latest`,
         {
@@ -88,29 +120,42 @@ export class AppUpdateCheck {
           redirect: 'error',
         },
       );
-      if (!response.ok) return;
+      if (!response.ok) return failed;
       const body: unknown = await response.json();
-      if (!body || typeof body !== 'object' || !('tag_name' in body) || !('html_url' in body)) return;
-      if (typeof body.tag_name !== 'string' || typeof body.html_url !== 'string') return;
+      if (!body || typeof body !== 'object' || !('tag_name' in body) || !('html_url' in body)) return failed;
+      if (typeof body.tag_name !== 'string' || typeof body.html_url !== 'string') return failed;
       const version = body.tag_name.replace(/^v/, '');
       const next = semver(version);
-      const current = semver(this.deps.version ?? APP_VERSION);
-      if (!next || !current) return;
-      const differing = next.findIndex((part, index) => part !== current[index]);
-      if (differing < 0 || next[differing]! <= current[differing]!) return;
+      const installed = semver(current);
+      if (!next || !installed) return failed;
+      const differing = next.findIndex((part, index) => part !== installed[index]);
+      if (differing < 0 || next[differing]! <= installed[differing]!) {
+        if (!wanted()) return failed;
+        this.publish(undefined, manual);
+        return { status: 'latest' };
+      }
       const url = new URL(body.html_url);
-      if (!url.href.startsWith(releases) || url.username || url.password || url.search || url.hash) return;
-      if (signal.aborted || !this.host.enabled()) return;
-      this.update = { version, url: url.href };
-      this.host.changed();
+      if (!url.href.startsWith(releases) || url.username || url.password || url.search || url.hash) return failed;
+      if (!wanted()) return failed;
+      this.publish({ version, url: url.href }, manual);
+      return { status: 'available', version };
     } catch {
-      // Private repositories and offline machines wait until tomorrow too.
+      // Private repositories and offline machines wait for the next check too.
+      return failed;
     } finally {
       clearTimeout(timer);
     }
   }
   close(): Promise<void> | undefined {
+    this.closed = true;
     this.abort?.abort();
-    return this.running;
+    return this.running?.then(() => undefined);
   }
+}
+
+/** Mounted after ownerApiGuard, so only the desktop window (the owner) can start a check. */
+export function appUpdateRoutes(app: Express, check: Pick<AppUpdateCheck, 'checkNow'>) {
+  app.post('/api/app-update/check', async (_req, res) => {
+    res.json(await check.checkNow());
+  });
 }
