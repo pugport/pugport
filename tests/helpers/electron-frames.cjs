@@ -28,4 +28,30 @@ function srcdocFrames(contents) {
   return found;
 }
 
-module.exports = { frameDisposed, srcdocFrames };
+/**
+ * Runs `fn`, giving up after `ms`. A frame call in flight when a remount replaces its frame never settles, so an
+ * unbounded call hangs the whole test until the outer kill instead of failing at the step that went wrong.
+ */
+async function bounded(fn, label, ms = 5000) {
+  let timer;
+  try {
+    return await Promise.race([
+      Promise.resolve().then(fn),
+      new Promise((_, reject) => {
+        timer = setTimeout(
+          () => reject(Object.assign(new Error(`Timed out at ${label}`), { code: 'E_FRAME_TIMEOUT' })),
+          ms,
+        );
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Whether an error is a `bounded` time-out, so a polling caller may simply try again. */
+function timedOut(error) {
+  return error?.code === 'E_FRAME_TIMEOUT';
+}
+
+module.exports = { bounded, frameDisposed, srcdocFrames, timedOut };
