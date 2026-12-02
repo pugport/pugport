@@ -1,4 +1,4 @@
 // Keep this release identity in sync with package.json via scripts/version.mjs.
 export const APP_NAME = 'PugPort';
-export const APP_VERSION = '0.1.0';
+export const APP_VERSION = '0.1.1';
 export const GITHUB_REPO_URL = 'https://github.com/pugport/pugport';
