@@ -9,6 +9,7 @@ import {
   GptLiveError,
   GPT_LIVE_COOLDOWN_MS,
   GPT_LIVE_USD_PER_SECOND,
+  listsGptLive,
   type LiveSocket,
 } from '../src/server/gpt-live.ts';
 import { registerVoiceLiveRoutes } from '../src/server/voice-live-routes.ts';
@@ -85,7 +86,7 @@ test('starts on the card with the most credit and relays audio, transcripts and 
   assert.equal(socket.key, 'sk-big');
   assert.equal(socket.sent[0].type, 'session.start');
   assert.deepEqual(socket.sent[0].session, {
-    model: 'gpt-live-1',
+    model: 'gpt-live-1.1',
     instructions: 'English tutor.',
     audio: { format: { type: 'audio/pcm', rate: 24000 }, output: { voice: 'marin' } },
     delegation: { type: 'client' },
@@ -283,4 +284,12 @@ test('HTTP: the user setting decides, reasons are plain, and the key never appea
     409,
   );
   f.sockets[0]!.server({ type: 'session.closed', reason: 'close_requested', usage: { seconds: 2 }, session: {} });
+});
+
+test('only cards that list gpt-live-1.1 host GPT Live; an unloaded list still may', () => {
+  assert.equal(listsGptLive(['gpt-6.2', 'gpt-live-1.1']), true);
+  assert.equal(listsGptLive(['openai/gpt-live-1.1']), true);
+  assert.equal(listsGptLive(['gpt-live-1']), false);
+  assert.equal(listsGptLive(['gpt-live-1.10', 'gpt-live-1.1-preview']), false);
+  assert.equal(listsGptLive([]), true);
 });

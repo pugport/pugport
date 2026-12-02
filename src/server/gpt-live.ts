@@ -11,7 +11,10 @@ import { createHash, randomUUID } from 'node:crypto';
  * window's session limits keep counting across them.
  */
 
-export const GPT_LIVE_MODEL = 'gpt-live-1';
+export const GPT_LIVE_MODEL = 'gpt-live-1.1';
+/** A card can host GPT Live when its model list has the current model; an unloaded list is not proof it cannot. */
+export const listsGptLive = (modelIds: string[]) =>
+  !modelIds.length || modelIds.some((id) => id === GPT_LIVE_MODEL || id.endsWith(`/${GPT_LIVE_MODEL}`));
 export const GPT_LIVE_URL = 'wss://api.openai.com/v1/live/sessions';
 /** Billed per second of session time, silence included ($0.05 per minute). */
 export const GPT_LIVE_USD_PER_SECOND = 0.05 / 60;
@@ -34,7 +37,7 @@ export type LiveSocket = {
   onclose: (() => void) | null;
 };
 export type LiveConnect = (key: string) => Promise<LiveSocket>;
-/** An enabled OpenAI API card with a key and `gpt-live-1`; remainingUsd is undefined without a budget. */
+/** An enabled OpenAI API card with a key and `gpt-live-1.1`; remainingUsd is undefined without a budget. */
 export type LiveCard = { targetId: string; key: string; remainingUsd?: number };
 export type LiveCloseReason = 'mod' | 'cap' | 'limit' | 'expired' | 'content' | 'remote' | 'error' | 'window';
 export type LiveUnavailable = 'no-card' | 'budget' | 'cooldown' | 'busy';
