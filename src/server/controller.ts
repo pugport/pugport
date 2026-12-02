@@ -37,6 +37,7 @@ import {
   refreshApiModelList,
 } from './api-model-discovery.ts';
 import { syncApiModelsConfig } from './api-providers.ts';
+import { listsGptLive } from './gpt-live.ts';
 import {
   apiProviderIdentity,
   apiSyncKeys,
@@ -1435,7 +1436,7 @@ export class Controller extends EventEmitter {
       const key = readApiKey(target.id);
       if (!key) return [];
       const models = this.snapshots.find((snapshot) => snapshot.id === target.id)?.models ?? [];
-      if (models.length && !models.some((model) => /(?:^|\/)gpt-live-1$/.test(model.id))) return [];
+      if (!listsGptLive(models.map((model) => model.id))) return [];
       const remainingUsd = this.liveVoiceRemaining(target.id);
       return [{ targetId: target.id, key, ...(remainingUsd !== undefined ? { remainingUsd } : {}) }];
     });

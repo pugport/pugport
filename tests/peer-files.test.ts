@@ -680,9 +680,10 @@ test('peer uploads enforce batch and per-peer quotas, concurrency caps, total de
   const overPeerCount = await upload('extra-4', 'a', 1);
   assert.equal(overPeerCount.status, 429);
 
+  // Generous time limits here: this part checks the concurrency cap, and a slow runner must not hit a deadline first.
   const peer2 = await paired(t, {
-    transferIdleMs: 80,
-    transferMaxMs: 90,
+    transferIdleMs: 2_000,
+    transferMaxMs: 5_000,
     maxConcurrentTransfersPerPeer: 2,
   });
   let releaseHold!: () => void;
@@ -721,10 +722,11 @@ test('peer uploads enforce batch and per-peer quotas, concurrency caps, total de
       yield Buffer.from('a');
     }
   }
+  const peer3 = await paired(t, { transferIdleMs: 80, transferMaxMs: 90 });
   await assert.rejects(
-    fetch(`${peer2.url}/peer/v1/files?name=deadline.txt&size=10&requestId=deadline-1`, {
+    fetch(`${peer3.url}/peer/v1/files?name=deadline.txt&size=10&requestId=deadline-1`, {
       method: 'PUT',
-      headers: { ...peer2.headers, 'content-type': 'application/octet-stream' },
+      headers: { ...peer3.headers, 'content-type': 'application/octet-stream' },
       body: endlessSteady() as unknown as BodyInit,
       duplex: 'half',
     } as RequestInit),
