@@ -273,7 +273,9 @@ const out = (value) => process.stdout.write(JSON.stringify(value) + '\\n');
 const mode = process.env.FAKE_AGY_MODE;
 if (args[0] === '--version') { console.log('agy 1.5.21'); process.exit(0); }
 if (args[0] === 'models') {
-  if (mode === 'signed-out') { console.error('Error: authentication required'); process.exit(1); }
+  // agy 1.5.21's real output when signed out (observed on macOS, 2026-12-02).
+  console.log('Fetching available models...');
+  if (mode === 'signed-out') { console.error('Error: Please sign in to view available models. Launch the CLI without arguments to sign in.'); process.exit(1); }
   console.log('gemini-3.5-pro (default)'); console.log('gemini-3.5-flash'); process.exit(0);
 }
 if (args[0] === 'update') { console.log('Already up to date'); process.exit(0); }

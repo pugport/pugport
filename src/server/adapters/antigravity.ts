@@ -153,6 +153,36 @@ const toolName = (step: Row): string =>
 
 export function createAntigravityAdapter(overrides: Partial<Dependencies> = {}): Adapter {
   const deps = { ...defaults, ...overrides };
+  /** `agy models` with its stderr, where agy says it needs a sign-in. Only the text is kept, never shown raw. */
+  async function listModels(target: RuntimeTarget, env: NodeJS.ProcessEnv) {
+    const child = await deps.spawn(target, ['models'], { env });
+    try {
+      return await new Promise<{ stdout: string; stderr: string; exitCode: number | null }>((resolve, reject) => {
+        let stdout = '';
+        let stderr = '';
+        const timer = setTimeout(() => reject(new Error('runtime-timeout')), 20_000);
+        child.stdout.setEncoding('utf8');
+        child.stderr.setEncoding('utf8');
+        child.stdout.on('data', (chunk: string) => {
+          if (stdout.length < 256_000) stdout += chunk;
+        });
+        child.stderr.on('data', (chunk: string) => {
+          if (stderr.length < 16_000) stderr += chunk;
+        });
+        child.once('error', (error) => {
+          clearTimeout(timer);
+          reject(error);
+        });
+        child.once('close', (code) => {
+          clearTimeout(timer);
+          resolve({ stdout, stderr, exitCode: code });
+        });
+        child.stdin.end();
+      });
+    } finally {
+      await deps.terminate(child);
+    }
+  }
   return {
     async discover(target: RuntimeTarget): Promise<RuntimeSnapshot> {
       const snapshot: RuntimeSnapshot = {
@@ -190,15 +220,12 @@ export function createAntigravityAdapter(overrides: Partial<Dependencies> = {}):
         snapshot.installed = true;
         snapshot.version = /\b\d+\.\d+\.\d+(?:[-+][a-zA-Z0-9.-]+)?\b/.exec(version.stdout)?.[0];
         // Listing models signs in with agy's own saved login, inside agy; it starts no model turn.
-        const listing = await deps.capture(target, ['models'], {
-          timeoutMs: 20_000,
-          acceptedExitCodes: [0, 1, 2],
-          env,
-        });
+        const listing = await listModels(target, env);
         snapshot.models = antigravityModels(listing.stdout);
         snapshot.defaultModel = snapshot.models.find((row) => row.defaultEffort)?.id;
         for (const row of snapshot.models) delete row.defaultEffort;
-        if (listing.diagnostic === 'authentication-required' || authRequired.test(listing.stdout)) {
+        // agy 1.5.21 signed out: exit 1, empty stdout, stderr "Please sign in to view available models. …".
+        if (authRequired.test(`${listing.stdout}\n${listing.stderr}`)) {
           snapshot.status = 'auth-required';
           snapshot.note = 'authentication-required';
           snapshot.quota.note = '本机 agy 还没登录或登录已过期：请在终端运行 agy 自己登录，再刷新连接。';
@@ -207,7 +234,7 @@ export function createAntigravityAdapter(overrides: Partial<Dependencies> = {}):
           snapshot.note = '以无头模式（agy -p）执行整件任务；不能自动放行的操作由 agy 拒绝，不弹确认窗口。';
         } else {
           snapshot.status = 'unknown';
-          snapshot.note = listing.diagnostic ?? 'agy models 没有列出模型。';
+          snapshot.note = 'agy models 没有列出模型。';
         }
       } catch (error) {
         snapshot.note = redactError(error);
