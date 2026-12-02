@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { modReminderSchema, type ModReminder } from '../../shared/mod-reminders';
 import {
   MOD_APPROVAL_PERMISSIONS,
   modManifestV2Schema,
@@ -80,6 +81,10 @@ export type ModHostContext = {
   notify(title: string, message: string): void;
   /** Declared permissions this binding may use now; approval permissions only after the user approved them. */
   granted?(): readonly ModPermission[];
+  reminder?: {
+    get(): Promise<{ reminder: ModReminder | null }>;
+    set(reminder: ModReminder | null): Promise<{}>;
+  };
   runModel?(input: ModModelRun): Promise<{ runId: string }>;
   cancelModel?(runId: string): Promise<void>;
   /** Mod-owned storage, bank connections and file import; each method checks its own permission. */
@@ -137,6 +142,8 @@ const schemas = {
   'ui.setDirty': z.object({ dirty: z.boolean() }).strict(),
   'ui.chat': z.object({ open: z.boolean() }).strict(),
   'ui.notify': z.object({ message: z.string().min(1).max(200) }).strict(),
+  'reminder.get': empty,
+  'reminder.set': z.object({ reminder: modReminderSchema.nullable() }).strict(),
   'model.run': modelRun,
   'model.cancel': z.object({ runId: z.string().min(1).max(200) }).strict(),
   'voice.status': empty,
@@ -496,6 +503,14 @@ export function createModHostBridge(
         notices.set(manifest.id, [...times, now]);
         context.notify(manifest.title, text);
         return {};
+      }
+      case 'reminder.get':
+      case 'reminder.set': {
+        permission('reminder:set');
+        if (!context.reminder) throw new ModBridgeError('E_UNAVAILABLE');
+        return method === 'reminder.get'
+          ? context.reminder.get()
+          : context.reminder.set(schemas['reminder.set'].parse(input).reminder);
       }
       case 'model.run': {
         permission('model:run');

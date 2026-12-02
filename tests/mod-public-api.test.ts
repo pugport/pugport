@@ -115,6 +115,10 @@ test('public author types match bridge payloads and shim calls, events and error
   await api.ui.notify('Saved');
   await api.model.run({ prompt: 'Correct this sentence.', saveTo: 'feedback', format: 'json' });
   await api.model.cancel({ runId: 'run' });
+  await api.model.run({ prompt: 'Detailed correction', tier: 'strong' });
+  await api.reminder.get();
+  await api.reminder.set({ time: '19:30', days: [1, 3], text: 'Practise' });
+  await api.reminder.set(null);
   await api.voice.status();
   const voice = await api.voice.start({ language: 'en-US' });
   await voice.say('Hi');
@@ -145,6 +149,10 @@ test('public author types match bridge payloads and shim calls, events and error
       ['ui.notify', { message: 'Saved' }],
       ['model.run', { prompt: 'Correct this sentence.', saveTo: 'feedback', format: 'json' }],
       ['model.cancel', { runId: 'run' }],
+      ['model.run', { prompt: 'Detailed correction', tier: 'strong' }],
+      ['reminder.get', {}],
+      ['reminder.set', { reminder: { time: '19:30', days: [1, 3], text: 'Practise' } }],
+      ['reminder.set', { reminder: null }],
       ['voice.status', {}],
       ['voice.start', { language: 'en-US' }],
       ['voice.speak', { sessionId: 's', text: 'Hi' }],
@@ -225,6 +233,7 @@ test('public author types match bridge payloads and shim calls, events and error
     'messages',
     'model',
     'on',
+    'reminder',
     'state',
     'storage',
     'ui',

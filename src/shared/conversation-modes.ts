@@ -261,6 +261,7 @@ export const modRunRequestSchema = z
     saveTo: fieldId.optional(),
     format: z.enum(['text', 'json']).optional(),
     fresh: z.boolean().optional(),
+    tier: z.literal('strong').optional(),
   })
   .strict();
 export type ModRunStatus = 'running' | 'completed' | 'failed' | 'cancelled';

@@ -326,6 +326,8 @@ export class WorkspaceStore {
         'INSERT INTO workspace_records(kind,id,owner,updated_at,value) VALUES(?,?,?,?,?) ON CONFLICT(kind,id) DO UPDATE SET owner=excluded.owner,updated_at=excluded.updated_at,value=excluded.value',
       )
       .run(kind, id, owner, updatedAt, JSON.stringify(value));
+    if (kind === 'conversation' && ((value as Conversation).deletedAt || (value as Conversation).closedAt))
+      this.db.prepare("DELETE FROM workspace_records WHERE kind='mod-reminder' AND owner=?").run(id);
   }
   /** Uses the owner/time index; admission and expiry share a transaction across store instances. */
   saveExpiring(

@@ -1,3 +1,4 @@
+import { ModReminders } from './mod-reminders.ts';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import {
@@ -80,7 +81,10 @@ const localBuild = (json: string): ModLocalBuild => {
 
 /** Local declarative data only; this module has no model, tool, filesystem or process capability. */
 export class ConversationModes {
-  constructor(private readonly host: Host) {}
+  readonly reminders: ModReminders;
+  constructor(private readonly host: Host) {
+    this.reminders = new ModReminders(host.store, this);
+  }
   /** One-time cleanup of the retired built-in StudyHub mod. Keeps messages and mode instances. */
   retireBuiltIns(): void {
     const migrationId = 'mods-studyhub-retire-v1';
@@ -254,8 +258,12 @@ export class ConversationModes {
         if (this.host.store.db.isTransaction) save();
         else this.host.store.transaction(save);
       }
-    } else
+    } else {
       this.host.store.db.prepare("DELETE FROM workspace_records WHERE kind='mode-installation' AND id=?").run(modeId);
+      this.host.store.db
+        .prepare("DELETE FROM workspace_records WHERE kind='mod-reminder' AND json_extract(value,'$.modId')=?")
+        .run(modeId);
+    }
     this.host.notify();
     return this.catalog();
   }
@@ -455,6 +463,7 @@ export class ConversationModes {
   }
   /** Switches now, or after the running turn when one is in flight. Caller holds the write transaction. */
   private applyBinding(conversation: Conversation, binding: ModeBinding | null) {
+    this.reminders.rebind(conversation.id, binding);
     const barrier = this.host.modeSwitchBarrier(conversation.id);
     if (barrier && binding?.instanceId !== conversation.modeBinding?.instanceId)
       conversation.pendingModeBinding = { binding, afterWorkflowId: barrier, requestedAt: new Date().toISOString() };
@@ -585,6 +594,7 @@ export class ConversationModes {
     const barrier = this.host.modeSwitchBarrier(conversation.id);
     if (barrier) pending.afterWorkflowId = barrier;
     else {
+      this.reminders.rebind(conversation.id, pending.binding);
       if (pending.binding) {
         this.instance(conversation.id, pending.binding);
         conversation.modeBinding = pending.binding;

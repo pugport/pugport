@@ -7,6 +7,8 @@ import express from 'express';
 import { listenForFetch } from './helpers/fetch-port.ts';
 import { ConversationModes, ModeApprovalRequired } from '../src/server/conversation-modes.ts';
 import { registerConversationModeRoutes } from '../src/server/conversation-mode-routes.ts';
+import { reminderDate } from '../src/shared/mod-reminders.ts';
+import { modRunRequestSchema } from '../src/shared/conversation-modes.ts';
 import { ModRunError, ModRuns } from '../src/server/mod-runs.ts';
 import { WorkspaceStore } from '../src/server/workspace-store.ts';
 import { modPermissionsToApprove, type ModManifestV2, type ModPermission } from '../src/shared/mods-manifest.ts';
@@ -334,4 +336,52 @@ test('HTTP: runs and approvals return fixed public codes', async (t) => {
   assert.deepEqual(invalid, { status: 400, body: { error: 'Invalid request.', code: 'E_INVALID' } });
   const cancelled = await call(`/api/conversations/one/mode-runs/${started.body.runId as string}`, 'DELETE');
   assert.equal(cancelled.status, 200);
+  const reminderPath = '/api/conversations/one/mod-reminder';
+  const refusedReminder = await call(reminderPath, 'PUT', { instanceId: instance(f).id, reminder: null });
+  assert.deepEqual(refusedReminder, {
+    status: 403,
+    body: { error: 'Permission is not declared.', code: 'E_PERMISSION' },
+  });
+  f.modes.import(mod('1.1.0', ['model:run', 'reminder:set']));
+  f.modes.install('example.coach', '1.1.0');
+  const instanceId = instance(f).id;
+  const reminder = { time: '00:00', text: 'Practise' };
+  assert.deepEqual(await call(reminderPath, 'PUT', { instanceId, reminder }), { status: 200, body: {} });
+  assert.deepEqual(await call(reminderPath + '?instanceId=' + instanceId, 'GET'), {
+    status: 200,
+    body: { reminder: { ...reminder, days: [0, 1, 2, 3, 4, 5, 6] } },
+  });
+  assert.equal((await call('/api/mod-reminders', 'GET')).status, 200);
+  const claim = { instanceId, date: reminderDate(new Date()) };
+  assert.ok((await call(reminderPath + '/claim', 'POST', claim)).body.reminder);
+  assert.deepEqual((await call(reminderPath + '/claim', 'POST', claim)).body, { reminder: null });
+  assert.deepEqual(await call(reminderPath, 'PUT', { instanceId, reminder: null }), { status: 200, body: {} });
+  assert.deepEqual((await call(reminderPath + '?instanceId=' + instanceId, 'GET')).body, { reminder: null });
+});
+
+test('strong tier is a routing hint; ordinary runs retain their inputs and neither pins a model', async () => {
+  const f = fixture();
+  try {
+    f.modes.import(mod());
+    f.modes.install('example.coach', '1.0.0', ['model:run']);
+    f.modes.bind('one', { modeId: 'example.coach' });
+    const input = { instanceId: instance(f).id, prompt: 'Synthetic correction' };
+    assert.equal(modRunRequestSchema.safeParse({ ...input, tier: 'strong' }).success, true);
+    for (const tier of ['fast', 'balanced', 'high', '', null, 1])
+      assert.equal(modRunRequestSchema.safeParse({ ...input, tier }).success, false);
+    await f.runs.start('one', input);
+    await f.runs.start('one', { ...input, tier: 'strong' });
+    const normal = f.sent[0]!.input;
+    const strong = f.sent[1]!.input;
+    assert.equal(Object.hasOwn(normal, 'suggestedTier'), false);
+    assert.equal(Object.hasOwn(normal, 'suggestedEffort'), false);
+    assert.deepEqual(strong, { ...normal, suggestedTier: 'strong', suggestedEffort: 'high' });
+    for (const message of [normal, strong]) {
+      assert.equal(Object.hasOwn(message, 'model'), false);
+      assert.equal(Object.hasOwn(message, 'runtimeId'), false);
+      assert.deepEqual(message.automaticExecutors, ['codex']);
+    }
+  } finally {
+    f.db.close();
+  }
 });

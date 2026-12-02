@@ -141,6 +141,7 @@ export class ModRuns {
           .filter(Boolean)
           .join('\n\n'),
       ),
+      ...(input.tier === 'strong' ? { suggestedTier: 'strong' as const, suggestedEffort: 'high' } : {}),
       ...(conversation.routing?.automaticExecutors
         ? { automaticExecutors: conversation.routing.automaticExecutors }
         : {}),

@@ -159,6 +159,7 @@ import {
 import { leaveSwarm } from './swarm-switch';
 import { isActiveWorkflow } from './queue-utils';
 import { ActivityDot } from './ActivityDot';
+import { useModReminders } from './mods/use-mod-reminders';
 import { defaultRequestMethod } from './backend-session';
 import {
   confirmProjectRemoval,
@@ -900,6 +901,9 @@ export default function Studio() {
           ? !collapsed.has(item.projectId)
           : folderOrder.includes(item.id))),
   );
+  useModReminders(api, soloId ? undefined : state?.settings, (id) => {
+    void openConversationById(id);
+  });
   useFinishNotifications(
     state?.workflows,
     conversations,

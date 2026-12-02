@@ -777,3 +777,34 @@ test('debug channel: frame lines and refused requests are recorded; a detached f
   f.invalidate();
   assert.equal(recorded.length, before, 'nothing arrives from a detached frame');
 });
+
+test('reminders require declaration without approval, validate input, and keep null for clear', async () => {
+  const denied = fixture([]);
+  assert.equal((await denied.port.request('reminder.get')).error.code, 'E_PERMISSION');
+  assert.equal((await denied.port.request('reminder.set', { reminder: null })).error.code, 'E_PERMISSION');
+  denied.bridge.detach();
+  const f = fixture(['reminder:set']);
+  const calls: unknown[] = [];
+  f.context.reminder = {
+    get: async () => ({ reminder: null }),
+    set: async (reminder) => {
+      calls.push(reminder);
+      return {};
+    },
+  };
+  assert.deepEqual((await f.port.request('reminder.get')).result, { reminder: null });
+  assert.deepEqual(
+    (await f.port.request('reminder.set', { reminder: { time: '09:00', text: 'Practise' } })).result,
+    {},
+  );
+  assert.deepEqual(calls[0], { time: '09:00', text: 'Practise', days: [0, 1, 2, 3, 4, 5, 6] });
+  assert.equal(
+    (await f.port.request('reminder.set', { reminder: { time: '25:00', text: 'Practise' } })).error.code,
+    'E_INVALID',
+  );
+  await f.port.request('reminder.set', { reminder: null });
+  assert.equal(calls[1], null);
+  f.invalidate();
+  assert.equal((await f.port.request('reminder.get')).error.code, 'E_UNAVAILABLE');
+  f.bridge.detach();
+});

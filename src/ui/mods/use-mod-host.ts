@@ -188,6 +188,30 @@ export function useModHost(input: Input): ModHostContext | undefined {
       },
       ...(input.api
         ? {
+            reminder: {
+              get: async () => {
+                if (!isCurrent()) throw new ModBridgeError('E_UNAVAILABLE');
+                try {
+                  return await input.api!(
+                    `/api/conversations/${encodeURIComponent(conversation.id)}/mod-reminder?instanceId=${encodeURIComponent(captured.instanceId)}`,
+                  );
+                } catch (error) {
+                  throw bridgeError(error);
+                }
+              },
+              set: async (reminder) => {
+                if (!isCurrent()) throw new ModBridgeError('E_UNAVAILABLE');
+                try {
+                  return await input.api!(
+                    `/api/conversations/${encodeURIComponent(conversation.id)}/mod-reminder`,
+                    { instanceId: captured.instanceId, reminder },
+                    'PUT',
+                  );
+                } catch (error) {
+                  throw bridgeError(error);
+                }
+              },
+            },
             data: createModDataHost({
               api: input.api,
               conversationId: conversation.id,

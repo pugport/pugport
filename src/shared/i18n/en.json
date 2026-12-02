@@ -10234,5 +10234,6 @@
   "按 API 标价付费": "Billed at API list price",
   "是第三方模型，当前 X Subscription 档位不提供": " is a third-party model, which this X Subscription tier does not offer",
   "此账号已转到 The X Subscription：Grok 与 Cursor 共用每周套餐额度。": "This account has moved to The X Subscription: Grok and Cursor share one weekly included usage pool.",
-  "，用 Grok Build 套餐内的模型（Composer、Grok）；": ": using the models included in the Grok Build plan (Composer, Grok); "
+  "，用 Grok Build 套餐内的模型（Composer、Grok）；": ": using the models included in the Grok Build plan (Composer, Grok); ",
+  "在指定的本地时间发送每日提醒；PugPort 运行时，即使没有打开这个对话也会提醒。": "Send daily reminders at the chosen local time, even when this chat is not open, while PugPort is running."
 }
