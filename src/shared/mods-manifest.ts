@@ -55,6 +55,7 @@ export const modPermissionSchema = z.enum([
   'data:store',
   'connections:read',
   'files:import',
+  'reminder:set',
 ]);
 const permission = modPermissionSchema;
 export type ModPermission = z.infer<typeof permission>;
@@ -63,6 +64,7 @@ export const MOD_APPROVAL_PERMISSIONS: readonly ModPermission[] = ['model:run', 
 /**
  * Permissions the user still has to approve before this version loads. A first load asks only for the approval
  * permissions; an update asks for anything the loaded version did not already have, once for every chat.
+ * Daily reminders are always granted on declaration, including on updates.
  */
 export function modPermissionsToApprove(
   next: readonly ModPermission[],
@@ -73,7 +75,7 @@ export function modPermissionsToApprove(
       ? previous.permissions.includes(item) &&
         (!MOD_APPROVAL_PERMISSIONS.includes(item) || previous.approved.includes(item))
       : !MOD_APPROVAL_PERMISSIONS.includes(item);
-  return next.filter((item) => !granted(item));
+  return next.filter((item) => item !== 'reminder:set' && !granted(item));
 }
 const permissions = z
   .array(permission)

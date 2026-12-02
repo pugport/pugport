@@ -154,8 +154,13 @@ declare global {
         saveTo?: string;
         format?: 'text' | 'json';
         fresh?: boolean;
+        tier?: 'strong';
       }): Promise<{ runId: string }>;
       cancel(input: { runId: string }): Promise<Record<string, never>>;
+    };
+    reminder: {
+      get(): Promise<{ reminder: { time: string; days: number[]; text: string } | null }>;
+      set(input: { time: string; days?: number[]; text: string } | null): Promise<Record<string, never>>;
     };
     voice: {
       status(): Promise<ModVoiceStatus>;

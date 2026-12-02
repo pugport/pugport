@@ -13,6 +13,12 @@ export function registerConversationModeRoutes(
   modes: ConversationModes,
   runs: Pick<ModRuns, 'start' | 'cancel'>,
 ) {
+  app.get('/api/mod-reminders', (_req, res) => res.json({ reminders: modes.reminders.list() }));
+  app.get('/api/conversations/:id/mod-reminder', (req, res) => res.json(modes.reminders.get(req.params.id, req.query)));
+  app.put('/api/conversations/:id/mod-reminder', (req, res) => res.json(modes.reminders.set(req.params.id, req.body)));
+  app.post('/api/conversations/:id/mod-reminder/claim', (req, res) =>
+    res.json(modes.reminders.claim(req.params.id, req.body)),
+  );
   app.get('/api/modes', (_req, res) => res.json(modes.catalog()));
   app.get('/api/modes/:id/versions/:version/export', (req, res) => {
     const manifest = modes.export(req.params.id, req.params.version);
