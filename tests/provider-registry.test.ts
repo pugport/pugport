@@ -15,10 +15,10 @@ import {
 import type { Provider } from '../src/shared/types.ts';
 
 test('every provider has a spec and the derived lists agree with it', () => {
-  const expected: Provider[] = ['codex', 'claude', 'grok', 'cursor', 'gemini', 'pi', 'dsh'];
+  const expected: Provider[] = ['codex', 'claude', 'grok', 'cursor', 'gemini', 'antigravity', 'pi', 'dsh'];
   assert.deepEqual([...providerIds].sort(), [...expected].sort());
-  assert.deepEqual([...nativeCliProviders].sort(), ['claude', 'codex', 'cursor', 'grok']);
-  assert.deepEqual([...activeProviders].sort(), ['claude', 'codex', 'cursor', 'grok', 'pi']);
+  assert.deepEqual([...nativeCliProviders].sort(), ['antigravity', 'claude', 'codex', 'cursor', 'grok']);
+  assert.deepEqual([...activeProviders].sort(), ['antigravity', 'claude', 'codex', 'cursor', 'grok', 'pi']);
   assert.deepEqual([...nativeVisionProviders].sort(), ['claude', 'codex']);
   for (const id of providerIds) {
     assert.equal(isNativeCli(id), !providerSpecs[id].retired && providerSpecs[id].transport === 'cli');

@@ -9104,7 +9104,6 @@
   "首次发任务时自动接入": "Connects automatically on the first task",
   "已添加 ~/.ssh/pugport-instabox.conf 和 ~/.ssh/config 中的一行 Include。可在 instabox 卡片选择“移除 instabox SSH 配置”。": "Added ~/.ssh/pugport-instabox.conf and one Include line in ~/.ssh/config. You can remove them using “Remove instabox SSH entries” on the instabox card.",
   "正在唤醒服务器，请稍候。": "Waking the server. Please wait.",
-  "不再支持 Gemini CLI 和 Antigravity。请使用 Gemini API 服务商。": "Gemini CLI and Antigravity are no longer supported. Use the Gemini API provider instead.",
   "此执行器已停止支持，请在账号页选择其他执行器。": "This executor is no longer supported. Choose another executor in Accounts.",
   "登录已过期，请重新登录。": "Your session expired. Sign in again.",
   "这台电脑曾同步到另一个账号。请确认是否合并本地数据。": "This computer synced with another account. Confirm before merging local data.",
@@ -10235,5 +10234,17 @@
   "是第三方模型，当前 X Subscription 档位不提供": " is a third-party model, which this X Subscription tier does not offer",
   "此账号已转到 The X Subscription：Grok 与 Cursor 共用每周套餐额度。": "This account has moved to The X Subscription: Grok and Cursor share one weekly included usage pool.",
   "，用 Grok Build 套餐内的模型（Composer、Grok）；": ": using the models included in the Grok Build plan (Composer, Grok); ",
-  "在指定的本地时间发送每日提醒；PugPort 运行时，即使没有打开这个对话也会提醒。": "Send daily reminders at the chosen local time, even when this chat is not open, while PugPort is running."
+  "在指定的本地时间发送每日提醒；PugPort 运行时，即使没有打开这个对话也会提醒。": "Send daily reminders at the chosen local time, even when this chat is not open, while PugPort is running.",
+  "Antigravity · 本机": "Antigravity · Local",
+  "Antigravity 不提供可读取的额度；额度用完时按 agy 的报错转给下一个执行器。": "Antigravity doesn't report its remaining usage. When agy says the limit is reached, the task hands off to the next executor.",
+  "Antigravity 只读（plan 模式）：改文件和运行命令都会被 agy 拒绝。": "Antigravity read-only (plan mode): agy refuses file edits and commands.",
+  "Antigravity 无头运行：由 agy 自己的模式判断操作，不能自动放行的会被拒绝，不等待人工确认。": "Antigravity runs headless: agy's own mode decides each action, and anything it can't allow automatically is refused instead of waiting for approval.",
+  "Antigravity 登录": "Antigravity sign-in",
+  "Antigravity（agy）不能作为 MCP 工具添加；它会作为「Antigravity · 本机」执行器自动出现。": "Antigravity (agy) can't be added as an MCP tool. It shows up on its own as the \"Antigravity · Local\" executor.",
+  "agy models 没有列出模型。": "agy models listed no models.",
+  "不再支持 Gemini CLI。请使用 Gemini API 服务商。": "Gemini CLI is no longer supported. Use the Gemini API provider instead.",
+  "以无头模式（agy -p）执行整件任务；不能自动放行的操作由 agy 拒绝，不弹确认窗口。": "Runs whole tasks headless (agy -p). agy refuses actions it can't allow automatically, without asking for approval.",
+  "只用你自己在本机 agy 里登录的账号；PugPort 不读取、不复制它的登录凭据。": "Uses only the account you signed in to in agy on this computer. PugPort never reads or copies its sign-in credentials.",
+  "本机 agy 还没登录或登录已过期：请在终端运行 agy 自己登录，再刷新连接。": "agy on this computer isn't signed in, or the sign-in expired. Run agy in a terminal, sign in there, then refresh.",
+  "请在终端运行 agy 并在里面完成登录，然后回来点「检查」。": "Run agy in a terminal and sign in there, then come back and click Check."
 }

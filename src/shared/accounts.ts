@@ -6,6 +6,7 @@ export const defaultAccountLabels = {
   claude: 'Claude · 本机',
   grok: 'Grok · 本机',
   cursor: 'Cursor · 本机',
+  antigravity: 'Antigravity · 本机',
 } as const;
 
 export type AccountRequestFailure = {

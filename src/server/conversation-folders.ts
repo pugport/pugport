@@ -575,6 +575,7 @@ ${JSON.stringify({ existingFolders: [...names.values()], conversations: batch.ma
             routingPrompt: '将普通对话按主题分类，只输出简短 JSON。',
             skills: [],
             agentCalls: false,
+            bareCompletion: true,
           },
           undefined,
           abort.signal,

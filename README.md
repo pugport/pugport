@@ -56,6 +56,7 @@ An executor is the CLI or API runtime that does the work.
 | Codex CLI | App Server protocol | `account/rateLimits/read` |
 | Grok CLI | ACP sessions with native steering | ACP `_x.ai/billing` |
 | Cursor CLI | Native ACP with your Cursor sign-in | Model pools, credits and billing for verified accounts; manual fallback |
+| Antigravity CLI (`agy`) | Headless `agy -p` with `stream-json`, whole tasks only, on your own agy sign-in | Not reported; a usage-limit error hands the task off |
 | API models via [Pi](https://github.com/earendil-works/pi) | RPC tool loop with isolated API keys | Usage ledger; balance where the provider reports it |
 
 API models cover OpenAI, Anthropic, Google Gemini, DeepSeek, xAI, Kimi, GLM, Qwen, MiniMax, Mistral and OpenRouter, local Ollama and LM Studio, free tiers and custom endpoints, including Azure Responses. Add as many accounts of each executor as you have (CLI sign-ins or API keys); PugPort reads each account's usage separately.
@@ -69,7 +70,7 @@ API models cover OpenAI, Anthropic, Google Gemini, DeepSeek, xAI, Kimi, GLM, Qwe
 - **Mac:** unzip the download, move PugPort to Applications and open it. From 0.1.0 the app is signed with a Developer ID and notarized by Apple, so macOS only asks once to confirm that you want to open an app downloaded from the internet.
 - **Windows:** the installer is not signed by a recognised publisher yet. If SmartScreen says it is from an unknown publisher, choose **More info**, then **Run anyway**. Updates installed from inside PugPort do not need this again.
 
-You need at least one executor: Claude Code, Codex CLI, Grok CLI or Cursor CLI signed in, or an API key. Claude Code on Windows also needs Git for Windows.
+You need at least one executor: Claude Code, Codex CLI, Grok CLI, Cursor CLI or Antigravity CLI signed in, or an API key. Claude Code on Windows also needs Git for Windows.
 
 **Windows** (Node.js 24.21+ and npm)
 

@@ -7,7 +7,13 @@ import { redactToolDiagnostic } from './tool-diagnostics.ts';
 import { inboxText } from '../shared/inbox.ts';
 import type { RuntimeSnapshot, RuntimeTarget } from '../shared/types.ts';
 
-const updatable = new Set<RuntimeTarget['provider']>(['cursor', 'grok']);
+// Each runs its vendor's own self-update (`cursor-agent update`, `grok update`, `agy update`).
+export const updatableProviders: ReadonlySet<RuntimeTarget['provider']> = new Set<RuntimeTarget['provider']>([
+  'cursor',
+  'grok',
+  'antigravity',
+]);
+const updatable = updatableProviders;
 type Host = {
   now(): number;
   dataDir: string;
