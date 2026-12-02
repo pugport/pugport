@@ -62,7 +62,7 @@ API models cover OpenAI, Anthropic, Google Gemini, DeepSeek, xAI, Kimi, GLM, Qwe
 
 ## Quick start
 
-**Download:** the [Mac app and Windows installer](https://pugport.com/#download) (Mac 0.1.0, Windows 0.0.40, both with in-app updates), or build from source below.
+**Download:** the [Mac app and Windows installer](https://pugport.com/#download) (version 0.1.1, with in-app updates and an update button in the sidebar), or build from source below.
 
 **First launch.**
 
@@ -95,7 +95,7 @@ Closing the window keeps PugPort in the tray so queued work keeps running; choos
 
 ## Status
 
-Early development. PugPort runs on Apple silicon Macs (0.1.0) and Windows x64 (0.0.40), with in-app updates; download it from [pugport.com](https://pugport.com/#download). The Mac release is an Apple silicon (arm64) build, signed with a Developer ID, notarized by Apple, and updated from the signed feed; Intel Mac acceptance has not been performed. The Windows installer is not code-signed yet, so its first launch needs one extra step ([first launch](#quick-start)); Windows also builds a portable ZIP for review builds. Release instructions are in [Windows releases](docs/RELEASING-WINDOWS.md) and [Mac releases](docs/RELEASING-MAC.md); release notes are on the [dev log](https://pugport.dev); see also [platform support](docs/PLATFORMS.md). PugPort was called ComboRunner until October 2026; existing data, settings and chats carry over.
+Early development. Version 0.1.1 runs on Apple silicon Macs and Windows x64, with in-app updates; download it from [pugport.com](https://pugport.com/#download). The Mac release is an Apple silicon (arm64) build, signed with a Developer ID, notarized by Apple, and updated from the signed feed; Intel Mac acceptance has not been performed. The Windows installer is not code-signed yet, so its first launch needs one extra step ([first launch](#quick-start)); Windows also builds a portable ZIP for review builds. Release instructions are in [Windows releases](docs/RELEASING-WINDOWS.md) and [Mac releases](docs/RELEASING-MAC.md); release notes are on the [dev log](https://pugport.dev); see also [platform support](docs/PLATFORMS.md). PugPort was called ComboRunner until October 2026; existing data, settings and chats carry over.
 
 ## Websites
 
