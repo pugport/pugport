@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
-import { lstat, readFile, readdir, unlink } from 'node:fs/promises';
-import { dirname, extname, join, win32 } from 'node:path';
+import { lstat, readFile, readdir, realpath, unlink } from 'node:fs/promises';
+import { extname, join, resolve, win32 } from 'node:path';
 import type { ExecutionMetadata } from '@microsoft/mxc-sdk/v1';
 import type { LearningAccess, LearningGroup, LearningProvider, LearningResult } from '../../shared/sandbox.ts';
 
@@ -83,16 +83,11 @@ const reportBytes = 32 * 1024 * 1024;
 
 /** `directory` is the run's host-only report folder (createRunTemp's reportDirectory), inside a root the policy denies
  * to every sandboxed run, so no agent can plant files here (issue #116). As defence in depth, a folder that is no longer
- * a real directory (it or its parent, the report root, replaced by a junction or link) is not read or cleaned at all,
- * and one bad file (a link, malformed or over the byte budget) is skipped and marks the result truncated instead of
- * discarding every real report; only no usable report fails. */
+ * the real directory (replaced by a junction or link) is not read or cleaned at all, and one bad file (a link,
+ * malformed or over the byte budget) is skipped and marks the result truncated instead of discarding every real
+ * report; only no usable report fails. */
 export async function readLearningReport(directory: string, provider: LearningProvider): Promise<LearningResult> {
-  // Only these two levels are ours. Higher up the path may legitimately go through an OS alias (macOS /var ->
-  // /private/var, a Windows 8.3 name such as RUNNER~1), so comparing the full real path would drop real reports.
-  for (const folder of [directory, dirname(directory)]) {
-    const info = await lstat(folder);
-    if (!info.isDirectory() || info.isSymbolicLink()) throw new Error('unsafe-sandbox-report-directory');
-  }
+  if ((await realpath(directory)) !== resolve(directory)) throw new Error('unsafe-sandbox-report-directory');
   try {
     const files = (await readdir(directory)).filter((name) => reportName.test(name)).sort();
     if (!files.length) throw new Error('missing-sandbox-report');

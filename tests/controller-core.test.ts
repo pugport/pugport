@@ -8,7 +8,7 @@ import { redactError, runtimeError } from '../src/server/adapters/process.ts';
 import { syntheticCodex } from './helpers/codex-rpc.ts';
 import assert from 'node:assert/strict';
 import { fork } from '../src/server/platform/test-process.ts';
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -404,8 +404,7 @@ test('Grok discovery remembers the handshake and only retries a newer startup fa
 test('controller prepares sandbox only for execute, passes it to the adapter, then reads learning results', async (t) => {
   const f = fixture(t, (store) => store.setConfig('targets', [pi]));
   f.controller.settings.sandbox = { pi: 'learn' };
-  const directory = join(f.directory, 'learning');
-  mkdirSync(directory);
+  const directory = learningFolder(f.directory);
   const request: SandboxRequest = {
     provider: 'pi',
     runTemp: directory,
@@ -541,12 +540,21 @@ test('controller reads learning only from the host-only report folder and remove
   }
 });
 
+/** A stand-in for createRunTemp's report folder. Production builds that from `realpath(tmpdir())`, and
+ * readLearningReport refuses a folder whose real path differs from the one it is given, so canonicalize it here too:
+ * the CI runners' temp folders are OS aliases (macOS /var -> /private/var, the Windows 8.3 name RUNNER~1). The native
+ * variant, like fs.promises.realpath, also expands 8.3 names; plain realpathSync keeps them. */
+function learningFolder(parent: string) {
+  const directory = join(parent, 'learning');
+  mkdirSync(directory);
+  return realpathSync.native(directory);
+}
+
 function learningFixture(t: TestContext) {
   const f = fixture(t, (store) => store.setConfig('targets', [pi]));
   f.controller.settings.sandbox = { pi: 'learn' };
   f.controller.snapshots = [observed(pi, f.now())];
-  const directory = join(f.directory, 'learning');
-  mkdirSync(directory);
+  const directory = learningFolder(f.directory);
   writeFileSync(
     join(directory, 'denials.json'),
     JSON.stringify({ denials: [{ resource: '192.0.2.3:443', resourceType: 'network', accessType: 'connect' }] }),
