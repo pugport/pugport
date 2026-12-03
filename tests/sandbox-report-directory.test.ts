@@ -6,6 +6,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   realpathSync,
   rmdirSync,
   rmSync,
@@ -15,21 +16,24 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
-import { createRunTemp } from '../src/server/sandbox/run-temp.ts';
+import { createRunTemp, reportRootName } from '../src/server/sandbox/run-temp.ts';
 import { prepareSandboxExecution } from '../src/server/sandbox/execution.ts';
 import { containsPath } from '../src/server/sandbox/policy-builder.ts';
 import { mxcRuntime } from '../src/server/sandbox/mxc-runtime.ts';
 import type { RunInput, RuntimeTarget, Settings } from '../src/shared/types.ts';
 
-// Issue #116: the denial report lives in a host-only sibling of the sandbox's writable run folder.
+// Issue #116: the denial report lives in a host-only folder under a shared report root that every run denies.
 
 test('a run gets a writable folder and a separate report folder; dispose removes both', async () => {
   const temporary = await createRunTemp('pi');
   const parent = realpathSync.native(tmpdir());
   assert.equal(dirname(temporary.directory), parent);
-  assert.equal(dirname(temporary.reportDirectory), parent);
+  assert.equal(temporary.reportRoot, join(parent, reportRootName));
+  assert.equal(dirname(temporary.reportDirectory), temporary.reportRoot);
   assert.ok(basename(temporary.directory).startsWith('pugport-pi-'));
-  assert.ok(basename(temporary.reportDirectory).startsWith('pugport-report-pi-'));
+  assert.ok(basename(temporary.reportDirectory).startsWith('pi-'));
+  assert.equal(containsPath(temporary.directory, temporary.reportRoot), false);
+  assert.equal(containsPath(temporary.reportRoot, temporary.directory), false);
   assert.equal(containsPath(temporary.directory, temporary.reportDirectory), false);
   assert.equal(containsPath(temporary.reportDirectory, temporary.directory), false);
   writeFileSync(join(temporary.directory, 'left.txt'), 'synthetic');
@@ -95,6 +99,7 @@ test('prepared learning runs never grant the report folder, even when the projec
         for (const granted of [...(filesystem?.readwritePaths ?? []), ...(filesystem?.readonlyPaths ?? [])])
           assert.equal(containsPath(reportDirectory, granted), false, `${label}: ${granted}`);
         assert.ok(filesystem?.deniedPaths?.includes(reportDirectory), label);
+        assert.ok(filesystem?.deniedPaths?.includes(dirname(reportDirectory)), `${label}: the whole report root`);
         assert.ok(containment?.type === 'processcontainer', label);
         assert.equal(
           dirname(containment.config?.captureDenials?.outputPath ?? ''),
@@ -107,4 +112,84 @@ test('prepared learning runs never grant the report folder, even when the projec
       assert.equal(existsSync(runTemp), false, label);
       assert.equal(existsSync(reportDirectory), false, label);
     }
+});
+
+test('a report root replaced by a link is never used', async (t) => {
+  // A private temp folder for this process only, so the shared root other runs use is never touched.
+  const privateTemp = realpathSync.native(mkdtempSync(join(tmpdir(), 'sandbox-report-root-')));
+  const saved = Object.fromEntries(['TEMP', 'TMP', 'TMPDIR'].map((key) => [key, process.env[key]]));
+  t.after(() => {
+    for (const [key, value] of Object.entries(saved))
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    rmSync(privateTemp, { recursive: true, force: true });
+  });
+  for (const key of Object.keys(saved)) process.env[key] = privateTemp;
+  assert.equal(realpathSync.native(tmpdir()), privateTemp);
+  const outside = join(privateTemp, 'agent-controlled');
+  mkdirSync(outside);
+  const root = join(privateTemp, reportRootName);
+  symlinkSync(outside, root, 'junction');
+  t.after(() => {
+    if (!lstatSync(root, { throwIfNoEntry: false })?.isSymbolicLink()) return;
+    if (process.platform === 'win32') rmdirSync(root);
+    else unlinkSync(root);
+  });
+  await assert.rejects(createRunTemp('pi'), /unsafe-sandbox-report-root/);
+  assert.deepEqual(readdirSync(outside), []);
+  // No run folder is left behind either.
+  assert.deepEqual(
+    readdirSync(privateTemp).filter((name) => name.startsWith('pugport-pi-')),
+    [],
+  );
+});
+
+test('two concurrent prepared runs each deny the other run report folder', async (t) => {
+  if (process.platform !== 'win32') return t.skip('the MXC sandbox policy is applied only on Windows');
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'sandbox-report-concurrent-')));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const dataDir = join(root, 'data');
+  mkdirSync(dataDir);
+  t.mock.method(mxcRuntime, 'probe', async () => ({
+    available: true,
+    reason: 'ready',
+    message: 'fixture',
+    sdkVersion: '1.1.0',
+  }));
+  const settings = { sandbox: { pi: 'learn', claude: 'learn' } } as Settings;
+  const temp = realpathSync.native(tmpdir());
+  const prepare = (provider: 'pi' | 'claude') =>
+    prepareSandboxExecution(
+      {
+        id: `synthetic-${provider}`,
+        provider,
+        label: 'Fixture',
+        command: 'unused',
+        environment: 'native',
+        enabled: true,
+      },
+      { prompt: 'synthetic', projectPath: temp, kind: 'general', permissionMode: 'workspace-write' },
+      settings,
+      root,
+      dataDir,
+    );
+  const [a, b] = await Promise.all([prepare('pi'), prepare('claude')]);
+  assert.ok(a && b);
+  try {
+    for (const [self, other] of [
+      [a, b],
+      [b, a],
+    ] as const) {
+      const { filesystem } = self.request;
+      assert.ok(
+        filesystem?.deniedPaths?.some((denied) => containsPath(denied, other.request.reportDirectory)),
+        `${self.request.provider} denies ${other.request.reportDirectory}`,
+      );
+      for (const granted of [...(filesystem?.readwritePaths ?? []), ...(filesystem?.readonlyPaths ?? [])])
+        assert.equal(containsPath(other.request.reportDirectory, granted), false, granted);
+    }
+  } finally {
+    await a.dispose();
+    await b.dispose();
+  }
 });

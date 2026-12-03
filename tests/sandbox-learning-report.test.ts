@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, writeFile, readFile, access, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, writeFile, readFile, access, rm, realpath, symlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import {
@@ -90,7 +90,7 @@ test('learning rows are validated, deduplicated by resource/access, capped and g
   assert.equal(large.truncated, true);
 });
 test('read reports, remove retained ETL even on parse failure, and persist only checked observed entries', async () => {
-  const directory = await mkdtemp(join(tmpdir(), 'sandbox-report-test-'));
+  const directory = await realpath(await mkdtemp(join(tmpdir(), 'sandbox-report-test-')));
   try {
     const row = { resource: '192.0.2.1:443', resourceType: 'network', accessType: 'connect' };
     await writeFile(join(directory, 'denials.json'), JSON.stringify({ denials: [row] }));
@@ -120,7 +120,7 @@ test('read reports, remove retained ETL even on parse failure, and persist only 
 });
 
 test('read the per-process reports MXC SDK 1.1.0 writes instead of denials.json and ignore its verbose log', async () => {
-  const directory = await mkdtemp(join(tmpdir(), 'sandbox-report-test-'));
+  const directory = await realpath(await mkdtemp(join(tmpdir(), 'sandbox-report-test-')));
   try {
     const row = (resource: string) => ({ resource, resourceType: 'File', accessType: 'read', pid: 1, filetime: 1 });
     // Names and shapes as observed from a real 1.1.0 capture run on Windows.
@@ -159,7 +159,7 @@ test('read the per-process reports MXC SDK 1.1.0 writes instead of denials.json 
 });
 
 test('defence in depth in the report folder: foreign, malformed or over-budget files neither add rows nor discard the real reports', async () => {
-  const directory = await mkdtemp(join(tmpdir(), 'sandbox-report-test-'));
+  const directory = await realpath(await mkdtemp(join(tmpdir(), 'sandbox-report-test-')));
   try {
     const document = (...resources: string[]) =>
       JSON.stringify({
@@ -211,6 +211,30 @@ test('defence in depth in the report folder: foreign, malformed or over-budget f
     await assert.rejects(readLearningReport(directory, 'pi'), /invalid-sandbox-report/);
   } finally {
     await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('a report folder replaced by a junction is neither read nor cleaned through', async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'sandbox-report-link-')));
+  try {
+    const target = join(root, 'agent-controlled');
+    await mkdir(target);
+    const planted = 'denials.1_00000000000000000000000000000000.json';
+    await writeFile(
+      join(target, planted),
+      JSON.stringify({
+        denials: [{ resource: 'C:\\synthetic\\planted.txt', resourceType: 'File', accessType: 'write' }],
+      }),
+    );
+    await writeFile(join(target, 'trace.etl'), 'synthetic');
+    const report = join(root, 'report');
+    await symlink(target, report, 'junction');
+    await assert.rejects(readLearningReport(report, 'pi'), /unsafe-sandbox-report-directory/);
+    // Nothing was removed through the link either.
+    await access(join(target, planted));
+    await access(join(target, 'trace.etl'));
+  } finally {
+    await rm(root, { recursive: true, force: true });
   }
 });
 
