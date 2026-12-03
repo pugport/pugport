@@ -584,6 +584,7 @@
   "pugport 终端命令还没有构建。": "pugport 終端命令還沒有構建。",
   "read-only，只读": "read-only，只讀",
   "sampled-full-span 只是全跨度抽样一致，partial-overlap 是局部重叠，image-candidate 是相似图片；这些结果都不能单独证明完整内容相同或作为自动回收依据。": "sampled-full-span 只是全跨度抽樣一致，partial-overlap 是區域性重疊，image-candidate 是相似圖片；這些結果都不能單獨證明完整內容相同或作為自動回收依據。",
+  "schedule_work 不能监控 PR；请改用 watch_pull_request。": "schedule_work 不能監控 PR；請改用 watch_pull_request。",
   "sha 必须是 40 位小写十六进制提交号。": "sha 必須是 40 位小寫十六進位制提交號。",
   "task_id: {0}；状态：{1}{2} {3}{4}": "task_id: {0}；狀態：{1}{2} {3}{4}",
   "tier 只能是 light、standard 或 strong。": "tier 只能是 light、standard 或 strong。",
