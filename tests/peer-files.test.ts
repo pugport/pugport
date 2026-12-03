@@ -612,6 +612,61 @@ test('each chunk resets the idle deadline, and the total deadline still ends a s
   assert.deepEqual([...reasons], ['total', 'idle'], 'a closed deadline never fires');
 });
 
+test('the upload route resets its idle deadline on every chunk the peer sends', async (t) => {
+  // Only the idle deadline is short; the total one never fires here. Five chunks each arrive 79 ms of controlled clock
+  // after the last, 316 ms in all: the upload survives only if the route resets the 80 ms idle clock per chunk.
+  const peer = await paired(t, { transferIdleMs: 80, transferMaxMs: 3_600_000 });
+  const received = nodeReceivedFolder('Desk');
+  const partNames = async () =>
+    (await readdir(received).catch(() => [] as string[])).filter((name) => /^\.pugport-.+\.part$/.test(name));
+  const before = new Set(await partNames());
+  const chunks = 5;
+  const sendNext: Array<() => void> = [];
+  const nextChunk = Array.from(
+    { length: chunks },
+    () =>
+      new Promise<void>((resolve) => {
+        sendNext.push(resolve);
+      }),
+  );
+  async function* paced() {
+    for (let n = 0; n < chunks; n++) {
+      await nextChunk[n];
+      yield Buffer.from('a');
+    }
+  }
+  // The route starts its deadlines on this clock, so only the ticks below move them.
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let settled = false;
+  const reply = fetch(`${peer.url}/peer/v1/files?name=paced.txt&size=${chunks}&requestId=paced-0`, {
+    method: 'PUT',
+    headers: { ...peer.headers, 'content-type': 'application/octet-stream' },
+    body: paced() as unknown as BodyInit,
+    duplex: 'half',
+  } as RequestInit).finally(() => {
+    settled = true;
+  });
+  reply.catch(() => {});
+  const partSize = async () => {
+    const part = (await partNames()).find((name) => !before.has(name));
+    return part ? ((await stat(join(received, part)).catch(() => undefined))?.size ?? 0) : 0;
+  };
+  const started = performance.now();
+  for (let n = 1; n <= chunks; n++) {
+    sendNext[n - 1]!();
+    // Wait (on the real clock) until the node has written chunk n, so the route has seen it before time moves on.
+    while ((await partSize()) < n) {
+      assert.ok(!settled, `the upload was still open when chunk ${n} was sent`);
+      assert.ok(performance.now() - started < 30_000, `chunk ${n} reached the node`);
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    if (n < chunks) t.mock.timers.tick(79);
+  }
+  const response = await reply;
+  assert.equal(response.status, 200);
+  assert.equal(await readFile((await response.json()).path, 'utf8'), 'a'.repeat(chunks));
+});
+
 test('a fully received upload is not failed by its transfer deadline while the file is saved', async (t) => {
   const peer = await paired(t, { transferIdleMs: 80, transferMaxMs: 90 });
   const realRename = promises.rename;
