@@ -15,6 +15,7 @@ import { createMediaDecoder } from '../src/server/media-decoder.ts';
 import { inspectQuitWork } from '../src/server/quit-inspection.ts';
 import type { ExecuteContext, Project, RuntimeSnapshot, RuntimeTarget, Workflow } from '../src/shared/types.ts';
 import { idleMachineReading } from './helpers/machine-reading.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 const request = (args: Record<string, unknown>) => ({
   jsonrpc: '2.0',
@@ -307,7 +308,7 @@ async function fixture(t: TestContext) {
         else process.env[key] = value;
       assert.equal(dirname(root).toLowerCase(), realpathSync.native(tmpdir()).toLowerCase());
       assert.ok(basename(root).startsWith('pugport-media-bridge-'));
-      rmSync(root, { recursive: true, force: true });
+      rmSync(root, removeTreeOptions);
     }
   });
   return {

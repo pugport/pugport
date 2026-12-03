@@ -6,21 +6,19 @@ import { parse } from '@babel/parser';
 
 /**
  * Test files that open pull requests change and that still hold a removal without retries. They move to
- * `removeTreeOptions` once those pull requests merge, so this change does not conflict with them.
+ * `removeTreeOptions` once those pull requests merge, so this change does not conflict with them. Remove an entry
+ * when its pull requests merge or close. Do not add new files here: a new test passes `removeTreeOptions`.
  */
 const waitingForOpenPullRequests = new Set([
   'tests/antigravity.test.ts', // #99
   'tests/attachments-workflow.test.ts', // #123
   'tests/controller-core.test.ts', // #99, #117, #120
-  'tests/conversation-automation-boundary.test.ts', // #110
   'tests/cursor-http.test.ts', // #99
   'tests/discovery.test.ts', // #99
   'tests/extensions.test.ts', // #99
   'tests/grok-discovery-helper.test.ts', // #124
   'tests/in-place-retry.test.ts', // #114
-  'tests/media-analysis-bridge.test.ts', // #112
   'tests/npm-license-supplements.test.ts', // #117
-  'tests/one-for-all-http.test.ts', // #119
   'tests/pi-extension.test.ts', // #117
   'tests/pi-native-probe.mjs', // #117
   'tests/pi.test.ts', // #117
@@ -90,5 +88,11 @@ test('every recursive forced removal in tests retries while Windows still holds 
         offenders.push(`${name}:${node.loc.start.line}`);
     });
   }
-  assert.deepEqual(offenders, [], 'Pass removeTreeOptions from tests/helpers/temp-dir.ts (or maxRetries/retryDelay).');
+  assert.deepEqual(
+    offenders,
+    [],
+    'A recursive forced rm/rmSync in tests must retry, or Windows fails it with EPERM/EBUSY while a just-exited ' +
+      "process or antivirus still holds the folder. Import { removeTreeOptions } from './helpers/temp-dir.ts' and " +
+      'pass it as the options (in .cjs/.mjs files or child-process scripts, add maxRetries: 10, retryDelay: 200).',
+  );
 });

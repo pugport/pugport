@@ -10,6 +10,7 @@ import type { ConnectorService } from '../src/server/connectors.ts';
 import type { Controller } from '../src/server/controller.ts';
 import type { Workspace } from '../src/server/workspace.ts';
 import type { ToolSchema } from '../src/server/tool-arguments.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 const sha = 'b'.repeat(40);
 
@@ -187,7 +188,7 @@ test('folder passes the shape check and reaches find_duplicates and find_similar
   t.mock.method(extensions, 'bridgeTools', () => []);
   const f = fixture(t);
   const folder = await mkdtemp(join(tmpdir(), 'pugport-tool-folder-'));
-  t.after(() => rm(folder, { recursive: true, force: true }));
+  t.after(() => rm(folder, removeTreeOptions));
   const content = 'Synthetic duplicate content. '.repeat(100);
   await writeFile(join(folder, 'first.txt'), content);
   await writeFile(join(folder, 'second.txt'), content);
