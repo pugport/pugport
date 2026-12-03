@@ -46,6 +46,29 @@ export function withoutOpenAiKeys(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   return env;
 }
 
+/**
+ * Key, token and secret variables of AI model services. A native CLI's agent can read its own environment (`env` in a
+ * shell tool) and would carry another service's key into a transcript sent to its own vendor, so no CLI inherits a
+ * key of a service it does not use. Only secret names match: base URLs, regions, config folders, credential file
+ * paths (Claude on Vertex or Bedrock) and non-AI tokens such as GITHUB_TOKEN pass through unchanged.
+ */
+const aiServiceSecret =
+  /^(?:ANTHROPIC|CLAUDE_CODE|OPENAI|AZURE_OPENAI|CODEX|XAI|GROK|CURSOR|GEMINI|GOOGLE_(?:API|GENAI|GEMINI)|VERTEX|DEEPSEEK|MOONSHOT|KIMI|ZHIPU|ZHIPUAI|ZAI|GLM|BIGMODEL|DASHSCOPE|QWEN|MINIMAX|MISTRAL|CODESTRAL|GROQ|OPENROUTER|TOGETHER|FIREWORKS|PERPLEXITY|PPLX|COHERE|CO|HF|HUGGINGFACE|HUGGING_FACE|HUGGINGFACEHUB|REPLICATE|CEREBRAS|SAMBANOVA|NVIDIA|AI21|ARK|VOLCENGINE|DOUBAO|SILICONFLOW|STEPFUN|BAICHUAN|QIANFAN|HUNYUAN|LINGYIWANWU|YI|NOVITA|DEEPINFRA|OLLAMA|LITELLM)_\w*?(?:KEY|TOKEN|SECRET)\w*$/i;
+/** The services each native CLI signs in to with a key of its own (an API card, a gateway token). */
+const ownServiceSecret: Readonly<Record<string, RegExp>> = {
+  claude: /^(?:ANTHROPIC|CLAUDE_CODE)_/i,
+  codex: /^(?:OPENAI|AZURE_OPENAI|CODEX)_/i,
+  grok: /^(?:XAI|GROK)_/i,
+  cursor: /^CURSOR_/i,
+};
+/** Removes other AI services' keys before a native CLI starts. Pi, MCP servers and installers keep what they get. */
+export function withoutOtherServiceKeys(provider: string, env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  if (!(nativeCliProviders as readonly string[]).includes(provider)) return env;
+  const own = ownServiceSecret[provider];
+  for (const key of Object.keys(env)) if (aiServiceSecret.test(key) && !own?.test(key)) delete env[key];
+  return env;
+}
+
 function environmentValue(source: NodeJS.ProcessEnv, name: string): string | undefined {
   const value =
     source[name] ??
@@ -276,7 +299,7 @@ export function nativeAccountEnvironment(
   target: RuntimeTarget,
   source: NodeJS.ProcessEnv = process.env,
 ): NodeJS.ProcessEnv {
-  const env = { ...source };
+  const env = withoutOtherServiceKeys(target.provider, { ...source });
   // Subscription billing for every Codex CLI card, including the CLI's own saved login and fixed commands.
   if (target.provider === 'codex') withoutOpenAiKeys(env);
   if (!target.accountId && !target.accountHome) {
