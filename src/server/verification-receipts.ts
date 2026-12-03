@@ -7,9 +7,11 @@ import { setImmediate as nextTurn } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import type { RunRecord, RuntimeTarget } from '../shared/types.ts';
 import type { VerificationEvidenceReceipt } from '../shared/run-evidence.ts';
-import { verificationSandbox } from './platform/verification-sandbox.ts';
+import { verificationSandbox, type ManagedCheckout } from './platform/verification-sandbox.ts';
 
 type Result = NonNullable<RunRecord['verification']>;
+/** An execution result; `refusedWrite` moves into its receipt. */
+export type ExecutedVerification = Result & { refusedWrite?: string };
 type Snapshot = {
   id: string;
   durationMs: number;
@@ -29,6 +31,8 @@ export type VerificationRequest = {
   signal: AbortSignal;
   /** Whether the task may use the network; a sandboxed check gets it only then. */
   network?: boolean;
+  /** Host-validated: `cwd` is this disposable managed child checkout. */
+  managedCheckout?: ManagedCheckout;
 };
 
 // Dependency/runtime payloads are covered by compiler reads and executable identities, including managed junctions.
@@ -284,7 +288,7 @@ export async function verificationSnapshot(
 }
 
 const sandboxScope = (request: VerificationRequest) => {
-  const sandbox = verificationSandbox(request.network === true);
+  const sandbox = verificationSandbox({ ...request, network: request.network === true });
   return sandbox ? { sandbox } : {};
 };
 
@@ -302,7 +306,9 @@ export class VerificationReceipts {
   private entries = new Map<string, Entry>();
   private flights = new Set<Entry>();
   private snapshots = new Map<string, { promise: Promise<Snapshot | undefined>; timer: NodeJS.Timeout }>();
-  constructor(private readonly execute: (request: VerificationRequest, signal: AbortSignal) => Promise<Result>) {}
+  constructor(
+    private readonly execute: (request: VerificationRequest, signal: AbortSignal) => Promise<ExecutedVerification>,
+  ) {}
 
   async close() {
     this.closed = true;
@@ -352,7 +358,7 @@ export class VerificationReceipts {
       ...sandboxScope(request),
     };
     const receipt = (
-      result: Result,
+      { refusedWrite, ...result }: ExecutedVerification,
       reused: boolean,
       id = randomUUID(),
       checkedAt = new Date().toISOString(),
@@ -367,6 +373,7 @@ export class VerificationReceipts {
         stable: snapshot?.valid() ?? false,
         snapshotDurationMs,
         scope,
+        ...(refusedWrite ? { refusedWrite } : {}),
       },
     });
     if (!snapshot) return receipt(await this.execute(request, request.signal), false);

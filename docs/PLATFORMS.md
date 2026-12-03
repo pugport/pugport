@@ -67,7 +67,9 @@ Without an issue, name the branch after its class: `win/<slug>`, `mac/<slug>` or
 
 An approved verification command (for example `npm test`) runs on the host after a task. On Windows it still runs in PowerShell and on Linux in `/bin/sh`, unsandboxed and unchanged. On macOS it runs as `/usr/bin/sandbox-exec -p <profile> /bin/sh -c <command>` under a deny-by-default Seatbelt profile built in [`src/server/platform/verification-sandbox.ts`](../src/server/platform/verification-sandbox.ts).
 
-The check fails closed. When `sandbox-exec` is missing, the private temporary folder cannot be created, or the profile cannot start `/bin/sh`, the check is reported as failed with no exit code, the reason and the command that was not run. It is never retried without the sandbox. The receipt's scope records `sandbox: { kind: 'macos-seatbelt', network }`, which is also part of the key for reusing a passed check; a receipt without it ran unsandboxed.
+The threat model is narrow: the command must not damage the user's live checkout and must not send data off the machine. Everything else is allowed only as far as ordinary test runs need it, because a sandbox that breaks `npm test` would not be used.
+
+The check fails closed. When `sandbox-exec` is missing, the private temporary folder cannot be created, or the profile cannot start `/bin/sh`, the check is reported as failed with no exit code, the reason and the command that was not run. It is never retried without the sandbox. The receipt's scope records `sandbox: { kind: 'macos-seatbelt', network: 'loopback' | 'all', checkout: 'writable' | 'read-only' }`, which is also part of the key for reusing a passed check; a receipt without it ran unsandboxed.
 
 What the profile allows:
 
@@ -84,17 +86,19 @@ What the profile allows:
 | Read `~/.nvm`, `~/.volta`, `~/.fnm`, `~/.local/share/fnm`, `~/.asdf`, `~/.local/share/mise`, `~/.bun`, `~/.npm-global`, `~/Library/pnpm`, `~/.cargo`, `~/.rustup` and `~/.pyenv` | Version managers and global installs that put node and build tools in the home folder. |
 | Read `~/.gitconfig` and `~/.config/git` | git stops with "unable to access" when an existing user setting file is unreadable. |
 | Read and write one new temporary folder, set as `TMPDIR`, `TMP` and `TEMP` and removed afterwards | Scratch space for tools and test runners. |
+| Tool caches and logs in that folder: `npm_config_cache`, `npm_config_logs_dir`, `XDG_CACHE_HOME`, `COREPACK_HOME`, `YARN_CACHE_FOLDER` and `PIP_CACHE_DIR` (any other spelling of these names is replaced) | npm and other tools otherwise write `~/.npm` and `~/.cache`. |
+| Read and write a managed child checkout when the check runs in it, and that checkout's own Git folder (index, `HEAD`) when Git registers it under the source repository and it points back at this checkout | The child is a disposable copy, so build output, coverage, `node_modules/.cache`, `.tsbuildinfo` and Git index updates are fine there. The shared Git objects and refs, the source checkout and dependency folders linked from it stay read-only. |
 | Write `/dev/null`, `/dev/zero`, `/dev/tty`, `/dev/stdout`, `/dev/stderr`, `/dev/fd/*` and `/dev/dtracehelper` | Output redirection and runtime start-up. |
-| Network only when the task may use it (the same rule as executors: a writable, owner-visible turn), with the DNS and certificate services and `/private/var/run/resolv.conf` | Package downloads and tests that call services. |
+| Bind, accept and connect on `localhost` at all times | Tests start local servers and call them. |
+| Other network only when the task may use it (the same rule as executors: a writable, owner-visible turn), with the DNS and certificate services and `/private/var/run/resolv.conf` | Package downloads and tests that call services. |
 
-The project stays read-only because verification runs in the live checkout, or the managed child checkout that will be delivered, not in a disposable copy: the receipt's snapshot is a fingerprint of the files, not a copy of them.
+Any other folder, including the live checkout, stays read-only. When a command fails there, PugPort looks through its output for a line with "Operation not permitted" or `EPERM` that names a path inside the checkout (quoted, as `tool: path: Operation not permitted`, or on npm's `npm error path` line). Reads there are allowed, so such an error means the sandbox refused a write. The receipt records that path as `refusedWrite`, and the check output and the task error say that the sandbox refused writing it, that this is not a test failure, and to run the task in a managed child or write to `$TMPDIR`. Seatbelt does not report denials to PugPort, so a tool that hides the path or prints another error text still reads as an ordinary failure.
 
 Known limits:
 
 - Apple marks `sandbox-exec` as deprecated, but it still ships with macOS. If a release removes it, verification on the Mac refuses to run until this is replaced.
-- Anything that writes inside the project fails with "Operation not permitted": build output, coverage reports, `.tsbuildinfo` from incremental builds, caches under `node_modules/.cache` or `node_modules/.vite`, and Git commits or index updates. Point such tools at `$TMPDIR` or turn their caches off in the verification command.
-- Nothing in the home folder is writable. npm still runs scripts but cannot write `~/.npm/_logs` (it says so after an error), and `npx` cannot fetch a package that is not already installed in the project.
-- Hard links are refused everywhere, and a symbolic link in the temporary folder does not open anything outside the readable folders.
-- Without network access, loopback and local sockets are blocked too, so test suites that start a local server fail in read-only tasks.
+- Seatbelt's `localhost` also matches this Mac's own network addresses: a check can connect to a local service on the computer's LAN address, and a test server that listens on all interfaces can be reached from other machines while the check runs. Without network access, connections to other hosts are refused. Loopback also reaches other local services, such as databases or PugPort itself.
+- Nothing else in the home folder is writable, and `npx` cannot fetch a package that is not installed in the project without network access.
+- Hard links are refused everywhere, and a symbolic link in a writable folder does not open anything outside the readable folders.
 - Tools installed elsewhere in the home folder (for example `~/.local/bin`) cannot be read, and other folders in the home folder, such as `~/Library` and `~/.ssh`, stay unreadable. Test runners that keep browsers in `~/Library/Caches` (Playwright) or open windows (Electron) are expected to fail; this has not been tested.
-- Only the top-level `node_modules` is followed; dependencies that a managed child checkout links into nested workspace packages are not readable.
+- Only the top-level `node_modules` is followed; dependencies that a managed child checkout links into nested workspace packages are not readable. A snapshot-mode managed child has no dependency links at all, so `npm test` there needs its own install.
