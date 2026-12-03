@@ -238,6 +238,32 @@ test('a report folder replaced by a junction is neither read nor cleaned through
   }
 });
 
+test('a real report folder reached through an OS path alias higher up is read; a linked report root is not', async () => {
+  // Like macOS /var -> /private/var or a Windows 8.3 temp name: the folder and its parent are real, an ancestor is not.
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'sandbox-report-alias-')));
+  try {
+    const real = join(root, 'real');
+    const reports = join(real, 'reports');
+    await mkdir(join(reports, 'run'), { recursive: true });
+    await symlink(real, join(root, 'alias'), 'junction');
+    const report = (resource: string) =>
+      JSON.stringify({ denials: [{ resource, resourceType: 'network', accessType: 'connect' }] });
+    await writeFile(join(reports, 'run', 'denials.json'), report('192.0.2.7:443'));
+    const result = await readLearningReport(join(root, 'alias', 'reports', 'run'), 'pi');
+    assert.deepEqual(
+      result.entries.map((entry) => entry.resource),
+      ['192.0.2.7:443'],
+    );
+    // The report root itself replaced by a link is still refused.
+    await mkdir(join(real, 'run'));
+    await writeFile(join(real, 'run', 'denials.json'), report('198.51.100.7:443'));
+    await symlink(real, join(root, 'linked-root'), 'junction');
+    await assert.rejects(readLearningReport(join(root, 'linked-root', 'run'), 'pi'), /unsafe-sandbox-report-directory/);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test('HTTP learning adoption only keeps or removes existing grants and rechecks at the commit', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'sandbox-narrowing-test-'));
   try {
