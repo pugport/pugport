@@ -12,22 +12,39 @@ export function executionEnvironment(source: NodeJS.ProcessEnv, temporary?: stri
   return env;
 }
 
+/**
+ * Two sibling folders per run: `directory` is the sandbox's writable temp folder and `reportDirectory` is a host-only
+ * folder for the native denial report. The policy builder denies the report folder to the sandbox, so nothing the
+ * agent writes can end up among the files `readLearningReport` reads (issue #116).
+ */
 export async function createRunTemp(provider: string) {
   if (!/^[a-z]+$/.test(provider)) throw new Error('invalid-sandbox-provider');
   const parent = await realpath(tmpdir());
-  const directory = await mkdtemp(join(parent, `pugport-${provider}-`));
+  const prefix = `pugport-${provider}-`;
+  const reportPrefix = `pugport-report-${provider}-`;
+  const directory = await mkdtemp(join(parent, prefix));
+  let reportDirectory: string;
+  try {
+    reportDirectory = await mkdtemp(join(parent, reportPrefix));
+  } catch (error) {
+    await rm(directory, { recursive: true, force: true });
+    throw error;
+  }
+  // Only a directory we created, never a replaced junction or its target.
+  const remove = async (folder: string, start: string) => {
+    const actual = await realpath(folder);
+    if (actual !== resolve(folder) || dirname(actual) !== parent || !basename(actual).startsWith(start))
+      throw new Error('unsafe-sandbox-temp');
+    await rm(actual, { recursive: true, force: true });
+  };
   return {
     directory,
+    reportDirectory,
     async dispose() {
-      // Only the directory we created, never a replaced junction or its target.
-      const actual = await realpath(directory);
-      if (
-        actual !== resolve(directory) ||
-        dirname(actual) !== parent ||
-        !basename(actual).startsWith(`pugport-${provider}-`)
-      )
-        throw new Error('unsafe-sandbox-temp');
-      await rm(actual, { recursive: true, force: true });
+      // Both folders are attempted even when one of them refuses.
+      const results = await Promise.allSettled([remove(directory, prefix), remove(reportDirectory, reportPrefix)]);
+      const failed = results.find((result) => result.status === 'rejected');
+      if (failed) throw failed.reason;
     },
   };
 }

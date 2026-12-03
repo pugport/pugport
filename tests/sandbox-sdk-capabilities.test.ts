@@ -49,10 +49,12 @@ test('every prepared request forbids DACL mutation', async (t) => {
   // buildSandboxRequest canonicalises with Windows path rules, which the host-path checks cannot stat elsewhere.
   if (process.platform !== 'win32') return t.skip('Requires Windows sandbox paths');
   const directory = await mkdtemp(join(tmpdir(), 'sandbox-sdk-review-'));
+  const reportDirectory = await mkdtemp(join(tmpdir(), 'sandbox-sdk-report-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
+  t.after(() => rm(reportDirectory, { recursive: true, force: true }));
   for (const taskKind of ['tool-less', 'read-only', 'write'] as const) {
     const sandbox = buildSandboxRequest(
-      { provider: 'pi', taskKind, projectPath: directory, runTemp: directory },
+      { provider: 'pi', taskKind, projectPath: directory, runTemp: directory, reportDirectory },
       {
         home: join(directory, 'synthetic-home'),
         dataDir: join(directory, 'synthetic-data'),

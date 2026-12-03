@@ -158,7 +158,7 @@ test('read the per-process reports MXC SDK 1.1.0 writes instead of denials.json 
   }
 });
 
-test('files planted in the sandbox-writable run folder neither add rows nor discard the real reports', async () => {
+test('defence in depth in the report folder: foreign, malformed or over-budget files neither add rows nor discard the real reports', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'sandbox-report-test-'));
   try {
     const document = (...resources: string[]) =>

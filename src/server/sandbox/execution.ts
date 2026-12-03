@@ -144,6 +144,7 @@ async function prepareLearningExecution(
               : 'write',
         projectPath: input.projectPath,
         runTemp: temporary.directory,
+        reportDirectory: temporary.reportDirectory,
         accountHome: target.accountHome,
         bridgeToken,
         gitWritePaths: input.gitWritePaths,

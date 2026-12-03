@@ -81,8 +81,10 @@ export async function deleteRetainedEtl(metadata?: ExecutionMetadata) {
 const reportName = /^denials(?:\.\d+_[0-9a-f]{32})?\.json$/i;
 const reportBytes = 32 * 1024 * 1024;
 
-/** The run folder is writable from inside the sandbox, so one bad file (a link, malformed or over the byte budget)
- * is skipped and marks the result truncated instead of discarding every real report; only no usable report fails. */
+/** `directory` is the run's host-only report folder (createRunTemp's reportDirectory), which the policy denies to the
+ * sandbox, so the agent cannot plant files here (issue #116). As defence in depth, one bad file (a link, malformed or
+ * over the byte budget) is skipped and marks the result truncated instead of discarding every real report; only no
+ * usable report fails. */
 export async function readLearningReport(directory: string, provider: LearningProvider): Promise<LearningResult> {
   try {
     const files = (await readdir(directory)).filter((name) => reportName.test(name)).sort();

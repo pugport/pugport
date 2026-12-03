@@ -15,7 +15,13 @@ async function echoSmoke(capture: boolean) {
   const temporary = await createRunTemp('pi');
   try {
     const sandbox = buildSandboxRequest(
-      { provider: 'pi', taskKind: 'tool-less', projectPath: temporary.directory, runTemp: temporary.directory },
+      {
+        provider: 'pi',
+        taskKind: 'tool-less',
+        projectPath: temporary.directory,
+        runTemp: temporary.directory,
+        reportDirectory: temporary.reportDirectory,
+      },
       {
         home: join(temporary.directory, 'synthetic-home'),
         dataDir: join(temporary.directory, 'synthetic-data'),

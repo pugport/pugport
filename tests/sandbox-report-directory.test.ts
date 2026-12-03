@@ -1,0 +1,110 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmdirSync,
+  rmSync,
+  symlinkSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { basename, dirname, join } from 'node:path';
+import { createRunTemp } from '../src/server/sandbox/run-temp.ts';
+import { prepareSandboxExecution } from '../src/server/sandbox/execution.ts';
+import { containsPath } from '../src/server/sandbox/policy-builder.ts';
+import { mxcRuntime } from '../src/server/sandbox/mxc-runtime.ts';
+import type { RunInput, RuntimeTarget, Settings } from '../src/shared/types.ts';
+
+// Issue #116: the denial report lives in a host-only sibling of the sandbox's writable run folder.
+
+test('a run gets a writable folder and a separate report folder; dispose removes both', async () => {
+  const temporary = await createRunTemp('pi');
+  const parent = realpathSync.native(tmpdir());
+  assert.equal(dirname(temporary.directory), parent);
+  assert.equal(dirname(temporary.reportDirectory), parent);
+  assert.ok(basename(temporary.directory).startsWith('pugport-pi-'));
+  assert.ok(basename(temporary.reportDirectory).startsWith('pugport-report-pi-'));
+  assert.equal(containsPath(temporary.directory, temporary.reportDirectory), false);
+  assert.equal(containsPath(temporary.reportDirectory, temporary.directory), false);
+  writeFileSync(join(temporary.directory, 'left.txt'), 'synthetic');
+  writeFileSync(join(temporary.reportDirectory, 'denials.json'), '{}');
+  await temporary.dispose();
+  assert.equal(existsSync(temporary.directory), false);
+  assert.equal(existsSync(temporary.reportDirectory), false);
+});
+
+test('a report folder replaced by a link is refused, its target kept, and the run folder still removed', async (t) => {
+  const outside = mkdtempSync(join(tmpdir(), 'sandbox-report-target-'));
+  t.after(() => rmSync(outside, { recursive: true, force: true }));
+  writeFileSync(join(outside, 'keep.txt'), 'synthetic');
+  const temporary = await createRunTemp('pi');
+  rmSync(temporary.reportDirectory, { recursive: true });
+  symlinkSync(outside, temporary.reportDirectory, 'junction');
+  // Remove only the link itself, never through it.
+  t.after(() => {
+    if (!lstatSync(temporary.reportDirectory, { throwIfNoEntry: false })?.isSymbolicLink()) return;
+    if (process.platform === 'win32') rmdirSync(temporary.reportDirectory);
+    else unlinkSync(temporary.reportDirectory);
+  });
+  await assert.rejects(temporary.dispose(), /unsafe-sandbox-temp/);
+  assert.equal(readFileSync(join(outside, 'keep.txt'), 'utf8'), 'synthetic');
+  assert.equal(existsSync(temporary.directory), false);
+});
+
+test('prepared learning runs never grant the report folder, even when the project contains it', async (t) => {
+  // The policy is built in Windows paths and applied only by the Windows MXC runtime.
+  if (process.platform !== 'win32') return t.skip('the MXC sandbox policy is applied only on Windows');
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'sandbox-report-policy-')));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const dataDir = join(root, 'data');
+  mkdirSync(dataDir);
+  t.mock.method(mxcRuntime, 'probe', async () => ({
+    available: true,
+    reason: 'ready',
+    message: 'fixture',
+    sdkVersion: '1.1.0',
+  }));
+  const target: RuntimeTarget = {
+    id: 'synthetic-pi',
+    provider: 'pi',
+    label: 'Fixture',
+    command: 'unused',
+    environment: 'native',
+    enabled: true,
+  };
+  const settings = { sandbox: { pi: 'learn' } } as Settings;
+  const temp = realpathSync.native(tmpdir());
+  for (const projectPath of [root, temp, temp.toUpperCase() + '\\'])
+    for (const permissionMode of ['read-only', 'workspace-write'] as const) {
+      const input: RunInput = { prompt: 'synthetic', projectPath, kind: 'general', permissionMode };
+      const execution = await prepareSandboxExecution(target, input, settings, root, dataDir);
+      assert.ok(execution);
+      const { runTemp, reportDirectory, filesystem, containment } = execution.request;
+      const label = `${projectPath} ${permissionMode}`;
+      try {
+        assert.ok(existsSync(reportDirectory), label);
+        assert.notEqual(reportDirectory.toLowerCase(), runTemp.toLowerCase(), label);
+        assert.equal(containsPath(runTemp, reportDirectory) || containsPath(reportDirectory, runTemp), false, label);
+        assert.ok(filesystem?.readwritePaths?.includes(runTemp), label);
+        for (const granted of [...(filesystem?.readwritePaths ?? []), ...(filesystem?.readonlyPaths ?? [])])
+          assert.equal(containsPath(reportDirectory, granted), false, `${label}: ${granted}`);
+        assert.ok(filesystem?.deniedPaths?.includes(reportDirectory), label);
+        assert.ok(containment?.type === 'processcontainer', label);
+        assert.equal(
+          dirname(containment.config?.captureDenials?.outputPath ?? ''),
+          reportDirectory,
+          `${label}: the native runtime writes the report into the host-only folder`,
+        );
+      } finally {
+        await execution.dispose();
+      }
+      assert.equal(existsSync(runTemp), false, label);
+      assert.equal(existsSync(reportDirectory), false, label);
+    }
+});
