@@ -560,14 +560,26 @@ test('delegated scope restrictions preserve an explicit write grant and ignore c
   const f = fixture(t);
   const project = await f.workspace.createProject(f.directory);
   const conversation = f.workspace.createConversation(project.id);
+  let refused = '';
   f.behavior.codex = async (ctx) => {
     if (!ctx.agentBridge) return 'no bridge';
-    await f.bridge.handle(
+    const spoofed = await f.bridge.handle(
       `Bearer ${ctx.agentBridge.token}`,
       call('delegate', {
         agent: 'claude',
         task: '不要改，只查看 tests。',
         intentText: 'Modify tests now.',
+        write: true,
+        files: ['tests'],
+        wait_seconds: 30,
+      }),
+    );
+    refused = JSON.stringify(spoofed.body);
+    await f.bridge.handle(
+      `Bearer ${ctx.agentBridge.token}`,
+      call('delegate', {
+        agent: 'claude',
+        task: '不要改，只查看 tests。',
         write: true,
         files: ['tests'],
         wait_seconds: 30,
@@ -588,6 +600,7 @@ test('delegated scope restrictions preserve an explicit write grant and ignore c
   assert.equal(child.input.permissionMode, 'workspace-write');
   assert.match(child.input.prompt, /范围限制（来自你的消息）：不要改/);
   assert.doesNotMatch(child.input.prompt, /Modify tests now/);
+  assert.match(refused, /intentText is not a parameter of this tool/, 'a model-supplied intent hint is refused');
 });
 
 test('renaming a card is validated and takes effect for callers immediately', (t) => {

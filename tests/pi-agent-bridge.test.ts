@@ -129,7 +129,7 @@ for (const childLabel of ['Codex B', 'API Pi B', 'API Pi A'])
         assert.equal(ctx.route.effort, 'high');
         assert.equal(f.controller.agentBridgeCaller(ctx.agentBridge.token)?.write, false);
         assert.match(
-          text(await f.bridge.handle(authorization, request('organize_files', { action: 'move', operations: [] }))),
+          text(await f.bridge.handle(authorization, request('organize_files', { moves: [] }))),
           /不能修改文件|只读|权限/,
         );
         const result = await f.bridge.handle(

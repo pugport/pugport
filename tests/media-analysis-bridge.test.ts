@@ -330,15 +330,18 @@ async function fixture(t: TestContext) {
 test('media bridge uses real Sharp fixtures, scopes results to the conversation, and rejects expired native tokens', async (t) => {
   const f = await fixture(t);
   const first = await f.startRun();
-  const created = payload(
+  const spoofed = payload(
     await f.bridge.handle(
       first.auth,
       request({ action: 'start', folders: [f.projectPath], owner: { conversationId: f.other.id } }),
     ),
   );
+  assert.equal(spoofed.error, true, 'a model-supplied owner is refused before any job starts');
+  assert.match(spoofed.text, /owner is not a parameter of this tool/);
+  const created = payload(await f.bridge.handle(first.auth, request({ action: 'start', folders: [f.projectPath] })));
   assert.equal(created.error, false, created.text);
   const job = JSON.parse(created.text) as MediaAnalysisReport;
-  assert.equal(job.owner?.conversationId, f.conversation.id, 'model-supplied owner must be ignored');
+  assert.equal(job.owner?.conversationId, f.conversation.id, 'the owner always comes from the calling run');
   const completed = await f.internal.mediaManager!.wait(job.id);
   assert.equal(completed.status, 'completed');
   assert.equal(completed.results[0]?.classification, 'exact-bytes');
