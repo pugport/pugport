@@ -32,7 +32,7 @@ export type SlackLockOptions = {
   pid?: number;
   now?: () => number;
   isAlive?: (pid: number) => boolean;
-  getProcessStartTime?: (pid: number) => string | undefined;
+  getProcessStartTime?: (pid: number) => string | undefined | Promise<string | undefined>;
 };
 
 const alive = (pid: number) => {
@@ -45,7 +45,7 @@ const alive = (pid: number) => {
 };
 
 /** Slack uses UTC ps output (or Windows CreationDate epoch milliseconds), without changing backend locks. */
-export function slackProcessStartTime(pid: number, host: Host = currentHost()): string | undefined {
+export function slackProcessStartTime(pid: number, host: Host = currentHost()): Promise<string | undefined> {
   return processStartTime(pid, { ...host, env: { ...host.env, TZ: 'UTC0' } });
 }
 
@@ -56,7 +56,7 @@ export class SlackConnectionLock {
   private timer?: ReturnType<typeof setInterval>;
   private readonly now: () => number;
   private readonly isAlive: (pid: number) => boolean;
-  private readonly getProcessStartTime: (pid: number) => string | undefined;
+  private readonly getProcessStartTime: NonNullable<SlackLockOptions['getProcessStartTime']>;
   constructor(private readonly options: SlackLockOptions) {
     this.now = options.now ?? Date.now;
     this.isAlive = options.isAlive ?? alive;
@@ -112,12 +112,12 @@ export class SlackConnectionLock {
   owns(): boolean {
     return !!this.owner && !!this.path && this.read(this.path)?.id === this.owner.id;
   }
-  private holderAlive(owner: Owner): boolean {
+  private async holderAlive(owner: Owner): Promise<boolean> {
     if (!this.isAlive(owner.pid)) return false;
     // Legacy records and OS lookup failures cannot prove that a live holder's socket is gone.
     if (!owner.processStartedAt || owner.processIdentityFormat !== 'utc-v1') return true;
     if (this.now() - owner.heartbeatAt <= 90_000) return true;
-    const started = this.getProcessStartTime(owner.pid);
+    const started = await this.getProcessStartTime(owner.pid);
     return started === undefined || started === owner.processStartedAt;
   }
   async acquire(appId: string, onLost: () => void): Promise<boolean> {
@@ -129,7 +129,7 @@ export class SlackConnectionLock {
     const owner: Owner = {
       id: randomUUID(),
       pid: this.options.pid ?? process.pid,
-      processStartedAt: this.getProcessStartTime(this.options.pid ?? process.pid),
+      processStartedAt: await this.getProcessStartTime(this.options.pid ?? process.pid),
       processIdentityFormat: 'utc-v1',
       role: this.options.role,
       startedAt: now,
@@ -142,7 +142,10 @@ export class SlackConnectionLock {
       await writePrivateConfig(join(candidate, 'owner.json'), JSON.stringify(owner), '');
       const current = this.read(path);
       if (current) {
-        if (this.holderAlive(current) && !existsSync(join(path, `closed-${current.id}`))) {
+        const holderAlive = await this.holderAlive(current);
+        // The start-time lookup can take seconds: a contender may have replaced this record meanwhile.
+        if (this.read(path)?.id !== current.id) return false;
+        if (holderAlive && !existsSync(join(path, `closed-${current.id}`))) {
           if (this.now() - current.heartbeatAt > 90_000) {
             // A paused live process may still have a socket. Ask it to close; only its release confirms that.
             try {
