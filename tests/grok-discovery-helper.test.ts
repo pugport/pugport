@@ -1,4 +1,4 @@
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import childProcess from 'node:child_process';
 import { EventEmitter } from 'node:events';
@@ -20,13 +20,15 @@ import {
   shutdownOwnedProcesses,
   windowsTreeKill,
 } from '../src/server/adapters/process.ts';
+import { fixtureExitClient, startFixtureExitWatcher, type WatchedProcess } from './helpers/fixture-exit.ts';
 
-const fixtureSource = `
+const fixtureSource = `${fixtureExitClient}
 const fs = require('node:fs');
 const [configPath, tracePath, ...args] = process.argv.slice(2);
 const config = JSON.parse(fs.readFileSync(configPath, 'utf8'));
 const stage = args[0] === '--version' ? 'version' : args[0] === 'models' ? 'models' : args.includes('--deny') ? 'handshake' : 'quota';
-fs.appendFileSync(tracePath, JSON.stringify({ pid: process.pid, stage }) + '\\n');
+watchExit(config.exitWatcher, (token) => {
+fs.appendFileSync(tracePath, JSON.stringify({ pid: process.pid, stage, token }) + '\\n');
 if (stage === 'handshake' && config.rejectHandshake) { console.error('error: unknown option --deny'); process.exit(2); }
 if (config.hang === stage || (config.hang === 'metadata' && stage !== 'quota')) {
   process.stdin.resume(); setInterval(() => {}, 1000);
@@ -51,7 +53,7 @@ else if (stage === 'models') {
   });
   process.stdin.on('end', () => process.exit(0));
 }
-
+});
 `;
 
 async function fixture(config: Record<string, unknown> = {}) {
@@ -59,8 +61,9 @@ async function fixture(config: Record<string, unknown> = {}) {
   const script = join(root, 'fixture.cjs');
   const configPath = join(root, 'config.json');
   const tracePath = join(root, 'trace.jsonl');
+  const exits = await startFixtureExitWatcher();
   await writeFile(script, fixtureSource);
-  await writeFile(configPath, JSON.stringify({ used: 12, ...config }));
+  await writeFile(configPath, JSON.stringify({ used: 12, ...config, exitWatcher: exits.port }));
   const target: RuntimeTarget = {
     id: 'synthetic-grok',
     provider: 'grok',
@@ -76,31 +79,43 @@ async function fixture(config: Record<string, unknown> = {}) {
       .trim()
       .split('\n')
       .filter(Boolean)
-      .map((line) => JSON.parse(line) as { pid: number; stage: string });
+      .map((line) => JSON.parse(line) as WatchedProcess);
   return {
     target,
     root,
     trace,
-    set: (value: Record<string, unknown>) => writeFile(configPath, JSON.stringify(value)),
-    clean: () => rm(root, { recursive: true, force: true }),
+    /** Every fixture process recorded so far has ended. */
+    ended: async () => exits.assertEnded(await trace()),
+    set: (value: Record<string, unknown>) =>
+      writeFile(configPath, JSON.stringify({ ...value, exitWatcher: exits.port })),
+    clean: async () => {
+      await exits.close();
+      await rm(root, { recursive: true, force: true });
+    },
   };
 }
 
-async function waitFor(check: () => Promise<boolean>) {
-  const deadline = Date.now() + 15_000;
+/**
+ * Every discovery launches the helper and then each CLI process one after another. On a Windows PC with real-time
+ * virus scanning one launch holds its thread for about 0.7 s, and several seconds while another test run is busy, so
+ * each test's time limit is the number of processes it can launch (helpers, CLIs and taskkill) at this cost.
+ */
+const LAUNCH_MS = 5_000;
+
+/** The wait ends with the test's own time limit, not a shorter clock that slow launches can outrun. */
+async function waitFor(t: TestContext, check: () => Promise<boolean>) {
   while (!(await check())) {
-    assert.ok(Date.now() < deadline, 'synthetic discovery did not reach expected stage');
+    assert.equal(t.signal.aborted, false, 'synthetic discovery did not reach expected stage');
     await new Promise((resolve) => setTimeout(resolve, 20));
   }
 }
 
 async function assertReaped(f: Awaited<ReturnType<typeof fixture>>) {
-  const entries = await f.trace();
-  assert.ok(entries.length);
-  for (const { pid } of entries) assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
+  assert.ok((await f.trace()).length);
+  await f.ended();
 }
 
-test('helper forwards Grok handshake discovery options', { timeout: 30_000 }, async () => {
+test('helper forwards Grok handshake discovery options', { timeout: 12 * LAUNCH_MS }, async () => {
   const f = await fixture();
   try {
     const same = await discoverGrokInHelper(f.target, {
@@ -117,7 +132,7 @@ test('helper forwards Grok handshake discovery options', { timeout: 30_000 }, as
   }
 });
 
-test('fake Grok rejects handshake flags with a startup diagnostic', { timeout: 30_000 }, async () => {
+test('fake Grok rejects handshake flags with a startup diagnostic', { timeout: 6 * LAUNCH_MS }, async () => {
   const f = await fixture({ rejectHandshake: true });
   try {
     const snapshot = await discoverGrokInHelper(f.target, {
@@ -130,7 +145,7 @@ test('fake Grok rejects handshake flags with a startup diagnostic', { timeout: 3
   }
 });
 
-test('fake older Grok stays ready without steer', { timeout: 30_000 }, async () => {
+test('fake older Grok stays ready without steer', { timeout: 6 * LAUNCH_MS }, async () => {
   const f = await fixture({ unsupported: true });
   try {
     const snapshot = await discoverGrokInHelper(f.target, {
@@ -145,7 +160,7 @@ test('fake older Grok stays ready without steer', { timeout: 30_000 }, async () 
 
 test(
   'production Grok discovery delegates metadata/quota to one owned helper and reads fresh state',
-  { skip: process.platform !== 'win32', timeout: 40_000 },
+  { skip: process.platform !== 'win32', timeout: 16 * LAUNCH_MS },
   async () => {
     const f = await fixture();
     const original = childProcess.spawn;
@@ -195,31 +210,39 @@ test(
 
 test(
   'discovery timeout reaps metadata CLI processes and cannot launch a late quota probe',
-  { timeout: 25_000 },
+  { timeout: 24 * LAUNCH_MS },
+  async (t) => {
+    // The budget also pays for starting the helper. A slow launch can spend a short one before either metadata CLI
+    // starts, which proves nothing about reaping them, so such a run is repeated with twice the budget.
+    for (let timeoutMs = 6000; ; timeoutMs *= 2) {
+      assert.equal(t.signal.aborted, false, 'metadata CLIs never started within a discovery budget');
+      const f = await fixture({ hang: 'metadata' });
+      try {
+        await assert.rejects(discoverGrokInHelper(f.target, { timeoutMs }), /runtime-timeout/);
+        await f.ended();
+        const stages = (await f.trace()).map((row) => row.stage);
+        assert.equal(stages.includes('quota'), false);
+        if (stages.includes('version') && stages.includes('models')) return;
+      } finally {
+        await f.clean();
+      }
+    }
+  },
+);
+
+test(
+  'an immediate timeout cancels helper startup without a late metadata launch',
+  { timeout: 3 * LAUNCH_MS },
   async () => {
-    const f = await fixture({ hang: 'metadata' });
+    const f = await fixture();
     try {
-      await assert.rejects(discoverGrokInHelper(f.target, { timeoutMs: 6000 }), /runtime-timeout/);
-      await assertReaped(f);
-      assert.equal(
-        (await f.trace()).some((row) => row.stage === 'quota'),
-        false,
-      );
+      await assert.rejects(discoverGrokInHelper(f.target, { timeoutMs: 1 }), /runtime-timeout/);
+      assert.equal((await f.trace()).length, 0);
     } finally {
       await f.clean();
     }
   },
 );
-
-test('an immediate timeout cancels helper startup without a late metadata launch', { timeout: 15_000 }, async () => {
-  const f = await fixture();
-  try {
-    await assert.rejects(discoverGrokInHelper(f.target, { timeoutMs: 1 }), /runtime-timeout/);
-    assert.equal((await f.trace()).length, 0);
-  } finally {
-    await f.clean();
-  }
-});
 
 test('helper startup consumes the same timeout budget and cannot dispatch after that budget', async () => {
   const original = childProcess.spawn;
@@ -272,7 +295,7 @@ test('helper startup consumes the same timeout budget and cannot dispatch after 
 
 test(
   'helper rejects an expired request before metadata even while parent stdin stays open',
-  { timeout: 15_000 },
+  { timeout: 3 * LAUNCH_MS },
   async () => {
     const f = await fixture();
     const entry = new URL('../src/server/native-discovery-helper.ts', import.meta.url).href;
@@ -305,7 +328,7 @@ test(
       clearTimeout(timer);
       await terminateProcess(helper);
       assert.ok(helper.exitCode !== null || helper.signalCode !== null);
-      for (const { pid } of await f.trace()) assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
+      await f.ended();
       await f.clean();
     }
   },
@@ -313,7 +336,7 @@ test(
 
 test(
   'bundled helper loads from the installed directory even when the caller cwd is a user project',
-  { timeout: 25_000 },
+  { timeout: 8 * LAUNCH_MS },
   async () => {
     const appRoot = await mkdtemp(join(fileURLToPath(new URL('.', import.meta.url)), '.grok-helper-dist-'));
     const f = await fixture({ used: 43 });
@@ -343,7 +366,7 @@ test(
   },
 );
 
-test('helper discovery errors retain sanitized snapshot semantics', { timeout: 15_000 }, async () => {
+test('helper discovery errors retain sanitized snapshot semantics', { timeout: 3 * LAUNCH_MS }, async () => {
   const f = await fixture();
   try {
     const snapshot = await discoverGrokInHelper({ ...f.target, command: join(f.root, 'missing-grok.exe') });
@@ -358,8 +381,8 @@ test('helper discovery errors retain sanitized snapshot semantics', { timeout: 1
 
 test(
   'application shutdown waits for metadata and quota helpers and blocks later discovery',
-  { timeout: 30_000 },
-  async () => {
+  { timeout: 12 * LAUNCH_MS },
+  async (t) => {
     const metadata = await fixture({ hang: 'metadata' });
     const quota = await fixture({ hang: 'quota' });
     const pending = [discoverGrokInHelper(metadata.target), discoverGrokInHelper(quota.target)];
@@ -368,6 +391,7 @@ test(
     );
     try {
       await waitFor(
+        t,
         async () => (await metadata.trace()).length === 2 && (await quota.trace()).some((row) => row.stage === 'quota'),
       );
       await shutdownOwnedProcesses();
