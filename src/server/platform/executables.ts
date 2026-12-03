@@ -85,12 +85,9 @@ export function searchDirs(host: Host = currentHost()): string[] {
   const { path, env, home } = host;
   const dirs = [path.join(home, '.local', 'bin'), path.join(home, '.grok', 'bin'), path.join(home, 'bin')];
   if (host.platform === 'win32') {
-    dirs.push(
-      path.join(env.LOCALAPPDATA || '', 'Microsoft', 'WindowsApps'),
-      path.join(env.APPDATA || '', 'npm'),
-      // Antigravity's own installer puts agy.exe here.
-      path.join(env.LOCALAPPDATA || '', 'agy', 'bin'),
-    );
+    dirs.push(path.join(env.LOCALAPPDATA || '', 'Microsoft', 'WindowsApps'), path.join(env.APPDATA || '', 'npm'));
+    // Antigravity's own installer puts agy.exe here. Never a relative folder, which would search the current one.
+    if (env.LOCALAPPDATA) dirs.push(path.join(env.LOCALAPPDATA, 'agy', 'bin'));
     return dirs;
   }
   const userTools = [

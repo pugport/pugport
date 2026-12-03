@@ -378,19 +378,26 @@ export class ExternalTasks {
     const deviceWrite = input.source === 'device' && write;
     if (deviceWrite && agent && !providerSpec(agent.provider)?.runsCommands)
       throw new Error('Device write tasks require an executor that can run commands automatically.');
+    // A pinned agent was checked above; otherwise leave personal-only cards out of the automatic choice. Only when
+    // there is such a card, so requests without one keep their usual (unrestricted) automatic choice.
+    const notShared =
+      sharedRequest && !agent
+        ? executorCards(this.workspace.controller.targets)
+            .filter((card) => !allowsSharedUse(card.provider))
+            .map((card) => card.id)
+        : [];
     const automaticExecutors = taskExecutors(
-      deviceWrite || sharedRequest
+      deviceWrite || notShared.length
         ? {
             ...input,
             exclude: [
               ...(input.exclude ?? []),
-              ...executorCards(this.workspace.controller.targets)
-                .filter(
-                  (card) =>
-                    (deviceWrite && !providerSpec(card.provider)?.runsCommands) ||
-                    (sharedRequest && !allowsSharedUse(card.provider)),
-                )
-                .map((card) => card.id),
+              ...(deviceWrite
+                ? executorCards(this.workspace.controller.targets)
+                    .filter((card) => !providerSpec(card.provider)?.runsCommands)
+                    .map((card) => card.id)
+                : []),
+              ...notShared,
             ],
           }
         : input,

@@ -28,6 +28,7 @@ import { cursorAdapter } from '../src/server/adapters/cursor.ts';
 import { grokAdapter } from '../src/server/adapters/grok.ts';
 import { RouteUnavailableError } from '../src/server/routing.ts';
 import { defaultTargets } from '../src/server/discovery.ts';
+import { isNativeCli, nativeCliProviders } from '../src/shared/provider-registry.ts';
 import type { AppState, RuntimeSnapshot, RuntimeTarget, RunRecord, Workflow } from '../src/shared/types.ts';
 
 const epoch = Date.parse('2026-09-26T12:00:00Z');
@@ -192,6 +193,11 @@ function cleanup(directory: string) {
   assert.ok(absolute.startsWith(resolve(tmpdir()) + sep) && basename(absolute).startsWith('studio-core-test-'));
   rmSync(absolute, { recursive: true, force: true });
 }
+/** An entry the factory migration adds for a native CLI (`cursor-native`, `antigravity-native`, …). */
+const factoryEntry = (target: RuntimeTarget) =>
+  isNativeCli(target.provider) && target.id === `${target.provider}-native` && target.commandDiscovery === 'auto';
+/** Native CLIs older installs already knew; the factory migration adds every later one once. */
+const newerNativeClis = nativeCliProviders.filter((provider) => !['codex', 'claude', 'grok'].includes(provider));
 function fixture(t: TestContext, seed?: (store: Store) => void) {
   const directory = mkdtempSync(join(tmpdir(), 'studio-core-test-'));
   const dataDir = join(directory, 'data');
@@ -203,9 +209,10 @@ function fixture(t: TestContext, seed?: (store: Store) => void) {
   let clock = epoch;
   const controller = new Controller(directory, dataDir, { now: () => clock });
   clearInterval(controller.timer);
-  // This suite exercises synthetic transports only. New factory entries must not probe a real login.
+  // This suite exercises synthetic transports only. New factory entries, for every native CLI PugPort supports now
+  // or later, must not probe a real login.
   for (const target of controller.targets)
-    if (['cursor-native', 'gemini-native'].includes(target.id))
+    if (factoryEntry(target) && !seededTargets.some((item) => item.id === target.id))
       Object.assign(target, { enabled: false, executionDisabledByUser: true });
   controller.store.setConfig('targets', controller.targets);
   // These fixtures use Pi as a generic API harness. The product keeps direct Pi locked by default,
@@ -897,11 +904,12 @@ test('retired WSL profiles cannot revive through discovery, API actions, queued 
   }
 });
 
-test('fresh core configuration adds Cursor and Pi but never adds Gemini or DSH', async (t) => {
+test('fresh core configuration adds Cursor, Antigravity and Pi but never adds Gemini or DSH', async (t) => {
   const { controller } = fixture(t, (store) => store.setConfig('targets', []));
+  assert.deepEqual(newerNativeClis, ['cursor', 'antigravity']);
   assert.deepEqual(
     controller.targets.map((target) => target.provider),
-    ['cursor', 'pi'],
+    [...newerNativeClis, 'pi'],
   );
 });
 
@@ -914,8 +922,13 @@ test('factory CLI migration preserves other saved profiles and removes retired G
   ];
   const { controller } = fixture(t, (store) => store.setConfig('targets', saved));
   assert.deepEqual(
-    controller.targets.filter((target) => target.provider !== 'pi'),
+    controller.targets.filter((target) => target.provider !== 'pi' && !factoryEntry(target)),
     saved.filter((target) => target.provider !== 'gemini'),
+  );
+  // The saved Cursor profile counts as Cursor; only a provider with no saved profile gets a factory entry.
+  assert.deepEqual(
+    controller.targets.filter(factoryEntry).map((target) => target.provider),
+    newerNativeClis.filter((provider) => !saved.some((target) => target.provider === provider)),
   );
 });
 
@@ -926,7 +939,7 @@ test('factory CLI migration adds newly supported providers once and preserves la
   });
   assert.deepEqual(
     f.controller.targets.map((target) => target.id),
-    ['pi-local', 'cursor-native'],
+    ['pi-local', ...newerNativeClis.map((provider) => `${provider}-native`)],
   );
   f.controller.store.setConfig('targets', [{ ...pi, enabled: false }]);
   const reopened = new Controller(f.directory, f.dataDir, { now: f.now });
