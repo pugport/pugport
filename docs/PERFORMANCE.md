@@ -139,7 +139,9 @@ What this shows, and what it does not:
 - On this Mac, under this load, the backend's event loop is busy about 13% of the time and 99% of requests finish
   within about 46–55 ms.
 - The builds before and after the November event-loop fixes measure the same here. An earlier figure of 39% busy
-  time was measured on a Windows PC under a different load; the fixes it reflected removed costs that do not occur
-  on macOS, so this benchmark cannot reproduce it. A Windows run of this benchmark has not been made.
+  time came from the owner's Windows PC with real data and is not recorded in this repository. The fixes made then
+  removed Windows process-creation stalls under real-time virus scanning, and whole-table scans whose cost grows with
+  data size and machine speed. Neither shows up on this Mac with this synthetic data, so this benchmark does not
+  reproduce that figure. A Windows run has not been made.
 - Startup-only runs (`--warmup 0 --duration 60`) gave the same picture: ELU 12.8–13.8% and HTTP p99 41–45 ms for
   the before, after and `main` builds, one run each.
