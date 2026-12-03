@@ -60,6 +60,27 @@ An executor is the CLI or API runtime that does the work.
 
 API models cover OpenAI, Anthropic, Google Gemini, DeepSeek, xAI, Kimi, GLM, Qwen, MiniMax, Mistral and OpenRouter, local Ollama and LM Studio, free tiers and custom endpoints, including Azure Responses. Add as many accounts of each executor as you have (CLI sign-ins or API keys); PugPort reads each account's usage separately.
 
+## Architecture and key code map
+
+Policy decides, a model advises, a ledger records. Each row is a guarantee enforced in code, and where to read it. The full map, with limits and known gaps, is in [ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
+| Area | Start here | What the code enforces |
+| --- | --- | --- |
+| Routing and policy | [`routing.ts`](src/server/routing.ts) `route()` → `routeOnce()`, [`routing-rules.ts`](src/server/routing-rules.ts) | User pin, then strict rules, then advice, then quota-aware choice; hard filters (sign-in, quota, CLI/API only) on every candidate |
+| Task Router advice | [`laya-runtime.ts`](src/server/laya-runtime.ts), [`laya-policy.ts`](src/server/laya-policy.ts) `layaPolicy()` | Deadline, then rule fallback; advice never widens a permission or overrides a pin or rule |
+| Permissions and approvals | [`workspace.ts`](src/server/workspace.ts) `prepareDelegation()`, [`controller.ts`](src/server/controller.ts) `approve()`, [`permission-change.ts`](src/server/permission-change.ts) | A child writes only if its parent may; only the desktop can allow, HTTP can only deny or narrow |
+| Tools | [`agent-bridge.ts`](src/server/agent-bridge.ts) `tools/call`, [`bridge-catalog.ts`](src/shared/bridge-catalog.ts), [`pugport-mcp.ts`](src/mcp/pugport-mcp.ts) | One dispatch point: caller check, permission gates, time budget, redacted audit event per call |
+| Executors | [`src/server/adapters/`](src/server/adapters/) | One adapter per CLI or API runtime; one process launcher with permission audit |
+| Delegation and swarm limits | [`swarm.ts`](src/shared/swarm.ts) `swarmLimits`, `workspace.ts` `assertSwarmDelegation()` | Navigator swarm: 60 members per task family over its life, 4 levels deep, 16 running at once, the rest wait in the queue; ordinary collaboration: 12 members, 3 at once |
+| Parallel writers | [`scope.ts`](src/shared/scope.ts) `sideBySide()`, [`managed-worktrees.ts`](src/server/managed-worktrees.ts) | One write lease per project; siblings need non-overlapping scopes; in git projects each writer gets its own checkout |
+| Review and verification | [`run-evidence.ts`](src/shared/run-evidence.ts), [`judge-config.ts`](src/server/judge-config.ts) `parseVerdict()`, [`verification-receipts.ts`](src/server/verification-receipts.ts) | "Done" is recorded apart from "verified"; a dependent task waits for a host verification receipt |
+| Handoff at a usage limit | [`handoff-note.ts`](src/server/handoff-note.ts) `buildHandoffNote()` | Note assembled by code from tool results and git state; self-reported lines are labelled |
+| Run ledger | `controller.ts` `recordRunEvent()`, [`usage.ts`](src/server/usage.ts), [`spend-ledger.ts`](src/server/spend-ledger.ts) | Output, tool calls, approvals and tokens recorded per run |
+| Platform layer | [`src/server/platform/`](src/server/platform/), [`platform-branch-guard.test.ts`](tests/platform-branch-guard.test.ts) | OS-specific code behind one `Host`; a test stops new platform checks elsewhere |
+| Updates and releases | [`mac-update.ts`](src/server/platform/mac-update.ts), [`app-updater.ts`](src/electron/app-updater.ts), [`release-mac.mjs`](scripts/release-mac.mjs) | Mac updates need an Ed25519-signed manifest, matching SHA-256 and a valid code signature |
+
+**CI matrix vs release builds.** CI ([`ci.yml`](.github/workflows/ci.yml)) runs the full test suite on Windows for every pull request and push to `main`, and on macOS for every pull request; Linux CI is paused. CI never publishes a release. Release builds are made by `npm run release:win` (Windows x64 installer) and `npm run release:mac` (Apple silicon app with a signed update feed). Details: [CI matrix vs release builds](docs/ARCHITECTURE.md#ci-matrix-vs-release-builds).
+
 ## Quick start
 
 **Download:** the [Mac app and Windows installer](https://pugport.com/#download) (version 0.1.1, with in-app updates and an update button in the sidebar), or build from source below.
