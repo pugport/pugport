@@ -7,6 +7,7 @@ import { prepareSandboxExecution } from '../src/server/sandbox/execution.ts';
 import { containsPath } from '../src/server/sandbox/policy-builder.ts';
 import { mxcRuntime } from '../src/server/sandbox/mxc-runtime.ts';
 import type { RunInput, RuntimeTarget, Settings } from '../src/shared/types.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 test('native policy permits only the host-bound child checkout and read-only common metadata', async (t) => {
   // The MXC sandbox runs only on Windows x64 (mxc-runtime refuses other systems) and builds its policy in Windows
@@ -25,7 +26,7 @@ test('native policy permits only the host-bound child checkout and read-only com
   t.after(() => {
     assert.equal(dirname(root), realpathSync.native(tmpdir()));
     assert.ok(basename(root).startsWith('managed-sandbox-policy-'));
-    rmSync(root, { recursive: true, force: true });
+    rmSync(root, removeTreeOptions);
   });
   t.mock.method(mxcRuntime, 'probe', async () => ({
     available: true,
@@ -156,7 +157,7 @@ test('learn mode adds host-decided Git paths to the writable set and leaves ever
   const gitDirectory = join(common, 'worktrees', 'lane');
   for (const path of [dataDir, checkout, gitDirectory, join(common, 'objects'), join(common, 'refs')])
     mkdirSync(path, { recursive: true });
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmSync(root, removeTreeOptions));
   t.mock.method(mxcRuntime, 'probe', async () => ({
     available: true,
     reason: 'ready',

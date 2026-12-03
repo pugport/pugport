@@ -4,10 +4,11 @@ import { mkdtemp, rm, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createLogFolderHandler } from '../src/electron/log-folder.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 test('log folder handler ignores payload and opens only main-owned logs', async (t) => {
   const directory = await mkdtemp(join(tmpdir(), 'pugport-log-folder-'));
-  t.after(() => rm(directory, { recursive: true, force: true }));
+  t.after(() => rm(directory, removeTreeOptions));
   const opened: string[] = [];
   const handler = createLogFolderHandler(
     directory,
@@ -26,7 +27,7 @@ test('log folder handler ignores payload and opens only main-owned logs', async 
 
 test('log folder handler returns shell and filesystem failures', async (t) => {
   const directory = await mkdtemp(join(tmpdir(), 'pugport-log-folder-'));
-  t.after(() => rm(directory, { recursive: true, force: true }));
+  t.after(() => rm(directory, removeTreeOptions));
   assert.equal(
     await createLogFolderHandler(
       directory,

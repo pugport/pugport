@@ -16,6 +16,7 @@ import {
 } from '../src/server/free-sources.ts';
 import { createPiAdapter } from '../src/server/adapters/pi.ts';
 import { routeOptions } from '../src/ui/RoutePolicyEditor.tsx';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 const target = (id: string) => apiTarget('fixture', 'fixture', apiPreset(id)!, `api-${id}`, id);
 const reply = (body: unknown, status = 200, headers?: HeadersInit) =>
@@ -34,7 +35,7 @@ test('free preset defaults, labels, and policy options preserve the paid catalog
 
 test('Ollama tags create isolated zero-cost models; hosted settings disable retry and contain no key', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'pugport-free-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  t.after(() => rmSync(dir, removeTreeOptions));
   const local = { ...target('ollama'), agentDir: dir };
   const result = await probeFreeSource(local, undefined, (async (url, init) => {
     assert.equal(url, 'http://127.0.0.1:11434/api/tags');
@@ -206,7 +207,7 @@ test('Retry-After accepts seconds and HTTP dates without exposing the original d
 
 test('enabled keyless discovery probes before the injected Pi transport and writes its model config', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'pugport-free-pi-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  t.after(() => rmSync(dir, removeTreeOptions));
   const child = Object.assign(new EventEmitter(), {
     stdin: new PassThrough(),
     stdout: new PassThrough(),

@@ -20,6 +20,7 @@ import {
   type Schedule,
 } from '../src/electron/account.ts';
 import type { AccountMainMessage } from '../src/shared/account-ui.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 const config = { url: 'https://synthetic.invalid', publishableKey: 'sb_publishable_synthetic' };
 const token = (refresh = 'synthetic-refresh') => ({
@@ -208,7 +209,7 @@ test('safeStorage encrypted round trip uses a private file; unavailable encrypti
     assert.equal((await memory.load())?.refreshToken, 'secret');
     await assert.rejects(stat(join(directory, 'memory')), { code: 'ENOENT' });
   } finally {
-    await rm(directory, { recursive: true, force: true });
+    await rm(directory, removeTreeOptions);
   }
 });
 
@@ -365,7 +366,7 @@ test('cancel during async encryption clears the queued token write and cannot ha
     );
     assert.equal(h.auth.state.phase, 'signed-out');
   } finally {
-    await rm(directory, { recursive: true, force: true });
+    await rm(directory, removeTreeOptions);
   }
 });
 
@@ -510,7 +511,7 @@ test('safeStorage uses async APIs, including Electron decryption result objects'
     assert.equal(unsafe.memoryOnly, true);
     await assert.rejects(stat(join(directory, 'unsafe')), { code: 'ENOENT' });
   } finally {
-    await rm(directory, { recursive: true, force: true });
+    await rm(directory, removeTreeOptions);
   }
 });
 
@@ -691,7 +692,7 @@ test('without a saved sign-in the OS keyring is never asked', async () => {
     assert.equal(await vault.load(), undefined);
     assert.equal(vault.keyringBusy, false);
   } finally {
-    await rm(directory, { recursive: true, force: true });
+    await rm(directory, removeTreeOptions);
   }
 });
 
@@ -713,6 +714,6 @@ test('an unanswered keyring request is reported until it settles', async () => {
     assert.equal(await loading, undefined);
     assert.equal(vault.keyringBusy, false);
   } finally {
-    await rm(directory, { recursive: true, force: true });
+    await rm(directory, removeTreeOptions);
   }
 });

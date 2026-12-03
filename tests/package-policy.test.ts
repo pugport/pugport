@@ -10,6 +10,7 @@ import {
   packageTarget,
   packageLayout,
 } from '../scripts/package-policy.mjs';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 test('desktop target preserves Windows x64 and selects native Mac architecture', () => {
   assert.deepEqual(packageTarget([], { platform: 'win32', arch: 'arm64' }), { platform: 'win32', arch: 'x64' });
@@ -45,7 +46,7 @@ test('Mac packaging retains matching native modules and rejects other platforms 
 
 test('Mac local components and layout remain inside the standalone app bundle', (t) => {
   const root = mkdtempSync(join(tmpdir(), 'pugport-package-mac-'));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmSync(root, removeTreeOptions));
   const bundle = join(root, 'output', 'PugPort.app');
   mkdirSync(join(bundle, 'Contents'), { recursive: true });
   const source = join(root, '.runtime', 'memory-search');
@@ -129,7 +130,7 @@ test('desktop packaging omits development caches at every dependency depth', () 
 
 test('lightweight packaging never includes already-downloaded models without an explicit opt-in', (t) => {
   const root = mkdtempSync(join(tmpdir(), 'pugport-package-policy-'));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmSync(root, removeTreeOptions));
   const source = join(root, '.runtime', 'memory-search');
   mkdirSync(source, { recursive: true });
   writeFileSync(join(source, 'model.onnx'), 'model');
@@ -145,7 +146,7 @@ test('lightweight packaging never includes already-downloaded models without an 
 
 test('offline packaging rejects interrupted components instead of publishing broken model installations', (t) => {
   const root = mkdtempSync(join(tmpdir(), 'pugport-package-incomplete-'));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmSync(root, removeTreeOptions));
   const model = join(root, '.runtime', 'voice', 'sense-voice', 'model.int8.onnx');
   mkdirSync(dirname(model), { recursive: true });
   writeFileSync(model, 'incomplete');
@@ -162,7 +163,7 @@ test('retired component installers and runtimes never enter new packages', (t) =
   ])
     assert.equal(packageIgnore('/scripts/' + name), true);
   const root = mkdtempSync(join(tmpdir(), 'pugport-package-retired-'));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmSync(root, removeTreeOptions));
   for (const name of ['everything', 'embeddinggemma']) {
     mkdirSync(join(root, '.runtime', name), { recursive: true });
     writeFileSync(join(root, '.runtime', name, 'keep.txt'), 'synthetic leftover');

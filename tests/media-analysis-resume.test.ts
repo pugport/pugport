@@ -10,6 +10,7 @@ import { createHash } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { MediaAnalysisManager, type MediaAnalysisReport } from '../src/server/media-analysis.ts';
 import type { FrameSignature, MediaDecoder } from '../src/server/media-decoder.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 const signature: FrameSignature = { time: 0, hash: '1234567890abcdef', texture: 0, colours: Array(12).fill(0.25) };
 function deferred() {
@@ -31,7 +32,7 @@ async function fixture() {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'pugport-media-resume-')));
   const media = join(root, 'media');
   await mkdir(media);
-  return { root, media, close: () => rm(root, { recursive: true, force: true }) };
+  return { root, media, close: () => rm(root, removeTreeOptions) };
 }
 function state(manager: MediaAnalysisManager) {
   return manager as unknown as { db: DatabaseSync; lastUpdate: Map<string, number> };

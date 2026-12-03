@@ -7,6 +7,7 @@ import { basename, join, resolve, sep } from 'node:path';
 import { AccountHealth } from '../src/server/account-health.ts';
 import { route } from '../src/server/routing.ts';
 import type { RunRecord, RuntimeSnapshot, RuntimeTarget, Settings } from '../src/shared/types.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 const epoch = Date.parse('2026-09-27T12:00:00Z');
 const iso = (offset: number) => new Date(epoch + offset).toISOString();
@@ -671,7 +672,7 @@ test('on-disk health survives a database restart and aliases recover the same fi
     assert.ok(
       absolute.startsWith(resolve(tmpdir()) + sep) && basename(absolute).startsWith('comborunner-health-test-'),
     );
-    rmSync(absolute, { recursive: true, force: true });
+    rmSync(absolute, removeTreeOptions);
   });
   const runtime = target('grok-one', 'f'.repeat(64)),
     alias = target('grok-two', 'f'.repeat(64));

@@ -12,6 +12,7 @@ import {
   readGrokBillingSupplement,
 } from '../src/server/grok-billing-supplement.ts';
 import type { RuntimeTarget } from '../src/shared/types.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 const now = Date.parse('2026-09-27T00:00:00Z');
 const period = { type: 'USAGE_PERIOD_TYPE_WEEKLY', start: '2026-09-25T03:23:56.847Z', end: '2026-10-02T03:23:56.847Z' };
@@ -132,7 +133,7 @@ function fixture(t: TestContext) {
   t.after(() => {
     assert.ok(resolve(directory).startsWith(temporary + sep));
     assert.ok(basename(directory).startsWith('comborunner-grok-billing-'));
-    rmSync(directory, { recursive: true, force: true });
+    rmSync(directory, removeTreeOptions);
   });
   const file = join(directory, 'auth.json');
   const auth = {

@@ -21,6 +21,7 @@ import type {
   PinnedMessageSummary,
   Workflow,
 } from '../src/shared/types.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 const at = '2026-11-04T00:00:00.000Z';
 const answer =
@@ -184,7 +185,7 @@ function fixture() {
       db.close();
       assert.ok(directory.startsWith(realpathSync.native(tmpdir()) + sep));
       assert.ok(basename(directory).startsWith('pugport-pin-summary-'));
-      rmSync(directory, { recursive: true, force: true });
+      rmSync(directory, removeTreeOptions);
     },
   };
 }

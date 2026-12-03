@@ -18,6 +18,7 @@ import {
 } from '../src/electron/channels.ts';
 import { electronModule, fakeSession } from './helpers/electron-harness.ts';
 import { findNode, uiBundle, uiHarness } from './helpers/ui-harness.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 async function desktopNavigation(platform: string) {
   const handlers = new Map<string, (...args: any[]) => unknown>();
@@ -420,7 +421,7 @@ for (const platform of ['win32', 'linux', 'darwin'])
 
 test('quitting during blackout closes the covers without rebuilding them and keeps the restart marker', async (t) => {
   const userData = mkdtempSync(join(tmpdir(), 'pugport-quit-blackout-'));
-  t.after(() => rmSync(userData, { recursive: true, force: true }));
+  t.after(() => rmSync(userData, removeTreeOptions));
   const handlers = new Map<string, (...args: any[]) => unknown>();
   const frame = { url: 'http://127.0.0.1:4317/' };
   const windows: Window[] = [];

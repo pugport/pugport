@@ -8,6 +8,7 @@ import { extensions } from '../../src/server/extensions.ts';
 import type { Controller } from '../../src/server/controller.ts';
 import type { Workspace } from '../../src/server/workspace.ts';
 import type { GitHubConnection } from '../../src/server/github.ts';
+import { removeTreeOptions } from './temp-dir.ts';
 
 export function readBridge(
   t: TestContext,
@@ -18,7 +19,7 @@ export function readBridge(
   const dataDir = mkdtempSync(join(tmpdir(), 'pugport-read-bridge-'));
   t.after(() => {
     if (!dataDir.startsWith(join(tmpdir(), 'pugport-read-bridge-'))) throw new Error('Invalid cleanup path');
-    rmSync(dataDir, { recursive: true, force: true });
+    rmSync(dataDir, removeTreeOptions);
   });
   const events: any[] = [];
   const caller = {

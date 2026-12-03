@@ -25,6 +25,7 @@ import type {
   RuntimeTarget,
   Workflow,
 } from '../src/shared/types.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 const input: MessageInput = {
   content: '解释这个概念',
@@ -95,7 +96,7 @@ function fixture(t: TestContext, mode: 'auto' | 'confirm' = 'auto') {
     assert.ok(
       absolute.startsWith(realpathSync.native(tmpdir()) + sep) && basename(absolute).startsWith('one-for-all-test-'),
     );
-    rmSync(absolute, { recursive: true, force: true });
+    rmSync(absolute, removeTreeOptions);
   });
   return { workspace, controller, directory, calls };
 }

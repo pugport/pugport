@@ -6,10 +6,11 @@ import { EventEmitter } from 'node:events';
 import { test } from 'node:test';
 import { electronModule } from './helpers/electron-harness.ts';
 import { recyclablePaths } from '../src/server/recycle-bin.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 test('repo and worktree projects recycle and organize ordinary files without exempting private data or outside paths', async (t) => {
   const app = realpathSync.native(mkdtempSync(join(tmpdir(), 'pugport-bridge-project-')));
-  t.after(() => rmSync(app, { recursive: true, force: true }));
+  t.after(() => rmSync(app, removeTreeOptions));
   const effects: string[][] = [];
   let projectPath = app;
   const abort = new AbortController();
@@ -181,6 +182,6 @@ test('the direct recycle tool shares protected physical-root guards while ordina
     controller.removeAllListeners();
     assert.equal(dirname(root).toLowerCase(), realpathSync.native(tmpdir()).toLowerCase());
     assert.ok(basename(root).startsWith('comborunner-bridge-recycle-'));
-    rmSync(root, { recursive: true, force: true });
+    rmSync(root, removeTreeOptions);
   }
 });

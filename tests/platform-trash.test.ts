@@ -33,6 +33,7 @@ import {
   trashName,
 } from '../src/server/platform/trash.ts';
 import { fakeFs, fakeHost, recordingRun } from './helpers/fake-host.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 /*
  * Trash on macOS and Linux. Only temporary folders are touched: the Linux Trash is a fake home inside a
@@ -106,7 +107,7 @@ test('Windows scripts encode smart quotes safely and keep operation-specific fai
 
 function scratch(t: TestContext) {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'pugport-trash-')));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmSync(root, removeTreeOptions));
   return root;
 }
 

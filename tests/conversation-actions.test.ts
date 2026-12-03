@@ -14,6 +14,7 @@ import { retrieveLocalMemory } from '../src/server/memory-retrieval.ts';
 import { codexAdapter } from '../src/server/adapters/codex.ts';
 import { quotedContent } from '../src/shared/quotes.ts';
 import type { ConversationMessage, ExecuteContext, MessageInput, RunRecord, Workflow } from '../src/shared/types.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 const input: MessageInput = {
   content: 'Explain the synthetic report.',
@@ -76,7 +77,7 @@ async function fixture(t: TestContext) {
     await controller.close();
     assert.ok(directory.startsWith(realpathSync.native(tmpdir()) + sep));
     assert.ok(basename(directory).startsWith('studio-conversation-actions-'));
-    rmSync(directory, { recursive: true, force: true });
+    rmSync(directory, removeTreeOptions);
     if (oldMemoryDir === undefined) delete process.env.COMBORUNNER_MEMORY_DIR;
     else process.env.COMBORUNNER_MEMORY_DIR = oldMemoryDir;
   });

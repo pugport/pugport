@@ -7,6 +7,7 @@ import { basename, dirname, join } from 'node:path';
 import { AgentBridge } from '../src/server/agent-bridge.ts';
 import type { Controller } from '../src/server/controller.ts';
 import type { Workspace } from '../src/server/workspace.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 test('a disconnected child question releases its suspended execution immediately without cancelling the whole run', async (t) => {
   const directory = realpathSync.native(mkdtempSync(join(tmpdir(), 'pugport-bridge-cancel-')));
@@ -59,7 +60,7 @@ test('a disconnected child question releases its suspended execution immediately
     controller.removeAllListeners();
     assert.equal(dirname(directory).toLowerCase(), realpathSync.native(tmpdir()).toLowerCase());
     assert.ok(basename(directory).startsWith('pugport-bridge-cancel-'));
-    rmSync(directory, { recursive: true, force: true });
+    rmSync(directory, removeTreeOptions);
   });
   const pending = bridge.handle(
     'Bearer fixture',

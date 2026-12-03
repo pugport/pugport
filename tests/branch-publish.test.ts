@@ -13,6 +13,7 @@ import {
   type GitRunner,
 } from '../src/server/branch-publish.ts';
 import { hostGit } from '../src/server/managed-worktrees.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 test('githubRepository accepts only anchored github.com remotes', () => {
   assert.deepEqual(githubRepository('https://github.com/o/r'), { owner: 'o', repo: 'r' });
@@ -47,7 +48,7 @@ async function isolatedRoot(t: TestContext, prefix: string) {
     for (const name of envNames)
       if (previous[name] === undefined) delete process.env[name];
       else process.env[name] = previous[name];
-    await rm(root, { recursive: true, force: true });
+    await rm(root, removeTreeOptions);
   });
   return root;
 }

@@ -4,10 +4,11 @@ import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promis
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { resolveReplyPath, resolveReplyPathCandidates } from '../src/server/app-settings.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 async function fixture(t: { after: (fn: () => Promise<void>) => void }) {
   const directory = await realpath(await mkdtemp(join(tmpdir(), 'pugport-reply-paths-')));
-  t.after(() => rm(directory, { recursive: true, force: true }));
+  t.after(() => rm(directory, removeTreeOptions));
   const project = join(directory, 'project');
   await mkdir(project);
   const file = async (path: string) => {

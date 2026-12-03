@@ -17,6 +17,7 @@ import {
 import { Controller } from '../src/server/controller.ts';
 import { Workspace } from '../src/server/workspace.ts';
 import type { MessageInput, Project, RunInput, Workflow } from '../src/shared/types.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 const base: MessageInput = {
   content: 'Investigate this issue',
@@ -170,7 +171,7 @@ async function fixture(t: TestContext) {
       assert.ok(
         target.startsWith(realpathSync.native(tmpdir()) + sep) && basename(target).startsWith('agent-presets-'),
       );
-      rmSync(target, { recursive: true, force: true });
+      rmSync(target, removeTreeOptions);
     }
     if (prior === undefined) delete process.env.COMBORUNNER_MEMORY_DIR;
     else process.env.COMBORUNNER_MEMORY_DIR = prior;

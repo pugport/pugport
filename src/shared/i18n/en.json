@@ -10267,6 +10267,16 @@
   "限流": "rate limit",
   "临时故障（": "Temporary failure (",
   "秒后在同一执行器重试（第": " s; retrying on the same executor (attempt",
+  "macOS 沙箱无法启动（{0}），没有运行验收命令：{1}。PugPort 不会在沙箱外运行它。": "The macOS sandbox couldn't start ({0}), so the verification command didn't run: {1}. PugPort doesn't run it outside the sandbox.",
+  "macOS 沙箱无法启动（": "The macOS sandbox couldn't start (",
+  "），没有运行验收命令：": "), so the verification command didn't run: ",
+  "。PugPort 不会在沙箱外运行它。": ". PugPort doesn't run it outside the sandbox.",
+  "找不到 {0}": "{0} not found",
+  "无法创建临时文件夹：{0}": "Couldn't create a temporary folder: {0}",
+  "无法创建临时文件夹：": "Couldn't create a temporary folder: ",
+  "macOS 沙箱拒绝写入实时检出中的 {0}：这不是测试失败。验收命令在实时检出里只能读取；请在托管子工作区中运行这项任务，或让命令把输出写到 $TMPDIR。": "The macOS sandbox refused a write to {0} in the live checkout. This isn't a test failure: verification can only read the live checkout. Run this task in a managed child workspace, or have the command write its output to $TMPDIR.",
+  "macOS 沙箱拒绝写入实时检出中的": "The macOS sandbox refused a write in the live checkout to",
+  "：这不是测试失败。验收命令在实时检出里只能读取；请在托管子工作区中运行这项任务，或让命令把输出写到 $TMPDIR。": ". This isn't a test failure: verification can only read the live checkout. Run this task in a managed child workspace, or have the command write its output to $TMPDIR.",
   "导出执行记录": "Export run",
   "已导出执行记录，密钥等敏感信息已隐去：{0}": "Run exported with secrets redacted: {0}"
 }

@@ -13,6 +13,7 @@ import { Workspace } from '../src/server/workspace.ts';
 import { WorkspaceStore } from '../src/server/workspace-store.ts';
 import { conversationActivity } from '../src/ui/queue-utils.ts';
 import type { Conversation, MessageInput, Project, Workflow } from '../src/shared/types.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 function fixture(t: TestContext) {
   const directory = realpathSync.native(mkdtempSync(join(tmpdir(), 'pugport-lane-results-')));
@@ -84,7 +85,7 @@ function fixture(t: TestContext) {
   t.after(async () => {
     await automation.close();
     db.close();
-    rmSync(directory, { recursive: true, force: true });
+    rmSync(directory, removeTreeOptions);
   });
   return {
     directory,

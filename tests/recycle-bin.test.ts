@@ -5,13 +5,14 @@ import { join, parse } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { test } from 'node:test';
 import { recyclablePaths } from '../src/server/recycle-bin.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 test(
   'Windows separators, aliased project ancestors and drive roots finish without spinning',
   { skip: process.platform !== 'win32' },
   (t) => {
     const fixture = realpathSync.native(mkdtempSync(join(tmpdir(), 'pugport-recycle-normalized-')));
-    t.after(() => rmSync(fixture, { recursive: true, force: true }));
+    t.after(() => rmSync(fixture, removeTreeOptions));
     const project = join(fixture, 'physical', 'project');
     const alias = join(fixture, 'alias');
     mkdirSync(project, { recursive: true });
@@ -46,7 +47,7 @@ test(
 
 test('Git ancestors stay protected even when recycling from inside .git', async (t) => {
   const repo = realpathSync.native(mkdtempSync(join(tmpdir(), 'pugport-recycle-git-')));
-  t.after(() => rmSync(repo, { recursive: true, force: true }));
+  t.after(() => rmSync(repo, removeTreeOptions));
   const objects = join(repo, '.git', 'objects');
   mkdirSync(objects, { recursive: true });
   const checked = await recyclablePaths(join(repo, '.git'), [objects]);
@@ -58,7 +59,7 @@ test('Git ancestors stay protected even when recycling from inside .git', async 
 
 test('an account login folder below .data is eligible relative to its accounts root', async (t) => {
   const fixture = realpathSync.native(mkdtempSync(join(tmpdir(), 'pugport-recycle-account-')));
-  t.after(() => rmSync(fixture, { recursive: true, force: true }));
+  t.after(() => rmSync(fixture, removeTreeOptions));
   const accounts = join(fixture, '.data', 'accounts');
   const account = join(accounts, 'synthetic-id');
   mkdirSync(account, { recursive: true });
@@ -70,7 +71,7 @@ test('an account login folder below .data is eligible relative to its accounts r
 
 test('a dot-prefixed folder remains inside the project while actual parent paths remain blocked', async (t) => {
   const fixture = realpathSync.native(mkdtempSync(join(tmpdir(), 'pugport-recycle-boundary-')));
-  t.after(() => rmSync(fixture, { recursive: true, force: true }));
+  t.after(() => rmSync(fixture, removeTreeOptions));
   const project = join(fixture, 'project');
   const ordinary = join(project, '..archive', 'ordinary.txt');
   const outside = join(fixture, 'outside.txt');
@@ -88,7 +89,7 @@ test('a dot-prefixed folder remains inside the project while actual parent paths
 
 test('selecting a leaf directory link never resolves into recycling its unnamed target', async (t) => {
   const fixture = realpathSync.native(mkdtempSync(join(tmpdir(), 'pugport-recycle-link-')));
-  t.after(() => rmSync(fixture, { recursive: true, force: true }));
+  t.after(() => rmSync(fixture, removeTreeOptions));
   const target = join(fixture, 'keep-contents');
   const leaf = join(fixture, 'shortcut');
   mkdirSync(target);
@@ -114,7 +115,7 @@ test('selecting a leaf directory link never resolves into recycling its unnamed 
 
 test('repo and worktree files are eligible while protected children are refused', async (t) => {
   const app = realpathSync.native(mkdtempSync(join(tmpdir(), 'pugport-recycle-project-')));
-  t.after(() => rmSync(app, { recursive: true, force: true }));
+  t.after(() => rmSync(app, removeTreeOptions));
   const worktree = join(app, '.claude', 'worktrees', 'x');
   mkdirSync(worktree, { recursive: true });
   for (const project of [app, worktree]) {

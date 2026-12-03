@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { createPiAdapter } from '../src/server/adapters/pi.ts';
 import { apiBudgetPolicy } from '../src/server/api-budget.ts';
 import type { ExecuteContext, RunEvent } from '../src/shared/types.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 const png = Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), Buffer.alloc(32)]);
 const response = (usage = true) =>
@@ -19,7 +20,7 @@ const response = (usage = true) =>
 
 async function setup(t: import('node:test').TestContext, fetch: typeof globalThis.fetch) {
   const directory = await mkdtemp(join(tmpdir(), 'pugport-image-batch-'));
-  t.after(() => rm(directory, { recursive: true, force: true }));
+  t.after(() => rm(directory, removeTreeOptions));
   const events: RunEvent[] = [];
   const ctx: ExecuteContext = {
     target: {

@@ -8,11 +8,12 @@ import test from 'node:test';
 import { HandoffTracker } from '../src/server/handoff-tracker.ts';
 import type { Project, RunRecord, Workflow } from '../src/shared/types.ts';
 import type { WorkspaceStore } from '../src/server/workspace-store.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 test('host handoff metadata skips every git process when commands are prohibited', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'pugport-handoff-policy-'));
   await mkdir(join(root, '.git'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  t.after(() => rm(root, removeTreeOptions));
   let calls = 0;
   // The ordinary path proves interception works, without starting an actual git process.
   t.mock.method(childProcess, 'execFile', () => {

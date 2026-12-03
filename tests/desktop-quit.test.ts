@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { electronModule } from './helpers/electron-harness.ts';
 import { nextTurn } from './helpers/ui-harness.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 async function fixture(options: { quit?: boolean; lock?: boolean; root?: string; env?: NodeJS.ProcessEnv } = {}) {
   const calls: unknown[][] = [];
@@ -113,7 +114,7 @@ test('running app routes scripted quit by additionalData only, without showing o
 
 test('bad data location shows one translated native error then exits 1 before backend or window creation', async (t) => {
   const root = mkdtempSync(join(tmpdir(), 'pugport-desktop-data-error-'));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmSync(root, removeTreeOptions));
   const target = join(root, 'explicit-stub');
   mkdirSync(target);
   writeFileSync(join(target, 'data-location.json'), '{');
@@ -143,7 +144,7 @@ test('bad data location shows one translated native error then exits 1 before ba
 
 test('stale environment override shows the variable and moved destination in the native error', async (t) => {
   const root = mkdtempSync(join(tmpdir(), 'pugport-desktop-stale-env-'));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmSync(root, removeTreeOptions));
   const stub = join(root, 'explicit-stub');
   mkdirSync(stub);
   const target = join(root, 'relocated');

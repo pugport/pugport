@@ -12,10 +12,11 @@ import {
   uiBootstrap,
   uiCompatibility,
 } from '../scripts/ui-release.mjs';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 async function fixture(t: TestContext) {
   const root = await mkdtemp(join(tmpdir(), 'pugport-ui-build-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  t.after(() => rm(root, removeTreeOptions));
   for (const path of [
     'src/server/main.ts',
     'src/electron/main.ts',

@@ -9,6 +9,7 @@ import { createKeepAwake } from '../src/electron/keep-awake.ts';
 import { electronModule } from './helpers/electron-harness.ts';
 import { nextTurn } from './helpers/ui-harness.ts';
 import type { SystemResources } from '../src/electron/system-monitor.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -705,7 +706,7 @@ test('tray menu has only the requested entries, combined status and optional bla
 for (const persistent of [false, true]) {
   test('manual keep awake reasons and startup state: ' + (persistent ? 'file' : 'memory'), async (t) => {
     const directory = mkdtempSync(join(tmpdir(), 'pugport-tray-power-'));
-    t.after(() => rmSync(directory, { recursive: true, force: true }));
+    t.after(() => rmSync(directory, removeTreeOptions));
     const file = join(directory, 'power-state.json');
     writeFileSync(file, JSON.stringify({ keepAwake: false, blackout: true }));
     let memory = { keepAwake: false, blackout: true };

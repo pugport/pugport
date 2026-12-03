@@ -14,6 +14,7 @@ import { SettingsShell } from '../src/ui/SettingsShell.tsx';
 import type { AccountView } from '../src/shared/account-ui.ts';
 import type { AppState } from '../src/shared/types.ts';
 import { electronArgs } from './helpers/electron-app.cjs';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 // Static markup exercises the real components and CSS, but deliberately does not claim hydration or click coverage.
 test(
@@ -26,7 +27,7 @@ test(
       assert.ok(
         absolute.startsWith(resolve(tmpdir()) + sep) && basename(absolute).startsWith('pugport-account-visual-'),
       );
-      await rm(absolute, { recursive: true, force: true });
+      await rm(absolute, removeTreeOptions);
     });
     const screenshots = resolve('artifacts/account-sync/screenshots');
     await mkdir(screenshots, { recursive: true });

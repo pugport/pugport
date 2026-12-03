@@ -4,12 +4,13 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { findFiles, readDocument, searchText, localToolStatus } from '../src/server/local-tools.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 const root = resolve(import.meta.dirname, '..');
 
 function fixture(t: { after: (fn: () => void) => void }) {
   const directory = realpathSync.native(mkdtempSync(join(tmpdir(), 'local-tools-test-')));
-  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  t.after(() => rmSync(directory, removeTreeOptions));
   mkdirSync(join(directory, 'docs'));
   writeFileSync(join(directory, 'docs', '季度报告.md'), '# Q3\n营收增长 12%\n');
   writeFileSync(join(directory, 'docs', 'notes.txt'), 'nothing here\n');

@@ -6,6 +6,7 @@ import { basename, join, resolve, sep } from 'node:path';
 import { findFiles, readDocument, searchText } from '../src/server/local-tools.ts';
 import { findDuplicates, organizeFiles, summarizeFolder, undoOrganize } from '../src/server/file-manager.ts';
 import { startToolStep, traceToolStep, type ToolStep } from '../src/shared/tool-steps.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 function fixture(t: TestContext) {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'tool-steps-test-')));
@@ -23,7 +24,7 @@ function fixture(t: TestContext) {
     assert.ok(
       target.startsWith(realpathSync.native(tmpdir()) + sep) && basename(target).startsWith('tool-steps-test-'),
     );
-    rmSync(target, { recursive: true, force: true });
+    rmSync(target, removeTreeOptions);
     if (previous === undefined) delete process.env.COMBORUNNER_FILE_MOVES_DIR;
     else process.env.COMBORUNNER_FILE_MOVES_DIR = previous;
   });

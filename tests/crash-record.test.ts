@@ -4,10 +4,11 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createCrashRecord, shouldRecordCrash } from '../src/electron/crash-record.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 function fixture(t: test.TestContext) {
   const directory = mkdtempSync(join(tmpdir(), 'pugport-crash-'));
-  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  t.after(() => rmSync(directory, removeTreeOptions));
   return { directory, store: createCrashRecord(directory) };
 }
 test('crash record persists across repeated reads until cleared and keeps new events independent', (t) => {

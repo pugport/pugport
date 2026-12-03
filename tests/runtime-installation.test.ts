@@ -10,6 +10,7 @@ import { downloadVerifiedFile, validateArchiveEntries, validateArchiveTypes } fr
 import { runtimeDirectories, runtimeRoot } from '../scripts/runtime-paths.mjs';
 import { ToolInstallations } from '../src/server/tool-installations.ts';
 import { runToolInstaller } from '../src/server/tool-installer.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 const scratch = () => mkdtempSync(join(tmpdir(), 'pugport-installer-'));
 const hash = (text: string) => createHash('sha256').update(text).digest('hex');
@@ -29,7 +30,7 @@ test('packaged downloads live outside the program folder while legacy model loca
 
 test('failed or interrupted downloads never publish a model; verified retries replace corrupt files', async (t) => {
   const root = scratch();
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmSync(root, removeTreeOptions));
   const target = join(root, 'model.onnx');
   const broken = (async () =>
     new Response(
@@ -74,7 +75,7 @@ test('component archives reject absolute paths, traversal and Windows separators
 
 test('safe archive validation accepts the platform tar listing and preserves selected filenames', (t) => {
   const root = scratch();
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmSync(root, removeTreeOptions));
   const source = join(root, 'voice');
   mkdirSync(source);
   writeFileSync(join(source, 'model.onnx'), 'model');
@@ -93,7 +94,7 @@ test('safe archive validation accepts the platform tar listing and preserves sel
 
 test('corrupt installation history is preserved without preventing app startup', (t) => {
   const root = scratch();
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmSync(root, removeTreeOptions));
   writeFileSync(join(root, 'tool-installations.json'), '{broken');
   const manager = new ToolInstallations(root, root, async () => 'Installed');
   assert.deepEqual(manager.list(), []);
@@ -103,7 +104,7 @@ test('corrupt installation history is preserved without preventing app startup',
 
 test('removed component records are ignored while voice history is kept without a corrupt rename', (t) => {
   const root = scratch();
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmSync(root, removeTreeOptions));
   const file = join(root, 'tool-installations.json');
   const now = '2026-10-14T00:00:00.000Z';
   const jobs = ['everything', 'embeddinggemma', 'voice'].map((tool) => ({
@@ -128,7 +129,7 @@ test('removed component records are ignored while voice history is kept without 
 
 test('failed status writes do not leave phantom running jobs or stop app shutdown', async (t) => {
   const root = scratch();
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmSync(root, removeTreeOptions));
   let runs = 0;
   const manager = new ToolInstallations(root, root, async (_tool, progress) => {
     runs++;
@@ -149,7 +150,7 @@ test('failed status writes do not leave phantom running jobs or stop app shutdow
 
 test('installation jobs survive reloads, share one running task, and a retry gets a new attempt', async (t) => {
   const root = scratch();
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmSync(root, removeTreeOptions));
   let runs = 0;
   let finish!: () => void;
   const manager = new ToolInstallations(root, root, async (_tool, progress) => {
@@ -177,7 +178,7 @@ test('installation jobs survive reloads, share one running task, and a retry get
 
 test('real fixture installer process is single-flight and zero exit without files is not success', async (t) => {
   const root = scratch();
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmSync(root, removeTreeOptions));
   mkdirSync(join(root, 'scripts'));
   writeFileSync(
     join(root, 'scripts', 'setup-voice.mjs'),
@@ -194,7 +195,7 @@ test('real fixture installer process is single-flight and zero exit without file
 
 test('MarkItDown installer locks every package to wheel SHA-256 digests and aborts on hash mismatch', async (t) => {
   const root = scratch();
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmSync(root, removeTreeOptions));
   const { cleanPipEnv, installMarkitdown, markitdownPipArguments, markitdownRequirements } = (await import(
     pathToFileURL(join(import.meta.dirname, '..', 'scripts', 'setup-markitdown.mjs')).href
   )) as {

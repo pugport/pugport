@@ -26,6 +26,7 @@ import { memoryModelDirectory, scheduleMemoryIndexing, stopMemoryIndexing } from
 import { markitdown, markitdownInUse, readDocument } from '../src/server/local-tools.ts';
 import { currentHost } from '../src/server/platform/host.ts';
 import type { WorkspaceStore } from '../src/server/workspace-store.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 const files: Record<InstallableToolId, string[]> = {
   voice: ['sense-voice/model.int8.onnx', 'sense-voice/tokens.txt'],
@@ -61,7 +62,7 @@ function fixture(t: TestContext, runner?: ConstructorParameters<typeof ToolInsta
     if (previous === undefined) delete process.env.PUGPORT_RUNTIME_DIR;
     else process.env.PUGPORT_RUNTIME_DIR = previous;
     insideTemp(base);
-    fs.rmSync(base, { recursive: true, force: true });
+    fs.rmSync(base, removeTreeOptions);
   });
   return { base, appRoot, runtime, manager };
 }
