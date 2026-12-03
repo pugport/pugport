@@ -22,6 +22,7 @@ import {
   nativeAccountCursorLogin,
   nativeAccountEnvironment,
   nativeAccountFingerprint,
+  withoutOtherServiceKeys,
 } from '../src/server/native-accounts.ts';
 import { claudeAccountFingerprint, claudeAdapter } from '../src/server/adapters/claude.ts';
 import { createCursorAdapter, cursorAccountFingerprint, cursorAdapter } from '../src/server/adapters/cursor.ts';
@@ -139,7 +140,12 @@ test('Claude accounts get distinct empty folders, no extra arguments and only th
     CLAUDE_CONFIG_DIR: first.accountHome,
   });
   assert.deepEqual(source, before);
-  assert.deepEqual(nativeAccountEnvironment(claudeBase, source), before, 'the existing Claude login is unchanged');
+  const { CURSOR_API_KEY: _cursorKey, OPENAI_API_KEY: _openAiKey, ...claudeOnly } = before;
+  assert.deepEqual(
+    nativeAccountEnvironment(claudeBase, source),
+    claudeOnly,
+    "the existing Claude login is unchanged apart from other services' keys",
+  );
   assert.throws(
     () => nativeAccountEnvironment({ ...first, id: `codex-account-${first.accountId}` }, source),
     /目录无效/,
@@ -259,8 +265,9 @@ test('the automatic native Claude entry uses its saved login without inherited A
   const before = { ...source };
   const env = nativeAccountEnvironment(target, source);
   for (const key of Object.keys(overrides)) assert.equal(env[key], undefined, key);
-  for (const key of ['CLAUDE_CONFIG_DIR', 'CLAUDE_CODE_GIT_BASH_PATH', 'ANTHROPIC_MODEL', 'OPENAI_API_KEY'])
+  for (const key of ['CLAUDE_CONFIG_DIR', 'CLAUDE_CODE_GIT_BASH_PATH', 'ANTHROPIC_MODEL'])
     assert.equal(env[key], source[key as keyof typeof source], key);
+  assert.equal(env.OPENAI_API_KEY, undefined, "another service's key never reaches Claude Code");
   assert.deepEqual(source, before, 'the parent process environment is never changed');
 
   // Verify the actual process path used by both discovery and execution; only booleans leave the fixture.
@@ -276,7 +283,15 @@ test('the automatic native Claude entry uses its saved login without inherited A
     { ...target, args: ['custom-launcher'] },
     { ...target, provider: 'grok' as const, id: 'grok-native' },
   ])
-    assert.deepEqual(nativeAccountEnvironment(custom, source), before, 'custom authentication remains explicit');
+    assert.deepEqual(
+      nativeAccountEnvironment(custom, source),
+      withoutOtherServiceKeys(custom.provider, { ...before }),
+      'custom authentication remains explicit',
+    );
+  const grok = nativeAccountEnvironment({ ...target, provider: 'grok', id: 'grok-native' }, source);
+  for (const key of ['ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN'])
+    assert.equal(grok[key], undefined, `Grok never gets Claude's ${key}`);
+  assert.equal(grok.anthropic_base_url, overrides.anthropic_base_url);
 });
 
 test(
@@ -314,7 +329,12 @@ test(
       APPDATA: join(target.accountHome!, 'AppData', 'Roaming'),
     });
     assert.deepEqual(source, before);
-    assert.deepEqual(nativeAccountEnvironment(cursorBase, source), before, 'the existing Cursor login is unchanged');
+    const { ANTHROPIC_API_KEY: _anthropicKey, ...cursorOnly } = before;
+    assert.deepEqual(
+      nativeAccountEnvironment(cursorBase, source),
+      cursorOnly,
+      "the existing Cursor login is unchanged apart from other services' keys",
+    );
     assert.equal(
       nativeAccountCursorLogin(target),
       join(target.accountHome!, 'AppData', 'Roaming', 'Cursor', 'auth.json'),
