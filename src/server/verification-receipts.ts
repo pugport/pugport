@@ -7,6 +7,7 @@ import { setImmediate as nextTurn } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import type { RunRecord, RuntimeTarget } from '../shared/types.ts';
 import type { VerificationEvidenceReceipt } from '../shared/run-evidence.ts';
+import { verificationSandbox } from './platform/verification-sandbox.ts';
 
 type Result = NonNullable<RunRecord['verification']>;
 type Snapshot = {
@@ -26,6 +27,8 @@ export type VerificationRequest = {
   authorizationScope: string;
   approved: () => boolean;
   signal: AbortSignal;
+  /** Whether the task may use the network; a sandboxed check gets it only then. */
+  network?: boolean;
 };
 
 // Dependency/runtime payloads are covered by compiler reads and executable identities, including managed junctions.
@@ -280,6 +283,11 @@ export async function verificationSnapshot(
   }
 }
 
+const sandboxScope = (request: VerificationRequest) => {
+  const sandbox = verificationSandbox(request.network === true);
+  return sandbox ? { sandbox } : {};
+};
+
 type Entry = {
   snapshot: Snapshot;
   abort: AbortController;
@@ -341,6 +349,7 @@ export class VerificationReceipts {
       environment: request.environment,
       permissionMode: request.permissionMode,
       command: request.command,
+      ...sandboxScope(request),
     };
     const receipt = (
       result: Result,
@@ -518,6 +527,7 @@ export class VerificationReceipts {
           environment: request.environment,
           permissionMode: request.permissionMode,
           command: request.command,
+          ...sandboxScope(request),
         },
       },
     };

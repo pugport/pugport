@@ -268,6 +268,7 @@ import {
 } from './member-allocation.ts';
 import { createMachineReader, machineSampleMs } from './platform/machine-load.ts';
 import { capabilities } from './platform/host.ts';
+import { prepareVerificationLaunch, type PreparedVerification } from './platform/verification-sandbox.ts';
 
 const defaults = (root: string): Settings => ({
   externalCallers: {},
@@ -621,7 +622,7 @@ export class Controller extends EventEmitter {
     }
   }
   private readonly verificationReceipts = new VerificationReceipts((request, signal) =>
-    this.executeVerification(request.command, request.cwd, signal, request.environment),
+    this.executeVerification(request.command, request.cwd, signal, request.environment, request.network === true),
   );
   private verificationLine: Promise<void> = Promise.resolve();
   private verifications = 0;
@@ -6951,6 +6952,7 @@ export class Controller extends EventEmitter {
         signal,
         environment,
         permissionMode: input?.permissionMode ?? 'read-only',
+        network: !!input && runNetworkAllowed(input),
         authorizationScope: JSON.stringify({
           permissionMode: input?.permissionMode,
           permissionOrigin: input?.permissionOrigin,
@@ -6973,21 +6975,35 @@ export class Controller extends EventEmitter {
     cwd: string,
     signal: AbortSignal,
     environment: RuntimeTarget['environment'],
+    network: boolean,
   ): Promise<NonNullable<RunRecord['verification']>> {
-    const windows = environment === 'native' && process.platform === 'win32';
+    let launch: PreparedVerification;
+    try {
+      launch = await prepareVerificationLaunch(command, {
+        cwd,
+        projectPath: cwd,
+        network,
+        native: environment === 'native',
+      });
+    } catch (error) {
+      return { command, status: 'failed', exitCode: null, output: (error as Error).message };
+    }
     const target: RuntimeTarget = {
       id: 'verify',
       provider: 'codex',
       label: '验收',
       enabled: true,
       environment,
-      command: windows ? 'powershell.exe' : '/bin/sh',
+      command: launch.file,
     };
-    const child = await spawnTarget(
-      target,
-      windows ? ['-NoProfile', '-NonInteractive', '-Command', command] : ['-c', command],
-      { cwd, signal },
-    );
+    const child = await spawnTarget(target, launch.args, {
+      cwd,
+      signal,
+      ...(launch.tempDir ? { runTemp: launch.tempDir } : {}),
+    }).catch((error: unknown) => {
+      launch.dispose();
+      throw error;
+    });
     let output = '';
     const collect = (chunk: Buffer) => {
       output = (output + chunk.toString('utf8')).slice(-30000);
@@ -7020,6 +7036,7 @@ export class Controller extends EventEmitter {
       clearTimeout(timeout);
       signal.removeEventListener('abort', stop);
       await terminateProcess(child);
+      launch.dispose();
     }
   }
   async handoff(

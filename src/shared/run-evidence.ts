@@ -1,5 +1,8 @@
 import type { RunRecord, RuntimeTarget } from './types.ts';
 
+/** The host runs the check only inside this sandbox; a receipt without one ran unsandboxed. */
+export type VerificationSandbox = { kind: 'macos-seatbelt'; network: boolean };
+
 export type VerificationEvidenceReceipt = {
   id: string;
   source: 'host-verification';
@@ -14,6 +17,7 @@ export type VerificationEvidenceReceipt = {
     environment: RuntimeTarget['environment'];
     permissionMode: 'read-only' | 'workspace-write';
     command: string;
+    sandbox?: VerificationSandbox;
   };
 };
 
