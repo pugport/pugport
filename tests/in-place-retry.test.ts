@@ -89,6 +89,8 @@ test('backoff doubles with jitter, honours Retry-After and never exceeds the cap
 });
 
 const identity = { name: 'Fixture', email: 'fixture@example.test' };
+const gitOk = async (cwd: string, args: string[]) =>
+  assert.equal((await hostGit(cwd, args, { identity })).code, 0, `git ${args.join(' ')}`);
 
 async function fixture(t: TestContext, { git = false } = {}) {
   const directory = realpathSync.native(mkdtempSync(join(tmpdir(), 'pugport-in-place-retry-')));
@@ -158,10 +160,10 @@ async function fixture(t: TestContext, { git = false } = {}) {
   });
   const project = git ? join(directory, 'project') : directory;
   if (git) {
-    await hostGit(directory, ['init', '-q', project]);
+    await gitOk(directory, ['init', '-q', project]);
     await writeFile(join(project, 'tracked.txt'), 'original\n');
-    await hostGit(project, ['add', 'tracked.txt']);
-    await hostGit(project, ['commit', '-q', '-m', 'Synthetic base'], { identity });
+    await gitOk(project, ['add', 'tracked.txt']);
+    await gitOk(project, ['commit', '-q', '-m', 'Synthetic base']);
   }
   const permissionMode = git ? 'workspace-write' : 'read-only';
   const input: RunInput = {
@@ -379,7 +381,7 @@ for (const [label, change] of [
     'commits, moving HEAD',
     async (project: string) => {
       await writeFile(join(project, 'tracked.txt'), 'committed\n');
-      await hostGit(project, ['commit', '-q', '-am', 'Synthetic executor commit'], { identity });
+      await gitOk(project, ['commit', '-q', '-am', 'Synthetic executor commit']);
     },
   ],
 ] as const)
