@@ -636,17 +636,19 @@ const windowMs = (window: QuotaWindow, provider: Provider) => {
 };
 const paceTolerance = 0.2;
 /**
- * Reset times this close count as the same moment. Codex and Claude report resets to the second; Grok and the web
- * usage pages say "resets in N minutes", which PugPort adds to its own clock on every read, so one window's reset
- * moves by up to a minute between refreshes. A finer comparison lets that jitter override the configured preference.
+ * Width of a reset band (see `resetTieBands`). Codex and Claude report resets to the second; Grok and the web usage
+ * pages say "resets in N minutes", which PugPort adds to its own clock on every read, so one window's reset moves by
+ * up to a minute between refreshes. Comparing to the millisecond lets that jitter override the configured preference.
  */
 export const resetTieMs = 60_000;
 
 /**
- * Rank reset times so those within `resetTieMs` share a rank. Each band starts at its earliest reset and holds every
- * reset up to `resetTieMs` after it, so the ranks are fixed per value and the comparison stays transitive (pairwise
- * "close enough" ties could chain into a cycle). Resets further apart than `resetTieMs` always rank apart, earlier
- * first. `undefined` (no reset opportunity) gets no rank.
+ * Rank reset times in bands of `resetTieMs`. The first band starts at the earliest reset in `resets` and holds every
+ * reset up to `resetTieMs` after it; the next band starts at the first reset past that, and so on. Resets in one band
+ * share a rank (a tie). Resets more than `resetTieMs` apart always rank apart, earlier first. Two close resets on
+ * either side of a band edge still rank apart, and where the edges fall depends on every reset in the list, so this
+ * greatly reduces jitter flips but does not remove them. Anchored bands keep the comparison transitive (pairwise
+ * "close enough" ties could chain into a cycle). `undefined` (no reset opportunity) gets no rank.
  */
 export function resetTieBands(resets: readonly (number | undefined)[]): (number | undefined)[] {
   const order = resets
@@ -2225,8 +2227,8 @@ function routeOnce(
     group.push(candidate);
     byProvider.set(platform, group);
   }
-  // Reset times within `resetTieMs` of each other are one moment (see `resetTieBands`), so the next criterion and
-  // finally the configured preference decide between them. Bands come from the list being sorted.
+  // Reset times in one band (see `resetTieBands`) tie, so the next criterion and finally the configured preference
+  // decide between them. Bands come from the whole list being sorted, starting at its earliest reset.
   const resetBands = (list: readonly Candidate[]) => {
     const bands = resetTieBands(list.map((c) => c.resetOpportunity));
     return new Map(list.map((c, index) => [c, bands[index]]));
