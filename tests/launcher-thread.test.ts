@@ -646,3 +646,80 @@ test('one bad call on the launcher thread fails only that call, and the thread k
   relay({ op: 'kill', id: 1, signal: 'SIGKILL' });
   await next('close');
 });
+
+// libuv creates a child's pipe ends inheritable and CreateProcess hands every inheritable handle to the new child, so
+// two launcher threads creating processes at the same moment give each child the other's pipe ends: a short child's
+// 'close' then waits for the unrelated long-lived child that inherited its output. The creation lock (spawn-lock.ts)
+// keeps one creation at a time across the threads and the calling thread's own direct launches.
+const LONG_CHILD_MS = 60_000;
+const CLOSE_BOUND_MS = 3_000;
+const WAVE_WAIT_MS = 15_000;
+
+function concurrentCreationProbe(serialized: boolean) {
+  return `
+    import { launcherThreadSpawn, useLauncherThread, closeLauncherThread } from ${JSON.stringify(launcherModule)};
+    import { spawnSync } from ${JSON.stringify(new URL('../src/server/platform/test-process.ts', import.meta.url).href)};
+    import { spawnLockWaits } from ${JSON.stringify(new URL('../src/server/platform/spawn-lock.ts', import.meta.url).href)};
+    useLauncherThread({ platform: 'win32' }, { serializeCreation: ${serialized} });
+    const launch = launcherThreadSpawn();
+    const node = process.execPath;
+    const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+    const start = (code) => {
+      const child = launch(node, ['-e', code], { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+      child.stdout.resume();
+      child.stderr.resume();
+      return child;
+    };
+    const longs = [];
+    // From each short child's exit to its 'close': how long its pipes stayed open after it ended (-1: never).
+    const closeMs = [];
+    let syncMs = 0;
+    for (let wave = 0; wave < 3; wave++) {
+      // Four long-lived and four short children asked for at once, each created on a launcher thread of its own.
+      const shorts = [];
+      for (let index = 0; index < 4; index++) {
+        longs.push(start('setTimeout(() => {}, ${LONG_CHILD_MS})'));
+        shorts.push(start(''));
+      }
+      const closed = shorts.map((child) => new Promise((resolve) => {
+        let exitedAt;
+        child.once('exit', () => (exitedAt = performance.now()));
+        child.once('close', () => resolve(performance.now() - (exitedAt ?? performance.now())));
+      }));
+      // A synchronous launch on this (the HTTP) thread meanwhile, as stopOrphan's taskkill is.
+      await sleep(50);
+      const syncAt = performance.now();
+      spawnSync(node, ['-e', ''], { stdio: 'pipe', windowsHide: true, timeout: ${LONG_CHILD_MS} });
+      syncMs = Math.max(syncMs, performance.now() - syncAt);
+      const late = sleep(${WAVE_WAIT_MS}).then(() => -1);
+      for (const ms of await Promise.all(closed.map((done) => Promise.race([done, late])))) closeMs.push(Math.round(ms));
+    }
+    for (const child of longs) child.kill('SIGKILL');
+    await closeLauncherThread();
+    process.stdout.write(JSON.stringify({ closeMs, syncMs: Math.round(syncMs), mainThreadWaits: spawnLockWaits() }));
+  `;
+}
+
+test(
+  'children created at the same moment on several launcher threads do not hold each other open',
+  {
+    timeout: 180_000,
+    skip: process.platform !== 'win32' && 'the inherited-handle race and its lock exist on Windows only',
+  },
+  async (t) => {
+    const result = await isolated(concurrentCreationProbe(true), [], 150_000);
+    const closeMs = result.closeMs as number[];
+    // The time the backend's thread spent waiting for the lock while the launcher threads were creating processes.
+    const waits = result.mainThreadWaits as { count: number; totalMs: number; longestMs: number };
+    // A lost holder is the only way to wait STALE_MS; one creation is far shorter.
+    assert.ok(waits.longestMs < 10_000, `backend thread waited ${waits.longestMs} ms for the creation lock`);
+    t.diagnostic(JSON.stringify(result));
+    assert.equal(closeMs.length, 12);
+    assert.deepEqual(
+      closeMs.filter((ms) => ms < 0 || ms >= CLOSE_BOUND_MS),
+      [],
+      `short children closed after ${JSON.stringify(closeMs)} ms`,
+    );
+    assert.ok((result.syncMs as number) < CLOSE_BOUND_MS, `synchronous launch took ${result.syncMs} ms`);
+  },
+);

@@ -1,5 +1,6 @@
 import * as childProcess from 'node:child_process';
 import { promisify } from 'node:util';
+import { withSpawnLock } from './spawn-lock.ts';
 import { assertTestProcess, testProcessArgs, testProcessEnv, underTest, UnderTestError } from './under-test.ts';
 
 export type * from 'node:child_process';
@@ -58,7 +59,8 @@ function guarded<T extends (...args: never[]) => unknown>(
     const args = check ? guardLaunchArguments(input) : input;
     // A test double that replaced the runner gets the call, as before.
     const routed = route && router && target === original ? router[route](args) : undefined;
-    return routed ?? Reflect.apply(target, childProcess, args);
+    // Windows, while launcher threads run: one creation at a time across threads (spawn-lock.ts).
+    return routed ?? withSpawnLock(() => Reflect.apply(target, childProcess, args));
   };
   // Look up runners when called so existing injected test doubles remain visible.
   const wrapper = ((...args: unknown[]) => {
@@ -115,7 +117,7 @@ export const fork = childProcess.ChildProcess
           const execPath = assertTestProcess(settings.execPath ?? process.execPath, [], false, settings.env);
           args[index] = { ...settings, execPath, env: testProcessEnv(execPath, settings.env) };
         }
-        return router?.fork(args) ?? Reflect.apply(target, childProcess, args);
+        return router?.fork(args) ?? withSpawnLock(() => Reflect.apply(target, childProcess, args));
       },
     })
   : childProcess.fork;
