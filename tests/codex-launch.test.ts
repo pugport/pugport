@@ -62,9 +62,10 @@ test('Codex runs never inherit OpenAI key variables, so image generation stays o
   assert.equal(source.OPENAI_API_KEY, 'sk-synthetic', 'the caller environment is not changed');
   // The CLI's own saved login (no PugPort account) drops them at spawn time too; isolated accounts already did.
   for (const key of Object.keys(keys)) assert.equal(nativeAccountEnvironment(target, source)[key], undefined, key);
-  // Other providers are unaffected by this rule.
+  // Other CLIs never get OpenAI's keys either (see withoutOtherServiceKeys); its other settings pass through.
   const claude = nativeAccountEnvironment({ ...target, id: 'claude-fixture', provider: 'claude' }, source);
-  assert.equal(claude.OPENAI_API_KEY, 'sk-synthetic');
+  assert.equal(claude.OPENAI_API_KEY, undefined);
+  assert.equal(claude.OPENAI_ORG_ID, 'org-synthetic');
 
   // The adapter's real launch path hands Codex an environment without the key, even when the host has one.
   const previous = process.env.OPENAI_API_KEY;
