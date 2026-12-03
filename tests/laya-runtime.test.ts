@@ -448,19 +448,26 @@ async function fixture(t: TestContext, config: Record<string, unknown> = {}, ena
   const pids = async () => (await readFile(join(checkpoint, 'pids'), 'utf8')).trim().split('\n').map(Number);
   /** The worker with this PID; the synthetic worker records its token before its PID. */
   const worker = async (pid: number, directory = checkpoint) => {
-    const entry = (await watched(directory)).find((row) => row.pid === pid);
-    assert.ok(entry, `worker ${pid} has no exit-watch token`);
-    return entry;
+    const entries = (await watched(directory)).filter((row) => row.pid === pid);
+    assert.ok(entries.length > 0, `worker ${pid} has no exit-watch token`);
+    // Windows can hand a later worker an earlier worker's freed PID; then the PID cannot say which worker is meant.
+    assert.equal(entries.length, 1, `PID ${pid} was reused by another worker; pick the worker by its token`);
+    return entries[0];
   };
   t.after(async () => {
     try {
       await runtime.close();
       const started = (await readFile(join(checkpoint, 'pids'), 'utf8').catch(() => '')).split('\n').filter(Boolean);
-      // The opt-in real Python worker cannot report a token, so for it the helper can only check its PID.
+      // Every token row is checked as its own worker: a PID lookup would map a reused PID to the first worker only.
       const tokens = await watched();
-      await exits.assertEnded(
-        started.map(Number).map((pid) => tokens.find((row) => row.pid === pid) ?? { pid, token: '', stage: 'worker' }),
+      const unmatched = new Map<number, number>();
+      for (const pid of started.map(Number)) unmatched.set(pid, (unmatched.get(pid) ?? 0) + 1);
+      for (const { pid } of tokens) unmatched.set(pid, (unmatched.get(pid) ?? 0) - 1);
+      // The opt-in real Python worker cannot report a token, so for it the helper can only check its PID.
+      const untokened = [...unmatched].flatMap(([pid, count]) =>
+        Array.from({ length: Math.max(0, count) }, () => ({ pid, token: '', stage: 'worker' })),
       );
+      await exits.assertEnded([...tokens, ...untokened]);
     } finally {
       await exits.close();
     }
