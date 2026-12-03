@@ -313,9 +313,10 @@ test('live process failures remain distinguishable after all shutdown stages are
   );
 });
 
-test('launcher threads end only after every process owner has settled, and stay while owned CLIs still run', async () => {
+test('launcher threads end only after every process owner, the controller last, has settled, and stay while owned CLIs still run', async () => {
   const events: string[] = [];
   let finishWorkspace!: () => void;
+  let finishController!: () => void;
   const closing = closeExecutionResources({
     workspace: () =>
       new Promise<void>((done) => {
@@ -330,9 +331,15 @@ test('launcher threads end only after every process owner has settled, and stay 
     extensions: async () => {
       events.push('extensions stopped');
     },
-    controller: async () => {
-      events.push('close database');
-    },
+    // The controller still ends Laya's worker and finalizes its runs (git) here, through the launcher threads.
+    controller: () =>
+      new Promise<void>((done) => {
+        events.push('controller closing');
+        finishController = () => {
+          events.push('controller processes finished');
+          done();
+        };
+      }),
     launchers: async () => {
       events.push('launchers closed');
     },
@@ -340,13 +347,17 @@ test('launcher threads end only after every process owner has settled, and stay 
   await new Promise((done) => setTimeout(done, 20));
   assert.ok(!events.includes('launchers closed'), 'a workspace launch still running keeps its launcher thread');
   finishWorkspace();
+  await new Promise((done) => setTimeout(done, 20));
+  assert.ok(!events.includes('launchers closed'), 'the controller still closing keeps its launcher threads');
+  finishController();
   await closing;
   assert.deepEqual(events, [
     'processes stopped',
     'extensions stopped',
     'workspace git finished',
+    'controller closing',
+    'controller processes finished',
     'launchers closed',
-    'close database',
   ]);
 
   const kept: string[] = [];

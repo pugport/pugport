@@ -558,6 +558,45 @@ test(
   },
 );
 
+// A caller that only ends stdin (git's captureGit) has no 'error' listener there. When the threads close with that end
+// still unanswered, during creation (it waits behind the launch) or right after it, the end fails through its callback
+// alone, as a direct child's stdin does once the process is gone; an 'error' event there would end the backend.
+test(
+  'closing the launcher threads with a stdin end unanswered does not crash a caller without a stdin listener',
+  {
+    timeout: 120_000,
+  },
+  async (t) => {
+    const directory = fixtureDirectory(t);
+    const preload = join(directory, 'launch-delay.cjs');
+    writeFileSync(preload, delayPreload);
+    process.env.LAUNCH_DELAY_MS = '1000';
+    t.after(() => delete process.env.LAUNCH_DELAY_MS);
+    const probe = (spawned: boolean) => `
+    import { useLauncherThread, closeLauncherThread, launcherThreadSpawn } from ${JSON.stringify(launcherModule)};
+    useLauncherThread({ platform: 'win32' });
+    const child = launcherThreadSpawn()(process.execPath, ['-e', 'process.stdin.resume()'], { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+    const events = [];
+    child.on('error', (error) => events.push('error:' + error.message));
+    child.on('close', () => events.push('close'));
+    child.stdout.resume();
+    child.stderr.resume();
+    if (${spawned}) await new Promise((resolve) => child.once('spawn', resolve));
+    const ended = new Promise((resolve) => child.stdin.end((error) => resolve(error?.code ?? 'ended')));
+    await closeLauncherThread();
+    const end = await ended;
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    process.stdout.write(JSON.stringify({ end, events, stdinDestroyed: child.stdin.destroyed }));
+  `;
+    for (const spawned of [false, true])
+      assert.deepEqual(
+        await isolated(probe(spawned), ['--require', preload]),
+        { end: 'EPIPE', events: ['error:runtime-process-closed', 'close'], stdinDestroyed: true },
+        spawned ? 'after the launch' : 'during the launch',
+      );
+  },
+);
+
 test('a launch the thread never created ends with error and close, never exit', async () => {
   const posted: unknown[] = [];
   const host = { post: (message: unknown) => (posted.push(message), true), forget() {}, updateRef() {} };
