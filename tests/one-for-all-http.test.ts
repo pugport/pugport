@@ -18,10 +18,13 @@ import type {
 
 test(
   'HTTP one-for-all creates private chats, resolves intent and requires the current route proposal before CLI execution',
-  // Multiple real subprocesses and durable memory exports share the Windows test runner.
-  // Individual HTTP requests and workflow waits remain bounded independently below.
-  { timeout: 60_000 },
+  // The body waits on about 24 process launches in a row (9 discovery helpers, the fixture CLI each helper starts, and 6
+  // runs), so its time follows how long Windows takes to start a process. About 24 s at 0.7 s per launch; with 1.8 s
+  // more per launch it took 52.6 s, too close to the earlier 60 s. 90 s covers about 3.5 s more per launch. Individual
+  // HTTP requests and workflow waits remain bounded independently below, and cleanup bounds its own waits.
+  { timeout: 90_000 },
   async (t) => {
+    const started = Date.now();
     const sourceRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
     const directory = realpathSync.native(mkdtempSync(join(tmpdir(), 'one-for-all-http-'))),
       // Development keeps its data in ".data"; files served from there must still load.
@@ -122,7 +125,7 @@ Controller.prototype.machineReading = () => ({ totalBytes: 32 * 1024 ** 3, cpus:
 const spawn = childProcess.spawn;
 childProcess.spawn = function (file, args, ...rest) {
   if (Array.isArray(args) && args.some((arg) => String(arg).includes('native-discovery-helper')))
-    appendFileSync(${JSON.stringify(httpThreadHelpers)}, String(file) + '\\n');
+    appendFileSync(${JSON.stringify(httpThreadHelpers)}, JSON.stringify([String(file), ...args.map(String)]) + '\\n');
   return spawn.call(this, file, args, ...rest);
 };
 syncBuiltinESMExports();
@@ -154,26 +157,48 @@ await import(${JSON.stringify(pathToFileURL(join(sourceRoot, 'src/server/main.ts
     child.stderr?.on('data', (chunk) => {
       output += chunk;
     });
-    const exited = new Promise<number | null>((done) => child.once('exit', done));
-    t.after(async () => {
-      if (child.exitCode === null && child.connected) child.send('shutdown');
-      // The backend bounds its own shutdown and stops the CLI processes it started, so wait for it to exit. Killing it
-      // early leaves those processes holding the fixture folder open on Windows. The ceiling only catches a hang.
+    const exited = new Promise<void>((done) => child.once('exit', () => done()));
+    const exitsWithin = async (ms: number) => {
       let timer: NodeJS.Timeout | undefined;
       const stopped = await Promise.race([
         exited.then(() => true),
-        new Promise<false>((done) => (timer = setTimeout(() => done(false), 30_000))),
+        new Promise<false>((done) => (timer = setTimeout(() => done(false), ms))),
       ]);
       clearTimeout(timer);
-      if (!stopped) {
+      return stopped;
+    };
+    t.after(async () => {
+      const cleanupStarted = Date.now();
+      // Hooks are outside the test timeout, so every wait here has its own limit, and a missed one fails the test after
+      // the folder is cleaned up instead of being hidden by a kill.
+      const problems: string[] = [];
+      let running = child.exitCode === null && child.signalCode === null;
+      if (running && child.connected) {
+        child.send('shutdown');
+        // The backend bounds its own shutdown and stops the CLI processes it started, so wait for it to exit. Killing it
+        // early leaves those processes holding the fixture folder open on Windows. The ceiling only catches a hang.
+        running = !(await exitsWithin(30_000));
+        if (running) problems.push('the backend did not exit within 30 s of the shutdown request');
+      } else if (running) problems.push('the backend lost its IPC channel, so it could not be asked to shut down');
+      if (running) {
         child.kill();
-        await exited;
+        if (!(await exitsWithin(5_000))) problems.push('the backend was still running 5 s after it was killed');
       }
       const absolute = resolve(directory);
       assert.ok(
         absolute.startsWith(realpathSync.native(tmpdir()) + sep) && basename(absolute).startsWith('one-for-all-http-'),
       );
-      rmSync(absolute, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+      try {
+        rmSync(absolute, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+      } finally {
+        // A failed shutdown is the likelier cause of a folder that cannot be removed, so it is reported first.
+        t.diagnostic(`body ${cleanupStarted - started} ms, cleanup ${Date.now() - cleanupStarted} ms`);
+        assert.deepEqual(
+          problems,
+          [],
+          `Backend shutdown: ${problems.join('; ')}. Backend output:\n${output.slice(-4000)}`,
+        );
+      }
     });
     let token = '';
     let owner = '';
@@ -530,6 +555,9 @@ await import(${JSON.stringify(pathToFileURL(join(sourceRoot, 'src/server/main.ts
     });
     assert.equal(deletedRead.status, 400);
     // Startup and every post-run refresh discovered the fixture CLIs without launching a helper from the HTTP thread.
-    if (!compiled) assert.equal(existsSync(httpThreadHelpers), false);
+    if (!compiled) {
+      const launches = existsSync(httpThreadHelpers) ? readFileSync(httpThreadHelpers, 'utf8').trim().split('\n') : [];
+      assert.deepEqual(launches, [], `Discovery helpers launched from the HTTP thread:\n${launches.join('\n')}`);
+    }
   },
 );
