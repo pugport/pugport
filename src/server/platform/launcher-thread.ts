@@ -171,6 +171,16 @@ export class ThreadChildProcess extends EventEmitter {
         : this.host.post({ ...message, seq });
     if (sent) return;
     this.#acks.delete(seq);
+    this.#pipeClosed(callback);
+  }
+
+  /**
+   * Fails a stdin call whose pipe is gone. The stream is destroyed first, as Node's ChildProcess destroys stdin when the
+   * process ends: a failed write or end on a live Writable emits 'error' on it, which crashes a caller that never
+   * listens there (git's captureGit only ends stdin), while on a destroyed one the callback alone gets the error.
+   */
+  #pipeClosed(callback: (error?: Error | null) => void) {
+    this.stdin.destroy();
     callback(closedPipe());
   }
 
@@ -254,8 +264,9 @@ export class ThreadChildProcess extends EventEmitter {
       this.exitCode = code ?? (signal ? null : (fallbackCode ?? null));
       this.signalCode = signal;
     }
-    for (const callback of this.#acks.values()) callback(closedPipe());
+    const pending = [...this.#acks.values()];
     this.#acks.clear();
+    for (const callback of pending) this.#pipeClosed(callback);
     for (const stream of ['stdout', 'stderr'] as const)
       if (!this.#ended[stream] && !this[stream].destroyed) {
         this.#ended[stream] = true;
