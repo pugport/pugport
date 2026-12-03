@@ -205,6 +205,10 @@ test('delegate_many creates every independent sub-task in one call and reports a
   assert.equal(none.error, true, 'nothing created is an error');
   const tooMany = await f.call('delegate_many', { tasks: Array.from({ length: 17 }, () => ({ task: 'x' })) });
   assert.match(tooMany.text, /一次最多派出 16 个子任务/);
+  const mixed = await f.call('delegate_many', { tasks: [{ task: 'Fine' }, { task: 5 }] });
+  assert.equal(mixed.error, false, 'one malformed item is refused on its own; the rest of an independent batch runs');
+  assert.match(mixed.text, /1\. .*已派出/);
+  assert.match(mixed.text, /2\. 没有派出/);
 });
 
 test('get_result with wait=any returns as soon as one member finishes, and never hands back the same result twice', async (t) => {

@@ -64,13 +64,32 @@ test('types, enums, array items, open maps and nested objects are checked', () =
   );
   assert.deepEqual(validateToolArguments({ params: { region: 1 }, plan: { x: 1 } }, schema), [
     'params.region must be string, got integer',
-    'plan.x is not a parameter of this tool (allowed: id)',
+    'plan.x is not a parameter of plan (allowed: id)',
   ]);
 });
 
 test('required fields, ranges, lengths and item counts are left to the handler', () => {
   assert.deepEqual(validateToolArguments({}, schema), []);
   assert.deepEqual(validateToolArguments({ task: '', wait_seconds: 999, files: ['a', 'b', 'c', 'd'] }, schema), []);
+});
+
+test('null counts as absent in optional fields but not in required ones', () => {
+  assert.deepEqual(validateToolArguments({ task: 'a', write: null, plan: null, kind: null }, schema), []);
+  assert.deepEqual(validateToolArguments({ task: null }, schema), ['task must be string, got null']);
+  assert.deepEqual(validateToolArguments({ task: 'a', plan: { id: null } }, schema), [
+    'plan.id must be string, got null',
+  ]);
+});
+
+test('inherited names such as constructor, toString and __proto__ are unknown parameters', () => {
+  const closed: ToolSchema = { type: 'object', properties: { task: { type: 'string' } }, additionalProperties: false };
+  assert.deepEqual(validateToolArguments({ constructor: 1, toString: 'x' }, closed), [
+    'constructor is not a parameter of this tool (allowed: task)',
+    'toString is not a parameter of this tool (allowed: task)',
+  ]);
+  assert.deepEqual(validateToolArguments(JSON.parse('{"__proto__": {"task": 1}}'), closed), [
+    '__proto__ is not a parameter of this tool (allowed: task)',
+  ]);
 });
 
 test('a non-object payload is refused before any property is read', () => {

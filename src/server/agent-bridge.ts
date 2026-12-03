@@ -722,7 +722,6 @@ const navigatorHiddenTools = new Set([
   'check_style',
 ]);
 
-/** Read-only local helpers every caller gets: finding files, searching contents, reading office documents. */
 const remoteQueryTools = [
   {
     name: 'list_remote_queries',
@@ -836,6 +835,7 @@ const commitBranchTool = {
   },
 };
 
+/** Read-only local helpers every caller gets: finding files, searching contents, reading office documents. */
 const localTools = [
   {
     name: 'git',
@@ -1166,7 +1166,10 @@ const declaredToolSchemas = (() => {
     ...localTools,
   ] as { name: string; inputSchema?: unknown }[];
   for (const { name, inputSchema } of definitions) {
-    const schema = inputSchema as ToolSchema | undefined;
+    let schema = inputSchema as ToolSchema | undefined;
+    // Independent delegate_many batches refuse bad items one by one and still create the rest; keep that.
+    if (name === 'delegate_many' && schema?.properties?.tasks)
+      schema = { ...schema, properties: { ...schema.properties, tasks: { type: 'array' } } };
     // Two definitions of one name that disagree are left unchecked rather than checked against the wrong one.
     const conflict = schemas.has(name) && JSON.stringify(schemas.get(name)) !== JSON.stringify(schema);
     schemas.set(name, conflict ? undefined : schema);

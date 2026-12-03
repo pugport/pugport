@@ -12,6 +12,8 @@ const sha = 'b'.repeat(40);
 function fixture(t: TestContext, project = true) {
   const events: { type: string; data?: Record<string, unknown> }[] = [];
   const started: unknown[] = [];
+  const watched: Record<string, unknown>[] = [];
+  const waits: unknown[] = [];
   const caller = {
     run: { id: 'run', workflowId: 'wf' },
     target: { provider: 'codex' },
@@ -46,15 +48,24 @@ function fixture(t: TestContext, project = true) {
         started.push(input);
         return { judge_id: 'jg-one', status: 'running', sha, executor: 'codex', file: 'verdict.md' };
       },
-      result: async () => ({ judge_id: 'jg-one', status: 'completed' }),
+      result: async (_project: string, _id: string, wait: unknown) => {
+        waits.push(wait);
+        return { judge_id: 'jg-one', status: 'completed' };
+      },
       cancel: async () => ({ judge_id: 'jg-one', status: 'cancelled' }),
+    },
+    conversationAutomation: {
+      watchPullRequest: (_actor: unknown, args: Record<string, unknown>) => {
+        watched.push(args);
+        return { id: 'job', schedule: { type: 'interval', minutes: 5 } };
+      },
     },
   } as unknown as Workspace;
   const bridge = new AgentBridge(workspace, controller, 'unused', {}, {
     toolsFor: async () => [],
   } as unknown as ConnectorService);
   t.after(() => bridge.close());
-  return { bridge, events, started };
+  return { bridge, events, started, watched, waits };
 }
 
 async function call(bridge: AgentBridge, name: string, args: unknown) {
@@ -70,21 +81,44 @@ async function call(bridge: AgentBridge, name: string, args: unknown) {
 test('a built-in tool call that breaks its advertised schema is refused before the handler runs', async (t) => {
   t.mock.method(extensions, 'bridgeTools', () => []);
   const f = fixture(t);
-  const result = await call(f.bridge, 'run_judge', { sha, claim: 'claim', wait: 5, verbose: true });
+  const result = await call(f.bridge, 'run_judge', { sha, claim: 'claim', wait: 5, api_key: 'sk-fixturesecret123' });
   assert.equal(result.isError, true);
   assert.equal(
     result.content[0].text,
     'Invalid arguments for run_judge: wait is not a parameter of this tool (allowed: sha, claim, wait_seconds); ' +
-      'verbose is not a parameter of this tool (allowed: sha, claim, wait_seconds). ' +
+      'api_key is not a parameter of this tool (allowed: sha, claim, wait_seconds). ' +
       'Nothing was run; fix the arguments and call it again.',
   );
   assert.deepEqual(f.started, []);
-  const recorded = f.events.filter((event) => event.data?.kind === 'pugportToolCall' || event.type === 'tool');
-  assert.ok(
-    JSON.stringify(f.events).includes('Invalid arguments for run_judge'),
-    'the refusal is kept in the run audit like any other tool failure',
+  const calls = f.events.filter((event) => event.data?.kind === 'pugportToolCall' && event.data?.tool === 'run_judge');
+  assert.deepEqual(
+    calls.map((event) => event.data?.status),
+    ['inProgress', 'failed'],
   );
-  assert.ok(recorded.length || f.events.length);
+  assert.equal(calls[1]!.data?.isError, true, 'the refusal is audited as a failed tool call');
+  assert.match(JSON.stringify(calls[1]!.data?.result), /Invalid arguments for run_judge/);
+  assert.doesNotMatch(JSON.stringify(f.events), /sk-fixturesecret123/, 'refused arguments are still redacted');
+});
+
+test('null in an optional field is absent, through tools/call, as the handlers expect', async (t) => {
+  t.mock.method(extensions, 'bridgeTools', () => []);
+  const f = fixture(t);
+  const watch = await call(f.bridge, 'watch_pull_request', {
+    repository: 'owner/repo',
+    number: 2,
+    minutes: null,
+    lane_id: null,
+  });
+  assert.equal(watch.isError, undefined, watch.content[0]?.text);
+  assert.equal(f.watched.length, 1);
+  assert.equal(f.watched[0]!.minutes, null);
+  const judge = await call(f.bridge, 'judge_result', { judge_id: 'jg-one', wait_seconds: null });
+  assert.equal(judge.isError, undefined, judge.content[0]?.text);
+  assert.deepEqual(f.waits, [0]);
+  const required = await call(f.bridge, 'run_judge', { sha: null, claim: 'claim' });
+  assert.equal(required.isError, true);
+  assert.match(required.content[0].text, /sha must be string, got null/);
+  assert.deepEqual(f.started, []);
 });
 
 test('mistyped arguments and unknown parameters are named together in one refusal', async (t) => {

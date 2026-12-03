@@ -1,12 +1,14 @@
 /**
  * Checks the shape of a built-in bridge tool's arguments against the `inputSchema` it advertises, before its
  * handler runs: unknown parameters (where the schema closes the object), types, enums and nested shapes.
- * Required fields, ranges, lengths and patterns stay with each handler, whose messages explain the domain rule.
+ * Required fields, ranges, lengths and patterns stay with each handler, whose messages explain the domain rule, and
+ * `null` in an optional field counts as absent because several handlers read it as "use the default".
  * Problems are written in English because they go back to the model, not to the interface.
  */
 export type ToolSchema = {
   type?: string | string[];
   properties?: Record<string, ToolSchema>;
+  required?: string[];
   additionalProperties?: boolean | ToolSchema;
   items?: ToolSchema;
   enum?: unknown[];
@@ -62,13 +64,14 @@ function check(value: unknown, schema: ToolSchema, path: string, problems: strin
     value.forEach((item, index) => check(item, schema.items!, `${at}[${index}]`, problems));
   if (typeOf(value) === 'object') {
     const properties = schema.properties ?? {};
+    const owner = path ? `of ${path}` : 'of this tool';
     for (const [name, item] of Object.entries(value as Record<string, unknown>)) {
-      if (item === undefined) continue;
+      if (item === undefined || (item === null && !schema.required?.includes(name))) continue;
       const child = path ? `${path}.${name}` : name;
-      if (properties[name]) check(item, properties[name], child, problems);
+      if (Object.hasOwn(properties, name)) check(item, properties[name]!, child, problems);
       else if (schema.additionalProperties === false)
         problems.push(
-          `${child} is not a parameter of this tool${
+          `${child} is not a parameter ${owner}${
             Object.keys(properties).length ? ` (allowed: ${Object.keys(properties).join(', ')})` : ''
           }`,
         );
