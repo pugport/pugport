@@ -38,7 +38,7 @@
     "src/server/caller-identity.ts": 4,
     "src/server/claude-session-config.ts": 3,
     "src/server/claude-subscription.ts": 1,
-    "src/server/controller.ts": 12,
+    "src/server/controller.ts": 10,
     "src/server/cursor-import.ts": 6,
     "src/server/cursor-usage.ts": 3,
     "src/server/devices/repo-shuttle.ts": 1,

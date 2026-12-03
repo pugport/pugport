@@ -63,7 +63,7 @@ import { hindsightSettingsSchema, loadHindsightSettings } from './hindsight-sett
 import { withContinuationSuffix } from './continuation-input.ts';
 import { deferredBridgeToolNames } from '../shared/bridge-catalog.ts';
 import { IdleNativeSessionSlot } from './idle-native-session.ts';
-import { VerificationReceipts } from './verification-receipts.ts';
+import { VerificationReceipts, type ExecutedVerification, type VerificationRequest } from './verification-receipts.ts';
 import { claudeSessionConfig } from './claude-session-config.ts';
 import { EventEmitter } from 'node:events';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -270,6 +270,12 @@ import {
 } from './member-allocation.ts';
 import { createMachineReader, machineSampleMs } from './platform/machine-load.ts';
 import { capabilities } from './platform/host.ts';
+import {
+  prepareVerificationLaunch,
+  refusedWriteNote,
+  withVerificationEnvironment,
+  type PreparedVerification,
+} from './platform/verification-sandbox.ts';
 
 const defaults = (root: string): Settings => ({
   externalCallers: {},
@@ -623,7 +629,7 @@ export class Controller extends EventEmitter {
     }
   }
   private readonly verificationReceipts = new VerificationReceipts((request, signal) =>
-    this.executeVerification(request.command, request.cwd, signal, request.environment),
+    this.executeVerification(request, signal),
   );
   private verificationLine: Promise<void> = Promise.resolve();
   private verifications = 0;
@@ -6430,8 +6436,13 @@ export class Controller extends EventEmitter {
           : run.verification?.status === 'failed' || incompleteTask
             ? 'failed'
             : 'completed';
+        const refusedWrite = run.verification?.receipt?.refusedWrite;
         if (run.verification?.status === 'failed')
-          run.error = withToolDenials('验收命令失败。可以提高 effort 后续接，或交接给另一执行器。');
+          run.error = withToolDenials(
+            refusedWrite
+              ? refusedWriteNote(refusedWrite)
+              : '验收命令失败。可以提高 effort 后续接，或交接给另一执行器。',
+          );
         else if (incompleteTask) {
           run.error = withToolDenials(
             `${unconfirmed ? '结果未确认：' : run.verification?.status === 'passed' ? '验收命令通过，但执行器报告仍有未完成事项：' : '任务尚未完成：'}${run.taskOutcome?.summary || '执行器报告未完成实际操作，请检查工具、路径和权限。'}`,
@@ -7011,6 +7022,7 @@ export class Controller extends EventEmitter {
           previous,
           new Promise<void>((resolve) => signal.addEventListener('abort', () => resolve(), { once: true })),
         ]);
+      const managed = input && this.managedExecutionWorkspace?.(input);
       // Cancelled while waiting: the receipt layer returns a cancelled receipt without running anything.
       return await this.verificationReceipts.verify({
         command,
@@ -7018,6 +7030,15 @@ export class Controller extends EventEmitter {
         signal,
         environment,
         permissionMode: input?.permissionMode ?? 'read-only',
+        network: !!input && runNetworkAllowed(input),
+        ...(managed
+          ? {
+              managedCheckout: {
+                directory: managed.directory,
+                repositoryCommonDirectory: managed.repositoryCommonDirectory,
+              },
+            }
+          : {}),
         authorizationScope: JSON.stringify({
           permissionMode: input?.permissionMode,
           permissionOrigin: input?.permissionOrigin,
@@ -7035,26 +7056,37 @@ export class Controller extends EventEmitter {
       release();
     }
   }
-  private async executeVerification(
-    command: string,
-    cwd: string,
-    signal: AbortSignal,
-    environment: RuntimeTarget['environment'],
-  ): Promise<NonNullable<RunRecord['verification']>> {
-    const windows = environment === 'native' && process.platform === 'win32';
+  private async executeVerification(request: VerificationRequest, signal: AbortSignal): Promise<ExecutedVerification> {
+    const { command, cwd, environment } = request;
+    let launch: PreparedVerification;
+    try {
+      launch = await prepareVerificationLaunch(command, {
+        cwd,
+        projectPath: cwd,
+        network: request.network === true,
+        native: environment === 'native',
+        managedCheckout: request.managedCheckout,
+      });
+    } catch (error) {
+      return { command, status: 'failed', exitCode: null, output: (error as Error).message };
+    }
     const target: RuntimeTarget = {
       id: 'verify',
       provider: 'codex',
       label: '验收',
       enabled: true,
       environment,
-      command: windows ? 'powershell.exe' : '/bin/sh',
+      command: launch.file,
     };
-    const child = await spawnTarget(
-      target,
-      windows ? ['-NoProfile', '-NonInteractive', '-Command', command] : ['-c', command],
-      { cwd, signal },
-    );
+    const child = await spawnTarget(target, launch.args, {
+      cwd,
+      signal,
+      ...(launch.tempDir ? { runTemp: launch.tempDir } : {}),
+      ...(launch.env ? { env: withVerificationEnvironment(process.env, launch.env) } : {}),
+    }).catch((error: unknown) => {
+      launch.dispose();
+      throw error;
+    });
     let output = '';
     const collect = (chunk: Buffer) => {
       output = (output + chunk.toString('utf8')).slice(-30000);
@@ -7077,16 +7109,21 @@ export class Controller extends EventEmitter {
         child.once('close', resolveCode);
         child.once('error', reject);
       });
+      const status = signal.aborted ? 'cancelled' : !timedOut && code === 0 ? 'passed' : 'failed';
+      const text = output.replace(/^AGENT_STUDIO_OWNED_PGID=[1-9][0-9]*\r?\n/gm, '');
+      const refusedWrite = status === 'failed' ? launch.refusedWrite(text) : undefined;
       return {
         command,
-        status: signal.aborted ? 'cancelled' : !timedOut && code === 0 ? 'passed' : 'failed',
+        status,
         exitCode: code,
-        output: output.replace(/^AGENT_STUDIO_OWNED_PGID=[1-9][0-9]*\r?\n/gm, ''),
+        output: refusedWrite ? `${text}\n${refusedWriteNote(refusedWrite)}` : text,
+        ...(refusedWrite ? { refusedWrite } : {}),
       };
     } finally {
       clearTimeout(timeout);
       signal.removeEventListener('abort', stop);
       await terminateProcess(child);
+      launch.dispose();
     }
   }
   async handoff(
