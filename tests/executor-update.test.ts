@@ -26,6 +26,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Controller } from '../src/server/controller.ts';
 import { cursorAdapter } from '../src/server/adapters/cursor.ts';
+import { fixtureExitClient, startFixtureExitWatcher, type WatchedProcess } from './helpers/fixture-exit.ts';
 
 const card = (id: string, provider: RuntimeTarget['provider'], extra: Partial<RuntimeTarget> = {}) => ({
   target: {
@@ -246,25 +247,36 @@ test('unsupported or ineligible cards never run', async () => {
 });
 test('runner captures output, redacts secrets and kills a hanging process tree', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'update-fixture-'));
-  t.after(() => {
+  // A PID cannot show whether a fixture process ended (tests/helpers/fixture-exit.ts), so each one reports a token.
+  const exits = await startFixtureExitWatcher();
+  t.after(async () => {
     const pidFile = join(dir, 'pid.json');
     if (existsSync(pidFile)) {
-      for (const id of JSON.parse(readFileSync(pidFile, 'utf8')) as number[]) {
+      for (const entry of JSON.parse(readFileSync(pidFile, 'utf8')) as WatchedProcess[]) {
+        // Signal only a fixture that still runs: its old PID may belong to another program by now.
+        if (await exits.allEnded([entry])) continue;
         try {
-          process.kill(id);
+          process.kill(entry.pid);
         } catch {}
       }
     }
+    await exits.close();
     rmSync(dir, { recursive: true, force: true });
   });
   const script = join(dir, 'fixture.mjs');
+  const childSource = `${fixtureExitClient}watchExit(process.env.FIXTURE_EXIT_PORT, (token) => { console.log(token); setInterval(() => {}, 1000); });`;
   writeFileSync(
     script,
     `import {spawn} from 'node:child_process'; import {writeFileSync} from 'node:fs';
+${fixtureExitClient}
 writeFileSync(process.env.FIXTURE_ARGV, JSON.stringify(process.argv.slice(2)));
 if (process.env.FIXTURE_MODE === 'ok') { console.log('Updated to 9.9.9'); process.exit(0); }
 if (process.env.FIXTURE_MODE === 'fail') { console.error('token=abc Failed'); process.exit(1); }
-if (process.env.FIXTURE_MODE === 'hang') { const child=spawn(process.execPath,['-e','setInterval(()=>{},1000)']); writeFileSync(process.env.FIXTURE_PID, JSON.stringify([process.pid,child.pid])); setInterval(()=>{},1000); }`,
+if (process.env.FIXTURE_MODE === 'hang') watchExit(process.env.FIXTURE_EXIT_PORT, (token) => {
+  const child = spawn(process.execPath, ['-e', ${JSON.stringify(childSource)}]);
+  child.stdout.once('data', (data) => writeFileSync(process.env.FIXTURE_PID, JSON.stringify([{ pid: process.pid, token }, { pid: child.pid, token: String(data).trim() }])));
+  setInterval(() => {}, 1000);
+});`,
   );
   // POSIX resolves only an executable file; a .cmd there never started, so every case failed before the kill check.
   const command = join(dir, process.platform === 'win32' ? 'fixture.cmd' : 'fixture');
@@ -280,8 +292,9 @@ if (process.env.FIXTURE_MODE === 'hang') { const child=spawn(process.execPath,['
   const pid = join(dir, 'pid.json');
 
   t.after(() => {
-    for (const key of ['FIXTURE_ARGV', 'FIXTURE_PID', 'FIXTURE_MODE']) delete process.env[key];
+    for (const key of ['FIXTURE_ARGV', 'FIXTURE_PID', 'FIXTURE_MODE', 'FIXTURE_EXIT_PORT']) delete process.env[key];
   });
+  process.env.FIXTURE_EXIT_PORT = String(exits.port);
   process.env.FIXTURE_ARGV = argv;
   process.env.FIXTURE_PID = pid;
   process.env.FIXTURE_MODE = 'ok';
@@ -299,18 +312,12 @@ if (process.env.FIXTURE_MODE === 'hang') { const child=spawn(process.execPath,['
   const hang = await runUpdate(target, new AbortController().signal, dir, 10000);
   assert.equal(hang.timedOut, true);
   assert.ok(existsSync(pid), hang.tail);
-  for (const id of JSON.parse(readFileSync(pid, 'utf8')) as number[]) {
-    let alive = true;
-    for (let i = 0; i < 30 && alive; i++) {
-      try {
-        process.kill(id, 0);
-        await new Promise((resolve) => setTimeout(resolve, 100));
-      } catch {
-        alive = false;
-      }
-    }
-    assert.equal(alive, false, `process ${id} survived`);
-  }
+  const tree = JSON.parse(readFileSync(pid, 'utf8')) as WatchedProcess[];
+  assert.equal(tree.length, 2);
+  // Up to 3 s for each process of the tree to end, as before.
+  for (let i = 0; i < 30 * tree.length && !(await exits.allEnded(tree)); i++)
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  await exits.assertEnded(tree);
 });
 
 test('controller skips discovery during update and discards in-flight result', async (t) => {

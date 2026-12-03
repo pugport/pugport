@@ -5,13 +5,16 @@ import { createServer, connect, type AddressInfo, type Socket } from 'node:net';
  * A process id alone cannot show that a fixture process stopped. Windows hands a freed id to the next new process
  * at once, so on a busy PC `process.kill(pid, 0)` can find an unrelated program under a fixture's old id.
  *
+ * The same reuse fools the opposite check: a stopped fixture whose id went to another program still "answers".
+ *
  * Each fixture process instead keeps a loopback connection to this watcher, and only the end of the process closes
- * it. Fixture source calls `watchExit(port, start)` (from `fixtureExitClient`) before it does anything else.
+ * it. Fixture source calls `watchExit(port, start)` (from `fixtureExitClient`) before it does anything else. The
+ * client loads its modules with `process.getBuiltinModule`, so CommonJS and ES module fixtures can both include it.
  */
 export const fixtureExitClient = String.raw`
 function watchExit(port, start) {
-  const token = require('node:crypto').randomUUID();
-  const socket = require('node:net').connect(port, '127.0.0.1');
+  const token = process.getBuiltinModule('node:crypto').randomUUID();
+  const socket = process.getBuiltinModule('node:net').connect(Number(port), '127.0.0.1');
   socket.on('error', () => {});
   // The watcher has the token before the fixture records anything, and the connection never keeps it running.
   socket.write(token + '\n', (error) => {
@@ -22,7 +25,9 @@ function watchExit(port, start) {
 }
 `;
 
-export type WatchedProcess = { pid: number; stage: string; token: string };
+export type WatchedProcess = { pid: number; token: string; stage?: string };
+
+const named = ({ pid, stage }: WatchedProcess) => `fixture ${stage ?? 'process'} (PID ${pid})`;
 
 export async function startFixtureExitWatcher() {
   const ended = new Map<string, boolean>();
@@ -79,13 +84,25 @@ export async function startFixtureExitWatcher() {
     }
   }
 
+  /** Its connection closed, or no process has its id any more. A live id alone proves nothing either way. */
+  const hasEnded = ({ pid, token }: WatchedProcess) => ended.get(token) === true || !answers(pid);
+
   return {
     port,
+    /** Whether every listed fixture process has ended, for waits that poll until they have. */
+    async allEnded(entries: readonly WatchedProcess[]) {
+      await settle();
+      return entries.every(hasEnded);
+    },
     /** Every listed fixture process has ended: its connection closed, or no process has its id any more. */
     async assertEnded(entries: readonly WatchedProcess[]) {
       await settle();
-      for (const { pid, stage, token } of entries)
-        assert.ok(ended.get(token) === true || !answers(pid), `fixture ${stage} (PID ${pid}) is still running`);
+      for (const entry of entries) assert.ok(hasEnded(entry), `${named(entry)} is still running`);
+    },
+    /** Every listed fixture process still runs: its connection is open. Its id answering would not show that. */
+    async assertRunning(entries: readonly WatchedProcess[]) {
+      await settle();
+      for (const entry of entries) assert.equal(ended.get(entry.token), false, `${named(entry)} is not running`);
     },
     close: async () => {
       for (const socket of sockets) socket.destroy();

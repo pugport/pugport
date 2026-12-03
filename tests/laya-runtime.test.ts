@@ -6,6 +6,7 @@ import test, { type TestContext } from 'node:test';
 import { LayaRuntime } from '../src/server/laya-runtime.ts';
 import type { LayaSettings, LayaState } from '../src/shared/laya.ts';
 import { sanitizeLayaCloudValue } from '../src/server/laya-cloud-privacy.ts';
+import { fixtureExitClient, startFixtureExitWatcher, type WatchedProcess } from './helpers/fixture-exit.ts';
 
 const VERSION = 'pugport-laya-v4';
 const SHA = '4445f9401b321a94ebc3614d231847dc08beaa0c9ccc3fded8dc39f90e8bb4b9';
@@ -351,17 +352,26 @@ test('cloud cancellation, mode changes and close stop requests even if fetch ign
   assert.equal(calls, 3);
 });
 
+// A process of the `tree` mode's worker: it reports its exit-watch token itself, then runs until it is stopped.
+const descendantSource = `${fixtureExitClient}
+watchExit(process.argv[1], (token) => {
+  require('node:fs').writeFileSync(process.argv[2], JSON.stringify({ pid: process.pid, token, stage: 'descendant' }));
+  setInterval(() => {}, 1000);
+});`;
+
 // Node runs this synthetic .py entrypoint. No Python dependency, model or GPU is loaded.
-const stub = `
+// Each worker registers with the fixture's exit watcher first: a PID cannot show whether it ended (fixture-exit.ts).
+const stub = (exitWatcher: number) => `${fixtureExitClient}
 const fs = require('node:fs');
 const path = require('node:path');
 const checkpoint = process.argv[process.argv.indexOf('--checkpoint') + 1];
+watchExit(${exitWatcher}, (token) => {
 const config = JSON.parse(fs.readFileSync(path.join(checkpoint, 'stub.json'), 'utf8'));
 const choices = ${JSON.stringify(choices)};
+fs.appendFileSync(path.join(checkpoint, 'exits'), JSON.stringify({ pid: process.pid, token, stage: 'worker' }) + '\\n');
 fs.appendFileSync(path.join(checkpoint, 'pids'), process.pid + '\\n');
 if (config.mode === 'tree') {
-  const child = require('node:child_process').spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {stdio:'ignore',windowsHide:true});
-  fs.writeFileSync(path.join(checkpoint, 'descendant'), String(child.pid));
+  require('node:child_process').spawn(process.execPath, ['-e', ${JSON.stringify(descendantSource)}, '${exitWatcher}', path.join(checkpoint, 'descendant')], {stdio:'ignore',windowsHide:true});
 }
 function send(value) { process.stdout.write(JSON.stringify(value) + '\\n'); }
 const ready = { type: 'ready', modelVersion: ${JSON.stringify(VERSION)}, modelSha256: ${JSON.stringify(SHA)}, device: 'cuda:0' };
@@ -403,6 +413,7 @@ process.stdin.on('data', chunk => {
     } else setTimeout(() => send(result), requests++ === 0 ? (config.firstDelay ?? config.delay ?? 0) : (config.delay || 0));
   }
 });
+});
 `;
 
 async function until(condition: () => boolean | Promise<boolean>, message = 'condition', timeout = 4000) {
@@ -413,21 +424,14 @@ async function until(condition: () => boolean | Promise<boolean>, message = 'con
   }
 }
 
-function alive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 async function fixture(t: TestContext, config: Record<string, unknown> = {}, enabled = true) {
   const root = await mkdtemp(join(tmpdir(), 'pugport-laya-runtime-'));
   const checkpoint = join(root, 'checkpoint');
+  const exits = await startFixtureExitWatcher();
+  const workerSource = stub(exits.port);
   await mkdir(join(root, 'scripts'));
   await mkdir(checkpoint);
-  await writeFile(join(root, 'scripts/laya-worker.py'), stub);
+  await writeFile(join(root, 'scripts/laya-worker.py'), workerSource);
   await writeFile(join(checkpoint, 'stub.json'), JSON.stringify(config));
   let settings: LayaSettings = {
     mode: enabled ? 'local' : 'rules',
@@ -436,19 +440,44 @@ async function fixture(t: TestContext, config: Record<string, unknown> = {}, ena
     checkpointPath: checkpoint,
   };
   const runtime = new LayaRuntime({ root, settings: () => settings });
+  const watched = async (directory = checkpoint) =>
+    (await readFile(join(directory, 'exits'), 'utf8').catch(() => ''))
+      .split('\n')
+      .filter(Boolean)
+      .map((line) => JSON.parse(line) as WatchedProcess);
+  const pids = async () => (await readFile(join(checkpoint, 'pids'), 'utf8')).trim().split('\n').map(Number);
+  /** The worker with this PID; the synthetic worker records its token before its PID. */
+  const worker = async (pid: number, directory = checkpoint) => {
+    const entry = (await watched(directory)).find((row) => row.pid === pid);
+    assert.ok(entry, `worker ${pid} has no exit-watch token`);
+    return entry;
+  };
   t.after(async () => {
-    await runtime.close();
-    const pids = await readFile(join(checkpoint, 'pids'), 'utf8').catch(() => '');
-    for (const pid of pids.trim().split('\n').filter(Boolean).map(Number))
-      assert.equal(alive(pid), false, `worker ${pid} leaked`);
+    try {
+      await runtime.close();
+      const started = (await readFile(join(checkpoint, 'pids'), 'utf8').catch(() => '')).split('\n').filter(Boolean);
+      // The opt-in real Python worker cannot report a token, so for it the helper can only check its PID.
+      const tokens = await watched();
+      await exits.assertEnded(
+        started.map(Number).map((pid) => tokens.find((row) => row.pid === pid) ?? { pid, token: '', stage: 'worker' }),
+      );
+    } finally {
+      await exits.close();
+    }
     await rm(root, { recursive: true, force: true });
   });
-  const pids = async () => (await readFile(join(checkpoint, 'pids'), 'utf8')).trim().split('\n').map(Number);
   return {
     runtime,
     root,
     checkpoint,
+    exits,
+    workerSource,
     pids,
+    /** Whether every worker started so far has ended. */
+    allEnded: async () => exits.allEnded(await watched()),
+    ended: async (pid: number) => exits.allEnded([await worker(pid)]),
+    assertEnded: async (pid: number, directory?: string) => exits.assertEnded([await worker(pid, directory)]),
+    assertRunning: async (pid: number) => exits.assertRunning([await worker(pid)]),
     setSettings: (next: LayaSettings) => {
       settings = next;
     },
@@ -574,7 +603,7 @@ test('slow prediction times out, ignores its late result, and reuses the same wo
   assert.equal(result.reason, 'timeout');
   assert.ok(performance.now() - start >= 2900);
   assert.ok(performance.now() - start < 4500);
-  assert.equal(alive(pid), true);
+  await f.assertRunning(pid);
   assert.equal(f.runtime.status().state, 'ready');
   const next = await f.runtime.predict(state);
   assert.equal(next.status, 'ok');
@@ -630,11 +659,11 @@ test('a stuck late request is killed and restarts after cooldown without another
   await until(() => f.runtime.status().state === 'ready');
   const [pid] = await f.pids();
   assert.equal((await f.runtime.predict(state)).reason, 'timeout');
-  assert.equal(alive(pid), true);
+  await f.assertRunning(pid);
   advance();
   assert.equal(f.runtime.status().state, 'error');
   assert.equal((await f.runtime.predict(state)).reason, 'cooldown');
-  await until(() => !alive(pid), 'stuck worker termination');
+  await until(() => f.ended(pid), 'stuck worker termination');
   await writeFile(join(f.checkpoint, 'stub.json'), '{}');
   assert.equal((await f.pids()).length, 1);
   advance();
@@ -654,7 +683,7 @@ test('startup has a finite deadline and retires a worker that never becomes read
   const f = await fixture(t, { mode: 'no-ready' });
   await until(() => f.runtime.status().state === 'error');
   assert.equal(f.runtime.status().reason, 'startup_timeout');
-  await until(async () => (await f.pids()).every((pid) => !alive(pid)));
+  await until(f.allEnded);
 });
 
 test('a worker that fails at startup does not reload by itself after cooldown', async (t) => {
@@ -681,7 +710,7 @@ test('a worker exit restarts automatically after cooldown while idle', async (t)
   const f = await fixture(t, { mode: 'exit' });
   await until(() => f.runtime.status().state === 'ready');
   assert.equal((await f.runtime.predict(state)).reason, 'worker_exited');
-  await until(async () => (await f.pids()).every((pid) => !alive(pid)));
+  await until(f.allEnded);
   await writeFile(join(f.checkpoint, 'stub.json'), '{}');
   assert.equal((await f.pids()).length, 1);
   advance();
@@ -737,7 +766,7 @@ test('cancellation terminates in-flight work and a pre-aborted request never rea
   const result = f.runtime.predict(state, { signal: controller.signal });
   controller.abort();
   assert.equal((await result).reason, 'cancelled');
-  await until(async () => (await f.pids()).every((pid) => !alive(pid)), 'cancelled worker termination');
+  await until(f.allEnded, 'cancelled worker termination');
   assert.equal((await f.runtime.predict(state)).reason, 'cooldown');
   await writeFile(join(f.checkpoint, 'stub.json'), '{}');
   assert.equal((await f.pids()).length, 1);
@@ -771,13 +800,13 @@ test('configuration changes discard pending results and wait for the old process
   assert.equal((await waiting).reason, 'warming');
   assert.equal(f.runtime.status().state, 'starting');
   await until(() => f.runtime.status().state === 'ready', 'replacement ready');
-  assert.equal(alive(oldPid), false);
+  await f.assertEnded(oldPid);
   const second = await f.runtime.predict(state);
   assert.equal(second.status, 'ok');
   assert.equal(second.raw?.marker, 'replacement');
   const newPid = (second.raw?.usage as { pid: number }).pid;
   await f.runtime.close();
-  assert.equal(alive(newPid), false);
+  await f.assertEnded(newPid, nextCheckpoint);
   f.runtime.update();
   assert.equal((await f.runtime.predict(state)).reason, 'closed');
 });
@@ -787,7 +816,7 @@ test('disabling during startup stops owned children and prevents a late ready ev
   await until(async () => (await f.pids().catch(() => [])).length > 0);
   f.setSettings({ ...f.getSettings(), mode: 'rules' });
   f.runtime.update();
-  await until(async () => (await f.pids()).every((pid) => !alive(pid)));
+  await until(f.allEnded);
   assert.equal(f.runtime.status().state, 'disabled');
 });
 
@@ -798,19 +827,25 @@ test(
   },
   async (t) => {
     const f = await fixture(t, { mode: 'tree' });
-    let descendant = 0;
-    t.after(() => {
-      if (descendant && alive(descendant)) process.kill(descendant);
-    });
-    await until(async () => {
-      descendant = Number(await readFile(join(f.checkpoint, 'descendant'), 'utf8').catch(() => '0'));
-      return descendant > 0;
-    }, 'synthetic child process');
-    const [launcher] = await f.pids();
-    assert.ok(alive(launcher));
-    assert.ok(alive(descendant));
-    await f.runtime.close();
-    await until(() => !alive(launcher) && !alive(descendant), 'owned process tree termination');
+    let descendant: WatchedProcess | undefined;
+    try {
+      await until(async () => {
+        const text = await readFile(join(f.checkpoint, 'descendant'), 'utf8').catch(() => '');
+        descendant = text.endsWith('}') ? (JSON.parse(text) as WatchedProcess) : undefined;
+        return descendant !== undefined;
+      }, 'synthetic child process');
+      const [launcher] = await f.pids();
+      await f.assertRunning(launcher);
+      await f.exits.assertRunning([descendant!]);
+      await f.runtime.close();
+      await until(
+        async () => (await f.ended(launcher)) && (await f.exits.allEnded([descendant!])),
+        'owned process tree termination',
+      );
+    } finally {
+      // Signal the child only while it still runs: its old PID may belong to another program by now.
+      if (descendant && !(await f.exits.allEnded([descendant]))) process.kill(descendant.pid);
+    }
   },
 );
 
@@ -847,7 +882,7 @@ for (const [mode, reason] of [
     assert.equal(result.status, 'fallback');
     assert.equal(result.reason, reason);
     assert.equal(result.raw, undefined);
-    await until(async () => (await f.pids()).every((pid) => !alive(pid)));
+    await until(f.allEnded);
   });
 }
 
@@ -870,7 +905,7 @@ test('packaged worker takes precedence over the development script', async (t) =
   await mkdir(join(f.root, 'dist/server'), { recursive: true });
   await writeFile(
     join(f.root, 'dist/server/laya-worker.py'),
-    stub.replace("config.marker || 'original'", "'packaged'"),
+    f.workerSource.replace("config.marker || 'original'", "'packaged'"),
   );
   await writeFile(join(f.root, 'scripts/laya-worker.py'), 'process.exit(33)');
   f.setSettings({ ...f.getSettings(), mode: 'local' });

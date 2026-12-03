@@ -6,7 +6,14 @@ import { fileURLToPath } from 'node:url';
 
 const execFileAsync = promisify(execFile);
 const processModuleUrl = new URL('../src/server/adapters/process.ts', import.meta.url).href;
+const fixtureExitUrl = new URL('./helpers/fixture-exit.ts', import.meta.url).href;
 const root = fileURLToPath(new URL('..', import.meta.url));
+
+// Script lines for an isolated case: `args` start a Node process that runs until it is stopped, and `watched` reads the
+// exit-watch token it prints. A PID cannot show whether such a process ended (see tests/helpers/fixture-exit.ts).
+const watchedChildSource = `
+    const args = ['-e', fixtureExitClient + 'watchExit(' + exits.port + ', token => { console.log(token); process.stdin.resume(); setInterval(() => {}, 1000); })'];
+    const watched = async child => ({ pid: child.pid, token: String((await once(child.stdout, 'data'))[0]).trim() });`;
 
 // Each case gets a fresh process module. Its intentionally irreversible shutdown gate cannot
 // contaminate the Codex adapter tests, even if a caller disables node:test file isolation.
@@ -42,24 +49,28 @@ test(
     import { spawn } from 'node:child_process';
     import { once } from 'node:events';
     import { spawnTarget, terminateProcess, shutdownOwnedProcesses } from ${JSON.stringify(processModuleUrl)};
+    import { fixtureExitClient, startFixtureExitWatcher } from ${JSON.stringify(fixtureExitUrl)};
     const target = { id: 'mock', provider: 'codex', label: 'Mock', environment: 'native', enabled: true, command: process.execPath };
-    const args = ['-e', 'process.stdin.resume(); setInterval(() => {}, 1000)'];
+    const exits = await startFixtureExitWatcher();
+    ${watchedChildSource}
     const unowned = spawn(process.execPath, args, { stdio: 'pipe', windowsHide: true });
     await once(unowned, 'spawn');
     const owned = [];
+    const ownedProcesses = [];
     try {
+      const unownedProcess = await watched(unowned);
       owned.push(await spawnTarget({ ...target, id: 'quota-discovery' }, args));
       owned.push(await spawnTarget({ ...target, id: 'task-execution' }, args));
+      for (const child of owned) ownedProcesses.push(await watched(child));
       await terminateProcess(unowned);
       assert.equal(unowned.exitCode, null);
       const stopping = shutdownOwnedProcesses();
       assert.equal(shutdownOwnedProcesses(), stopping);
       await stopping;
-      for (const child of owned) {
+      for (const child of owned)
         assert.ok(child.exitCode !== null || child.signalCode !== null, 'owned child must exit before shutdown resolves');
-        assert.throws(() => process.kill(child.pid, 0), error => error.code === 'ESRCH');
-      }
-      assert.doesNotThrow(() => process.kill(unowned.pid, 0));
+      await exits.assertEnded(ownedProcesses);
+      await exits.assertRunning([unownedProcess]);
       await assert.rejects(spawnTarget(target, args), /operation-cancelled/);
       await shutdownOwnedProcesses();
       process.stdout.write(JSON.stringify({ stopped: owned.length, unownedSurvived: true, lateSpawnBlocked: true }));
@@ -68,6 +79,7 @@ test(
       const closed = once(unowned, 'close');
       unowned.kill();
       await closed;
+      await exits.close();
     }
   `);
     assert.deepEqual(result, { stopped: 2, unownedSurvived: true, lateSpawnBlocked: true });
@@ -206,17 +218,21 @@ test('Windows shutdown falls back to the owned child handle when taskkill fails'
     };
     syncBuiltinESMExports();
     const { spawnTarget, shutdownOwnedProcesses } = await import(${JSON.stringify(processModuleUrl)});
+    const { fixtureExitClient, startFixtureExitWatcher } = await import(${JSON.stringify(fixtureExitUrl)});
     const target = { id: 'mock', provider: 'codex', label: 'Mock', environment: 'native', enabled: true, command: process.execPath };
-    const child = await spawnTarget(target, ['-e', 'process.stdin.resume(); setInterval(() => {}, 1000)']);
+    const exits = await startFixtureExitWatcher();
+    ${watchedChildSource}
+    const child = await spawnTarget(target, args);
     let handleKills = 0;
     const originalKill = child.kill.bind(child);
     child.kill = signal => { handleKills++; return originalKill(signal); };
     try {
+      const watchedChild = await watched(child);
       await shutdownOwnedProcesses();
       assert.equal(failedTreeKills, 1);
       assert.equal(handleKills, 1, 'failed taskkill must trigger direct child termination');
       assert.ok(child.exitCode !== null || child.signalCode !== null, 'fallback must reap the child before shutdown resolves');
-      assert.throws(() => process.kill(child.pid, 0), error => error.code === 'ESRCH');
+      await exits.assertEnded([watchedChild]);
       process.stdout.write(JSON.stringify({ failedTreeKills, handleKills, childStopped: true }));
     } finally {
       if (child.exitCode === null && child.signalCode === null) {
@@ -224,6 +240,7 @@ test('Windows shutdown falls back to the owned child handle when taskkill fails'
         originalKill('SIGKILL');
         await closed;
       }
+      await exits.close();
     }
   `);
   assert.deepEqual(result, { failedTreeKills: 1, handleKills: 1, childStopped: true });

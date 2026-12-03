@@ -8,6 +8,7 @@ import { basename, dirname, join } from 'node:path';
 import test from 'node:test';
 import { createWindowsBackendGuard, windowsBackendGuardScript } from '../src/electron/windows-backend-guard.ts';
 import { waitForBackendContainment } from '../src/server/backend-bootstrap.ts';
+import { fixtureExitClient, startFixtureExitWatcher, type WatchedProcess } from './helpers/fixture-exit.ts';
 
 const nonce = '0123456789abcdef0123456789abcdef';
 const birth = '134042592000000000';
@@ -188,6 +189,7 @@ for (const cause of ['backend-crash', 'guardian-crash'])
     { skip: process.platform !== 'win32', timeout: 50000 },
     async () => {
       const directory = await mkdtemp(join(tmpdir(), 'pugport-job-guard-native-'));
+      const exits = await startFixtureExitWatcher();
       let backend: ChildProcess | undefined, unrelated: ChildProcess | undefined, guardian: ChildProcess | undefined;
       try {
         const file = join(directory, 'bootstrap.mjs');
@@ -202,11 +204,18 @@ for (const cause of ['backend-crash', 'guardian-crash'])
           target: 'node24',
           outfile: file,
         });
+        // Every process reports its exit-watch token, since a PID cannot show whether it ended (fixture-exit.ts).
+        const grandSource = `${fixtureExitClient}watchExit(process.argv[1], (token) => { console.log(token); setInterval(() => {}, 1000); });`;
+        const childSource = `${fixtureExitClient}watchExit(process.argv[1], (token) => {
+  const grand = require('node:child_process').spawn(process.execPath, ['-e', ${JSON.stringify(grandSource)}, process.argv[1]], { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true });
+  grand.stdout.once('data', (data) => console.log(JSON.stringify({ token, grandchild: { pid: grand.pid, token: String(data).trim() } })));
+  setInterval(() => {}, 1000);
+});`;
         await writeFile(
           join(directory, 'main.js'),
           `const {spawn}=require('node:child_process');
-  const child=spawn(process.execPath,['-e',\"const {spawn}=require('node:child_process');const grand=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore',windowsHide:true});console.log(grand.pid);setInterval(()=>{},1000);\"],{stdio:['ignore','pipe','ignore'],windowsHide:true});
-  child.stdout.once('data',bytes=>process.send({type:'descendants',child:child.pid,grandchild:Number(bytes.toString().trim())}));
+  const child=spawn(process.execPath,['-e',${JSON.stringify(childSource)},'${exits.port}'],{stdio:['ignore','pipe','ignore'],windowsHide:true});
+  child.stdout.once('data',bytes=>{const value=JSON.parse(bytes.toString());process.send({type:'descendants',child:{pid:child.pid,token:value.token},grandchild:value.grandchild});});
 setInterval(()=>{},1000);`,
         );
         backend = fork(file, [], {
@@ -214,8 +223,13 @@ setInterval(()=>{},1000);`,
           env: { ...process.env, PUGPORT_BACKEND_GUARD: 'windows-job' },
           stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
         });
-        unrelated = spawn(process.execPath, ['-e', 'setInterval(()=>{},1000)'], { windowsHide: true, stdio: 'ignore' });
-        const descendants = new Promise<{ child: number; grandchild: number }>((done) =>
+        unrelated = spawn(process.execPath, ['-e', grandSource, String(exits.port)], {
+          windowsHide: true,
+          stdio: ['ignore', 'pipe', 'ignore'],
+        });
+        const [unrelatedToken] = await once(unrelated.stdout!, 'data');
+        const outside = { pid: unrelated.pid!, token: String(unrelatedToken).trim(), stage: 'outside the job' };
+        const descendants = new Promise<{ child: WatchedProcess; grandchild: WatchedProcess }>((done) =>
           backend!.on('message', (value: any) => {
             if (value.type === 'descendants') done(value);
           }),
@@ -233,7 +247,7 @@ setInterval(()=>{},1000);`,
         });
         await guard.ready;
         const ids = await descendants;
-        assert.ok(ids.child > 0 && ids.grandchild > 0);
+        assert.ok(ids.child.pid > 0 && ids.grandchild.pid > 0);
         const exited = once(backend, 'exit');
         if (cause === 'backend-crash') {
           backend.kill('SIGKILL');
@@ -246,9 +260,12 @@ setInterval(()=>{},1000);`,
           await exited;
           await guard.terminate();
         }
-        for (const pid of [ids.child, ids.grandchild])
-          assert.throws(() => process.kill(pid, 0), 'no contained child survives root crash');
-        assert.doesNotThrow(() => process.kill(unrelated!.pid!, 0), 'a process outside the job is untouched');
+        // No contained child survives the root crash, and a process outside the job is untouched.
+        await exits.assertEnded([
+          { ...ids.child, stage: 'contained child' },
+          { ...ids.grandchild, stage: 'contained grandchild' },
+        ]);
+        await exits.assertRunning([outside]);
       } finally {
         for (const child of [guardian, backend, unrelated])
           if (child && child.exitCode === null && child.signalCode === null) {
@@ -256,6 +273,7 @@ setInterval(()=>{},1000);`,
             child.kill();
             await exited;
           }
+        await exits.close();
         const resolved = await realpath(directory),
           temporary = await realpath(tmpdir());
         assert.equal(dirname(resolved).toLowerCase(), temporary.toLowerCase());

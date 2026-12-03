@@ -392,6 +392,8 @@ test('backend refuses missing and live ports before loading any data', () => {
 });
 
 test('stale roots with dead owners are removed; live owners and recent roots survive', () => {
+  // The cleanup judges owners by PID, so the test needs an id no process can ever hold, not one that recently ended:
+  // Windows ids are multiples of 4, Linux stops at pid_max (at most 2^22) and macOS at 99999.
   const dead = 2147483647;
   assert.throws(() => process.kill(dead, 0), { code: 'ESRCH' });
   const stale = join(tmpdir(), `pugport-test-${dead}-stale-${process.pid}`);
