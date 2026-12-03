@@ -15,11 +15,13 @@ import {
 import { createLaunchRelay } from '../src/server/platform/launcher-relay.ts';
 
 // Windows backends create CLI processes on the launcher thread (src/server/platform/launcher-thread.ts). These checks
-// turn it on with a Windows host on every platform, so CI checks the same relay on Windows, macOS and Linux.
+// turn it on with a Windows host on every platform, so CI checks the same relay on Windows, macOS and Linux; only the
+// loss of a thread with a CLI still running is checked on Windows alone (see that test).
 const execFileAsync = promisify(execFile);
 const root = fileURLToPath(new URL('..', import.meta.url));
 const processModule = new URL('../src/server/adapters/process.ts', import.meta.url).href;
 const launcherModule = new URL('../src/server/platform/launcher-thread.ts', import.meta.url).href;
+const auditModule = new URL('../src/server/adapters/execution-audit.ts', import.meta.url).href;
 
 function fixtureDirectory(t: { after: (fn: () => void) => void }) {
   const directory = mkdtempSync(join(tmpdir(), 'launcher-thread-'));
@@ -87,6 +89,7 @@ function scenarios(directory: string, thread: boolean) {
     import { once } from 'node:events';
     import { createHash } from 'node:crypto';
     import { spawnTarget, terminateProcess, shutdownOwnedProcesses } from ${JSON.stringify(processModule)};
+    import { auditNativeProcess } from ${JSON.stringify(auditModule)};
     import { useLauncherThread, closeLauncherThread } from ${JSON.stringify(launcherModule)};
     if (${thread}) useLauncherThread({ platform: 'win32' });
     const script = ${JSON.stringify(join(directory, 'cli.cjs'))};
@@ -155,6 +158,18 @@ function scenarios(directory: string, thread: boolean) {
       }
       result.tree = { childExited: child.exitCode !== null || child.signalCode !== null, grandchildAlive: alive };
     }
+    {
+      // The run audit records the process ID at start and at exit.
+      const events = [];
+      const ctx = { target, input: { projectPath: process.cwd() }, emit: (event) => events.push(event) };
+      const child = await spawnTarget(target, ['echo']);
+      auditNativeProcess(ctx, child, ['echo'], 'test');
+      child.stderr.resume();
+      child.stdout.resume();
+      child.stdin.end();
+      await once(child, 'close');
+      result.audit = events.map((event) => [event.data.kind, event.data.detail.pid === child.pid && typeof child.pid]);
+    }
     result.missingFolder = await spawnTarget(target, ['echo'], { cwd: ${JSON.stringify(join(directory, 'missing'))} }).then(
       () => 'started',
       (error) => error.code ?? error.message,
@@ -213,6 +228,10 @@ test(
     assert.equal(thread.unread, 0);
     assert.deepEqual(thread.kill, { killed: true, flag: true, exited: true, again: false });
     assert.deepEqual(thread.tree, { childExited: true, grandchildAlive: false });
+    assert.deepEqual(thread.audit, [
+      ['process-start', 'number'],
+      ['process-exit', 'number'],
+    ]);
     assert.equal(thread.missingFolder, 'ENOENT');
     if (process.platform === 'win32') assert.deepEqual(thread.wrapper, { stdout: '{"echo":"WRAPPED"}\n', code: 7 });
   },
@@ -423,9 +442,15 @@ test('a shutdown that queues several process-tree stops still ends every CLI tre
   assert.deepEqual(result, { shutdown: 'stopped', survivors: 0 });
 });
 
+// Windows only: off Windows the launcher thread is never on (useLauncherThread), and there a process whose thread died
+// cannot be reaped at all: the thread's event loop was the only one waiting for it, so it stays a zombie that keeps its
+// process group alive, and no stop from this process can end that group.
 test(
   'when the launcher thread dies, its CLI trees are stopped and the next launch works',
-  { timeout: 120_000 },
+  {
+    timeout: 120_000,
+    skip: process.platform !== 'win32' && 'a dead launcher thread leaves an unreapable process off Windows',
+  },
   async (t) => {
     const directory = fixtureDirectory(t);
     writeFileSync(join(directory, 'cli.cjs'), cli);
@@ -451,9 +476,8 @@ setInterval(() => {
     import { spawnTarget, shutdownOwnedProcesses } from ${JSON.stringify(processModule)};
     import { useLauncherThread, closeLauncherThread } from ${JSON.stringify(launcherModule)};
     useLauncherThread({ platform: 'win32' }, { workerEntry: pathToFileURL(${JSON.stringify(crashing)}).href });
-    const target = process.platform === 'win32'
-      ? { id: 'mock', provider: 'codex', label: 'Mock', environment: 'native', enabled: true, command: ${JSON.stringify(join(directory, 'cli.cmd'))}, args: [] }
-      : { id: 'mock', provider: 'codex', label: 'Mock', environment: 'native', enabled: true, command: process.execPath, args: [${JSON.stringify(join(directory, 'cli.cjs'))}] };
+    // Through a .cmd wrapper: stopping only the direct child (cmd.exe) would leave the CLI and its child running.
+    const target = { id: 'mock', provider: 'codex', label: 'Mock', environment: 'native', enabled: true, command: ${JSON.stringify(join(directory, 'cli.cmd'))}, args: [] };
     const child = await spawnTarget(target, ['tree']);
     const events = [];
     child.on('error', (error) => events.push('error:' + error.message));
