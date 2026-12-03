@@ -12,8 +12,9 @@ import { createLaunchRelay } from './launcher-relay.ts';
  * Windows: creating a process holds the calling thread until CreateProcess returns. With real-time virus scanning that
  * is about 0.7 s for one CLI on a scanned PC and several seconds on a loaded runner, and on the backend's thread it
  * stalled every HTTP and SSE request for that long at each task start. Once the backend turns this on, adapters' CLI
- * launches are created on one launcher thread instead. The process is still this process's child (same process tree,
- * same taskkill /t), and its pipes are relayed to an object with the ChildProcess surface the adapters use.
+ * launches are created on launcher threads instead, one process per thread, so creating one CLI never holds the output,
+ * input or stop of another (see Lane). The process is still this process's child (same process tree, same
+ * taskkill /t), and its pipes are relayed to an object with the ChildProcess surface the adapters use.
  * macOS and Linux keep launching on the calling thread: there the launch returns in milliseconds.
  */
 
@@ -296,14 +297,31 @@ export class ThreadChildProcess extends EventEmitter {
   }
 }
 
+/**
+ * One launcher thread. It creates one process at a time and relays only that process: creating a process holds the
+ * thread that makes it, and the process's handle and pipes stay on that thread, so a thread that relayed a running CLI
+ * while creating the next one would freeze that CLI's output, input and stop for the whole creation.
+ */
+type Lane = {
+  worker?: Worker;
+  /** What this thread was asked before it was ready, kept to take over on the calling thread if it never loads. */
+  unready?: HostMessage[];
+  /** Once this thread could not load: the launch it never took, relayed on the calling thread instead. */
+  local?: (message: HostMessage) => void;
+  /** The process it is creating or relaying (at most one). */
+  children: Set<number>;
+  /** Ended on purpose while idle: its exit means nothing. */
+  retired?: boolean;
+};
+
+/** Idle threads kept for the next launches, so a task start does not wait for a thread to load; more are ended. */
+const SPARE_THREADS = 2;
+
 class LauncherHost {
-  /** The thread ended before it was ready (it could not load): launch on the calling thread as before. */
+  /** A thread ended before it was ready (it could not load): launch on the calling thread as before. */
   broken = false;
-  #worker?: Worker;
-  /** What the current thread was asked before it was ready, kept to take over on this thread if it never loads. */
-  #unready?: HostMessage[];
-  /** Once the thread could not load: the launches it never took, relayed on this thread instead. */
-  #local?: (message: HostMessage) => void;
+  #lanes = new Set<Lane>();
+  #laneOf = new Map<number, Lane>();
   #children = new Map<number, ThreadChildProcess>();
   #next = 0;
 
@@ -328,6 +346,15 @@ class LauncherHost {
     };
     const id = ++this.#next;
     const child = new ThreadChildProcess(this, id, request);
+    // A thread with nothing to do, or a new one: never one that is relaying another CLI.
+    let lane = [...this.#lanes].find((candidate) => candidate.children.size === 0 && candidate.worker);
+    if (!lane) {
+      lane = { children: new Set() };
+      this.#lanes.add(lane);
+      this.#start(lane);
+    }
+    lane.children.add(id);
+    this.#laneOf.set(id, lane);
     this.#children.set(id, child);
     this.updateRef();
     this.post({ op: 'spawn', id, ...request });
@@ -336,16 +363,17 @@ class LauncherHost {
 
   /** False when the process this message is for has already been reported closed or lost. */
   post(message: HostMessage, transfer?: ArrayBuffer[]): boolean {
-    if (message.op !== 'spawn' && !this.#children.has(message.id)) return false;
-    if (this.#local) {
-      this.#local(message);
+    const lane = this.#children.has(message.id) ? this.#laneOf.get(message.id) : undefined;
+    if (!lane) return false;
+    if (lane.local) {
+      lane.local(message);
       return true;
     }
-    if (message.op !== 'spawn' && !this.#worker) return false;
-    const worker = (this.#worker ??= this.#start());
-    if (this.#unready) {
+    const worker = lane.worker;
+    if (!worker) return false;
+    if (lane.unready) {
       // Kept whole (not transferred) until the thread is ready, in case this thread has to replay it.
-      this.#unready.push(message);
+      lane.unready.push(message);
       worker.postMessage(message);
     } else worker.postMessage(message, transfer);
     return true;
@@ -353,18 +381,35 @@ class LauncherHost {
 
   forget(id: number) {
     this.#children.delete(id);
+    const lane = this.#laneOf.get(id);
+    this.#laneOf.delete(id);
+    lane?.children.delete(id);
     this.updateRef();
+    if (!lane || lane.children.size || !lane.worker) return;
+    // Idle now: kept for the next launch, unless enough threads are already waiting.
+    const idle = [...this.#lanes].filter((candidate) => candidate.children.size === 0 && candidate.worker);
+    if (idle.length > SPARE_THREADS) this.#retire(lane);
   }
 
-  /** A live child keeps the backend running, as its own handle would; the idle thread does not. */
+  #retire(lane: Lane) {
+    lane.retired = true;
+    this.#lanes.delete(lane);
+    const worker = lane.worker;
+    lane.worker = undefined;
+    void worker?.terminate();
+  }
+
+  /** A live child keeps the backend running, as its own handle would; an idle thread does not. */
   updateRef() {
-    const worker = this.#worker;
-    if (!worker) return;
-    if ([...this.#children.values()].some((child) => child.refed)) worker.ref();
-    else worker.unref();
+    for (const lane of this.#lanes) {
+      const worker = lane.worker;
+      if (!worker) continue;
+      if ([...lane.children].some((id) => this.#children.get(id)?.refed)) worker.ref();
+      else worker.unref();
+    }
   }
 
-  #start(): Worker {
+  #start(lane: Lane): Worker {
     const source = import.meta.filename.endsWith('.ts');
     const entry =
       this.entry ??
@@ -385,10 +430,10 @@ class LauncherHost {
         workerData: { tsx: source ? import.meta.resolve('tsx/esm/api') : undefined, entry, parent: import.meta.url },
       },
     );
-    this.#unready = [];
+    lane.unready = [];
     worker.on('message', (message: WorkerMessage | { ev: 'ready' }) => {
       if (message.ev === 'ready') {
-        if (this.#worker === worker) this.#unready = undefined;
+        if (lane.worker === worker) lane.unready = undefined;
         return;
       }
       this.#children.get(message.id)?.receive(message);
@@ -396,35 +441,39 @@ class LauncherHost {
     // 'exit' always follows 'error', after every message the thread sent has been delivered.
     worker.on('error', () => {});
     worker.on('exit', () => {
-      if (this.#worker !== worker) return;
-      this.#worker = undefined;
-      const unready = this.#unready;
-      this.#unready = undefined;
-      if (unready) return this.#takeOver(unready);
-      for (const child of [...this.#children.values()]) child.lost();
-      this.#children.clear();
+      if (lane.retired || lane.worker !== worker) return;
+      lane.worker = undefined;
+      this.#lanes.delete(lane);
+      const unready = lane.unready;
+      lane.unready = undefined;
+      if (unready) return this.#takeOver(lane, unready);
+      for (const id of [...lane.children]) this.#children.get(id)?.lost();
     });
-    this.#worker = worker;
-    this.updateRef();
+    lane.worker = worker;
     return worker;
   }
 
   /** The thread never loaded, so it handled none of these: replay them here, in order, and launch here from now on. */
-  #takeOver(requests: HostMessage[]) {
+  #takeOver(lane: Lane, requests: HostMessage[]) {
     this.broken = true;
     // Delivered a turn later, as the thread's messages were: a launch that throws still reports after it returns.
     const relay = createLaunchRelay((message) => setImmediate(() => this.#children.get(message.id)?.receive(message)));
-    this.#local = relay;
+    lane.local = relay;
     for (const message of requests) if (this.#children.has(message.id)) relay(message);
   }
 
   async close() {
-    const worker = this.#worker;
-    this.#worker = undefined;
-    this.#unready = undefined;
+    const workers = [...this.#lanes].flatMap((lane) => {
+      lane.retired = true;
+      const worker = lane.worker;
+      lane.worker = undefined;
+      return worker ? [worker] : [];
+    });
+    this.#lanes.clear();
     for (const child of [...this.#children.values()]) child.lost();
     this.#children.clear();
-    await worker?.terminate();
+    this.#laneOf.clear();
+    await Promise.all(workers.map((worker) => worker.terminate()));
   }
 }
 
@@ -442,7 +491,7 @@ export function useLauncherThread(
   host ??= new LauncherHost(options.workerEntry);
 }
 
-/** After the owned processes have stopped: ends the thread. A process it still relays is stopped with it. */
+/** After the owned processes have stopped: ends the threads. A process one still relays is stopped with it. */
 export async function closeLauncherThread(): Promise<void> {
   const current = host;
   host = undefined;

@@ -61,6 +61,11 @@ if (mode === 'echo') {
 } else if (mode === 'hang') {
   process.stdin.resume();
   setInterval(() => {}, 1000);
+} else if (mode === 'tick') {
+  // Live output every 50 ms, and an answer to each line of input.
+  setInterval(() => process.stdout.write('tick\n'), 50);
+  process.stdin.setEncoding('utf8');
+  process.stdin.on('data', (chunk) => process.stdout.write('got ' + chunk));
 } else if (mode === 'tree') {
   const grandchild = require('node:child_process').spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
   process.stdout.write(JSON.stringify({ grandchild: grandchild.pid }) + '\n');
@@ -274,6 +279,76 @@ test(
 );
 
 test(
+  'a launch in progress does not hold the output, input or stop of a CLI that is already running',
+  { timeout: 180_000 },
+  async (t) => {
+    const directory = fixtureDirectory(t);
+    writeFileSync(join(directory, 'cli.cjs'), cli);
+    const preload = join(directory, 'launch-delay.cjs');
+    writeFileSync(preload, delayPreload);
+    process.env.LAUNCH_DELAY_MS = String(LAUNCH_DELAY_MS);
+    t.after(() => delete process.env.LAUNCH_DELAY_MS);
+    const result = await isolated(
+      `
+    import { once } from 'node:events';
+    import { spawnTarget, terminateProcess, shutdownOwnedProcesses } from ${JSON.stringify(processModule)};
+    import { useLauncherThread, closeLauncherThread } from ${JSON.stringify(launcherModule)};
+    useLauncherThread({ platform: 'win32' });
+    const target = { id: 'mock', provider: 'claude', label: 'Mock', environment: 'native', enabled: true, command: process.execPath, args: [${JSON.stringify(join(directory, 'cli.cjs'))}] };
+    const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+    // CLI A runs and prints a line every 50 ms.
+    const a = await spawnTarget(target, ['tick']);
+    a.stderr.resume();
+    a.stdout.setEncoding('utf8');
+    await once(a.stdout, 'data');
+    const ticks = [];
+    let answered;
+    a.stdout.on('data', (chunk) => {
+      ticks.push(performance.now());
+      if (chunk.includes('got ping')) answered?.();
+    });
+    // CLI B is asked for: its creation holds whatever thread makes it for LAUNCH_DELAY_MS.
+    const started = performance.now();
+    let launching = true;
+    const b = spawnTarget(target, ['hang']).then((child) => ((launching = false), { child, ms: performance.now() - started }));
+    await sleep(400);
+    // While B is being created: A's input reaches it and its answer comes back...
+    const asked = performance.now();
+    await new Promise((resolve) => {
+      answered = resolve;
+      a.stdin.write('ping\\n');
+    });
+    const roundTripMs = performance.now() - asked;
+    await sleep(300);
+    // ...and stopping A ends it.
+    const stoppedDuringLaunch = launching;
+    const killAt = performance.now();
+    const exited = once(a, 'exit');
+    a.kill('SIGKILL');
+    await exited;
+    const killMs = performance.now() - killAt;
+    const window = [started, ...ticks.filter((at) => at > started && at < killAt), killAt];
+    const outputGapMs = Math.max(...window.slice(1).map((at, index) => at - window[index]));
+    const launched = await b;
+    await terminateProcess(launched.child);
+    await shutdownOwnedProcesses();
+    await closeLauncherThread();
+    process.stdout.write(JSON.stringify({ stoppedDuringLaunch, launchMs: Math.round(launched.ms), outputGapMs: Math.round(outputGapMs), roundTripMs: Math.round(roundTripMs), killMs: Math.round(killMs) }));
+  `,
+      ['--require', preload],
+      150_000,
+    );
+    t.diagnostic(JSON.stringify(result));
+    // The injected delay held B's creation, and A was stopped while it lasted.
+    assert.ok((result.launchMs as number) >= LAUNCH_DELAY_MS * 0.9, `launch of B ${result.launchMs} ms`);
+    assert.ok((result.outputGapMs as number) < STALL_BOUND_MS, `A's output stalled ${result.outputGapMs} ms`);
+    assert.ok((result.roundTripMs as number) < STALL_BOUND_MS, `A's input answered after ${result.roundTripMs} ms`);
+    assert.equal(result.stoppedDuringLaunch, true);
+    assert.ok((result.killMs as number) < STALL_BOUND_MS, `A's stop took ${result.killMs} ms`);
+  },
+);
+
+test(
   'shutdown waits for a launch still in progress on the launcher thread, then stops it',
   { timeout: 120_000 },
   async (t) => {
@@ -311,8 +386,9 @@ test('a shutdown that queues several process-tree stops still ends every CLI tre
   writeFileSync(join(directory, 'cli.cmd'), `@"${process.execPath}" "${join(directory, 'cli.cjs')}" %*\r\n`);
   const preload = join(directory, 'launch-delay.cjs');
   writeFileSync(preload, delayPreload);
-  // Each taskkill waits this long to be created, one after another on the one thread: the last of four is created
-  // well after a 3 s deadline counted from when it was asked for would have run out.
+  // Each taskkill waits this long to be created, on a launcher thread that may first have to load: its 3 s deadline
+  // counts from when the process exists, not from when it was asked for. Four CLIs and four taskkills at once also
+  // take more threads than are kept idle, so some threads are ended as they finish.
   process.env.LAUNCH_DELAY_MS = '1500';
   t.after(() => delete process.env.LAUNCH_DELAY_MS);
   const result = await isolated(

@@ -227,7 +227,8 @@ if (existsSync(lock)) {
   unlinkSync(lock);
 }
 writeFileSync(lock, serverLockText(), { flag: 'wx' });
-// Windows: CLI launches are created on the launcher thread, so starting a task does not stall HTTP and SSE requests.
+// Windows: each CLI is created on a launcher thread of its own, so starting a task stalls neither HTTP and SSE requests
+// nor the output, input and stop of the CLIs already running.
 useLauncherThread();
 backendActivity.configure(dataDir);
 eventLoopLag.start();
@@ -2421,7 +2422,7 @@ async function stop(exitCode = 0) {
       processes: async () => {
         await closeNativeDiscoveryThread();
         await shutdownOwnedProcesses();
-        // Stopping the processes above may itself launch taskkill through the launcher thread.
+        // Stopping the processes above may itself launch taskkill through the launcher threads.
         await closeLauncherThread();
       },
       extensions: () => extensions.stopAll(),

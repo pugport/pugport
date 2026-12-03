@@ -786,8 +786,8 @@ export async function collectProcessOutput(
       else child.kill();
       finish(child.exitCode, new Error('runtime-timeout'));
     };
-    // The deadline is for the process's own run. A launch queued on the Windows launcher thread (behind other launches,
-    // such as every taskkill of a shutdown) starts it only once the process exists or has failed to start.
+    // The deadline is for the process's own run. A launch on a Windows launcher thread (which may first have to load,
+    // then wait for process creation) starts it only once the process exists or has failed to start.
     let timer: NodeJS.Timeout | undefined;
     const arm = () => {
       if (!settled) timer = setTimeout(expire, timeoutMs);

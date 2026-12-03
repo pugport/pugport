@@ -1,7 +1,7 @@
 import { parentPort } from 'node:worker_threads';
 import { createLaunchRelay } from './launcher-relay.ts';
 
-// The Windows launcher thread (see launcher-thread.ts and launcher-relay.ts).
+// A Windows launcher thread (see launcher-thread.ts and launcher-relay.ts): it creates and relays one process at a time.
 const port = parentPort!;
 port.on(
   'message',
