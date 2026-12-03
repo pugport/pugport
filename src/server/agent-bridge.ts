@@ -2604,6 +2604,7 @@ export class AgentBridge {
         ? this.workspace.store.get<Workflow>('workflow', caller.run.workflowId)
         : undefined;
       if (!workflow || workflow.deletedAt) throw new Error('媒体比对需要有效的对话任务。');
+      // null means "not given" here, as the shape check treats it for optional fields.
       const action = args.action ?? 'start';
       let report: MediaAnalysisReport;
       if (action === 'start' && !Array.isArray(args.folders)) throw new Error('开始媒体分析时请选择文件夹。');
@@ -2611,17 +2612,13 @@ export class AgentBridge {
         report = await this.media().start(
           {
             ...this.recipes().options(String(args.workflow_id ?? 'builtin-gemma-fast'), args.folders as string[]),
-            ...(args.kind !== undefined ? { kind: args.kind as 'all' | 'images' | 'videos' } : {}),
-            ...(args.max_files !== undefined ? { maxFiles: args.max_files as number } : {}),
-            ...(args.engine !== undefined ? { engine: args.engine as 'auto' | 'gemma' | 'legacy' } : {}),
-            ...(args.retrieval_mode !== undefined
-              ? { retrievalMode: args.retrieval_mode as 'adaptive' | 'full-index' }
-              : {}),
-            ...(args.io_concurrency !== undefined ? { ioConcurrency: args.io_concurrency as number } : {}),
-            ...(args.top_k !== undefined ? { topK: args.top_k as number } : {}),
-            ...(args.video_sample_seconds !== undefined
-              ? { videoSampleSeconds: args.video_sample_seconds as number }
-              : {}),
+            ...(args.kind != null ? { kind: args.kind as 'all' | 'images' | 'videos' } : {}),
+            ...(args.max_files != null ? { maxFiles: args.max_files as number } : {}),
+            ...(args.engine != null ? { engine: args.engine as 'auto' | 'gemma' | 'legacy' } : {}),
+            ...(args.retrieval_mode != null ? { retrievalMode: args.retrieval_mode as 'adaptive' | 'full-index' } : {}),
+            ...(args.io_concurrency != null ? { ioConcurrency: args.io_concurrency as number } : {}),
+            ...(args.top_k != null ? { topK: args.top_k as number } : {}),
+            ...(args.video_sample_seconds != null ? { videoSampleSeconds: args.video_sample_seconds as number } : {}),
           },
           {
             conversationId: workflow.conversationId,
@@ -2633,8 +2630,8 @@ export class AgentBridge {
       else {
         const id = String(args.job_id ?? '');
         report = this.media().status(id, {
-          offset: args.offset as number | undefined,
-          limit: args.limit as number | undefined,
+          offset: (args.offset ?? undefined) as number | undefined,
+          limit: (args.limit ?? undefined) as number | undefined,
         });
         if (
           report.owner?.conversationId !== workflow.conversationId ||
