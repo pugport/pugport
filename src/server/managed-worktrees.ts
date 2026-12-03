@@ -20,7 +20,13 @@ import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep } fr
 import { execFile } from './platform/test-process.ts';
 import { trustedDirectory } from './platform/trusted-path.ts';
 import { normalizeScope, withinScope } from '../shared/scope.ts';
-import { deliverySignalLimits, deliverySignals, examinedTests, type DeliveryFile } from './delivery-signals.ts';
+import {
+  checkedTests,
+  deliverySignalLimits,
+  deliverySignals,
+  needsText,
+  type DeliveryFile,
+} from './delivery-signals.ts';
 import type {
   CommitManagedBranch,
   DeliveryQuality,
@@ -591,51 +597,32 @@ async function blobs(cwd: string, entries: Entry[], signal?: AbortSignal) {
   if (cursor !== bytes.length) throw new Error('Unexpected snapshot blob data.');
   return result;
 }
-/** Test-weakening evidence between two trees. Advisory: callers must not let a failure here affect delivery. */
+/**
+ * Test-weakening evidence between two trees. It runs under the parent's writer lease, so it uses Git's
+ * rename-aware name status (no line diffs) and reads only the test files it checks.
+ */
 async function deliveryQuality(
   cwd: string,
   trees: { from: string; to: string },
   base: Map<string, Entry>,
   after: Map<string, Entry>,
-  changedPaths: string[],
   signal?: AbortSignal,
 ): Promise<DeliveryQuality> {
-  const stats = new Map<string, { added?: number; removed?: number; previousPath?: string }>();
-  if (changedPaths.length <= deliverySignalLimits.files) {
-    const fields = (
-      await git(cwd, ['diff-tree', '-r', '-z', '-M', '--numstat', trees.from, trees.to], { signal })
-    ).stdout
-      .toString('utf8')
-      .split('\0');
-    const lines = (value: string) => (value === '-' ? undefined : Number(value));
-    for (let i = 0; i < fields.length - 1; i++) {
-      const match = /^(\d+|-)\t(\d+|-)\t([\s\S]*)$/.exec(fields[i]!);
-      if (!match) throw new Error('Unexpected Git numstat output.');
-      const previousPath = match[3] ? undefined : fields[++i];
-      const path = match[3] || fields[++i]!;
-      stats.set(path, {
-        added: lines(match[1]!),
-        removed: lines(match[2]!),
-        ...(previousPath ? { previousPath } : {}),
-      });
-    }
+  const fields = (
+    await git(cwd, ['diff-tree', '-r', '-z', '-M', '--name-status', trees.from, trees.to], { signal })
+  ).stdout
+    .toString('utf8')
+    .split('\0');
+  const files: DeliveryFile[] = [];
+  for (let i = 0; i < fields.length - 1;) {
+    const code = fields[i++]!;
+    if (code.startsWith('R')) {
+      files.push({ status: 'renamed', previousPath: fields[i]!, path: fields[i + 1]! });
+      i += 2;
+    } else files.push({ status: code === 'A' ? 'added' : code === 'D' ? 'deleted' : 'modified', path: fields[i++]! });
   }
-  const moved = new Set([...stats.values()].map((stat) => stat.previousPath));
-  const files: DeliveryFile[] = changedPaths
-    .filter((path) => !moved.has(path))
-    .map((path) => {
-      const stat = stats.get(path);
-      const status = stat?.previousPath
-        ? 'renamed'
-        : !base.has(path)
-          ? 'added'
-          : !after.has(path)
-            ? 'deleted'
-            : 'modified';
-      return { path, status, ...stat };
-    });
-  const sides = examinedTests(files)
-    .filter((file) => file.status !== 'deleted')
+  const sides = checkedTests(files)
+    .filter(needsText)
     .flatMap((file) => [
       { file, side: 'before' as const, entry: base.get(file.previousPath ?? file.path) },
       { file, side: 'after' as const, entry: after.get(file.path) },
@@ -1654,7 +1641,6 @@ export class ManagedWorktrees {
           { from: fromTree, to: childSnapshot.tree },
           base,
           after,
-          changedPaths,
           signal,
         ).catch(() => undefined);
         let planned: Planned[];

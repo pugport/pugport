@@ -1,168 +1,221 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
+  deliveryQualityNote,
   deliverySignalLimits,
   deliverySignals,
   isTestPath,
-  testWeakeningNote,
   type DeliveryFile,
 } from '../src/server/delivery-signals.ts';
+import { createTranslator } from '../src/shared/i18n/index.ts';
+import english from '../src/shared/i18n/en.json' with { type: 'json' };
+import traditional from '../src/shared/i18n/zh-Hant.json' with { type: 'json' };
 
 const flagsOf = (files: DeliveryFile[], limits = deliverySignalLimits) =>
-  deliverySignals(files, limits).flags.map(({ flag, path }) => `${flag} ${path}`);
+  deliverySignals(files, limits).flags.map(({ flag, path, tests }) => [flag, path, ...(tests ?? [])].join(' '));
+const modified = (path: string, before: string, after: string): DeliveryFile => ({
+  path,
+  status: 'modified',
+  before,
+  after,
+});
+const js = (...cases: string[]) => `import assert from 'node:assert/strict';\n${cases.join('')}`;
+const jsTest = (name: string, body = '  assert.ok(1);\n', head = `test('${name}', `) => `${head}() => {\n${body}});\n`;
 
-test('test files are recognised by directory and file name only', () => {
-  for (const path of [
-    'tests/a.ts',
-    'pkg/test/helper.js',
-    'src/__tests__/x.tsx',
-    'src/a.test.ts',
-    'web/b.spec.js',
-    'test_api.py',
-    'pkg/api_test.py',
-    'cmd/main_test.go',
-  ])
+test('only test file names count as tests; fixtures, helpers and snapshots do not', () => {
+  for (const path of ['src/a.test.ts', 'web/b.spec.js', 'test_api.py', 'pkg/api_test.py', 'cmd/main_test.go'])
     assert.equal(isTestPath(path), true, path);
-  for (const path of ['src/a.ts', 'contest/a.ts', 'src/testing.ts', 'latest/notes.md', 'test.py', 'src/attest.go'])
+  for (const path of [
+    'tests/fixtures/data.json',
+    'tests/helpers/fake-host.ts',
+    'src/__tests__/__snapshots__/a.test.ts.snap',
+    'tests/conftest.py',
+    'src/testing.ts',
+    'test.py',
+  ])
     assert.equal(isTestPath(path), false, path);
-});
-
-test('each weakening pattern raises its own flag', () => {
-  const modified = (path: string, before: string, after: string): DeliveryFile => ({
-    path,
-    status: 'modified',
-    added: 1,
-    removed: 1,
-    before,
-    after,
-  });
   assert.deepEqual(
     flagsOf([
-      { path: 'tests/gone.test.ts', status: 'deleted', removed: 3 },
-      modified('tests/a.test.ts', "test('a', () => {});\n", "test.skip('a', () => {});\n"),
-      modified('tests/b.test.ts', "it('b', () => {});\n", "xit('b', () => {});\n"),
-      modified('tests/c.test.ts', "describe('c', () => {});\n", "xdescribe('c', () => {});\n"),
-      modified('tests/d.test.ts', "test('d', () => {});\n", "test.todo('d');\n"),
-      modified('tests/e.test.ts', "test('e', () => {});\n", "test('e', { skip: true }, () => {});\n"),
-      modified('test_f.py', 'def test_f():\n', '@pytest.mark.skip(reason="x")\ndef test_f():\n'),
-      modified('g_test.py', 'def test_g(self):\n', '@unittest.skip("x")\ndef test_g(self):\n'),
-      modified('h_test.go', 'func TestH(t *testing.T) {\n', 'func TestH(t *testing.T) {\n\tt.Skip("x")\n'),
-      modified('tests/i.test.ts', "test('i', () => {});\n", "test.only('i', () => {});\n"),
-      modified(
-        'tests/j.test.ts',
-        'assert.equal(a, 1);\nexpect(b).toBe(2);\nassert.ok(c);\n',
-        'assert.equal(a, 1);\nexpect(b).toBe(2);\n',
-      ),
-    ]),
-    [
-      'test-deleted tests/gone.test.ts',
-      'skip-added tests/a.test.ts',
-      'skip-added tests/b.test.ts',
-      'skip-added tests/c.test.ts',
-      'skip-added tests/d.test.ts',
-      'skip-added tests/e.test.ts',
-      'skip-added test_f.py',
-      'skip-added g_test.py',
-      'skip-added h_test.go',
-      'only-added tests/i.test.ts',
-      'assertions-reduced tests/j.test.ts',
-    ],
-  );
-});
-
-test('unchanged markers, more assertions and new tests without skips stay quiet', () => {
-  const skipped = "test.skip('old', () => {});\nassert.ok(1);\n";
-  assert.deepEqual(
-    flagsOf([
-      { path: 'tests/a.test.ts', status: 'modified', before: skipped, after: skipped + 'assert.ok(2);\n' },
-      { path: 'tests/new.test.ts', status: 'added', after: "test('n', () => assert.ok(1));\n" },
+      { path: 'tests/fixtures/data.json', status: 'deleted' },
+      { path: 'tests/helpers/fake-host.ts', status: 'deleted' },
     ]),
     [],
   );
-  assert.deepEqual(flagsOf([{ path: 'tests/new.test.ts', status: 'added', after: "test.only('n', () => {});\n" }]), [
-    'only-added tests/new.test.ts',
-  ]);
+  assert.deepEqual(flagsOf([{ path: 'tests/a.test.ts', status: 'deleted' }]), ['test-deleted tests/a.test.ts']);
 });
 
-test('non-test files are listed with their stats but never flagged', () => {
-  const quality = deliverySignals([
-    { path: 'src/gone.ts', status: 'deleted', removed: 9 },
-    { path: 'src/a.ts', status: 'modified', added: 2, removed: 1, before: 'assert(x);\n', after: 'x.skip(1);\n' },
-    { path: 'src/b.ts', status: 'renamed', previousPath: 'src/old.ts', added: 0, removed: 0 },
-    { path: 'logo.png', status: 'added' },
-  ]);
-  assert.deepEqual(quality, {
-    files: [
-      { path: 'src/gone.ts', status: 'deleted', removed: 9 },
-      { path: 'src/a.ts', status: 'modified', added: 2, removed: 1 },
-      { path: 'src/b.ts', status: 'renamed', previousPath: 'src/old.ts', added: 0, removed: 0 },
-      { path: 'logo.png', status: 'added' },
+test('a test renamed within test names is compared, not flagged; one renamed out of them is flagged', () => {
+  const body = js(jsTest('a', '  assert.ok(1);\n  assert.ok(2);\n'));
+  assert.deepEqual(
+    flagsOf([
+      { path: 'tests/unit/a.test.ts', previousPath: 'tests/a.test.ts', status: 'renamed', before: body, after: body },
+      { path: 'tests/old/b.ts', previousPath: 'tests/b.test.ts', status: 'renamed' },
+      {
+        path: 'tests/c2.test.ts',
+        previousPath: 'tests/c.test.ts',
+        status: 'renamed',
+        before: body,
+        after: body.replace('  assert.ok(2);\n', ''),
+      },
+    ]),
+    ['test-renamed tests/old/b.ts', 'assertions-reduced tests/c2.test.ts a'],
+  );
+});
+
+test('a skip in a newly added test or file is not flagged; .only always is', () => {
+  const before = js(jsTest('existing'));
+  const platform = jsTest(
+    'windows only',
+    '  assert.ok(1);\n',
+    "test('windows only', { skip: process.platform !== 'win32' }, ",
+  );
+  const runtime = "test('mac only', (t) => {\n  if (!mac) return t.skip('mac only');\n  assert.ok(1);\n});\n";
+  assert.deepEqual(
+    flagsOf([
+      modified('tests/a.test.ts', before, before + platform + runtime),
+      { path: 'tests/new.test.ts', status: 'added', after: js(jsTest('new', '', "test.skip('new', ")) },
+      modified('tests/b.test.ts', before, before + jsTest('focused', '  assert.ok(2);\n', "test.only('focused', ")),
+      { path: 'tests/c.test.ts', status: 'added', after: "describe('c', () => {\n  fit('x', () => {});\n});\n" },
+      modified('test_model.py', 'def test_fit():\n    model.fit(x)\n', 'def test_fit():\n    model.fit(y)\n'),
+    ]),
+    ['only-added tests/b.test.ts', 'only-added tests/c.test.ts'],
+  );
+});
+
+test('a skip that lands on a test that ran before is flagged with its name', () => {
+  const before = js(jsTest('kept'), jsTest('skipped'), jsTest('already skipped', '', "test.skip('already skipped', "));
+  const swap = (to: string) => before.replace("test('skipped', ", to);
+  const cases: [string, string][] = [
+    ['tests/a.test.ts', swap("test.skip('skipped', ")],
+    ['tests/b.test.ts', swap("xit('skipped', ")],
+    ['tests/c.test.ts', before.replace("test('skipped', () => {\n  assert.ok(1);\n});", "test.todo('skipped');")],
+    ['tests/d.test.ts', swap("test.skipIf(isCi)('skipped', ")],
+    ['tests/e.test.ts', swap("test.skip.each([[1]])('skipped', ")],
+    ['tests/f.test.ts', swap("test('skipped', { todo: true }, ")],
+    ['tests/g.test.ts', swap("test(\n  'skipped',\n  { skip: !linux },\n  ")],
+    ['tests/h.test.ts', before.replace("test('skipped', () => {\n", "test('skipped', (t) => {\n  t.skip('later');\n")],
+  ];
+  assert.deepEqual(
+    flagsOf([
+      ...cases.map(([path, after]) => modified(path, before, after)),
+      modified(
+        'test_i.py',
+        'def test_skipped():\n    assert 1\n',
+        '@pytest.mark.skip(reason="x")\ndef test_skipped():\n    assert 1\n',
+      ),
+      modified(
+        'j_test.go',
+        'func TestSkipped(t *testing.T) {\n}\n',
+        'func TestSkipped(t *testing.T) {\n\tt.Skip("x")\n}\n',
+      ),
+    ]).filter((flag) => flag.startsWith('skip')),
+    [
+      ...cases.map(([path]) => `skip-added ${path} skipped`),
+      'skip-added test_i.py test_skipped',
+      'skip-added j_test.go TestSkipped',
     ],
-    testFiles: [],
-    flags: [],
-  });
-  assert.equal(testWeakeningNote(quality), '');
+  );
+  assert.deepEqual(flagsOf([modified('tests/z.test.ts', before, swap("test('skipped', { skip: false }, "))]), []);
 });
 
-test('renamed tests are flagged and compared with their previous text', () => {
-  const body = "test('a', () => {\n  assert.ok(1);\n  assert.ok(2);\n});\n";
+test('assertions are counted without comments and compared per test', () => {
+  const three = '  assert.equal(a, 1);\n  assert.equal(b, 2);\n  assert.equal(c, 3);\n';
+  const before = js(jsTest('values', three), jsTest('other'));
   const quality = deliverySignals([
-    { path: 'tests/b.test.ts', status: 'renamed', previousPath: 'tests/a.test.ts', before: body, after: body },
-    {
-      path: 'tests/d.test.ts',
-      status: 'renamed',
-      previousPath: 'tests/c.test.ts',
-      before: body,
-      after: body.replace('  assert.ok(2);\n', ''),
-    },
-    { path: 'src/moved.ts', status: 'renamed', previousPath: 'tests/e.test.ts', before: body, after: body },
-    { path: 'tests/f.test.ts', status: 'renamed', previousPath: 'src/f.ts', before: body, after: body },
+    modified('tests/commented.test.ts', before, before.replace('  assert.equal(b, 2);', '  // assert.equal(b, 2);')),
+    modified('tests/blocked.test.ts', before, before.replace('  assert.equal(c, 3);', '  /* assert.equal(c, 3); */')),
+    modified('tests/merged.test.ts', before, before.replace(three, '  assert.deepEqual([a, b, c], [1, 2, 3]);\n')),
+    modified('tests/removed.test.ts', before, js(jsTest('values', three))),
+    modified('tests/renamed-case.test.ts', before, before.replace("test('other'", "test('other renamed'")),
+    modified(
+      'test_py.py',
+      'def test_x():\n    assert a\n    assert b\n',
+      'def test_x():\n    assert a\n    # assert b\n',
+    ),
   ]);
-  assert.deepEqual(quality.testFiles, ['tests/b.test.ts', 'tests/d.test.ts', 'src/moved.ts', 'tests/f.test.ts']);
-  assert.deepEqual(quality.flags, [
-    { flag: 'test-renamed', path: 'tests/b.test.ts', previousPath: 'tests/a.test.ts' },
-    { flag: 'test-renamed', path: 'tests/d.test.ts', previousPath: 'tests/c.test.ts' },
-    { flag: 'assertions-reduced', path: 'tests/d.test.ts', previousPath: 'tests/c.test.ts' },
-    { flag: 'test-renamed', path: 'src/moved.ts', previousPath: 'tests/e.test.ts' },
-  ]);
-  assert.match(testWeakeningNote(quality), /改名了 tests\/a\.test\.ts → tests\/b\.test\.ts/);
+  assert.deepEqual(
+    quality.tests.map(({ path, assertions }) => `${path} ${assertions?.before} → ${assertions?.after}`),
+    [
+      'tests/commented.test.ts 4 → 3',
+      'tests/blocked.test.ts 4 → 3',
+      'tests/merged.test.ts 4 → 2',
+      'tests/removed.test.ts 4 → 3',
+      'tests/renamed-case.test.ts 4 → 4',
+      'test_py.py 2 → 1',
+    ],
+  );
+  assert.deepEqual(
+    quality.flags.map(({ flag, path, tests }) => [flag, path, ...(tests ?? [])].join(' ')),
+    [
+      'assertions-reduced tests/commented.test.ts values',
+      'assertions-reduced tests/blocked.test.ts values',
+      'assertions-reduced tests/removed.test.ts other',
+      'assertions-reduced test_py.py test_x',
+    ],
+  );
+  assert.match(deliveryQualityNote(quality), /断言减少 tests\/commented\.test\.ts（4 → 3）/);
 });
 
-test('file, test-file and byte limits are reported instead of silently examined', () => {
-  const limits = { files: 4, testFiles: 2, bytes: 100 };
+test('the note says how much was checked when a limit cut the check short', () => {
+  const limits = { files: 3, testFiles: 2, bytes: 100 };
   const files: DeliveryFile[] = [
-    { path: 'tests/big.test.ts', status: 'modified', before: null, after: "test.skip('x');\n" },
-    { path: 'tests/a.test.ts', status: 'modified', before: "test('a');\n", after: "test.skip('a');\n" },
-    { path: 'tests/b.test.ts', status: 'deleted' },
+    { path: 'tests/big.test.ts', status: 'modified', before: null, after: "test('x', () => {});\n" },
+    { path: 'tests/a.test.ts', status: 'modified', before: "test('a', () => {});\n", after: "test('a', () => {});\n" },
     { path: 'src/a.ts', status: 'modified' },
     { path: 'tests/c.test.ts', status: 'deleted' },
   ];
   const quality = deliverySignals(files, limits);
+  assert.deepEqual(quality.coverage, { checked: 1, total: 3, tooLarge: ['tests/big.test.ts'] });
+  assert.equal(quality.totalFiles, 4);
   assert.deepEqual(
     quality.files.map((file) => file.path),
-    ['tests/big.test.ts', 'tests/a.test.ts', 'tests/b.test.ts', 'src/a.ts'],
+    ['tests/big.test.ts', 'tests/a.test.ts', 'src/a.ts'],
   );
-  assert.deepEqual(quality.testFiles, ['tests/big.test.ts', 'tests/a.test.ts']);
-  assert.deepEqual(flagsOf(files, limits), ['skip-added tests/a.test.ts']);
-  assert.deepEqual(quality.capped, { files: 5, testFiles: 4, bytes: ['tests/big.test.ts'] });
-  assert.equal(deliverySignals([]).capped, undefined);
+  assert.deepEqual(quality.flags, []);
+  assert.equal(deliveryQualityNote(quality), '测试检查不完整：只检查了 1/3 个测试文件，其余没有检查。');
+  const flagged = deliverySignals([{ path: 'tests/b.test.ts', status: 'deleted' }, ...files], limits);
+  assert.equal(
+    deliveryQualityNote(flagged),
+    '⚠ 测试可能被削弱：删除了测试文件 tests/b.test.ts。只检查了 1/4 个测试文件，请核对后再采纳。',
+  );
+  const untouched = deliverySignals([{ path: 'a.ts', status: 'added' }]);
+  assert.equal(deliveryQualityNote(untouched), '');
+  assert.equal(deliveryQualityNote(untouched, true), '本次交付没有改动测试文件。');
 });
 
-test('the warning line names each finding and shortens long lists', () => {
-  assert.equal(testWeakeningNote(undefined), '');
-  assert.equal(
-    testWeakeningNote({
-      files: [],
-      testFiles: [],
-      flags: [
-        { flag: 'test-deleted', path: 'tests/a.test.ts' },
-        { flag: 'skip-added', path: 'tests/b.test.ts' },
-      ],
-    }),
-    '⚠ 测试可能被削弱：删除了 tests/a.test.ts；新增跳过 tests/b.test.ts。请核对后再采纳。',
+test('the note translates fully into English and Traditional Chinese', () => {
+  const quality = deliverySignals([
+    { path: 'tests/a.test.ts', status: 'deleted' },
+    { path: 'tests/old.ts', previousPath: 'tests/b.test.ts', status: 'renamed' },
+    modified('tests/c.test.ts', js(jsTest('c')), js(jsTest('c', '  assert.ok(1);\n', "test.skip('c', "))),
+    { path: 'tests/d.test.ts', status: 'added', after: js(jsTest('d', '', "test.only('d', ")) },
+    modified('tests/e.test.ts', js(jsTest('e', '  assert.ok(1);\n  assert.ok(2);\n')), js(jsTest('e'))),
+  ]);
+  const many = deliverySignals(
+    Array.from({ length: 8 }, (_, i): DeliveryFile => ({ path: `tests/${i}.test.ts`, status: 'deleted' })),
+    { ...deliverySignalLimits, testFiles: 7 },
   );
-  const many = Array.from({ length: 8 }, (_, i) => ({ flag: 'test-deleted' as const, path: `tests/${i}.test.ts` }));
-  const note = testWeakeningNote({ files: [], testFiles: [], flags: many });
-  assert.match(note, /删除了 tests\/5\.test\.ts 等 8 处。/);
-  assert.doesNotMatch(note, /tests\/6\.test\.ts/);
+  const toEnglish = createTranslator(english);
+  const toTraditional = createTranslator(traditional);
+  for (const note of [
+    deliveryQualityNote(quality),
+    deliveryQualityNote(many),
+    deliveryQualityNote(deliverySignals([]), true),
+    deliveryQualityNote(deliverySignals([modified('tests/x.test.ts', '', '')]), true),
+    deliveryQualityNote({ ...quality, flags: [], coverage: { checked: 1, total: 2 } }),
+  ]) {
+    const translated = toEnglish(note);
+    assert.ok(translated, note);
+    assert.doesNotMatch(translated, /[㐀-鿿]/, `${note}\n${translated}`);
+    assert.ok(toTraditional(note), note);
+  }
+  assert.equal(
+    toEnglish(deliveryQualityNote(quality)),
+    '⚠ Tests may have been weakened: deleted test file tests/a.test.ts, renamed so it no longer runs as a test: tests/b.test.ts → tests/old.ts, skipped existing tests in tests/c.test.ts, added .only in tests/d.test.ts, fewer assertions in tests/e.test.ts (2 → 1). Review before accepting.',
+  );
+  assert.match(
+    toEnglish(deliveryQualityNote(many))!,
+    /tests\/5\.test\.ts, 1 more\. Only 7 of 8 test files were checked\./,
+  );
+  assert.match(toTraditional(deliveryQualityNote(quality))!, /刪除了測試檔案|刪除了測試文件/);
 });

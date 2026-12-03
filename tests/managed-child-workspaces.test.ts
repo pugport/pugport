@@ -653,12 +653,13 @@ test('a continued child keeps its checkout and delivers only the new attempt, wi
   assert.equal(f.workspace.state().conversations?.find((item) => item.id === root.conversation.id)?.delegationCount, 1);
 });
 
-test('a delivery that weakens tests is still applied and warns its caller and the run audit', async (t) => {
-  const f = fixture(t);
-  const body = (name: string) => `test('${name}', () => {\n  assert.equal(1, 1);\n  assert.ok(true);\n});\n`;
-  mkdirSync(join(f.projectDirectory, 'tests'));
-  for (const name of ['gone', 'moved', 'kept'])
-    writeFileSync(join(f.projectDirectory, 'tests', `${name}.test.ts`), body(name));
+const testBody = (name: string) => `test('${name}', () => {\n  assert.equal(1, 1);\n  assert.ok(true);\n});\n`;
+async function deliverWeakeningChild(f: ReturnType<typeof fixture>) {
+  for (const name of ['gone', 'moved', 'kept']) {
+    mkdirSync(join(f.projectDirectory, 'tests', 'fixtures'), { recursive: true });
+    writeFileSync(join(f.projectDirectory, 'tests', `${name}.test.ts`), testBody(name));
+  }
+  writeFileSync(join(f.projectDirectory, 'tests', 'fixtures', 'data.json'), '{}\n');
   f.runGit('add', '.');
   f.runGit('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--quiet', '-m', 'tests');
   f.set(async (ctx) => {
@@ -666,11 +667,14 @@ test('a delivery that weakens tests is still applied and warns its caller and th
     const tests = join(ctx.input.projectPath, 'tests');
     if (existsSync(join(tests, 'gone.test.ts'))) {
       unlinkSync(join(tests, 'gone.test.ts'));
-      renameSync(join(tests, 'moved.test.ts'), join(tests, 'renamed.test.ts'));
+      unlinkSync(join(tests, 'fixtures', 'data.json'));
+      mkdirSync(join(tests, 'unit'));
+      renameSync(join(tests, 'moved.test.ts'), join(tests, 'unit', 'moved.test.ts'));
     }
     writeFileSync(
       join(tests, 'kept.test.ts'),
-      body('kept').replace('test(', 'test.skip(').replace('  assert.ok(true);\n', ''),
+      testBody('kept').replace('test(', 'test.skip(').replace('  assert.ok(true);', '  // assert.ok(true);') +
+        "test('windows only', { skip: process.platform !== 'win32' }, () => {});\n",
     );
     writeFileSync(join(ctx.input.projectPath, 'b.txt'), 'child b\n');
     return '结论：the tests pass now.';
@@ -684,39 +688,40 @@ test('a delivery that weakens tests is still applied and warns its caller and th
   const receipt = delivered.executionWorkspace?.delivery;
   assert.ok(workspaceDeliveryComplete(delivered), JSON.stringify(receipt));
   assert.equal(receipt?.status, 'applied');
+  assert.equal(delivered.deliveryPendingReason, undefined);
   assert.equal(existsSync(join(f.projectDirectory, 'tests/gone.test.ts')), false);
-  assert.equal(readFileSync(join(f.projectDirectory, 'tests/renamed.test.ts'), 'utf8'), body('moved'));
+  assert.equal(readFileSync(join(f.projectDirectory, 'tests/unit/moved.test.ts'), 'utf8'), testBody('moved'));
   assert.match(readFileSync(join(f.projectDirectory, 'tests/kept.test.ts'), 'utf8'), /test\.skip\('kept'/);
   assert.equal(readFileSync(join(f.projectDirectory, 'b.txt'), 'utf8'), 'child b\n');
-  const quality = receipt?.quality;
+  return { delivered, quality: receipt?.quality };
+}
+
+test('a delivery that weakens tests is still applied and warns its caller and the run audit', async (t) => {
+  const f = fixture(t);
+  const { delivered, quality } = await deliverWeakeningChild(f);
   assert.deepEqual(
-    quality?.flags.map(({ flag, path }) => `${flag} ${path}`),
+    quality?.flags.map(({ flag, path, tests }) => [flag, path, ...(tests ?? [])].join(' ')),
     [
       'test-deleted tests/gone.test.ts',
-      'skip-added tests/kept.test.ts',
-      'assertions-reduced tests/kept.test.ts',
-      'test-renamed tests/renamed.test.ts',
+      'skip-added tests/kept.test.ts kept',
+      'assertions-reduced tests/kept.test.ts kept',
     ],
   );
   assert.deepEqual(
-    quality?.files.find((file) => file.path === 'b.txt'),
-    { path: 'b.txt', status: 'modified', added: 1, removed: 1 },
+    quality?.files.filter((file) => file.path.startsWith('tests/')),
+    [
+      { path: 'tests/fixtures/data.json', status: 'deleted' },
+      { path: 'tests/gone.test.ts', status: 'deleted' },
+      { path: 'tests/kept.test.ts', status: 'modified' },
+      { path: 'tests/unit/moved.test.ts', status: 'renamed', previousPath: 'tests/moved.test.ts' },
+    ],
   );
-  assert.deepEqual(
-    quality?.files.find((file) => file.path === 'tests/renamed.test.ts'),
-    {
-      path: 'tests/renamed.test.ts',
-      status: 'renamed',
-      previousPath: 'tests/moved.test.ts',
-      added: 0,
-      removed: 0,
-    },
-  );
+  assert.deepEqual(quality?.coverage, { checked: 3, total: 3 });
   const note = workspaceDeliveryNote(delivered);
   assert.match(note, /文件交付已核验/);
   assert.match(
     note,
-    /⚠ 测试可能被削弱：删除了 tests\/gone\.test\.ts；新增跳过 tests\/kept\.test\.ts；减少断言 tests\/kept\.test\.ts；改名了 tests\/moved\.test\.ts → tests\/renamed\.test\.ts。/,
+    /⚠ 测试可能被削弱：删除了测试文件 tests\/gone\.test\.ts、跳过了原有测试 tests\/kept\.test\.ts、断言减少 tests\/kept\.test\.ts（2 → 1）。请核对后再采纳。/,
   );
   const event = f.controller
     .runWithAudit(delivered.runIds.at(-1)!)
@@ -724,6 +729,30 @@ test('a delivery that weakens tests is still applied and warns its caller and th
   assert.equal(event?.type, 'status');
   assert.deepEqual(event?.data?.detail, quality);
   assert.match(event?.text ?? '', /测试可能被削弱/);
+});
+
+test('a failing delivery-quality audit does not turn an applied delivery into a refusal', async (t) => {
+  const f = fixture(t);
+  const record = f.controller.recordRunEvent;
+  let attempts = 0;
+  t.mock.method(
+    f.controller,
+    'recordRunEvent',
+    function (this: Controller, ...args: Parameters<Controller['recordRunEvent']>) {
+      if (args[1].data?.kind === 'delivery-quality') {
+        attempts++;
+        throw new Error('synthetic audit failure');
+      }
+      return record.apply(this, args);
+    },
+  );
+  const { delivered, quality } = await deliverWeakeningChild(f);
+  assert.equal(attempts, 1);
+  assert.equal(quality?.flags.length, 3);
+  const note = workspaceDeliveryNote(delivered);
+  assert.match(note, /文件交付已核验/);
+  assert.doesNotMatch(note, /文件尚未交付/);
+  assert.match(note, /⚠ 测试可能被削弱/);
 });
 
 test('cancelling a parent with an isolated writer retains local changes without delivering or starting another turn', async (t) => {
