@@ -1,12 +1,22 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { test, type TestContext } from 'node:test';
-import { mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync, existsSync } from 'node:fs';
+import {
+  mkdtempSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  unlinkSync,
+  writeFileSync,
+  existsSync,
+} from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { basename, join, resolve, sep } from 'node:path';
 import { Controller } from '../src/server/controller.ts';
-import { Workspace, workspaceDeliveryComplete } from '../src/server/workspace.ts';
+import { Workspace, workspaceDeliveryComplete, workspaceDeliveryNote } from '../src/server/workspace.ts';
 import { AgentBridge } from '../src/server/agent-bridge.ts';
 import { ManagedWorktrees } from '../src/server/managed-worktrees.ts';
 import { ConversationAutomation } from '../src/server/conversation-automation.ts';
@@ -641,6 +651,79 @@ test('a continued child keeps its checkout and delivers only the new attempt, wi
   assert.equal(readFileSync(join(f.projectDirectory, 'b.txt'), 'utf8'), 'attempt 2\n');
   assert.equal(new Set(f.calls.filter((ctx) => ctx.input.agentChild).map((ctx) => ctx.input.projectPath)).size, 1);
   assert.equal(f.workspace.state().conversations?.find((item) => item.id === root.conversation.id)?.delegationCount, 1);
+});
+
+test('a delivery that weakens tests is still applied and warns its caller and the run audit', async (t) => {
+  const f = fixture(t);
+  const body = (name: string) => `test('${name}', () => {\n  assert.equal(1, 1);\n  assert.ok(true);\n});\n`;
+  mkdirSync(join(f.projectDirectory, 'tests'));
+  for (const name of ['gone', 'moved', 'kept'])
+    writeFileSync(join(f.projectDirectory, 'tests', `${name}.test.ts`), body(name));
+  f.runGit('add', '.');
+  f.runGit('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--quiet', '-m', 'tests');
+  f.set(async (ctx) => {
+    if (!ctx.input.agentChild) return 'Project ready for independent work.';
+    const tests = join(ctx.input.projectPath, 'tests');
+    if (existsSync(join(tests, 'gone.test.ts'))) {
+      unlinkSync(join(tests, 'gone.test.ts'));
+      renameSync(join(tests, 'moved.test.ts'), join(tests, 'renamed.test.ts'));
+    }
+    writeFileSync(
+      join(tests, 'kept.test.ts'),
+      body('kept').replace('test(', 'test.skip(').replace('  assert.ok(true);\n', ''),
+    );
+    writeFileSync(join(ctx.input.projectPath, 'b.txt'), 'child b\n');
+    return '结论：the tests pass now.';
+  });
+  const root = await f.start();
+  await finish(f.workspace, root.workflow.id);
+  const child = await f.workspace.delegate(root.workflow.id, 'worker', 'Make the tests pass', 'weakening-child');
+  const completed = await finish(f.workspace, child.workflow.id);
+  assert.equal(completed.status, 'completed', [completed.error, ...f.failures].join('\n'));
+  const delivered = await f.workspace.deliverWorkspace(child.workflow.id);
+  const receipt = delivered.executionWorkspace?.delivery;
+  assert.ok(workspaceDeliveryComplete(delivered), JSON.stringify(receipt));
+  assert.equal(receipt?.status, 'applied');
+  assert.equal(existsSync(join(f.projectDirectory, 'tests/gone.test.ts')), false);
+  assert.equal(readFileSync(join(f.projectDirectory, 'tests/renamed.test.ts'), 'utf8'), body('moved'));
+  assert.match(readFileSync(join(f.projectDirectory, 'tests/kept.test.ts'), 'utf8'), /test\.skip\('kept'/);
+  assert.equal(readFileSync(join(f.projectDirectory, 'b.txt'), 'utf8'), 'child b\n');
+  const quality = receipt?.quality;
+  assert.deepEqual(
+    quality?.flags.map(({ flag, path }) => `${flag} ${path}`),
+    [
+      'test-deleted tests/gone.test.ts',
+      'skip-added tests/kept.test.ts',
+      'assertions-reduced tests/kept.test.ts',
+      'test-renamed tests/renamed.test.ts',
+    ],
+  );
+  assert.deepEqual(
+    quality?.files.find((file) => file.path === 'b.txt'),
+    { path: 'b.txt', status: 'modified', added: 1, removed: 1 },
+  );
+  assert.deepEqual(
+    quality?.files.find((file) => file.path === 'tests/renamed.test.ts'),
+    {
+      path: 'tests/renamed.test.ts',
+      status: 'renamed',
+      previousPath: 'tests/moved.test.ts',
+      added: 0,
+      removed: 0,
+    },
+  );
+  const note = workspaceDeliveryNote(delivered);
+  assert.match(note, /文件交付已核验/);
+  assert.match(
+    note,
+    /⚠ 测试可能被削弱：删除了 tests\/gone\.test\.ts；新增跳过 tests\/kept\.test\.ts；减少断言 tests\/kept\.test\.ts；改名了 tests\/moved\.test\.ts → tests\/renamed\.test\.ts。/,
+  );
+  const event = f.controller
+    .runWithAudit(delivered.runIds.at(-1)!)
+    ?.events.find((item) => item.data?.kind === 'delivery-quality');
+  assert.equal(event?.type, 'status');
+  assert.deepEqual(event?.data?.detail, quality);
+  assert.match(event?.text ?? '', /测试可能被削弱/);
 });
 
 test('cancelling a parent with an isolated writer retains local changes without delivering or starting another turn', async (t) => {

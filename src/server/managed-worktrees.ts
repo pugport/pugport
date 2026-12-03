@@ -20,8 +20,10 @@ import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep } fr
 import { execFile } from './platform/test-process.ts';
 import { trustedDirectory } from './platform/trusted-path.ts';
 import { normalizeScope, withinScope } from '../shared/scope.ts';
+import { deliverySignalLimits, deliverySignals, examinedTests, type DeliveryFile } from './delivery-signals.ts';
 import type {
   CommitManagedBranch,
+  DeliveryQuality,
   ManagedBranchCommit,
   ManagedWorktree,
   ManagedWorktreeDelivery,
@@ -588,6 +590,74 @@ async function blobs(cwd: string, entries: Entry[], signal?: AbortSignal) {
   }
   if (cursor !== bytes.length) throw new Error('Unexpected snapshot blob data.');
   return result;
+}
+/** Test-weakening evidence between two trees. Advisory: callers must not let a failure here affect delivery. */
+async function deliveryQuality(
+  cwd: string,
+  trees: { from: string; to: string },
+  base: Map<string, Entry>,
+  after: Map<string, Entry>,
+  changedPaths: string[],
+  signal?: AbortSignal,
+): Promise<DeliveryQuality> {
+  const stats = new Map<string, { added?: number; removed?: number; previousPath?: string }>();
+  if (changedPaths.length <= deliverySignalLimits.files) {
+    const fields = (
+      await git(cwd, ['diff-tree', '-r', '-z', '-M', '--numstat', trees.from, trees.to], { signal })
+    ).stdout
+      .toString('utf8')
+      .split('\0');
+    const lines = (value: string) => (value === '-' ? undefined : Number(value));
+    for (let i = 0; i < fields.length - 1; i++) {
+      const match = /^(\d+|-)\t(\d+|-)\t([\s\S]*)$/.exec(fields[i]!);
+      if (!match) throw new Error('Unexpected Git numstat output.');
+      const previousPath = match[3] ? undefined : fields[++i];
+      const path = match[3] || fields[++i]!;
+      stats.set(path, {
+        added: lines(match[1]!),
+        removed: lines(match[2]!),
+        ...(previousPath ? { previousPath } : {}),
+      });
+    }
+  }
+  const moved = new Set([...stats.values()].map((stat) => stat.previousPath));
+  const files: DeliveryFile[] = changedPaths
+    .filter((path) => !moved.has(path))
+    .map((path) => {
+      const stat = stats.get(path);
+      const status = stat?.previousPath
+        ? 'renamed'
+        : !base.has(path)
+          ? 'added'
+          : !after.has(path)
+            ? 'deleted'
+            : 'modified';
+      return { path, status, ...stat };
+    });
+  const sides = examinedTests(files)
+    .filter((file) => file.status !== 'deleted')
+    .flatMap((file) => [
+      { file, side: 'before' as const, entry: base.get(file.previousPath ?? file.path) },
+      { file, side: 'after' as const, entry: after.get(file.path) },
+    ]);
+  const wanted = sides.filter((side): side is typeof side & { entry: Entry } => !!side.entry);
+  const ids = [...new Set(wanted.map(({ entry }) => entry.oid))];
+  const sizes = new Map(
+    ids.length
+      ? (await gitText(cwd, ['cat-file', '--batch-check'], { input: ids.join('\n') + '\n', signal }))
+          .split('\n')
+          .map((line) => line.split(' '))
+          .map(([id, , size]) => [id!, Number(size)] as const)
+      : [],
+  );
+  const small = wanted.filter(({ entry }) => (sizes.get(entry.oid) ?? Infinity) <= deliverySignalLimits.bytes);
+  const contents = await blobs(
+    cwd,
+    small.map(({ entry }) => entry),
+    signal,
+  );
+  for (const { file, side, entry } of wanted) file[side] = contents.get(entry.oid)?.toString('utf8') ?? null;
+  return deliverySignals(files);
 }
 /** Only individual ordinary files created for this operation may be removed. Never recurse. */
 async function discardScratch(home: string, operation: string, names: string[]) {
@@ -1513,12 +1583,20 @@ export class ManagedWorktrees {
         throw new Error(
           'Independent branch workspaces do not deliver files into the parent; review and integrate the branch separately.',
         );
+      let quality: DeliveryQuality | undefined;
       const receipt = async (
         status: ManagedWorktreeDelivery['status'],
         reason: string,
         extra: Partial<ManagedWorktreeDelivery> = {},
       ) => {
-        record.delivery = { status, reason, at: new Date().toISOString(), changedPaths: [], ...extra };
+        record.delivery = {
+          status,
+          reason,
+          at: new Date().toISOString(),
+          changedPaths: [],
+          ...(quality ? { quality } : {}),
+          ...extra,
+        };
         await this.save(record);
         return record.delivery;
       };
@@ -1571,6 +1649,14 @@ export class ManagedWorktrees {
             parentAfterTree: before.tree,
           });
         }
+        quality = await deliveryQuality(
+          parent.directory,
+          { from: fromTree, to: childSnapshot.tree },
+          base,
+          after,
+          changedPaths,
+          signal,
+        ).catch(() => undefined);
         let planned: Planned[];
         if (needsRecovery) {
           planned = journal.changes;
@@ -1732,6 +1818,7 @@ export class ManagedWorktrees {
             after: item.after?.oid,
             afterMode: item.after?.mode,
           })),
+          ...(quality ? { quality } : {}),
         };
         record.delivery = completed;
         record.lastApplied = completed;

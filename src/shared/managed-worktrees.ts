@@ -9,6 +9,24 @@ export type ManagedWorktreeRelease =
   | { status: 'removed'; branch: string; head?: string; branchDeleted: boolean; unlinked: string[]; note?: string }
   | { status: 'kept'; reason: string; branch?: string; head?: string; detached?: boolean };
 
+export type DeliveryQualityFlag = 'test-deleted' | 'test-renamed' | 'skip-added' | 'only-added' | 'assertions-reduced';
+
+/** Advisory evidence about what a delivery did to tests; it never decides whether files are delivered. */
+export type DeliveryQuality = {
+  files: {
+    path: string;
+    status: 'added' | 'modified' | 'deleted' | 'renamed';
+    previousPath?: string;
+    /** Absent for binary files and when the delivery exceeds the examined file limit. */
+    added?: number;
+    removed?: number;
+  }[];
+  testFiles: string[];
+  flags: { flag: DeliveryQualityFlag; path: string; previousPath?: string }[];
+  /** Totals beyond the examined limits, and test files not read because they exceed the byte limit. */
+  capped?: { files?: number; testFiles?: number; bytes?: string[] };
+};
+
 export type ManagedWorktreeDelivery = {
   status: 'applying' | 'applied' | 'unchanged' | 'conflict' | 'blocked' | 'recovery-required';
   at: string;
@@ -18,6 +36,7 @@ export type ManagedWorktreeDelivery = {
   parentBeforeTree?: string;
   parentAfterTree?: string;
   changes?: ManagedWorktreeChange[];
+  quality?: DeliveryQuality;
 };
 
 /** Host-owned binding. A continuation retains the same id and physical checkout. */

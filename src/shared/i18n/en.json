@@ -10235,5 +10235,16 @@
   "是第三方模型，当前 X Subscription 档位不提供": " is a third-party model, which this X Subscription tier does not offer",
   "此账号已转到 The X Subscription：Grok 与 Cursor 共用每周套餐额度。": "This account has moved to The X Subscription: Grok and Cursor share one weekly included usage pool.",
   "，用 Grok Build 套餐内的模型（Composer、Grok）；": ": using the models included in the Grok Build plan (Composer, Grok); ",
-  "在指定的本地时间发送每日提醒；PugPort 运行时，即使没有打开这个对话也会提醒。": "Send daily reminders at the chosen local time, even when this chat is not open, while PugPort is running."
+  "在指定的本地时间发送每日提醒；PugPort 运行时，即使没有打开这个对话也会提醒。": "Send daily reminders at the chosen local time, even when this chat is not open, while PugPort is running.",
+  "PugPort 已检查本次交付的测试变化。": "PugPort checked the test changes in this delivery.",
+  "⚠ 测试可能被削弱：": "⚠ Tests may have been weakened: ",
+  "⚠ 测试可能被削弱：{0}{1}。请核对后再采纳。": "⚠ Tests may have been weakened: {0}{1}. Review before accepting.",
+  "。请核对后再采纳。": ". Review before accepting.",
+  "减少断言": "fewer assertions in",
+  "删除了": "deleted",
+  "处": "places",
+  "改名了": "renamed",
+  "新增 .only": "added .only in",
+  "新增跳过": "added a skip in",
+  "等 {0} 处": "and {0} in all"
 }
