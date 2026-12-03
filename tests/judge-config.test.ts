@@ -1,6 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { parseJudgeConfig, parseVerdict, provenanceLine, renderJudgePrompt } from '../src/server/judge-config.ts';
+import {
+  defaultJudgeTemplate,
+  parseJudgeConfig,
+  parseVerdict,
+  provenanceLine,
+  renderJudgePrompt,
+} from '../src/server/judge-config.ts';
 
 const sha = 'abcdef0123456789abcdef0123456789abcdef01';
 
@@ -45,6 +51,27 @@ test('judge config rejects unknown keys and bad values', () => {
     assert.throws(() => parseJudgeConfig(`---\n${line}\n---\n`), new RegExp(`judge\\.md 的 ${key} 无效：`), line);
   }
   assert.throws(() => parseJudgeConfig('---\nexecutor: codex\nBody'), /judge\.md 的 front matter 无效：/);
+});
+
+test('the built-in checklist is short, keeps default settings and asks for a verdict line the parser accepts', () => {
+  assert.ok(defaultJudgeTemplate.trimEnd().split('\n').length <= 25);
+  assert.deepEqual(parseJudgeConfig(defaultJudgeTemplate), {
+    executor: 'codex',
+    network: false,
+    timeoutMinutes: 60,
+    template: defaultJudgeTemplate,
+  });
+  const prompt = renderJudgePrompt(defaultJudgeTemplate, { sha, claim: 'synthetic claim' });
+  assert.match(prompt, /\nBEGIN CLAIM\nsynthetic claim\nEND CLAIM\n/);
+  assert.doesNotMatch(prompt, /\{\{/);
+  const verdictLines = prompt.split('\n').filter((line) => /^[A-Z]+ @ /.test(line));
+  assert.deepEqual(verdictLines, [`PASS @ ${sha}`, `FAIL @ ${sha}`, `UNVERIFIABLE @ ${sha}`]);
+  assert.deepEqual(
+    verdictLines.map((line) => parseVerdict(`${line}\nwhy`, sha).verdict),
+    ['pass', 'fail', 'blocked'],
+  );
+  assert.match(prompt, /Write nothing before line 1/);
+  assert.match(prompt, /prefer it over guessing/);
 });
 
 test('judge prompt template is rendered in one pass', () => {
@@ -98,6 +125,7 @@ test('judge provenance line names every field and no prompt text', () => {
   const line = provenanceLine({
     id: 'jg-20261027-0123abcd',
     userDocs: true,
+    checklist: 'project',
     configTracked: false,
     executor: 'codex',
     cliVersion: '0.50.0',
@@ -106,18 +134,32 @@ test('judge provenance line names every field and no prompt text', () => {
   });
   assert.equal(
     line,
-    `PUGPORT-JUDGE: id=jg-20261027-0123abcd mode=dry context=zero isolation=flags-only user-docs=present config=untracked executor=codex cli=0.50.0 model=default host=local checkout=detached@${sha} repo-docs=on flags=ignore-user-config,ignore-rules,ephemeral,disable-hooks`,
+    `PUGPORT-JUDGE: id=jg-20261027-0123abcd mode=dry context=zero isolation=flags-only user-docs=present checklist=project config=untracked executor=codex cli=0.50.0 model=default host=local checkout=detached@${sha} repo-docs=on flags=ignore-user-config,ignore-rules,ephemeral,disable-hooks`,
   );
   const claude = provenanceLine({
     id: 'jg-1',
     userDocs: false,
+    checklist: 'project',
     configTracked: true,
     executor: 'claude',
     model: 'claude-opus-5-5',
     sha,
     flags: ['restricted'],
   });
-  assert.match(claude, / user-docs=absent config=tracked executor=claude cli=unknown model=claude-opus-5-5 /);
+  assert.match(
+    claude,
+    / user-docs=absent checklist=project config=tracked executor=claude cli=unknown model=claude-opus-5-5 /,
+  );
   assert.match(claude, / repo-docs=off flags=restricted$/);
-  assert.doesNotMatch(line + claude, /claim|prompt|\{\{/);
+  const builtIn = provenanceLine({
+    id: 'jg-2',
+    userDocs: false,
+    checklist: 'default',
+    configTracked: false,
+    executor: 'codex',
+    sha,
+    flags: [],
+  });
+  assert.match(builtIn, / user-docs=absent checklist=default config=none executor=codex /);
+  assert.doesNotMatch(line + claude + builtIn, /claim|prompt|\{\{/);
 });
