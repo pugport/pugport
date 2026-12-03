@@ -10235,5 +10235,11 @@
   "是第三方模型，当前 X Subscription 档位不提供": " is a third-party model, which this X Subscription tier does not offer",
   "此账号已转到 The X Subscription：Grok 与 Cursor 共用每周套餐额度。": "This account has moved to The X Subscription: Grok and Cursor share one weekly included usage pool.",
   "，用 Grok Build 套餐内的模型（Composer、Grok）；": ": using the models included in the Grok Build plan (Composer, Grok); ",
-  "在指定的本地时间发送每日提醒；PugPort 运行时，即使没有打开这个对话也会提醒。": "Send daily reminders at the chosen local time, even when this chat is not open, while PugPort is running."
+  "在指定的本地时间发送每日提醒；PugPort 运行时，即使没有打开这个对话也会提醒。": "Send daily reminders at the chosen local time, even when this chat is not open, while PugPort is running.",
+  "临时故障（{0}），{1} 秒后在同一执行器重试（第 {2}/{3} 次）。": "Temporary failure ({0}); retrying on the same executor in {1} s (attempt {2} of {3}).",
+  "网络中断": "network interruption",
+  "服务端错误": "server error",
+  "限流": "rate limit",
+  "临时故障（": "Temporary failure (",
+  "秒后在同一执行器重试（第": " s; retrying on the same executor (attempt"
 }

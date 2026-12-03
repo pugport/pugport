@@ -20,6 +20,7 @@ import { freePresets, isFreePreset, validateFreeBaseUrl } from '../shared/api-pr
 import { probeFreeSource, syncFreeSourceConfig, type FreeProbe } from './free-sources.ts';
 import { FreeSourceHealth } from './free-source-health.ts';
 import { ExecutorCooldownStore } from './executor-cooldown.ts';
+import { inPlaceRetryPolicy, inPlaceRetryReasons, retryDelayMs, transientFailure } from './in-place-retry.ts';
 import { fill, Inbox } from './inbox.ts';
 import { ExecutorDiagnosis } from './executor-diagnosis.ts';
 import { ExecutorUpdater } from './executor-update.ts';
@@ -65,6 +66,7 @@ import { IdleNativeSessionSlot } from './idle-native-session.ts';
 import { VerificationReceipts } from './verification-receipts.ts';
 import { claudeSessionConfig } from './claude-session-config.ts';
 import { EventEmitter } from 'node:events';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { defaultSandboxModes } from '../shared/sandbox.ts';
 import { mxcRuntime } from './sandbox/mxc-runtime.ts';
 import { sandboxSettingsSchema } from './sandbox/settings.ts';
@@ -642,6 +644,7 @@ export class Controller extends EventEmitter {
   readonly accountHealth: AccountHealth;
   readonly freeHealth: FreeSourceHealth;
   readonly cooldown: ExecutorCooldownStore;
+  inPlaceRetry = inPlaceRetryPolicy;
   readonly inbox: Inbox;
   private readonly diagnosis = new ExecutorDiagnosis(this);
   readonly executorUpdate: ExecutorUpdater;
@@ -5732,6 +5735,7 @@ export class Controller extends EventEmitter {
     let idleNativeSession: IdleNativeSession | undefined;
     const handoffProgress = new TaskContinuationProgress(this.githubToolNames?.(false));
     let blockedByToolPolicy = false;
+    let billed = false;
     const blockedToolDetails: string[] = [];
     let fallbackToolDetail = '';
     const withToolDenials = (message: string): string => {
@@ -5787,6 +5791,7 @@ export class Controller extends EventEmitter {
       if (this.closed) return;
       run.steeringProgress = steeringProgressFromEvent(run.steeringProgress, event);
       if (event.type === 'tool' || event.type === 'approval') run.hadToolActivity = true;
+      if (event.type === 'usage' && Number(event.data?.costUsd) > 0) billed = true;
       if (webInformationEvent(event)) run.webInformationUsed = true;
       if (event.type === 'text' && event.text) {
         if (
@@ -6214,12 +6219,74 @@ export class Controller extends EventEmitter {
       };
       // Startup fallback happens within spawnTarget before returning a child to the adapter.
       // A later crash can follow tool side effects; never replay a completed/partial task.
+      // The one exception, a transient failure retried in place: only when the attempt left no trace (no tool call or
+      // approval, steering, delivered output, billed usage or measured file change); anything else relays as before.
+      const retryInPlace = async (error: unknown, attempt: number) => {
+        const failure = transientFailure(error, this.inPlaceRetry);
+        const entry = this.active.get(run.id);
+        if (
+          !failure ||
+          attempt > this.inPlaceRetry.retries ||
+          abort.signal.aborted ||
+          this.closing ||
+          billed ||
+          run.hadToolActivity ||
+          run.output.trim() ||
+          run.events.some((event) => event.type === 'tool' || event.type === 'approval') ||
+          entry?.bridgeMutations ||
+          entry?.steerChain ||
+          run.steeringInputs?.length ||
+          run.steeringProgress ||
+          this.hasCommandRelay(run.id)
+        )
+          return;
+        if (beforeFiles) {
+          const [files, head] = await Promise.all([
+            dirtyFiles(input.projectPath, abort.signal).catch(() => undefined),
+            headCommit(input.projectPath, abort.signal).catch(() => undefined),
+          ]);
+          if (!files || head !== beforeHead || changedBetween(beforeFiles, files).length) return;
+        }
+        return failure;
+      };
       endBusyStep();
-      const result = await busyStep('adapter-start', () => {
-        adapterStartedAt = performance.now();
-        run.adapterStartedAt = now();
-        return adapters[target.provider]!.execute(context);
-      });
+      adapterStartedAt = performance.now();
+      run.adapterStartedAt = now();
+      let result: ExecuteResult;
+      for (let attempt = 1; ; attempt++) {
+        try {
+          result = await busyStep('adapter-start', () => adapters[target.provider]!.execute(context));
+          break;
+        } catch (error) {
+          const failure = await retryInPlace(error, attempt);
+          if (!failure) throw error;
+          const delayMs = retryDelayMs(attempt, failure.retryAfterMs, this.inPlaceRetry);
+          const detail = runtimeError(error, { paths: [this.dataDir, target.agentDir], prompt: input.prompt }).detail;
+          emit({
+            at: now(),
+            type: 'status',
+            text: `临时故障（${inPlaceRetryReasons[failure.reason]}），${(delayMs / 1000).toFixed(1)} 秒后在同一执行器重试（第 ${attempt}/${this.inPlaceRetry.retries} 次）。`,
+            data: {
+              source: 'pugport',
+              kind: 'in-place-retry',
+              reason: failure.reason,
+              errorCode: failure.errorCode,
+              attempt,
+              retries: this.inPlaceRetry.retries,
+              delayMs,
+              ...(failure.retryAfterMs !== undefined ? { retryAfterMs: failure.retryAfterMs } : {}),
+              ...(detail ? { detail } : {}),
+            },
+          });
+          await sleep(delayMs, undefined, { signal: abort.signal });
+          if (agentBridge && grant && !this.bridgeTokens.has(agentBridge.token))
+            this.bridgeTokens.set(agentBridge.token, {
+              ...grant,
+              abort: new AbortController(),
+              searchAbort: grant.searchAbort && new AbortController(),
+            });
+        }
+      }
       run.adapterEndedAt = now();
       idleNativeSession = result.idleNativeSession;
       if (idleNativeSession) await this.idleClaudeSession.hold(idleNativeSession);
