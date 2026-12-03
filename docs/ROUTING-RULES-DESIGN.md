@@ -48,7 +48,12 @@ Inside `routing.route()` (`src/server/routing.ts`) the decision is made in one p
    needs `capabilities.toolless`), schedule windows, API budgets that are exhausted or expired.
 2. **Category preference**: `routePolicy(settings)[category]` (`src/shared/route-policy.ts`) orders platforms per
    task category; legacy `designProvider` / `architectureProvider` / `routineProvider` fill gaps.
-3. **Scoring**: quota headroom (`scarceHeadroom`), reset opportunity (use quota that resets soon), expiring API
+3. **Scoring**: quota headroom (`scarceHeadroom`), reset opportunity (use quota that resets soon; providers report
+   resets to the second or as "resets in N minutes" that PugPort re-derives on every read, so resets are grouped
+   into one-minute bands, `resetTieMs`, starting at the earliest reset among the candidates being compared. Resets
+   in one band tie and the next criteria, finally the configured platform order, decide. Resets more than a minute
+   apart always order by time. Two close resets on either side of a band edge can still be ordered, so jitter can
+   still flip a choice near an edge, only far less often; anchored bands keep the ordering transitive), expiring API
    credit priority (`apiBudgetState` phases), account health cooldowns, quota reservations of running tasks,
    CLI-before-API when CLI headroom is healthy. Right after the reset opportunity comes predicted waste
    (`src/server/quota-waste.ts`): what an account's longest window, or a time-limited API credit, will still have
