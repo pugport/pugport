@@ -20,8 +20,16 @@ import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep } fr
 import { execFile } from './platform/test-process.ts';
 import { trustedDirectory } from './platform/trusted-path.ts';
 import { normalizeScope, withinScope } from '../shared/scope.ts';
+import {
+  checkedTests,
+  deliverySignalLimits,
+  deliverySignals,
+  needsText,
+  type DeliveryFile,
+} from './delivery-signals.ts';
 import type {
   CommitManagedBranch,
+  DeliveryQuality,
   ManagedBranchCommit,
   ManagedWorktree,
   ManagedWorktreeDelivery,
@@ -588,6 +596,55 @@ async function blobs(cwd: string, entries: Entry[], signal?: AbortSignal) {
   }
   if (cursor !== bytes.length) throw new Error('Unexpected snapshot blob data.');
   return result;
+}
+/**
+ * Test-weakening evidence between two trees. It runs under the parent's writer lease, so it uses Git's
+ * rename-aware name status (no line diffs) and reads only the test files it checks.
+ */
+async function deliveryQuality(
+  cwd: string,
+  trees: { from: string; to: string },
+  base: Map<string, Entry>,
+  after: Map<string, Entry>,
+  signal?: AbortSignal,
+): Promise<DeliveryQuality> {
+  const fields = (
+    await git(cwd, ['diff-tree', '-r', '-z', '-M', '--name-status', trees.from, trees.to], { signal })
+  ).stdout
+    .toString('utf8')
+    .split('\0');
+  const files: DeliveryFile[] = [];
+  for (let i = 0; i < fields.length - 1;) {
+    const code = fields[i++]!;
+    if (code.startsWith('R')) {
+      files.push({ status: 'renamed', previousPath: fields[i]!, path: fields[i + 1]! });
+      i += 2;
+    } else files.push({ status: code === 'A' ? 'added' : code === 'D' ? 'deleted' : 'modified', path: fields[i++]! });
+  }
+  const sides = checkedTests(files)
+    .filter(needsText)
+    .flatMap((file) => [
+      { file, side: 'before' as const, entry: base.get(file.previousPath ?? file.path) },
+      { file, side: 'after' as const, entry: after.get(file.path) },
+    ]);
+  const wanted = sides.filter((side): side is typeof side & { entry: Entry } => !!side.entry);
+  const ids = [...new Set(wanted.map(({ entry }) => entry.oid))];
+  const sizes = new Map(
+    ids.length
+      ? (await gitText(cwd, ['cat-file', '--batch-check'], { input: ids.join('\n') + '\n', signal }))
+          .split('\n')
+          .map((line) => line.split(' '))
+          .map(([id, , size]) => [id!, Number(size)] as const)
+      : [],
+  );
+  const small = wanted.filter(({ entry }) => (sizes.get(entry.oid) ?? Infinity) <= deliverySignalLimits.bytes);
+  const contents = await blobs(
+    cwd,
+    small.map(({ entry }) => entry),
+    signal,
+  );
+  for (const { file, side, entry } of wanted) file[side] = contents.get(entry.oid)?.toString('utf8') ?? null;
+  return deliverySignals(files);
 }
 /** Only individual ordinary files created for this operation may be removed. Never recurse. */
 async function discardScratch(home: string, operation: string, names: string[]) {
@@ -1513,12 +1570,20 @@ export class ManagedWorktrees {
         throw new Error(
           'Independent branch workspaces do not deliver files into the parent; review and integrate the branch separately.',
         );
+      let quality: DeliveryQuality | undefined;
       const receipt = async (
         status: ManagedWorktreeDelivery['status'],
         reason: string,
         extra: Partial<ManagedWorktreeDelivery> = {},
       ) => {
-        record.delivery = { status, reason, at: new Date().toISOString(), changedPaths: [], ...extra };
+        record.delivery = {
+          status,
+          reason,
+          at: new Date().toISOString(),
+          changedPaths: [],
+          ...(quality ? { quality } : {}),
+          ...extra,
+        };
         await this.save(record);
         return record.delivery;
       };
@@ -1571,6 +1636,13 @@ export class ManagedWorktrees {
             parentAfterTree: before.tree,
           });
         }
+        quality = await deliveryQuality(
+          parent.directory,
+          { from: fromTree, to: childSnapshot.tree },
+          base,
+          after,
+          signal,
+        ).catch(() => undefined);
         let planned: Planned[];
         if (needsRecovery) {
           planned = journal.changes;
@@ -1732,6 +1804,7 @@ export class ManagedWorktrees {
             after: item.after?.oid,
             afterMode: item.after?.mode,
           })),
+          ...(quality ? { quality } : {}),
         };
         record.delivery = completed;
         record.lastApplied = completed;
