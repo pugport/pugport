@@ -5,7 +5,7 @@ Current support and validation scope, updated 2026-11-21. Other platform documen
 | Platform | Desktop status | Validation limits |
 | --- | --- | --- |
 | Windows x64 | Established desktop target; a portable ZIP and a per-user installer are available. | Windows CI checks run on every pull request; packaged releases are not signed yet. |
-| macOS Apple Silicon | Current priority. Source startup and a local unsigned `.app` work on an Apple Silicon (M2) Mac; the Apple Silicon release is ad-hoc signed and the installed app updates itself from the signed update feed. | Local desktop acceptance continues in [MAC-PORT.md](MAC-PORT.md). No Developer ID and no notarization; the signed-feed update path is the supported Apple Silicon update path. |
+| macOS Apple Silicon | Current priority. Source startup and a local unsigned `.app` work on an Apple Silicon (M2) Mac; from 0.1.0 the Apple Silicon release is signed with a Developer ID and notarized by Apple, and the installed app updates itself from the signed update feed. | Local desktop acceptance continues in [MAC-PORT.md](MAC-PORT.md). Release signing and notarization are described in [RELEASING-MAC.md](RELEASING-MAC.md); the signed-feed update path is the supported Apple Silicon update path. |
 | macOS Intel | Native packaging code accepts x64. | No Intel Mac desktop acceptance has been performed. |
 | Linux | Portable backend and platform branches exist. CI is paused until Linux desktop work starts. | Desktop packaging, login interactions and end-user acceptance remain unverified. |
 
