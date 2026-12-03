@@ -675,6 +675,34 @@ for (const source of ['agent', 'human'] as const) {
   });
 }
 
+test('schedule_work refuses a model-supplied pullRequest; watch_pull_request and the desktop panel still set one', async (t) => {
+  const f = fixture(t);
+  f.workflow.input.permissionMode = 'workspace-write';
+  f.store.save('workflow', f.workflow.id, f.source.id, f.workflow);
+  const writer = { ...f.actor, write: true };
+  const pullRequest = { repository: 'synthetic/repo', number: 1 };
+  for (const value of [pullRequest, null])
+    await assert.rejects(
+      callConversationWork(f.work, writer, 'schedule_work', { ...syntheticJob(), write: true, pullRequest: value }),
+      { message: 'schedule_work 不能监控 PR；请改用 watch_pull_request。' },
+    );
+  assert.equal(f.work.list(f.source.id).jobs.length, 0);
+  const request = syntheticJob();
+  const watched = (await callConversationWork(f.work, writer, 'watch_pull_request', {
+    requestId: request.requestId,
+    name: request.name,
+    prompt: request.prompt,
+    ...pullRequest,
+  })) as ConversationJob;
+  assert.deepEqual([watched.pullRequest, watched.write], [pullRequest, false]);
+  const panel = f.work.create(
+    { conversationId: f.source.id, source: 'human', write: true },
+    { ...syntheticJob(), pullRequest: { ...pullRequest, number: 2 } },
+  );
+  assert.deepEqual(panel.pullRequest, { ...pullRequest, number: 2 });
+  assert.equal(f.work.list(f.source.id).jobs.length, 2);
+});
+
 test('background replies are stored without another wake and remain idempotent on retry', async (t) => {
   const f = fixture(t);
   f.workflow.input.backgroundTrigger = { kind: 'peer', id: randomUUID() };

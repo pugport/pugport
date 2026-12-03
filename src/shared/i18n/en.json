@@ -10259,5 +10259,6 @@
   "新增 .only {0}": "added .only in {0}",
   "断言减少 {0}（{1} → {2}）": "fewer assertions in {0} ({1} → {2})",
   "断言减少": "fewer assertions in",
-  "另有 {0} 处": "{0} more"
+  "另有 {0} 处": "{0} more",
+  "schedule_work 不能监控 PR；请改用 watch_pull_request。": "schedule_work cannot watch a pull request; use watch_pull_request instead."
 }

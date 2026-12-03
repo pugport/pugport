@@ -965,6 +965,10 @@ const localTools = [
           items: { type: 'string' },
           description: '只在这些文件夹（完整路径，含子文件夹）里找；不给则搜索常用位置。',
         },
+        folder: {
+          type: 'string',
+          description: '只在一个文件夹里找时可代替 folders（完整路径，含子文件夹）；同时给出时以 folders 为准。',
+        },
         limit: { type: 'number', description: '每类最多列出几张，默认 30。' },
       },
       additionalProperties: false,
@@ -994,6 +998,10 @@ const localTools = [
       type: 'object',
       properties: {
         folders: { type: 'array', items: { type: 'string' }, description: '要检查的文件夹完整路径（含子文件夹）。' },
+        folder: {
+          type: 'string',
+          description: '单个文件夹的旧写法，等同于只含这一项的 folders（完整路径）；给了 folders 时忽略。',
+        },
         kind: {
           type: 'string',
           enum: ['all', 'images', 'videos', 'audio', 'documents'],
@@ -1041,6 +1049,12 @@ const localTools = [
           description: '同时读取的媒体文件数，1–8；快速流程默认 4，机械硬盘须按实测调整，过多随机寻道可能更慢。',
         },
         top_k: { type: 'number', description: '每个文件保留的候选数，1–20；用于快速预筛。' },
+        video_sample_seconds: {
+          type: 'number',
+          minimum: 5,
+          maximum: 120,
+          description: 'start 时视频约每隔多少秒取样，5–120；不给则用所选流程的设置（内置流程为 30）。',
+        },
         job_id: { type: 'string', description: 'start 返回的 id；查看或续跑同一个任务，不要重复新建。' },
         offset: { type: 'number' },
         limit: { type: 'number', description: '每页证据最多 50 组。' },
@@ -1159,14 +1173,6 @@ const builtInTools = new Set([
   'open_branch_pull_request',
   'merge_branch_pull_request',
 ]);
-
-/** Keys handlers still read from older callers without advertising them; they pass unchecked. */
-const toleratedKeys: Record<string, string[]> = {
-  find_similar_images: ['folder'],
-  find_duplicates: ['folder'],
-  analyze_media: ['video_sample_seconds'],
-  schedule_work: ['pullRequest'],
-};
 
 /** The schema each built-in tool advertises in tools/list, checked at tools/call before the handler runs. */
 const declaredToolSchemas = (() => {
@@ -2071,9 +2077,7 @@ export class AgentBridge {
               throw new Error('只读工具入口不能执行写入操作。');
           }
           if (handler !== 'github' && handler !== 'connector' && declaredToolSchemas.has(name)) {
-            const checked = { ...(args ?? {}) };
-            for (const key of toleratedKeys[name] ?? []) delete checked[key];
-            const problems = validateToolArguments(checked, declaredToolSchemas.get(name));
+            const problems = validateToolArguments(args ?? {}, declaredToolSchemas.get(name));
             if (problems.length) throw new Error(toolArgumentError(name, problems));
           }
           if (name.startsWith('github_')) {
