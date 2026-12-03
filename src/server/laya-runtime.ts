@@ -4,6 +4,7 @@ import { existsSync, statSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import type { LayaChoices, LayaInference, LayaSettings, LayaState, LayaStatus } from '../shared/laya.ts';
 import { windowsTreeKill } from './adapters/process.ts';
+import { launchSettled } from './platform/launcher-thread.ts';
 import { sanitizeLayaCloudValue } from './laya-cloud-privacy.ts';
 import { underTest } from './platform/under-test.ts';
 
@@ -483,6 +484,9 @@ export class LayaRuntime {
 
   private async terminate(worker: Worker): Promise<void> {
     const child = worker.child;
+    // A launch still in progress on the Windows launcher thread has no process ID yet; the tree stop below needs it.
+    const launching = launchSettled(child);
+    if (launching) await launching;
     if (process.platform === 'win32' && child.pid && child.exitCode === null && child.signalCode === null) {
       // A Windows venv launcher owns the real Python child; preserve that tree until taskkill runs.
       const tree = windowsTreeKill(child.pid);

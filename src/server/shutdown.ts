@@ -4,6 +4,8 @@ export async function closeExecutionResources(resources: {
   processes: () => Promise<unknown>;
   extensions: () => Promise<unknown>;
   controller: () => Promise<unknown>;
+  /** Ends the launcher threads (Windows) once every owner above is done with the processes they relay. */
+  launchers?: () => Promise<unknown>;
   progress?: (phase: string) => void;
 }): Promise<void> {
   const call = (phase: string, close: () => Promise<unknown>) => {
@@ -20,6 +22,14 @@ export async function closeExecutionResources(resources: {
   const processes = call('processes', resources.processes);
   const extensions = call('extensions', resources.extensions);
   const results = await Promise.allSettled([workspace, processes, extensions]);
+  // Git, decoders, helpers and CLIs started by any of the owners above run through the launcher threads, and ending
+  // a thread stops every process it still relays. So the threads end only once all three have settled. While owned
+  // CLIs are still running they stay, as those processes do, for the desktop's process-handle cleanup.
+  const stillRunning = results.some(
+    (result) => result.status === 'rejected' && result.reason?.code === 'owned-processes-still-running',
+  );
+  if (resources.launchers && !stillRunning)
+    results.push(...(await Promise.allSettled([call('launchers', resources.launchers)])));
   // Workflows may still save their interrupted results while the above promises settle.
   // Controller.close owns the database and must run after those final writes.
   results.push(...(await Promise.allSettled([call('controller', resources.controller)])));

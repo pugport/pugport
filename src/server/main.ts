@@ -2422,11 +2422,11 @@ async function stop(exitCode = 0) {
       processes: async () => {
         await closeNativeDiscoveryThread();
         await shutdownOwnedProcesses();
-        // Stopping the processes above may itself launch taskkill through the launcher threads.
-        await closeLauncherThread();
       },
       extensions: () => extensions.stopAll(),
       controller: () => controller.close(),
+      // After the three stages above: their git, decoders and helpers (and the taskkill stopping CLIs) run on these.
+      launchers: () => closeLauncherThread(),
       progress: (phase) => console.info(`[shutdown] ${phase}`),
     });
   } catch (error) {

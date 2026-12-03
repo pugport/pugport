@@ -502,3 +502,100 @@ test('a call the launcher thread cannot take as data is left to the calling thre
   useLauncherThread({ platform: 'darwin' });
   assert.equal(launcherRouter(), undefined);
 });
+
+// --- Stops and shutdown while a launch is still on the launcher thread ---------------------------------------------
+
+test(
+  'a stop right after a launch waits for its process ID, then stops it by that ID',
+  { timeout: 120_000 },
+  async (t) => {
+    const directory = fixtureDirectory(t);
+    const { tool } = writeFixtures(directory);
+    // The maintainer's full-suite runner, stopped in the same turn it launched: the launcher thread has not yet
+    // reported the process ID. Windows stops the tree with taskkill /t by that ID; elsewhere the process group.
+    const result = await isolated(`
+    import { spawn, execFile } from ${moduleUrl('platform/test-process.ts')};
+    import { useLauncherThread, closeLauncherThread } from ${moduleUrl('platform/launcher-thread.ts')};
+    import { FullSuiteRunner } from ${moduleUrl('maintainer/suite-runner.ts')};
+    useLauncherThread({ platform: 'win32' });
+    const stops = [];
+    const kill = process.kill;
+    process.kill = (pid, signal) => {
+      if (pid < 0) stops.push(-pid);
+      return kill.call(process, pid, signal);
+    };
+    let launched;
+    const runner = new FullSuiteRunner({
+      config: async () => undefined,
+      store: { get: () => undefined, save: () => {} },
+      audit: () => {},
+      spawn: (...args) => (launched = spawn(...args)),
+      exec: (file, args, options, callback) => {
+        stops.push(Number(args[args.indexOf('/pid') + 1]));
+        return execFile(file, args, options, callback);
+      },
+    });
+    const controller = new AbortController();
+    const running = runner.execute(process.execPath, [${JSON.stringify(tool)}, 'hang'], { windowsHide: true }, 60_000, controller.signal);
+    const pidAtStop = launched.pid ?? null;
+    controller.abort();
+    const output = await running;
+    if (launched.exitCode === null && launched.signalCode === null) await new Promise((done) => launched.once('close', done));
+    await closeLauncherThread();
+    process.stdout.write(JSON.stringify({ pidAtStop, pid: launched.pid, error: output.error, stops }));
+  `);
+    assert.equal(result.pidAtStop, null, 'the stop came before the launcher thread reported the process');
+    assert.equal(result.error, 'aborted');
+    assert.ok(Number.isSafeInteger(result.pid) && (result.pid as number) > 0);
+    assert.deepEqual(result.stops, [result.pid]);
+  },
+);
+
+test('every stop by a child process ID first waits for a launch the launcher thread is still making', () => {
+  const server = join(root, 'src', 'server');
+  const unwaited = sources(server).flatMap((file) => {
+    const text = readFileSync(file, 'utf8');
+    return /windowsTreeKill\(\s*\w+\.pid\b/.test(text) && !/\blaunchSettled\(/.test(text)
+      ? [relative(server, file).replaceAll('\\', '/')]
+      : [];
+  });
+  assert.deepEqual(unwaited, [], 'await launchSettled(child) before reading child.pid for a tree stop');
+});
+
+test(
+  'shutdown ends the launcher threads only after git and helpers of every stage have finished',
+  { timeout: 120_000 },
+  async (t) => {
+    const directory = fixtureDirectory(t);
+    const { tool } = writeFixtures(directory);
+    // A workspace-stage launch (git, a decoder, a helper) still running when the process stage has already finished.
+    const shutdown = (closeWithProcesses: boolean) =>
+      isolated(`
+    import { execFile } from ${moduleUrl('platform/test-process.ts')};
+    import { useLauncherThread, closeLauncherThread } from ${moduleUrl('platform/launcher-thread.ts')};
+    import { closeExecutionResources } from ${moduleUrl('shutdown.ts')};
+    useLauncherThread({ platform: 'win32' });
+    let output;
+    await closeExecutionResources({
+      workspace: () => new Promise((done) => {
+        const child = execFile(process.execPath, [${JSON.stringify(tool)}, 'upper'], (error, stdout) => {
+          output = { error: error?.message ?? null, stdout };
+          done();
+        });
+        // Its input ends only after the other stages are done.
+        setTimeout(() => child.stdin.end('git'), 300);
+      }),
+      processes: async () => {
+        if (${closeWithProcesses}) await closeLauncherThread();
+      },
+      extensions: async () => {},
+      controller: async () => {},
+      launchers: () => closeLauncherThread(),
+    });
+    process.stdout.write(JSON.stringify(output));
+  `);
+    assert.deepEqual(await shutdown(false), { error: null, stdout: 'GIT' });
+    // Why the order matters: ending the threads with the process stage cut the workspace's launch short.
+    assert.deepEqual(await shutdown(true), { error: 'runtime-process-closed', stdout: '' });
+  },
+);

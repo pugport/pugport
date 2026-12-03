@@ -1,6 +1,7 @@
 import { nativeCliProviders, providerSpec } from '../shared/provider-registry.ts';
 import { assertTestProcess, isolatedUserPath, underTest, testPath } from './platform/under-test.ts';
 import { spawn, type ChildProcess, type SpawnOptions } from './platform/test-process.ts';
+import { launchSettled } from './platform/launcher-thread.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import {
   closeSync,
@@ -702,8 +703,22 @@ export async function launchAccountLogin(
       });
       // Only the interactive PowerShell updates phases. A separate helper PID file
       // prevents the parent from overwriting a fast 'finished' with stale 'starting'.
-      if (validPid(child.pid))
-        writeFileSync(loginHelperPidPath(home, nonce), String(child.pid), { flag: 'wx', mode: 0o600 });
+      const recordHelper = () => {
+        if (validPid(child.pid))
+          writeFileSync(loginHelperPidPath(home, nonce), String(child.pid), { flag: 'wx', mode: 0o600 });
+      };
+      // A launch made on the Windows launcher thread has its process ID only once the thread reports it (before any
+      // 'close'). Without the file, a helper closed early would look alive as long as this backend runs.
+      const launching = launchSettled(child);
+      if (launching)
+        void launching.then(() => {
+          try {
+            recordHelper();
+          } catch {
+            failed();
+          }
+        });
+      else recordHelper();
       timer = setTimeout(() => {
         child.kill();
         failed();
