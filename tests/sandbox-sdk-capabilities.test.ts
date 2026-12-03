@@ -36,14 +36,18 @@ test('installed SDK matches the reviewed private mapper version; upgrades requir
   assert.equal(reviewedSdkVersion, '1.1.0');
 });
 
-test('reviewed private SDK modules still exist and every prepared request forbids DACL mutation', async (t) => {
+test('reviewed private SDK modules still exist', async () => {
   // helper-sdk imports these private files by path; a moved file or renamed export must fail here, not at spawn.
   const entry = import.meta.resolve('@microsoft/mxc-sdk/v1');
   const mapper = await import(new URL('./container.js', entry).href);
   const streaming = await import(new URL('../bindings/streaming.js', entry).href);
   assert.equal(typeof mapper.prepareContainerRequest, 'function');
   assert.equal(typeof streaming.spawnBindingSandboxProcess, 'function');
+});
 
+test('every prepared request forbids DACL mutation', async (t) => {
+  // buildSandboxRequest canonicalises with Windows path rules, which the host-path checks cannot stat elsewhere.
+  if (process.platform !== 'win32') return t.skip('Requires Windows sandbox paths');
   const directory = await mkdtemp(join(tmpdir(), 'sandbox-sdk-review-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   for (const taskKind of ['tool-less', 'read-only', 'write'] as const) {
