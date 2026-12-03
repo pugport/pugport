@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { WorkspaceStore } from '../src/server/workspace-store.ts';
 import { SyncStore } from '../src/server/account-sync-store.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 function fixture(t: TestContext) {
   const dir = mkdtempSync(join(tmpdir(), 'account-startup-'));
@@ -16,7 +17,7 @@ function fixture(t: TestContext) {
   t.after(() => {
     local.dispose?.();
     if (db.isOpen) db.close();
-    rmSync(dir, { recursive: true, force: true });
+    rmSync(dir, removeTreeOptions);
   });
   return { dir, path, db, workspace, local };
 }

@@ -18,6 +18,7 @@ import type { Conversation, Project } from '../src/shared/types.ts';
 import { fixture as workspaceFixture } from './helpers/session-workspace.ts';
 import { listedRemovedProjects } from '../src/shared/removed-projects.ts';
 import { seedTraceContextRows, traceContextRowCounts } from './helpers/trace-context-rows.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 const day = 86400000;
 
@@ -82,7 +83,7 @@ function fixture(t: TestContext) {
   t.after(() => {
     db.close();
     assert.ok(basename(root).startsWith('pugport-chat-purge-'));
-    rmSync(root, { recursive: true, force: true });
+    rmSync(root, removeTreeOptions);
   });
   return {
     root,

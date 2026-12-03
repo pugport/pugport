@@ -9,12 +9,13 @@ import type { AddressInfo } from 'node:net';
 import express from 'express';
 import { UiReleases, serveUiReleases, uiReleaseRoutes } from '../src/server/ui-release.ts';
 import { safeUiAsset } from '../src/shared/ui-release.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 const compatibility = 'a'.repeat(64);
 
 async function fixture(t: TestContext) {
   const root = await mkdtemp(join(tmpdir(), 'pugport-ui-release-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  t.after(() => rm(root, removeTreeOptions));
   const releases = new UiReleases(root, compatibility, 'baseline');
   async function release(buildId: string, previousBuildId?: string, contract = compatibility) {
     const directory = join(root, 'dist/ui-releases', buildId);

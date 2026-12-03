@@ -10,6 +10,7 @@ import {
   launchNativeDiscoveryHelper,
   useNativeDiscoveryThread,
 } from '../src/server/native-discovery-client.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 // A synthetic Codex app-server: answers the metadata requests discovery makes, or hangs when told to.
 const fixtureSource = String.raw`
@@ -56,7 +57,7 @@ async function fixture(id: string, config: Record<string, unknown>) {
         .split('\n')
         .filter(Boolean)
         .map((line) => (JSON.parse(line) as { pid: number }).pid),
-    clean: () => rm(root, { recursive: true, force: true }),
+    clean: () => rm(root, removeTreeOptions),
   };
 }
 const gone = (pid: number) => assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });

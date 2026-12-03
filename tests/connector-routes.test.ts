@@ -9,6 +9,7 @@ import { ConnectorService } from '../src/server/connectors.ts';
 import { connectorRoutes } from '../src/server/connector-routes.ts';
 import type { Workspace } from '../src/server/workspace.ts';
 import { listenForFetch } from './helpers/fetch-port.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 const json = (data: unknown) => new Response(JSON.stringify(data), { headers: { 'Content-Type': 'application/json' } });
 async function fixture(t: TestContext) {
@@ -45,7 +46,7 @@ async function fixture(t: TestContext) {
     );
     assert.ok(resolve(dir).startsWith(resolve(tmpdir()) + sep));
     assert.match(dir, /pugport-connector-routes-/);
-    await rm(dir, { recursive: true, force: true });
+    await rm(dir, removeTreeOptions);
   });
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   const request = (path: string, method = 'GET', body?: unknown) =>

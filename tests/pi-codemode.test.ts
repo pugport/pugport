@@ -20,6 +20,7 @@ import {
   type Model,
 } from '@earendil-works/pi-ai';
 import { loadQuickJSWasm } from '@earendil-works/pi-codemode';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 await loadQuickJSWasm();
 const { default: studioPermissions, registerPiBudgetGuard } = await import(
@@ -69,7 +70,7 @@ async function fixture(
   const cwd = join(root, 'workspace');
   const agentDir = join(root, 'agent');
   await Promise.all([mkdir(cwd), mkdir(agentDir)]);
-  t.after(() => rm(root, { recursive: true, force: true }));
+  t.after(() => rm(root, removeTreeOptions));
   const environment: Record<string, string | undefined> = {
     COMBORUNNER_PI_CODEMODE: 'on',
     COMBORUNNER_PI_PERMISSION_MODE: options.readOnly ? 'read-only' : 'workspace-write',

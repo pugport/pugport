@@ -8,6 +8,7 @@ import { claudeAdapter } from '../../src/server/adapters/claude.ts';
 import { Controller } from '../../src/server/controller.ts';
 import { Workspace } from '../../src/server/workspace.ts';
 import type { ExecuteContext, RuntimeSnapshot, RuntimeTarget, Workflow } from '../../src/shared/types.ts';
+import { removeTreeOptions } from './temp-dir.ts';
 
 export function fixture(
   t: TestContext,
@@ -62,7 +63,7 @@ export function fixture(
       directory.startsWith(realpathSync.native(tmpdir()) + sep) &&
         basename(directory).startsWith('pugport-tool-evidence-'),
     );
-    rmSync(directory, { recursive: true, force: true });
+    rmSync(directory, removeTreeOptions);
     if (previousMemory === undefined) delete process.env.COMBORUNNER_MEMORY_DIR;
     else process.env.COMBORUNNER_MEMORY_DIR = previousMemory;
   });

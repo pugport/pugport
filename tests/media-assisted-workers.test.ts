@@ -10,6 +10,7 @@ import { MediaAnalysisManager, samplingTimes } from '../src/server/media-analysi
 import type { MediaDecoder } from '../src/server/media-decoder.ts';
 import type { MediaPerformanceOptions } from '../src/server/media-performance-governor.ts';
 import { MediaWorkQueue } from '../src/server/media-work-queue.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 const identity = () => ({
   workerId: randomUUID(),
@@ -66,7 +67,7 @@ async function fixture(
   t.after(async () => {
     await manager.close();
     assert.ok(basename(root).startsWith('pugport-assisted-workers-'));
-    await rm(root, { recursive: true, force: true });
+    await rm(root, removeTreeOptions);
   });
   const started = await manager.start({
     folders: [folder],
@@ -397,7 +398,7 @@ test(
       baseline.release();
       await manager?.close();
       assert.ok(basename(root).startsWith('pugport-assisted-workers-video-'));
-      await rm(root, { recursive: true, force: true });
+      await rm(root, removeTreeOptions);
     });
     let alignedCalls = 0,
       baselineBlocked = 0,

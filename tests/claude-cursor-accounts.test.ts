@@ -39,6 +39,7 @@ import { Store } from '../src/server/store.ts';
 import { Workspace } from '../src/server/workspace.ts';
 import { TaskJudge } from '../src/server/task-judgment.ts';
 import type { ExecuteContext, MessageInput, RuntimeSnapshot, RuntimeTarget, Workflow } from '../src/shared/types.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 // Synthetic data and temporary folders only: no CLI login, model call or network request happens here.
 const windows = process.platform === 'win32';
@@ -49,7 +50,7 @@ after(() => {
   if (originalConfig === undefined) delete process.env.CLAUDE_CONFIG_DIR;
   else process.env.CLAUDE_CONFIG_DIR = originalConfig;
   assert.ok(realpathSync.native(defaults).startsWith(realpathSync.native(tmpdir()) + sep));
-  rmSync(defaults, { recursive: true, force: true });
+  rmSync(defaults, removeTreeOptions);
 });
 const claudeBase: RuntimeTarget = {
   id: 'claude-native',
@@ -79,7 +80,7 @@ function directory(t: TestContext): string {
     const absolute = resolve(root);
     assert.ok(realpathSync.native(absolute).startsWith(realpathSync.native(tmpdir()) + sep));
     assert.ok(basename(absolute).startsWith('pugport-claude-cursor-'));
-    rmSync(absolute, { recursive: true, force: true });
+    rmSync(absolute, removeTreeOptions);
   });
   return realpathSync.native(root);
 }
@@ -604,7 +605,7 @@ function controllerFixture(t: TestContext, provider: 'claude' | 'cursor', identi
         else process.env[key] = value;
       assert.ok(resolve(root).startsWith(realpathSync.native(tmpdir()) + sep));
       assert.ok(basename(root).startsWith('pugport-claude-cursor-'));
-      rmSync(root, { recursive: true, force: true });
+      rmSync(root, removeTreeOptions);
     }
   });
   return {

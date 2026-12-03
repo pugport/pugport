@@ -5,6 +5,7 @@ import { join, sep } from 'node:path';
 import { tmpdir } from 'node:os';
 import { test, type TestContext } from 'node:test';
 import { appFiles, appJwt, GitHubAppAuth } from '../src/server/maintainer/github-app.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
 const pem = privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
@@ -16,7 +17,7 @@ async function fixture(t: TestContext, config: unknown = { appId: '123', install
   const dir = await mkdtemp(join(root, 'github-app-test-'));
   t.after(async () => {
     assert.ok(dir.startsWith(`${root}${sep}`));
-    await rm(dir, { recursive: true, force: true });
+    await rm(dir, removeTreeOptions);
   });
   const files = appFiles(dir);
   if (config !== null) {

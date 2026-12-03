@@ -37,6 +37,7 @@ import {
   scanTree,
   writeBaseline,
 } from '../scripts/platform-baseline.mjs';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 function tree(files: Record<string, string>) {
   const root = mkdtempSync(join(tmpdir(), 'platform-guard-'));
@@ -126,7 +127,7 @@ test('the scan covers src/ only, skips src/server/platform/ and non-source files
     'tests/feature.test.ts': "const skip = process.platform !== 'win32';",
     'scripts/build.mjs': "if (process.platform === 'win32') {}",
   });
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmSync(root, removeTreeOptions));
   const found = scanTree(root);
   assert.deepEqual(Object.keys(found).sort(), [
     'src/cli/tool.mts',
@@ -181,7 +182,7 @@ test('--write lowers counts, refuses increases unless allowed, and --check exits
     'src/b.ts': "'darwin';",
     [BASELINE]: JSON.stringify({ files: { 'src/a.ts': 3, 'src/old.ts': 1 } }),
   });
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmSync(root, removeTreeOptions));
   const cli = (...args: string[]) =>
     spawnSync(process.execPath, [join(ROOT, 'scripts/platform-baseline.mjs'), ...args, `--root=${root}`], {
       encoding: 'utf8',

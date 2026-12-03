@@ -10,6 +10,7 @@ import { codexAdapter } from '../src/server/adapters/codex.ts';
 import { claudeAdapter } from '../src/server/adapters/claude.ts';
 import { canContinueWorkflow } from '../src/ui/queue-utils.ts';
 import type { ExecuteContext, MessageInput, RuntimeSnapshot, RuntimeTarget, Workflow } from '../src/shared/types.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 const input: MessageInput = {
   content: 'Fix the typo in README.md',
@@ -92,7 +93,7 @@ function fixture(t: TestContext) {
       absolute.startsWith(realpathSync.native(tmpdir()) + sep) &&
         basename(absolute).startsWith('workflow-resume-test-'),
     );
-    rmSync(absolute, { recursive: true, force: true });
+    rmSync(absolute, removeTreeOptions);
   });
   return { workspace, controller, calls, options };
 }

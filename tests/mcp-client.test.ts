@@ -7,6 +7,7 @@ import { test } from 'node:test';
 import { McpConnection } from '../src/server/mcp-client.ts';
 import type { McpExtension } from '../src/shared/extensions.ts';
 import { listenForFetch } from './helpers/fetch-port.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 const base = {
   kind: 'mcp',
@@ -119,7 +120,7 @@ test('stdio cancellation is delivered to the server and the shared connection re
     assert.deepEqual(JSON.parse(String(after.content[0]!.text)), { cancelled: 1, effects: 0 });
   } finally {
     await connection.close();
-    rmSync(root, { recursive: true, force: true });
+    rmSync(root, removeTreeOptions);
   }
 });
 
@@ -372,7 +373,7 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
         absolute.startsWith(realpathSync.native(tmpdir()) + sep) &&
           basename(absolute).startsWith('comborunner-mcp-late-'),
       );
-      rmSync(absolute, { recursive: true, force: true });
+      rmSync(absolute, removeTreeOptions);
     }
   },
 );
@@ -442,6 +443,6 @@ test('oversized HTTP JSON, SSE, and newline-terminated stdio responses are rejec
     await stdioConn.close();
     server.closeAllConnections();
     await new Promise<void>((done) => server.close(() => done()));
-    rmSync(root, { recursive: true, force: true });
+    rmSync(root, removeTreeOptions);
   }
 });

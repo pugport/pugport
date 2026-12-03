@@ -10,6 +10,7 @@ import { JudgeRunner } from '../src/server/judge-runner.ts';
 import { defaultJudgeTemplate, renderJudgePrompt } from '../src/server/judge-config.ts';
 import { removeDetachedCheckout } from '../src/server/managed-worktrees.ts';
 import { join } from 'node:path';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 class FakeChild extends EventEmitter {
   stdin = new PassThrough();
@@ -58,7 +59,7 @@ test('start returns while running, limits concurrency and sends prompt only on s
     else process.env.GIT_DIR = originalGitDir;
     childProcess.execFile = original;
     syncBuiltinESMExports();
-    await rm(root, { recursive: true, force: true });
+    await rm(root, removeTreeOptions);
   });
   const records = new Map<string, unknown>([['project:p', { id: 'p', path: repo, scope: 'project' }]]);
   const store = {
@@ -485,7 +486,7 @@ test('a project without .pugport/judge.md runs the built-in checklist; a project
   t.after(async () => {
     childProcess.execFile = original;
     syncBuiltinESMExports();
-    await rm(root, { recursive: true, force: true });
+    await rm(root, removeTreeOptions);
   });
   const records = new Map<string, unknown>([['project:p', { id: 'p', path: repo, scope: 'project' }]]);
   const store = {

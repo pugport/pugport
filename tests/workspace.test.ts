@@ -35,6 +35,7 @@ import type {
   RuntimeSnapshot,
   Workflow,
 } from '../src/shared/types.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 const base: MessageInput = {
   content: 'Explain this project',
   mode: 'chat',
@@ -353,11 +354,11 @@ function fixture(
     assert.ok(
       cleanup.startsWith(realpathSync.native(tmpdir()) + sep) && basename(cleanup).startsWith('studio-workspace-test-'),
     );
-    rmSync(cleanup, { recursive: true, force: true });
+    rmSync(cleanup, removeTreeOptions);
     const privateCleanup = realpathSync.native(memoryDirectory);
     assert.ok(privateCleanup.startsWith(realpathSync.native(tmpdir()) + sep));
     assert.ok(basename(privateCleanup).startsWith('studio-workspace-memory-'));
-    rmSync(privateCleanup, { recursive: true, force: true });
+    rmSync(privateCleanup, removeTreeOptions);
     if (previousMemoryDirectory === undefined) delete process.env.COMBORUNNER_MEMORY_DIR;
     else process.env.COMBORUNNER_MEMORY_DIR = previousMemoryDirectory;
   });

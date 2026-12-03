@@ -21,6 +21,7 @@ import {
   releaseQuery,
   stopMatchWorker,
 } from '../src/server/image-match.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 // Obtain gc without --expose-gc so the test runs in the normal suite.
 if (!global.gc) {
@@ -31,7 +32,7 @@ if (!global.gc) {
 test('100k vectors share storage and save without a second full vector allocation', async (t) => {
   assert.ok(global.gc, 'Run with --expose-gc');
   const dir = mkdtempSync(join(tmpdir(), 'picture-index-bounds-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  t.after(() => rmSync(dir, removeTreeOptions));
   const count = 100_000,
     bytes = count * 512;
   writeFileSync(join(dir, 'vectors.bin'), new Int8Array(bytes).fill(7));
@@ -127,7 +128,7 @@ test('100k vectors share storage and save without a second full vector allocatio
 
 test('shared vector updates and growth preserve binary ordinals and the 2000-touch flush', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'picture-index-update-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  t.after(() => rmSync(dir, removeTreeOptions));
   const index = new ImageIndex(dir);
   for (let i = 0; i < 8; i++)
     await index.set({ path: `/synthetic/${i}`, size: 1, mtime: 1, vector: new Int8Array(512).fill(i) });
@@ -165,7 +166,7 @@ test('eight synthetic image decodes execute sequentially in input order', async 
 
 test('invalid saved vector ordinals cannot borrow another entry vector', (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'picture-index-ordinals-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  t.after(() => rmSync(dir, removeTreeOptions));
   writeFileSync(join(dir, 'vectors.bin'), new Int8Array(1024).fill(5));
   writeFileSync(
     join(dir, 'index.json'),
@@ -181,7 +182,7 @@ test('invalid saved vector ordinals cannot borrow another entry vector', (t) => 
 
 test('concurrent replacement waits for the saved metadata and binary snapshot', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'picture-index-concurrent-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  t.after(() => rmSync(dir, removeTreeOptions));
   const index = new ImageIndex(dir);
   await index.set({ path: '/synthetic/one', size: 1, mtime: 1, vector: new Int8Array(512).fill(1) });
   index.touch();
@@ -262,7 +263,7 @@ test('fake OCR detector and recognizer retain the chosen DirectML device and awa
   });
   t.after(async () => {
     await releaseOcr();
-    rmSync(dir, { recursive: true, force: true });
+    rmSync(dir, removeTreeOptions);
   });
   const chosenDevice = 2;
   // Only empty synthetic pixels reach OpenCV; ONNX sessions and their inference outputs are fake.

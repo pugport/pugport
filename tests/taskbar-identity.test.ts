@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { electronModule } from './helpers/electron-harness.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 type Link = {
   target?: string;
@@ -55,7 +56,7 @@ async function harness() {
     writes,
     read,
     module,
-    done: () => rmSync(root, { recursive: true, force: true }),
+    done: () => rmSync(root, removeTreeOptions),
   };
 }
 

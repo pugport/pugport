@@ -10,6 +10,7 @@ import { WorkspaceStore } from '../src/server/workspace-store.ts';
 import { Controller } from '../src/server/controller.ts';
 import { Workspace } from '../src/server/workspace.ts';
 import type { MessageInput } from '../src/shared/types.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 function fixture(t: TestContext) {
   const root = mkdtempSync(join(tmpdir(), 'pugport-memory-prewarm-'));
@@ -22,7 +23,7 @@ function fixture(t: TestContext) {
   });
   t.after(() => {
     assert.ok(resolve(root).startsWith(resolve(tmpdir()) + sep));
-    rmSync(root, { recursive: true, force: true });
+    rmSync(root, removeTreeOptions);
   });
   return root;
 }

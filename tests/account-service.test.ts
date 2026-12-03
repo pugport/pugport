@@ -13,6 +13,7 @@ import { SyncEngine } from '../src/server/account-sync.ts';
 import { AccountSyncFiles } from '../src/server/account-sync-files.ts';
 import { AccountSyncApi, type ApiSyncRecord } from '../src/server/account-sync-api.ts';
 import { DeviceStore } from '../src/server/devices/store.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 const config = { url: 'https://synthetic.invalid', publishableKey: 'sb_publishable_test' };
 test('device providers require an installed CLI and a signed-in identity, while retaining offline and quota accounts', () => {
@@ -69,7 +70,7 @@ function fixture(t: TestContext, configured = true, sharedRemote?: MemorySyncRem
   t.after(async () => {
     await service.close();
     db.close();
-    rmSync(dir, { recursive: true, force: true });
+    rmSync(dir, removeTreeOptions);
   });
   const session = () =>
     service.handleMainMessage({

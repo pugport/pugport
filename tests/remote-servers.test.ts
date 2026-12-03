@@ -15,6 +15,7 @@ import {
 } from '../src/server/remote-servers.ts';
 import { RemoteServerCards, remoteServerExpiryLabel } from '../src/ui/RemoteServers.tsx';
 import { findNode, nextTurn, uiBundle, uiHarness } from './helpers/ui-harness.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 // Synthetic machines and fake SSH only. A zone with a UTC offset and a clock change (11-01), so mixing up local
 // and UTC days shows.
@@ -86,7 +87,7 @@ test('the list file: missing is empty, a BOM is fine, broken or misspelt says wh
       });
     }
   } finally {
-    rmSync(directory, { recursive: true, force: true });
+    rmSync(directory, removeTreeOptions);
   }
 });
 
@@ -117,7 +118,7 @@ test('without an ssh client the box shows why, and nothing is started', async ()
     assert.equal(live.reason, '找不到 ssh 命令。');
   } finally {
     process.env.PATH = path;
-    rmSync(directory, { recursive: true, force: true });
+    rmSync(directory, removeTreeOptions);
   }
 });
 
@@ -220,7 +221,7 @@ test('boxes are checked over SSH only on refresh, at most every few minutes, and
     };
     assert.equal((await monitor.view(true)).servers[0].live!.reason, '检查超时');
   } finally {
-    rmSync(directory, { recursive: true, force: true });
+    rmSync(directory, removeTreeOptions);
   }
 });
 

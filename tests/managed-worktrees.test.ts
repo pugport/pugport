@@ -15,6 +15,7 @@ import {
   removeDetachedCheckout,
 } from '../src/server/managed-worktrees.ts';
 import type { ManagedWorktree } from '../src/shared/managed-worktrees.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 const run = promisify(execFile);
 async function git(cwd: string, ...args: string[]) {
@@ -42,7 +43,7 @@ async function fixture(t: TestContext) {
     assert.ok(resolve(root).startsWith(resolve(await realpath(tmpdir())) + sep));
     assert.match(root, /pugport-managed-worktrees-/);
     assert.equal((await lstat(root)).isSymbolicLink(), false);
-    await rm(root, { recursive: true, force: true });
+    await rm(root, removeTreeOptions);
   });
   const parent = join(root, 'parent'),
     storage = join(root, 'managed');
@@ -143,13 +144,13 @@ for (const operation of ['entries', 'root', 'containers', 'install'] as const) {
     });
     const lane = join(child.directory, 'node_modules');
     if (operation === 'entries') {
-      for (const entry of await readdir(lane)) await rm(join(lane, entry), { recursive: true, force: true });
+      for (const entry of await readdir(lane)) await rm(join(lane, entry), removeTreeOptions);
     } else if (operation === 'root') {
-      await rm(lane, { recursive: true, force: true });
+      await rm(lane, removeTreeOptions);
     } else if (operation === 'containers') {
       for (const container of ['@scope', '.pnpm'])
         for (const entry of await readdir(join(lane, container)))
-          await rm(join(lane, container, entry), { recursive: true, force: true });
+          await rm(join(lane, container, entry), removeTreeOptions);
     } else {
       await mkdir(join(lane, 'new-package'));
       await writeFile(join(lane, 'new-package/marker'), 'lane only');
@@ -232,7 +233,7 @@ test('detached cleanup removes the registration when its checkout is already mis
   const f = await fixture(t);
   const checkout = join(f.root, 'missing-checkout');
   await createDetachedCheckout(f.parent, await git(f.parent, 'rev-parse', 'HEAD'), checkout);
-  await rm(checkout, { recursive: true, force: true });
+  await rm(checkout, removeTreeOptions);
   await removeDetachedCheckout(f.parent, checkout);
   assert.ok(!(await git(f.parent, 'worktree', 'list', '--porcelain')).includes('missing-checkout'));
 });

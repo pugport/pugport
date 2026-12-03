@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { createNativeAccount, launchAccountLogin, nativeAccountLoginPending } from '../src/server/native-accounts.ts';
 import type { RuntimeTarget } from '../src/shared/types.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 async function fixture(t: TestContext) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "pugport-mac-login-'中文-$()-")));
@@ -15,7 +16,7 @@ async function fixture(t: TestContext) {
   t.after(() => {
     if (previous === undefined) delete process.env.CLAUDE_CONFIG_DIR;
     else process.env.CLAUDE_CONFIG_DIR = previous;
-    rmSync(root, { recursive: true, force: true });
+    rmSync(root, removeTreeOptions);
   });
   const command = join(root, "login's cli");
   writeFileSync(

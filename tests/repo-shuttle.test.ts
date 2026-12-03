@@ -8,6 +8,7 @@ import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { execFile } from '../src/server/platform/test-process.ts';
 import { testDirectory } from '../src/server/platform/under-test.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 const run = promisify(execFile);
 test('secret names include key stores and exclude environment examples', async () => {
@@ -47,7 +48,7 @@ async function fixture(t: TestContext) {
     assert.ok(resolve(root).startsWith(resolve(await realpath(tmpdir())) + sep));
     assert.match(root, /pugport-shuttle-test-/);
     assert.equal((await lstat(root)).isSymbolicLink(), false);
-    await rm(root, { recursive: true, force: true });
+    await rm(root, removeTreeOptions);
   });
   const top = join(root, 'repo');
   await mkdir(top);

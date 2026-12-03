@@ -7,6 +7,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { grokSyncByteBudget, syncGrokHistory } from '../src/server/grok-history-sync.ts';
 import { WorkspaceStore } from '../src/server/workspace-store.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 test('300 MiB synthetic sessions stream within a heap bound, defer durably, skip oversize, and never reread unchanged bytes', (t) => {
   const root = fs.mkdtempSync(join(tmpdir(), 'pugport-grok-pressure-'));
@@ -31,7 +32,7 @@ test('300 MiB synthetic sessions stream within a heap bound, defer durably, skip
     db.close();
     const rel = relative(tmpdir(), root);
     assert.ok(rel && !isAbsolute(rel) && !rel.startsWith('..'));
-    fs.rmSync(root, { recursive: true, force: true });
+    fs.rmSync(root, removeTreeOptions);
   });
   for (let n = 1; n <= 3; n++) {
     const id = `${String(n).repeat(8)}-1111-4111-8111-111111111111`;

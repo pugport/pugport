@@ -26,6 +26,7 @@ import type {
   RuntimeTarget,
   Workflow,
 } from '../src/shared/types.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 const timestamp = '2026-10-24T12:00:00.000Z';
 const run = (patch: Partial<RunRecord> = {}) =>
@@ -258,7 +259,7 @@ function fixture(t: TestContext) {
     await workspace.close();
     await controller.close();
     assert.ok(directory.startsWith(realpathSync.native(tmpdir())) && directory.includes('delegation-graph-test-'));
-    rmSync(directory, { recursive: true, force: true });
+    rmSync(directory, removeTreeOptions);
   });
   return {
     controller,

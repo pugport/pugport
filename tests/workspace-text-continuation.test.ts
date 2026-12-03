@@ -11,6 +11,7 @@ import { Workspace } from '../src/server/workspace.ts';
 import { resolveAgentPreset } from '../src/shared/agent-presets.ts';
 import { canContinueWorkflow, workflowDisplayStatus } from '../src/ui/queue-utils.ts';
 import type { ExecuteContext, MessageInput, RuntimeSnapshot, Workflow, WorkflowStep } from '../src/shared/types.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 const input: MessageInput = {
   content: 'Update the synthetic first report, then update the synthetic second report.',
@@ -80,7 +81,7 @@ function fixture(t: TestContext) {
       directory.startsWith(realpathSync.native(tmpdir()) + sep) &&
         basename(directory).startsWith('pugport-text-continuation-'),
     );
-    rmSync(directory, { recursive: true, force: true });
+    rmSync(directory, removeTreeOptions);
     if (previousMemory === undefined) delete process.env.COMBORUNNER_MEMORY_DIR;
     else process.env.COMBORUNNER_MEMORY_DIR = previousMemory;
   });
