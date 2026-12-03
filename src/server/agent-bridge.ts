@@ -982,7 +982,7 @@ const judgeTools = [
   {
     name: 'run_judge',
     description:
-      '在临时文件夹中对提交创建 detached checkout，CLI 不使用用户配置、规则、记忆、MCP、技能或 hooks；提示词来自 .pugport/judge.md。结论私下返回，不发布；用 judge_result 收取结果。',
+      '在临时文件夹中对提交创建 detached checkout，CLI 不使用用户配置、规则、记忆、MCP、技能或 hooks；提示词来自项目的 .pugport/judge.md，没有该文件时用 PugPort 内置的默认审查清单（结果的 checklist 为 default 或 project）。结论私下返回，不发布；用 judge_result 收取结果。',
     inputSchema: {
       type: 'object',
       properties: {
