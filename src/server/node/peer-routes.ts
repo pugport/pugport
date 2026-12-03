@@ -239,6 +239,9 @@ export function peerApp(options: PeerApiOptions) {
         timer.touch();
         yield chunk as Buffer;
       }
+      // The deadlines time the peer's transfer. Once every byte is here, saving the file (closing a large handle
+      // a virus scanner holds, the rename) must not turn a finished upload into a stalled or timed-out one.
+      timer.close();
     };
     try {
       const path = await receiveFile(
