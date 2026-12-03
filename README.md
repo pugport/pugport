@@ -79,6 +79,8 @@ Policy decides, a model advises, a ledger records. Each row is a guarantee enfor
 | Platform layer | [`src/server/platform/`](src/server/platform/), [`platform-branch-guard.test.ts`](tests/platform-branch-guard.test.ts) | OS-specific code behind one `Host`; a test stops new platform checks elsewhere |
 | Updates and releases | [`mac-update.ts`](src/server/platform/mac-update.ts), [`app-updater.ts`](src/electron/app-updater.ts), [`release-mac.mjs`](scripts/release-mac.mjs) | Mac updates need an Ed25519-signed manifest, matching SHA-256 and a valid code signature |
 
+Open pull requests that close gaps in this map: [#103](https://github.com/pugport/pugport/pull/103) checks tool arguments against their schema, [#101](https://github.com/pugport/pugport/pull/101) refuses overlapping parallel writers at delegation time, and [#102](https://github.com/pugport/pugport/pull/102) flags deliveries that weaken tests.
+
 **CI matrix vs release builds.** CI ([`ci.yml`](.github/workflows/ci.yml)) runs the full test suite on Windows for every pull request and push to `main`, and on macOS for every pull request; Linux CI is paused. CI never publishes a release. Release builds are made by `npm run release:win` (Windows x64 installer) and `npm run release:mac` (Apple silicon app with a signed update feed). Details: [CI matrix vs release builds](docs/ARCHITECTURE.md#ci-matrix-vs-release-builds).
 
 ## Quick start

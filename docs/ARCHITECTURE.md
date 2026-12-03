@@ -95,7 +95,7 @@ Every tool an executor calls through PugPort goes through one dispatch point: `c
 
 Tools defined in the bridge include `delegate`, `delegate_many`, `get_result`, `message_agent`, `set_plan`, `report_outcome`, `run_judge`, `judge_result`, `git` (read-only), `find_files`, `search_text`, `read_document`, `commit_branch`, `push_branch` and `open_branch_pull_request`.
 
-Known gap: built-in tools declare an `inputSchema` with `additionalProperties: false`, but their arguments are checked by hand inside each handler. The bridge has no generic JSON Schema validator yet.
+Known gap: built-in tools declare an `inputSchema` with `additionalProperties: false`, but their arguments are checked by hand inside each handler. The bridge has no generic JSON Schema validator yet. Open pull request [#103](https://github.com/pugport/pugport/pull/103) adds a shape check at this dispatch point (unknown parameters, types, enums) before any handler runs; required fields and ranges stay with the handlers.
 
 ## 5. Executors
 
@@ -139,7 +139,7 @@ Guides: [work modes](WORK-MODES.md), [managed child workspaces](managed-child-wo
 | Isolation in a git project: a writing child works in its own checkout; delivery is blocked if changes leave the scope or conflict with the parent | [`src/server/managed-worktrees.ts`](../src/server/managed-worktrees.ts) | `ManagedWorktrees`: `prepare()`, `apply()` |
 | After the run, git reports files changed outside the declared scope | `workspace.ts`, [`src/server/scope-check.ts`](../src/server/scope-check.ts) | `checkScope()` |
 
-Limits: in a folder without git, scopes are declarations and the after-the-fact check reports rather than isolates. Two tasks that solve the same problem in different files are not detected by code; that is left to review.
+Limits: in a folder without git, scopes are declarations and the after-the-fact check reports rather than isolates. Two tasks that solve the same problem in different files are not detected by code; that is left to review. Overlap is currently found only when a writer starts; open pull request [#101](https://github.com/pugport/pugport/pull/101) refuses a `delegate_many` batch at delegation time when two writers overlap with no `depends_on` between them.
 
 ## 8. Review and verification
 
@@ -150,7 +150,7 @@ Limits: in a folder without git, scopes are declarations and the after-the-fact 
 | Judge in a fresh detached checkout; verdict line `<WORD> @ <sha>` maps to pass, fail, blocked or invalid | [`src/server/judge-runner.ts`](../src/server/judge-runner.ts), [`src/server/judge-config.ts`](../src/server/judge-config.ts) | `JudgeRunner.start()`, `parseVerdict()` |
 | Fact checker in a fresh read-only run; `verified` and `wrong` need a source | [`src/server/fact-check.ts`](../src/server/fact-check.ts) | `factCheckPrompt()`, `parseFactCheck()` |
 
-Limit: the judge's checklist comes from the project's own `.pugport/judge.md`; this repository does not ship one. The code fixes the verdict format and what a verdict may unlock, not the quality rubric.
+Limit: the judge's checklist comes from the project's own `.pugport/judge.md`; this repository does not ship one. The code fixes the verdict format and what a verdict may unlock, not the quality rubric. A delivery records changed paths only; open pull request [#102](https://github.com/pugport/pugport/pull/102) adds delivery quality signals that flag deleted or skipped tests and reduced assertions to the lead.
 
 ## 9. Handoff at a usage limit
 
