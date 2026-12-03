@@ -6,7 +6,13 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { launcherThreadSpawn, useLauncherThread } from '../src/server/platform/launcher-thread.ts';
+import {
+  launcherThreadSpawn,
+  ThreadChildProcess,
+  useLauncherThread,
+  type WorkerMessage,
+} from '../src/server/platform/launcher-thread.ts';
+import { createLaunchRelay } from '../src/server/platform/launcher-relay.ts';
 
 // Windows backends create CLI processes on the launcher thread (src/server/platform/launcher-thread.ts). These checks
 // turn it on with a Windows host on every platform, so CI checks the same relay on Windows, macOS and Linux.
@@ -298,3 +304,206 @@ test(
     assert.deepEqual(result, { shutdown: 'stopped', outcome: 'operation-cancelled' });
   },
 );
+
+test('a shutdown that queues several process-tree stops still ends every CLI tree', { timeout: 180_000 }, async (t) => {
+  const directory = fixtureDirectory(t);
+  writeFileSync(join(directory, 'cli.cjs'), cli);
+  writeFileSync(join(directory, 'cli.cmd'), `@"${process.execPath}" "${join(directory, 'cli.cjs')}" %*\r\n`);
+  const preload = join(directory, 'launch-delay.cjs');
+  writeFileSync(preload, delayPreload);
+  // Each taskkill waits this long to be created, one after another on the one thread: the last of four is created
+  // well after a 3 s deadline counted from when it was asked for would have run out.
+  process.env.LAUNCH_DELAY_MS = '1500';
+  t.after(() => delete process.env.LAUNCH_DELAY_MS);
+  const result = await isolated(
+    `
+    import { once } from 'node:events';
+    import { spawnTarget, shutdownOwnedProcesses } from ${JSON.stringify(processModule)};
+    import { useLauncherThread, closeLauncherThread } from ${JSON.stringify(launcherModule)};
+    useLauncherThread({ platform: 'win32' });
+    // Windows: through a .cmd wrapper, where stopping only the direct child (cmd.exe) would leave the CLI running.
+    const target = process.platform === 'win32'
+      ? { id: 'mock', provider: 'claude', label: 'Mock', environment: 'native', enabled: true, command: ${JSON.stringify(join(directory, 'cli.cmd'))}, args: [] }
+      : { id: 'mock', provider: 'claude', label: 'Mock', environment: 'native', enabled: true, command: process.execPath, args: [${JSON.stringify(join(directory, 'cli.cjs'))}] };
+    const pids = [];
+    for (let index = 0; index < 4; index++) {
+      const child = await spawnTarget(target, ['tree']);
+      child.stdout.setEncoding('utf8');
+      child.stderr.resume();
+      const [line] = await once(child.stdout, 'data');
+      pids.push(JSON.parse(line).grandchild);
+    }
+    const shutdown = await shutdownOwnedProcesses().then(() => 'stopped', (error) => error.code ?? error.message);
+    const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+    for (let tries = 0; tries < 50 && pids.some(alive); tries++) await new Promise((resolve) => setTimeout(resolve, 100));
+    const survivors = pids.filter(alive);
+    for (const pid of survivors) try { process.kill(pid, 'SIGKILL'); } catch {}
+    await closeLauncherThread();
+    process.stdout.write(JSON.stringify({ shutdown, survivors: survivors.length }));
+  `,
+    ['--require', preload],
+    150_000,
+  );
+  assert.deepEqual(result, { shutdown: 'stopped', survivors: 0 });
+});
+
+test(
+  'when the launcher thread dies, its CLI trees are stopped and the next launch works',
+  { timeout: 120_000 },
+  async (t) => {
+    const directory = fixtureDirectory(t);
+    writeFileSync(join(directory, 'cli.cjs'), cli);
+    writeFileSync(join(directory, 'cli.cmd'), `@"${process.execPath}" "${join(directory, 'cli.cjs')}" %*\r\n`);
+    const marker = join(directory, 'crash-now');
+    // The real launcher thread, which throws (once) when the marker appears: the thread ends with a CLI still running.
+    const crashing = join(directory, 'crashing-worker.mjs');
+    writeFileSync(
+      crashing,
+      `import { existsSync, unlinkSync } from 'node:fs';
+await import(${JSON.stringify(new URL('../src/server/platform/launcher-thread-worker.ts', import.meta.url).href)});
+setInterval(() => {
+  if (!existsSync(${JSON.stringify(marker)})) return;
+  unlinkSync(${JSON.stringify(marker)});
+  throw new Error('launcher thread crashed');
+}, 20);
+`,
+    );
+    const result = await isolated(`
+    import { once } from 'node:events';
+    import { pathToFileURL } from 'node:url';
+    import { writeFileSync } from 'node:fs';
+    import { spawnTarget, shutdownOwnedProcesses } from ${JSON.stringify(processModule)};
+    import { useLauncherThread, closeLauncherThread } from ${JSON.stringify(launcherModule)};
+    useLauncherThread({ platform: 'win32' }, { workerEntry: pathToFileURL(${JSON.stringify(crashing)}).href });
+    const target = process.platform === 'win32'
+      ? { id: 'mock', provider: 'codex', label: 'Mock', environment: 'native', enabled: true, command: ${JSON.stringify(join(directory, 'cli.cmd'))}, args: [] }
+      : { id: 'mock', provider: 'codex', label: 'Mock', environment: 'native', enabled: true, command: process.execPath, args: [${JSON.stringify(join(directory, 'cli.cjs'))}] };
+    const child = await spawnTarget(target, ['tree']);
+    const events = [];
+    child.on('error', (error) => events.push('error:' + error.message));
+    child.on('exit', () => events.push('exit'));
+    child.stdout.setEncoding('utf8');
+    child.stderr.resume();
+    const [line] = await once(child.stdout, 'data');
+    const { grandchild } = JSON.parse(line);
+    // (events.once would reject on the 'error' the lost launch reports first.)
+    const closed = new Promise((resolve) => child.once('close', resolve));
+    writeFileSync(${JSON.stringify(marker)}, '');
+    await closed;
+    events.push('close');
+    const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+    for (let tries = 0; tries < 50 && alive(grandchild); tries++) await new Promise((resolve) => setTimeout(resolve, 100));
+    const grandchildAlive = alive(grandchild);
+    if (grandchildAlive) process.kill(grandchild, 'SIGKILL');
+    // A new thread takes the next launch.
+    const next = await spawnTarget(target, ['echo']);
+    let stdout = '';
+    next.stdout.setEncoding('utf8');
+    next.stdout.on('data', (chunk) => (stdout += chunk));
+    next.stderr.resume();
+    next.stdin.end('again\\n');
+    const [code] = await once(next, 'close');
+    await shutdownOwnedProcesses();
+    await closeLauncherThread();
+    process.stdout.write(JSON.stringify({ events, grandchildAlive, next: { stdout, code } }));
+  `);
+    assert.deepEqual(result, {
+      events: ['error:runtime-process-closed', 'exit', 'close'],
+      grandchildAlive: false,
+      next: { stdout: '{"echo":"AGAIN"}\n', code: 7 },
+    });
+  },
+);
+
+test(
+  'launches asked of a launcher thread that cannot load start on the calling thread instead',
+  { timeout: 120_000 },
+  async (t) => {
+    const directory = fixtureDirectory(t);
+    writeFileSync(join(directory, 'cli.cjs'), cli);
+    const result = await isolated(`
+    import { once } from 'node:events';
+    import { pathToFileURL } from 'node:url';
+    import { spawnTarget, shutdownOwnedProcesses } from ${JSON.stringify(processModule)};
+    import { useLauncherThread, closeLauncherThread, launcherThreadSpawn } from ${JSON.stringify(launcherModule)};
+    useLauncherThread({ platform: 'win32' }, { workerEntry: pathToFileURL(${JSON.stringify(join(directory, 'missing-worker.mjs'))}).href });
+    const target = { id: 'mock', provider: 'codex', label: 'Mock', environment: 'native', enabled: true, command: process.execPath, args: [${JSON.stringify(join(directory, 'cli.cjs'))}] };
+    const run = async (word) => {
+      const child = await spawnTarget(target, ['echo']);
+      const events = [];
+      child.on('exit', (code) => events.push('exit:' + code));
+      let stdout = '';
+      child.stdout.setEncoding('utf8');
+      child.stdout.on('data', (chunk) => (stdout += chunk));
+      child.stderr.resume();
+      child.stdin.end(word + '\\n');
+      const [code] = await once(child, 'close');
+      events.push('close:' + code);
+      return { stdout, events };
+    };
+    // Asked for while the thread is still failing to load.
+    const queued = await Promise.all(['one', 'two', 'three'].map(run));
+    const fallback = launcherThreadSpawn() === undefined;
+    const later = await run('four');
+    await shutdownOwnedProcesses();
+    await closeLauncherThread();
+    process.stdout.write(JSON.stringify({ queued, fallback, later }));
+  `);
+    const echoed = (word: string) => ({ stdout: `{"echo":"${word}"}\n`, events: ['exit:7', 'close:7'] });
+    assert.deepEqual(result, {
+      queued: [echoed('ONE'), echoed('TWO'), echoed('THREE')],
+      fallback: true,
+      later: echoed('FOUR'),
+    });
+  },
+);
+
+test('a launch the thread never created ends with error and close, never exit', async () => {
+  const posted: unknown[] = [];
+  const host = { post: (message: unknown) => (posted.push(message), true), forget() {}, updateRef() {} };
+  const child = new ThreadChildProcess(host as never, 1, { command: 'cli', args: [], options: {} });
+  const events: string[] = [];
+  child.on('error', (error: Error) => events.push(`error:${error.message}`));
+  child.on('exit', () => events.push('exit'));
+  const closed = new Promise<void>((resolve) => child.on('close', () => resolve()));
+  // Node throws an unknown signal at the caller; it never reaches the thread.
+  assert.throws(() => child.kill('SIGBOGUS' as NodeJS.Signals), { code: 'ERR_UNKNOWN_SIGNAL' });
+  assert.deepEqual(posted, []);
+  child.lost();
+  await child.launched;
+  await closed;
+  assert.deepEqual(events, ['error:runtime-process-closed']);
+  assert.equal(child.pid, undefined);
+  assert.equal(child.kill(), false);
+});
+
+test('one bad call on the launcher thread fails only that call, and the thread keeps relaying', async () => {
+  const events: WorkerMessage[] = [];
+  let notify = () => {};
+  const relay = createLaunchRelay((message) => {
+    events.push(message);
+    notify();
+  });
+  const next = (ev: WorkerMessage['ev']) =>
+    new Promise<WorkerMessage>((resolve) => {
+      const check = () => {
+        const found = events.find((event) => event.ev === ev);
+        if (found) resolve(found);
+      };
+      notify = check;
+      check();
+    });
+  relay({
+    op: 'spawn',
+    id: 1,
+    command: process.execPath,
+    args: ['-e', 'process.stdin.resume(); setInterval(() => {}, 1000)'],
+    options: { windowsHide: true },
+  });
+  await next('spawn');
+  assert.doesNotThrow(() => relay({ op: 'kill', id: 1, signal: 'SIGBOGUS' as NodeJS.Signals }));
+  const failure = await next('error');
+  assert.equal((failure as Extract<WorkerMessage, { ev: 'error' }>).error.code, 'ERR_UNKNOWN_SIGNAL');
+  relay({ op: 'kill', id: 1, signal: 'SIGKILL' });
+  await next('close');
+});

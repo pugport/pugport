@@ -1,9 +1,12 @@
 import { EventEmitter } from 'node:events';
+import { constants } from 'node:os';
+import { join } from 'node:path';
 import { finished, Readable, Writable } from 'node:stream';
 import { SHARE_ENV, Worker } from 'node:worker_threads';
 import type { ChildProcessWithoutNullStreams, SpawnOptions } from 'node:child_process';
-import { guardLaunchArguments } from './test-process.ts';
+import { guardLaunchArguments, spawnSync } from './test-process.ts';
 import { currentHost, type Host } from './host.ts';
+import { createLaunchRelay } from './launcher-relay.ts';
 
 /**
  * Windows: creating a process holds the calling thread until CreateProcess returns. With real-time virus scanning that
@@ -57,6 +60,36 @@ function revive(value: LaunchError): Error {
 
 function closedPipe(): Error {
   return Object.assign(new Error('runtime-process-closed'), { code: 'EPIPE' });
+}
+
+/** As ChildProcess.kill does on the caller's thread: an unknown signal throws there, before anything is sent. */
+function validSignal(signal: NodeJS.Signals | number): NodeJS.Signals | number {
+  if (signal === 0) return signal;
+  if (typeof signal === 'number' && Object.values(constants.signals).includes(signal)) return signal;
+  if (typeof signal === 'string' && Object.hasOwn(constants.signals, signal.toUpperCase()))
+    return signal.toUpperCase() as NodeJS.Signals;
+  throw Object.assign(new TypeError(`Unknown signal: ${String(signal)}`), { code: 'ERR_UNKNOWN_SIGNAL' });
+}
+
+/** A process whose launcher thread is gone: nothing relays it any more, so stop it, with its whole tree on Windows. */
+function stopOrphan(pid: number) {
+  if (process.platform === 'win32')
+    try {
+      // TerminateProcess alone ends only this process: for a .cmd wrapper that is cmd.exe, and the CLI under it would
+      // keep running. Rare path (the thread died or was closed with processes left), so it may wait for taskkill here.
+      spawnSync(
+        join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'taskkill.exe'),
+        ['/pid', String(pid), '/t', '/f'],
+        { stdio: 'ignore', windowsHide: true, timeout: 5000 },
+      );
+    } catch {
+      /* Fall through to the direct stop. */
+    }
+  try {
+    process.kill(pid, 'SIGKILL');
+  } catch {
+    /* Already gone. */
+  }
 }
 
 /** The piped ChildProcess surface adapters use, for a process created on the launcher thread. */
@@ -202,14 +235,12 @@ export class ThreadChildProcess extends EventEmitter {
   lost() {
     if (this.#closing) return;
     this.#settle();
-    const running = this.exitCode === null && this.signalCode === null;
-    if (this.pid !== undefined && running)
-      try {
-        // Its pipes went with the thread; nothing here can stop it otherwise.
-        process.kill(this.pid, 'SIGKILL');
-      } catch {
-        /* Already gone. */
-      }
+    // A launch that never reported a process: like a failed spawn, it gets 'error' and 'close' but never 'exit'.
+    const created = this.pid !== undefined;
+    if (!created) this.#failed = true;
+    const running = created && this.exitCode === null && this.signalCode === null;
+    // Its pipes went with the thread; nothing here can stop it otherwise.
+    if (running) stopOrphan(this.pid!);
     if (this.listenerCount('error')) this.emit('error', new Error('runtime-process-closed'));
     this.#finish(null, null, -1, running);
   }
@@ -238,7 +269,8 @@ export class ThreadChildProcess extends EventEmitter {
     void Promise.all(drained).then(() => this.emit('close', code ?? this.exitCode, signal));
   }
 
-  kill(signal: NodeJS.Signals | number = 'SIGTERM'): boolean {
+  kill(requested: NodeJS.Signals | number = 'SIGTERM'): boolean {
+    const signal = validSignal(requested);
     if (this.#failed || this.#closing || this.exitCode !== null || this.signalCode !== null) return false;
     this.host.post({ op: 'kill', id: this.id, signal });
     this.killed = true;
@@ -265,11 +297,17 @@ export class ThreadChildProcess extends EventEmitter {
 }
 
 class LauncherHost {
-  /** The thread ended before it ever answered (it could not load): launch on the calling thread as before. */
+  /** The thread ended before it was ready (it could not load): launch on the calling thread as before. */
   broken = false;
   #worker?: Worker;
+  /** What the current thread was asked before it was ready, kept to take over on this thread if it never loads. */
+  #unready?: HostMessage[];
+  /** Once the thread could not load: the launches it never took, relayed on this thread instead. */
+  #local?: (message: HostMessage) => void;
   #children = new Map<number, ThreadChildProcess>();
   #next = 0;
+
+  constructor(private entry?: string) {}
 
   spawn(command: string, args: string[], options: SpawnOptions): ChildProcessWithoutNullStreams {
     const stdio = options.stdio;
@@ -298,8 +336,18 @@ class LauncherHost {
 
   /** False when the process this message is for has already been reported closed or lost. */
   post(message: HostMessage, transfer?: ArrayBuffer[]): boolean {
-    if (message.op !== 'spawn' && (!this.#worker || !this.#children.has(message.id))) return false;
-    (this.#worker ??= this.#start()).postMessage(message, transfer);
+    if (message.op !== 'spawn' && !this.#children.has(message.id)) return false;
+    if (this.#local) {
+      this.#local(message);
+      return true;
+    }
+    if (message.op !== 'spawn' && !this.#worker) return false;
+    const worker = (this.#worker ??= this.#start());
+    if (this.#unready) {
+      // Kept whole (not transferred) until the thread is ready, in case this thread has to replay it.
+      this.#unready.push(message);
+      worker.postMessage(message);
+    } else worker.postMessage(message, transfer);
     return true;
   }
 
@@ -318,7 +366,9 @@ class LauncherHost {
 
   #start(): Worker {
     const source = import.meta.filename.endsWith('.ts');
-    const entry = new URL(source ? './launcher-thread-worker.ts' : './launcher-thread-worker.js', import.meta.url).href;
+    const entry =
+      this.entry ??
+      new URL(source ? './launcher-thread-worker.ts' : './launcher-thread-worker.js', import.meta.url).href;
     // Runs as CommonJS or as a module: a worker inherits the parent's flags, --input-type included.
     const worker = new Worker(
       `const { workerData } = process.getBuiltinModule('node:worker_threads');
@@ -335,28 +385,43 @@ class LauncherHost {
         workerData: { tsx: source ? import.meta.resolve('tsx/esm/api') : undefined, entry, parent: import.meta.url },
       },
     );
-    let answered = false;
-    worker.on('message', (message: WorkerMessage) => {
-      answered = true;
+    this.#unready = [];
+    worker.on('message', (message: WorkerMessage | { ev: 'ready' }) => {
+      if (message.ev === 'ready') {
+        if (this.#worker === worker) this.#unready = undefined;
+        return;
+      }
       this.#children.get(message.id)?.receive(message);
     });
-    const lost = () => {
+    // 'exit' always follows 'error', after every message the thread sent has been delivered.
+    worker.on('error', () => {});
+    worker.on('exit', () => {
       if (this.#worker !== worker) return;
       this.#worker = undefined;
-      if (!answered) this.broken = true;
+      const unready = this.#unready;
+      this.#unready = undefined;
+      if (unready) return this.#takeOver(unready);
       for (const child of [...this.#children.values()]) child.lost();
       this.#children.clear();
-    };
-    worker.on('error', lost);
-    worker.on('exit', lost);
+    });
     this.#worker = worker;
     this.updateRef();
     return worker;
   }
 
+  /** The thread never loaded, so it handled none of these: replay them here, in order, and launch here from now on. */
+  #takeOver(requests: HostMessage[]) {
+    this.broken = true;
+    // Delivered a turn later, as the thread's messages were: a launch that throws still reports after it returns.
+    const relay = createLaunchRelay((message) => setImmediate(() => this.#children.get(message.id)?.receive(message)));
+    this.#local = relay;
+    for (const message of requests) if (this.#children.has(message.id)) relay(message);
+  }
+
   async close() {
     const worker = this.#worker;
     this.#worker = undefined;
+    this.#unready = undefined;
     for (const child of [...this.#children.values()]) child.lost();
     this.#children.clear();
     await worker?.terminate();
@@ -369,9 +434,12 @@ let host: LauncherHost | undefined;
  * The backend turns this on once. It only matters on Windows, so elsewhere it does nothing (tests pass a Windows host
  * to check the same relay on every CI system).
  */
-export function useLauncherThread(system: Pick<Host, 'platform'> = currentHost()): void {
+export function useLauncherThread(
+  system: Pick<Host, 'platform'> = currentHost(),
+  options: { workerEntry?: string } = {},
+): void {
   if (system.platform !== 'win32') return;
-  host ??= new LauncherHost();
+  host ??= new LauncherHost(options.workerEntry);
 }
 
 /** After the owned processes have stopped: ends the thread. A process it still relays is stopped with it. */
