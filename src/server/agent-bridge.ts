@@ -1019,7 +1019,22 @@ const judgeTools = [
     },
   },
 ];
-const builtInTools = new Set([...agentBridgeToolNames, ...judgeNames]);
+const conversationWorkToolNames = conversationWorkTools.map((tool) => tool.name);
+// Families listed conditionally in tools/list join here, not in agentBridgeToolNames (the Claude pre-approval base).
+const builtInTools = new Set([
+  ...agentBridgeToolNames,
+  ...judgeNames,
+  ...conversationWorkToolNames,
+  'list_remote_queries',
+  'run_remote_query',
+  'run_remote_job',
+  'remote_job_status',
+  'cancel_remote_job',
+  'commit_branch',
+  'push_branch',
+  'open_branch_pull_request',
+  'merge_branch_pull_request',
+]);
 
 export class AgentBridge {
   private mediaManager?: MediaAnalysisManager;
@@ -1965,6 +1980,9 @@ export class AgentBridge {
               'open_branch_pull_request',
               'merge_branch_pull_request',
             ].includes(name) ||
+              // Refused as unknown tools until they joined builtInTools; whether to open them is an owner decision.
+              name === 'list_remote_queries' ||
+              conversationWorkToolNames.includes(name) ||
               (!builtInTools.has(name) && !deferredBridgeToolNames.includes(name)))
           )
             throw new Error('本轮禁止执行命令；命令工具和未核验的外部工具已关闭，文件读取仍可用。');
