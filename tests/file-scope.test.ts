@@ -21,7 +21,7 @@ import { codexAdapter } from '../src/server/adapters/codex.ts';
 import { claudeAdapter } from '../src/server/adapters/claude.ts';
 import { grokAdapter } from '../src/server/adapters/grok.ts';
 import { changedBetween, dirtyFiles } from '../src/server/scope-check.ts';
-import { normalizeScope, scopesOverlap, sideBySide, withinScope } from '../src/shared/scope.ts';
+import { normalizeScope, overlappingWriters, scopesOverlap, sideBySide, withinScope } from '../src/shared/scope.ts';
 import type { ExecuteContext, ExecuteResult, RuntimeSnapshot, RuntimeTarget, Workflow } from '../src/shared/types.ts';
 
 test('scopes: paths normalize, folders contain their files, overlap is symmetric', () => {
@@ -48,6 +48,39 @@ test('scopes: paths normalize, folders contain their files, overlap is symmetric
     'different callers take turns',
   );
   assert.ok(!sideBySide({ workflowId: 'x' }, { workflowId: 'y' }), 'unrelated writers take turns');
+});
+
+test('overlapping writers: pairs of writers with the narrower shared paths, readers and empty scopes skipped', () => {
+  assert.deepEqual(
+    overlappingWriters([
+      { write: true, files: ['src/engine', 'docs/a.md'] },
+      { write: true, files: ['SRC\\engine\\rules.ts', 'docs/a.md'] },
+      { write: false, files: ['src/engine'] },
+      { write: true, files: ['tests'] },
+      { write: true },
+      { write: true, files: ['./src/**'] },
+    ]),
+    [
+      { first: 0, second: 1, paths: ['SRC/engine/rules.ts', 'docs/a.md'] },
+      { first: 0, second: 5, paths: ['src/engine'] },
+      { first: 1, second: 5, paths: ['SRC/engine/rules.ts'] },
+    ],
+  );
+  assert.deepEqual(
+    overlappingWriters([
+      { write: true, files: ['.'] },
+      { write: true, files: ['a.ts'] },
+    ]),
+    [{ first: 0, second: 1, paths: ['a.ts'] }],
+  );
+  assert.deepEqual(
+    overlappingWriters([
+      { write: true, files: ['src/ui'] },
+      { write: true, files: ['src/uikit'] },
+    ]),
+    [],
+    'a folder is not a name prefix',
+  );
 });
 
 test('git snapshots tell which files changed in between', async (t) => {

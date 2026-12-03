@@ -9,6 +9,29 @@ export type ManagedWorktreeRelease =
   | { status: 'removed'; branch: string; head?: string; branchDeleted: boolean; unlinked: string[]; note?: string }
   | { status: 'kept'; reason: string; branch?: string; head?: string; detached?: boolean };
 
+export type DeliveryQualityFlag = 'test-deleted' | 'test-renamed' | 'skip-added' | 'only-added' | 'assertions-reduced';
+
+export type DeliveryFileStatus = 'added' | 'modified' | 'deleted' | 'renamed';
+
+/** Advisory evidence about what a delivery did to tests; it never decides whether files are delivered. */
+export type DeliveryQuality = {
+  /** Rename-aware status of the changed files, listed up to a limit. */
+  files: { path: string; status: DeliveryFileStatus; previousPath?: string }[];
+  /** Number of changed files when `files` lists only the first of them. */
+  totalFiles?: number;
+  /** Test files that were checked; assertion counts exclude comments. */
+  tests: {
+    path: string;
+    status: DeliveryFileStatus;
+    previousPath?: string;
+    assertions?: { before: number; after: number };
+  }[];
+  /** `checked` is below `total` when the test-file or byte limit stopped part of the check. */
+  coverage: { checked: number; total: number; tooLarge?: string[] };
+  /** `tests` names the affected test cases where they could be identified. */
+  flags: { flag: DeliveryQualityFlag; path: string; previousPath?: string; tests?: string[] }[];
+};
+
 export type ManagedWorktreeDelivery = {
   status: 'applying' | 'applied' | 'unchanged' | 'conflict' | 'blocked' | 'recovery-required';
   at: string;
@@ -18,6 +41,7 @@ export type ManagedWorktreeDelivery = {
   parentBeforeTree?: string;
   parentAfterTree?: string;
   changes?: ManagedWorktreeChange[];
+  quality?: DeliveryQuality;
 };
 
 /** Host-owned binding. A continuation retains the same id and physical checkout. */

@@ -125,16 +125,22 @@ test('bridge captures real input, output, internal stages and rejected calls wit
       params: { name, arguments: args },
     });
   try {
-    const result = await call('read_document', { path: join(path, 'fixture.txt'), password: 'secret-fixture' }, 1);
+    const undeclared = await call('read_document', { path: join(path, 'fixture.txt'), password: 'secret-fixture' }, 1);
+    assert.equal(
+      (undeclared.body as any).result.isError,
+      true,
+      'an undeclared argument is refused before the tool runs',
+    );
+    const result = await call('read_document', { path: join(path, 'fixture.txt') }, 1);
     assert.equal((result.body as any).result.isError, undefined);
     await Promise.all([call('list_agents', {}, 2), call('list_agents', {}, 2)]);
     const denied = await call('organize_files', { moves: [] }, 3);
     assert.equal((denied.body as any).result.isError, true);
     const saved = controller.store.run(run.id)!;
     const tools = saved.events.filter((event) => event.type === 'tool');
-    assert.equal(tools.length, 8);
+    assert.equal(tools.length, 10);
     const ids = new Set(tools.map((event) => event.data?.toolCallId));
-    assert.equal(ids.size, 4);
+    assert.equal(ids.size, 5);
     for (const id of ids) {
       const pair = tools.filter((event) => event.data?.toolCallId === id);
       assert.equal(pair.length, 2);

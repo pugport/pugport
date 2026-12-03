@@ -16,6 +16,7 @@ Find setup instructions, development guides and release records here. Start with
 
 ## Development
 
+- [Architecture](ARCHITECTURE.md) — the codebase grouped by responsibility: routing, permissions, tools, executors, delegation limits, review, handoff, ledger, platform layer, releases, and CI versus release builds.
 - [Agent workflow](AGENT-WORKFLOW.md) covers the maintainer's own agent workflow (optional for contributors), Codex compatibility, and pinned sources.
 - [English UI glossary](ui-glossary.md) — terminology, voice rules and navigation-label dependencies.
 - [Contributing](../.github/CONTRIBUTING.md) — environment setup, workflow and required checks.
