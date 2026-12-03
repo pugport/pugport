@@ -228,8 +228,10 @@ if (existsSync(lock)) {
 writeFileSync(lock, serverLockText(), { flag: 'wx' });
 backendActivity.configure(dataDir);
 eventLoopLag.start();
-// Suites launch helpers on the calling thread, where their process guards live.
-if (!underTest()) useNativeDiscoveryThread();
+// Every backend, including one a suite starts, launches discovery helpers from the discovery thread: creating a process
+// holds the calling thread, and on the HTTP thread that stalls every request. The thread applies the same process
+// guards, because it shares this environment.
+useNativeDiscoveryThread();
 const controller = new Controller(root, dataDir);
 void mxcRuntime.probe().then(() => controller.broadcast());
 const workspace = new Workspace(controller, { purgeAllIncognito: process.env.PUGPORT_PURGE_INCOGNITO === '1' });

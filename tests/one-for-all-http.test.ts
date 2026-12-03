@@ -107,12 +107,25 @@ input.on('close', () => process.exit(0));
     store.close();
     const compiled = process.env.COMBORUNNER_TEST_BUILD === '1';
     const launcher = join(directory, 'server-fixture.mjs');
+    // Creating a process holds the calling thread until it starts (about 0.7 s for node.exe under real-time scanning,
+    // much longer on a loaded runner). Discovery helpers launched from the HTTP thread stalled every request here.
+    const httpThreadHelpers = join(directory, 'http-thread-discovery-helpers.log');
     if (!compiled)
       writeFileSync(
         launcher,
         `
+import childProcess from 'node:child_process';
+import { appendFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { Controller } from ${JSON.stringify(pathToFileURL(join(sourceRoot, 'src/server/controller.ts')).href)};
 Controller.prototype.machineReading = () => ({ totalBytes: 32 * 1024 ** 3, cpus: 8, cpuPercent: 20, availableMemoryBytes: 16 * 1024 ** 3, sampledAt: Date.now() });
+const spawn = childProcess.spawn;
+childProcess.spawn = function (file, args, ...rest) {
+  if (Array.isArray(args) && args.some((arg) => String(arg).includes('native-discovery-helper')))
+    appendFileSync(${JSON.stringify(httpThreadHelpers)}, String(file) + '\\n');
+  return spawn.call(this, file, args, ...rest);
+};
+syncBuiltinESMExports();
 await import(${JSON.stringify(pathToFileURL(join(sourceRoot, 'src/server/main.ts')).href)});
 `,
       );
@@ -144,22 +157,23 @@ await import(${JSON.stringify(pathToFileURL(join(sourceRoot, 'src/server/main.ts
     const exited = new Promise<number | null>((done) => child.once('exit', done));
     t.after(async () => {
       if (child.exitCode === null && child.connected) child.send('shutdown');
+      // The backend bounds its own shutdown and stops the CLI processes it started, so wait for it to exit. Killing it
+      // early leaves those processes holding the fixture folder open on Windows. The ceiling only catches a hang.
       let timer: NodeJS.Timeout | undefined;
-      await Promise.race([
-        exited,
-        new Promise<void>((done) => {
-          timer = setTimeout(() => {
-            child.kill();
-            done();
-          }, 5000);
-        }),
+      const stopped = await Promise.race([
+        exited.then(() => true),
+        new Promise<false>((done) => (timer = setTimeout(() => done(false), 30_000))),
       ]);
       clearTimeout(timer);
+      if (!stopped) {
+        child.kill();
+        await exited;
+      }
       const absolute = resolve(directory);
       assert.ok(
         absolute.startsWith(realpathSync.native(tmpdir()) + sep) && basename(absolute).startsWith('one-for-all-http-'),
       );
-      rmSync(absolute, { recursive: true, force: true });
+      rmSync(absolute, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     });
     let token = '';
     let owner = '';
@@ -515,5 +529,7 @@ await import(${JSON.stringify(pathToFileURL(join(sourceRoot, 'src/server/main.ts
       headers: { 'x-agent-token': token, 'x-pugport-owner': owner },
     });
     assert.equal(deletedRead.status, 400);
+    // Startup and every post-run refresh discovered the fixture CLIs without launching a helper from the HTTP thread.
+    if (!compiled) assert.equal(existsSync(httpThreadHelpers), false);
   },
 );
