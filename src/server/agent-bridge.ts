@@ -62,6 +62,7 @@ import { currentHost, type Host } from './platform/host.ts';
 import { trashName } from './platform/trash.ts';
 import { findFiles, readDocument, searchText } from './local-tools.ts';
 import { webSearchTools } from './web-search-bridge.ts';
+import { toolArgumentError, validateToolArguments, type ToolSchema } from './tool-arguments.ts';
 import { webSearchAllowed } from '../shared/web-search.ts';
 import { isAbsolute, join, resolve, relative, sep } from 'node:path';
 import { modDiagnosticLine } from '../shared/mod-debug.ts';
@@ -722,6 +723,119 @@ const navigatorHiddenTools = new Set([
 ]);
 
 /** Read-only local helpers every caller gets: finding files, searching contents, reading office documents. */
+const remoteQueryTools = [
+  {
+    name: 'list_remote_queries',
+    description: '列出用户为当前项目明确配置的固定 SSH 查询。没有配置时返回空列表，不读取 SSH 密钥。',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+  },
+  {
+    name: 'run_remote_query',
+    description:
+      '执行用户已授权的一个固定远程查询，只接受名称，不能追加任意命令。沿用本机 SSH 身份；它不是任意远程命令的只读保证。',
+    inputSchema: {
+      type: 'object',
+      properties: { name: { type: 'string', maxLength: 64 } },
+      required: ['name'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'run_remote_job',
+    description: '运行当前项目中用户授权的远程作业，按定义提供参数；非只读作业需要可写权限。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        name: { type: 'string', maxLength: 64 },
+        params: { type: 'object', additionalProperties: { type: 'string' } },
+        wait_seconds: { type: 'integer', minimum: 0, maximum: 300 },
+      },
+      required: ['name'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'remote_job_status',
+    description: '查看当前项目的远程作业状态和有界输出。',
+    inputSchema: {
+      type: 'object',
+      properties: { job_id: { type: 'string', maxLength: 20 } },
+      required: ['job_id'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'cancel_remote_job',
+    description: '取消当前项目的远程作业。',
+    inputSchema: {
+      type: 'object',
+      properties: { job_id: { type: 'string', maxLength: 20 } },
+      required: ['job_id'],
+      additionalProperties: false,
+    },
+  },
+];
+
+const branchPublishTools = [
+  {
+    name: 'push_branch',
+    description:
+      '把当前具名分支推到远程，不强制、不推 tag 和子模块。本工作线的推送、创建 PR 和合并只能用 push_branch、open_branch_pull_request、merge_branch_pull_request，每次都等主人确认卡片。',
+    inputSchema: {
+      type: 'object',
+      properties: { remote: { type: 'string', maxLength: 64 } },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'open_branch_pull_request',
+    description:
+      '为已经推送的当前分支创建 Pull Request。本工作线的推送、创建 PR 和合并只能用 push_branch、open_branch_pull_request、merge_branch_pull_request，每次都等主人确认卡片。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        base: { type: 'string' },
+        title: { type: 'string', maxLength: 256 },
+        body: { type: 'string', maxLength: 65536 },
+        draft: { type: 'boolean' },
+        remote: { type: 'string', maxLength: 64 },
+      },
+      required: ['base', 'title', 'body'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'merge_branch_pull_request',
+    description:
+      '合并当前分支上已打开的 Pull Request。本工作线的推送、创建 PR 和合并只能用 push_branch、open_branch_pull_request、merge_branch_pull_request，每次都等主人确认卡片。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        number: { type: 'integer', minimum: 1 },
+        expected_head_sha: { type: 'string' },
+        method: { type: 'string', enum: ['squash', 'merge', 'rebase'] },
+        delete_branch: { type: 'boolean' },
+      },
+      required: ['number', 'expected_head_sha'],
+      additionalProperties: false,
+    },
+  },
+];
+
+const commitBranchTool = {
+  name: 'commit_branch',
+  description: '在当前宿主管理的独立分支中提交声明范围内的改动，保留其他暂存内容；不推送、不修改父目录。',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      message: { type: 'string', maxLength: 65536 },
+      paths: { type: 'array', items: { type: 'string' }, maxItems: 1000 },
+    },
+    required: ['message'],
+    additionalProperties: false,
+  },
+};
+
 const localTools = [
   {
     name: 'git',
@@ -1020,6 +1134,45 @@ const judgeTools = [
   },
 ];
 const builtInTools = new Set([...agentBridgeToolNames, ...judgeNames]);
+
+/** Keys handlers still read from older callers without advertising them; they pass unchecked. */
+const toleratedKeys: Record<string, string[]> = {
+  find_similar_images: ['folder'],
+  find_duplicates: ['folder'],
+  analyze_media: ['video_sample_seconds'],
+  schedule_work: ['pullRequest'],
+};
+
+/** The schema each built-in tool advertises in tools/list, checked at tools/call before the handler runs. */
+const declaredToolSchemas = (() => {
+  const schemas = new Map<string, ToolSchema | undefined>();
+  const definitions = [
+    reportOutcomeTool,
+    ...remoteQueryTools,
+    ...branchPublishTools,
+    commitBranchTool,
+    ...judgeTools,
+    ...conversationWorkTools,
+    ...delegateTools,
+    ...childTools,
+    ...swarmTools,
+    planTool,
+    ...modsAuthorTools,
+    askUserTool,
+    projectRuleTool,
+    recycleTool,
+    ...webSearchTools,
+    ...organizeTools,
+    ...localTools,
+  ] as { name: string; inputSchema?: unknown }[];
+  for (const { name, inputSchema } of definitions) {
+    const schema = inputSchema as ToolSchema | undefined;
+    // Two definitions of one name that disagree are left unchecked rather than checked against the wrong one.
+    const conflict = schemas.has(name) && JSON.stringify(schemas.get(name)) !== JSON.stringify(schema);
+    schemas.set(name, conflict ? undefined : schema);
+  }
+  return schemas;
+})();
 
 export class AgentBridge {
   private mediaManager?: MediaAnalysisManager;
@@ -1666,107 +1819,8 @@ export class AgentBridge {
         return reply({
           tools: sortBridgeTools([
             ...(caller.reportTaskOutcome ? [reportOutcomeTool] : []),
-            ...(this.workspace.projectCliContext
-              ? [
-                  {
-                    name: 'list_remote_queries',
-                    description: '列出用户为当前项目明确配置的固定 SSH 查询。没有配置时返回空列表，不读取 SSH 密钥。',
-                    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
-                  },
-                  {
-                    name: 'run_remote_query',
-                    description:
-                      '执行用户已授权的一个固定远程查询，只接受名称，不能追加任意命令。沿用本机 SSH 身份；它不是任意远程命令的只读保证。',
-                    inputSchema: {
-                      type: 'object',
-                      properties: { name: { type: 'string', maxLength: 64 } },
-                      required: ['name'],
-                      additionalProperties: false,
-                    },
-                  },
-                  {
-                    name: 'run_remote_job',
-                    description: '运行当前项目中用户授权的远程作业，按定义提供参数；非只读作业需要可写权限。',
-                    inputSchema: {
-                      type: 'object',
-                      properties: {
-                        name: { type: 'string', maxLength: 64 },
-                        params: { type: 'object', additionalProperties: { type: 'string' } },
-                        wait_seconds: { type: 'integer', minimum: 0, maximum: 300 },
-                      },
-                      required: ['name'],
-                      additionalProperties: false,
-                    },
-                  },
-                  {
-                    name: 'remote_job_status',
-                    description: '查看当前项目的远程作业状态和有界输出。',
-                    inputSchema: {
-                      type: 'object',
-                      properties: { job_id: { type: 'string', maxLength: 20 } },
-                      required: ['job_id'],
-                      additionalProperties: false,
-                    },
-                  },
-                  {
-                    name: 'cancel_remote_job',
-                    description: '取消当前项目的远程作业。',
-                    inputSchema: {
-                      type: 'object',
-                      properties: { job_id: { type: 'string', maxLength: 20 } },
-                      required: ['job_id'],
-                      additionalProperties: false,
-                    },
-                  },
-                ]
-              : []),
-            ...(branchPublishAvailable(caller)
-              ? [
-                  {
-                    name: 'push_branch',
-                    description:
-                      '把当前具名分支推到远程，不强制、不推 tag 和子模块。本工作线的推送、创建 PR 和合并只能用 push_branch、open_branch_pull_request、merge_branch_pull_request，每次都等主人确认卡片。',
-                    inputSchema: {
-                      type: 'object',
-                      properties: { remote: { type: 'string', maxLength: 64 } },
-                      additionalProperties: false,
-                    },
-                  },
-                  {
-                    name: 'open_branch_pull_request',
-                    description:
-                      '为已经推送的当前分支创建 Pull Request。本工作线的推送、创建 PR 和合并只能用 push_branch、open_branch_pull_request、merge_branch_pull_request，每次都等主人确认卡片。',
-                    inputSchema: {
-                      type: 'object',
-                      properties: {
-                        base: { type: 'string' },
-                        title: { type: 'string', maxLength: 256 },
-                        body: { type: 'string', maxLength: 65536 },
-                        draft: { type: 'boolean' },
-                        remote: { type: 'string', maxLength: 64 },
-                      },
-                      required: ['base', 'title', 'body'],
-                      additionalProperties: false,
-                    },
-                  },
-                  {
-                    name: 'merge_branch_pull_request',
-                    description:
-                      '合并当前分支上已打开的 Pull Request。本工作线的推送、创建 PR 和合并只能用 push_branch、open_branch_pull_request、merge_branch_pull_request，每次都等主人确认卡片。',
-                    inputSchema: {
-                      type: 'object',
-                      properties: {
-                        number: { type: 'integer', minimum: 1 },
-                        expected_head_sha: { type: 'string' },
-                        method: { type: 'string', enum: ['squash', 'merge', 'rebase'] },
-                        delete_branch: { type: 'boolean' },
-                      },
-                      required: ['number', 'expected_head_sha'],
-                      additionalProperties: false,
-                    },
-                  },
-                ]
-              : []),
+            ...(this.workspace.projectCliContext ? remoteQueryTools : []),
+            ...(branchPublishAvailable(caller) ? branchPublishTools : []),
             ...(!caller.child &&
             !caller.background &&
             !caller.prohibitCommands &&
@@ -1782,22 +1836,7 @@ export class AgentBridge {
             ...(caller.write &&
             caller.run.workflowId &&
             this.workspace.store.get<Workflow>('workflow', caller.run.workflowId)?.executionWorkspace?.mode === 'branch'
-              ? [
-                  {
-                    name: 'commit_branch',
-                    description:
-                      '在当前宿主管理的独立分支中提交声明范围内的改动，保留其他暂存内容；不推送、不修改父目录。',
-                    inputSchema: {
-                      type: 'object',
-                      properties: {
-                        message: { type: 'string', maxLength: 65536 },
-                        paths: { type: 'array', items: { type: 'string' }, maxItems: 1000 },
-                      },
-                      required: ['message'],
-                      additionalProperties: false,
-                    },
-                  },
-                ]
+              ? [commitBranchTool]
               : []),
             ...(this.workspace.conversationAutomation
               ? conversationWorkTools.filter(
@@ -1999,6 +2038,12 @@ export class AgentBridge {
             if (!tool) throw new Error('此工具不在本次任务的可用范围内，可能已停用或移出项目。');
             if ((requestedName === 'call_read_only_tool' || !caller.write) && tool.annotations?.readOnlyHint !== true)
               throw new Error('只读工具入口不能执行写入操作。');
+          }
+          if (handler !== 'github' && handler !== 'connector' && declaredToolSchemas.has(name)) {
+            const checked = { ...(args ?? {}) };
+            for (const key of toleratedKeys[name] ?? []) delete checked[key];
+            const problems = validateToolArguments(checked, declaredToolSchemas.get(name));
+            if (problems.length) throw new Error(toolArgumentError(name, problems));
           }
           if (name.startsWith('github_')) {
             if (!this.github) throw new Error('GitHub 尚未连接。');
