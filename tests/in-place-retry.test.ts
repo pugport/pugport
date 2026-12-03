@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
 import { mkdtempSync, mkdirSync, realpathSync, rmSync } from 'node:fs';
+import { writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { Controller } from '../src/server/controller.ts';
 import { codexAdapter } from '../src/server/adapters/codex.ts';
 import { runtimeError } from '../src/server/adapters/process.ts';
+import { hostGit } from '../src/server/managed-worktrees.ts';
 import { inPlaceRetryPolicy, retryDelayMs, transientFailure } from '../src/server/in-place-retry.ts';
 import type {
   ExecuteContext,
@@ -86,7 +88,9 @@ test('backoff doubles with jitter, honours Retry-After and never exceeds the cap
   );
 });
 
-function fixture(t: TestContext) {
+const identity = { name: 'Fixture', email: 'fixture@example.test' };
+
+async function fixture(t: TestContext, { git = false } = {}) {
   const directory = realpathSync.native(mkdtempSync(join(tmpdir(), 'pugport-in-place-retry-')));
   const home = join(directory, 'home');
   mkdirSync(home);
@@ -100,7 +104,8 @@ function fixture(t: TestContext) {
     GROK_HOME: join(home, 'grok'),
     CLAUDE_CONFIG_DIR: join(home, 'claude'),
     COMBORUNNER_SECRETS_DIR: join(directory, 'secrets'),
-    PATH: '',
+    // Git-backed projects need git on PATH; nothing else here may find a CLI.
+    PATH: git ? process.env.PATH : '',
   };
   const previous = Object.fromEntries(Object.keys(environment).map((key) => [key, process.env[key]]));
   for (const [key, value] of Object.entries(environment))
@@ -151,18 +156,28 @@ function fixture(t: TestContext) {
     assert.ok(basename(directory).startsWith('pugport-in-place-retry-'));
     rmSync(directory, { recursive: true, force: true });
   });
+  const project = git ? join(directory, 'project') : directory;
+  if (git) {
+    await hostGit(directory, ['init', '-q', project]);
+    await writeFile(join(project, 'tracked.txt'), 'original\n');
+    await hostGit(project, ['add', 'tracked.txt']);
+    await hostGit(project, ['commit', '-q', '-m', 'Synthetic base'], { identity });
+  }
+  const permissionMode = git ? 'workspace-write' : 'read-only';
   const input: RunInput = {
     prompt: 'Synthetic question',
-    projectPath: directory,
+    projectPath: project,
     kind: 'general',
-    permissionMode: 'read-only',
+    permissionMode,
     workflowId: 'synthetic-workflow',
     stepId: 'synthetic-step',
+    ...(git ? { checkFileChanges: true } : {}),
   };
   const target = targets[0]!;
   return {
     controller,
     input,
+    project,
     target,
     snapshot: snapshots[0]!,
     async execute(adapter: typeof behaviour, abort = new AbortController()) {
@@ -172,7 +187,7 @@ function fixture(t: TestContext) {
         id: `run-${Math.random().toString(36).slice(2)}`,
         status: 'running',
         prompt: input.prompt,
-        projectPath: directory,
+        projectPath: project,
         kind: 'general',
         route: {
           runtimeId: target.id,
@@ -194,10 +209,10 @@ function fixture(t: TestContext) {
         events: [],
         workflowId: input.workflowId,
         stepId: input.stepId,
-        permissionMode: 'read-only',
+        permissionMode,
         toolApprovalMode: 'auto',
       };
-      controller.active.set(run.id, { run, abort, project: directory, permissionMode: 'read-only' });
+      controller.active.set(run.id, { run, abort, project, permissionMode });
       controller.store.saveRun(run);
       await controller.execute(run, input, target, abort);
       const retries = run.events.filter((event) => event.data?.kind === 'in-place-retry');
@@ -207,10 +222,10 @@ function fixture(t: TestContext) {
 }
 
 const at = () => new Date().toISOString();
-const relayInput = (f: ReturnType<typeof fixture>): RunInput => ({ ...f.input, allowExecutorFallback: true });
+const relayInput = (f: Awaited<ReturnType<typeof fixture>>): RunInput => ({ ...f.input, allowExecutorFallback: true });
 
 test('a transient failure before any side effect is retried on the same executor and then succeeds', async (t) => {
-  const f = fixture(t);
+  const f = await fixture(t);
   const { run, calls, retries } = await f.execute(async (_ctx, call) => {
     if (call === 1) throw blip();
     return { output: 'Recovered answer' };
@@ -250,7 +265,7 @@ for (const [label, sideEffect] of [
   ],
 ] as const)
   test(`a failure after ${label} is not retried in place and keeps the existing failure for relay`, async (t) => {
-    const f = fixture(t);
+    const f = await fixture(t);
     const { run, calls, retries } = await f.execute(async (ctx) => {
       sideEffect(ctx);
       throw blip();
@@ -263,7 +278,7 @@ for (const [label, sideEffect] of [
   });
 
 test('Retry-After is honoured within the cap; a longer one goes to relay without waiting', async (t) => {
-  const f = fixture(t);
+  const f = await fixture(t);
   const honoured = await f.execute(async (_ctx, call) => {
     if (call === 1) throw rateLimited(0.08);
     return { output: 'After the rate limit' };
@@ -283,7 +298,7 @@ test('Retry-After is honoured within the cap; a longer one goes to relay without
 });
 
 test('a usage-limit exhaustion is never retried in place', async (t) => {
-  const f = fixture(t);
+  const f = await fixture(t);
   const { run, calls, retries } = await f.execute(async () => {
     throw rateLimited(0.01, "You've hit your usage limit · resets 5pm");
   });
@@ -293,25 +308,50 @@ test('a usage-limit exhaustion is never retried in place', async (t) => {
   assert.equal(run.errorCode, 'quota-or-rate-limit');
 });
 
-test('cancelling during the backoff stops the retry', async (t) => {
-  const f = fixture(t);
+test('cancelling during the backoff ends the run exactly like an ordinary cancel', async (t) => {
+  const f = await fixture(t);
   f.controller.inPlaceRetry = { retries: 2, baseDelayMs: 60_000, maxDelayMs: 60_000 };
-  const abort = new AbortController();
-  f.controller.on('run', ({ event }: { event: RunEvent }) => {
-    if (event.data?.kind === 'in-place-retry') abort.abort();
+  f.controller.on('run', ({ runId, event }: { runId: string; event: RunEvent }) => {
+    if (event.data?.kind === 'in-place-retry') f.controller.cancel(runId);
   });
   const started = performance.now();
-  const { run, calls, retries } = await f.execute(async () => {
+  const backoff = await f.execute(async () => {
     throw blip();
-  }, abort);
+  });
   assert.ok(performance.now() - started < 10_000);
-  assert.equal(calls, 1);
-  assert.equal(retries.length, 1);
-  assert.equal(run.status, 'cancelled');
+  assert.equal(backoff.calls, 1);
+  assert.equal(backoff.retries.length, 1);
+  const ordinary = await f.execute(
+    (ctx) =>
+      new Promise((_resolve, reject) => {
+        ctx.signal.addEventListener('abort', () =>
+          reject(Object.assign(new Error('operation-cancelled'), { name: 'AbortError' })),
+        );
+        setImmediate(() => f.controller.cancel([...f.controller.active.keys()][0]!));
+      }),
+  );
+  const outcome = ({ run }: typeof backoff) => ({
+    status: run.status,
+    errorCode: run.errorCode,
+    error: run.error,
+    errorDetail: run.errorDetail,
+    errors: run.events.filter((event) => event.type === 'error').map((event) => event.text),
+    relay: f.controller.technicalRelay(relayInput(f), run),
+  });
+  assert.deepEqual(outcome(backoff), outcome(ordinary));
+  assert.deepEqual(outcome(backoff), {
+    status: 'cancelled',
+    errorCode: 'operation-cancelled',
+    error: 'operation-cancelled',
+    errorDetail: undefined,
+    errors: ['operation-cancelled'],
+    relay: undefined,
+  });
+  assert.equal(f.controller.cooldown.apply(f.snapshot).executorCooldown, undefined);
 });
 
 test('once in-place retries are exhausted the run fails as before and the technical relay takes over', async (t) => {
-  const f = fixture(t);
+  const f = await fixture(t);
   const { run, calls, retries } = await f.execute(async () => {
     throw blip();
   });
@@ -330,4 +370,41 @@ test('once in-place retries are exhausted the run fails as before and the techni
   assert.equal(relay?.relayFromRunId, run.id);
   assert.ok(relay?.excludeRuntimeIds?.includes(f.target.id));
   assert.ok(!relay?.excludeRuntimeIds?.includes('codex-b'));
+});
+
+for (const [label, change] of [
+  ['edits a tracked file', (project: string) => writeFile(join(project, 'tracked.txt'), 'edited\n')],
+  ['creates an untracked file', (project: string) => writeFile(join(project, 'new.txt'), 'new\n')],
+  [
+    'commits, moving HEAD',
+    async (project: string) => {
+      await writeFile(join(project, 'tracked.txt'), 'committed\n');
+      await hostGit(project, ['commit', '-q', '-am', 'Synthetic executor commit'], { identity });
+    },
+  ],
+] as const)
+  test(`an attempt that silently ${label} is not retried in place and relays as before`, async (t) => {
+    const f = await fixture(t, { git: true });
+    const { run, calls, retries } = await f.execute(async (_ctx, call) => {
+      if (call > 1) return { output: 'Replayed after a change' };
+      await change(f.project);
+      throw blip();
+    });
+    assert.equal(calls, 1);
+    assert.equal(retries.length, 0);
+    assert.equal(run.status, 'failed');
+    assert.equal(run.errorCode, 'runtime-network-error');
+    assert.ok(!run.hadToolActivity && !run.output);
+    assert.equal(f.controller.technicalRelay(relayInput(f), run)?.relayFromRunId, run.id);
+  });
+
+test('control: the same git project left unchanged is retried in place', async (t) => {
+  const f = await fixture(t, { git: true });
+  const { run, calls, retries } = await f.execute(async (_ctx, call) => {
+    if (call === 1) throw blip();
+    return { output: 'Recovered answer' };
+  });
+  assert.equal(calls, 2);
+  assert.equal(retries.length, 1);
+  assert.equal(run.errorCode, undefined);
 });
