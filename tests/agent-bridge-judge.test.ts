@@ -148,7 +148,11 @@ test('judge tools are listed only for eligible project calls', async (t) => {
     const f = fixture(t, options);
     assert.ok((await list(f.bridge)).every((tool) => !names.includes(tool.name)));
     for (const name of names) {
-      const result = await call(f.bridge, name, { sha, claim: 'claim', judge_id: 'jg-one' });
+      const result = await call(
+        f.bridge,
+        name,
+        name === 'run_judge' ? { sha, claim: 'claim' } : { judge_id: 'jg-one' },
+      );
       assert.equal(result.result.isError, true);
       assert.match(
         result.result.content[0].text,
@@ -164,10 +168,18 @@ test('judge dispatch validates input, forwards project, waits only on request, a
   for (const [name, args, error] of [
     ['run_judge', { sha: 'a'.repeat(39), claim: 'x' }, 'sha 必须是 40 位小写十六进制提交号。'],
     ['run_judge', { sha, claim: '' }, 'claim 不能为空。'],
-    ['run_judge', { sha, claim: 4 }, 'claim 不能为空。'],
+    [
+      'run_judge',
+      { sha, claim: 4 },
+      'Invalid arguments for run_judge: claim must be string, got integer. Nothing was run; fix the arguments and call it again.',
+    ],
     ['run_judge', { sha, claim: 'x'.repeat(65537) }, 'claim 过长。'],
     ['judge_result', { judge_id: 'x'.repeat(25) }, '请选择判官编号。'],
-    ['cancel_judge', { judge_id: 5 }, '请选择判官编号。'],
+    [
+      'cancel_judge',
+      { judge_id: 5 },
+      'Invalid arguments for cancel_judge: judge_id must be string, got integer. Nothing was run; fix the arguments and call it again.',
+    ],
     ['judge_result', { judge_id: 'jg-one', wait_seconds: 301 }, 'wait_seconds 必须是 0 至 300 的整数。'],
   ] as const) {
     const response = await call(f.bridge, name, args);

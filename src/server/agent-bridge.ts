@@ -62,6 +62,7 @@ import { currentHost, type Host } from './platform/host.ts';
 import { trashName } from './platform/trash.ts';
 import { findFiles, readDocument, searchText } from './local-tools.ts';
 import { webSearchTools } from './web-search-bridge.ts';
+import { toolArgumentError, validateToolArguments, type ToolSchema } from './tool-arguments.ts';
 import { webSearchAllowed } from '../shared/web-search.ts';
 import { isAbsolute, join, resolve, relative, sep } from 'node:path';
 import { modDiagnosticLine } from '../shared/mod-debug.ts';
@@ -111,6 +112,7 @@ import {
 import type { Controller } from './controller.ts';
 import { scopeWarning, workspaceDeliveryComplete, type Workspace, type AgentDelegationOptions } from './workspace.ts';
 import { validateDelegationGraph } from './delegation-graph.ts';
+import { overlappingWriters, type DeclaredWrite, type WriterOverlap } from '../shared/scope.ts';
 
 /** Evidence already computed locally; a handoff is neither a fresh check nor deletion permission. */
 export function mediaCompletionHandoff(report: MediaAnalysisReport): string {
@@ -235,6 +237,15 @@ const maxFanOut = 4;
 const maxMessages = 10;
 /** Sub-tasks one delegate_many call may create, and one get_result call may wait on. */
 const maxBatch = swarmLimits.active;
+const overlapList = (pairs: readonly WriterOverlap[], name: (index: number) => string) =>
+  pairs
+    .map(
+      ({ first, second, paths }) =>
+        `${name(first)}和${name(second)}（${paths.map((path) => path || '整个项目').join('、')}）`,
+    )
+    .join('；');
+// Git children each get their own worktree and run at once; only a shared directory makes them take turns.
+const overlapRisk = '不能放心并行：共用目录时依次执行，在各自的 Git 工作目录里会同时写、后交付的可能冲突';
 
 const swarmTools = [
   {
@@ -511,7 +522,7 @@ const delegateTools = [
     name: 'delegate_many',
     description:
       `一次派出多个子任务，可用 id 和 depends_on 声明批内依赖（最多 ${maxBatch} 个，每项的字段和 delegate 相同），立即返回各自的 task_id，不等待。` +
-      '之后用 get_result 的 task_ids 等候：wait=any 时先完成一个就返回，先处理它再接着等其余的。可写子任务的 files 不重叠时同时写，重叠的依次执行。实际同时运行几个由各账号剩余额度和本机容量决定，其余自动排队。',
+      '之后用 get_result 的 task_ids 等候：wait=any 时先完成一个就返回，先处理它再接着等其余的。可写子任务的 files 不重叠时同时写，重叠的依次执行；用了 id 的批次里 files 重叠又没有 depends_on 先后的整批拒绝。实际同时运行几个由各账号剩余额度和本机容量决定，其余自动排队。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -720,6 +731,119 @@ const navigatorHiddenTools = new Set([
   'run_remote_job',
   'check_style',
 ]);
+
+const remoteQueryTools = [
+  {
+    name: 'list_remote_queries',
+    description: '列出用户为当前项目明确配置的固定 SSH 查询。没有配置时返回空列表，不读取 SSH 密钥。',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+  },
+  {
+    name: 'run_remote_query',
+    description:
+      '执行用户已授权的一个固定远程查询，只接受名称，不能追加任意命令。沿用本机 SSH 身份；它不是任意远程命令的只读保证。',
+    inputSchema: {
+      type: 'object',
+      properties: { name: { type: 'string', maxLength: 64 } },
+      required: ['name'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'run_remote_job',
+    description: '运行当前项目中用户授权的远程作业，按定义提供参数；非只读作业需要可写权限。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        name: { type: 'string', maxLength: 64 },
+        params: { type: 'object', additionalProperties: { type: 'string' } },
+        wait_seconds: { type: 'integer', minimum: 0, maximum: 300 },
+      },
+      required: ['name'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'remote_job_status',
+    description: '查看当前项目的远程作业状态和有界输出。',
+    inputSchema: {
+      type: 'object',
+      properties: { job_id: { type: 'string', maxLength: 20 } },
+      required: ['job_id'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'cancel_remote_job',
+    description: '取消当前项目的远程作业。',
+    inputSchema: {
+      type: 'object',
+      properties: { job_id: { type: 'string', maxLength: 20 } },
+      required: ['job_id'],
+      additionalProperties: false,
+    },
+  },
+];
+
+const branchPublishTools = [
+  {
+    name: 'push_branch',
+    description:
+      '把当前具名分支推到远程，不强制、不推 tag 和子模块。本工作线的推送、创建 PR 和合并只能用 push_branch、open_branch_pull_request、merge_branch_pull_request，每次都等主人确认卡片。',
+    inputSchema: {
+      type: 'object',
+      properties: { remote: { type: 'string', maxLength: 64 } },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'open_branch_pull_request',
+    description:
+      '为已经推送的当前分支创建 Pull Request。本工作线的推送、创建 PR 和合并只能用 push_branch、open_branch_pull_request、merge_branch_pull_request，每次都等主人确认卡片。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        base: { type: 'string' },
+        title: { type: 'string', maxLength: 256 },
+        body: { type: 'string', maxLength: 65536 },
+        draft: { type: 'boolean' },
+        remote: { type: 'string', maxLength: 64 },
+      },
+      required: ['base', 'title', 'body'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'merge_branch_pull_request',
+    description:
+      '合并当前分支上已打开的 Pull Request。本工作线的推送、创建 PR 和合并只能用 push_branch、open_branch_pull_request、merge_branch_pull_request，每次都等主人确认卡片。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        number: { type: 'integer', minimum: 1 },
+        expected_head_sha: { type: 'string' },
+        method: { type: 'string', enum: ['squash', 'merge', 'rebase'] },
+        delete_branch: { type: 'boolean' },
+      },
+      required: ['number', 'expected_head_sha'],
+      additionalProperties: false,
+    },
+  },
+];
+
+const commitBranchTool = {
+  name: 'commit_branch',
+  description: '在当前宿主管理的独立分支中提交声明范围内的改动，保留其他暂存内容；不推送、不修改父目录。',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      message: { type: 'string', maxLength: 65536 },
+      paths: { type: 'array', items: { type: 'string' }, maxItems: 1000 },
+    },
+    required: ['message'],
+    additionalProperties: false,
+  },
+};
 
 /** Read-only local helpers every caller gets: finding files, searching contents, reading office documents. */
 const localTools = [
@@ -1020,6 +1144,48 @@ const judgeTools = [
   },
 ];
 const builtInTools = new Set([...agentBridgeToolNames, ...judgeNames]);
+
+/** Keys handlers still read from older callers without advertising them; they pass unchecked. */
+const toleratedKeys: Record<string, string[]> = {
+  find_similar_images: ['folder'],
+  find_duplicates: ['folder'],
+  analyze_media: ['video_sample_seconds'],
+  schedule_work: ['pullRequest'],
+};
+
+/** The schema each built-in tool advertises in tools/list, checked at tools/call before the handler runs. */
+const declaredToolSchemas = (() => {
+  const schemas = new Map<string, ToolSchema | undefined>();
+  const definitions = [
+    reportOutcomeTool,
+    ...remoteQueryTools,
+    ...branchPublishTools,
+    commitBranchTool,
+    ...judgeTools,
+    ...conversationWorkTools,
+    ...delegateTools,
+    ...childTools,
+    ...swarmTools,
+    planTool,
+    ...modsAuthorTools,
+    askUserTool,
+    projectRuleTool,
+    recycleTool,
+    ...webSearchTools,
+    ...organizeTools,
+    ...localTools,
+  ] as { name: string; inputSchema?: unknown }[];
+  for (const { name, inputSchema } of definitions) {
+    let schema = inputSchema as ToolSchema | undefined;
+    // Independent delegate_many batches refuse bad items one by one and still create the rest; keep that.
+    if (name === 'delegate_many' && schema?.properties?.tasks)
+      schema = { ...schema, properties: { ...schema.properties, tasks: { type: 'array' } } };
+    // Two definitions of one name that disagree are left unchecked rather than checked against the wrong one.
+    const conflict = schemas.has(name) && JSON.stringify(schemas.get(name)) !== JSON.stringify(schema);
+    schemas.set(name, conflict ? undefined : schema);
+  }
+  return schemas;
+})();
 
 export class AgentBridge {
   private mediaManager?: MediaAnalysisManager;
@@ -1666,107 +1832,8 @@ export class AgentBridge {
         return reply({
           tools: sortBridgeTools([
             ...(caller.reportTaskOutcome ? [reportOutcomeTool] : []),
-            ...(this.workspace.projectCliContext
-              ? [
-                  {
-                    name: 'list_remote_queries',
-                    description: '列出用户为当前项目明确配置的固定 SSH 查询。没有配置时返回空列表，不读取 SSH 密钥。',
-                    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
-                  },
-                  {
-                    name: 'run_remote_query',
-                    description:
-                      '执行用户已授权的一个固定远程查询，只接受名称，不能追加任意命令。沿用本机 SSH 身份；它不是任意远程命令的只读保证。',
-                    inputSchema: {
-                      type: 'object',
-                      properties: { name: { type: 'string', maxLength: 64 } },
-                      required: ['name'],
-                      additionalProperties: false,
-                    },
-                  },
-                  {
-                    name: 'run_remote_job',
-                    description: '运行当前项目中用户授权的远程作业，按定义提供参数；非只读作业需要可写权限。',
-                    inputSchema: {
-                      type: 'object',
-                      properties: {
-                        name: { type: 'string', maxLength: 64 },
-                        params: { type: 'object', additionalProperties: { type: 'string' } },
-                        wait_seconds: { type: 'integer', minimum: 0, maximum: 300 },
-                      },
-                      required: ['name'],
-                      additionalProperties: false,
-                    },
-                  },
-                  {
-                    name: 'remote_job_status',
-                    description: '查看当前项目的远程作业状态和有界输出。',
-                    inputSchema: {
-                      type: 'object',
-                      properties: { job_id: { type: 'string', maxLength: 20 } },
-                      required: ['job_id'],
-                      additionalProperties: false,
-                    },
-                  },
-                  {
-                    name: 'cancel_remote_job',
-                    description: '取消当前项目的远程作业。',
-                    inputSchema: {
-                      type: 'object',
-                      properties: { job_id: { type: 'string', maxLength: 20 } },
-                      required: ['job_id'],
-                      additionalProperties: false,
-                    },
-                  },
-                ]
-              : []),
-            ...(branchPublishAvailable(caller)
-              ? [
-                  {
-                    name: 'push_branch',
-                    description:
-                      '把当前具名分支推到远程，不强制、不推 tag 和子模块。本工作线的推送、创建 PR 和合并只能用 push_branch、open_branch_pull_request、merge_branch_pull_request，每次都等主人确认卡片。',
-                    inputSchema: {
-                      type: 'object',
-                      properties: { remote: { type: 'string', maxLength: 64 } },
-                      additionalProperties: false,
-                    },
-                  },
-                  {
-                    name: 'open_branch_pull_request',
-                    description:
-                      '为已经推送的当前分支创建 Pull Request。本工作线的推送、创建 PR 和合并只能用 push_branch、open_branch_pull_request、merge_branch_pull_request，每次都等主人确认卡片。',
-                    inputSchema: {
-                      type: 'object',
-                      properties: {
-                        base: { type: 'string' },
-                        title: { type: 'string', maxLength: 256 },
-                        body: { type: 'string', maxLength: 65536 },
-                        draft: { type: 'boolean' },
-                        remote: { type: 'string', maxLength: 64 },
-                      },
-                      required: ['base', 'title', 'body'],
-                      additionalProperties: false,
-                    },
-                  },
-                  {
-                    name: 'merge_branch_pull_request',
-                    description:
-                      '合并当前分支上已打开的 Pull Request。本工作线的推送、创建 PR 和合并只能用 push_branch、open_branch_pull_request、merge_branch_pull_request，每次都等主人确认卡片。',
-                    inputSchema: {
-                      type: 'object',
-                      properties: {
-                        number: { type: 'integer', minimum: 1 },
-                        expected_head_sha: { type: 'string' },
-                        method: { type: 'string', enum: ['squash', 'merge', 'rebase'] },
-                        delete_branch: { type: 'boolean' },
-                      },
-                      required: ['number', 'expected_head_sha'],
-                      additionalProperties: false,
-                    },
-                  },
-                ]
-              : []),
+            ...(this.workspace.projectCliContext ? remoteQueryTools : []),
+            ...(branchPublishAvailable(caller) ? branchPublishTools : []),
             ...(!caller.child &&
             !caller.background &&
             !caller.prohibitCommands &&
@@ -1782,22 +1849,7 @@ export class AgentBridge {
             ...(caller.write &&
             caller.run.workflowId &&
             this.workspace.store.get<Workflow>('workflow', caller.run.workflowId)?.executionWorkspace?.mode === 'branch'
-              ? [
-                  {
-                    name: 'commit_branch',
-                    description:
-                      '在当前宿主管理的独立分支中提交声明范围内的改动，保留其他暂存内容；不推送、不修改父目录。',
-                    inputSchema: {
-                      type: 'object',
-                      properties: {
-                        message: { type: 'string', maxLength: 65536 },
-                        paths: { type: 'array', items: { type: 'string' }, maxItems: 1000 },
-                      },
-                      required: ['message'],
-                      additionalProperties: false,
-                    },
-                  },
-                ]
+              ? [commitBranchTool]
               : []),
             ...(this.workspace.conversationAutomation
               ? conversationWorkTools.filter(
@@ -1999,6 +2051,12 @@ export class AgentBridge {
             if (!tool) throw new Error('此工具不在本次任务的可用范围内，可能已停用或移出项目。');
             if ((requestedName === 'call_read_only_tool' || !caller.write) && tool.annotations?.readOnlyHint !== true)
               throw new Error('只读工具入口不能执行写入操作。');
+          }
+          if (handler !== 'github' && handler !== 'connector' && declaredToolSchemas.has(name)) {
+            const checked = { ...(args ?? {}) };
+            for (const key of toleratedKeys[name] ?? []) delete checked[key];
+            const problems = validateToolArguments(checked, declaredToolSchemas.get(name));
+            if (problems.length) throw new Error(toolArgumentError(name, problems));
           }
           if (name.startsWith('github_')) {
             if (!this.github) throw new Error('GitHub 尚未连接。');
@@ -2941,6 +2999,22 @@ export class AgentBridge {
     validateDelegationGraph(items);
     const prepared = [];
     for (const item of items) prepared.push({ ...item, prepared: await this.prepareSpawn(caller, item.args) });
+    const dependsOn = new Map(items.map((item) => [item.id, item.dependsOn]));
+    const upstream = (id: string, seen = new Set<string>()): Set<string> => {
+      for (const dependency of dependsOn.get(id)!)
+        if (!seen.has(dependency)) upstream(dependency, seen.add(dependency));
+      return seen;
+    };
+    const unordered = overlappingWriters(prepared.map((item) => this.declaredWrite(parentId, item.prepared))).filter(
+      ({ first, second }) =>
+        !upstream(items[first]!.id).has(items[second]!.id) && !upstream(items[second]!.id).has(items[first]!.id),
+    );
+    if (unordered.length)
+      throw new Error(
+        `这些可写子任务的 files 重叠，又没有 depends_on 先后：${overlapList(unordered, (index) =>
+          typeof items[index]!.args.id === 'string' ? `「${items[index]!.id}」` : `第 ${index + 1} 项`,
+        )}。整批没有派出；请在它们之间加 depends_on、给它们不重叠的 files，或合并成一个子任务。`,
+      );
     const ids = new Map(
       prepared.map((item) => [
         item.id,
@@ -2974,11 +3048,13 @@ export class AgentBridge {
   /** Older independent fanout keeps per-item refusals; graph payloads above are validated as one batch. */
   private async delegateIndependentMany(caller: Caller, parentId: string, tasks: unknown[]) {
     const lines: string[] = [];
+    const writes: DeclaredWrite[] = tasks.map(() => ({ write: false }));
     let created = 0;
     for (const [index, raw] of tasks.entries()) {
       const item = (raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {}) as Record<string, unknown>;
       try {
-        const { ids, notes } = await this.spawn(caller, parentId, item);
+        const { ids, notes, write } = await this.spawn(caller, parentId, item);
+        writes[index] = write;
         created += ids.length;
         for (const id of ids) {
           const child = this.workspace.store.get<Workflow>('workflow', id);
@@ -2992,7 +3068,11 @@ export class AgentBridge {
       }
     }
     if (!created) throw new Error(lines.join('\n'));
-    return `${lines.join('\n')}\n\n它们在后台进行。用 get_result 的 task_ids 等候，wait=any 时先完成一个就返回；完成后的结果也会自动发给你。`;
+    const overlaps = overlappingWriters(writes);
+    const warning = overlaps.length
+      ? `\n\n注意：files 重叠的可写子任务${overlapRisk}。重叠的有：${overlapList(overlaps, (index) => `第 ${index + 1} 项`)}。`
+      : '';
+    return `${lines.join('\n')}\n\n它们在后台进行。用 get_result 的 task_ids 等候，wait=any 时先完成一个就返回；完成后的结果也会自动发给你。${warning}`;
   }
 
   /** Creates the sub-task(s) one delegate call describes; agent left out means PugPort chooses by quota. */
@@ -3039,8 +3119,23 @@ export class AgentBridge {
     };
     return { agents, task: args.task, options };
   }
+  /** Devices take files only as a hint and a read-only caller's sub-tasks cannot write, so neither shares files. */
+  private declaredWrite(
+    parentId: string,
+    { agents, options }: { agents: AgentChoice[]; options: AgentDelegationOptions },
+  ) {
+    const writers =
+      options.write &&
+      options.files?.length &&
+      this.workspace.store.get<Workflow>('workflow', parentId)?.input.permissionMode !== 'read-only'
+        ? agents.filter((agent) => !agent.deviceId && !agent.externalAgentId).length
+        : 0;
+    return { write: writers > 0, files: options.files, writers };
+  }
   private async spawn(caller: Caller, parentId: string, args: Record<string, unknown>) {
-    const { agents, task, options } = await this.prepareSpawn(caller, args);
+    const prepared = await this.prepareSpawn(caller, args);
+    const { agents, task, options } = prepared;
+    const write = this.declaredWrite(parentId, prepared);
     const ids: string[] = [];
     const notes: string[] = [];
     for (const agent of agents) {
@@ -3057,7 +3152,11 @@ export class AgentBridge {
           `这项子任务含成人内容，已按本对话的路由规则改交给“${created.redirectedTo}”（原定“${agent.label}”）。`,
         );
     }
-    return { ids, notes };
+    if (write.writers > 1)
+      notes.push(
+        `注意：这 ${write.writers} 个执行器改的是同一批 files，${overlapRisk}。要并行请用 delegate_many 给每个子任务不重叠的 files。`,
+      );
+    return { ids, notes, write };
   }
   private recordDelegation(
     caller: Caller,
