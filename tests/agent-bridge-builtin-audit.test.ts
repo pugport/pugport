@@ -5,12 +5,13 @@ import { tmpdir } from 'node:os';
 import { join, resolve, sep } from 'node:path';
 import { extensions } from '../src/server/extensions.ts';
 import { readBridge } from './helpers/read-bridge.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 async function fixture(t: TestContext) {
   const dir = await mkdtemp(join(tmpdir(), 'pugport-builtin-audit-'));
   t.after(async () => {
     assert.ok(resolve(dir).startsWith(resolve(tmpdir()) + sep));
-    await rm(dir, { recursive: true, force: true });
+    await rm(dir, removeTreeOptions);
   });
   return readBridge(t, dir);
 }

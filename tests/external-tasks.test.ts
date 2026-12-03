@@ -49,6 +49,7 @@ import type {
 import { askRequest } from '../src/cli/routing.ts';
 import { askCallerContext } from '../src/cli/routing.ts';
 import { listenForFetch } from './helpers/fetch-port.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 const card = (id: string, provider: RuntimeTarget['provider'], label: string, enabled = true): RuntimeTarget => ({
   id,
@@ -2758,7 +2759,7 @@ test('external result HTTP preserves full text and only saves long trusted repli
     db.close();
     assert.equal(basename(directory).startsWith('external-tasks-test-'), true);
     assert.equal(resolve(directory).startsWith(realpathSync.native(tmpdir()) + sep), true);
-    rmSync(directory, { recursive: true, force: true });
+    rmSync(directory, removeTreeOptions);
   });
   const tasks = new ExternalTasks({ store, controller: { dataDir: directory } } as unknown as Workspace);
   const app = express();

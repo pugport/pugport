@@ -13,6 +13,7 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { FactCheck } from '../src/ui/ClaimsCheck.tsx';
 import type { ExecuteContext, MessageInput, RuntimeSnapshot, RuntimeTarget, Workflow } from '../src/shared/types.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 const question = '示例服务的保留期限是多少？';
 const url = 'https://example.org/policy';
@@ -129,7 +130,7 @@ function fixture(
     assert.ok(
       absolute.startsWith(realpathSync.native(tmpdir()) + sep) && basename(absolute).startsWith('fact-workflow-test-'),
     );
-    rmSync(absolute, { recursive: true, force: true });
+    rmSync(absolute, removeTreeOptions);
   });
   return {
     workspace,

@@ -13,6 +13,7 @@ import { GrokRoutineStore } from '../src/server/external-agents/grok-routine.ts'
 import type { WebAgentRequest } from '../src/shared/web-bridge.ts';
 import type { ExternalAgentView } from '../src/shared/external-agents.ts';
 import { listenForFetch } from './helpers/fetch-port.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 const quota = {
   status: 'known' as const,
@@ -59,7 +60,7 @@ function fixture(t: TestContext) {
     await controller.close();
     if (previousMemory === undefined) delete process.env.COMBORUNNER_MEMORY_DIR;
     else process.env.COMBORUNNER_MEMORY_DIR = previousMemory;
-    rmSync(directory, { recursive: true, force: true });
+    rmSync(directory, removeTreeOptions);
   });
   const saved = () => JSON.parse(readFileSync(agents.config.file, 'utf8'));
   return {

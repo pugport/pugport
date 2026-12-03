@@ -30,6 +30,7 @@ import type {
   RuntimeTarget,
 } from '../src/shared/types.ts';
 import type { ApiBudgetView } from '../src/shared/api-providers.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 const syntheticPng = (color = '#3b82f6', size = 32) =>
   sharp({ create: { width: size, height: size, channels: 3, background: color } })
@@ -42,7 +43,7 @@ before(async () => {
   await writeCodexFixture();
 });
 after(async () => {
-  await rm(directory, { recursive: true, force: true });
+  await rm(directory, removeTreeOptions);
 });
 
 // ---------------------------------------------------------------- intent

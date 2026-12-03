@@ -19,6 +19,7 @@ import type {
   RuntimeTarget,
   Workflow,
 } from '../src/shared/types.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 type Behavior = (ctx: ExecuteContext, steered: string[]) => Promise<string>;
 
@@ -95,7 +96,7 @@ function fixture(t: TestContext) {
     assert.ok(
       absolute.startsWith(realpathSync.native(tmpdir()) + sep) && basename(absolute).startsWith('multi-agent-test-'),
     );
-    rmSync(absolute, { recursive: true, force: true });
+    rmSync(absolute, removeTreeOptions);
   });
   return { workspace, controller, calls, behavior, bridge, directory };
 }

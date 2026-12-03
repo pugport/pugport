@@ -8,6 +8,7 @@ import test, { type TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { VerificationReceipts, type VerificationRequest } from '../src/server/verification-receipts.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 type Result = Awaited<ReturnType<VerificationReceipts['verify']>>;
 const passed = (command: string): Result => ({ command, status: 'passed', exitCode: 0, output: 'checked' });
@@ -32,7 +33,7 @@ async function fixture(
     await service.close();
     const runtime = join(cwd, '.runtime');
     if ((await lstat(runtime).catch(() => undefined))?.isSymbolicLink()) await unlink(runtime);
-    await rm(cwd, { recursive: true, force: true });
+    await rm(cwd, removeTreeOptions);
   });
   const request = (values: Partial<VerificationRequest> = {}): VerificationRequest => ({
     command,
@@ -67,7 +68,7 @@ async function isolatedCompilerFixture(
   const created = await fixture(t, execute, isolated);
   t.after(async () => {
     assert.ok(resolve(isolated).startsWith(resolve(tmpdir()) + sep));
-    await rm(isolated, { recursive: true, force: true });
+    await rm(isolated, removeTreeOptions);
   });
   return created;
 }

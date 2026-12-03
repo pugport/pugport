@@ -8,6 +8,7 @@ import { Store } from '../src/server/store.ts';
 import { piAdapter } from '../src/server/adapters/pi.ts';
 import { codexAdapter } from '../src/server/adapters/codex.ts';
 import type { RunInput, RunRecord, RuntimeSnapshot, RuntimeTarget, Settings } from '../src/shared/types.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 test('retiring the gateway preserves history and direct API/CLI routing across restart', async (t) => {
   const directory = mkdtempSync(join(tmpdir(), 'comborunner-retired-gateway-'));
@@ -41,7 +42,7 @@ test('retiring the gateway preserves history and direct API/CLI routing across r
       assert.ok(
         absolute.startsWith(resolve(tmpdir()) + sep) && basename(absolute).startsWith('comborunner-retired-gateway-'),
       );
-      rmSync(absolute, { recursive: true, force: true });
+      rmSync(absolute, removeTreeOptions);
     }
   });
   const retired: RuntimeTarget = {

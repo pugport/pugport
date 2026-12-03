@@ -14,6 +14,7 @@ import { executeGrokAcp } from '../src/server/adapters/grok-acp.ts';
 import { grokBuildBillingMessage } from '../src/server/grok-billing-failure.ts';
 import { TaskJudge } from '../src/server/task-judgment.ts';
 import type { ExecuteContext, RuntimeSnapshot, Workflow } from '../src/shared/types.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 type Packet = Record<string, any>;
 async function nativeFailure(ctx: ExecuteContext, error: Packet) {
@@ -201,7 +202,7 @@ for (const [blocked, alone] of [
         directory.startsWith(realpathSync.native(tmpdir()) + sep) &&
           basename(directory).startsWith('pugport-billing-workflow-'),
       );
-      rmSync(directory, { recursive: true, force: true });
+      rmSync(directory, removeTreeOptions);
     });
     const project = await workspace.createProject(directory);
     const conversation = workspace.createConversation(project.id);

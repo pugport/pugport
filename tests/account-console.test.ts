@@ -10,6 +10,7 @@ import { AccountService } from '../src/server/account-service.ts';
 import { MemorySyncRemote, PostgrestSyncRemote, SyncRemoteError } from '../src/server/account-sync-remote.ts';
 import { RemoteServerMonitor } from '../src/server/remote-servers.ts';
 import { APP_VERSION } from '../src/shared/identity.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 const migrations = new URL('../supabase/migrations/', import.meta.url);
 const sql = readFileSync(new URL('0010_account_console.sql', migrations), 'utf8');
@@ -178,7 +179,7 @@ function fixture(t: TestContext) {
   t.after(async () => {
     await service.close();
     db.close();
-    rmSync(dir, { recursive: true, force: true });
+    rmSync(dir, removeTreeOptions);
   });
   const session = () =>
     service.handleMainMessage({
@@ -290,7 +291,7 @@ test('server status is written on change, at most once a minute per server, only
 
 test('each server check reports its state with a fixed code, never ssh output or addresses', async (t) => {
   const directory = mkdtempSync(join(tmpdir(), 'pugport-console-monitor-'));
-  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  t.after(() => rmSync(directory, removeTreeOptions));
   const file = join(directory, 'remote-servers.json');
   writeFileSync(file, JSON.stringify({ servers: [{ name: 'synthetic-box', ssh: 'synthetic-box' }] }));
   let clock = Date.parse('2026-11-28T12:00:00Z');

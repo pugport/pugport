@@ -10,6 +10,7 @@ import { launchAccountLogin } from '../src/server/native-accounts.ts';
 import { currentHost } from '../src/server/platform/host.ts';
 import type { AppState, RuntimeTarget } from '../src/shared/types.ts';
 import { findNode, nextTurn, uiBundle, uiHarness } from './helpers/ui-harness.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 const bundle = uiBundle('src/ui/Executors.tsx');
 
@@ -33,7 +34,7 @@ test(
       await controller?.close();
       if (originalHome === undefined) delete process.env.CODEX_HOME;
       else process.env.CODEX_HOME = originalHome;
-      rmSync(root, { recursive: true, force: true });
+      rmSync(root, removeTreeOptions);
     });
     const command = join(root, 'synthetic-codex');
     writeFileSync(

@@ -13,6 +13,7 @@ import { webSearchCommand, type WebSearchResponse } from '../src/shared/web-sear
 import { MAX_QUOTES, MAX_QUOTE_LENGTH, MAX_QUOTE_NOTE_LENGTH } from '../src/shared/quotes.ts';
 import express from 'express';
 import { listenForFetch } from './helpers/fetch-port.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 const stamp = '2026-10-24T12:00:00Z';
 const input = (content = '/搜索 official docs', extra: Partial<MessageInput> = {}): MessageInput => ({
@@ -152,7 +153,7 @@ function fixture(t: TestContext, perform = async (query: string, _signal?: Abort
   t.after(async () => {
     await Promise.all(searches.map((search) => search.close()));
     store.close();
-    rmSync(directory, { recursive: true, force: true });
+    rmSync(directory, removeTreeOptions);
   });
   return {
     directory,

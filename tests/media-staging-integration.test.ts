@@ -10,6 +10,7 @@ import { MediaReadContext } from '../src/server/media-read-context.ts';
 import { withFrameSignatureCache } from '../src/server/media-frame-cache.ts';
 import { LocalMediaStagingCache } from '../src/server/media-staging.ts';
 import type { FrameSignature, MediaDecoder } from '../src/server/media-decoder.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 function frame(time: number, seed = ''): FrameSignature {
   return {
@@ -48,7 +49,7 @@ async function fixture(t: { after(fn: () => Promise<void>): void }) {
       temporary = await realpath(tmpdir());
     assert.equal(relative(temporary, actual), basename(actual));
     assert.ok(basename(actual).startsWith('pugport-staging-integration-'));
-    await rm(actual, { recursive: true, force: true });
+    await rm(actual, removeTreeOptions);
   });
   const untouched = async () => {
     for (const [index, file] of paths.entries()) assert.equal(await readFile(file, 'utf8'), contents[index]);

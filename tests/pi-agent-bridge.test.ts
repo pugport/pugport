@@ -10,6 +10,7 @@ import { piAdapter } from '../src/server/adapters/pi.ts';
 import { codexAdapter } from '../src/server/adapters/codex.ts';
 import { apiBudgetPolicy } from '../src/server/api-budget.ts';
 import type { ExecuteContext, RuntimeTarget, RuntimeSnapshot, Workflow } from '../src/shared/types.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 function fixture(t: TestContext, paceCredit = false) {
   const now = Date.now();
@@ -88,7 +89,7 @@ function fixture(t: TestContext, paceCredit = false) {
       absolute.startsWith(realpathSync.native(tmpdir()) + sep) &&
         basename(absolute).startsWith('pugport-pi-agent-test-'),
     );
-    rmSync(absolute, { recursive: true, force: true });
+    rmSync(absolute, removeTreeOptions);
   });
   return { directory, controller, workspace, bridge };
 }

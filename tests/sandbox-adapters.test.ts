@@ -11,6 +11,7 @@ import { createCursorAdapter, cursorAccountFingerprint } from '../src/server/ada
 import type { ExecuteContext } from '../src/shared/types.ts';
 import type { TargetSpawnOptions } from '../src/server/adapters/process.ts';
 import type { SandboxRequest } from '../src/server/sandbox/policy-builder.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 for (const provider of ['pi', 'claude', 'grok', 'cursor'] as const)
   test(`${provider} execute forwards sandbox, uses run temp, and keeps metadata probes plain`, async () => {
@@ -98,6 +99,6 @@ for (const provider of ['pi', 'claude', 'grok', 'cursor'] as const)
         assert.ok(acpSpawned);
       }
     } finally {
-      await rm(directory, { recursive: true, force: true });
+      await rm(directory, removeTreeOptions);
     }
   });

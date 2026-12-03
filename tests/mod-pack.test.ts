@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, readdir, readFile, rename, rm, symlink, writeFile } fro
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { ModPackError, packModDirectory, saveDevVersion, unpackMod } from '../src/server/mod-pack.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 const example = resolve('docs/examples/mods/reading-notes');
 
@@ -29,7 +30,7 @@ test('packing refuses a linked root and dev saving refuses a root swapped after 
 
 async function temp(t: test.TestContext) {
   const dir = await mkdtemp(join(tmpdir(), 'pugport-mod-pack-'));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  t.after(() => rm(dir, removeTreeOptions));
   return dir;
 }
 

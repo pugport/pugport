@@ -15,6 +15,7 @@ import { catalogResponse } from '../src/ui/conversation-mode-session.ts';
 import { ConversationModes, ModeConflict } from '../src/server/conversation-modes.ts';
 import { WorkspaceStore } from '../src/server/workspace-store.ts';
 import type { Conversation, Project, Workflow } from '../src/shared/types.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 const manifest = (version = '1.0.0'): ConversationModeManifest => ({
   schemaVersion: 1,
@@ -425,7 +426,7 @@ test('persistence reopens state and reconciles terminal pending bindings without
     assert.equal(store.get<Conversation>('conversation', 'one')?.modeHidden, undefined);
   } finally {
     db.close();
-    rmSync(dir, { recursive: true, force: true });
+    rmSync(dir, removeTreeOptions);
   }
 });
 

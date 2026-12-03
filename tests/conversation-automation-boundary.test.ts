@@ -16,6 +16,7 @@ import { LaneWorkspaceValidationError } from '../src/server/managed-worktrees.ts
 import { callConversationWork } from '../src/server/conversation-work-tools.ts';
 import { Workspace } from '../src/server/workspace.ts';
 import type { Conversation, MessageInput, Project, Workflow } from '../src/shared/types.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 const openPull = (checks: Partial<PullObservation['checks']> = {}): PullObservation => ({
   state: 'OPEN',
@@ -772,7 +773,7 @@ test('a settled lane root is reported once even when a newer lane root is alread
 test('a lane without input content sends its result and writes a handover', async (t) => {
   const f = fixture(t);
   const dataDir = mkdtempSync(join(tmpdir(), 'pugport-handover-boundary-'));
-  t.after(() => rmSync(dataDir, { recursive: true, force: true }));
+  t.after(() => rmSync(dataDir, removeTreeOptions));
   (f.workspace.controller as unknown as { dataDir: string }).dataDir = dataDir;
   const lane = await f.work.createLane(f.actor, { requestId: randomUUID(), title: 'Synthetic lane' });
   const completed = { ...f.workflow, id: randomUUID(), conversationId: lane.id };
@@ -792,7 +793,7 @@ test('a lane without input content sends its result and writes a handover', asyn
 test('a handover failure does not block the result mail or settlement record', async (t) => {
   const f = fixture(t);
   const dataDir = mkdtempSync(join(tmpdir(), 'pugport-handover-failure-'));
-  t.after(() => rmSync(dataDir, { recursive: true, force: true }));
+  t.after(() => rmSync(dataDir, removeTreeOptions));
   const controller = f.workspace.controller as unknown as { dataDir: string; store: { run: () => never } };
   controller.dataDir = dataDir;
   controller.store = {

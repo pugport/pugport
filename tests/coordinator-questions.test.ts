@@ -20,6 +20,7 @@ import type {
   Project,
   Workflow,
 } from '../src/shared/types.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 const at = '2026-10-10T08:00:00.000Z';
 function task(id: string, overrides: Partial<Workflow> = {}): Workflow {
@@ -314,7 +315,7 @@ async function realFixture(t: TestContext) {
       assert.ok(
         target.startsWith(realpathSync.native(tmpdir()) + sep) && basename(target).startsWith('coordinator-questions-'),
       );
-      rmSync(target, { recursive: true, force: true });
+      rmSync(target, removeTreeOptions);
     }
     if (prior === undefined) delete process.env.COMBORUNNER_MEMORY_DIR;
     else process.env.COMBORUNNER_MEMORY_DIR = prior;

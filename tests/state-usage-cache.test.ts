@@ -9,6 +9,7 @@ import { Store } from '../src/server/store.ts';
 import { UsageLedger } from '../src/server/usage.ts';
 import { installedPlugins } from '../src/server/plugins.ts';
 import type { RunRecord, RuntimeTarget } from '../src/shared/types.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 test('Controller state serializes 2000 usage rows with no repeated usage JSON parsing', (t) => {
   const directory = mkdtempSync(join(tmpdir(), 'studio-state-cache-test-'));
   const store = new Store(join(directory, 'data'));
@@ -16,7 +17,7 @@ test('Controller state serializes 2000 usage rows with no repeated usage JSON pa
     store.close();
     const safe = resolve(directory);
     assert.ok(safe.startsWith(resolve(tmpdir()) + sep) && basename(safe).startsWith('studio-state-cache-test-'));
-    rmSync(safe, { recursive: true, force: true });
+    rmSync(safe, removeTreeOptions);
   });
   const ledger = new UsageLedger(store.db);
   const target: RuntimeTarget = {
@@ -108,7 +109,7 @@ test('plugin inventory reuses parsed packages and invalidates on actual install,
   t.after(() => {
     const safe = resolve(directory);
     assert.ok(safe.startsWith(resolve(tmpdir()) + sep) && basename(safe).startsWith('studio-plugin-cache-test-'));
-    rmSync(safe, { recursive: true, force: true });
+    rmSync(safe, removeTreeOptions);
   });
   const packagePath = join(directory, 'node_modules', 'zod', 'package.json');
   mkdirSync(join(directory, 'node_modules', 'zod'), { recursive: true });

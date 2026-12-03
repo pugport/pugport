@@ -19,6 +19,7 @@ import type {
   RuntimeSnapshot,
   RuntimeTarget,
 } from '../src/shared/types.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 async function fixture(t: TestContext, provider: 'codex' | 'claude' | 'cursor' = 'codex', resetInMs = 86_400_000) {
   const directory = realpathSync.native(mkdtempSync(join(tmpdir(), 'pugport-live-quota-')));
@@ -160,7 +161,7 @@ async function fixture(t: TestContext, provider: 'codex' | 'claude' | 'cursor' =
         else process.env[key] = value;
       assert.equal(dirname(directory).toLowerCase(), realpathSync.native(tmpdir()).toLowerCase());
       assert.ok(basename(directory).startsWith('pugport-live-quota-'));
-      rmSync(directory, { recursive: true, force: true });
+      rmSync(directory, removeTreeOptions);
     }
   });
   await Promise.race([

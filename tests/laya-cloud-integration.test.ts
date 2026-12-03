@@ -7,6 +7,7 @@ import { Store } from '../src/server/store.ts';
 import { Controller } from '../src/server/controller.ts';
 import { readJevKey, saveJevKey, jevConfigured } from '../src/server/jev-config.ts';
 import { secretsDirectory } from '../src/server/api-providers.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 test('stored legacy CUDA settings migrate once to cloud and local remains available after restart', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'pugport-laya-migrate-'));
@@ -51,7 +52,7 @@ test('stored legacy CUDA settings migrate once to cloud and local remains availa
   } finally {
     const path = resolve(directory);
     assert.ok(path.startsWith(resolve(tmpdir()) + sep) && basename(path).startsWith('pugport-laya-migrate-'));
-    await rm(path, { recursive: true, force: true });
+    await rm(path, removeTreeOptions);
   }
 });
 

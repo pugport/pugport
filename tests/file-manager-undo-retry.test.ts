@@ -15,6 +15,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { organizeFiles, undoOrganize, type MoveJournal } from '../src/server/file-manager.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 function fixture(t: TestContext) {
   const dir = realpathSync.native(mkdtempSync(join(tmpdir(), 'pugport-undo-retry-')));
@@ -23,7 +24,7 @@ function fixture(t: TestContext) {
   t.after(() => {
     if (before === undefined) delete process.env.COMBORUNNER_FILE_MOVES_DIR;
     else process.env.COMBORUNNER_FILE_MOVES_DIR = before;
-    rmSync(dir, { recursive: true, force: true });
+    rmSync(dir, removeTreeOptions);
   });
   const context = { allowedRoots: [dir], recycle: false };
   return {

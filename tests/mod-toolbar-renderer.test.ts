@@ -9,6 +9,7 @@ import { spawn } from 'node:child_process';
 import { build } from 'esbuild';
 import { pathToFileURL } from 'node:url';
 import { electronArgs } from './helpers/electron-app.cjs';
+import { endChild } from './helpers/temp-dir.ts';
 
 test(
   'Mod components preserve mounted input across visibility and side chat, with accessible toolbar and removal',
@@ -133,7 +134,7 @@ const layout=async()=>assert.equal(await read('(()=>{const chat=document.querySe
         assert.match(output, /PASS Mod components:/);
       } finally {
         clearTimeout(timer);
-        child.kill();
+        await endChild(child);
       }
     } finally {
       assert.equal(dirname(resolve(fixture)).toLowerCase(), resolve(tmpdir()).toLowerCase());

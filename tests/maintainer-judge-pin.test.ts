@@ -19,6 +19,7 @@ import { codexAdapter } from '../src/server/adapters/codex.ts';
 import type { ExecuteContext, ExecuteResult, RuntimeSnapshot, RuntimeTarget, Workflow } from '../src/shared/types.ts';
 import { hostFixture } from './helpers/maintainer-host.ts';
 import { pullFixture } from './helpers/maintainer.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 // Synthetic executors only: no model, network or GitHub call is made.
 const stamp = '2026-11-10T12:00:00.000Z';
@@ -334,7 +335,7 @@ test('maintainer configuration accepts a judge pin and rejects malformed ones', 
     writeHostFlag(flagFile, { host: true, repository: 'o/r', stage: 0, judge: undefined });
     assert.ok(!('judge' in readHostFlag(flagFile)));
   } finally {
-    await rm(dir, { recursive: true, force: true });
+    await rm(dir, removeTreeOptions);
   }
 });
 

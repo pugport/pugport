@@ -23,6 +23,7 @@ import {
 } from '@earendil-works/pi-coding-agent';
 import { createAssistantMessageEventStream } from '@earendil-works/pi-ai';
 import { loadQuickJSWasm } from '@earendil-works/pi-codemode';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 await loadQuickJSWasm();
 const { default: studioPermissions } = await import(
@@ -502,7 +503,7 @@ test(
       cwd = join(root, 'workspace'),
       agentDir = join(root, 'agent');
     await Promise.all([mkdir(cwd), mkdir(agentDir)]);
-    t.after(() => rm(root, { recursive: true, force: true }));
+    t.after(() => rm(root, removeTreeOptions));
     const environment: Record<string, string | undefined> = {
       COMBORUNNER_PI_PROHIBIT_COMMANDS: '1',
       COMBORUNNER_PI_CODEMODE: 'on',

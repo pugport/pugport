@@ -26,6 +26,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Controller } from '../src/server/controller.ts';
 import { cursorAdapter } from '../src/server/adapters/cursor.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 const card = (id: string, provider: RuntimeTarget['provider'], extra: Partial<RuntimeTarget> = {}) => ({
   target: {
@@ -255,7 +256,7 @@ test('runner captures output, redacts secrets and kills a hanging process tree',
         } catch {}
       }
     }
-    rmSync(dir, { recursive: true, force: true });
+    rmSync(dir, removeTreeOptions);
   });
   const script = join(dir, 'fixture.mjs');
   writeFileSync(
@@ -319,7 +320,7 @@ test('controller skips discovery during update and discards in-flight result', a
   clearInterval(controller.timer);
   t.after(async () => {
     await controller.close();
-    rmSync(dir, { recursive: true, force: true });
+    rmSync(dir, removeTreeOptions);
   });
   const c = card('fixture', 'cursor');
   c.snapshot = {
@@ -410,7 +411,7 @@ test('account checks refuse during update without changing snapshots', async (t)
   clearInterval(controller.timer);
   t.after(async () => {
     await controller.close();
-    rmSync(dir, { recursive: true, force: true });
+    rmSync(dir, removeTreeOptions);
   });
   const c = card('fixture', 'cursor');
   controller.targets = [c.target];
@@ -449,7 +450,7 @@ test('each controller process and login gate blocks its provider', async (t) => 
   clearInterval(controller.timer);
   t.after(async () => {
     await controller.close();
-    rmSync(dir, { recursive: true, force: true });
+    rmSync(dir, removeTreeOptions);
   });
   const c = card('fixture', 'cursor');
   controller.targets = [c.target];
@@ -530,7 +531,7 @@ async function rollbackFixture(t: import('node:test').TestContext) {
   };
   t.after(() => {
     f.db.close();
-    rmSync(dir, { recursive: true, force: true });
+    rmSync(dir, removeTreeOptions);
   });
   return { ...f, c, dir, clock: f };
 }

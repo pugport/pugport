@@ -11,12 +11,13 @@ import { Workspace } from '../src/server/workspace.ts';
 import { Controller } from '../src/server/controller.ts';
 import { cursorDatabase, cursorFixture, cursorWorkspace, fakeCursorToken } from './helpers/cursor-fixture.ts';
 import type { Conversation } from '../src/shared/types.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 function temp(t: TestContext) {
   const root = mkdtempSync(join(tmpdir(), 'pugport-cursor-import-'));
   t.after(() => {
     assert.ok(resolve(root).startsWith(resolve(tmpdir()) + sep));
-    rmSync(root, { recursive: true, force: true });
+    rmSync(root, removeTreeOptions);
   });
   return root;
 }
@@ -147,7 +148,7 @@ async function fixture(t: TestContext, name?: string) {
     await workspace.close();
     await controller.close();
     assert.ok(resolve(root).startsWith(resolve(tmpdir()) + sep));
-    rmSync(root, { recursive: true, force: true });
+    rmSync(root, removeTreeOptions);
   });
   return { root: join(root, 'cursor'), workspace, project };
 }

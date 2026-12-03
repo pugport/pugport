@@ -29,6 +29,7 @@ import {
 } from '../src/server/maintainer/config.ts';
 import { checkOutbound } from '../src/server/maintainer/outbound.ts';
 import { sha, baseSha, mergeBaseSha, stamp, pullFixture, fakeGh, memoryStore } from './helpers/maintainer.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 const tier = classifyPullRequest({ paths: ['src/widget.ts'], authorIsCollaborator: true });
 function runner(
@@ -514,7 +515,7 @@ test('publish finds then edits own comment; unsafe model details withheld and ru
 });
 test('gh factories isolate App env, redact errors, refresh token and never spawn a tokenless write', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'pugport-maintainer-gh-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  t.after(() => rm(root, removeTreeOptions));
   const keys = [
     'GH_TOKEN',
     'GITHUB_TOKEN',
@@ -568,7 +569,7 @@ test('gh factories isolate App env, redact errors, refresh token and never spawn
 });
 test('config validates required checks and audit rotates/redacts diagnostics', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'pugport-maintainer-config-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  t.after(() => rm(root, removeTreeOptions));
   const file = join(root, 'host.json');
   assert.deepEqual(readHostFlag(file), { host: false, stage: 0 });
   writeHostFlag(file, { host: true, stage: 0, repository: 'o/r', requiredChecks: ['ci'] });

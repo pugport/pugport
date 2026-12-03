@@ -33,6 +33,7 @@ import type {
   RuntimeTarget,
   Workflow,
 } from '../src/shared/types.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 const card = (id: string, provider: RuntimeTarget['provider'], label: string, enabled = true): RuntimeTarget => ({
   id,
@@ -185,7 +186,7 @@ function fixture(t: TestContext) {
     assert.ok(
       absolute.startsWith(realpathSync.native(tmpdir()) + sep) && basename(absolute).startsWith('agent-bridge-test-'),
     );
-    rmSync(absolute, { recursive: true, force: true });
+    rmSync(absolute, removeTreeOptions);
   });
   return { workspace, controller, calls, behavior, bridge, directory };
 }
@@ -291,7 +292,7 @@ for (const batch of [false, true])
       await bridge.close();
       assert.ok(directory.startsWith(realpathSync.native(tmpdir()) + sep));
       assert.ok(basename(directory).startsWith('agent-bridge-error-test-'));
-      rmSync(directory, { recursive: true, force: true });
+      rmSync(directory, removeTreeOptions);
     });
     const message = { jsonrpc: '2.0', id: 0, method: 'tools/list' };
     const failure = {
@@ -614,7 +615,7 @@ test('renaming a card is validated and takes effect for callers immediately', (t
 
 test('only existing paths strictly inside the project can be recycled', async (t) => {
   const directory = realpathSync.native(mkdtempSync(join(tmpdir(), 'recycle-paths-test-')));
-  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  t.after(() => rmSync(directory, removeTreeOptions));
   mkdirSync(join(directory, 'folder'));
   writeFileSync(join(directory, 'folder', 'inner.txt'), 'x');
   writeFileSync(join(directory, 'a.txt'), 'x');

@@ -8,6 +8,7 @@ import test, { type TestContext } from 'node:test';
 import { sampleBackendCpu } from '../src/electron/backend-cpu.ts';
 import { OwnedBackend } from '../src/electron/backend.ts';
 import { APP_NAME, APP_VERSION } from '../src/shared/identity.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 class Child extends EventEmitter {
   connected = true;
@@ -85,7 +86,7 @@ function fixture(t: TestContext, options: Partial<ConstructorParameters<typeof O
     const stopping = backend.stop();
     children.at(-1)?.finish();
     await stopping;
-    rmSync(dataDir, { recursive: true, force: true });
+    rmSync(dataDir, removeTreeOptions);
   });
   return {
     backend,

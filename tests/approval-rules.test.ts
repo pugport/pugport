@@ -20,6 +20,7 @@ import { canonical } from '../src/server/sandbox/execution.ts';
 import { syntheticCodex } from './helpers/codex-rpc.ts';
 import { findNode, uiBundle, uiHarness } from './helpers/ui-harness.ts';
 import type { ApprovalKey, Conversation, Project, Provider, RunRecord, Workflow } from '../src/shared/types.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 test('exact commands accept only plain command strings', () => {
   for (const command of ['npm test', 'git status --short', 'node scripts/build.mjs', ' npm   test  --watch '])
@@ -254,7 +255,7 @@ function fixture(t: TestContext) {
     await controller.close();
     assert.ok(temporary.startsWith(realpathSync.native(tmpdir()) + sep));
     assert.ok(temporary.includes('pugport-approval-rules-'));
-    rmSync(temporary, { recursive: true, force: true });
+    rmSync(temporary, removeTreeOptions);
   });
   const at = new Date().toISOString();
   workspace.store.save('project', 'project', 'project', {

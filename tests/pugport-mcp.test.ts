@@ -13,6 +13,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { publishDesktopPort, publishSessionToken } from '../src/server/platform/desktop-endpoint.ts';
 import { testDirectory } from '../src/server/platform/under-test.ts';
 import { listenForFetch } from './helpers/fetch-port.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 // A synthetic session token: it must reach the fake PugPort, and never the MCP client.
@@ -229,7 +230,7 @@ function mcp(
     : [];
   const home = env.HOME ?? mkdtempSync(join(tmpdir(), 'pugport-mcp-home-'));
   if (!env.HOME) {
-    t.after(() => rmSync(home, { recursive: true, force: true }));
+    t.after(() => rmSync(home, removeTreeOptions));
     if (port) t.after(publishSessionToken(token, port, join(home, '.pugport', `session-${port}.json`)));
   }
   const child = spawn(process.execPath, ['--import', 'tsx', ...preload, join(root, 'src', 'mcp', 'pugport-mcp.ts')], {
@@ -989,7 +990,7 @@ test('when PugPort is not running, every tool says so in plain words', async (t)
   await new Promise((done) => closed.close(done));
   // With a leftover session file, and without one (a stopped desktop removes it).
   const stopped = mkdtempSync(join(tmpdir(), 'pugport-mcp-stopped-'));
-  t.after(() => rmSync(stopped, { recursive: true, force: true }));
+  t.after(() => rmSync(stopped, removeTreeOptions));
   for (const env of [{}, { HOME: stopped, USERPROFILE: stopped }]) {
     const client = mcp(t, port, undefined, env);
     await client.request('initialize', {
@@ -1093,7 +1094,7 @@ test('MCP task_result keeps the complete answer and appends its saved file path'
 
 test('MCP uses the session file for GET and POST without network discovery', async (t) => {
   const home = mkdtempSync(join(tmpdir(), 'pugport-mcp-home-'));
-  t.after(() => rmSync(home, { recursive: true, force: true }));
+  t.after(() => rmSync(home, removeTreeOptions));
   const backend = await fakePugPort(t);
   const remove = publishSessionToken(token, backend.port, join(home, '.pugport', `session-${backend.port}.json`));
   t.after(remove);
@@ -1106,7 +1107,7 @@ test('MCP uses the session file for GET and POST without network discovery', asy
 
 test('MCP preserves the error when the stale file token is unchanged', async (t) => {
   const home = mkdtempSync(join(tmpdir(), 'pugport-mcp-stale-'));
-  t.after(() => rmSync(home, { recursive: true, force: true }));
+  t.after(() => rmSync(home, removeTreeOptions));
   const backend = await fakePugPort(t);
   t.after(publishSessionToken('wrong', backend.port, join(home, '.pugport', `session-${backend.port}.json`)));
   const client = mcp(t, backend.port, undefined, { HOME: home, USERPROFILE: home });
@@ -1121,7 +1122,7 @@ test('MCP preserves the error when the stale file token is unchanged', async (t)
 
 test('MCP retries a rewritten session file and still asks PugPort when it is missing', async (t) => {
   const home = mkdtempSync(join(tmpdir(), 'pugport-mcp-retry-'));
-  t.after(() => rmSync(home, { recursive: true, force: true }));
+  t.after(() => rmSync(home, removeTreeOptions));
   let file = '';
   const backend = await fakePugPort(t, undefined, undefined, () => publishSessionToken(token, backend.port, file));
   file = join(home, '.pugport', `session-${backend.port}.json`);
@@ -1181,7 +1182,7 @@ test('waitCommand produces portable commands, validates ids and omits missing sh
 
 test('MCP wait hints use the installed shim for dispatch, messages, status and result', async (t) => {
   const app = mkdtempSync(join(tmpdir(), 'pugport-wait-app-'));
-  t.after(() => rmSync(app, { recursive: true, force: true }));
+  t.after(() => rmSync(app, removeTreeOptions));
   mkdirSync(join(app, 'dist/bin'), { recursive: true });
   const shim = join(app, 'dist/bin', process.platform === 'win32' ? 'pugport.cmd' : 'pugport');
   writeFileSync(shim, 'synthetic shim; never executed');

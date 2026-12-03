@@ -31,6 +31,7 @@ import { electronModule } from './helpers/electron-harness.ts';
 import { currentHost } from '../src/server/platform/host.ts';
 import { appDirs } from '../src/server/platform/dirs.ts';
 import { fakeHost } from './helpers/fake-host.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 // Normalize Windows short TEMP paths without resolving the aliases each test creates below.
 const scratch = realpathSync.native(mkdtempSync(join(tmpdir(), 'comborunner-files-')));
@@ -60,7 +61,7 @@ after(() => {
     else process.env[key] = value;
 });
 process.env.COMBORUNNER_FILE_MOVES_DIR = join(scratch, 'journals');
-after(() => rmSync(scratch, { recursive: true, force: true }));
+after(() => rmSync(scratch, removeTreeOptions));
 // An app folder without Everything: listings walk the folder.
 const appRoot = join(scratch, 'app');
 mkdirSync(appRoot);

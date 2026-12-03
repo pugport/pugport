@@ -6,13 +6,14 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { packMod } from '../scripts/pack-mod.ts';
 import { validateModFile } from '../scripts/validate-mod.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 const example = 'docs/examples/mods/reading-notes';
 const minimal = { schemaVersion: 2, id: 'test.notes', version: '1.0.0', title: 'Notes', description: 'Test notes' };
 
 async function fixture(t: { after: (fn: () => Promise<void>) => void }) {
   const dir = await mkdtemp(join(tmpdir(), 'mods-scripts-'));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  t.after(() => rm(dir, removeTreeOptions));
   return dir;
 }
 

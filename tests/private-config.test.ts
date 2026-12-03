@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { basename, join, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
 import { writePrivateConfig } from '../src/server/private-config.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 test('private configuration replacement preserves owner-only access and rejects stale writes', async (t) => {
   const directory = mkdtempSync(join(tmpdir(), 'comborunner-private-config-test-'));
@@ -14,7 +15,7 @@ test('private configuration replacement preserves owner-only access and rejects 
     assert.ok(
       absolute.startsWith(resolve(tmpdir()) + sep) && basename(absolute).startsWith('comborunner-private-config-test-'),
     );
-    rmSync(absolute, { recursive: true, force: true });
+    rmSync(absolute, removeTreeOptions);
   });
   const file = join(directory, 'providers.json');
   await writePrivateConfig(file, '{"key":"synthetic-one"}', '');

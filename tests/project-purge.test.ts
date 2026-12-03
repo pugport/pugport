@@ -23,6 +23,7 @@ import type { Routine } from '../src/shared/scheduled-tasks.ts';
 import { ScheduledTasks } from '../src/server/scheduled-tasks.ts';
 import { appendLaneEvent, laneEventsPath } from '../src/server/lane-events.ts';
 import { seedTraceContextRows, traceContextRowCounts } from './helpers/trace-context-rows.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 function fixture(t: TestContext) {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'pugport-purge-')));
@@ -83,7 +84,7 @@ function fixture(t: TestContext) {
     db.close();
     assert.equal(dirname(root).toLowerCase(), realpathSync.native(tmpdir()).toLowerCase());
     assert.ok(basename(root).startsWith('pugport-purge-'));
-    rmSync(root, { recursive: true, force: true });
+    rmSync(root, removeTreeOptions);
   });
   return {
     root,

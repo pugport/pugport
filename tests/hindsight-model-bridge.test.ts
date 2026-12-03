@@ -7,6 +7,7 @@ import { test } from 'node:test';
 import { defaultHindsightSettings } from '../src/shared/hindsight.ts';
 import type { RunInput, RunRecord } from '../src/shared/types.ts';
 import { HindsightModelBridge, type HindsightBridgeHost } from '../src/server/hindsight-model-bridge.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 async function fixture(
   options: { dailyModelCalls?: number; output?: string; fail?: boolean; delay?: boolean; modelTimeoutMs?: number } = {},
@@ -98,7 +99,7 @@ async function fixture(
     },
     async close() {
       await bridge.stop();
-      rmSync(stateDir, { recursive: true, force: true });
+      rmSync(stateDir, removeTreeOptions);
     },
   };
 }

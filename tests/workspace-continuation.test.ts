@@ -9,6 +9,7 @@ import { Workspace } from '../src/server/workspace.ts';
 import { codexAdapter } from '../src/server/adapters/codex.ts';
 import { claudeAdapter } from '../src/server/adapters/claude.ts';
 import type { ExecuteContext, MessageInput, RunRecord, RuntimeSnapshot, Workflow } from '../src/shared/types.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 const input: MessageInput = {
   content: 'Check all synthetic batches and finish the requested report.',
@@ -59,7 +60,7 @@ function fixture(t: TestContext) {
       directory.startsWith(realpathSync.native(tmpdir()) + sep) &&
         basename(directory).startsWith('pugport-continuation-'),
     );
-    rmSync(directory, { recursive: true, force: true });
+    rmSync(directory, removeTreeOptions);
   });
   return { controller, workspace, directory };
 }

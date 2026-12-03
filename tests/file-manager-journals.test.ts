@@ -5,13 +5,14 @@ import { tmpdir } from 'node:os';
 import { join, resolve, sep } from 'node:path';
 import { test } from 'node:test';
 import { findMoveJournal } from '../src/server/file-manager-journals.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 test('known journal id uses one direct read; latest search uses at most four bodies and stops early', async (t) => {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'pugport-journals-')));
   t.after(() => {
     assert.ok(resolve(root).startsWith(realpathSync.native(tmpdir()) + sep));
     assert.ok(root.split(sep).at(-1)?.startsWith('pugport-journals-'));
-    rmSync(root, { recursive: true, force: true });
+    rmSync(root, removeTreeOptions);
   });
   const current = join(root, 'current'),
     legacy = join(root, 'legacy');

@@ -27,6 +27,7 @@ import type { Conversation, Project, Workflow, MessageInput } from '../src/share
 import type { RepoWatch } from '../src/server/github-watch.ts';
 import { hostGit } from '../src/server/managed-worktrees.ts';
 import { conversationWorkTools } from '../src/server/conversation-work-tools.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 test('Batch C lane scopes validate, order concurrent overlaps and rebuild retry notes without saving them', async (t) => {
   const f = fixture(t);
@@ -872,7 +873,7 @@ test('queued bundles are validated at consumption after cancellation, replacemen
 test('lane creation reads only local origin config, tolerates no remote, and preserves concurrent closure', async (t) => {
   const f = fixture(t);
   const root = await mkdtemp(join(testDirectory(), 'lane-origin-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  t.after(() => rm(root, removeTreeOptions));
   await hostGit(root, ['init']);
   await hostGit(root, ['config', 'remote.origin.url', 'git@github.com:synthetic/repository.git']);
   const workflow = {
@@ -912,7 +913,7 @@ test('lane creation reads only local origin config, tolerates no remote, and pre
 
 test('repository readers use fake gh with GET and discard comment bodies', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'pugport-watch-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  t.after(() => rm(root, removeTreeOptions));
   const fakeGh = join(testDirectory(), process.platform === 'win32' ? 'gh.exe' : 'gh');
   await writeFile(fakeGh, '', { mode: 0o755 });
   const oldPath = process.env.PATH;
