@@ -10260,5 +10260,11 @@
   "断言减少 {0}（{1} → {2}）": "fewer assertions in {0} ({1} → {2})",
   "断言减少": "fewer assertions in",
   "另有 {0} 处": "{0} more",
-  "schedule_work 不能监控 PR；请改用 watch_pull_request。": "schedule_work cannot watch a pull request; use watch_pull_request instead."
+  "schedule_work 不能监控 PR；请改用 watch_pull_request。": "schedule_work cannot watch a pull request; use watch_pull_request instead.",
+  "临时故障（{0}），{1} 秒后在同一执行器重试（第 {2}/{3} 次）。": "Temporary failure ({0}); retrying on the same executor in {1} s (attempt {2} of {3}).",
+  "网络中断": "network interruption",
+  "服务端错误": "server error",
+  "限流": "rate limit",
+  "临时故障（": "Temporary failure (",
+  "秒后在同一执行器重试（第": " s; retrying on the same executor (attempt"
 }
