@@ -71,7 +71,10 @@ test('structured Pi and Codex failures reach saved run detail and notices; only 
                 ? { models: [{ provider: 'zai-coding-cn', id: 'glm-5.3', reasoning: true }] }
                 : packet.type === 'get_available_thinking_levels'
                   ? { levels: ['off', 'high'] }
-                  : {};
+                  : packet.type === 'get_commands'
+                    ? // PugPort's extension loads for tool-less runs too.
+                      { commands: [{ name: 'studio-permissions-v1', source: 'extension' }] }
+                    : {};
             send({ type: 'response', id: packet.id, success: true, data });
             if (packet.type === 'prompt') {
               send(

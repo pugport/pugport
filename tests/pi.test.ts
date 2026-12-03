@@ -1501,14 +1501,17 @@ test('Pi tool-less turns off every tool and context file and never reaches the h
   };
   const plain = await run();
   assert.ok(plain.args.includes('--no-tools') && plain.args.includes('--no-context-files'));
-  assert.ok(!plain.args.includes('--tools') && !plain.args.includes('--extension'));
+  assert.ok(!plain.args.includes('--tools'));
+  // Only PugPort's own extension loads, for its header guard; it registers no tool here.
   assert.ok(plain.args.includes('--no-extensions'));
+  assert.equal(plain.args[plain.args.indexOf('--extension') + 1], '/app/pi-extension.mjs');
   assert.equal(plain.bridgeCalls, 0);
   assert.equal(plain.env.COMBORUNNER_AGENT_BRIDGE_URL, '');
   assert.equal(plain.env.COMBORUNNER_AGENT_BRIDGE_TOKEN, '');
   assert.equal(plain.env.COMBORUNNER_PI_PERMISSION_MODE, 'read-only');
   assert.equal(plain.env.COMBORUNNER_PI_CODEMODE, '');
-  // An API budget still loads its guard; every tool stays off.
+  assert.equal(plain.env.COMBORUNNER_PI_API_BUDGET, '');
+  // An API budget loads its guard too; every tool stays off.
   const budgeted = await run({ maxCostUsd: 1 });
   assert.ok(budgeted.args.includes('--no-tools') && !budgeted.args.includes('--tools'));
   assert.equal(budgeted.args[budgeted.args.indexOf('--extension') + 1], '/app/pi-extension.mjs');
@@ -1559,14 +1562,17 @@ test('Pi text-only turns off every tool and context file and never reaches the h
   };
   const plain = await run();
   assert.ok(plain.args.includes('--no-tools') && plain.args.includes('--no-context-files'));
-  assert.ok(!plain.args.includes('--tools') && !plain.args.includes('--extension'));
+  assert.ok(!plain.args.includes('--tools'));
+  // Only PugPort's own extension loads, for its header guard; it registers no tool here.
   assert.ok(plain.args.includes('--no-extensions'));
+  assert.equal(plain.args[plain.args.indexOf('--extension') + 1], '/app/pi-extension.mjs');
   assert.equal(plain.bridgeCalls, 0);
   assert.equal(plain.env.COMBORUNNER_AGENT_BRIDGE_URL, '');
   assert.equal(plain.env.COMBORUNNER_AGENT_BRIDGE_TOKEN, '');
   assert.equal(plain.env.COMBORUNNER_PI_PERMISSION_MODE, 'read-only');
   assert.equal(plain.env.COMBORUNNER_PI_CODEMODE, '');
-  // An API budget still loads its guard; every tool stays off.
+  assert.equal(plain.env.COMBORUNNER_PI_API_BUDGET, '');
+  // An API budget loads its guard too; every tool stays off.
   const budgeted = await run({ maxCostUsd: 1 });
   assert.ok(budgeted.args.includes('--no-tools') && !budgeted.args.includes('--tools'));
   assert.equal(budgeted.args[budgeted.args.indexOf('--extension') + 1], '/app/pi-extension.mjs');
