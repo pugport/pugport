@@ -1,6 +1,7 @@
 import { execFile, fork, spawn, type ChildProcess } from 'node:child_process';
 import { finished, type Readable } from 'node:stream';
 import type { Captured, HostMessage, LaunchError, WorkerMessage } from './launcher-thread.ts';
+import { withSpawnLock } from './spawn-lock.ts';
 
 // The side of the Windows launcher (see launcher-thread.ts) that owns the real processes. It runs on the launcher
 // thread, and on the calling thread for launches the thread never loaded to take. The calling thread has already
@@ -59,23 +60,26 @@ export function createLaunchRelay(send: Send) {
     const options = { ...request.options, ...(controller ? { signal: controller.signal } : {}) };
     let child: Child;
     try {
-      if (kind === 'execFile')
-        child = execFile(request.command, request.args, options, (error, stdout, stderr) => {
-          const transfer: ArrayBuffer[] = [];
-          send(
-            {
-              ev: 'result',
-              id,
-              ...(error ? { error: serializeError(error) } : {}),
-              stdout: captured(stdout, transfer),
-              stderr: captured(stderr, transfer),
-              killed: child.killed,
-            },
-            transfer,
-          );
-        });
-      else if (kind === 'fork') child = fork(request.command, request.args, { ...options, stdio: [...stdio, 'ipc'] });
-      else child = spawn(request.command, request.args, { ...options, stdio, shell: false });
+      // One creation at a time across the backend's threads (spawn-lock.ts).
+      child = withSpawnLock(() => {
+        if (kind === 'execFile')
+          return execFile(request.command, request.args, options, (error, stdout, stderr) => {
+            const transfer: ArrayBuffer[] = [];
+            send(
+              {
+                ev: 'result',
+                id,
+                ...(error ? { error: serializeError(error) } : {}),
+                stdout: captured(stdout, transfer),
+                stderr: captured(stderr, transfer),
+                killed: child.killed,
+              },
+              transfer,
+            );
+          });
+        if (kind === 'fork') return fork(request.command, request.args, { ...options, stdio: [...stdio, 'ipc'] });
+        return spawn(request.command, request.args, { ...options, stdio, shell: false });
+      });
     } catch (error) {
       aborts.delete(id);
       send({ ev: 'error', id, error: serializeError(error), thrown: true });

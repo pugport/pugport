@@ -2425,7 +2425,8 @@ async function stop(exitCode = 0) {
       },
       extensions: () => extensions.stopAll(),
       controller: () => controller.close(),
-      // After the three stages above: their git, decoders and helpers (and the taskkill stopping CLIs) run on these.
+      // Last, after the controller too: every stage's git, decoders and helpers (Laya's worker, the taskkill stopping
+      // CLIs) run on these.
       launchers: () => closeLauncherThread(),
       progress: (phase) => console.info(`[shutdown] ${phase}`),
     });

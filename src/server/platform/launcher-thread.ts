@@ -7,6 +7,7 @@ import type { ChildProcess, ChildProcessWithoutNullStreams, SpawnOptions } from 
 import { guardLaunchArguments, routeLaunches, spawnSync, type LaunchRouter } from './test-process.ts';
 import { currentHost, type Host } from './host.ts';
 import { createLaunchRelay } from './launcher-relay.ts';
+import { createSpawnLock, releaseSpawnLockOf, useSpawnLock } from './spawn-lock.ts';
 
 /**
  * Windows: creating a process holds the calling thread until CreateProcess returns. With real-time virus scanning that
@@ -266,6 +267,16 @@ export class ThreadChildProcess extends EventEmitter {
         : this.host.post({ ...message, seq });
     if (sent) return;
     this.#acks.delete(seq);
+    this.#pipeClosed(callback);
+  }
+
+  /**
+   * Fails a stdin call whose pipe is gone. The stream is destroyed first, as Node's ChildProcess destroys stdin when the
+   * process ends: a failed write or end on a live Writable emits 'error' on it, which crashes a caller that never
+   * listens there (git's captureGit only ends stdin), while on a destroyed one the callback alone gets the error.
+   */
+  #pipeClosed(callback: (error?: Error | null) => void) {
+    this.stdin?.destroy();
     callback(closedPipe());
   }
 
@@ -402,8 +413,9 @@ export class ThreadChildProcess extends EventEmitter {
       this.exitCode = code ?? (signal ? null : (fallbackCode ?? null));
       this.signalCode = signal;
     }
-    for (const callback of this.#acks.values()) callback(closedPipe());
+    const pending = [...this.#acks.values()];
     this.#acks.clear();
+    for (const callback of pending) this.#pipeClosed(callback);
     for (const stream of ['stdout', 'stderr'] as const) {
       const readable = this[stream];
       if (readable && !this.#ended[stream] && !readable.destroyed) {
@@ -507,8 +519,17 @@ class LauncherHost {
   #laneOf = new Map<number, Lane>();
   #children = new Map<number, ThreadChildProcess>();
   #next = 0;
+  /** One process creation at a time across this thread and every launcher thread (spawn-lock.ts). */
+  readonly spawnLock: SharedArrayBuffer | undefined;
 
-  constructor(private entry?: string) {}
+  constructor(
+    private entry?: string,
+    serialized = true,
+  ) {
+    this.spawnLock = serialized ? createSpawnLock() : undefined;
+    // The launches this thread still makes directly take it too (test-process.ts, and #takeOver's relay).
+    useSpawnLock(this.spawnLock);
+  }
 
   /** Creates an already checked launch on a launcher thread. */
   launch(request: LaunchRequest, signal?: AbortSignal, callback?: ExecFileCallback): ChildProcess {
@@ -596,9 +617,18 @@ class LauncherHost {
         eval: true,
         env: SHARE_ENV,
         // From source, the worker loads TypeScript through the same tsx as this module, wherever the process started.
-        workerData: { tsx: source ? import.meta.resolve('tsx/esm/api') : undefined, entry, parent: import.meta.url },
+        workerData: {
+          tsx: source ? import.meta.resolve('tsx/esm/api') : undefined,
+          entry,
+          parent: import.meta.url,
+          spawnLock: this.spawnLock,
+        },
       },
     );
+    // Read now: once the thread has exited, threadId is -1.
+    const thread = worker.threadId;
+    // A thread ended in the middle of a creation never released the lock.
+    worker.once('exit', () => releaseSpawnLockOf(this.spawnLock, thread));
     lane.unready = [];
     worker.on('message', (message: WorkerMessage | { ev: 'ready' }) => {
       if (message.ev === 'ready') {
@@ -643,6 +673,8 @@ class LauncherHost {
     this.#children.clear();
     this.#laneOf.clear();
     await Promise.all(workers.map((worker) => worker.terminate()));
+    // Unless the threads were turned on again meanwhile, with a lock of their own.
+    if (!current) useSpawnLock(undefined);
   }
 }
 
@@ -805,10 +837,11 @@ let current: LauncherHost | undefined;
  */
 export function useLauncherThread(
   system: Pick<Host, 'platform'> = currentHost(),
-  options: { workerEntry?: string } = {},
+  // serializeCreation: false only lets a test show the inherited-handle race the lock prevents (spawn-lock.ts).
+  options: { workerEntry?: string; serializeCreation?: boolean } = {},
 ): void {
   if (system.platform !== 'win32' || current) return;
-  current = new LauncherHost(options.workerEntry);
+  current = new LauncherHost(options.workerEntry, options.serializeCreation ?? true);
   routeLaunches(router(current));
 }
 

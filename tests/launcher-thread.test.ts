@@ -558,6 +558,45 @@ test(
   },
 );
 
+// A caller that only ends stdin (git's captureGit) has no 'error' listener there. When the threads close with that end
+// still unanswered, during creation (it waits behind the launch) or right after it, the end fails through its callback
+// alone, as a direct child's stdin does once the process is gone; an 'error' event there would end the backend.
+test(
+  'closing the launcher threads with a stdin end unanswered does not crash a caller without a stdin listener',
+  {
+    timeout: 120_000,
+  },
+  async (t) => {
+    const directory = fixtureDirectory(t);
+    const preload = join(directory, 'launch-delay.cjs');
+    writeFileSync(preload, delayPreload);
+    process.env.LAUNCH_DELAY_MS = '1000';
+    t.after(() => delete process.env.LAUNCH_DELAY_MS);
+    const probe = (spawned: boolean) => `
+    import { useLauncherThread, closeLauncherThread, launcherThreadSpawn } from ${JSON.stringify(launcherModule)};
+    useLauncherThread({ platform: 'win32' });
+    const child = launcherThreadSpawn()(process.execPath, ['-e', 'process.stdin.resume()'], { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+    const events = [];
+    child.on('error', (error) => events.push('error:' + error.message));
+    child.on('close', () => events.push('close'));
+    child.stdout.resume();
+    child.stderr.resume();
+    if (${spawned}) await new Promise((resolve) => child.once('spawn', resolve));
+    const ended = new Promise((resolve) => child.stdin.end((error) => resolve(error?.code ?? 'ended')));
+    await closeLauncherThread();
+    const end = await ended;
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    process.stdout.write(JSON.stringify({ end, events, stdinDestroyed: child.stdin.destroyed }));
+  `;
+    for (const spawned of [false, true])
+      assert.deepEqual(
+        await isolated(probe(spawned), ['--require', preload]),
+        { end: 'EPIPE', events: ['error:runtime-process-closed', 'close'], stdinDestroyed: true },
+        spawned ? 'after the launch' : 'during the launch',
+      );
+  },
+);
+
 test('a launch the thread never created ends with error and close, never exit', async () => {
   const posted: unknown[] = [];
   const host = { post: (message: unknown) => (posted.push(message), true), forget() {}, updateRef() {} };
@@ -607,3 +646,80 @@ test('one bad call on the launcher thread fails only that call, and the thread k
   relay({ op: 'kill', id: 1, signal: 'SIGKILL' });
   await next('close');
 });
+
+// libuv creates a child's pipe ends inheritable and CreateProcess hands every inheritable handle to the new child, so
+// two launcher threads creating processes at the same moment give each child the other's pipe ends: a short child's
+// 'close' then waits for the unrelated long-lived child that inherited its output. The creation lock (spawn-lock.ts)
+// keeps one creation at a time across the threads and the calling thread's own direct launches.
+const LONG_CHILD_MS = 60_000;
+const CLOSE_BOUND_MS = 3_000;
+const WAVE_WAIT_MS = 15_000;
+
+function concurrentCreationProbe(serialized: boolean) {
+  return `
+    import { launcherThreadSpawn, useLauncherThread, closeLauncherThread } from ${JSON.stringify(launcherModule)};
+    import { spawnSync } from ${JSON.stringify(new URL('../src/server/platform/test-process.ts', import.meta.url).href)};
+    import { spawnLockWaits } from ${JSON.stringify(new URL('../src/server/platform/spawn-lock.ts', import.meta.url).href)};
+    useLauncherThread({ platform: 'win32' }, { serializeCreation: ${serialized} });
+    const launch = launcherThreadSpawn();
+    const node = process.execPath;
+    const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+    const start = (code) => {
+      const child = launch(node, ['-e', code], { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+      child.stdout.resume();
+      child.stderr.resume();
+      return child;
+    };
+    const longs = [];
+    // From each short child's exit to its 'close': how long its pipes stayed open after it ended (-1: never).
+    const closeMs = [];
+    let syncMs = 0;
+    for (let wave = 0; wave < 3; wave++) {
+      // Four long-lived and four short children asked for at once, each created on a launcher thread of its own.
+      const shorts = [];
+      for (let index = 0; index < 4; index++) {
+        longs.push(start('setTimeout(() => {}, ${LONG_CHILD_MS})'));
+        shorts.push(start(''));
+      }
+      const closed = shorts.map((child) => new Promise((resolve) => {
+        let exitedAt;
+        child.once('exit', () => (exitedAt = performance.now()));
+        child.once('close', () => resolve(performance.now() - (exitedAt ?? performance.now())));
+      }));
+      // A synchronous launch on this (the HTTP) thread meanwhile, as stopOrphan's taskkill is.
+      await sleep(50);
+      const syncAt = performance.now();
+      spawnSync(node, ['-e', ''], { stdio: 'pipe', windowsHide: true, timeout: ${LONG_CHILD_MS} });
+      syncMs = Math.max(syncMs, performance.now() - syncAt);
+      const late = sleep(${WAVE_WAIT_MS}).then(() => -1);
+      for (const ms of await Promise.all(closed.map((done) => Promise.race([done, late])))) closeMs.push(Math.round(ms));
+    }
+    for (const child of longs) child.kill('SIGKILL');
+    await closeLauncherThread();
+    process.stdout.write(JSON.stringify({ closeMs, syncMs: Math.round(syncMs), mainThreadWaits: spawnLockWaits() }));
+  `;
+}
+
+test(
+  'children created at the same moment on several launcher threads do not hold each other open',
+  {
+    timeout: 180_000,
+    skip: process.platform !== 'win32' && 'the inherited-handle race and its lock exist on Windows only',
+  },
+  async (t) => {
+    const result = await isolated(concurrentCreationProbe(true), [], 150_000);
+    const closeMs = result.closeMs as number[];
+    // The time the backend's thread spent waiting for the lock while the launcher threads were creating processes.
+    const waits = result.mainThreadWaits as { count: number; totalMs: number; longestMs: number };
+    // A lost holder is the only way to wait STALE_MS; one creation is far shorter.
+    assert.ok(waits.longestMs < 10_000, `backend thread waited ${waits.longestMs} ms for the creation lock`);
+    t.diagnostic(JSON.stringify(result));
+    assert.equal(closeMs.length, 12);
+    assert.deepEqual(
+      closeMs.filter((ms) => ms < 0 || ms >= CLOSE_BOUND_MS),
+      [],
+      `short children closed after ${JSON.stringify(closeMs)} ms`,
+    );
+    assert.ok((result.syncMs as number) < CLOSE_BOUND_MS, `synchronous launch took ${result.syncMs} ms`);
+  },
+);

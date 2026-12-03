@@ -612,40 +612,107 @@ test('every stop by a child process ID first waits for a launch the launcher thr
   assert.deepEqual(unwaited, [], 'await launchSettled(child) before reading child.pid for a tree stop');
 });
 
+// git.ts's captureGit only ends stdin and never listens for 'error' there. Ending the threads while that end is still
+// unanswered (it waits behind the launch while the process is being created, and for one round trip after) must fail
+// git's call, not emit an unhandled 'error' that ends the backend.
+test(
+  'ending the launcher threads under a git call that has not answered its stdin end does not crash the backend',
+  { timeout: 120_000 },
+  async (t) => {
+    const directory = fixtureDirectory(t);
+    const { tool } = writeFixtures(directory);
+    const preload = join(directory, 'launch-delay.cjs');
+    writeFileSync(preload, delayPreload);
+    process.env.LAUNCH_DELAY_MS = '1000';
+    t.after(() => delete process.env.LAUNCH_DELAY_MS);
+    const result = await isolated(
+      `
+    import { execFile } from ${moduleUrl('platform/test-process.ts')};
+    import { captureGit } from ${moduleUrl('git.ts')};
+    import { useLauncherThread, closeLauncherThread } from ${moduleUrl('platform/launcher-thread.ts')};
+    useLauncherThread({ platform: 'win32' });
+    // While git is still being created.
+    const git = captureGit('.', ['--version'], { timeoutMs: 30_000 });
+    await closeLauncherThread();
+    const creating = await git;
+    // Just after a launch, before the thread has answered its stdin end.
+    useLauncherThread({ platform: 'win32' });
+    const spawned = await new Promise((resolve) => {
+      const child = execFile(process.execPath, [${JSON.stringify(tool)}, 'hang'], (error) => resolve(error?.message ?? null));
+      child.once('spawn', () => {
+        child.stdin.end();
+        void closeLauncherThread();
+      });
+    });
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    process.stdout.write(JSON.stringify({ creating: { exitCode: creating.exitCode, stdout: creating.stdout }, spawned }));
+  `,
+      ['--require', preload],
+    );
+    assert.deepEqual(result, {
+      creating: { exitCode: 1, stdout: '' },
+      spawned: 'runtime-process-closed',
+    });
+  },
+);
+
 test(
   'shutdown ends the launcher threads only after git and helpers of every stage have finished',
   { timeout: 120_000 },
   async (t) => {
     const directory = fixtureDirectory(t);
     const { tool } = writeFixtures(directory);
-    // A workspace-stage launch (git, a decoder, a helper) still running when the process stage has already finished.
+    // A workspace-stage launch (git, a decoder, a helper) still running when the process stage has already finished,
+    // and one the controller owns (Laya's worker, run finalization's git) that it ends only in its own close, after
+    // the workspace's.
     const shutdown = (closeWithProcesses: boolean) =>
       isolated(`
     import { execFile } from ${moduleUrl('platform/test-process.ts')};
     import { useLauncherThread, closeLauncherThread } from ${moduleUrl('platform/launcher-thread.ts')};
     import { closeExecutionResources } from ${moduleUrl('shutdown.ts')};
     useLauncherThread({ platform: 'win32' });
-    let output;
-    await closeExecutionResources({
-      workspace: () => new Promise((done) => {
-        const child = execFile(process.execPath, [${JSON.stringify(tool)}, 'upper'], (error, stdout) => {
-          output = { error: error?.message ?? null, stdout };
-          done();
+    const output = {};
+    const git = (stage) => {
+      let child;
+      const done = new Promise((resolve) => {
+        child = execFile(process.execPath, [${JSON.stringify(tool)}, 'upper'], (error, stdout) => {
+          output[stage] = { error: error?.message ?? null, stdout };
+          resolve();
         });
-        // Its input ends only after the other stages are done.
-        setTimeout(() => child.stdin.end('git'), 300);
-      }),
+      });
+      return { done, finish: () => child.stdin.end(stage), spawned: new Promise((resolve) => child.once('spawn', resolve)) };
+    };
+    const controllerOwned = git('controller');
+    // Started long before shutdown, as the controller's are.
+    await controllerOwned.spawned;
+    await closeExecutionResources({
+      workspace: () => {
+        const workspace = git('workspace');
+        // Its input ends only after the other first stages are done.
+        setTimeout(workspace.finish, 300);
+        return workspace.done;
+      },
       processes: async () => {
         if (${closeWithProcesses}) await closeLauncherThread();
       },
       extensions: async () => {},
-      controller: async () => {},
+      // As controller.close() aborts its runs and ends Laya, then waits for them.
+      controller: () => {
+        controllerOwned.finish();
+        return controllerOwned.done;
+      },
       launchers: () => closeLauncherThread(),
     });
     process.stdout.write(JSON.stringify(output));
   `);
-    assert.deepEqual(await shutdown(false), { error: null, stdout: 'GIT' });
-    // Why the order matters: ending the threads with the process stage cut the workspace's launch short.
-    assert.deepEqual(await shutdown(true), { error: 'runtime-process-closed', stdout: '' });
+    assert.deepEqual(await shutdown(false), {
+      controller: { error: null, stdout: 'CONTROLLER' },
+      workspace: { error: null, stdout: 'WORKSPACE' },
+    });
+    // Why the order matters: ending the threads with an earlier stage cuts short what the later ones still own.
+    assert.deepEqual(await shutdown(true), {
+      controller: { error: 'runtime-process-closed', stdout: '' },
+      workspace: { error: 'runtime-process-closed', stdout: '' },
+    });
   },
 );
