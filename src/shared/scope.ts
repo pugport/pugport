@@ -37,6 +37,25 @@ export function scopesOverlap(a: readonly string[], b: readonly string[]): boole
   return a.some((left) => b.some((right) => contains(left, right) || contains(right, left)));
 }
 
+export type DeclaredWrite = { write: boolean; files?: readonly string[] };
+export type WriterOverlap = { first: number; second: number; paths: string[] };
+
+/** Index pairs of writers whose declared files overlap; each path is the narrower side of an overlap. */
+export function overlappingWriters(items: readonly DeclaredWrite[]): WriterOverlap[] {
+  const scopes = items.map((item) => (item.write && item.files?.length ? normalizeScope(item.files) : undefined));
+  const pairs: WriterOverlap[] = [];
+  scopes.forEach((a, first) =>
+    scopes.forEach((b, second) => {
+      if (second <= first || !a || !b || !scopesOverlap(a, b)) return;
+      const paths = a.flatMap((left) =>
+        b.flatMap((right) => (contains(left, right) ? [right] : contains(right, left) ? [left] : [])),
+      );
+      pairs.push({ first, second, paths: [...new Set(paths)] });
+    }),
+  );
+  return pairs;
+}
+
 /** A writing sub-task's caller (its workflow id) and the files it declared. */
 export type WriteShare = { callerId: string; scope: readonly string[] };
 export type Writer = { workflowId?: string; share?: WriteShare };
