@@ -2465,6 +2465,9 @@ process.on('SIGTERM', () => {
 process.once('disconnect', () => {
   void stop();
 });
+// Startup awaits (the lock check) before reaching the listener above. Node queues IPC messages until a 'message'
+// listener exists, but emits 'disconnect' once and drops it, so a parent lost meanwhile shows only here.
+if (process.connected === false) void stop();
 process.on('message', async (message) => {
   if (
     typeof message === 'object' &&
