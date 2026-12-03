@@ -11,6 +11,7 @@ import { hostGit } from '../src/server/managed-worktrees.ts';
 import type { ConnectorService } from '../src/server/connectors.ts';
 import type { Controller } from '../src/server/controller.ts';
 import type { Workspace } from '../src/server/workspace.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 const publishNames = ['push_branch', 'open_branch_pull_request', 'merge_branch_pull_request'];
 
@@ -85,7 +86,7 @@ async function detachedCheckout(t: TestContext) {
     for (const name of envNames)
       if (previous[name] === undefined) delete process.env[name];
       else process.env[name] = previous[name];
-    await rm(root, { recursive: true, force: true });
+    await rm(root, removeTreeOptions);
   });
   await hostGit(root, ['init', '-b', 'feature', checkout]);
   await hostGit(checkout, ['commit', '--allow-empty', '-m', 'one']);

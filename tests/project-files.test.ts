@@ -6,10 +6,11 @@ import { join } from 'node:path';
 import express from 'express';
 import { listProjectFiles, registerProjectFilesRoutes } from '../src/server/project-files-routes.ts';
 import { listenForFetch } from './helpers/fetch-port.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 test('project listing bounds results, includes folders, fuzzy matches and ignores dependency/worktree trees', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'pugport-file-picker-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  t.after(() => rm(root, removeTreeOptions));
   for (const folder of ['src', 'node_modules', '.git', '.cache', '.claude/worktrees/nested']) {
     await mkdir(join(root, folder), { recursive: true });
     await writeFile(join(root, folder, 'hidden.ts'), 'fixture');
@@ -31,8 +32,8 @@ test('project listing never follows a directory junction outside the project or 
   const root = await mkdtemp(join(tmpdir(), 'pugport-file-boundary-'));
   const outside = await mkdtemp(join(tmpdir(), 'pugport-file-outside-'));
   t.after(async () => {
-    await rm(root, { recursive: true, force: true });
-    await rm(outside, { recursive: true, force: true });
+    await rm(root, removeTreeOptions);
+    await rm(outside, removeTreeOptions);
   });
   await writeFile(join(outside, 'outside-secret.txt'), 'synthetic');
   await symlink(outside, join(root, 'escape'), process.platform === 'win32' ? 'junction' : 'dir');
@@ -42,7 +43,7 @@ test('project listing never follows a directory junction outside the project or 
 
 test('HTTP route resolves only a registered project and treats q as a search, never a path', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'pugport-file-route-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  t.after(() => rm(root, removeTreeOptions));
   await writeFile(join(root, 'hello.ts'), 'fixture');
   const app = express();
   registerProjectFilesRoutes(app, (id) => (id === 'project' ? { path: root } : undefined));
@@ -59,7 +60,7 @@ test('large trees remain bounded and cached listings serve new queries', async (
   const root = await mkdtemp(join(tmpdir(), 'pugport-file-large-'));
   t.after(async () => {
     assert.ok(root.startsWith(join(tmpdir(), 'pugport-file-large-')));
-    await rm(root, { recursive: true, force: true });
+    await rm(root, removeTreeOptions);
   });
   // The large sibling is created first, but cannot consume the traversal budget before src.
   await mkdir(join(root, 'zzz-bulk'));

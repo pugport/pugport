@@ -22,6 +22,7 @@ import { syncGrokHistory, type GrokHistoryArchive } from '../src/server/grok-his
 import { WorkspaceStore } from '../src/server/workspace-store.ts';
 import { Attachments } from '../src/server/attachments.ts';
 import { deleteIncognito } from '../src/server/incognito.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 const sessionA = '11111111-1111-4111-8111-111111111111';
 const sessionB = '22222222-2222-4222-8222-222222222222';
@@ -122,7 +123,7 @@ function fixture(t: TestContext) {
         basename(cleanup).startsWith('comborunner-grok-sync-test-'),
       'cleanup stays inside the unique synthetic temporary workspace',
     );
-    rmSync(cleanup, { recursive: true, force: true });
+    rmSync(cleanup, removeTreeOptions);
   });
   return {
     root,

@@ -4,10 +4,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { referencedBrief } from '../src/server/referenced-brief.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 test('referenced briefs are read from the project; missing or outside ones are null; targets are ignored', (t) => {
   const root = mkdtempSync(join(tmpdir(), 'pugport-brief-'));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmSync(root, removeTreeOptions));
   const project = join(root, 'project');
   mkdirSync(join(project, '.design'), { recursive: true });
   writeFileSync(join(project, '.design', 'brief-x.md'), 'Change src/a.ts');
@@ -41,7 +42,7 @@ test('referenced briefs are read from the project; missing or outside ones are n
 
 test('creation targets, URLs, ordinary missing files and directories do not count as unreadable briefs', (t) => {
   const project = mkdtempSync(join(tmpdir(), 'pugport-brief-target-'));
-  t.after(() => rmSync(project, { recursive: true, force: true }));
+  t.after(() => rmSync(project, removeTreeOptions));
   mkdirSync(join(project, 'brief-directory.md'));
   for (const prompt of [
     '新建 docs/plan.md 写下周计划',
@@ -62,7 +63,7 @@ test('creation targets, URLs, ordinary missing files and directories do not coun
 
 test('brief reading is capped at 20000 bytes even for large multibyte files', (t) => {
   const project = mkdtempSync(join(tmpdir(), 'pugport-brief-large-'));
-  t.after(() => rmSync(project, { recursive: true, force: true }));
+  t.after(() => rmSync(project, removeTreeOptions));
   const content = '界'.repeat(6666) + 'ab' + 'TAIL'.repeat(100000);
   writeFileSync(join(project, 'brief-large.txt'), content);
   assert.equal(referencedBrief('按 brief-large.txt 实现', project), '界'.repeat(6666) + 'ab');

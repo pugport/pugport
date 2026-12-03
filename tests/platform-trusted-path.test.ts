@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { trustedDirectory } from '../src/server/platform/trusted-path.ts';
 import { fakeFs, fakeHost } from './helpers/fake-host.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 /**
  * A POSIX file system with the given folders and links. `realpathSync` resolves every component, like the real
@@ -134,7 +135,7 @@ test('file-system errors other than a missing folder are not hidden', () => {
 
 test('on this computer, a link inside the given directory survives and the temporary folder is resolved', (t) => {
   const base = mkdtempSync(join(tmpdir(), 'pugport-trusted-'));
-  t.after(() => rmSync(base, { recursive: true, force: true }));
+  t.after(() => rmSync(base, removeTreeOptions));
   const real = realpathSync(base);
   mkdirSync(join(base, 'target'));
   symlinkSync(join(base, 'target'), join(base, 'linked'), process.platform === 'win32' ? 'junction' : 'dir');

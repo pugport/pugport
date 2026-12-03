@@ -12,6 +12,7 @@ import {
 import { captureTarget } from '../src/server/adapters/process.ts';
 import { nativeAccountEnvironment } from '../src/server/native-accounts.ts';
 import type { ExecuteContext, RuntimeTarget } from '../src/shared/types.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 const target: RuntimeTarget = {
   id: 'codex-fixture',
@@ -113,7 +114,7 @@ test('Codex launch environment can run a fake executor, Node test worker and tsx
   const directory = await mkdtemp(join(tempRoot, 'pugport-codex-launch-test-'));
   t.after(async () => {
     assert.equal(dirname(directory), tempRoot);
-    await rm(directory, { recursive: true, force: true });
+    await rm(directory, removeTreeOptions);
   });
   const temporary = join(directory, 'temp');
   const accountId = '00000000-0000-4000-8000-000000000001';

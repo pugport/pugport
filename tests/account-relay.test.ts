@@ -21,6 +21,7 @@ import type {
   RuntimeTarget,
   Workflow,
 } from '../src/shared/types.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 const message: MessageInput = {
   content: 'Explain the difference between these alternatives.',
@@ -108,7 +109,7 @@ function fixture(t: TestContext, options: Options = {}) {
       assert.ok(
         absolute.startsWith(resolve(tmpdir()) + sep) && basename(absolute).startsWith('comborunner-account-relay-'),
       );
-      rmSync(absolute, { recursive: true, force: true });
+      rmSync(absolute, removeTreeOptions);
     }
   });
   for (const [name, value] of Object.entries(overrides))

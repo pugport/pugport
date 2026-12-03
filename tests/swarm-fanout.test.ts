@@ -8,6 +8,7 @@ import { AgentBridge } from '../src/server/agent-bridge.ts';
 import { memberResultText, memberSummary, saveMemberResult, summaryLimit } from '../src/server/member-results.ts';
 import type { Controller } from '../src/server/controller.ts';
 import type { Workspace } from '../src/server/workspace.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 const longReply = (ending: string) => `${'详细过程，逐条核对每个文件。\n'.repeat(160)}\n${ending}`;
 
@@ -42,7 +43,7 @@ test('a member’s reply reaches its caller as the conclusion, with the full tex
   assert.ok(plain.summary.length <= summaryLimit + 1);
   assert.equal(memberSummary(longReply('全文：见上')).artifact, undefined, 'only a path counts as a result file');
   const directory = realpathSync.native(mkdtempSync(join(tmpdir(), 'pugport-member-results-')));
-  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  t.after(() => rmSync(directory, removeTreeOptions));
   const text = longReply('结论：发现三处问题。');
   const reply = memberResultText(text, false, () => saveMemberResult(directory, 'conversation-1', 'task-1', text));
   const path = join(directory, 'member-results', 'conversation-1', 'task-1.md');
@@ -145,7 +146,7 @@ function fixture(t: TestContext) {
     controller.removeAllListeners();
     assert.equal(dirname(directory).toLowerCase(), realpathSync.native(tmpdir()).toLowerCase());
     assert.ok(basename(directory).startsWith('pugport-swarm-fanout-'));
-    rmSync(directory, { recursive: true, force: true });
+    rmSync(directory, removeTreeOptions);
   });
   const call = async (name: string, args: Record<string, unknown>) => {
     const response = await bridge.handle('Bearer parent', {

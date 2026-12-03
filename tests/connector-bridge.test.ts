@@ -13,6 +13,7 @@ import { WorkspaceStore } from '../src/server/workspace-store.ts';
 import { codexAdapter } from '../src/server/adapters/codex.ts';
 import type { ExecuteContext, RunEvent, RunRecord, RuntimeSnapshot, RuntimeTarget } from '../src/shared/types.ts';
 import type { ConnectorCapability } from '../src/shared/connectors.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 const json = (data: unknown) => new Response(JSON.stringify(data), { headers: { 'Content-Type': 'application/json' } });
 const rpc = (name: string, args: Record<string, unknown>) => ({
@@ -123,7 +124,7 @@ async function fixture(
     assert.equal(events.listenerCount('state'), 0, 'bridge close releases its controller subscription');
     assert.ok(resolve(dir).startsWith(resolve(tmpdir()) + sep));
     assert.match(dir, /pugport-connector-bridge-/);
-    await rm(dir, { recursive: true, force: true });
+    await rm(dir, removeTreeOptions);
   });
   const effects: { url: string; body?: BodyInit | null }[] = [];
   const connectors = new ConnectorService({
@@ -406,7 +407,7 @@ test('changing connector selection starts fresh native session while unchanged s
     await controller.close();
     assert.ok(resolve(dir).startsWith(resolve(tmpdir()) + sep));
     assert.match(dir, /pugport-connector-session-/);
-    await rm(dir, { recursive: true, force: true });
+    await rm(dir, removeTreeOptions);
   });
   const target: RuntimeTarget = {
     id: 'codex-fixture',
@@ -489,7 +490,7 @@ test('real controller requires a user decision for drafts even in auto mode whil
     await controller.close();
     assert.ok(resolve(dir).startsWith(resolve(tmpdir()) + sep));
     assert.match(dir, /pugport-connector-approval-/);
-    await rm(dir, { recursive: true, force: true });
+    await rm(dir, removeTreeOptions);
   });
   const run: RunRecord = {
     id: 'synthetic-run',

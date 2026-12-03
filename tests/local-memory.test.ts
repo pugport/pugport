@@ -36,6 +36,7 @@ import { appDataEnv } from './helpers/fake-host.ts';
 import type { Conversation, ConversationMessage, Project, Workflow, RunRecord } from '../src/shared/types.ts';
 import { fixture as sessionFixture, input, finished, result } from './helpers/session-workspace.ts';
 import { codexAdapter } from '../src/server/adapters/codex.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 test('Batch C coordinator context includes the board only with its own lanes and enabled export', async (t) => {
   const f = sessionFixture(t, false);
@@ -256,7 +257,7 @@ after(() => {
   else {
     delete process.env.COMBORUNNER_MEMORY_DIR;
     assert.ok(basename(testMemoryDirectory).startsWith('comborunner-private-memory-'));
-    rmSync(testMemoryDirectory, { recursive: true, force: true });
+    rmSync(testMemoryDirectory, removeTreeOptions);
   }
 });
 
@@ -286,7 +287,7 @@ function fixture(t: TestContext) {
     assert.equal(cleanup, root);
     assert.ok(cleanup.startsWith(realpathSync.native(tmpdir()) + sep));
     assert.ok(basename(cleanup).startsWith('comborunner-local-memory-'));
-    rmSync(cleanup, { recursive: true, force: true });
+    rmSync(cleanup, removeTreeOptions);
   });
   return { root, dataDir, store, workspace, project, conversation };
 }
@@ -816,7 +817,7 @@ test('default private root uses local app data and isolates data-directory ident
       else delete process.env[key];
     }
     assert.ok(basename(local).startsWith('comborunner-root-path-'));
-    rmSync(local, { recursive: true, force: true });
+    rmSync(local, removeTreeOptions);
   }
 });
 

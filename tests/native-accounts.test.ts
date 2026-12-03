@@ -29,6 +29,7 @@ import {
   nativeAccountLoginPending,
 } from '../src/server/native-accounts.ts';
 import type { RuntimeTarget } from '../src/shared/types.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 const base: RuntimeTarget = {
   id: 'grok-native',
@@ -77,7 +78,7 @@ after(() => {
   if (originalConfig === undefined) delete process.env.CODEX_HOME;
   else process.env.CODEX_HOME = originalConfig;
   assert.ok(resolve(defaults).startsWith(resolve(tmpdir()) + sep));
-  rmSync(defaults, { recursive: true, force: true });
+  rmSync(defaults, removeTreeOptions);
 });
 const idToken = (accountId?: string, extra: Record<string, unknown> = {}) =>
   [
@@ -95,7 +96,7 @@ function directory(t: TestContext): string {
     const absolute = resolve(root);
     assert.ok(absolute.startsWith(resolve(tmpdir()) + sep));
     assert.ok(basename(absolute).startsWith('comborunner-native-accounts-'));
-    rmSync(absolute, { recursive: true, force: true });
+    rmSync(absolute, removeTreeOptions);
   });
   return realpathSync.native(root);
 }

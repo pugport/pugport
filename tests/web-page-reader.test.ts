@@ -6,6 +6,7 @@ import { test } from 'node:test';
 import type { Store } from '../src/server/store.ts';
 import { WebSearchService } from '../src/server/web-search.ts';
 import { pageTextFromHtml, readPublicPage } from '../src/server/web-page-reader.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 const publicLookup = async () => [{ address: '93.184.216.34' }];
 const html = (body: string) => new Response(body, { headers: { 'content-type': 'text/html; charset=utf-8' } });
@@ -135,7 +136,7 @@ function service(t: import('node:test').TestContext, fetchImpl: typeof fetch) {
   });
   t.after(() => {
     web.close();
-    rmSync(directory, { recursive: true, force: true });
+    rmSync(directory, removeTreeOptions);
   });
   return web;
 }

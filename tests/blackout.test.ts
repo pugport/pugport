@@ -8,6 +8,7 @@ import { createPowerState } from '../src/electron/power-state.ts';
 import type { BrowserWindow, BrowserWindowConstructorOptions, Display, screen } from 'electron';
 import { blackoutHtml, blackoutRect, createBlackout, DEFAULT_BLACKOUT_SHORTCUT } from '../src/electron/blackout.ts';
 import { createKeepAwake } from '../src/electron/keep-awake.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 const displays = [
   { id: 1, scaleFactor: 1.5, bounds: { x: 0, y: 0, width: 1707, height: 1067 } },
@@ -120,7 +121,7 @@ function fixture(t: TestContext, persistent = false) {
   const controls = [control];
   t.after(() => {
     for (const instance of controls) instance.dispose();
-    rmSync(userData, { recursive: true, force: true });
+    rmSync(userData, removeTreeOptions);
   });
   const input = (type: string, key = 'A') => {
     let prevented = false;

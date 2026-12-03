@@ -8,6 +8,7 @@ import { test } from 'node:test';
 import { MediaAnalysisManager, samplingTimes } from '../src/server/media-analysis.ts';
 import type { FrameSignature, MediaDecoder } from '../src/server/media-decoder.ts';
 import { mediaPairCheckpointKey, mediaPairVerificationVersion } from '../src/server/media-pair-checkpoint.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 const duration = 120;
 const coarseTimes = [0, 5, 9, 14, 18, 23].map((at) => samplingTimes(duration)[at]!);
@@ -61,7 +62,7 @@ async function fixture(t: { after(fn: () => Promise<void>): void }, names = ['a-
   const managers: MediaAnalysisManager[] = [];
   t.after(async () => {
     for (const manager of managers) await manager.close();
-    await rm(root, { recursive: true, force: true });
+    await rm(root, removeTreeOptions);
   });
   return {
     folder,

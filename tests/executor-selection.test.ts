@@ -15,6 +15,7 @@ import type {
   RuntimeTarget,
   Workflow,
 } from '../src/shared/types.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 const base: MessageInput = {
   content: '  请检查这个项目。\n保留这行用户原文。  ',
@@ -101,7 +102,7 @@ async function fixture(t: TestContext) {
     else process.env.COMBORUNNER_MEMORY_DIR = oldMemory;
     assert.equal(dirname(directory).toLowerCase(), realpathSync.native(tmpdir()).toLowerCase());
     assert.ok(basename(directory).startsWith('pugport-selection-test-'));
-    rmSync(directory, { recursive: true, force: true });
+    rmSync(directory, removeTreeOptions);
   });
   return {
     workspace,

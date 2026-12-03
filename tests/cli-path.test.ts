@@ -11,6 +11,7 @@ import {
 } from '../src/server/adapters/process.ts';
 import { findExecutable } from '../src/server/platform/executables.ts';
 import { currentHost } from '../src/server/platform/host.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 // Finder, the Dock and launchd start the app with PATH=/usr/bin:/bin:/usr/sbin:/sbin. npm's Codex is a
 // `#!/usr/bin/env node` script that PugPort finds in a search folder, and node lives next to it.
@@ -19,7 +20,7 @@ test(
   { skip: process.platform === 'win32' && 'Windows starts programs without a shebang', timeout: 20_000 },
   async (t) => {
     const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'pugport-cli-path-')));
-    t.after(() => rmSync(root, { recursive: true, force: true }));
+    t.after(() => rmSync(root, removeTreeOptions));
     const prefix = join(root, 'npm');
     const bin = join(prefix, 'bin');
     // An empty folder stands in for the minimal PATH, so a node in /usr/bin cannot hide the bug.
@@ -54,7 +55,7 @@ test(
   { skip: process.platform === 'win32' && 'Windows looks only on PATH', timeout: 20_000 },
   async (t) => {
     const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'pugport-cli-path-')));
-    t.after(() => rmSync(root, { recursive: true, force: true }));
+    t.after(() => rmSync(root, removeTreeOptions));
     const prefix = join(root, 'npm');
     const bin = join(prefix, 'bin');
     const empty = join(root, 'empty');

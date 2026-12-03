@@ -19,6 +19,7 @@ import {
 } from '../src/server/handoff-note.ts';
 import { handoffNoteBlock, handoffNoteIn, replaceHandoffNote } from '../src/shared/handoff-note.ts';
 import type { ConversationMessage, RunEvent, RunRecord } from '../src/shared/types.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 const at = '2026-10-11T08:00:00.000Z';
 test('only unfinished runs without output or tool evidence are empty', () => {
@@ -47,7 +48,7 @@ function temporary(t: TestContext, prefix: string) {
   const directory = realpathSync.native(mkdtempSync(join(tmpdir(), prefix)));
   t.after(() => {
     assert.ok(directory.startsWith(realpathSync.native(tmpdir()) + sep) && basename(directory).startsWith(prefix));
-    rmSync(directory, { recursive: true, force: true });
+    rmSync(directory, removeTreeOptions);
   });
   return directory;
 }

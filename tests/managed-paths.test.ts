@@ -5,6 +5,7 @@ import { dirname, join, resolve } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import type { RuntimeTarget } from '../src/shared/types.ts';
 import { repairManagedPiTarget } from '../src/server/managed-paths.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 const entry = (root: string) =>
   join(root, 'node_modules', '@earendil-works', 'pi-coding-agent', 'dist', 'bundle', 'cli.js');
@@ -13,7 +14,7 @@ function fixture(t: TestContext) {
   t.after(() => {
     assert.equal(dirname(resolve(directory)), resolve(tmpdir()));
     assert.ok(directory.split(/[\\/]/).at(-1)?.startsWith('comborunner-managed-pi-'));
-    rmSync(directory, { recursive: true, force: true });
+    rmSync(directory, removeTreeOptions);
   });
   const root = join(directory, 'ComboRunner'),
     oldRoot = join(directory, 'agent-studio'),

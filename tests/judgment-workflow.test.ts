@@ -12,6 +12,7 @@ import { claudeAdapter } from '../src/server/adapters/claude.ts';
 import { piAdapter } from '../src/server/adapters/pi.ts';
 import { RouteUnavailableError } from '../src/server/routing.ts';
 import type { ExecuteContext, MessageInput, RuntimeSnapshot, RuntimeTarget, Workflow } from '../src/shared/types.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 const baseInput: MessageInput = {
   content: 'Could you assess the two alternatives?',
@@ -77,7 +78,7 @@ function fixture(t: TestContext, options: { mode?: 'auto' | 'confirm' } = {}) {
       assert.ok(
         absolute.startsWith(resolve(tmpdir()) + sep) && basename(absolute).startsWith('comborunner-judgment-workflow-'),
       );
-      rmSync(absolute, { recursive: true, force: true });
+      rmSync(absolute, removeTreeOptions);
     }
   });
   for (const [name, value] of Object.entries(overrides))

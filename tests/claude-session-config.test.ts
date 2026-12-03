@@ -6,10 +6,11 @@ import { test } from 'node:test';
 import { claudeSessionConfig } from '../src/server/claude-session-config.ts';
 import { isolatedUserPath } from '../src/server/platform/under-test.ts';
 import type { RuntimeTarget } from '../src/shared/types.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 async function fixture(t: { after: (fn: () => Promise<void>) => void }) {
   const root = await mkdtemp(join(tmpdir(), 'claude-config-fixture-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  t.after(() => rm(root, removeTreeOptions));
   const cwd = join(root, 'project');
   const config = join(root, 'profile');
   await mkdir(cwd);

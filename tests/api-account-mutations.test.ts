@@ -6,6 +6,7 @@ import { test, type TestContext } from 'node:test';
 import { Controller } from '../src/server/controller.ts';
 import { readApiKey } from '../src/server/api-providers.ts';
 import type { RuntimeTarget } from '../src/shared/types.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 function fixture(t: TestContext) {
   const dir = mkdtempSync(join(tmpdir(), 'pugport-api-mutations-'));
@@ -20,7 +21,7 @@ function fixture(t: TestContext) {
     if (controller.store.db.isOpen) await controller.close();
     if (previous === undefined) delete process.env.COMBORUNNER_SECRETS_DIR;
     else process.env.COMBORUNNER_SECRETS_DIR = previous;
-    rmSync(dir, { recursive: true, force: true });
+    rmSync(dir, removeTreeOptions);
   });
   return { controller, dir };
 }

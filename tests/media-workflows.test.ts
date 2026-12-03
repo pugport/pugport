@@ -13,6 +13,7 @@ import {
   mountMediaWorkflowRoutes,
 } from '../src/server/media-workflows.ts';
 import { listenForFetch } from './helpers/fetch-port.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 function recipe() {
   return structuredClone(builtinMediaWorkflows[0]!.workflow);
@@ -201,7 +202,7 @@ test('preview is not installed or executable until imported; portable export lea
     await assert.rejects(store.preview({ text: JSON.stringify({ ...recipe(), shell: 'something' }) }), /不允许/);
     await assert.rejects(store.preview({ text: '{}', url: 'https://example.com/x' }), /请选择/);
   } finally {
-    await rm(directory, { recursive: true, force: true });
+    await rm(directory, removeTreeOptions);
   }
 });
 
@@ -250,7 +251,7 @@ test('HTTP routes import, save, export and remove actual recipes without an appl
       server.close((error) => (error ? reject(error) : resolve()));
       server.closeAllConnections();
     });
-    await rm(directory, { recursive: true, force: true });
+    await rm(directory, removeTreeOptions);
   }
 });
 
@@ -265,6 +266,6 @@ test('corrupt personal workflow storage is preserved without blocking builtin us
     assert.throws(() => store.save(recipe()), /修复文件/);
     assert.equal(await readFile(path, 'utf8'), '{broken');
   } finally {
-    await rm(directory, { recursive: true, force: true });
+    await rm(directory, removeTreeOptions);
   }
 });

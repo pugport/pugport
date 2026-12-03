@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import type { LayaReviewRecord, LayaSettings } from '../src/shared/laya.ts';
 import { LayaTrainingUpload } from '../src/server/laya-training-upload.ts';
 import { LayaReviewStore } from '../src/server/laya-review-store.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 const baseTime = Date.parse('2026-10-30T10:00:00.000Z');
 function record(extra: Partial<LayaReviewRecord> = {}): LayaReviewRecord {
@@ -40,7 +41,7 @@ async function fixture(t: TestContext) {
   const instances: LayaTrainingUpload[] = [];
   t.after(async () => {
     await Promise.all(instances.map((instance) => instance.stop()));
-    await rm(directory, { recursive: true, force: true });
+    await rm(directory, removeTreeOptions);
   });
   const calls: Request[] = [];
   let settings: LayaSettings = { mode: 'cloud', shareTraining: true };
@@ -458,7 +459,7 @@ test('default test fixtures never start upload timers or call the built-in Supab
     await uploader.stop();
     if (previousUrl === undefined) delete process.env.PUGPORT_SUPABASE_URL;
     else process.env.PUGPORT_SUPABASE_URL = previousUrl;
-    await rm(directory, { recursive: true, force: true });
+    await rm(directory, removeTreeOptions);
   });
   const requests = t.mock.method(globalThis, 'fetch', async () => {
     throw new Error('Unexpected default transport request');

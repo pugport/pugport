@@ -8,10 +8,11 @@ import { createAppearance } from '../src/electron/appearance.ts';
 import { presetZoom, stepZoom, zoomPresets } from '../src/shared/appearance.ts';
 import * as channels from '../src/electron/channels.ts';
 import { electronModule, fakeSession } from './helpers/electron-harness.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 test('appearance store defaults, clamps to presets, persists theme and restores before first paint', (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'pugport-appearance-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  t.after(() => rmSync(dir, removeTreeOptions));
   const nativeTheme = { themeSource: 'system' as 'system' | 'light' | 'dark' };
   let store = createAppearance(dir, nativeTheme);
   assert.deepEqual(store.get(), { zoom: 1, theme: 'system' });
@@ -46,7 +47,7 @@ test('appearance store defaults, clamps to presets, persists theme and restores 
 
 test('fake windows receive saved zoom after navigation, shortcut changes, and native theme updates', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'pugport-appearance-shell-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  t.after(() => rmSync(dir, removeTreeOptions));
   writeFileSync(join(dir, 'appearance.json'), JSON.stringify({ zoom: 1.1, theme: 'dark' }));
   let systemDark = false;
   const nativeTheme = Object.assign(new EventEmitter(), { themeSource: 'system' });
@@ -197,7 +198,7 @@ test('fake windows receive saved zoom after navigation, shortcut changes, and na
 test('the macOS app menu offers 检查更新… under PugPort; other systems leave it to the tray', async (t) => {
   for (const platform of ['darwin', 'win32'] as const) {
     const dir = mkdtempSync(join(tmpdir(), 'pugport-update-menu-'));
-    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    t.after(() => rmSync(dir, removeTreeOptions));
     let menu: any[] = [];
     let trayOptions: { checkForUpdates?: () => void } = {};
     const session = fakeSession();

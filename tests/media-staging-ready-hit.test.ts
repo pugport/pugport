@@ -5,6 +5,7 @@ import { basename, join, relative } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { test } from 'node:test';
 import { LocalMediaStagingCache } from '../src/server/media-staging.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 function deferred() {
   let resolve!: () => void;
@@ -45,7 +46,7 @@ async function fixture(t: { after(fn: () => Promise<void>): void }) {
     const resolved = await realpath(root);
     assert.equal(relative(temporary, resolved), basename(resolved));
     assert.ok(basename(resolved).startsWith('pugport-ready-hit-test-'));
-    await rm(resolved, { recursive: true, force: true });
+    await rm(resolved, removeTreeOptions);
   });
   const [a, b, c, d] = paths as [string, string, string, string];
   cache.plan([a, b, a, b, a, b, c, d, c, d]);

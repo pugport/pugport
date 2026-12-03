@@ -22,6 +22,7 @@ import {
 import { MAC_UPDATE_ROOT, isNewerVersion, type MacUpdateManifest } from '../src/shared/app-update.ts';
 import { MacUpdater } from '../src/electron/mac-updater.ts';
 import { AppUpdateCheck } from '../src/server/app-update-check.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 const mac = process.platform === 'darwin';
 const posix = process.platform !== 'win32';
@@ -218,7 +219,7 @@ test('a download must match the declared size and SHA-256', async () => {
     // An existing file is never overwritten.
     await assert.rejects(() => downloadMacUpdate(ok, path.join(dir, 'ok.zip'), { fetch: serve({ [ok.url]: data }) }));
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, removeTreeOptions);
   }
 });
 
@@ -266,7 +267,7 @@ test('the archive must hold exactly PugPort.app with the manifest version and a 
       }
     }
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, removeTreeOptions);
   }
 });
 
@@ -314,7 +315,7 @@ test('real ditto, plutil and codesign accept a signed bundle and refuse a modifi
       unpackMacUpdate(path.join(dir, 'renamed.zip'), path.join(dir, 'renamed-out'), '0.0.35'),
     );
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, removeTreeOptions);
   }
 });
 
@@ -343,7 +344,7 @@ test('one-click install needs the packaged app in a writable folder', { skip: !p
       fs.chmodSync(app, 0o755);
     }
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, removeTreeOptions);
   }
 });
 
@@ -407,7 +408,7 @@ test('the installer waits for the app, swaps the bundle, cleans up and opens the
     );
     assert.match(result.log, /update: installed\n.*PugPort\.app\n$/);
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, removeTreeOptions);
   }
 });
 
@@ -442,7 +443,7 @@ test(
       assert.deepEqual(fs.readdirSync(apps), ['PugPort.app']);
     } finally {
       fs.chmodSync(path.join(dir, 'Applications'), 0o755);
-      fs.rmSync(dir, { recursive: true, force: true });
+      fs.rmSync(dir, removeTreeOptions);
     }
   },
 );
@@ -501,7 +502,7 @@ test('the updater downloads, verifies and installs only after the normal quit go
       env: {},
     });
   } finally {
-    fs.rmSync(f.dir, { recursive: true, force: true });
+    fs.rmSync(f.dir, removeTreeOptions);
   }
 });
 
@@ -526,7 +527,7 @@ test('a cancelled quit keeps the update ready and starts no installer', async ()
     });
     assert.equal(fs.existsSync(staging), false);
   } finally {
-    fs.rmSync(f.dir, { recursive: true, force: true });
+    fs.rmSync(f.dir, removeTreeOptions);
   }
 });
 
@@ -548,7 +549,7 @@ test('the updater refuses without a writable packaged app, a wrong checksum or a
       assert.equal(f.launched.length, 0);
     }
   } finally {
-    for (const f of [unwritable, checksum, version]) fs.rmSync(f.dir, { recursive: true, force: true });
+    for (const f of [unwritable, checksum, version]) fs.rmSync(f.dir, removeTreeOptions);
   }
 });
 

@@ -6,6 +6,7 @@ import test, { type TestContext } from 'node:test';
 import { LayaRuntime } from '../src/server/laya-runtime.ts';
 import type { LayaSettings, LayaState } from '../src/shared/laya.ts';
 import { sanitizeLayaCloudValue } from '../src/server/laya-cloud-privacy.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 const VERSION = 'pugport-laya-v4';
 const SHA = '4445f9401b321a94ebc3614d231847dc08beaa0c9ccc3fded8dc39f90e8bb4b9';
@@ -441,7 +442,7 @@ async function fixture(t: TestContext, config: Record<string, unknown> = {}, ena
     const pids = await readFile(join(checkpoint, 'pids'), 'utf8').catch(() => '');
     for (const pid of pids.trim().split('\n').filter(Boolean).map(Number))
       assert.equal(alive(pid), false, `worker ${pid} leaked`);
-    await rm(root, { recursive: true, force: true });
+    await rm(root, removeTreeOptions);
   });
   const pids = async () => (await readFile(join(checkpoint, 'pids'), 'utf8')).trim().split('\n').map(Number);
   return {

@@ -16,6 +16,7 @@ import type {
   RuntimeSnapshot,
   RuntimeTarget,
 } from '../src/shared/types.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -117,7 +118,7 @@ function fixture(t: TestContext) {
         else process.env[key] = value;
       assert.equal(dirname(directory).toLowerCase(), realpathSync.native(tmpdir()).toLowerCase());
       assert.ok(basename(directory).startsWith('pugport-quota-handoff-'));
-      rmSync(directory, { recursive: true, force: true });
+      rmSync(directory, removeTreeOptions);
     }
   });
   const input: RunInput = {

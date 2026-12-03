@@ -9,6 +9,7 @@ import { Inbox } from '../src/server/inbox.ts';
 import { deleteAccountHome } from '../src/server/account-home.ts';
 import { recyclablePaths } from '../src/server/recycle-bin.ts';
 import type { RunRecord, RuntimeTarget } from '../src/shared/types.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 function fixture(t: TestContext, retiredGemini = false, seedSavedData?: (store: Store) => void) {
   const directory = realpathSync.native(mkdtempSync(join(tmpdir(), 'pugport-account-removal-')));
@@ -117,7 +118,7 @@ function fixture(t: TestContext, retiredGemini = false, seedSavedData?: (store: 
         else process.env[key] = value;
       assert.equal(dirname(directory).toLowerCase(), realpathSync.native(tmpdir()).toLowerCase());
       assert.ok(basename(directory).startsWith('pugport-account-removal-'));
-      rmSync(directory, { recursive: true, force: true });
+      rmSync(directory, removeTreeOptions);
     }
   });
   return { controller, native, expired, recycled, data, home, directory };
@@ -324,7 +325,7 @@ test('clearing an account for good deletes its own login folder and what PugPort
 
 test('permanent deletion only ever touches a folder directly inside the accounts directory', async (t) => {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'pugport-account-home-')));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmSync(root, removeTreeOptions));
   const accounts = join(root, 'accounts');
   const inside = join(accounts, 'a');
   const nested = join(accounts, 'a', 'deeper');

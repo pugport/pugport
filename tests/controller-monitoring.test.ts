@@ -9,6 +9,7 @@ import { TaskJudge } from '../src/server/task-judgment.ts';
 import { grokAdapter } from '../src/server/adapters/grok.ts';
 import { codexAdapter } from '../src/server/adapters/codex.ts';
 import type { RunRecord, RuntimeSnapshot, RuntimeTarget } from '../src/shared/types.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 const sleep = (ms: number) => new Promise<void>((done) => setTimeout(done, ms));
 async function until(predicate: () => boolean) {
@@ -163,7 +164,7 @@ function fixture(
         resolve(directory).startsWith(resolve(tmpdir()) + sep) &&
           basename(directory).startsWith('comborunner-login-monitor-'),
       );
-      rmSync(directory, { recursive: true, force: true });
+      rmSync(directory, removeTreeOptions);
     }
   });
   return {

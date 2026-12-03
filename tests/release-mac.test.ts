@@ -24,6 +24,7 @@ import {
   uploadRelease,
   verifyManifestSignature,
 } from '../scripts/release-mac.mjs';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 // A throwaway key pair; the real signing key never enters tests.
 const keys = generateKeyPairSync('ed25519');
@@ -76,7 +77,7 @@ test('loadSigningKey rejects keys that do not pair with the shipped public key',
     assert.throws(() => loadSigningKey(path), /does not match/);
     assert.throws(() => loadSigningKey(join(directory, 'missing.pem')), /not found/);
   } finally {
-    rmSync(directory, { recursive: true, force: true });
+    rmSync(directory, removeTreeOptions);
   }
 });
 
@@ -155,7 +156,7 @@ test('upload puts the archive, then the signature, then the manifest, with the r
     assert.ok(fetched.every((url) => url.startsWith('https://download.pugport.com/mac/arm64/')));
     assert.equal(fetched.length, 3);
   } finally {
-    rmSync(directory, { recursive: true, force: true });
+    rmSync(directory, removeTreeOptions);
   }
 });
 
@@ -200,7 +201,7 @@ test('the public read-back must match: a corrupted archive or stale manifest fai
     const stale = manifestBytes({ version: '1.2.2', arch: 'arm64', ...archive, releasedAt });
     await assert.rejects(uploadRelease({ ...base, download: serve({ 'latest.json': stale }) }), /differs/);
   } finally {
-    rmSync(directory, { recursive: true, force: true });
+    rmSync(directory, removeTreeOptions);
   }
 });
 

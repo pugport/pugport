@@ -11,6 +11,7 @@ import { LocalMemoryScheduler } from '../src/server/local-memory-scheduler.ts';
 import { memoryConversationPaths } from '../src/server/local-memory.ts';
 import type { Conversation, Project } from '../src/shared/types.ts';
 import { listenForFetch } from './helpers/fetch-port.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 test(
   'an export queued before removal cannot recreate the removed project private directory',
@@ -46,7 +47,7 @@ test(
       db.close();
       assert.equal(dirname(root).toLowerCase(), realpathSync.native(tmpdir()).toLowerCase());
       assert.ok(basename(root).startsWith('comborunner-worker-removed-'));
-      rmSync(root, { recursive: true, force: true });
+      rmSync(root, removeTreeOptions);
     });
     const result = await scheduler.flush(project.id);
     assert.ok(result.warnings.length > 0);
@@ -101,7 +102,7 @@ test(
       assert.ok(
         root.startsWith(realpathSync.native(tmpdir()) + sep) && basename(root).startsWith('comborunner-worker-test-'),
       );
-      rmSync(root, { recursive: true, force: true });
+      rmSync(root, removeTreeOptions);
     });
     const address = server.address();
     assert.ok(address && typeof address !== 'string');

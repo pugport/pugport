@@ -27,6 +27,7 @@ import { createNativeAccount, launchAccountLogin } from '../src/server/native-ac
 import { deleteAccountHome, recycleAccountHome } from '../src/server/account-home.ts';
 import { captureTarget } from '../src/server/adapters/process.ts';
 import type { RuntimeTarget } from '../src/shared/types.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 function fixture(t: TestContext, provider: 'claude' | 'codex' = 'claude') {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'pugport-shared-config-')));
@@ -42,7 +43,7 @@ function fixture(t: TestContext, provider: 'claude' | 'codex' = 'claude') {
     }
     assert.ok(resolve(root).startsWith(realpathSync.native(tmpdir()) + sep));
     assert.ok(root.includes('pugport-shared-config-'));
-    rmSync(root, { recursive: true, force: true });
+    rmSync(root, removeTreeOptions);
   });
   const base: RuntimeTarget = {
     id: `${provider}-native`,
