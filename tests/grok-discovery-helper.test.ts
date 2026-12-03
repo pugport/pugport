@@ -212,9 +212,13 @@ test(
   'discovery timeout reaps metadata CLI processes and cannot launch a late quota probe',
   { timeout: 24 * LAUNCH_MS },
   async (t) => {
-    // The budget also pays for starting the helper. A slow launch can spend a short one before either metadata CLI
-    // starts, which proves nothing about reaping them, so such a run is repeated with twice the budget.
-    for (let timeoutMs = 6000; ; timeoutMs *= 2) {
+    // The budget also pays for starting the helper. A slow launch can spend it before either metadata CLI starts,
+    // which proves nothing about reaping them, so such a run is repeated until the test's own time limit.
+    // The budget must stay below the Grok adapter's 10 s `--version` capture timeout (src/server/adapters/grok.ts):
+    // past it the hanging version CLI times out inside the helper first, discovery returns an error snapshot and
+    // the call resolves instead of rejecting. A slow launch comes and goes, so retries add a little time, not more.
+    const VERSION_CAPTURE_MS = 10_000;
+    for (let timeoutMs = 6000; ; timeoutMs = Math.min(timeoutMs + 3000, VERSION_CAPTURE_MS - 1000)) {
       assert.equal(t.signal.aborted, false, 'metadata CLIs never started within a discovery budget');
       const f = await fixture({ hang: 'metadata' });
       try {
