@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -652,7 +652,10 @@ test('one bad call on the launcher thread fails only that call, and the thread k
 // 'close' then waits for the unrelated long-lived child that inherited its output. The creation lock (spawn-lock.ts)
 // keeps one creation at a time across the threads and the calling thread's own direct launches.
 const LONG_CHILD_MS = 60_000;
-const CLOSE_BOUND_MS = 3_000;
+// With the lock a short child closes within ~1 ms of its exit; without it, ~0.9 s after (held by a long child).
+const CLOSE_BOUND_MS = 500;
+// The backend's thread goes first, so it waits for the one creation in flight (~0.7 s measured), never a queue.
+const MAIN_WAIT_BOUND_MS = 3_000;
 const WAVE_WAIT_MS = 15_000;
 
 function concurrentCreationProbe(serialized: boolean) {
@@ -711,8 +714,10 @@ test(
     const closeMs = result.closeMs as number[];
     // The time the backend's thread spent waiting for the lock while the launcher threads were creating processes.
     const waits = result.mainThreadWaits as { count: number; totalMs: number; longestMs: number };
-    // A lost holder is the only way to wait STALE_MS; one creation is far shorter.
-    assert.ok(waits.longestMs < 10_000, `backend thread waited ${waits.longestMs} ms for the creation lock`);
+    assert.ok(
+      waits.longestMs < MAIN_WAIT_BOUND_MS,
+      `backend thread waited ${waits.longestMs} ms for the creation lock`,
+    );
     t.diagnostic(JSON.stringify(result));
     assert.equal(closeMs.length, 12);
     assert.deepEqual(
@@ -720,6 +725,23 @@ test(
       [],
       `short children closed after ${JSON.stringify(closeMs)} ms`,
     );
-    assert.ok((result.syncMs as number) < CLOSE_BOUND_MS, `synchronous launch took ${result.syncMs} ms`);
+    assert.ok((result.syncMs as number) < MAIN_WAIT_BOUND_MS, `synchronous launch took ${result.syncMs} ms`);
   },
 );
+
+// The same race with any other creation in the backend: every module that creates a process with node:child_process
+// itself (not through test-process.ts or the relay, which take the lock) must take the creation lock, and every thread
+// that launches helpers must be given it.
+test('every process creation in the backend takes the creation lock', () => {
+  const root = fileURLToPath(new URL('../src/server/', import.meta.url));
+  const files = (readdirSync(root, { recursive: true }) as string[]).filter((file) => /\.ts$/.test(file));
+  const unlocked = files.filter((file) => {
+    const source = readFileSync(join(root, file), 'utf8');
+    const creates = /^import\s+(?!type\b)[^;]*from\s+['"](?:node:)?child_process['"]/m.test(source);
+    return creates && !/withSpawnLock\(/.test(source);
+  });
+  assert.deepEqual(unlocked, []);
+  const discovery = readFileSync(join(root, 'native-discovery-client.ts'), 'utf8');
+  assert.match(discovery, /spawnLock/);
+  assert.match(readFileSync(join(root, 'native-discovery-worker.ts'), 'utf8'), /useSpawnLock\(/);
+});

@@ -1,6 +1,7 @@
 import * as os from 'node:os';
 import { readFile, statfs } from 'node:fs/promises';
 import { execFile } from 'node:child_process';
+import { withSpawnLock } from '../platform/spawn-lock.ts';
 import { promisify } from 'node:util';
 import { readHardware as platformHardware } from '../platform/hardware.ts';
 import { availableMemory } from '../platform/system-stats.ts';
@@ -14,7 +15,8 @@ const defaults = {
   platform: os.platform(),
   readFile: (path: string) => readFile(path, 'utf8'),
   execFile: async (file: string, args: string[], options: { timeout: number; windowsHide: boolean }) =>
-    (await promisify(execFile)(file, args, options)).stdout,
+    // One creation at a time with the launcher threads (spawn-lock.ts).
+    (await withSpawnLock(() => promisify(execFile)(file, args, options))).stdout,
   statfs: (path: string) => statfs(path),
   type: os.type,
   release: os.release,

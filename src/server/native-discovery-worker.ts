@@ -1,7 +1,11 @@
-import { parentPort } from 'node:worker_threads';
+import { parentPort, workerData } from 'node:worker_threads';
 import type { RuntimeTarget } from '../shared/types.ts';
 import { shutdownOwnedProcesses } from './adapters/process.ts';
 import { launchNativeDiscoveryHelper, type NativeDiscoveryRequest } from './native-discovery-client.ts';
+import { useSpawnLock } from './platform/spawn-lock.ts';
+
+// Its helpers are created under the backend's creation lock, as the launcher threads' are (spawn-lock.ts).
+useSpawnLock((workerData as { spawnLock?: SharedArrayBuffer } | undefined)?.spawnLock);
 
 // The thread that launches discovery helpers, so creating those processes never holds the backend's event loop.
 type Request = { id: string; target: RuntimeTarget; options: NativeDiscoveryRequest } | { type: 'shutdown' };

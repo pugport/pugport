@@ -1,4 +1,5 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { withSpawnLock } from './platform/spawn-lock.ts';
 import { randomUUID } from 'node:crypto';
 import { existsSync, statSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
@@ -487,7 +488,10 @@ export class LayaRuntime {
       // A Windows venv launcher owns the real Python child; preserve that tree until taskkill runs.
       const tree = windowsTreeKill(child.pid);
       try {
-        const killer = spawn(tree.file, tree.args, { windowsHide: true, shell: false, stdio: 'ignore' });
+        // One creation at a time with the launcher threads (spawn-lock.ts).
+        const killer = withSpawnLock(() =>
+          spawn(tree.file, tree.args, { windowsHide: true, shell: false, stdio: 'ignore' }),
+        );
         await new Promise<void>((resolve) => {
           const done = () => {
             clearTimeout(timer);
@@ -532,24 +536,27 @@ export class LayaRuntime {
   private start(python: string, checkpoint: string, workerPath: string): void {
     let child: ChildProcessWithoutNullStreams;
     try {
-      child = spawn(python, [workerPath, '--checkpoint', checkpoint], {
-        cwd: this.options.root,
-        windowsHide: true,
-        stdio: ['pipe', 'pipe', 'pipe'],
-        env: {
-          ...process.env,
-          PYTHONUNBUFFERED: '1',
-          PYTHONUTF8: '1',
-          PYTHONDONTWRITEBYTECODE: '1',
-          HF_HUB_OFFLINE: '1',
-          TRANSFORMERS_OFFLINE: '1',
-          HF_HUB_DISABLE_TELEMETRY: '1',
-          TOKENIZERS_PARALLELISM: 'false',
-          OMP_NUM_THREADS: '2',
-          MKL_NUM_THREADS: '2',
-          USE_TF: '0',
-        },
-      });
+      // One creation at a time with the launcher threads (spawn-lock.ts).
+      child = withSpawnLock(() =>
+        spawn(python, [workerPath, '--checkpoint', checkpoint], {
+          cwd: this.options.root,
+          windowsHide: true,
+          stdio: ['pipe', 'pipe', 'pipe'],
+          env: {
+            ...process.env,
+            PYTHONUNBUFFERED: '1',
+            PYTHONUTF8: '1',
+            PYTHONDONTWRITEBYTECODE: '1',
+            HF_HUB_OFFLINE: '1',
+            TRANSFORMERS_OFFLINE: '1',
+            HF_HUB_DISABLE_TELEMETRY: '1',
+            TOKENIZERS_PARALLELISM: 'false',
+            OMP_NUM_THREADS: '2',
+            MKL_NUM_THREADS: '2',
+            USE_TF: '0',
+          },
+        }),
+      );
     } catch {
       this.fail('worker_start_failed');
       return;
