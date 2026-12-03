@@ -76,13 +76,31 @@ export async function deleteRetainedEtl(metadata?: ExecutionMetadata) {
   }
 }
 
+/** The requested denials.json, or the denials.<id>.json that MXC SDK 1.1.0 writes in its place (one per
+ * sandboxed process). The .verbose.json written beside it carries no denial rows. */
+const reportName = /^denials(?:\.[^.]+)?\.json$/i;
+const reportBytes = 32 * 1024 * 1024;
+
 export async function readLearningReport(directory: string, provider: LearningProvider): Promise<LearningResult> {
   try {
-    const file = join(directory, 'denials.json');
-    const info = await lstat(file);
-    if (!info.isFile() || info.isSymbolicLink() || info.size > 32 * 1024 * 1024)
-      throw new Error('invalid-sandbox-report');
-    const report = parseLearningReport(JSON.parse(await readFile(file, 'utf8')));
+    const files = (await readdir(directory))
+      .filter((name) => reportName.test(name) && !/\.verbose\.json$/i.test(name))
+      .sort();
+    if (!files.length) throw new Error('missing-sandbox-report');
+    const denials: unknown[] = [];
+    let truncated = false;
+    let bytes = 0;
+    for (const name of files) {
+      const file = join(directory, name);
+      const info = await lstat(file);
+      bytes += info.size;
+      if (!info.isFile() || info.isSymbolicLink() || bytes > reportBytes) throw new Error('invalid-sandbox-report');
+      const document = JSON.parse(await readFile(file, 'utf8'));
+      if (Array.isArray(document?.denials)) denials.push(...document.denials);
+      const summary = document?.summary;
+      truncated ||= summary?.deniedResourcesTruncated === true || summary?.truncated === true;
+    }
+    const report = parseLearningReport({ denials, summary: { truncated } });
     return { provider, observedAt: new Date().toISOString(), ...report, groups: groupLearningEntries(report.entries) };
   } finally {
     // Also clean traces left next to a report after an interrupted native finalisation.

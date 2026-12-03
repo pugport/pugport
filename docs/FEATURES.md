@@ -39,7 +39,7 @@ The full feature list behind the [README](../README.md) highlights and the [User
 - **Tailscale device nodes and file transfer.** Pair Linux and macOS headless nodes (`pugport node`) over Tailscale or SSH tunnel, call them with `@@` and `@@@`, and send or receive files up to 16 files / 2 GiB each / 4 GiB total.
 - **Pinned messages and conversation branches.** Pin messages to the top of a chat with live task status or manual follow-up tracking, and fork or edit from any message into a new branch.
 - **System tray, Quick Chat, keep-awake and Blackout.** Check usage in the tray, open Quick Chat with `Ctrl+Alt+Space`, use the manual or task-based keep-awake controls, and use **Black out now** or `Ctrl+Alt+B` to cover every display until a key is pressed.
-- **Sandbox settings.** The bundled MXC SDK 1.0.0 cannot run Learning mode. A turn with web search results uses the CLI sandbox instead of a trusted project’s full access.
+- **Sandbox settings.** Learning mode records sandbox denials with the bundled MXC SDK 1.1.0 (1.0.0 crashed while recording them). A turn with web search results uses the CLI sandbox instead of a trusted project’s full access.
 
 ## Routing and executors
 
