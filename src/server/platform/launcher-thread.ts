@@ -3,35 +3,58 @@ import { constants } from 'node:os';
 import { join } from 'node:path';
 import { finished, Readable, Writable } from 'node:stream';
 import { SHARE_ENV, Worker } from 'node:worker_threads';
-import type { ChildProcessWithoutNullStreams, SpawnOptions } from 'node:child_process';
-import { guardLaunchArguments, spawnSync } from './test-process.ts';
+import type { ChildProcess, ChildProcessWithoutNullStreams, SpawnOptions } from 'node:child_process';
+import { guardLaunchArguments, routeLaunches, spawnSync, type LaunchRouter } from './test-process.ts';
 import { currentHost, type Host } from './host.ts';
 import { createLaunchRelay } from './launcher-relay.ts';
 
 /**
  * Windows: creating a process holds the calling thread until CreateProcess returns. With real-time virus scanning that
  * is about 0.7 s for one CLI on a scanned PC and several seconds on a loaded runner, and on the backend's thread it
- * stalled every HTTP and SSE request for that long at each task start. Once the backend turns this on, adapters' CLI
- * launches are created on launcher threads instead, one process per thread, so creating one CLI never holds the output,
- * input or stop of another (see Lane). The process is still this process's child (same process tree, same
- * taskkill /t), and its pipes are relayed to an object with the ChildProcess surface the adapters use.
+ * stalled every HTTP and SSE request for that long at each task start. Once the backend turns this on, every
+ * asynchronous launch made through test-process.ts (spawn, execFile and fork: the adapters' CLIs, the sandbox helper,
+ * git, gh, PowerShell, media decoders and the rest) is created on a launcher thread instead, one process per thread, so
+ * creating one process never holds the output, input or stop of another (see Lane). The process is still this
+ * process's child (same process tree, same taskkill /t), and its pipes, IPC channel and execFile result are relayed to
+ * an object with the ChildProcess surface the callers use.
  * macOS and Linux keep launching on the calling thread: there the launch returns in milliseconds.
  */
 
 type Output = 'stdout' | 'stderr';
+type StdioKind = 'pipe' | 'ignore' | 'inherit';
 export type LaunchError = {
   name?: string;
   message: string;
-  code?: string;
+  code?: string | number;
   errno?: number;
   syscall?: string;
   path?: string;
   spawnargs?: string[];
+  killed?: boolean;
+  signal?: NodeJS.Signals | null;
+  cmd?: string;
+  cause?: unknown;
 };
 export type LaunchRequest = {
+  /** child_process.spawn (the default), execFile (output buffered on the launcher thread) or fork (with IPC). */
+  kind?: 'spawn' | 'execFile' | 'fork';
+  /** For fork, the module path. */
   command: string;
   args: string[];
-  options: Pick<SpawnOptions, 'cwd' | 'env' | 'windowsHide' | 'windowsVerbatimArguments' | 'detached'>;
+  /** Standard input, output and error; three pipes when left out. A fork adds its IPC channel after them. */
+  stdio?: [StdioKind, StdioKind, StdioKind];
+  options: Pick<
+    SpawnOptions,
+    'cwd' | 'env' | 'windowsHide' | 'windowsVerbatimArguments' | 'detached' | 'timeout' | 'killSignal'
+  > & {
+    encoding?: BufferEncoding | 'buffer' | null;
+    maxBuffer?: number;
+    execPath?: string;
+    execArgv?: string[];
+    serialization?: 'json';
+  };
+  /** The caller passed an AbortSignal. It stays on the calling thread; its abort is relayed. */
+  signal?: { aborted: boolean; reason?: unknown };
 };
 export type HostMessage =
   | ({ op: 'spawn'; id: number } & LaunchRequest)
@@ -40,27 +63,49 @@ export type HostMessage =
   | { op: 'destroy-stdin'; id: number }
   | { op: 'kill'; id: number; signal: NodeJS.Signals | number }
   | { op: 'flow'; id: number; stream: Output; paused: boolean }
-  | { op: 'discard'; id: number; stream: Output };
+  | { op: 'discard'; id: number; stream: Output }
+  | { op: 'watch'; id: number; stream: Output }
+  | { op: 'abort'; id: number; reason?: unknown }
+  | { op: 'send'; id: number; seq: number; json: string }
+  | { op: 'disconnect'; id: number };
+export type Captured = string | Uint8Array;
 export type WorkerMessage =
   | { ev: 'spawn'; id: number; pid: number }
   | { ev: 'error'; id: number; error: LaunchError; exitCode?: number | null; thrown?: boolean }
-  | { ev: 'data'; id: number; stream: Output; chunk: Uint8Array }
+  | { ev: 'data'; id: number; stream: Output; chunk: Captured }
   | { ev: 'eof'; id: number; stream: Output }
-  | { ev: 'ack'; id: number; seq: number; error?: LaunchError }
+  | { ev: 'ack'; id: number; seq: number; error?: LaunchError; closed?: boolean }
   | { ev: 'stdin-error'; id: number; error: LaunchError }
-  | { ev: 'exit'; id: number; code: number | null; signal: NodeJS.Signals | null }
+  | { ev: 'message'; id: number; value: unknown }
+  | { ev: 'disconnect'; id: number }
+  | { ev: 'result'; id: number; error?: LaunchError; stdout: Captured; stderr: Captured; killed: boolean }
+  | { ev: 'exit'; id: number; code: number | null; signal: NodeJS.Signals | null; killed: boolean }
   | { ev: 'close'; id: number; code: number | null; signal: NodeJS.Signals | null };
 
+type ExecFileCallback = (error: Error | null, stdout: string | Buffer, stderr: string | Buffer) => void;
+
+const ERROR_FIELDS = ['code', 'errno', 'syscall', 'path', 'spawnargs', 'killed', 'signal', 'cmd'] as const;
+
+/** Rebuilds an error sent from the other thread: the same class (Error, RangeError, TypeError), message and fields. */
 function revive(value: LaunchError): Error {
-  const error = new Error(value.message);
-  if (value.name && value.name !== 'Error') error.name = value.name;
-  for (const key of ['code', 'errno', 'syscall', 'path', 'spawnargs'] as const)
-    if (value[key] !== undefined) Object.assign(error, { [key]: value[key] });
+  const Kind = value.name === 'RangeError' ? RangeError : value.name === 'TypeError' ? TypeError : Error;
+  const error = 'cause' in value ? new Kind(value.message, { cause: value.cause }) : new Kind(value.message);
+  if (value.name && value.name !== Kind.name) error.name = value.name;
+  for (const key of ERROR_FIELDS) if (value[key] !== undefined) Object.assign(error, { [key]: value[key] });
   return error;
 }
 
 function closedPipe(): Error {
   return Object.assign(new Error('runtime-process-closed'), { code: 'EPIPE' });
+}
+
+/** A value that can be copied to the other thread, or undefined. */
+function cloneable(value: unknown): unknown {
+  try {
+    return structuredClone(value);
+  } catch {
+    return undefined;
+  }
 }
 
 /** As ChildProcess.kill does on the caller's thread: an unknown signal throws there, before anything is sent. */
@@ -93,19 +138,25 @@ function stopOrphan(pid: number) {
   }
 }
 
-/** The piped ChildProcess surface adapters use, for a process created on the launcher thread. */
+/** execFile's encoding rule: a known text encoding decodes the output, anything else (or 'buffer') keeps bytes. */
+function textEncoding(request: LaunchRequest): BufferEncoding | undefined {
+  const encoding = request.kind === 'execFile' ? (request.options.encoding ?? 'utf8') : undefined;
+  return encoding && encoding !== 'buffer' && Buffer.isEncoding(encoding) ? encoding : undefined;
+}
+
+/** The ChildProcess surface callers use, for a process created on the launcher thread. */
 export class ThreadChildProcess extends EventEmitter {
   pid: number | undefined;
-  readonly stdin: Writable;
-  readonly stdout: Readable;
-  readonly stderr: Readable;
-  readonly stdio: [Writable, Readable, Readable];
+  readonly stdin: Writable | null;
+  readonly stdout: Readable | null;
+  readonly stderr: Readable | null;
+  readonly stdio: (Writable | Readable | null)[];
   readonly spawnfile: string;
   readonly spawnargs: string[];
   exitCode: number | null = null;
   signalCode: NodeJS.Signals | null = null;
   killed = false;
-  readonly connected = false;
+  connected: boolean;
   /** Settles once the launcher thread has created the process or failed to. */
   readonly launched: Promise<void>;
   #settle!: () => void;
@@ -116,37 +167,68 @@ export class ThreadChildProcess extends EventEmitter {
   #failed = false;
   #closing = false;
   #refed = true;
+  #encoding: BufferEncoding | undefined;
+  #callback: ExecFileCallback | undefined;
+  #relayed: boolean;
+  #unsignal = () => {};
 
   constructor(
     private host: LauncherHost,
     readonly id: number,
     request: LaunchRequest,
+    callback?: ExecFileCallback,
   ) {
     super();
-    this.spawnfile = request.command;
-    this.spawnargs = [request.command, ...request.args];
+    const kind = request.kind ?? 'spawn';
+    const stdio = request.stdio ?? ['pipe', 'pipe', 'pipe'];
+    if (kind === 'fork') {
+      const execPath = request.options.execPath ?? process.execPath;
+      this.spawnfile = execPath;
+      this.spawnargs = [execPath, ...(request.options.execArgv ?? []), request.command, ...request.args];
+    } else {
+      this.spawnfile = request.command;
+      this.spawnargs = [request.command, ...request.args];
+    }
+    this.connected = kind === 'fork';
+    this.#relayed = kind === 'fork' || stdio.includes('pipe');
+    this.#encoding = textEncoding(request);
+    this.#callback = callback;
+    // As execFile's own handler does: an 'error' on its child goes to the callback, never to the process.
+    if (kind === 'execFile') this.on('error', () => {});
     this.launched = new Promise((resolve) => (this.#settle = resolve));
     const self = this;
-    this.stdin = new Writable({
-      write(chunk: Buffer, _encoding, callback) {
-        self.#call({ op: 'write', id, seq: 0, chunk: new Uint8Array(chunk) }, callback);
-      },
-      writev(chunks, callback) {
-        self.#call(
-          { op: 'write', id, seq: 0, chunk: new Uint8Array(Buffer.concat(chunks.map(({ chunk }) => chunk as Buffer))) },
-          callback,
-        );
-      },
-      final(callback) {
-        self.#call({ op: 'end', id, seq: 0 }, callback);
-      },
-      destroy(error, callback) {
-        host.post({ op: 'destroy-stdin', id });
-        callback(error);
-      },
-    });
-    const output = (stream: Output) =>
-      new Readable({
+    this.stdin =
+      stdio[0] === 'pipe'
+        ? new Writable({
+            write(chunk: Buffer, _encoding, callback) {
+              self.#call({ op: 'write', id, seq: 0, chunk: new Uint8Array(chunk) }, callback);
+            },
+            writev(chunks, callback) {
+              self.#call(
+                {
+                  op: 'write',
+                  id,
+                  seq: 0,
+                  chunk: new Uint8Array(Buffer.concat(chunks.map(({ chunk }) => chunk as Buffer))),
+                },
+                callback,
+              );
+            },
+            final(callback) {
+              self.#call({ op: 'end', id, seq: 0 }, callback);
+            },
+            destroy(error, callback) {
+              host.post({ op: 'destroy-stdin', id });
+              callback(error);
+            },
+          })
+        : null;
+    const output = (stream: Output, index: 1 | 2) => {
+      if (stdio[index] !== 'pipe') {
+        this.#ended[stream] = true;
+        return null;
+      }
+      const readable = new Readable({
         read: () => {
           if (!this.#paused[stream]) return;
           this.#paused[stream] = false;
@@ -157,9 +239,22 @@ export class ThreadChildProcess extends EventEmitter {
           callback(error);
         },
       });
-    this.stdout = output('stdout');
-    this.stderr = output('stderr');
-    this.stdio = [this.stdin, this.stdout, this.stderr];
+      if (this.#encoding) readable.setEncoding(this.#encoding);
+      if (kind === 'execFile') {
+        // execFile reads the output itself, on the launcher thread: it comes here too only once someone listens.
+        let watched = false;
+        readable.on('newListener', (event: string) => {
+          if (watched || (event !== 'data' && event !== 'readable')) return;
+          watched = true;
+          host.post({ op: 'watch', id, stream });
+        });
+      }
+      return readable;
+    };
+    this.stdout = output('stdout', 1);
+    this.stderr = output('stderr', 2);
+    this.stdio =
+      kind === 'fork' ? [this.stdin, this.stdout, this.stderr, null] : [this.stdin, this.stdout, this.stderr];
   }
 
   #call(message: Extract<HostMessage, { seq: number }>, callback: (error?: Error | null) => void) {
@@ -174,14 +269,38 @@ export class ThreadChildProcess extends EventEmitter {
     callback(closedPipe());
   }
 
+  /** The caller's AbortSignal stays here; its abort is sent to the thread, where the launch's own signal aborts. */
+  watchSignal(signal: AbortSignal) {
+    if (signal.aborted) return;
+    const abort = () => this.host.post({ op: 'abort', id: this.id, reason: cloneable(signal.reason) });
+    signal.addEventListener('abort', abort, { once: true });
+    this.#unsignal = () => signal.removeEventListener('abort', abort);
+  }
+
+  #outputs(): Readable[] {
+    return [this.stdout, this.stderr].filter((stream): stream is Readable => stream !== null);
+  }
+
   /** As Node's ChildProcess does when the process ends: stdin goes now, and unread output is resumed after the event. */
   #exited(emit: () => void) {
-    this.stdin.destroy();
+    this.stdin?.destroy();
     emit();
     // Nobody listens to that output, so 'close' still comes.
     process.nextTick(() => {
-      for (const stream of [this.stdout, this.stderr]) if (stream.readableFlowing === null) stream.resume();
+      for (const stream of this.#outputs()) if (stream.readableFlowing === null) stream.resume();
     });
+  }
+
+  #answer(error: Error | null, stdout: Captured, stderr: Captured) {
+    const callback = this.#callback;
+    this.#callback = undefined;
+    const value = (captured: Captured) =>
+      typeof captured === 'string' ? captured : Buffer.from(captured.buffer, captured.byteOffset, captured.byteLength);
+    callback?.(error, value(stdout), value(stderr));
+  }
+
+  #empty(): Captured {
+    return this.#encoding ? '' : new Uint8Array(0);
   }
 
   receive(message: WorkerMessage) {
@@ -191,38 +310,62 @@ export class ThreadChildProcess extends EventEmitter {
         this.#settle();
         this.emit('spawn');
         return;
-      case 'error':
+      case 'error': {
         if (this.pid === undefined) this.#failed = true;
         if (message.exitCode !== undefined && this.exitCode === null) this.exitCode = message.exitCode;
         this.#settle();
-        this.emit('error', revive(message.error));
-        // The call itself threw on the launcher thread: there is no process and no further event.
+        const error = revive(message.error);
+        // The call itself threw on the launcher thread: execFile never got to answer.
+        if (message.thrown) this.#answer(error, this.#empty(), this.#empty());
+        this.emit('error', error);
+        // There is no process and no further event.
         if (message.thrown) this.#finish(null, null, -1);
         return;
+      }
       case 'data': {
         const stream = this[message.stream];
-        if (stream.destroyed) return;
-        const chunk = Buffer.from(message.chunk.buffer, message.chunk.byteOffset, message.chunk.byteLength);
-        if (!stream.push(chunk) && !this.#paused[message.stream]) {
+        if (!stream || stream.destroyed) return;
+        const pushed =
+          typeof message.chunk === 'string'
+            ? stream.push(message.chunk, this.#encoding)
+            : stream.push(Buffer.from(message.chunk.buffer, message.chunk.byteOffset, message.chunk.byteLength));
+        if (!pushed && !this.#paused[message.stream]) {
           this.#paused[message.stream] = true;
           this.host.post({ op: 'flow', id: this.id, stream: message.stream, paused: true });
         }
         return;
       }
-      case 'eof':
+      case 'eof': {
         this.#ended[message.stream] = true;
-        if (!this[message.stream].destroyed) this[message.stream].push(null);
+        const stream = this[message.stream];
+        if (stream && !stream.destroyed) stream.push(null);
         return;
+      }
       case 'ack': {
         const callback = this.#acks.get(message.seq);
         this.#acks.delete(message.seq);
-        callback?.(message.error ? revive(message.error) : null);
+        // Its pipe closed before the end was written: it closes here too, without an error, as a direct one does.
+        if (message.closed) this.stdin?.destroy();
+        else callback?.(message.error ? revive(message.error) : null);
         return;
       }
       case 'stdin-error':
-        if (!this.stdin.destroyed) this.stdin.destroy(revive(message.error));
+        if (this.stdin && !this.stdin.destroyed) this.stdin.destroy(revive(message.error));
+        return;
+      case 'message':
+        this.emit('message', message.value, undefined);
+        return;
+      case 'disconnect':
+        this.connected = false;
+        this.emit('disconnect');
+        return;
+      case 'result':
+        // execFile stops the process itself on a timeout, an output overflow or an abort, as kill() does here.
+        if (message.killed) this.killed = true;
+        this.#answer(message.error ? revive(message.error) : null, message.stdout, message.stderr);
         return;
       case 'exit':
+        if (message.killed) this.killed = true;
         this.exitCode = message.code;
         this.signalCode = message.signal;
         this.#exited(() => this.emit('exit', message.code, message.signal));
@@ -240,33 +383,38 @@ export class ThreadChildProcess extends EventEmitter {
     const created = this.pid !== undefined;
     if (!created) this.#failed = true;
     const running = created && this.exitCode === null && this.signalCode === null;
-    // Its pipes went with the thread; nothing here can stop it otherwise.
-    if (running) stopOrphan(this.pid!);
-    if (this.listenerCount('error')) this.emit('error', new Error('runtime-process-closed'));
+    // Its pipes went with the thread; nothing here can stop it otherwise. A process with no pipe and no channel (a
+    // detached app with ignored output) was never relayed and keeps running, as it would after a direct launch.
+    if (running && this.#relayed) stopOrphan(this.pid!);
+    const error = new Error('runtime-process-closed');
+    this.#answer(error, this.#empty(), this.#empty());
+    if (this.listenerCount('error')) this.emit('error', error);
     this.#finish(null, null, -1, running);
   }
 
   #finish(code: number | null, signal: NodeJS.Signals | null, fallbackCode?: number, emitExit = false) {
     if (this.#closing) return;
     this.#closing = true;
+    this.#unsignal();
     this.host.forget(this.id);
+    this.connected = false;
     if (this.exitCode === null && this.signalCode === null) {
       this.exitCode = code ?? (signal ? null : (fallbackCode ?? null));
       this.signalCode = signal;
     }
     for (const callback of this.#acks.values()) callback(closedPipe());
     this.#acks.clear();
-    for (const stream of ['stdout', 'stderr'] as const)
-      if (!this.#ended[stream] && !this[stream].destroyed) {
+    for (const stream of ['stdout', 'stderr'] as const) {
+      const readable = this[stream];
+      if (readable && !this.#ended[stream] && !readable.destroyed) {
         this.#ended[stream] = true;
-        this[stream].push(null);
+        readable.push(null);
       }
+    }
     this.#exited(() => {
       if (emitExit) this.emit('exit', this.exitCode, this.signalCode);
     });
-    const drained = [this.stdout, this.stderr].map(
-      (stream) => new Promise<void>((resolve) => finished(stream, () => resolve())),
-    );
+    const drained = this.#outputs().map((stream) => new Promise<void>((resolve) => finished(stream, () => resolve())));
     void Promise.all(drained).then(() => this.emit('close', code ?? this.exitCode, signal));
   }
 
@@ -276,6 +424,41 @@ export class ThreadChildProcess extends EventEmitter {
     this.host.post({ op: 'kill', id: this.id, signal });
     this.killed = true;
     return true;
+  }
+
+  /** ChildProcess.send with JSON serialization: the message is serialized here, as Node does when it is sent. */
+  send(message: unknown, ...rest: unknown[]): boolean {
+    const callback = typeof rest.at(-1) === 'function' ? (rest.pop() as (error: Error | null) => void) : undefined;
+    if (rest[0] !== undefined && rest[0] !== null)
+      throw Object.assign(new TypeError('The launcher thread relays messages, not handles.'), {
+        code: 'ERR_INVALID_HANDLE_TYPE',
+      });
+    if (message === undefined)
+      throw Object.assign(new TypeError('The "message" argument must be specified'), { code: 'ERR_MISSING_ARGS' });
+    if (!this.connected) {
+      const error = Object.assign(new Error('Channel closed'), { code: 'ERR_IPC_CHANNEL_CLOSED' });
+      if (callback) process.nextTick(callback, error);
+      else process.nextTick(() => this.emit('error', error));
+      return false;
+    }
+    const json = JSON.stringify(message);
+    this.#call({ op: 'send', id: this.id, seq: 0, json }, (error) => {
+      if (callback) callback(error ?? null);
+      else if (error) this.emit('error', error);
+    });
+    return true;
+  }
+
+  disconnect() {
+    if (!this.connected) {
+      this.emit(
+        'error',
+        Object.assign(new Error('IPC channel is already disconnected'), { code: 'ERR_IPC_DISCONNECTED' }),
+      );
+      return;
+    }
+    this.connected = false;
+    this.host.post({ op: 'disconnect', id: this.id });
   }
 
   ref() {
@@ -327,26 +510,11 @@ class LauncherHost {
 
   constructor(private entry?: string) {}
 
-  spawn(command: string, args: string[], options: SpawnOptions): ChildProcessWithoutNullStreams {
-    const stdio = options.stdio;
-    if (!Array.isArray(stdio) || stdio.length !== 3 || stdio.some((value) => value !== 'pipe') || options.shell)
-      throw new Error('The launcher thread only creates processes with three pipes and no shell.');
-    // Checked and rewritten here, on the calling thread, exactly as a direct launch would be.
-    const [file, argv, settings] = guardLaunchArguments([command, args, options]) as [string, string[], SpawnOptions];
-    const request: LaunchRequest = {
-      command: file,
-      args: argv,
-      options: {
-        cwd: settings.cwd,
-        env: settings.env && { ...settings.env },
-        windowsHide: settings.windowsHide,
-        windowsVerbatimArguments: settings.windowsVerbatimArguments,
-        detached: settings.detached,
-      },
-    };
+  /** Creates an already checked launch on a launcher thread. */
+  launch(request: LaunchRequest, signal?: AbortSignal, callback?: ExecFileCallback): ChildProcess {
     const id = ++this.#next;
-    const child = new ThreadChildProcess(this, id, request);
-    // A thread with nothing to do, or a new one: never one that is relaying another CLI.
+    const child = new ThreadChildProcess(this, id, request, callback);
+    // A thread with nothing to do, or a new one: never one that is relaying another process.
     let lane = [...this.#lanes].find((candidate) => candidate.children.size === 0 && candidate.worker);
     if (!lane) {
       lane = { children: new Set() };
@@ -358,7 +526,8 @@ class LauncherHost {
     this.#children.set(id, child);
     this.updateRef();
     this.post({ op: 'spawn', id, ...request });
-    return child.asChildProcess();
+    if (signal) child.watchSignal(signal);
+    return child as unknown as ChildProcess;
   }
 
   /** False when the process this message is for has already been reported closed or lost. */
@@ -477,7 +646,158 @@ class LauncherHost {
   }
 }
 
-let host: LauncherHost | undefined;
+// What a launcher thread takes as data. A call with anything else (a stream or descriptor in stdio, a shell, uid/gid,
+// argv0, advanced serialization, a handle) is made on the calling thread exactly as before.
+
+type Options = Record<string, unknown>;
+const plain = (value: unknown): value is Options =>
+  value !== null && typeof value === 'object' && !Array.isArray(value);
+const text = (value: unknown): value is string => typeof value === 'string' && !value.includes('\0');
+const optional = (value: unknown, check: (value: unknown) => boolean) => value === undefined || check(value);
+const COMMON = ['cwd', 'env', 'windowsHide', 'windowsVerbatimArguments', 'signal', 'shell', 'timeout', 'killSignal'];
+
+function launchOptions(options: Options, extra: string[]): LaunchRequest['options'] | undefined {
+  const allowed = new Set([...COMMON, ...extra]);
+  for (const [key, value] of Object.entries(options)) if (value !== undefined && !allowed.has(key)) return undefined;
+  const valid =
+    !options.shell &&
+    optional(options.cwd, (value) => value === null || text(value)) &&
+    optional(options.env, (value) => value === null || plain(value)) &&
+    optional(options.signal, (value) => value instanceof AbortSignal) &&
+    optional(options.windowsHide, (value) => typeof value === 'boolean') &&
+    optional(options.windowsVerbatimArguments, (value) => typeof value === 'boolean') &&
+    optional(options.detached, (value) => typeof value === 'boolean') &&
+    optional(options.timeout, (value) => typeof value === 'number') &&
+    optional(options.killSignal, (value) => typeof value === 'string' || typeof value === 'number') &&
+    optional(options.encoding, (value) => value === null || typeof value === 'string') &&
+    optional(options.maxBuffer, (value) => typeof value === 'number') &&
+    optional(options.execPath, text) &&
+    optional(options.execArgv, (value) => Array.isArray(value) && value.every(text)) &&
+    optional(options.serialization, (value) => value === 'json');
+  if (!valid) return undefined;
+  const result: Options = {};
+  for (const [key, value] of Object.entries(options))
+    if (value !== undefined && !['signal', 'shell', 'stdio', 'silent'].includes(key))
+      result[key] = key === 'env' && value ? { ...(value as Options) } : value;
+  return result as LaunchRequest['options'];
+}
+
+/** spawn's stdio as three kinds, or undefined for anything a thread cannot take (streams, descriptors, 'ipc'). */
+function stdioKinds(stdio: unknown, fork: boolean): LaunchRequest['stdio'] | undefined {
+  const kinds = ['pipe', 'ignore', 'inherit'];
+  if (stdio === undefined || stdio === null) return fork ? undefined : ['pipe', 'pipe', 'pipe'];
+  if (typeof stdio === 'string')
+    return kinds.includes(stdio) ? ([stdio, stdio, stdio] as LaunchRequest['stdio']) : undefined;
+  if (!Array.isArray(stdio)) return undefined;
+  const entries = [...stdio];
+  if (fork) {
+    // fork's channel must come last, after the three standard streams.
+    if (entries.length !== 4 || entries[3] !== 'ipc') return undefined;
+    entries.pop();
+  } else if (entries.length > 3) return undefined;
+  while (entries.length < 3) entries.push(undefined);
+  if (!entries.every((entry) => entry === undefined || entry === null || kinds.includes(entry))) return undefined;
+  return entries.map((entry) => entry ?? 'pipe') as LaunchRequest['stdio'];
+}
+
+/** Node refuses a .bat or .cmd file without a shell (EINVAL) by throwing at the call: keep that on the calling thread. */
+function batchFile(command: string) {
+  return process.platform === 'win32' && /\.(?:bat|cmd)$/i.test(command.trim());
+}
+
+function signalOf(options: Options): { signal?: AbortSignal; marker?: LaunchRequest['signal'] } {
+  const signal = options.signal as AbortSignal | undefined;
+  if (!signal) return {};
+  return { signal, marker: { aborted: signal.aborted, reason: signal.aborted ? cloneable(signal.reason) : undefined } };
+}
+
+function router(host: LauncherHost): LaunchRouter {
+  const usable = () => !host.broken && current === host;
+  return {
+    spawn([command, second, third, ...rest]) {
+      if (!usable() || rest.length || !text(command) || batchFile(command)) return undefined;
+      const [args, options] = Array.isArray(second) ? [second, third] : [[], second];
+      if (!Array.isArray(second) && third !== undefined) return undefined;
+      if (!args.every(text) || !optional(options, plain)) return undefined;
+      const settings = (options ?? {}) as Options;
+      const stdio = stdioKinds(settings.stdio, false);
+      const launchSettings = launchOptions(settings, ['stdio', 'detached']);
+      if (!stdio || !launchSettings) return undefined;
+      const { signal, marker } = signalOf(settings);
+      return host.launch({ command, args: [...args], stdio, options: launchSettings, signal: marker }, signal);
+    },
+    execFile(input) {
+      if (!usable() || !text(input[0]) || batchFile(input[0])) return undefined;
+      // execFile(file[, args][, options][, callback]), as Node reads it.
+      let [, args, options, callback] = input;
+      if (input.length > 4) return undefined;
+      if (plain(args)) [args, options, callback] = [undefined, args, options];
+      else if (typeof args === 'function') [args, options, callback] = [undefined, undefined, args];
+      if (typeof options === 'function' && callback === undefined) [options, callback] = [undefined, options];
+      if (!optional(args, (value) => value === null || (Array.isArray(value) && value.every(text)))) return undefined;
+      if (!optional(options, (value) => value === null || plain(value))) return undefined;
+      if (!optional(callback, (value) => value === null || typeof value === 'function')) return undefined;
+      const settings = (options ?? {}) as Options;
+      const launchSettings = launchOptions(settings, ['encoding', 'maxBuffer']);
+      if (!launchSettings) return undefined;
+      const { signal, marker } = signalOf(settings);
+      return host.launch(
+        {
+          kind: 'execFile',
+          command: input[0],
+          args: [...((args as string[] | null) ?? [])],
+          options: launchSettings,
+          signal: marker,
+        },
+        signal,
+        (callback ?? undefined) as ExecFileCallback | undefined,
+      );
+    },
+    fork([modulePath, second, third, ...rest]) {
+      if (!usable() || rest.length || !text(modulePath)) return undefined;
+      const [args, options] = Array.isArray(second) || second == null ? [second ?? [], third] : [[], second];
+      if (!Array.isArray(second) && second != null && third !== undefined) return undefined;
+      if (!(args as unknown[]).every(text) || !optional(options, (value) => value === null || plain(value)))
+        return undefined;
+      const settings = (options ?? {}) as Options;
+      const stdio =
+        settings.stdio === undefined
+          ? stdioKinds(settings.silent ? 'pipe' : 'inherit', false)
+          : stdioKinds(settings.stdio, true);
+      const launchSettings = launchOptions(settings, [
+        'stdio',
+        'silent',
+        'detached',
+        'execPath',
+        'execArgv',
+        'serialization',
+      ]);
+      // fork's defaults are this thread's: its own executable and Node flags. (Code run with -e drops its eval
+      // argument from them, which a thread cannot see: such a fork stays here.)
+      const execArgv = (settings.execArgv as string[] | undefined) ?? process.execArgv;
+      if (!stdio || !launchSettings || (!settings.execArgv && (process as { _eval?: unknown })._eval != null))
+        return undefined;
+      const { signal, marker } = signalOf(settings);
+      return host.launch(
+        {
+          kind: 'fork',
+          command: modulePath,
+          args: [...(args as string[])],
+          stdio,
+          options: {
+            ...launchSettings,
+            execPath: (settings.execPath as string) || process.execPath,
+            execArgv: [...execArgv],
+          },
+          signal: marker,
+        },
+        signal,
+      );
+    },
+  };
+}
+
+let current: LauncherHost | undefined;
 
 /**
  * The backend turns this on once. It only matters on Windows, so elsewhere it does nothing (tests pass a Windows host
@@ -487,25 +807,38 @@ export function useLauncherThread(
   system: Pick<Host, 'platform'> = currentHost(),
   options: { workerEntry?: string } = {},
 ): void {
-  if (system.platform !== 'win32') return;
-  host ??= new LauncherHost(options.workerEntry);
+  if (system.platform !== 'win32' || current) return;
+  current = new LauncherHost(options.workerEntry);
+  routeLaunches(router(current));
 }
 
 /** After the owned processes have stopped: ends the threads. A process one still relays is stopped with it. */
 export async function closeLauncherThread(): Promise<void> {
-  const current = host;
-  host = undefined;
-  await current?.close();
+  const host = current;
+  current = undefined;
+  routeLaunches(undefined);
+  await host?.close();
 }
 
-/** The launch function to use instead of child_process.spawn, while the launcher thread is on. */
+/** What test-process.ts routes spawn, execFile and fork through, while the launcher thread is on and loads. */
+export function launcherRouter(): LaunchRouter | undefined {
+  const host = current;
+  return host && !host.broken ? router(host) : undefined;
+}
+
+/** A launch function that creates on the launcher thread, while it is on. */
 export function launcherThreadSpawn():
   ((command: string, args: string[], options: SpawnOptions) => ChildProcessWithoutNullStreams) | undefined {
-  const current = host;
-  return current && !current.broken ? (command, args, options) => current.spawn(command, args, options) : undefined;
+  const route = launcherRouter();
+  if (!route) return undefined;
+  return (command, args, options) => {
+    const child = route.spawn(guardLaunchArguments([command, args, options]));
+    if (!child) throw new Error('The launcher thread cannot take this launch.');
+    return child as ChildProcessWithoutNullStreams;
+  };
 }
 
 /** Waits until a launch the thread may still be making has a process ID or has failed. */
-export function launchSettled(child: ChildProcessWithoutNullStreams): Promise<void> | undefined {
+export function launchSettled(child: ChildProcess): Promise<void> | undefined {
   return child instanceof ThreadChildProcess ? child.launched : undefined;
 }
