@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { diagnosticEvent, RunEventLedger } from '../src/ui/RunEventLedger.tsx';
+import { RunEventLedger } from '../src/ui/RunEventLedger.tsx';
+import { diagnosticEvent } from '../src/shared/run-event-diagnostic.ts';
 import type { RunRecord } from '../src/shared/types.ts';
 import { findNode, uiBundle, uiHarness } from './helpers/ui-harness.ts';
 
