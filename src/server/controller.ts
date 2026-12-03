@@ -7146,27 +7146,6 @@ export class Controller extends EventEmitter {
     this.broadcast();
     return created;
   }
-  async exportRun(id: string) {
-    const run = this.store.run(id);
-    if (!run) throw new Error('任务不存在');
-    const dir = join(this.dataDir, 'exports');
-    await mkdir(dir, { recursive: true });
-    const path = join(dir, `${run.id}.json`);
-    await writeFile(
-      path,
-      JSON.stringify(
-        {
-          schemaVersion: 1,
-          exportedAt: now(),
-          run,
-          note: '保存任务与可见输出；不包含凭据、隐藏推理或原生进程状态。迁移到其他设备需要重新绑定项目目录与登录。',
-        },
-        null,
-        2,
-      ),
-    );
-    return { path };
-  }
   async close() {
     this.closing = true;
     this.usageHistoryMaintenance?.stop();

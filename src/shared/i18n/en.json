@@ -10276,5 +10276,7 @@
   "无法创建临时文件夹：": "Couldn't create a temporary folder: ",
   "macOS 沙箱拒绝写入实时检出中的 {0}：这不是测试失败。验收命令在实时检出里只能读取；请在托管子工作区中运行这项任务，或让命令把输出写到 $TMPDIR。": "The macOS sandbox refused a write to {0} in the live checkout. This isn't a test failure: verification can only read the live checkout. Run this task in a managed child workspace, or have the command write its output to $TMPDIR.",
   "macOS 沙箱拒绝写入实时检出中的": "The macOS sandbox refused a write in the live checkout to",
-  "：这不是测试失败。验收命令在实时检出里只能读取；请在托管子工作区中运行这项任务，或让命令把输出写到 $TMPDIR。": ". This isn't a test failure: verification can only read the live checkout. Run this task in a managed child workspace, or have the command write its output to $TMPDIR."
+  "：这不是测试失败。验收命令在实时检出里只能读取；请在托管子工作区中运行这项任务，或让命令把输出写到 $TMPDIR。": ". This isn't a test failure: verification can only read the live checkout. Run this task in a managed child workspace, or have the command write its output to $TMPDIR.",
+  "导出执行记录": "Export run",
+  "已导出执行记录，密钥等敏感信息已隐去：{0}": "Run exported with secrets redacted: {0}"
 }
