@@ -7,6 +7,7 @@ import type { ChildProcessWithoutNullStreams, SpawnOptions } from 'node:child_pr
 import { guardLaunchArguments, spawnSync } from './test-process.ts';
 import { currentHost, type Host } from './host.ts';
 import { createLaunchRelay } from './launcher-relay.ts';
+import { createSpawnLock, releaseSpawnLockOf, useSpawnLock } from './spawn-lock.ts';
 
 /**
  * Windows: creating a process holds the calling thread until CreateProcess returns. With real-time virus scanning that
@@ -335,8 +336,17 @@ class LauncherHost {
   #laneOf = new Map<number, Lane>();
   #children = new Map<number, ThreadChildProcess>();
   #next = 0;
+  /** One process creation at a time across this thread and every launcher thread (spawn-lock.ts). */
+  readonly spawnLock: SharedArrayBuffer | undefined;
 
-  constructor(private entry?: string) {}
+  constructor(
+    private entry?: string,
+    serialized = true,
+  ) {
+    this.spawnLock = serialized ? createSpawnLock() : undefined;
+    // The launches this thread still makes directly take it too (test-process.ts, and #takeOver's relay).
+    useSpawnLock(this.spawnLock);
+  }
 
   spawn(command: string, args: string[], options: SpawnOptions): ChildProcessWithoutNullStreams {
     const stdio = options.stdio;
@@ -438,9 +448,18 @@ class LauncherHost {
         eval: true,
         env: SHARE_ENV,
         // From source, the worker loads TypeScript through the same tsx as this module, wherever the process started.
-        workerData: { tsx: source ? import.meta.resolve('tsx/esm/api') : undefined, entry, parent: import.meta.url },
+        workerData: {
+          tsx: source ? import.meta.resolve('tsx/esm/api') : undefined,
+          entry,
+          parent: import.meta.url,
+          spawnLock: this.spawnLock,
+        },
       },
     );
+    // Read now: once the thread has exited, threadId is -1.
+    const thread = worker.threadId;
+    // A thread ended in the middle of a creation never released the lock.
+    worker.once('exit', () => releaseSpawnLockOf(this.spawnLock, thread));
     lane.unready = [];
     worker.on('message', (message: WorkerMessage | { ev: 'ready' }) => {
       if (message.ev === 'ready') {
@@ -485,6 +504,8 @@ class LauncherHost {
     this.#children.clear();
     this.#laneOf.clear();
     await Promise.all(workers.map((worker) => worker.terminate()));
+    // Unless the threads were turned on again meanwhile, with a lock of their own.
+    if (!host) useSpawnLock(undefined);
   }
 }
 
@@ -496,10 +517,11 @@ let host: LauncherHost | undefined;
  */
 export function useLauncherThread(
   system: Pick<Host, 'platform'> = currentHost(),
-  options: { workerEntry?: string } = {},
+  // serializeCreation: false only lets a test show the inherited-handle race the lock prevents (spawn-lock.ts).
+  options: { workerEntry?: string; serializeCreation?: boolean } = {},
 ): void {
   if (system.platform !== 'win32') return;
-  host ??= new LauncherHost(options.workerEntry);
+  host ??= new LauncherHost(options.workerEntry, options.serializeCreation ?? true);
 }
 
 /** After the owned processes have stopped: ends the threads. A process one still relays is stopped with it. */

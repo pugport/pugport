@@ -1,6 +1,7 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { finished } from 'node:stream';
 import type { HostMessage, LaunchError, WorkerMessage } from './launcher-thread.ts';
+import { withSpawnLock } from './spawn-lock.ts';
 
 // The side of the Windows launcher (see launcher-thread.ts) that owns the real processes. It runs on the launcher
 // thread, and on the calling thread for launches the thread never loaded to take. The calling thread has already
@@ -28,11 +29,14 @@ export function createLaunchRelay(send: (message: WorkerMessage, transfer?: Arra
     const { id } = request;
     let child: ChildProcessWithoutNullStreams;
     try {
-      child = spawn(request.command, request.args, {
-        ...request.options,
-        stdio: ['pipe', 'pipe', 'pipe'],
-        shell: false,
-      });
+      // One creation at a time across the backend's threads (spawn-lock.ts).
+      child = withSpawnLock(() =>
+        spawn(request.command, request.args, {
+          ...request.options,
+          stdio: ['pipe', 'pipe', 'pipe'],
+          shell: false,
+        }),
+      );
     } catch (error) {
       send({ ev: 'error', id, error: serializeError(error), thrown: true });
       return;

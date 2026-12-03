@@ -1,5 +1,6 @@
 import * as childProcess from 'node:child_process';
 import { promisify } from 'node:util';
+import { withSpawnLock } from './spawn-lock.ts';
 import { assertTestProcess, testProcessArgs, testProcessEnv, underTest, UnderTestError } from './under-test.ts';
 
 export type * from 'node:child_process';
@@ -35,7 +36,11 @@ export function guardLaunchArguments(args: unknown[]): unknown[] {
 function guarded<T extends (...args: never[]) => unknown>(original: T, current: () => T = () => original): T {
   // Fully injected VM modules contain no native ChildProcess constructor.
   if (!childProcess.ChildProcess) return original;
-  const invoke = (target: T, args: unknown[]) => Reflect.apply(target, childProcess, guardLaunchArguments(args));
+  const invoke = (target: T, input: unknown[]) => {
+    const args = guardLaunchArguments(input);
+    // Windows, while launcher threads run: one creation at a time across threads (spawn-lock.ts).
+    return withSpawnLock(() => Reflect.apply(target, childProcess, args));
+  };
   // Look up runners when called so existing injected test doubles remain visible.
   const wrapper = ((...args: unknown[]) => {
     const runner = current();
@@ -72,7 +77,7 @@ export const fork = childProcess.ChildProcess
           const execPath = assertTestProcess(settings.execPath ?? process.execPath, [], false, settings.env);
           args[index] = { ...settings, execPath, env: testProcessEnv(execPath, settings.env) };
         }
-        return Reflect.apply(target, childProcess, args);
+        return withSpawnLock(() => Reflect.apply(target, childProcess, args));
       },
     })
   : childProcess.fork;
