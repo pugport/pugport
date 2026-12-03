@@ -34,6 +34,7 @@ const STALE_MS = 10_000;
 const POLL_MS = 50;
 
 let cells: Int32Array | undefined;
+let shared: SharedArrayBuffer | undefined;
 /** Never 0 (free): the backend's thread is threadId 0. */
 const self = threadId + 1;
 const main = threadId === 0;
@@ -47,7 +48,17 @@ export function createSpawnLock(platform: NodeJS.Platform = process.platform): S
 
 /** Makes this thread's process creations take the lock (undefined: they no longer do). */
 export function useSpawnLock(buffer: SharedArrayBuffer | undefined): void {
+  shared = buffer;
   cells = buffer ? new Int32Array(buffer) : undefined;
+}
+
+/**
+ * The lock this thread uses, to give another thread that creates processes (a Worker whose code launches helpers)
+ * through its workerData; that thread calls useSpawnLock with it and the backend's thread releases it when that thread
+ * exits (releaseSpawnLockOf).
+ */
+export function sharedSpawnLock(): SharedArrayBuffer | undefined {
+  return shared;
 }
 
 /** Called by the backend's thread when a thread that shared the lock has exited: what it held is free again. */
