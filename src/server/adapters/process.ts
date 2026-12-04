@@ -1,6 +1,7 @@
 import { isRetiredProvider } from '../../shared/provider-registry.ts';
 import { assertTestProcess } from '../platform/under-test.ts';
 import { spawn, type ChildProcessWithoutNullStreams } from '../platform/test-process.ts';
+import { launchSettled, launcherThreadSpawn } from '../platform/launcher-thread.ts';
 import { spawnPosixTask, markPosixTaskCancelled, posixTaskExecutorPid } from '../platform/posix-task.ts';
 import { randomUUID } from 'node:crypto';
 import { access } from 'node:fs/promises';
@@ -376,8 +377,11 @@ function rawSpawn(
   // Cleanup primitives are awaited with bounded output-capture deadlines by terminateProcess.
   // All ordinary launches, including temporary wslpath discovery helpers, share this gate.
   if (!cleanup) assertSpawnAllowed();
+  // Windows backend: created on the launcher thread, so the launch does not hold this (HTTP) thread.
   const launch =
-    !cleanup && process.platform !== 'win32' && process.env.PUGPORT_POSIX_GUARD_SOCKET ? spawnPosixTask : spawn;
+    !cleanup && process.platform !== 'win32' && process.env.PUGPORT_POSIX_GUARD_SOCKET
+      ? spawnPosixTask
+      : (launcherThreadSpawn() ?? spawn);
   const child = launch(command, args, {
     cwd: options.cwd,
     env: options.env ?? process.env,
@@ -662,6 +666,9 @@ export async function terminateProcess(child: ChildProcessWithoutNullStreams): P
   if (state.stop) return state.stop;
   if (!state.closed) markPosixTaskCancelled(child);
   state.stop = (async () => {
+    // A launch still in progress on the launcher thread needs its process ID before the process or tree can be stopped.
+    const launching = launchSettled(child);
+    if (launching) await launching;
     if (state.posixGroup) return terminatePosixGroup(child, state);
     if (state.closed) return;
     child.stdin.end();
@@ -771,14 +778,23 @@ export async function collectProcessOutput(
         resolveResult({ stdout, exitCode: code, ...(diagnostic.code ? { diagnostic: diagnostic.code } : {}) });
       else reject(new Error(diagnostic.code ?? 'runtime-process-closed'));
     };
-    const timer = setTimeout(() => {
+    const expire = () => {
       // POSIX: the close hook stops the rest of the process group. Windows has no group: killing a .cmd wrapper ends
       // only cmd.exe and leaves its CLI running, and once the wrapper is gone taskkill /t can no longer reach it.
       const state = owned.get(child);
       if (state && !state.closed && !state.posixGroup && !state.mxc) void terminateProcess(child).catch(() => {});
       else child.kill();
       finish(child.exitCode, new Error('runtime-timeout'));
-    }, timeoutMs);
+    };
+    // The deadline is for the process's own run. A launch on a Windows launcher thread (which may first have to load,
+    // then wait for process creation) starts it only once the process exists or has failed to start.
+    let timer: NodeJS.Timeout | undefined;
+    const arm = () => {
+      if (!settled) timer = setTimeout(expire, timeoutMs);
+    };
+    const launching = launchSettled(child);
+    if (launching) void launching.then(arm);
+    else arm();
     const onData = (chunk: Buffer) => {
       if (stdout.length < 1_048_576) stdout += chunk.toString('utf8');
     };

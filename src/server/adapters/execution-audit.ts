@@ -143,6 +143,8 @@ export function auditNativeProcess(
   transport: string,
   reused = false,
 ): () => void {
+  // `child` comes from spawnTarget, which returns only after 'spawn': a launch on a Windows launcher thread has its
+  // process ID by then too (tests/launcher-thread.test.ts checks both records carry it).
   const identity = {
     executor: ctx.target.label,
     provider: ctx.target.provider,

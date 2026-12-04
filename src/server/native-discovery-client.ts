@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { SHARE_ENV, Worker } from 'node:worker_threads';
+import { releaseSpawnLockOf, sharedSpawnLock } from './platform/spawn-lock.ts';
 import type { DiscoveryOptions, RuntimeSnapshot, RuntimeTarget } from '../shared/types.ts';
 import type { CursorUsageIdentity } from './cursor-usage.ts';
 import { spawnTarget, terminateProcess, redactError } from './adapters/process.ts';
@@ -39,6 +40,7 @@ class DiscoveryHost {
     const source = import.meta.filename.endsWith('.ts');
     const entry = new URL(source ? './native-discovery-worker.ts' : './native-discovery-worker.js', import.meta.url)
       .href;
+    const spawnLock = sharedSpawnLock();
     // An installed PugPort module; the target travels as data.
     const worker = new Worker(
       `const { workerData } = require('node:worker_threads');
@@ -48,8 +50,12 @@ class DiscoveryHost {
           await tsImport(workerData.entry, workerData.parent);
         } else await import(workerData.entry);
       })().catch(error => { throw error; });`,
-      { eval: true, env: SHARE_ENV, workerData: { source, entry, parent: import.meta.url } },
+      // The helpers it launches take the backend's creation lock too (spawn-lock.ts, Windows only).
+      { eval: true, env: SHARE_ENV, workerData: { source, entry, parent: import.meta.url, spawnLock } },
     );
+    // Read now: once the thread has exited, threadId is -1. A thread ended mid-creation never released the lock.
+    const thread = worker.threadId;
+    worker.once('exit', () => releaseSpawnLockOf(spawnLock, thread));
     const lost = () => {
       if (this.worker !== worker) return;
       this.worker = undefined;

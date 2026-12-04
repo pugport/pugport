@@ -114,6 +114,7 @@ import { ConversationActions } from './conversation-actions.ts';
 import { taskScheduleSchema } from './scheduling-input.ts';
 import { isOwnedProcess, shutdownOwnedProcesses } from './adapters/process.ts';
 import { closeNativeDiscoveryThread, useNativeDiscoveryThread } from './native-discovery-client.ts';
+import { closeLauncherThread, useLauncherThread } from './platform/launcher-thread.ts';
 import { closeExecutionResources } from './shutdown.ts';
 import { readCursorIdentity } from './adapters/cursor.ts';
 import { inspectQuitWork } from './quit-inspection.ts';
@@ -227,6 +228,9 @@ if (existsSync(lock)) {
   unlinkSync(lock);
 }
 writeFileSync(lock, serverLockText(), { flag: 'wx' });
+// Windows: each CLI is created on a launcher thread of its own, so starting a task stalls neither HTTP and SSE requests
+// nor the output, input and stop of the CLIs already running.
+useLauncherThread();
 backendActivity.configure(dataDir);
 eventLoopLag.start();
 // Every backend, including one a suite starts, launches discovery helpers from the discovery thread: creating a process
@@ -2422,6 +2426,8 @@ async function stop(exitCode = 0) {
       processes: async () => {
         await closeNativeDiscoveryThread();
         await shutdownOwnedProcesses();
+        // Stopping the processes above may itself launch taskkill through the launcher threads.
+        await closeLauncherThread();
       },
       extensions: () => extensions.stopAll(),
       controller: () => controller.close(),
