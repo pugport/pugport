@@ -4,6 +4,7 @@ import { EventEmitter, once } from 'node:events';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { nativeOperations, terminateWindowsBackend } from '../src/electron/backend-process.ts';
 import { closeExecutionResources } from '../src/server/shutdown.ts';
+import { fixtureExitClient, startFixtureExitWatcher } from './helpers/fixture-exit.ts';
 
 class Child extends EventEmitter {
   pid = 110;
@@ -405,12 +406,21 @@ test(
       ],
       { stdio: ['ignore', 'ignore', 'ignore', 'ipc'], windowsHide: true },
     );
-    const unrelated = spawn(process.execPath, ['-e', 'setInterval(()=>{},1000)'], {
-      stdio: 'ignore',
-      windowsHide: true,
-    });
+    // The separate fixture reports an exit-watch token: a PID that answers cannot show it still runs (fixture-exit.ts).
+    const exits = await startFixtureExitWatcher();
+    const unrelated = spawn(
+      process.execPath,
+      [
+        '-e',
+        `${fixtureExitClient}watchExit(process.argv[1], (token) => { console.log(token); setInterval(() => {}, 1000); });`,
+        String(exits.port),
+      ],
+      { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true },
+    );
     let grandchild: number | undefined;
     try {
+      const [token] = await once(unrelated.stdout, 'data');
+      const separate = { pid: unrelated.pid!, token: String(token).trim(), stage: 'separate' };
       const [message] = await once(child, 'message');
       grandchild = (message as { pid: number }).pid;
       const cleanupStarted = Date.now();
@@ -437,7 +447,7 @@ test(
       // Stopped: never signal this PID again, since another process may own it now.
       grandchild = undefined;
       assert.equal(unrelated.exitCode, null);
-      process.kill(unrelated.pid!, 0);
+      await exits.assertRunning([separate]);
     } finally {
       for (const fixture of [child, unrelated])
         if (fixture.exitCode === null && fixture.signalCode === null) {
@@ -445,6 +455,7 @@ test(
           fixture.kill('SIGKILL');
           await finished;
         }
+      await exits.close();
       if (grandchild) {
         try {
           process.kill(grandchild, 'SIGKILL');

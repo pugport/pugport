@@ -8,6 +8,7 @@ import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { LayaReviewStore, type StoredLayaReviewRecord } from '../src/server/laya-review-store.ts';
 import type { LayaReviewRecord } from '../src/shared/laya.ts';
+import { fixtureExitClient, startFixtureExitWatcher } from './helpers/fixture-exit.ts';
 import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 const record = (
@@ -41,20 +42,28 @@ async function fixture(t: TestContext) {
   return { directory, store: new LayaReviewStore(directory) };
 }
 
-function childStore(directory: string, value: ReturnType<typeof record>, hold: boolean | 'release-gap' = false) {
+/** With `exitWatcher`, the holder registers with that watcher first and reports its token with `held`. */
+function childStore(
+  directory: string,
+  value: ReturnType<typeof record>,
+  hold: boolean | 'release-gap' = false,
+  exitWatcher?: number,
+) {
   const script = `
     import { LayaReviewStore } from ${JSON.stringify(new URL('../src/server/laya-review-store.ts', import.meta.url).href)};
     import { unlink } from 'node:fs/promises';
     import { join } from 'node:path';
+    ${fixtureExitClient}
+    const token = ${exitWatcher ? `await new Promise((resolve) => watchExit(${exitWatcher}, resolve))` : 'undefined'};
     const store = new LayaReviewStore(${JSON.stringify(directory)});
     const mode = ${JSON.stringify(hold)};
     if (mode === true) store.write = async () => {
-      console.log(JSON.stringify({ held: true, pid: process.pid }));
+      console.log(JSON.stringify({ held: true, pid: process.pid, token }));
       await new Promise(() => setInterval(() => {}, 1000));
     };
     if (mode === 'release-gap') store.removeLock = async (path, owner) => {
       await unlink(join(path, owner.name));
-      console.log(JSON.stringify({ held: true, pid: process.pid }));
+      console.log(JSON.stringify({ held: true, pid: process.pid, token }));
       await new Promise(() => setInterval(() => {}, 1000));
     };
     const id = await store.capture(${JSON.stringify(value)});
@@ -72,7 +81,7 @@ function childStore(directory: string, value: ReturnType<typeof record>, hold: b
     child.once('error', reject);
     child.once('exit', (code) => resolve(code));
   });
-  const ready = new Promise<{ id?: string; held?: boolean; pid?: number }>((resolve, reject) => {
+  const ready = new Promise<{ id?: string; held?: boolean; pid?: number; token?: string }>((resolve, reject) => {
     const timer = setTimeout(() => {
       child.kill('SIGKILL');
       reject(new Error('Synthetic lock holder timed out.'));
@@ -469,9 +478,13 @@ test('recovers a crashed owner across competing processes without changing reser
   await store.transition([reservedId], 'reserved', { batchId: 'preserved-batch' });
   const reservedBytes = await readFile(join(store.directory, reservedId + '.json'), 'utf8');
   const value = record();
-  const crashed = childStore(directory, value, true);
+  const exits = await startFixtureExitWatcher();
+  t.after(exits.close);
+  const crashed = childStore(directory, value, true, exits.port);
+  let owner;
   try {
-    assert.equal((await crashed.ready).held, true);
+    owner = await crashed.ready;
+    assert.equal(owner.held, true);
     const names = await readdir(join(store.directory, '.laya.lock'));
     const ownership = JSON.parse(await readFile(join(store.directory, '.laya.lock', names[0]!), 'utf8'));
     assert.equal(ownership.pid, crashed.child.pid);
@@ -479,7 +492,7 @@ test('recovers a crashed owner across competing processes without changing reser
   } finally {
     await crashed.stop();
   }
-  assert.throws(() => process.kill(crashed.child.pid!, 0), { code: 'ESRCH' });
+  await exits.assertEnded([{ pid: crashed.child.pid!, token: owner!.token!, stage: 'lock owner' }]);
   const contenders = [childStore(directory, value), childStore(directory, value)];
   try {
     const claimed = await Promise.all(contenders.map((contender) => contender.ready));
@@ -495,15 +508,18 @@ test('recovers a crashed owner across competing processes without changing reser
 
 test('cannot steal a live process lock even after the wait timeout', async (t) => {
   const { directory, store } = await fixture(t);
-  const held = childStore(directory, record(), true);
+  const exits = await startFixtureExitWatcher();
+  t.after(exits.close);
+  const held = childStore(directory, record(), true, exits.port);
   try {
-    assert.equal((await held.ready).held, true);
+    const owner = await held.ready;
+    assert.equal(owner.held, true);
     const lock = join(store.directory, '.laya.lock');
     const names = await readdir(lock);
     const original = await readFile(join(lock, names[0]!), 'utf8');
     await assert.rejects(store.capture(record()), /busy/);
     assert.equal(await readFile(join(lock, names[0]!), 'utf8'), original);
-    assert.doesNotThrow(() => process.kill(held.child.pid!, 0));
+    await exits.assertRunning([{ pid: held.child.pid!, token: owner.token!, stage: 'lock owner' }]);
   } finally {
     await held.stop();
   }

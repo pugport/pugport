@@ -10,14 +10,16 @@ import {
   launchNativeDiscoveryHelper,
   useNativeDiscoveryThread,
 } from '../src/server/native-discovery-client.ts';
+import { fixtureExitClient, startFixtureExitWatcher, type WatchedProcess } from './helpers/fixture-exit.ts';
 import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 // A synthetic Codex app-server: answers the metadata requests discovery makes, or hangs when told to.
-const fixtureSource = String.raw`
+const fixtureSource = String.raw`${fixtureExitClient}
 const fs = require('node:fs');
 const [trace, configPath, ...args] = process.argv.slice(2);
 const config = JSON.parse(fs.readFileSync(configPath, 'utf8'));
-fs.appendFileSync(trace, JSON.stringify({ pid: process.pid, stage: args[0] }) + '\n');
+watchExit(config.exitWatcher, (token) => {
+fs.appendFileSync(trace, JSON.stringify({ pid: process.pid, token, stage: args[0] }) + '\n');
 const send = value => console.log(JSON.stringify(value));
 if (config.hang) { process.stdin.resume(); setInterval(() => {}, 1000); }
 else require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
@@ -32,6 +34,7 @@ else require('node:readline').createInterface({ input: process.stdin }).on('line
         : {};
   send({ id: packet.id, result });
 }).on('close', () => process.exit(0));
+});
 `;
 
 async function fixture(id: string, config: Record<string, unknown>) {
@@ -39,8 +42,9 @@ async function fixture(id: string, config: Record<string, unknown>) {
   const script = join(root, 'fixture.cjs');
   const tracePath = join(root, 'trace.jsonl');
   const configPath = join(root, 'config.json');
+  const exits = await startFixtureExitWatcher();
   await writeFile(script, fixtureSource);
-  await writeFile(configPath, JSON.stringify(config));
+  await writeFile(configPath, JSON.stringify({ ...config, exitWatcher: exits.port }));
   const target: RuntimeTarget = {
     id,
     provider: 'codex',
@@ -50,17 +54,22 @@ async function fixture(id: string, config: Record<string, unknown>) {
     environment: 'native',
     enabled: true,
   };
+  const started = async () =>
+    (await readFile(tracePath, 'utf8').catch(() => ''))
+      .split('\n')
+      .filter(Boolean)
+      .map((line) => JSON.parse(line) as WatchedProcess);
   return {
     target,
-    pids: async () =>
-      (await readFile(tracePath, 'utf8').catch(() => ''))
-        .split('\n')
-        .filter(Boolean)
-        .map((line) => (JSON.parse(line) as { pid: number }).pid),
-    clean: () => rm(root, removeTreeOptions),
+    started,
+    /** Every fixture CLI started so far has ended. */
+    ended: async () => exits.assertEnded(await started()),
+    clean: async () => {
+      await exits.close();
+      await rm(root, removeTreeOptions);
+    },
   };
 }
-const gone = (pid: number) => assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
 
 test(
   'helpers launched from the discovery thread return the same metadata, each to its own caller',
@@ -90,7 +99,8 @@ test(
         (error: Error) => error.message === 'runtime-protocol-incompatible',
       );
       assert.equal((await discoverNativeInHelper(b.target)).snapshot.id, 'synthetic-b');
-      for (const pid of [...(await a.pids()), ...(await b.pids())]) gone(pid);
+      await a.ended();
+      await b.ended();
     } finally {
       await closeNativeDiscoveryThread();
       await a.clean();
@@ -106,13 +116,13 @@ test('closing the discovery thread stops a helper that is still waiting on its C
     const pending = discoverNativeInHelper(f.target);
     const rejected = assert.rejects(pending, /operation-cancelled|runtime-process-closed/);
     const deadline = Date.now() + 30_000;
-    while (!(await f.pids()).length) {
+    while (!(await f.started()).length) {
       assert.ok(Date.now() < deadline, 'the fixture CLI never started');
       await new Promise((resolve) => setTimeout(resolve, 50));
     }
     await closeNativeDiscoveryThread();
     await rejected;
-    for (const pid of await f.pids()) gone(pid);
+    await f.ended();
   } finally {
     await closeNativeDiscoveryThread();
     await f.clean();
