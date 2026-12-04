@@ -340,6 +340,14 @@ export function windowsTreeKill(pid: number, systemRoot = process.env.SystemRoot
   };
 }
 
+/**
+ * Whether a child's process id may still be used to stop it. After exit Node has released the process handle, so
+ * Windows can give the id to an unrelated process even while `close` still waits for a helper's pipe (#127).
+ */
+export function pidStillOwned(child: { pid?: number; exitCode: number | null; signalCode: string | null }): boolean {
+  return child.pid !== undefined && child.exitCode === null && child.signalCode === null;
+}
+
 /** Whether `pid` is a process this module started that is still running (an executor or one of its helpers). */
 export function isOwnedProcess(pid: number): boolean {
   if (isMxcHelperPid(pid)) return true;
@@ -596,6 +604,10 @@ function spawnOrdinary(command: string, args: string[], options: TargetSpawnOpti
 
 async function waitClosed(child: ChildProcessWithoutNullStreams, ms: number): Promise<boolean> {
   if (child.exitCode !== null || child.signalCode !== null) return true;
+  return waitCloseEvent(child, ms);
+}
+
+function waitCloseEvent(child: ChildProcessWithoutNullStreams, ms: number): Promise<boolean> {
   return new Promise((resolveWait) => {
     const done = (closed: boolean) => {
       clearTimeout(timer);
@@ -668,6 +680,64 @@ async function terminatePosixGroup(child: ChildProcessWithoutNullStreams, state:
   await waitClosed(child, 1000);
 }
 
+/**
+ * The leader exited but a helper it started still holds its output pipes, so `close` may never come. The helper cannot
+ * be reached through the leader's id any more (#127); drop our pipe ends so `close` fires and ownership is released.
+ */
+async function releaseExitedPipes(child: ChildProcessWithoutNullStreams, state: OwnedProcess): Promise<void> {
+  if (state.closed || (await waitCloseEvent(child, 300))) return;
+  child.stdout.destroy();
+  child.stderr.destroy();
+  if (!state.closed && !(await waitCloseEvent(child, 1000))) liveOwned.delete(child);
+}
+
+async function stopUngrouped(child: ChildProcessWithoutNullStreams, state: OwnedProcess): Promise<void> {
+  child.stdin.end();
+  if (await waitClosed(child, 600)) return;
+  if (state.wsl && state.linuxPid) {
+    const stop = rawSpawn(
+      'wsl.exe',
+      [
+        '--exec',
+        'bash',
+        '-c',
+        'kill -TERM -- "-$1" 2>/dev/null || true; sleep 0.2; kill -KILL -- "-$1" 2>/dev/null || true',
+        'agent-studio-stop',
+        state.linuxPid,
+      ],
+      {},
+      false,
+      true,
+    );
+    await collectProcessOutput(stop, 2500).catch(() => {});
+    if (await waitClosed(child, 300)) return;
+  }
+  if (state.mxc) {
+    child.kill('SIGKILL');
+    await waitClosed(child, 3000);
+    return;
+  }
+  if (state.closed || !pidStillOwned(child)) return;
+  if (process.platform === 'win32' && child.pid) {
+    try {
+      const tree = windowsTreeKill(child.pid);
+      const killer = rawSpawn(tree.file, tree.args, {}, false, true);
+      await collectProcessOutput(killer, 3000);
+    } catch {
+      /* The helper can be denied even when our existing child handle can terminate it. */
+    }
+    if (!(await waitClosed(child, 300))) {
+      // taskkill is needed for the tree, but must not be the only way to stop our direct child.
+      try {
+        child.kill('SIGKILL');
+      } catch {
+        /* Preserve bounded, best-effort termination semantics. */
+      }
+    }
+  }
+  await waitClosed(child, 1000);
+}
+
 /** Only processes created by this module may be terminated here. Never kill by executable name. */
 export async function terminateProcess(child: ChildProcessWithoutNullStreams): Promise<void> {
   const state = owned.get(child);
@@ -680,50 +750,8 @@ export async function terminateProcess(child: ChildProcessWithoutNullStreams): P
     if (launching) await launching;
     if (state.posixGroup) return terminatePosixGroup(child, state);
     if (state.closed) return;
-    child.stdin.end();
-    if (await waitClosed(child, 600)) return;
-    if (state.wsl && state.linuxPid) {
-      const stop = rawSpawn(
-        'wsl.exe',
-        [
-          '--exec',
-          'bash',
-          '-c',
-          'kill -TERM -- "-$1" 2>/dev/null || true; sleep 0.2; kill -KILL -- "-$1" 2>/dev/null || true',
-          'agent-studio-stop',
-          state.linuxPid,
-        ],
-        {},
-        false,
-        true,
-      );
-      await collectProcessOutput(stop, 2500).catch(() => {});
-      if (await waitClosed(child, 300)) return;
-    }
-    if (state.mxc) {
-      child.kill('SIGKILL');
-      await waitClosed(child, 3000);
-      return;
-    }
-    if (!child.pid || state.closed) return;
-    if (process.platform === 'win32') {
-      try {
-        const tree = windowsTreeKill(child.pid);
-        const killer = rawSpawn(tree.file, tree.args, {}, false, true);
-        await collectProcessOutput(killer, 3000);
-      } catch {
-        /* The helper can be denied even when our existing child handle can terminate it. */
-      }
-      if (!(await waitClosed(child, 300))) {
-        // taskkill is needed for the tree, but must not be the only way to stop our direct child.
-        try {
-          child.kill('SIGKILL');
-        } catch {
-          /* Preserve bounded, best-effort termination semantics. */
-        }
-      }
-    }
-    await waitClosed(child, 1000);
+    await stopUngrouped(child, state);
+    if (child.exitCode !== null || child.signalCode !== null) await releaseExitedPipes(child, state);
   })();
   return state.stop;
 }

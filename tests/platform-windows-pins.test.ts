@@ -16,7 +16,7 @@ import { recycleScript } from '../src/server/recycle-bin.ts';
 import { runtimeRoot } from '../scripts/runtime-paths.mjs';
 import { bridgeWording, organizeToolsFor, recycleToolFor } from '../src/server/agent-bridge.ts';
 import { piWritableTools } from '../src/server/adapters/pi.ts';
-import { windowsTreeKill } from '../src/server/adapters/process.ts';
+import { pidStillOwned, windowsTreeKill } from '../src/server/adapters/process.ts';
 import { revealCommand } from '../src/server/app-settings.ts';
 import { requireDirectExecutable } from '../src/server/native-accounts.ts';
 import { appDirs } from '../src/server/platform/dirs.ts';
@@ -305,6 +305,13 @@ test('Windows search folders, executable rules and taskkill arguments are unchan
     file: join('C:\\Windows', 'System32', 'taskkill.exe'),
     args: ['/pid', '4242', '/t', '/f'],
   });
+});
+
+test('a process id is used for a tree kill only while its process has not exited', () => {
+  assert.equal(pidStillOwned({ pid: 4242, exitCode: null, signalCode: null }), true);
+  assert.equal(pidStillOwned({ pid: 4242, exitCode: 0, signalCode: null }), false);
+  assert.equal(pidStillOwned({ pid: 4242, exitCode: null, signalCode: 'SIGTERM' }), false);
+  assert.equal(pidStillOwned({ pid: undefined, exitCode: null, signalCode: null }), false);
 });
 
 test('Windows secrets keep the same whoami and icacls calls', async () => {

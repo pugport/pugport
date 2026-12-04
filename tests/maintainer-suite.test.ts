@@ -339,6 +339,24 @@ for (const platform of ['win32', 'linux'] as const)
     assert.deepEqual(await f.runner.canRun(request), { ok: true });
   });
 
+test('a win32 timeout never tree-kills the id of a suite process that already exited', async (t) => {
+  t.mock.property(process, 'platform', 'win32');
+  const f = fixture();
+  f.state.slow = true;
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const pending = f.runner.run(request);
+  await until(() => f.children.length === 1);
+  // Exited, but `close` has not come: a helper still holds the output pipe (#127).
+  Object.assign(f.children[0].child, { exitCode: 0 });
+  t.mock.timers.tick(5 * 60_000);
+  const result = await pending;
+  assert.equal(result.detail, 'timed out');
+  assert.deepEqual(
+    f.execCalls.filter((call) => /taskkill/i.test(call.file)),
+    [],
+  );
+});
+
 function deskFixture(t: TestContext, configured = true) {
   const f = fixture();
   const db = new DatabaseSync(':memory:');
