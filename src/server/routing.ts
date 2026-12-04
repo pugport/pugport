@@ -1415,6 +1415,8 @@ function cursorFallback(
       modelAllowed(input, model) &&
       nativeFamily(provider, model) &&
       !(automatic && model.noAutoApproval) &&
+      // A paid third-party model the source lists is never the automatic pick this fallback mirrors.
+      (!!input.model || model.quotaPool !== 'paid') &&
       (!input.effort || model.efforts.includes(input.effort)),
   );
   const native = input.model
