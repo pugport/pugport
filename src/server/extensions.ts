@@ -331,8 +331,11 @@ export function parseMcpInput(text: string): McpDraft[] {
   if (/^https?:\/\//i.test(trimmed) && !/\s/.test(trimmed))
     return [mcpFromConfig(hostName(trimmed), { url: trimmed })!];
   let parts = splitCommandLine(trimmed);
-  if (/^(?:gemini|agy)$/i.test(parts[0] ?? ''))
-    throw new Error('不再支持 Gemini CLI 和 Antigravity。请使用 Gemini API 服务商。');
+  // The Gemini CLI stays unsupported. agy is not an MCP server; Google allows it only as an executor (see
+  // adapters/antigravity-policy.ts), which PugPort finds on its own.
+  if (/^gemini$/i.test(parts[0] ?? '')) throw new Error('不再支持 Gemini CLI。请使用 Gemini API 服务商。');
+  if (/^agy$/i.test(parts[0] ?? ''))
+    throw new Error('Antigravity（agy）不能作为 MCP 工具添加；它会作为「Antigravity · 本机」执行器自动出现。');
   // KEY=value words in front, or -e KEY=value of an `… mcp add` command, set the environment.
   const env: Record<string, string> = {};
   let given: string | undefined;

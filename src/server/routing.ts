@@ -1,4 +1,5 @@
 import { isApiHarness, isRetiredProvider, providerSpec } from '../shared/provider-registry.ts';
+import { providerTermsAllow } from '../shared/provider-terms.ts';
 import { sourceMayLog } from '../shared/free-privacy.ts';
 import { trustedCommandTurn } from '../shared/permission-reason.ts';
 import { apiBudgetConcurrency } from './api-budget.ts';
@@ -346,6 +347,7 @@ type Rejection = {
 };
 
 /** The adapter can answer from the given text alone, with no file, search, shell, web or tool access. */
+export { bareCompletionInput, providerTermsAllow, sharedUseInput } from '../shared/provider-terms.ts';
 export const supportsToolless = (snapshot: Pick<RuntimeSnapshot, 'capabilities'> | undefined) =>
   snapshot?.capabilities.toolless === true;
 /** Why a task carrying other people's words found no executor at all. */
@@ -1677,6 +1679,8 @@ function routeOnce(
     if (input.executionPolicy === 'cli-only' && apiHarness(s)) continue;
     if (input.executionPolicy === 'api-only' && !apiHarness(s)) continue;
     if (input.runtimeId && s.id !== input.runtimeId) continue;
+    // Antigravity's terms: whole tasks only, for the owner only. Not even a pinned choice overrides this.
+    if (!providerTermsAllow(s.provider, input)) continue;
     const reject = (
       why: string,
       failureKind: RouteUnavailableKind = 'unavailable',

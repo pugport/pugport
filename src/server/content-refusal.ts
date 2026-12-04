@@ -80,6 +80,7 @@ const vendorProviders: Record<string, string> = {
   codex: 'openai',
   grok: 'xai',
   gemini: 'google',
+  antigravity: 'google',
   'gemini-free': 'google',
   'moonshot-cn': 'moonshot',
   'zai-cn': 'zhipu',

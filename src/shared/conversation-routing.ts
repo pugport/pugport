@@ -37,6 +37,7 @@ export const providerLabel: Partial<Record<Provider, string>> = {
   codex: 'Codex',
   cursor: 'Cursor',
   gemini: 'Gemini',
+  antigravity: 'Antigravity',
 };
 
 const providerWords: Array<[Provider, RegExp]> = [

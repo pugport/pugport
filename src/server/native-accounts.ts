@@ -28,7 +28,8 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{1
 const MAX_AUTH_BYTES = 256 * 1024;
 /** Claude keeps its project history in the same file as the account record, so that file grows with use. */
 const MAX_CLAUDE_PROFILE_BYTES = 16 * 1024 * 1024;
-const MANAGED_PROVIDERS: readonly string[] = nativeCliProviders;
+/** A personal-only CLI (Antigravity) never gets a second, PugPort-made account: only its own login runs. */
+const MANAGED_PROVIDERS: readonly string[] = nativeCliProviders.filter((id) => !providerSpec(id)?.personalOnly);
 const unsupported = () =>
   new Error('目前仅支持 Grok、Codex、Claude 和 Cursor 原生独立账号；其他 CLI 的账号隔离尚未开放。');
 const unsafeHome = () => new Error('独立账号目录无效或包含链接，请重新创建账号。');

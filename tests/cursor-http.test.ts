@@ -8,6 +8,7 @@ import { basename, dirname, join, resolve, sep } from 'node:path';
 import type { AppState, RuntimeSnapshot, RuntimeTarget } from '../src/shared/types.ts';
 import type { ManualResetNote } from '../src/shared/manual-reset.ts';
 import { Store } from '../src/server/store.ts';
+import { nativeCliProviders } from '../src/shared/provider-registry.ts';
 
 // The server is a forked tsx process that discovers a Node CLI fixture. Its isolated TEMP gives tsx a cold compile
 // cache, so on a busy machine startup alone can exceed a minute, and discovery, shutdown and each request can also take
@@ -129,6 +130,7 @@ input.on('close', () => process.exit(0));
     const store = new Store(dataDir);
     try {
       store.setConfig('targets', targets);
+      store.setConfig('nativeCliFactoryMigration', { providers: nativeCliProviders });
       store.setConfig('settings', {
         refreshSeconds: 600,
         architectureProvider: 'cursor',

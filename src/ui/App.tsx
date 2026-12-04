@@ -115,6 +115,7 @@ const providerLabels: Record<Provider, string> = {
   grok: 'Grok',
   cursor: 'Cursor',
   gemini: 'Gemini',
+  antigravity: 'Antigravity',
   pi: 'API',
   dsh: 'DeepSeek Harness',
 };

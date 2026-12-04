@@ -252,6 +252,7 @@ const installPages: Record<string, string> = {
   claude: 'https://code.claude.com/docs/zh-CN/overview',
   grok: 'https://github.com/xai-org/grok-cli',
   cursor: 'https://cursor.com/cli',
+  antigravity: 'https://antigravity.google/docs/install/',
 };
 
 export function CliConnectionAction({
@@ -273,7 +274,14 @@ export function CliConnectionAction({
     pending.current = true;
     setBusy(true);
     try {
-      if (login) {
+      if (login && !providerSpec(target.provider)?.loginArgs) {
+        // Antigravity: the owner signs in inside agy itself; PugPort never handles its login.
+        props.notify({
+          tone: 'info',
+          message: '请在终端运行 agy 并在里面完成登录，然后回来点「检查」。',
+        });
+        await props.api('/api/refresh', {});
+      } else if (login) {
         if (target.accountId) await props.api(`/api/accounts/${encodeURIComponent(target.id)}/login`, {});
         else await createAndLogin(props, target.provider, `${target.label} 账号`, []);
         props.notify({ tone: 'info', message: '已打开官方登录窗口，登录完成后会自动检查。' });

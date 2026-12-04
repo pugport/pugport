@@ -1,3 +1,4 @@
+import { antigravityAdapter } from './adapters/antigravity.ts';
 import { baselineCheckCommand, failingCheckFiles, preexistingCheckFailure } from './check-baseline.ts';
 import { workflowAttention } from '../shared/conversation-activity.ts';
 import { StartupMaintenance } from './startup-maintenance.ts';
@@ -142,6 +143,7 @@ import {
   quotaPoolKey,
   quotaReservationKeys,
   RouteUnavailableError,
+  providerTermsAllow,
   supportsToolless,
   withoutStepTransport,
   type RouteCapacity,
@@ -465,6 +467,7 @@ const adapters: Partial<Record<string, Adapter>> = {
   grok: grokAdapter,
   pi: piAdapter,
   cursor: cursorAdapter,
+  antigravity: antigravityAdapter,
 };
 export const removedDshMessage = `DSH 已从 ${APP_NAME} 核心版移出；旧配置、会话和用量仍保留。请明确选择其他执行器后提交新任务。`;
 export const removedMagpieMessage = 'Magpie 网关已移除；历史会话和用量保留。请另选原生 CLI 或 API 执行器。';
@@ -1066,7 +1069,11 @@ export class Controller extends EventEmitter {
     return {
       providers: nativeCliProviders.map((id) => ({
         id,
-        supported: capabilities().accountLogin && (id !== 'cursor' || process.platform === 'win32'),
+        supported:
+          capabilities().accountLogin &&
+          (id !== 'cursor' || process.platform === 'win32') &&
+          // Antigravity: only the owner's own agy login, never a second account PugPort makes.
+          !providerSpec(id)?.personalOnly,
       })),
       accounts: profiles.map((target) => {
         const snapshot = this.snapshots.find((s) => s.id === target.id);
@@ -4841,6 +4848,7 @@ export class Controller extends EventEmitter {
           !(input.executionPolicy === 'cli-only' && isApiHarness(snapshot.provider)) &&
           !(input.executionPolicy === 'api-only' && !isApiHarness(snapshot.provider)) &&
           !input.excludeProviders?.includes(snapshot.provider) &&
+          providerTermsAllow(snapshot.provider, input) &&
           automaticExecutorAllowed({ ...input, automaticExecutorSelection: true }, this.settings, snapshot.id) &&
           (!input.attachments?.some((file) => file.kind === 'image') || supportsImageInput(snapshot)) &&
           this.targets.some(
@@ -5123,6 +5131,7 @@ export class Controller extends EventEmitter {
         !(input.executionPolicy === 'cli-only' && isApiHarness(snapshot.provider)) &&
         !(input.executionPolicy === 'api-only' && !isApiHarness(snapshot.provider)) &&
         !input.excludeProviders?.includes(snapshot.provider) &&
+        providerTermsAllow(snapshot.provider, input) &&
         automaticExecutorAllowed({ ...input, automaticExecutorSelection: true }, this.settings, snapshot.id) &&
         this.targets.some(
           (target) =>
