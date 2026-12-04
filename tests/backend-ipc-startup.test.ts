@@ -5,6 +5,7 @@ import { fork } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 // The backend awaits its lock check before it adds its IPC listeners. This child does the same, with the backend's
 // handling: a desktop 'shutdown' sent meanwhile and a parent lost meanwhile must both still stop it, exactly once.
@@ -27,7 +28,7 @@ setTimeout(() => process.exit(1), 2000);
 
 test('an IPC shutdown or a lost parent during the startup await still stops the backend once', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'pugport-early-ipc-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  t.after(() => rmSync(dir, removeTreeOptions));
   const file = join(dir, 'child.mjs');
   writeFileSync(file, child);
   const run = async (parent: 'shutdown' | 'leave') => {
