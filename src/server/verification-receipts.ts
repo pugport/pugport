@@ -1,3 +1,4 @@
+import type { ChildProcess } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { readFileSync, watch, type FSWatcher, type Stats } from 'node:fs';
 import { lstat, readFile, readdir, realpath, stat } from 'node:fs/promises';
@@ -226,7 +227,11 @@ export async function verificationSnapshot(
       ]);
     } finally {
       clearTimeout(timeout);
+      // close() only ends tsgo's stdin, and tsgo never exits when that happens while one of its readFile callbacks is
+      // unanswered (the timeout above): its process would keep this one alive. It holds nothing to save.
+      const server = (api as unknown as { client?: { process?: ChildProcess } }).client?.process;
       await api.close();
+      server?.kill('SIGKILL');
     }
     const stampPaths = [
       ...new Set([...[...inputs].flatMap((input) => [input, dirname(input)]), ...roots, ...ancestorPaths]),
