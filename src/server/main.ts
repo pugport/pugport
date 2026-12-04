@@ -218,19 +218,19 @@ const dataDir =
 const sharedData = role === 'node' ? nodeDataProblem(root, dataDir) : undefined;
 if (sharedData) throw new Error(sharedData);
 mkdirSync(dataDir, { recursive: true });
+// Windows: each CLI is created on a launcher thread of its own, so starting a task stalls neither HTTP and SSE requests
+// nor the output, input and stop of the CLIs already running. On before the lock check, whose process lookup uses it.
+useLauncherThread();
 const lock = join(dataDir, 'server.lock');
 if (existsSync(lock)) {
   let text = '';
   try {
     text = readFileSync(lock, 'utf8');
   } catch {}
-  if (serverLockHeld(text)) throw new Error('PugPort 已在使用此数据目录。请打开现有窗口，或先结束它。');
+  if (await serverLockHeld(text)) throw new Error('PugPort 已在使用此数据目录。请打开现有窗口，或先结束它。');
   unlinkSync(lock);
 }
-writeFileSync(lock, serverLockText(), { flag: 'wx' });
-// Windows: each CLI is created on a launcher thread of its own, so starting a task stalls neither HTTP and SSE requests
-// nor the output, input and stop of the CLIs already running.
-useLauncherThread();
+writeFileSync(lock, await serverLockText(), { flag: 'wx' });
 backendActivity.configure(dataDir);
 eventLoopLag.start();
 // Every backend, including one a suite starts, launches discovery helpers from the discovery thread: creating a process
@@ -2470,6 +2470,9 @@ process.on('SIGTERM', () => {
 process.once('disconnect', () => {
   void stop();
 });
+// Startup awaits (the lock check) before reaching the listener above. Node queues IPC messages until a 'message'
+// listener exists, but emits 'disconnect' once and drops it, so a parent lost meanwhile shows only here.
+if (process.connected === false) void stop();
 process.on('message', async (message) => {
   if (
     typeof message === 'object' &&

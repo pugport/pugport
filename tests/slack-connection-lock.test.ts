@@ -21,14 +21,15 @@ for (const platform of ['linux', 'darwin'] as const)
     const hosts = ['UTC0', 'EST5'].map((TZ) =>
       fakeHost(platform, {
         env: { TZ, LC_ALL: 'fr_FR.UTF-8' },
-        runSync: (file, args, options) => {
+        run: (file, args, options) => {
           queries.push({ file, args, env: options?.env });
           // A fake ps formats the same process birth instant in its effective time zone.
-          return options?.env?.TZ === 'UTC0' ? 'Thu Oct 29 12:00:00 2026\n' : 'Thu Oct 29 07:00:00 2026\n';
+          const stdout = options?.env?.TZ === 'UTC0' ? 'Thu Oct 29 12:00:00 2026\n' : 'Thu Oct 29 07:00:00 2026\n';
+          return { stdout, stderr: '' };
         },
       }),
     );
-    const identities = hosts.map((host) => slackProcessStartTime(4242, host));
+    const identities = await Promise.all(hosts.map((host) => slackProcessStartTime(4242, host)));
     assert.deepEqual(identities, ['Thu Oct 29 12:00:00 2026', 'Thu Oct 29 12:00:00 2026']);
     const locks = hosts.map(
       (host) =>

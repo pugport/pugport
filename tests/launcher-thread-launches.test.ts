@@ -279,7 +279,8 @@ const STALL_BOUND_MS = 500;
 // One launch through each call-site shape the backend uses, made from the call sites themselves where they can run
 // under test: git (git.ts), the platform host's run (every platform helper), promisified execFile (GitHub, tools,
 // image search, MXC runtime), the unchecked launches, spawn without stdin (media decoders, PowerShell), a detached
-// open, and the sandbox helper fork (helper-client.ts).
+// open, the sandbox helper fork (helper-client.ts), and the process start-time lookups of the backend lock and the
+// Slack connection lock (server-lock.ts).
 function stallProbe(directory: string, thread: boolean) {
   const { tool } = writeFixtures(directory);
   return `
@@ -289,10 +290,21 @@ function stallProbe(directory: string, thread: boolean) {
     import { currentHost } from ${moduleUrl('platform/host.ts')};
     import { captureGit } from ${moduleUrl('git.ts')};
     import { mxcHelpers } from ${moduleUrl('sandbox/helper-client.ts')};
+    import { serverLockHeld } from ${moduleUrl('platform/server-lock.ts')};
+    import { slackProcessStartTime } from ${moduleUrl('slack-connection-lock.ts')};
+    import { allowTestTool } from ${moduleUrl('platform/under-test.ts')};
+    import { existsSync } from 'node:fs';
+    import { delimiter, join } from 'node:path';
     if (${thread}) useLauncherThread({ platform: 'win32' });
     const tool = ${JSON.stringify(tool)};
     const node = process.execPath;
     const closed = (child) => new Promise((resolve) => child.once('close', resolve));
+    // The read-only program the start-time lookups ask (they ask only about this process).
+    allowTestTool(
+      process.platform === 'win32'
+        ? join(process.env.SystemRoot ?? 'C:\\\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+        : (process.env.PATH ?? '/usr/bin:/bin').split(delimiter).map((dir) => join(dir, 'ps')).find((file) => existsSync(file)),
+    );
     const sites = {
       git: () => captureGit(${JSON.stringify(directory)}, ['--version'], { timeoutMs: 60_000 }),
       host: () => currentHost().run(node, [tool, 'upper'], { input: 'x' }),
@@ -303,6 +315,11 @@ function stallProbe(directory: string, thread: boolean) {
       noStdin: () => closed(spawn(node, [tool, 'print'], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true })),
       detached: () => { const child = spawn(node, [tool, 'exit'], { detached: true, stdio: 'ignore' }); child.unref(); return closed(child); },
       sandboxHelper: () => { const child = mxcHelpers.launch(); child.stdout.resume(); child.stderr.resume(); child.kill('SIGKILL'); return closed(child); },
+      // The backend lock's owner check (PowerShell CIM on Windows, ps elsewhere): a live PID with another start time.
+      // A failed lookup would keep the lock held, so held means the lookup did not run.
+      serverLock: async () => { if (await serverLockHeld(process.pid + '\\n1')) throw new Error('backend lock lookup failed'); },
+      // The Slack connection lock's process identity, asked on every connect.
+      slackLock: async () => { if (!(await slackProcessStartTime(process.pid))) throw new Error('Slack lock lookup failed'); },
     };
     // The longest gap between ticks of a 5 ms timer on this (the HTTP) thread while the launches run.
     let last = performance.now();
@@ -453,14 +470,13 @@ test('every process launch in the backend goes through test-process.ts', () => {
   const owners = new Set(['platform/test-process.ts', 'platform/launcher-relay.ts']);
   // Synchronous launches wait for the program to end, so no thread can take them; each is listed with why it stays.
   const synchronousAllowed: Record<string, string> = {
-    // excludeFromGit: once per CLI-memory project enrollment, cached per repository marker.
+    // excludeFromGit's git rev-parse: never on the HTTP thread. It runs on the local-memory worker thread and in the
+    // memory sync CLI process only (pinned by the next test).
     'local-memory.ts': 'execFileSync',
     // runSync, the platform helpers' synchronous form (its declaration, then its execFileSync).
     'platform/host.ts': 'runSync,execFileSync',
     // A lost launcher thread's process tree (rare, see stopOrphan).
     'platform/launcher-thread.ts': 'spawnSync',
-    // Backend lock at startup and the Slack connection lock owner check.
-    'platform/server-lock.ts': 'runSync,runSync',
     // macOS/Linux login shell PATH, at startup.
     'platform/shell-env.ts': 'runSync',
     // macOS vm_stat.
@@ -476,6 +492,40 @@ test('every process launch in the backend goes through test-process.ts', () => {
   }
   assert.deepEqual(directFound, [], 'import spawn, execFile or fork from platform/test-process.ts instead');
   assert.deepEqual(synchronousFound, synchronousAllowed);
+});
+
+test('the local-memory export that runs git synchronously is reached only from its worker thread and CLI', () => {
+  const server = join(root, 'src', 'server');
+  // What each module is loaded by: static imports, re-exports and dynamic import() of a relative module.
+  const importers = new Map<string, { file: string; clause: string }[]>();
+  for (const file of sources(server)) {
+    const text = code(readFileSync(file, 'utf8'));
+    const pattern = /(?:\b(import|export)\s+([^;]*?)\s+from|\bimport\s*\()\s*['"](\.{1,2}\/[^'"]+)['"]/g;
+    for (const [, , clause = '*', specifier] of text.matchAll(pattern)) {
+      const target = relative(server, join(file, '..', specifier!)).replaceAll('\\', '/');
+      importers.set(target, [
+        ...(importers.get(target) ?? []),
+        { file: relative(server, file).replaceAll('\\', '/'), clause },
+      ]);
+    }
+  }
+  const by = (target: string, names?: RegExp) =>
+    (importers.get(target) ?? [])
+      .filter(({ clause }) => !names || clause === '*' || names.test(clause))
+      .map(({ file }) => file)
+      .sort();
+  // excludeFromGit runs inside these exports (through exportCliPointers).
+  assert.deepEqual(
+    by(
+      'local-memory.ts',
+      /\b(?:exportConversationMemory|exportProjectMemory|(?:migrate|remove)LegacyProjectMemory)\b|\*/,
+    ),
+    ['local-memory-runtime.ts'],
+  );
+  // The worker (loaded by URL from local-memory-scheduler.ts) and the memory sync CLI, a process of its own.
+  assert.deepEqual(by('local-memory-runtime.ts'), ['local-memory-cli.ts', 'local-memory-worker.ts']);
+  assert.deepEqual(by('local-memory-worker.ts'), []);
+  assert.deepEqual(by('local-memory-cli.ts'), []);
 });
 
 test('a call the launcher thread cannot take as data is left to the calling thread, unchanged', () => {
