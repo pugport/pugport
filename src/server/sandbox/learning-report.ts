@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
-import { lstat, readFile, readdir, unlink } from 'node:fs/promises';
-import { extname, join, win32 } from 'node:path';
+import { lstat, readFile, readdir, realpath, unlink } from 'node:fs/promises';
+import { extname, join, resolve, win32 } from 'node:path';
 import type { ExecutionMetadata } from '@microsoft/mxc-sdk/v1';
 import type { LearningAccess, LearningGroup, LearningProvider, LearningResult } from '../../shared/sandbox.ts';
 
@@ -81,9 +81,13 @@ export async function deleteRetainedEtl(metadata?: ExecutionMetadata) {
 const reportName = /^denials(?:\.\d+_[0-9a-f]{32})?\.json$/i;
 const reportBytes = 32 * 1024 * 1024;
 
-/** The run folder is writable from inside the sandbox, so one bad file (a link, malformed or over the byte budget)
- * is skipped and marks the result truncated instead of discarding every real report; only no usable report fails. */
+/** `directory` is the run's host-only report folder (createRunTemp's reportDirectory), inside a root the policy denies
+ * to every sandboxed run, so no agent can plant files here (issue #116). As defence in depth, a folder that is no longer
+ * the real directory (replaced by a junction or link) is not read or cleaned at all, and one bad file (a link,
+ * malformed or over the byte budget) is skipped and marks the result truncated instead of discarding every real
+ * report; only no usable report fails. */
 export async function readLearningReport(directory: string, provider: LearningProvider): Promise<LearningResult> {
+  if ((await realpath(directory)) !== resolve(directory)) throw new Error('unsafe-sandbox-report-directory');
   try {
     const files = (await readdir(directory)).filter((name) => reportName.test(name)).sort();
     if (!files.length) throw new Error('missing-sandbox-report');

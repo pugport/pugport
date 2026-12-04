@@ -8,12 +8,13 @@ import { redactError, runtimeError } from '../src/server/adapters/process.ts';
 import { syntheticCodex } from './helpers/codex-rpc.ts';
 import assert from 'node:assert/strict';
 import { fork } from '../src/server/platform/test-process.ts';
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { APP_VERSION } from '../src/shared/identity.ts';
 import { sandboxExecutions } from '../src/server/sandbox/execution.ts';
+import { createRunTemp } from '../src/server/sandbox/run-temp.ts';
 import { mxcRuntime } from '../src/server/sandbox/mxc-runtime.ts';
 import type { SandboxRequest } from '../src/server/sandbox/policy-builder.ts';
 import type { ExecuteContext, DiscoveryOptions } from '../src/shared/types.ts';
@@ -403,8 +404,7 @@ test('Grok discovery remembers the handshake and only retries a newer startup fa
 test('controller prepares sandbox only for execute, passes it to the adapter, then reads learning results', async (t) => {
   const f = fixture(t, (store) => store.setConfig('targets', [pi]));
   f.controller.settings.sandbox = { pi: 'learn' };
-  const directory = join(f.directory, 'learning');
-  mkdirSync(directory);
+  const directory = learningFolder(f.directory);
   const request: SandboxRequest = {
     provider: 'pi',
     runTemp: directory,
@@ -463,12 +463,98 @@ test('controller prepares sandbox only for execute, passes it to the adapter, th
   assert.ok(run.events.some((event) => event.text === '沙箱学习模式：本次不拦截，只记录访问。'));
 });
 
+test('controller reads learning only from the host-only report folder and removes both run folders on success, failure and cancel', async (t) => {
+  const f = fixture(t, (store) => store.setConfig('targets', [pi]));
+  f.controller.settings.sandbox = { pi: 'learn' };
+  f.controller.snapshots = [observed(pi, f.now())];
+  const prepared: Awaited<ReturnType<typeof createRunTemp>>[] = [];
+  t.after(() => {
+    for (const temporary of prepared)
+      for (const folder of [temporary.directory, temporary.reportDirectory])
+        rmSync(folder, { recursive: true, force: true });
+  });
+  t.mock.method(sandboxExecutions, 'prepare', async () => {
+    const temporary = await createRunTemp('pi');
+    prepared.push(temporary);
+    const request: SandboxRequest = {
+      provider: 'pi',
+      runTemp: temporary.directory,
+      reportDirectory: temporary.reportDirectory,
+      fallback: { allowDaclMutation: false },
+    };
+    return { request, dispose: temporary.dispose };
+  });
+  const report = (resource: string) =>
+    JSON.stringify({ denials: [{ resource, resourceType: 'network', accessType: 'connect' }] });
+  let outcome: 'success' | 'failure' | 'cancel' = 'success';
+  let abort = new AbortController();
+  t.mock.method(piAdapter, 'execute', async (ctx: ExecuteContext) => {
+    const request = ctx.sandbox as SandboxRequest;
+    assert.equal(ctx.runTemp, request.runTemp);
+    assert.notEqual(request.reportDirectory, request.runTemp);
+    // What a sandboxed agent can do: write native-looking reports into its writable run folder.
+    writeFileSync(join(request.runTemp, `denials.1234_${'a'.repeat(32)}.json`), report('198.51.100.9:443'));
+    writeFileSync(join(request.runTemp, 'denials.json'), report('198.51.100.10:443'));
+    // What the native runtime does from the host side.
+    writeFileSync(join(request.reportDirectory, `denials.5678_${'b'.repeat(32)}.json`), report('192.0.2.4:443'));
+    if (outcome === 'failure') throw new Error('synthetic adapter failure');
+    if (outcome === 'cancel') {
+      abort.abort();
+      throw new Error('operation-cancelled');
+    }
+    return { output: 'synthetic completed' };
+  });
+  for (const [index, current] of (['success', 'failure', 'cancel'] as const).entries()) {
+    outcome = current;
+    abort = new AbortController();
+    const run: RunRecord = {
+      id: `host-report-${current}`,
+      prompt: 'synthetic',
+      projectPath: f.directory,
+      kind: 'general',
+      status: 'running',
+      route: { runtimeId: pi.id, model: 'test-model', kind: 'general', reasons: [], warnings: [] },
+      startedAt: new Date(epoch).toISOString(),
+      output: '',
+      events: [],
+    };
+    await f.controller
+      .execute(
+        run,
+        { prompt: run.prompt, projectPath: f.directory, kind: 'general', permissionMode: 'read-only' },
+        pi,
+        abort,
+      )
+      .catch(() => undefined);
+    assert.equal(run.status === 'completed', current === 'success', `${current}: ${run.status}`);
+    assert.equal(prepared.length, index + 1, current);
+    const temporary = prepared[index]!;
+    assert.equal(existsSync(temporary.directory), false, `${current}: run folder removed`);
+    assert.equal(existsSync(temporary.reportDirectory), false, `${current}: report folder removed`);
+    const resources = f.controller.sandboxLearning
+      .list()
+      .flatMap((result) => result.entries.map((entry) => entry.resource));
+    assert.ok(resources.includes('192.0.2.4:443'), current);
+    assert.ok(!resources.includes('198.51.100.9:443'), `${current}: planted report ignored`);
+    assert.ok(!resources.includes('198.51.100.10:443'), `${current}: planted denials.json ignored`);
+  }
+});
+
+/** A stand-in for createRunTemp's report folder. Production builds that from `realpath(tmpdir())`, and
+ * readLearningReport refuses a folder whose real path differs from the one it is given, so canonicalize it here too:
+ * the CI runners' temp folders are OS aliases (macOS /var -> /private/var, the Windows 8.3 name RUNNER~1). The native
+ * variant, like fs.promises.realpath, also expands 8.3 names; plain realpathSync keeps them. */
+function learningFolder(parent: string) {
+  const directory = join(parent, 'learning');
+  mkdirSync(directory);
+  return realpathSync.native(directory);
+}
+
 function learningFixture(t: TestContext) {
   const f = fixture(t, (store) => store.setConfig('targets', [pi]));
   f.controller.settings.sandbox = { pi: 'learn' };
   f.controller.snapshots = [observed(pi, f.now())];
-  const directory = join(f.directory, 'learning');
-  mkdirSync(directory);
+  const directory = learningFolder(f.directory);
   writeFileSync(
     join(directory, 'denials.json'),
     JSON.stringify({ denials: [{ resource: '192.0.2.3:443', resourceType: 'network', accessType: 'connect' }] }),
