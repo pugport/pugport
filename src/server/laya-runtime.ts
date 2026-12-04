@@ -1,10 +1,10 @@
-import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
-import { withSpawnLock } from './platform/spawn-lock.ts';
+import { uncheckedSpawn as spawn, type ChildProcessWithoutNullStreams } from './platform/test-process.ts';
 import { randomUUID } from 'node:crypto';
 import { existsSync, statSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import type { LayaChoices, LayaInference, LayaSettings, LayaState, LayaStatus } from '../shared/laya.ts';
 import { windowsTreeKill } from './adapters/process.ts';
+import { launchSettled } from './platform/launcher-thread.ts';
 import { sanitizeLayaCloudValue } from './laya-cloud-privacy.ts';
 import { underTest } from './platform/under-test.ts';
 
@@ -484,14 +484,14 @@ export class LayaRuntime {
 
   private async terminate(worker: Worker): Promise<void> {
     const child = worker.child;
+    // A launch still in progress on the Windows launcher thread has no process ID yet; the tree stop below needs it.
+    const launching = launchSettled(child);
+    if (launching) await launching;
     if (process.platform === 'win32' && child.pid && child.exitCode === null && child.signalCode === null) {
       // A Windows venv launcher owns the real Python child; preserve that tree until taskkill runs.
       const tree = windowsTreeKill(child.pid);
       try {
-        // One creation at a time with the launcher threads (spawn-lock.ts).
-        const killer = withSpawnLock(() =>
-          spawn(tree.file, tree.args, { windowsHide: true, shell: false, stdio: 'ignore' }),
-        );
+        const killer = spawn(tree.file, tree.args, { windowsHide: true, shell: false, stdio: 'ignore' });
         await new Promise<void>((resolve) => {
           const done = () => {
             clearTimeout(timer);
@@ -536,27 +536,24 @@ export class LayaRuntime {
   private start(python: string, checkpoint: string, workerPath: string): void {
     let child: ChildProcessWithoutNullStreams;
     try {
-      // One creation at a time with the launcher threads (spawn-lock.ts).
-      child = withSpawnLock(() =>
-        spawn(python, [workerPath, '--checkpoint', checkpoint], {
-          cwd: this.options.root,
-          windowsHide: true,
-          stdio: ['pipe', 'pipe', 'pipe'],
-          env: {
-            ...process.env,
-            PYTHONUNBUFFERED: '1',
-            PYTHONUTF8: '1',
-            PYTHONDONTWRITEBYTECODE: '1',
-            HF_HUB_OFFLINE: '1',
-            TRANSFORMERS_OFFLINE: '1',
-            HF_HUB_DISABLE_TELEMETRY: '1',
-            TOKENIZERS_PARALLELISM: 'false',
-            OMP_NUM_THREADS: '2',
-            MKL_NUM_THREADS: '2',
-            USE_TF: '0',
-          },
-        }),
-      );
+      child = spawn(python, [workerPath, '--checkpoint', checkpoint], {
+        cwd: this.options.root,
+        windowsHide: true,
+        stdio: ['pipe', 'pipe', 'pipe'],
+        env: {
+          ...process.env,
+          PYTHONUNBUFFERED: '1',
+          PYTHONUTF8: '1',
+          PYTHONDONTWRITEBYTECODE: '1',
+          HF_HUB_OFFLINE: '1',
+          TRANSFORMERS_OFFLINE: '1',
+          HF_HUB_DISABLE_TELEMETRY: '1',
+          TOKENIZERS_PARALLELISM: 'false',
+          OMP_NUM_THREADS: '2',
+          MKL_NUM_THREADS: '2',
+          USE_TF: '0',
+        },
+      });
     } catch {
       this.fail('worker_start_failed');
       return;

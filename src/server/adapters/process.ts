@@ -1,7 +1,7 @@
 import { isRetiredProvider } from '../../shared/provider-registry.ts';
 import { assertTestProcess } from '../platform/under-test.ts';
 import { spawn, type ChildProcessWithoutNullStreams } from '../platform/test-process.ts';
-import { launchSettled, launcherThreadSpawn } from '../platform/launcher-thread.ts';
+import { launchSettled } from '../platform/launcher-thread.ts';
 import { spawnPosixTask, markPosixTaskCancelled, posixTaskExecutorPid } from '../platform/posix-task.ts';
 import { randomUUID } from 'node:crypto';
 import { access } from 'node:fs/promises';
@@ -380,11 +380,9 @@ function rawSpawn(
   // Cleanup primitives are awaited with bounded output-capture deadlines by terminateProcess.
   // All ordinary launches, including temporary wslpath discovery helpers, share this gate.
   if (!cleanup) assertSpawnAllowed();
-  // Windows backend: created on the launcher thread, so the launch does not hold this (HTTP) thread.
+  // Windows backend: test-process.ts creates it on the launcher thread, so the launch does not hold this (HTTP) thread.
   const launch =
-    !cleanup && process.platform !== 'win32' && process.env.PUGPORT_POSIX_GUARD_SOCKET
-      ? spawnPosixTask
-      : (launcherThreadSpawn() ?? spawn);
+    !cleanup && process.platform !== 'win32' && process.env.PUGPORT_POSIX_GUARD_SOCKET ? spawnPosixTask : spawn;
   const child = launch(command, args, {
     cwd: options.cwd,
     env: options.env ?? process.env,

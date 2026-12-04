@@ -1,5 +1,4 @@
-import { spawn } from 'node:child_process';
-import { withSpawnLock } from './platform/spawn-lock.ts';
+import { uncheckedSpawn as spawn } from './platform/test-process.ts';
 import { readFile } from 'node:fs/promises';
 import type { Express, Request } from 'express';
 import type { InstaboxMonitor } from './instabox.ts';
@@ -155,13 +154,10 @@ export type SshRun = (alias: string, script: string) => Promise<string>;
 /** The owner's own ssh client and config: key login only (no prompts), short timeouts, no window. */
 export const sshRun: SshRun = (alias, script) =>
   new Promise((resolve, reject) => {
-    // One creation at a time with the launcher threads (spawn-lock.ts).
-    const child = withSpawnLock(() =>
-      spawn('ssh', ['-T', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', '--', alias, 'sh', '-s'], {
-        windowsHide: true,
-        stdio: ['pipe', 'pipe', 'ignore'],
-      }),
-    );
+    const child = spawn('ssh', ['-T', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', '--', alias, 'sh', '-s'], {
+      windowsHide: true,
+      stdio: ['pipe', 'pipe', 'ignore'],
+    });
     let output = '';
     const timer = setTimeout(() => {
       child.kill();

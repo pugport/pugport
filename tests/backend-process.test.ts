@@ -313,6 +313,71 @@ test('live process failures remain distinguishable after all shutdown stages are
   );
 });
 
+test('launcher threads end only after every process owner, the controller last, has settled, and stay while owned CLIs still run', async () => {
+  const events: string[] = [];
+  let finishWorkspace!: () => void;
+  let finishController!: () => void;
+  const closing = closeExecutionResources({
+    workspace: () =>
+      new Promise<void>((done) => {
+        finishWorkspace = () => {
+          events.push('workspace git finished');
+          done();
+        };
+      }),
+    processes: async () => {
+      events.push('processes stopped');
+    },
+    extensions: async () => {
+      events.push('extensions stopped');
+    },
+    // The controller still ends Laya's worker and finalizes its runs (git) here, through the launcher threads.
+    controller: () =>
+      new Promise<void>((done) => {
+        events.push('controller closing');
+        finishController = () => {
+          events.push('controller processes finished');
+          done();
+        };
+      }),
+    launchers: async () => {
+      events.push('launchers closed');
+    },
+  });
+  await new Promise((done) => setTimeout(done, 20));
+  assert.ok(!events.includes('launchers closed'), 'a workspace launch still running keeps its launcher thread');
+  finishWorkspace();
+  await new Promise((done) => setTimeout(done, 20));
+  assert.ok(!events.includes('launchers closed'), 'the controller still closing keeps its launcher threads');
+  finishController();
+  await closing;
+  assert.deepEqual(events, [
+    'processes stopped',
+    'extensions stopped',
+    'workspace git finished',
+    'controller closing',
+    'controller processes finished',
+    'launchers closed',
+  ]);
+
+  const kept: string[] = [];
+  await assert.rejects(
+    closeExecutionResources({
+      workspace: async () => {},
+      extensions: async () => {},
+      controller: async () => {},
+      processes: async () => {
+        throw Object.assign(new AggregateError([], 'fixture'), { code: 'owned-processes-still-running' });
+      },
+      launchers: async () => {
+        kept.push('launchers closed');
+      },
+    }),
+    (error: NodeJS.ErrnoException) => error.code === 'owned-processes-still-running',
+  );
+  assert.deepEqual(kept, [], 'running owned CLIs keep the threads that relay them for the desktop cleanup');
+});
+
 // Production bounds each PowerShell/CIM helper (15 s snapshot, 8 s termination) within a 38 s shared budget. Cold
 // PowerShell startup on a busy machine can exceed those, so this fixture runs the real helpers with a guard that only
 // ends a genuine hang; the budget arithmetic itself is covered by the injected-clock tests above.
