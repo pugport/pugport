@@ -29,6 +29,7 @@ import {
   nativeAccountLoginPending,
 } from '../src/server/native-accounts.ts';
 import type { RuntimeTarget } from '../src/shared/types.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 const base: RuntimeTarget = {
   id: 'grok-native',
@@ -77,7 +78,7 @@ after(() => {
   if (originalConfig === undefined) delete process.env.CODEX_HOME;
   else process.env.CODEX_HOME = originalConfig;
   assert.ok(resolve(defaults).startsWith(resolve(tmpdir()) + sep));
-  rmSync(defaults, { recursive: true, force: true });
+  rmSync(defaults, removeTreeOptions);
 });
 const idToken = (accountId?: string, extra: Record<string, unknown> = {}) =>
   [
@@ -95,7 +96,7 @@ function directory(t: TestContext): string {
     const absolute = resolve(root);
     assert.ok(absolute.startsWith(resolve(tmpdir()) + sep));
     assert.ok(basename(absolute).startsWith('comborunner-native-accounts-'));
-    rmSync(absolute, { recursive: true, force: true });
+    rmSync(absolute, removeTreeOptions);
   });
   return realpathSync.native(root);
 }
@@ -147,7 +148,9 @@ test('isolated environment clears inherited credentials without mutating system 
     GROK_AUTH_PATH: join(target.accountHome!, 'auth.json'),
   });
   const defaultEnv = nativeAccountEnvironment(base, source);
-  assert.deepEqual(defaultEnv, source);
+  // Grok's own login keeps its xAI keys; other AI services' keys never reach it.
+  const { OPENAI_API_KEY: _openAiKey, ANTHROPIC_API_KEY: _anthropicKey, ...grokOnly } = source;
+  assert.deepEqual(defaultEnv, grokOnly);
   assert.notEqual(defaultEnv, source);
   assert.throws(() => nativeAccountEnvironment({ ...target, accountHome: undefined }, source), /目录无效/);
   assert.throws(() => nativeAccountEnvironment({ ...target, id: 'other-target' }, source), /目录无效/);
@@ -206,8 +209,15 @@ test('Codex creates empty provider-specific homes, pins file credentials and iso
     CODEX_HOME: first.accountHome,
   });
   assert.deepEqual(env, before);
-  // The CLI's own login keeps its environment, except OpenAI key variables that would switch it to API billing.
-  const { OPENAI_API_KEY: _openAiKey, CODEX_API_KEY: _codexKey, ...subscriptionOnly } = before;
+  // The CLI's own login keeps its environment, except OpenAI key variables that would switch it to API billing
+  // and other AI services' keys.
+  const {
+    OPENAI_API_KEY: _openAiKey,
+    CODEX_API_KEY: _codexKey,
+    XAI_API_KEY: _xaiKey,
+    ANTHROPIC_API_KEY: _anthropicKey,
+    ...subscriptionOnly
+  } = before;
   assert.deepEqual(
     nativeAccountEnvironment(codexBase, env),
     subscriptionOnly,

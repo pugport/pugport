@@ -5,6 +5,7 @@ import { basename, join, resolve, sep } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { readClaudeSubscription, type ClaudeSubscriptionDependencies } from '../src/server/claude-subscription.ts';
 import type { RuntimeTarget } from '../src/shared/types.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 const target: RuntimeTarget = {
   id: 'claude-native',
@@ -274,7 +275,7 @@ async function fixtureDirectory(t: TestContext): Promise<string> {
     const full = resolve(path);
     assert.ok(full.startsWith(temporary + sep));
     assert.ok(basename(full).startsWith('pugport-claude-subscription-'));
-    await rm(full, { force: true, recursive: true });
+    await rm(full, removeTreeOptions);
   });
   return path;
 }

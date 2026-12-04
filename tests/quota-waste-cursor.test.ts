@@ -16,6 +16,7 @@ import {
 } from '../src/server/quota-waste.ts';
 import { route, type RouteCapacity } from '../src/server/routing.ts';
 import type { CursorCredits, RunInput, RuntimeSnapshot, Settings } from '../src/shared/types.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 // Synthetic snapshots and isolated test databases only; no provider, credential or real data directory.
 const now = Date.parse('2026-10-12T12:00:00Z');
@@ -145,7 +146,7 @@ test('first used percentages persist across database close and reopen without be
   let db = new DatabaseSync(path);
   t.after(() => {
     db.close();
-    rmSync(dir, { recursive: true, force: true });
+    rmSync(dir, removeTreeOptions);
   });
   const gift = cursor('gift', [{ ...grant(17.74, iso(2 * day)), totalUsd: 50 }]);
   const history = new QuotaHistory(db, () => now);

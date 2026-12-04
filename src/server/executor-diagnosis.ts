@@ -33,6 +33,7 @@ const updateCommands: Partial<Record<RuntimeTarget['provider'], string>> = {
   cursor: 'cursor-agent update',
   claude: 'claude update',
   grok: 'grok update',
+  antigravity: 'agy update',
 };
 const billed = (s: RuntimeSnapshot) =>
   s.accounting?.mode === 'usage' || s.authMode === 'apiKey' || !!s.apiProvider || !!s.apiBudgetState;

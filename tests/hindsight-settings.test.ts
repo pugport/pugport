@@ -6,6 +6,7 @@ import { dirname, join } from 'node:path';
 import { Controller } from '../src/server/controller.ts';
 import { hindsightSettingsSchema, loadHindsightSettings } from '../src/server/hindsight-settings.ts';
 import { defaultHindsightSettings } from '../src/shared/hindsight.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 const configured = {
   ...defaultHindsightSettings,
@@ -55,7 +56,7 @@ test('controller preserves Hindsight opt-in across restart and rejects invalid w
     await controller.close();
     assert.equal(dirname(directory).toLowerCase(), realpathSync.native(tmpdir()).toLowerCase());
     assert.ok(directory.includes('pugport-hindsight-settings-'));
-    rmSync(directory, { recursive: true, force: true });
+    rmSync(directory, removeTreeOptions);
   });
   controller.updateSettings({ hindsight: configured, globalInstructions: 'Synthetic unrelated preference' });
   await controller.close();

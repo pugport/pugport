@@ -10,12 +10,13 @@ import {
   resolveBook,
   styleCheckLimits,
 } from '../src/server/style-check.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 function resourceFixture(t: TestContext): string {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'style-limits-')));
   t.after(() => {
     assert.equal(dirname(root), realpathSync.native(tmpdir()));
-    rmSync(root, { recursive: true, force: true });
+    rmSync(root, removeTreeOptions);
   });
   return root;
 }
@@ -45,7 +46,7 @@ test('each habit is counted in the narration, and short spoken lines are left al
 
 test('the book report names the worst habits, the recurring sentences and the chapters to rewrite', async (t) => {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'style-check-')));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmSync(root, removeTreeOptions));
   mkdirSync(join(root, '正文'));
   mkdirSync(join(root, '归档'));
   for (const number of [1, 2, 3])
@@ -74,7 +75,7 @@ test('speech after a colon is dialogue too, and the book is the folder the user 
   assert.equal(chapter.counts.fragment, 0, 'short spoken lines after a colon are not fragments');
   const { manuscriptCandidates } = await import('../src/server/style-check.ts');
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'style-scope-')));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmSync(root, removeTreeOptions));
   for (const [folder, count] of [
     ['书/正文/v2', 3],
     ['书_修订', 1],
@@ -111,7 +112,7 @@ test('speech after a colon ends with its sentence, a file without a title keeps 
 test('agents and the panel find the book the same way: the named folder, the only one, or a question', async (t) => {
   const { resolveBook } = await import('../src/server/style-check.ts');
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'style-book-')));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmSync(root, removeTreeOptions));
   mkdirSync(join(root, '书', '正文'), { recursive: true });
   writeFileSync(join(root, '书', '正文', '第01章.txt'), '第01章\n正文。');
   assert.equal(await resolveBook(root), join(root, '书', '正文'));

@@ -1,7 +1,7 @@
 import type { UsageReport } from './usage.ts';
 import type { TaskJudgment, JudgmentUsageReport } from './task-judgment.ts';
 import type { MemoryEvidenceReport } from './memory-evidence.ts';
-export type Provider = 'codex' | 'claude' | 'grok' | 'cursor' | 'gemini' | 'pi' | 'dsh';
+export type Provider = 'codex' | 'claude' | 'grok' | 'cursor' | 'gemini' | 'antigravity' | 'pi' | 'dsh';
 export type TaskKind = 'auto' | 'design' | 'architecture' | 'routine' | 'general';
 export type RuntimeTarget = {
   accountId?: string;
@@ -200,6 +200,8 @@ export type TaskSchedule = {
   preferExpiringQuota?: boolean;
 };
 export type RunInput = {
+  /** Host-only: a helper that wants one answer to one prompt (folder sorting, titles), not an agent task. */
+  bareCompletion?: boolean;
   /** Host-only fresh web fact checker; omit native instruction files and memory. */
   factCheck?: boolean;
   /** Host-validated project memory directory, never taken from a model or run API. */

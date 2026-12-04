@@ -46,7 +46,6 @@ const child = spawn(
       ELECTRON_RUN_AS_NODE: '1',
       PI_OFFLINE: '1',
       PI_SKIP_VERSION_CHECK: '1',
-      PI_TELEMETRY: '0',
       COMBORUNNER_PI_CODEMODE: codemode ? 'on' : '',
       COMBORUNNER_PI_PERMISSION_MODE: 'read-only',
     },

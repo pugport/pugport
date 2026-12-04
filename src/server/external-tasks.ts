@@ -1,4 +1,4 @@
-import { isApiHarness, providerSpec } from '../shared/provider-registry.ts';
+import { allowsSharedUse, isApiHarness, providerSpec } from '../shared/provider-registry.ts';
 import { messageAuthor } from './message-author.ts';
 import type { Express, Request, Response } from 'express';
 import { verificationLimitedChecks } from '../shared/verification-limited.ts';
@@ -371,18 +371,33 @@ export class ExternalTasks {
       this.workspace.store.save(ownerKind, conversation.id, conversation.id, { ...owner, context, ceiling });
     // Resolved before anything is created, so an unknown name leaves no empty conversation behind.
     const agent = input.agent ? resolveAgent(input.agent, this.workspace.controller.targets) : undefined;
+    // Antigravity's terms forbid sharing its entitlement: a paired device or other people's words never reach it.
+    const sharedRequest = input.source === 'device' || untrusted;
+    if (sharedRequest && agent && !allowsSharedUse(agent.provider))
+      throw new Error(`${agent.label} runs only the owner's own tasks on this computer, not shared or relayed ones.`);
     const deviceWrite = input.source === 'device' && write;
     if (deviceWrite && agent && !providerSpec(agent.provider)?.runsCommands)
       throw new Error('Device write tasks require an executor that can run commands automatically.');
+    // A pinned agent was checked above; otherwise leave personal-only cards out of the automatic choice. Only when
+    // there is such a card, so requests without one keep their usual (unrestricted) automatic choice.
+    const notShared =
+      sharedRequest && !agent
+        ? executorCards(this.workspace.controller.targets)
+            .filter((card) => !allowsSharedUse(card.provider))
+            .map((card) => card.id)
+        : [];
     const automaticExecutors = taskExecutors(
-      deviceWrite
+      deviceWrite || notShared.length
         ? {
             ...input,
             exclude: [
               ...(input.exclude ?? []),
-              ...executorCards(this.workspace.controller.targets)
-                .filter((card) => !providerSpec(card.provider)?.runsCommands)
-                .map((card) => card.id),
+              ...(deviceWrite
+                ? executorCards(this.workspace.controller.targets)
+                    .filter((card) => !providerSpec(card.provider)?.runsCommands)
+                    .map((card) => card.id)
+                : []),
+              ...notShared,
             ],
           }
         : input,

@@ -13,6 +13,7 @@ import {
   verifyFullImageDuplicate,
   type MediaFileStamp,
 } from '../src/server/media-confirmation.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 async function fixture() {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'pugport-media-confirmation-')));
@@ -23,7 +24,7 @@ async function fixture() {
     media,
     a: join(media, 'a.png'),
     b: join(media, 'b.png'),
-    close: () => rm(root, { recursive: true, force: true }),
+    close: () => rm(root, removeTreeOptions),
   };
 }
 async function stamp(path: string): Promise<MediaFileStamp> {

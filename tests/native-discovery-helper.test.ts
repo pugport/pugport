@@ -24,6 +24,7 @@ import {
 import { discoverNativeInHelper, nativeDiscoveryRuntime } from '../src/server/native-discovery-client.ts';
 import { cursorEditorUsage, cursorStateDatabase } from '../src/server/cursor-usage.ts';
 import { fixtureExitClient, startFixtureExitWatcher, type WatchedProcess } from './helpers/fixture-exit.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 const fixtureSource = String.raw`${fixtureExitClient}
 const fs = require('node:fs');
@@ -107,7 +108,7 @@ async function fixture(provider: 'claude' | 'codex' | 'cursor', config: Record<s
       writeFile(configPath, JSON.stringify({ ...value, exitWatcher: exits.port })),
     clean: async () => {
       await exits.close();
-      await rm(root, { recursive: true, force: true });
+      await rm(root, removeTreeOptions);
     },
   };
 }
@@ -124,7 +125,7 @@ test('Electron metadata uses installed Windows Node while Node hosts and missing
     assert.equal(nativeDiscoveryRuntime(root, 'darwin', true), process.execPath);
     assert.equal(nativeDiscoveryRuntime(root, 'linux', true), process.execPath);
   } finally {
-    await rm(root, { recursive: true, force: true });
+    await rm(root, removeTreeOptions);
   }
 });
 
@@ -546,7 +547,7 @@ test(
       }
     } finally {
       process.chdir(cwd);
-      await rm(appRoot, { recursive: true, force: true });
+      await rm(appRoot, removeTreeOptions);
     }
   },
 );

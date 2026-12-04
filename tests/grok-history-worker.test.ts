@@ -18,6 +18,7 @@ import type { Project, Workflow } from '../src/shared/types.ts';
 import { WorkspaceStore } from '../src/server/workspace-store.ts';
 import { GrokHistorySyncWorker } from '../src/server/grok-history-worker-client.ts';
 import { listenForFetch } from './helpers/fetch-port.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 const PROBE_TIMEOUT_MS = 5000;
 
@@ -33,7 +34,7 @@ function removeFixtureDirectory(root: string) {
     'Fixture directory must remain inside the canonical temporary directory',
   );
   assert.ok(basename(target).startsWith('comborunner-history-worker-test-'), 'Unexpected fixture directory name');
-  rmSync(target, { recursive: true, force: true });
+  rmSync(target, removeTreeOptions);
 }
 
 async function closeHttpServer(server: Server) {

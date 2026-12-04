@@ -382,8 +382,8 @@ test(
       await shutdownOwnedProcesses();
       process.stdout.write(JSON.stringify({ wrapperFile: true, removed: true, direct: true }));
     } finally {
-      rmSync(folder, { recursive: true, force: true });
-      rmSync(runTemp, { recursive: true, force: true });
+      rmSync(folder, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+      rmSync(runTemp, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
     }
   `);
     assert.deepEqual(result, { wrapperFile: true, removed: true, direct: true });
@@ -410,7 +410,7 @@ test('macOS and Linux still refuse a .cmd target before writing any settings fil
       assert.deepEqual(readdirSync(folder), ['claude.cmd']);
       process.stdout.write(JSON.stringify({ refused: true }));
     } finally {
-      rmSync(folder, { recursive: true, force: true });
+      rmSync(folder, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
     }
   `);
   assert.deepEqual(result, { refused: true });

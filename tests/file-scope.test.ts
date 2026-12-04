@@ -23,6 +23,7 @@ import { grokAdapter } from '../src/server/adapters/grok.ts';
 import { changedBetween, dirtyFiles } from '../src/server/scope-check.ts';
 import { normalizeScope, overlappingWriters, scopesOverlap, sideBySide, withinScope } from '../src/shared/scope.ts';
 import type { ExecuteContext, ExecuteResult, RuntimeSnapshot, RuntimeTarget, Workflow } from '../src/shared/types.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 test('scopes: paths normalize, folders contain their files, overlap is symmetric', () => {
   assert.deepEqual(normalizeScope(['src\\ui\\', './src/engine/**', 'src/ui']), ['src/ui', 'src/engine']);
@@ -85,7 +86,7 @@ test('overlapping writers: pairs of writers with the narrower shared paths, read
 
 test('git snapshots tell which files changed in between', async (t) => {
   const repo = realpathSync.native(mkdtempSync(join(tmpdir(), 'scope-snapshot-')));
-  t.after(() => rmSync(repo, { recursive: true, force: true }));
+  t.after(() => rmSync(repo, removeTreeOptions));
   execFileSync('git', ['init', '-q', repo]);
   writeFileSync(join(repo, 'already.txt'), 'dirty before');
   writeFileSync(join(repo, 'same-tick.txt'), 'before');

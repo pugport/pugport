@@ -15,6 +15,7 @@ import { Inbox } from '../src/server/inbox.ts';
 import { githubResolveSchema, type GitHubResolve } from '../src/server/node/peer-protocol.ts';
 import type { AuditLine } from '../src/server/maintainer/audit.ts';
 import { card, fakeGh, memoryStore, sha } from './helpers/maintainer.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 type RunnerDeps = ConstructorParameters<typeof FullSuiteRunner>[0];
 const request: SuiteRequest = {
@@ -110,7 +111,7 @@ function fixture() {
 
 test('fullSuite config validates bounds, exact placeholder, absolute cwd, and defaults', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'maintainer-suite-config-'));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  t.after(() => rm(dir, removeTreeOptions));
   const file = join(dir, 'maintainer.json');
   const parse = async (fullSuite?: unknown) => {
     await writeFile(file, JSON.stringify({ repository: 'o/r', fullSuite }));

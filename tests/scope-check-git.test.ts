@@ -13,10 +13,11 @@ import {
   changedBetween,
   headAdvanced,
 } from '../src/server/scope-check.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 test('host git measures descendants, root commits and unchanged dirty files', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'scope-git-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  t.after(() => rmSync(dir, removeTreeOptions));
   assert.equal(hasGitMetadata(dir), false);
   assert.equal(await headCommit(dir), undefined);
   assert.deepEqual(await committedBetween(dir, undefined, '1234567890123456789012345678901234567890'), []);
@@ -72,7 +73,7 @@ test('host git measures descendants, root commits and unchanged dirty files', as
 test('subagent commits and working changes confirm without main-run file events', async (t) => {
   const { confirmFileOutcome } = await import('../src/server/task-file-outcome.ts');
   const dir = mkdtempSync(join(tmpdir(), 'subagent-git-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  t.after(() => rmSync(dir, removeTreeOptions));
   const git = (...args: string[]) => execFileSync('git', args, { cwd: dir });
   const commit = (message: string) => {
     git('add', '.');

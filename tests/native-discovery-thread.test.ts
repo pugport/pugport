@@ -11,6 +11,7 @@ import {
   useNativeDiscoveryThread,
 } from '../src/server/native-discovery-client.ts';
 import { fixtureExitClient, startFixtureExitWatcher, type WatchedProcess } from './helpers/fixture-exit.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 // A synthetic Codex app-server: answers the metadata requests discovery makes, or hangs when told to.
 const fixtureSource = String.raw`${fixtureExitClient}
@@ -65,7 +66,7 @@ async function fixture(id: string, config: Record<string, unknown>) {
     ended: async () => exits.assertEnded(await started()),
     clean: async () => {
       await exits.close();
-      await rm(root, { recursive: true, force: true });
+      await rm(root, removeTreeOptions);
     },
   };
 }

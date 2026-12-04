@@ -23,6 +23,7 @@ import { JudgmentStore } from '../src/server/judgment-store.ts';
 import type { RunRecord, Workflow } from '../src/shared/types.ts';
 import { runOutputTail } from '../src/shared/run-output.ts';
 import { listenForFetch } from './helpers/fetch-port.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 function fixture(t: TestContext) {
   const directory = mkdtempSync(join(tmpdir(), 'pug-state-perf-'));
@@ -36,7 +37,7 @@ function fixture(t: TestContext) {
     }
     const safe = resolve(directory);
     assert.ok(safe.startsWith(resolve(tmpdir()) + sep) && basename(safe).startsWith('pug-state-perf-'));
-    rmSync(safe, { recursive: true, force: true });
+    rmSync(safe, removeTreeOptions);
   });
   const records = new WorkspaceStore(store.db);
   const usage = new UsageLedger(store.db);

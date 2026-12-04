@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { MediaAnalysisManager } from '../src/server/media-analysis.ts';
 import type { FrameSignature, MediaDecoder } from '../src/server/media-decoder.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 const signature: FrameSignature = { time: 0, hash: '1234567890abcdef', texture: 60, colours: Array(12).fill(0.25) };
 function deferred<T>() {
@@ -18,7 +19,7 @@ async function fixture() {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'pugport-media-timing-')));
   const media = join(root, 'media');
   await mkdir(media);
-  return { root, media, close: () => rm(root, { recursive: true, force: true }) };
+  return { root, media, close: () => rm(root, removeTreeOptions) };
 }
 const decoder = (extra: Partial<MediaDecoder> = {}): MediaDecoder => ({
   description: 'synthetic timing fixture',

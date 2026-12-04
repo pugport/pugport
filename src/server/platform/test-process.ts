@@ -1,34 +1,45 @@
 import * as childProcess from 'node:child_process';
 import { promisify } from 'node:util';
+import { withSpawnLock } from './spawn-lock.ts';
 import { assertTestProcess, testProcessArgs, testProcessEnv, underTest, UnderTestError } from './under-test.ts';
 
 export type * from 'node:child_process';
 
+/**
+ * Under a test runner, check and rewrite (file, args, options) the way every launch here is checked. Exported for the
+ * Windows launcher thread (launcher-thread.ts), which checks on the calling thread and creates the process elsewhere.
+ */
+export function guardLaunchArguments(args: unknown[]): unknown[] {
+  if (underTest()) {
+    const settings = args.find((value) => value && typeof value === 'object' && !Array.isArray(value)) as
+      childProcess.SpawnOptions | undefined;
+    args[0] = assertTestProcess(args[0] as string, Array.isArray(args[1]) ? args[1] : [], false, settings?.env);
+    if (Array.isArray(args[1])) args[1] = testProcessArgs(args[0] as string, args[1], settings?.env);
+    let configured = false;
+    for (let index = 1; index < args.length; index++) {
+      const option = args[index];
+      if (option && typeof option === 'object' && !Array.isArray(option)) {
+        const options = option as childProcess.SpawnOptions;
+        if (options.shell) throw new UnderTestError('shell command');
+        args[index] = { ...options, env: testProcessEnv(args[0] as string, options.env) };
+        configured = true;
+      }
+    }
+    if (!configured) {
+      const index = Array.isArray(args[1]) ? 2 : 1;
+      args.splice(index, 0, { env: testProcessEnv(args[0] as string) });
+    }
+  }
+  return args;
+}
+
 function guarded<T extends (...args: never[]) => unknown>(original: T, current: () => T = () => original): T {
   // Fully injected VM modules contain no native ChildProcess constructor.
   if (!childProcess.ChildProcess) return original;
-  const invoke = (target: T, args: unknown[]) => {
-    if (underTest()) {
-      const settings = args.find((value) => value && typeof value === 'object' && !Array.isArray(value)) as
-        childProcess.SpawnOptions | undefined;
-      args[0] = assertTestProcess(args[0] as string, Array.isArray(args[1]) ? args[1] : [], false, settings?.env);
-      if (Array.isArray(args[1])) args[1] = testProcessArgs(args[0] as string, args[1], settings?.env);
-      let configured = false;
-      for (let index = 1; index < args.length; index++) {
-        const option = args[index];
-        if (option && typeof option === 'object' && !Array.isArray(option)) {
-          const options = option as childProcess.SpawnOptions;
-          if (options.shell) throw new UnderTestError('shell command');
-          args[index] = { ...options, env: testProcessEnv(args[0] as string, options.env) };
-          configured = true;
-        }
-      }
-      if (!configured) {
-        const index = Array.isArray(args[1]) ? 2 : 1;
-        args.splice(index, 0, { env: testProcessEnv(args[0] as string) });
-      }
-    }
-    return Reflect.apply(target, childProcess, args);
+  const invoke = (target: T, input: unknown[]) => {
+    const args = guardLaunchArguments(input);
+    // Windows, while launcher threads run: one creation at a time across threads (spawn-lock.ts).
+    return withSpawnLock(() => Reflect.apply(target, childProcess, args));
   };
   // Look up runners when called so existing injected test doubles remain visible.
   const wrapper = ((...args: unknown[]) => {
@@ -66,7 +77,7 @@ export const fork = childProcess.ChildProcess
           const execPath = assertTestProcess(settings.execPath ?? process.execPath, [], false, settings.env);
           args[index] = { ...settings, execPath, env: testProcessEnv(execPath, settings.env) };
         }
-        return Reflect.apply(target, childProcess, args);
+        return withSpawnLock(() => Reflect.apply(target, childProcess, args));
       },
     })
   : childProcess.fork;

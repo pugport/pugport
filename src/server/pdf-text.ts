@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import { withSpawnLock } from './platform/spawn-lock.ts';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -37,12 +38,15 @@ export async function pdfPages(python: string | undefined, bytes: Buffer): Promi
   try {
     const file = join(directory, 'statement.pdf');
     await writeFile(file, bytes, { mode: 0o600 });
-    const { stdout } = await run(python, ['-I', '-c', script, file], {
-      timeout: 120_000,
-      maxBuffer: 64 * 1024 * 1024,
-      env: { ...process.env, PYTHONUTF8: '1', PYTHONIOENCODING: 'utf-8' },
-      windowsHide: true,
-    }).catch(() => {
+    // One creation at a time with the launcher threads (spawn-lock.ts).
+    const { stdout } = await withSpawnLock(() =>
+      run(python, ['-I', '-c', script, file], {
+        timeout: 120_000,
+        maxBuffer: 64 * 1024 * 1024,
+        env: { ...process.env, PYTHONUTF8: '1', PYTHONIOENCODING: 'utf-8' },
+        windowsHide: true,
+      }),
+    ).catch(() => {
       throw new PdfTextError('E_INVALID');
     });
     const pages = JSON.parse(stdout) as { page: number; text: string }[];

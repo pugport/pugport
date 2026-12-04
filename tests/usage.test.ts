@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { UsageLedger } from '../src/server/usage.ts';
 import { contextFromEvent } from '../src/shared/context-usage.ts';
 import type { RunEvent, RunRecord, RuntimeTarget } from '../src/shared/types.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 const target: RuntimeTarget = {
   id: 'pi-native',
@@ -343,7 +344,7 @@ test('persistent ledger retains 220 runs and more than 1000 events even without 
     db.close();
     const safe = resolve(folder);
     assert.ok(safe.startsWith(resolve(tmpdir()) + sep) && basename(safe).startsWith('studio-usage-test-'));
-    rmSync(safe, { recursive: true, force: true });
+    rmSync(safe, removeTreeOptions);
   });
   for (let i = 0; i < 220; i++)
     ledger.record(run(`run-${i}`), target, event({ eventId: `event-${i}`, totalTokens: 1 }), 'usage');

@@ -14,6 +14,7 @@ import {
 } from '../src/server/memory-retrieval.ts';
 import { assessLocalMemoryEvidence } from '../src/server/memory-evidence.ts';
 import type { Conversation, Project } from '../src/shared/types.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 function fixture(t: TestContext) {
   const db = new DatabaseSync(':memory:');
@@ -119,7 +120,7 @@ test('retrieval finds an old local download path outside the recent-message wind
       resolve(root).startsWith(resolve(tmpdir()) + '\\') || resolve(root).startsWith(resolve(tmpdir()) + '/'),
       true,
     );
-    rmSync(root, { recursive: true, force: true });
+    rmSync(root, removeTreeOptions);
   });
   store.addMessage(
     conversation.id,
@@ -272,7 +273,7 @@ test('large disk archives are searched in a persistent read-only worker while th
     await closeMemoryRetrieval(store);
     db.close();
     assert.ok(resolve(root).startsWith(resolve(tmpdir()) + '\\') || resolve(root).startsWith(resolve(tmpdir()) + '/'));
-    rmSync(root, { recursive: true, force: true });
+    rmSync(root, removeTreeOptions);
   });
   const project = {
     id: 'disk-project',

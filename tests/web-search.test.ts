@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import type { Store } from '../src/server/store.ts';
 import { WebSearchService } from '../src/server/web-search.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 const key = 'sk-synthetic-search-123456';
 
@@ -159,7 +160,7 @@ function setup(t: { after: (fn: () => void) => void }, deps: ConstructorParamete
   const service = new WebSearchService(store, options);
   t.after(() => {
     service.close();
-    rmSync(dir, { recursive: true, force: true });
+    rmSync(dir, removeTreeOptions);
   });
   return { service, dir, saved, store, options };
 }

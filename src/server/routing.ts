@@ -1,4 +1,5 @@
 import { isApiHarness, isRetiredProvider, providerSpec } from '../shared/provider-registry.ts';
+import { providerTermsAllow } from '../shared/provider-terms.ts';
 import { sourceMayLog } from '../shared/free-privacy.ts';
 import { trustedCommandTurn } from '../shared/permission-reason.ts';
 import { apiBudgetConcurrency } from './api-budget.ts';
@@ -346,6 +347,7 @@ type Rejection = {
 };
 
 /** The adapter can answer from the given text alone, with no file, search, shell, web or tool access. */
+export { bareCompletionInput, providerTermsAllow, sharedUseInput } from '../shared/provider-terms.ts';
 export const supportsToolless = (snapshot: Pick<RuntimeSnapshot, 'capabilities'> | undefined) =>
   snapshot?.capabilities.toolless === true;
 /** Why a task carrying other people's words found no executor at all. */
@@ -635,6 +637,38 @@ const windowMs = (window: QuotaWindow, provider: Provider) => {
   return (window.durationMinutes ?? (provider === 'cursor' ? billingPeriodMinutes : 0)) * 60_000;
 };
 const paceTolerance = 0.2;
+/**
+ * Width of a reset band (see `resetTieBands`). Codex and Claude report resets to the second; Grok and the web usage
+ * pages say "resets in N minutes", which PugPort adds to its own clock on every read, so one window's reset moves by
+ * up to a minute between refreshes. Comparing to the millisecond lets that jitter override the configured preference.
+ */
+export const resetTieMs = 60_000;
+
+/**
+ * Rank reset times in bands of `resetTieMs`. The first band starts at the earliest reset in `resets` and holds every
+ * reset up to `resetTieMs` after it; the next band starts at the first reset past that, and so on. Resets in one band
+ * share a rank (a tie). Resets more than `resetTieMs` apart always rank apart, earlier first. Two close resets on
+ * either side of a band edge still rank apart, and where the edges fall depends on every reset in the list, so this
+ * greatly reduces jitter flips but does not remove them. Anchored bands keep the comparison transitive (pairwise
+ * "close enough" ties could chain into a cycle). `undefined` (no reset opportunity) gets no rank.
+ */
+export function resetTieBands(resets: readonly (number | undefined)[]): (number | undefined)[] {
+  const order = resets
+    .map((reset, index) => ({ reset, index }))
+    .filter((item): item is { reset: number; index: number } => item.reset !== undefined)
+    .sort((a, b) => a.reset - b.reset);
+  const bands: (number | undefined)[] = resets.map(() => undefined);
+  let anchor = -Infinity,
+    band = -1;
+  for (const { reset, index } of order) {
+    if (reset - anchor > resetTieMs) {
+      anchor = reset;
+      band++;
+    }
+    bands[index] = band;
+  }
+  return bands;
+}
 /** Expiring credit at least this far behind its line takes a follow-up that starts new work (dollars). */
 const newTaskSwitchUsd = 50;
 /** Provider prompt caches (per account) last about five minutes; leaving a session re-reads its whole context. */
@@ -1645,6 +1679,8 @@ function routeOnce(
     if (input.executionPolicy === 'cli-only' && apiHarness(s)) continue;
     if (input.executionPolicy === 'api-only' && !apiHarness(s)) continue;
     if (input.runtimeId && s.id !== input.runtimeId) continue;
+    // Antigravity's terms: whole tasks only, for the owner only. Not even a pinned choice overrides this.
+    if (!providerTermsAllow(s.provider, input)) continue;
     const reject = (
       why: string,
       failureKind: RouteUnavailableKind = 'unavailable',
@@ -2195,12 +2231,20 @@ function routeOnce(
     group.push(candidate);
     byProvider.set(platform, group);
   }
-  const resetOrder = (a: Candidate, b: Candidate) => {
+  // Reset times in one band (see `resetTieBands`) tie, so the next criterion and finally the configured preference
+  // decide between them. Bands come from the whole list being sorted, starting at its earliest reset.
+  const resetBands = (list: readonly Candidate[]) => {
+    const bands = resetTieBands(list.map((c) => c.resetOpportunity));
+    return new Map(list.map((c, index) => [c, bands[index]]));
+  };
+  const resetOrder = (a: Candidate, b: Candidate, bands: ReadonlyMap<Candidate, number | undefined>) => {
     if (!preferExpiring) return 0;
-    if (a.resetOpportunity === b.resetOpportunity) return 0;
-    if (a.resetOpportunity === undefined) return 1;
-    if (b.resetOpportunity === undefined) return -1;
-    return a.resetOpportunity - b.resetOpportunity;
+    const left = bands.get(a),
+      right = bands.get(b);
+    if (left === right) return 0;
+    if (left === undefined) return 1;
+    if (right === undefined) return -1;
+    return left - right;
   };
   // A follow-up that starts new work may leave its native session for an expiring credit far behind its line.
   const creditBehind = (candidate: Candidate) => {
@@ -2350,6 +2394,8 @@ function routeOnce(
     stays(b)
       ? 0
       : planCapacity(b) - planCapacity(a);
+  // Accounts of one platform are banded among themselves; each sort below compares members of one group only.
+  const groupBands = new Map([...byProvider.values()].flatMap((group) => [...resetBands(group)]));
   const representatives = [...byProvider.values()].map(
     (group) =>
       group.sort((a, b) => {
@@ -2371,7 +2417,7 @@ function routeOnce(
           capacityOrder(a, b) ||
           (distributeMain ? a.load - b.load : 0) ||
           (distributeChildren ? a.fill - b.fill : 0) ||
-          resetOrder(a, b) ||
+          resetOrder(a, b, groupBands) ||
           stayOrder(a, b) ||
           wasteOrder(a, b) ||
           compareQuota(a, b) ||
@@ -2382,6 +2428,7 @@ function routeOnce(
         );
       })[0]!,
   );
+  const representativeBands = resetBands(representatives);
   // Only automatic first-turn chats consume response timings. Explicit rules and native continuation keep their
   // established choices, and account allocation within each platform remains quota-based above.
   const latencyEligible =
@@ -2535,7 +2582,7 @@ function routeOnce(
       (input.agentChild !== true ? stayOrder(a, b) : 0) ||
       (openMain || allowed.length > 1 ? paceOrder(a, b) || capacityOrder(a, b) : 0) ||
       (distributeMain ? a.load - b.load : 0) ||
-      resetOrder(a, b) ||
+      resetOrder(a, b, representativeBands) ||
       stayOrder(a, b) ||
       wasteOrder(a, b) ||
       responseOrder(a, b) ||
@@ -2666,7 +2713,7 @@ function routeOnce(
     defaultCandidate &&
     chosen.fit === defaultCandidate.fit &&
     apiHarness(s) === apiHarness(defaultCandidate.snapshot) &&
-    resetOrder(chosen, defaultCandidate) < 0;
+    resetOrder(chosen, defaultCandidate, representativeBands) < 0;
   const wasteFirst =
     wasteRank(chosen) > 0 && candidates.some((other) => other !== chosen && wasteRank(other) < wasteRank(chosen));
   if (wasteFirst) scheduleReasons.push(wasteReason(s.label, chosen.waste!, now));

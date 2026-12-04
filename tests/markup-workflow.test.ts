@@ -14,6 +14,7 @@ import { grokAdapter } from '../src/server/adapters/grok.ts';
 import { markupCrops } from '../src/server/markup-crops.ts';
 import type { ExecuteContext, MessageInput, RuntimeSnapshot, Workflow } from '../src/shared/types.ts';
 import type { MessageMarkup } from '../src/shared/markup.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 const base: MessageInput = {
   content: '按标注修改',
@@ -98,7 +99,7 @@ async function fixture(t: TestContext) {
     await workspace.close();
     await controller.close();
     assert.ok(resolve(directory).startsWith(resolve(tmpdir()) + sep));
-    rmSync(directory, { recursive: true, force: true });
+    rmSync(directory, removeTreeOptions);
   });
   const buffer = await sharp({ create: { width: 1920, height: 1080, channels: 3, background: '#e5eef8' } })
     .png()

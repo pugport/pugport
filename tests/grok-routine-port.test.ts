@@ -6,6 +6,7 @@ import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { grokRoutineInstructions } from '../src/server/external-agents/grok-routine.ts';
 import { desktopEndpointFile } from '../src/server/platform/desktop-endpoint.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 const fallback = 54321;
 const psQuote = (path: string) => `'${path.replace(/['‘’‚‛]/g, '$&$&')}'`;
@@ -78,7 +79,7 @@ for (const platform of ['win32', 'linux'] as const) {
     const directory = mkdtempSync(join(tmpdir(), 'grok-port-shell-'));
     t.after(() => {
       assert.equal(dirname(directory), tmpdir());
-      rmSync(directory, { recursive: true, force: true });
+      rmSync(directory, removeTreeOptions);
     });
     // PowerShell also treats curly quotes as single quotes, so a profile like O’Brien must not break parsing.
     const path = join(directory, "endpoint's O’Brien $literal.json");

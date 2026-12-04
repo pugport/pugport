@@ -15,6 +15,7 @@ import { canImportReply, grokBotHandoffNote } from '../src/shared/external-agent
 import type { WebAgentRequest, WebAgentResult } from '../src/shared/web-bridge.ts';
 import type { ConversationMessage, MessageInput, Workflow } from '../src/shared/types.ts';
 import { listenForFetch } from './helpers/fetch-port.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 // pugport/pugport#10 and #11: a Grok Bot answer PugPort never received is pasted back into its own message, once.
 // Synthetic only: a fake webhook and a fake desktop bridge; no Grok Bot account or provider is contacted.
@@ -75,7 +76,7 @@ async function fixture(
     db.close();
     assert.equal(dirname(dir), realpathSync.native(tmpdir()));
     assert.ok(basename(dir).startsWith('external-reply-import-'));
-    rmSync(dir, { recursive: true, force: true });
+    rmSync(dir, removeTreeOptions);
   });
   const message = (id: string) => store.get<ConversationMessage>('message', id)!;
   return { agents, store, bridgeCalls, message, agent: (id: string) => message(id).externalAgent! };

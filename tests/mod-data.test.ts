@@ -17,6 +17,7 @@ import type { ModManifestV2, ModPermission } from '../src/shared/mods-manifest.t
 import { createModDataHost } from '../src/ui/mods/mod-data-host.ts';
 import { createModHostBridge, type ModHostContext, type ModPort } from '../src/ui/mods/mod-host-bridge.ts';
 import { listenForFetch } from './helpers/fetch-port.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 const manifest = (permissions: ModPermission[], id = 'example.finance'): ModManifestV2 => ({
   schemaVersion: 2,
@@ -50,7 +51,7 @@ async function server(t: TestContext, permissions: ModPermission[], granted: Mod
   const http = await listenForFetch(app);
   t.after(async () => {
     http.close();
-    await rm(dir, { recursive: true, force: true });
+    await rm(dir, removeTreeOptions);
   });
   const base = `http://127.0.0.1:${(http.address() as AddressInfo).port}`;
   const call = async (method: string, params: unknown = {}, instanceId = 'instance', chat = 'chat') => {

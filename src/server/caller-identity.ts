@@ -5,6 +5,7 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { callerUnknownCode, callerUnknownRetrySeconds } from '../shared/caller-unknown.ts';
+import { withSpawnLock } from './platform/spawn-lock.ts';
 
 export { callerUnknownRetrySeconds };
 
@@ -129,7 +130,9 @@ export function walkTable(table: string, pid: number): number[] {
 type Run = (file: string, args: string[], timeoutMs: number) => Promise<string>;
 // Settles only once the program has exited: a timeout sends SIGKILL, but a process blocked in the kernel lives on.
 const system: Run = async (file, args, timeoutMs) =>
-  (await exec(file, args, { timeout: timeoutMs, killSignal: 'SIGKILL', windowsHide: true })).stdout;
+  // One creation at a time with the launcher threads (spawn-lock.ts).
+  (await withSpawnLock(() => exec(file, args, { timeout: timeoutMs, killSignal: 'SIGKILL', windowsHide: true })))
+    .stdout;
 const LSOF_TIMEOUT_MS = 2000;
 const lsofRuns = new WeakMap<Run, Promise<string>>();
 /**

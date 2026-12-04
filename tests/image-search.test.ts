@@ -4,6 +4,7 @@ import { copyFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node
 import { tmpdir } from 'node:os';
 import { join, parse, sep } from 'node:path';
 import sharp from 'sharp';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 // The index goes to a scratch directory and nothing runs in the background.
 const scratch = realpathSync.native(mkdtempSync(join(tmpdir(), 'image-search-test-')));
@@ -25,7 +26,7 @@ const {
   closeImageSearchTask,
   tokenize,
 } = await import('../src/server/image-search.ts');
-test.after(() => rmSync(scratch, { recursive: true, force: true }));
+test.after(() => rmSync(scratch, removeTreeOptions));
 
 /** A deterministic picture full of corners and edges (random blocks), so keypoints have something to hold. */
 async function picture(path: string, seed: number, width = 900, height = 700) {

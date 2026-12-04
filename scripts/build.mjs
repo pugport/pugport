@@ -73,6 +73,16 @@ await build({
   target: 'node24',
   outfile: 'dist/server/mxc-helper.js',
 });
+// Windows: the thread that creates CLI processes for the backend (src/server/platform/launcher-thread.ts).
+await build({
+  entryPoints: ['src/server/platform/launcher-thread-worker.ts'],
+  bundle: true,
+  platform: 'node',
+  format: 'esm',
+  packages: 'external',
+  target: 'node24',
+  outfile: 'dist/server/launcher-thread-worker.js',
+});
 await build({
   entryPoints: ['src/server/local-memory-worker.ts'],
   bundle: true,

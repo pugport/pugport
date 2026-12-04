@@ -16,6 +16,7 @@ import { LaneWorkspaceValidationError } from '../src/server/managed-worktrees.ts
 import { callConversationWork } from '../src/server/conversation-work-tools.ts';
 import { Workspace } from '../src/server/workspace.ts';
 import type { Conversation, MessageInput, Project, Workflow } from '../src/shared/types.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 const openPull = (checks: Partial<PullObservation['checks']> = {}): PullObservation => ({
   state: 'OPEN',
@@ -675,6 +676,34 @@ for (const source of ['agent', 'human'] as const) {
   });
 }
 
+test('schedule_work refuses a model-supplied pullRequest; watch_pull_request and the desktop panel still set one', async (t) => {
+  const f = fixture(t);
+  f.workflow.input.permissionMode = 'workspace-write';
+  f.store.save('workflow', f.workflow.id, f.source.id, f.workflow);
+  const writer = { ...f.actor, write: true };
+  const pullRequest = { repository: 'synthetic/repo', number: 1 };
+  for (const value of [pullRequest, null])
+    await assert.rejects(
+      callConversationWork(f.work, writer, 'schedule_work', { ...syntheticJob(), write: true, pullRequest: value }),
+      { message: 'schedule_work 不能监控 PR；请改用 watch_pull_request。' },
+    );
+  assert.equal(f.work.list(f.source.id).jobs.length, 0);
+  const request = syntheticJob();
+  const watched = (await callConversationWork(f.work, writer, 'watch_pull_request', {
+    requestId: request.requestId,
+    name: request.name,
+    prompt: request.prompt,
+    ...pullRequest,
+  })) as ConversationJob;
+  assert.deepEqual([watched.pullRequest, watched.write], [pullRequest, false]);
+  const panel = f.work.create(
+    { conversationId: f.source.id, source: 'human', write: true },
+    { ...syntheticJob(), pullRequest: { ...pullRequest, number: 2 } },
+  );
+  assert.deepEqual(panel.pullRequest, { ...pullRequest, number: 2 });
+  assert.equal(f.work.list(f.source.id).jobs.length, 2);
+});
+
 test('background replies are stored without another wake and remain idempotent on retry', async (t) => {
   const f = fixture(t);
   f.workflow.input.backgroundTrigger = { kind: 'peer', id: randomUUID() };
@@ -744,7 +773,7 @@ test('a settled lane root is reported once even when a newer lane root is alread
 test('a lane without input content sends its result and writes a handover', async (t) => {
   const f = fixture(t);
   const dataDir = mkdtempSync(join(tmpdir(), 'pugport-handover-boundary-'));
-  t.after(() => rmSync(dataDir, { recursive: true, force: true }));
+  t.after(() => rmSync(dataDir, removeTreeOptions));
   (f.workspace.controller as unknown as { dataDir: string }).dataDir = dataDir;
   const lane = await f.work.createLane(f.actor, { requestId: randomUUID(), title: 'Synthetic lane' });
   const completed = { ...f.workflow, id: randomUUID(), conversationId: lane.id };
@@ -764,7 +793,7 @@ test('a lane without input content sends its result and writes a handover', asyn
 test('a handover failure does not block the result mail or settlement record', async (t) => {
   const f = fixture(t);
   const dataDir = mkdtempSync(join(tmpdir(), 'pugport-handover-failure-'));
-  t.after(() => rmSync(dataDir, { recursive: true, force: true }));
+  t.after(() => rmSync(dataDir, removeTreeOptions));
   const controller = f.workspace.controller as unknown as { dataDir: string; store: { run: () => never } };
   controller.dataDir = dataDir;
   controller.store = {

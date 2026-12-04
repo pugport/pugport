@@ -128,7 +128,12 @@ export async function callConversationWork(
     return work.list(actor.conversationId);
   }
   if (name === 'send_conversation_message') return work.message(actor, args);
-  if (name === 'schedule_work') return work.create(actor, args);
+  if (name === 'schedule_work') {
+    // create() takes pullRequest from watch_pull_request and the desktop panel; from a model it would skip
+    // watch_pull_request's read-only wakes and its 1440-minute cap.
+    if (args.pullRequest !== undefined) throw new Error('schedule_work 不能监控 PR；请改用 watch_pull_request。');
+    return work.create(actor, args);
+  }
   if (name === 'watch_pull_request') return work.watchPullRequest(actor, args);
   work.conversations(actor);
   if (typeof args.jobId !== 'string') throw new Error('需要后台工作的编号。');

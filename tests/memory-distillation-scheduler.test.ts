@@ -9,6 +9,7 @@ import { WorkspaceStore } from '../src/server/workspace-store.ts';
 import type { Controller } from '../src/server/controller.ts';
 import type { AutoNoteItem, Project, RunInput, RunRecord, RuntimeSnapshot, Workflow } from '../src/shared/types.ts';
 import { distillationInput, type DistillationStats } from '../src/server/memory-distillation.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 const now = Date.parse('2026-10-12T12:00:00Z');
 const iso = (offset = 0) => new Date(now + offset).toISOString();
@@ -676,7 +677,7 @@ test('a project with many unread tasks is read a little at a time, and work arri
 test('the numbers survive a restart in a file that holds no task text', async (t) => {
   const f = fixture(t);
   const dataDir = mkdtempSync(join(tmpdir(), 'pugport-distillation-scan-'));
-  t.after(() => rmSync(dataDir, { recursive: true, force: true }));
+  t.after(() => rmSync(dataDir, removeTreeOptions));
   (f.controller as unknown as { dataDir: string }).dataDir = dataDir;
   // Too little new text to qualify: the check only gathers numbers and starts no run.
   for (const workflow of f.store.workflows(f.project.id))

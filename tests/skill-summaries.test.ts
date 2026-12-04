@@ -16,6 +16,7 @@ import { ExtensionHub } from '../src/server/extensions.ts';
 import { runHiddenModel } from '../src/server/mod-runs.ts';
 import type { WorkspaceStore } from '../src/server/workspace-store.ts';
 import type { Conversation, MessageInput, Workflow } from '../src/shared/types.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 const skill = (id: string): SkillExtension => ({
   kind: 'skill',
@@ -263,7 +264,7 @@ test('extension metadata persists summaries across hub reloads and hides outdate
     await reloaded?.stopAll();
     if (previous === undefined) delete process.env.COMBORUNNER_SECRETS_DIR;
     else process.env.COMBORUNNER_SECRETS_DIR = previous;
-    await rm(directory, { recursive: true, force: true });
+    await rm(directory, removeTreeOptions);
   }
 });
 

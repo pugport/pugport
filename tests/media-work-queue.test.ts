@@ -9,6 +9,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { MediaAnalysisManager, samplingTimes } from '../src/server/media-analysis.ts';
 import type { FrameSignature, MediaDecoder } from '../src/server/media-decoder.ts';
 import { MediaWorkQueue } from '../src/server/media-work-queue.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 test('empty work queues remain exhausted regardless of claim direction', () => {
   const queue = new MediaWorkQueue<string>([]);
@@ -187,7 +188,7 @@ async function fixture(t: { after(fn: () => Promise<void>): void }, includeVideo
   const managers: MediaAnalysisManager[] = [];
   t.after(async () => {
     for (const manager of managers) await manager.close();
-    await rm(root, { recursive: true, force: true });
+    await rm(root, removeTreeOptions);
   });
   return {
     folder,

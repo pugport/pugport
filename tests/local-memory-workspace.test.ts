@@ -27,6 +27,7 @@ import type {
   RuntimeSnapshot,
   Workflow,
 } from '../src/shared/types.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 const input: MessageInput = {
   content: 'Synthetic explanation request',
@@ -130,7 +131,7 @@ function fixture(t: TestContext, beforeStartup?: (project: string) => void) {
     assert.equal(cleanup, realpathSync.native(root));
     assert.ok(cleanup.startsWith(realpathSync.native(tmpdir()) + sep));
     assert.ok(basename(cleanup).startsWith('comborunner-memory-workspace-'));
-    rmSync(cleanup, { recursive: true, force: true });
+    rmSync(cleanup, removeTreeOptions);
   });
   return {
     root,

@@ -8,6 +8,7 @@ import { Workspace } from '../src/server/workspace.ts';
 import { WorkspaceStore } from '../src/server/workspace-store.ts';
 import { pinnedMessageStatus } from '../src/shared/pinned-messages.ts';
 import type { BackgroundTask, Conversation, ConversationMessage, Workflow } from '../src/shared/types.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 const at = '2026-10-07T00:00:00.000Z';
 const conversation = (id = 'c'): Conversation => ({ id, projectId: 'p', title: id, createdAt: at, updatedAt: at });
@@ -77,7 +78,7 @@ function fixture() {
       db.close();
       assert.ok(directory.startsWith(realpathSync.native(tmpdir()) + sep));
       assert.ok(basename(directory).startsWith('pugport-message-pin-'));
-      rmSync(directory, { recursive: true, force: true });
+      rmSync(directory, removeTreeOptions);
     },
   };
 }

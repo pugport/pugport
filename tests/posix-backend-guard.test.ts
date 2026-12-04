@@ -9,6 +9,7 @@ import { createServer, connect } from 'node:net';
 import { fileURLToPath } from 'node:url';
 import { OwnedBackend } from '../src/electron/backend.ts';
 import { createPosixBackendGuard } from '../src/electron/posix-backend-guard.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const moduleUrl = (path: string) => JSON.stringify(new URL(path, import.meta.url).href);
@@ -150,7 +151,7 @@ setInterval(()=>{},1000);
         const exited = once(unrelated, 'exit');
         unrelated.kill('SIGKILL');
         await exited;
-        await rm(directory, { recursive: true, force: true });
+        await rm(directory, removeTreeOptions);
       }
     },
   );
@@ -212,7 +213,7 @@ process.send({type:'results',results,error:error.code});process.disconnect();
         await guard.closed;
       } finally {
         await guard.terminate().catch(() => {});
-        await rm(directory, { recursive: true, force: true });
+        await rm(directory, removeTreeOptions);
       }
     },
   );
@@ -259,7 +260,7 @@ setInterval(()=>{},1000);
       owner.kill('SIGKILL');
       if (wrapper && alive(wrapper)) process.kill(-wrapper, 'SIGKILL');
       server.close();
-      await rm(directory, { recursive: true, force: true });
+      await rm(directory, removeTreeOptions);
     }
   },
 );
@@ -329,7 +330,7 @@ setInterval(()=>{},1000);
       const exited = once(unrelated, 'exit');
       unrelated.kill('SIGKILL');
       await exited;
-      await rm(directory, { recursive: true, force: true });
+      await rm(directory, removeTreeOptions);
     }
   },
 );

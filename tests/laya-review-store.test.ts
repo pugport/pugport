@@ -9,6 +9,7 @@ import { spawn } from 'node:child_process';
 import { LayaReviewStore, type StoredLayaReviewRecord } from '../src/server/laya-review-store.ts';
 import type { LayaReviewRecord } from '../src/shared/laya.ts';
 import { fixtureExitClient, startFixtureExitWatcher } from './helpers/fixture-exit.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 const record = (
   extra: Partial<Omit<LayaReviewRecord, 'id' | 'training'>> = {},
@@ -37,7 +38,7 @@ const record = (
 });
 async function fixture(t: TestContext) {
   const directory = await mkdtemp(join(tmpdir(), 'laya-review-'));
-  t.after(() => rm(directory, { recursive: true, force: true }));
+  t.after(() => rm(directory, removeTreeOptions));
   return { directory, store: new LayaReviewStore(directory) };
 }
 

@@ -11,6 +11,7 @@ const providerNames: Record<string, string> = {
   grok: 'Grok',
   cursor: 'Cursor',
   gemini: 'Gemini',
+  antigravity: 'Antigravity',
   pi: 'API',
 };
 export const providerName = (provider: string) => providerNames[provider] ?? provider;

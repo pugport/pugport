@@ -4,7 +4,7 @@ For topic-by-topic walkthroughs, see the [User guides](guides/README.md): [Getti
 
 ## Requirements
 
-Windows needs Node.js 24.21.0 or newer and npm. macOS needs native Node.js 24+ and Git. Install and sign in to at least one executor: Claude Code, Codex CLI, Grok CLI or Cursor CLI, or add an API key. Claude Code on Windows also needs Git for Windows.
+Windows needs Node.js 24.21.0 or newer and npm. macOS needs native Node.js 24+ and Git. Install and sign in to at least one executor: Claude Code, Codex CLI, Grok CLI, Cursor CLI or Antigravity CLI, or add an API key. Claude Code on Windows also needs Git for Windows.
 
 ## Connect a server
 

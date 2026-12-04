@@ -6,6 +6,7 @@ import { join, resolve, sep } from 'node:path';
 import { test } from 'node:test';
 import { embedTexts, prewarmTexts } from '../src/server/text-embedding.ts';
 import { memoryTelemetry } from '../src/server/memory-telemetry.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 test('concurrent prewarm, indexing and question use one CPU-only fake ONNX session', async (t) => {
   const directory = mkdtempSync(join(tmpdir(), 'pugport-text-cpu-'));
@@ -63,7 +64,7 @@ test('concurrent prewarm, indexing and question use one CPU-only fake ONNX sessi
     if (original) require.cache[path] = original;
     else delete require.cache[path];
     assert.ok(resolve(directory).startsWith(resolve(tmpdir()) + sep));
-    rmSync(directory, { recursive: true, force: true });
+    rmSync(directory, removeTreeOptions);
   });
   const jobs = () => memoryTelemetry.view().jobs.filter((job) => job.name === 'embedding-model-load').length;
   const before = jobs();
