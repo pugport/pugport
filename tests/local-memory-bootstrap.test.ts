@@ -20,6 +20,7 @@ import {
   installLocalMemoryBootstrap,
   uninstallLocalMemoryBootstrap,
 } from '../src/server/local-memory-bootstrap.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 function fixture(t: TestContext) {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'comborunner-memory-bootstrap-')));
@@ -30,7 +31,7 @@ function fixture(t: TestContext) {
     assert.equal(cleanup, root);
     assert.ok(cleanup.startsWith(realpathSync.native(tmpdir()) + sep));
     assert.ok(basename(cleanup).startsWith('comborunner-memory-bootstrap-'));
-    rmSync(cleanup, { recursive: true, force: true });
+    rmSync(cleanup, removeTreeOptions);
   });
   return { root, project };
 }

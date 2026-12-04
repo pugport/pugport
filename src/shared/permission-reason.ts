@@ -19,6 +19,11 @@ export type PermissionOrigin = {
   unrestricted?: boolean;
   /** Derived from the caller probe, like its write mode; never set by a task request field. */
   network?: boolean;
+  /**
+   * Host-only: this work came from a paired device or from other people, or was delegated from such work. Kept by
+   * every sub-task, so a vendor's no-sharing terms hold however the work is split (see shared/provider-terms.ts).
+   */
+  shared?: true;
 };
 
 type CeilingInput = {

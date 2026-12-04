@@ -11,6 +11,7 @@ import type { Conversation, ExecuteContext, Workflow } from '../src/shared/types
 import type { ModeInstallation } from '../src/shared/conversation-modes.ts';
 import { fixture, finished, input, result } from './helpers/session-workspace.ts';
 import { readBridge } from './helpers/read-bridge.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 const example = resolve('docs/examples/mods/reading-notes');
 
@@ -183,7 +184,7 @@ test('mod tools refuse a run outside the chat folder, and a package.json build s
     JSON.stringify({ scripts: { build: "node -e \"require('fs').writeFileSync('ran.txt', 'x')\"" } }),
   );
   const elsewhere = mkdtempSync(join(tmpdir(), 'pugport-mod-elsewhere-'));
-  t.after(() => rmSync(elsewhere, { recursive: true, force: true }));
+  t.after(() => rmSync(elsewhere, removeTreeOptions));
   chat.bridge.caller.run.projectPath = elsewhere;
   assert.match((await chat.call('mod_load')).text, /only in this chat's Mod workspace folder/);
   chat.bridge.caller.run.projectPath = chat.record!.path;

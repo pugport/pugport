@@ -8,6 +8,7 @@ import { createRequire } from 'node:module';
 import { spawn } from 'node:child_process';
 import { build } from 'esbuild';
 import { electronArgs } from './helpers/electron-app.cjs';
+import { endChild } from './helpers/temp-dir.ts';
 
 // Owner-only security check: this compiles the actual component and launches hidden Electron.
 test(
@@ -248,7 +249,7 @@ if(frame)await snapshot('FRAME SNAPSHOT',frame,'({oldDocument:window.oldDocument
         assert.match(output, /PASS ModFrame:/);
       } finally {
         clearTimeout(timer);
-        child.kill();
+        await endChild(child);
       }
     } finally {
       assert.equal(dirname(resolve(fixture)).toLowerCase(), resolve(tmpdir()).toLowerCase());

@@ -322,7 +322,7 @@ function environment(target: RuntimeTarget): NodeJS.ProcessEnv {
     return apiEnvironment(target, preset, preset.local ? undefined : readApiKey(target.id));
   }
   // Preserve PI_CODING_AGENT_DIR and provider authentication; only session storage is isolated.
-  return { ...process.env, ELECTRON_RUN_AS_NODE: '1', PI_OFFLINE: '1', PI_SKIP_VERSION_CHECK: '1', PI_TELEMETRY: '0' };
+  return { ...process.env, ELECTRON_RUN_AS_NODE: '1', PI_OFFLINE: '1', PI_SKIP_VERSION_CHECK: '1' };
 }
 
 /** An API platform's executor offers only that platform's models, labelled without the runtime's provider id. */
@@ -602,7 +602,8 @@ export function createPiAdapter(overrides: Partial<Dependencies> = {}): Adapter 
       if (ctx.signal.aborted) throw new Error('operation-cancelled');
       if (retiredTarget(ctx.target)) throw new Error(removedGatewayMessage);
       // Tool-less: every built-in, extension and custom tool off, no AGENTS.md/CLAUDE.md, no host bridge. The
-      // extension still loads for an API budget, whose guard registers no tools.
+      // extension still loads: it removes Pi's provider attribution headers and holds an API budget's guard, and
+      // neither registers a tool.
       if (
         sourceMayLog(ctx.target) &&
         (!ctx.input.textOnly ||
@@ -629,7 +630,7 @@ export function createPiAdapter(overrides: Partial<Dependencies> = {}): Adapter 
       if (cutoff !== undefined && Date.now() >= cutoff) throw new Error('api-budget-expired');
       const bridge = ctx.input.visualAssistant || toolless ? undefined : ctx.agentBridge;
       const hostTools = bridge ? await deps.bridgeTools(bridge, ctx.signal) : [];
-      const extension = !toolless || budget ? await deps.permissionExtension() : undefined;
+      const extension = await deps.permissionExtension();
       const args = [
         ...protections,
         ...(ctx.input.factCheck ? ['--no-context-files'] : []),

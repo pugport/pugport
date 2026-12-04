@@ -9,6 +9,7 @@ import { WorkspaceStore } from '../src/server/workspace-store.ts';
 import { Workspace } from '../src/server/workspace.ts';
 import { localApiGuard, ownerApiGuard } from '../src/server/local-api-guard.ts';
 import type { Workflow } from '../src/shared/types.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 test('dismiss route authenticates, persists only the attention timestamp, broadcasts, and rejects unknown IDs', (t) => {
   const directory = realpathSync.native(mkdtempSync(join(tmpdir(), 'pugport-dismiss-attention-')));
@@ -18,7 +19,7 @@ test('dismiss route authenticates, persists only the attention timestamp, broadc
     database.close();
     assert.equal(dirname(directory).toLowerCase(), realpathSync.native(tmpdir()).toLowerCase());
     assert.ok(basename(directory).startsWith('pugport-dismiss-attention-'));
-    rmSync(directory, { recursive: true, force: true });
+    rmSync(directory, removeTreeOptions);
   });
   const workflow = {
     id: 'fixture',

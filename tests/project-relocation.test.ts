@@ -8,6 +8,7 @@ import { Workspace } from '../src/server/workspace.ts';
 import { WorkspaceStore } from '../src/server/workspace-store.ts';
 import { relocatedProjectPath } from '../src/server/project-relocation.ts';
 import type { Conversation, Project } from '../src/shared/types.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 test('startup preserves missing project paths even when a renamed source counterpart exists', async (t) => {
   const directory = realpathSync.native(mkdtempSync(join(tmpdir(), 'pugport-folder-identity-')));
@@ -22,7 +23,7 @@ test('startup preserves missing project paths even when a renamed source counter
     await controller.close();
     assert.equal(dirname(directory), realpathSync.native(tmpdir()));
     assert.ok(basename(directory).startsWith('pugport-folder-identity-'));
-    rmSync(directory, { recursive: true, force: true });
+    rmSync(directory, removeTreeOptions);
   });
   const store = new WorkspaceStore(controller.store.db);
   const project: Project = { id: 'project', name: 'Synthetic', path: original, createdAt: '', updatedAt: '' };
@@ -50,6 +51,6 @@ test('source rename repairs only missing paths with existing directory counterpa
     mkdirSync(old);
     assert.equal(relocatedProjectPath(join(old, 'project'), root), join(old, 'project'));
   } finally {
-    rmSync(temp, { recursive: true, force: true });
+    rmSync(temp, removeTreeOptions);
   }
 });

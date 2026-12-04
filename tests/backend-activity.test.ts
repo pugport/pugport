@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { BackendActivity, EventLoopLag, backendActivity, trackBusy } from '../src/server/backend-activity.ts';
 import { memoryJobs, track } from '../src/server/memory-telemetry.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 test('stale jobs expire once after ten minutes, including persisted and recent stacks', (t) => {
   let now = 0;
@@ -14,7 +15,7 @@ test('stale jobs expire once after ten minutes, including persisted and recent s
     (line) => lines.push(line),
   );
   const directory = mkdtempSync(join(tmpdir(), 'pugport-stale-'));
-  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  t.after(() => rmSync(directory, removeTreeOptions));
   activity.configure(directory);
   activity.begin('old', 'embedding-model-unload');
   activity.begin('short', 'short');
@@ -33,7 +34,7 @@ test('stale jobs expire once after ten minutes, including persisted and recent s
 
 test('synchronous breadcrumb records start, nested stack, out-of-order end and idle', (t) => {
   const directory = mkdtempSync(join(tmpdir(), 'pugport-busy-'));
-  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  t.after(() => rmSync(directory, removeTreeOptions));
   const activity = new BackendActivity();
   activity.configure(directory);
   const read = () => JSON.parse(readFileSync(join(directory, 'logs/backend-busy.json'), 'utf8'));
@@ -103,7 +104,7 @@ test('lag logger observes drift, completed synchronous work and the 30 second ra
 
 test('all track labels share the breadcrumb with nested heavy steps', (t) => {
   const directory = mkdtempSync(join(tmpdir(), 'pugport-tracked-'));
-  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  t.after(() => rmSync(directory, removeTreeOptions));
   backendActivity.configure(directory);
   const read = () => JSON.parse(readFileSync(join(directory, 'logs/backend-busy.json'), 'utf8'));
   for (const name of memoryJobs) {
@@ -135,7 +136,7 @@ test('short queue polls do not replace a completed slow job in lag attribution',
 
 test('unchanged stack content does not rewrite the breadcrumb', (t) => {
   const directory = mkdtempSync(join(tmpdir(), 'pugport-busy-dedup-'));
-  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  t.after(() => rmSync(directory, removeTreeOptions));
   const activity = new BackendActivity(() => 0);
   activity.configure(directory);
   const file = join(directory, 'logs/backend-busy.json');

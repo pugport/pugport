@@ -6,6 +6,7 @@ import { basename, join, sep } from 'node:path';
 import { Controller } from '../../src/server/controller.ts';
 import { Workspace } from '../../src/server/workspace.ts';
 import type { MessageInput, RuntimeSnapshot, Workflow } from '../../src/shared/types.ts';
+import { removeTreeOptions } from './temp-dir.ts';
 
 export const input: MessageInput = {
   content: 'Finish the synthetic parser and keep its public API.',
@@ -58,7 +59,7 @@ export function fixture(t: TestContext, resume = true) {
       directory.startsWith(realpathSync.native(tmpdir()) + sep) &&
         basename(directory).startsWith('pugport-vendor-session-'),
     );
-    rmSync(directory, { recursive: true, force: true });
+    rmSync(directory, removeTreeOptions);
   });
   return { controller, workspace, directory };
 }

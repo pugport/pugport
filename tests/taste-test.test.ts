@@ -24,6 +24,7 @@ import type {
   WritingPreference,
   Workflow,
 } from '../src/shared/types.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 const routing = (rules: ConversationRouting['rules']): ConversationRouting => ({
   text: '',
@@ -137,8 +138,8 @@ function fixture(t: TestContext) {
   t.after(async () => {
     await workspace.close();
     await controller.close();
-    rmSync(directory, { recursive: true, force: true });
-    rmSync(memoryDirectory, { recursive: true, force: true });
+    rmSync(directory, removeTreeOptions);
+    rmSync(memoryDirectory, removeTreeOptions);
     if (previousMemoryDirectory === undefined) delete process.env.COMBORUNNER_MEMORY_DIR;
     else process.env.COMBORUNNER_MEMORY_DIR = previousMemoryDirectory;
   });

@@ -5,6 +5,7 @@ import { basename, dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { Store } from '../src/server/store.ts';
 import type { RunRecord } from '../src/shared/types.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 function fixture(t: TestContext) {
   const directory = realpathSync.native(mkdtempSync(join(tmpdir(), 'pugport-latency-store-')));
@@ -13,7 +14,7 @@ function fixture(t: TestContext) {
     store.close();
     assert.equal(dirname(directory).toLowerCase(), realpathSync.native(tmpdir()).toLowerCase());
     assert.ok(basename(directory).startsWith('pugport-latency-store-'));
-    rmSync(directory, { recursive: true, force: true });
+    rmSync(directory, removeTreeOptions);
   });
   return {
     get store() {

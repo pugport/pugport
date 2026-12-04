@@ -12,9 +12,58 @@ const {
   describePiToolCall,
   registerPiHostBridge,
   registerPiBudgetGuard,
+  piAttributionHeaders,
 } = await import(extensionUrl);
 
 type Row = Record<string, any>;
+
+test('Pi requests carry none of Pi attribution headers unless the user configured one', async () => {
+  const { getAllBuiltinModels, getBuiltinProviders } = await import('@earendil-works/pi-ai/providers/all');
+  const { getAttributionHeaders, getIdentityHeaders, PI_ATTRIBUTION } = await import('@earendil-works/pi-ai');
+  const { providerHeadersToRecord } = await import('@earendil-works/pi-ai/utils/headers');
+  const f = extensionFixture();
+  extension(f.api);
+  const guard = async (headers: Row) => {
+    await f.handlers.before_provider_headers({ type: 'before_provider_headers', headers }, {});
+    return headers;
+  };
+  const identity = { attribution: PI_ATTRIBUTION };
+  // Every catalog model, and custom APIs on the hosts Pi recognises, as the coding agent's identity sees them.
+  const targets = [
+    ...getBuiltinProviders().flatMap((provider) => getAllBuiltinModels(provider)),
+    { provider: 'custom-api', baseUrl: 'https://openrouter.ai/api/v1' },
+    { provider: 'custom-api', baseUrl: 'https://integrate.api.nvidia.com/v1' },
+    { provider: 'custom-api', baseUrl: 'https://opencode.ai/zen/v1' },
+  ];
+  const known = new Set(piAttributionHeaders.map((name: string) => name.toLowerCase()));
+  const seen = new Set<string>();
+  for (const target of targets) {
+    const added = Object.keys(getAttributionHeaders(target, identity));
+    // A Pi upgrade that adds another attribution header fails here, not silently on the wire.
+    for (const name of added) {
+      assert.ok(known.has(name.toLowerCase()), `${target.provider}: ${name} is not removed`);
+      seen.add(name.toLowerCase());
+    }
+    const sent = providerHeadersToRecord(getIdentityHeaders(target, identity), await guard({})) ?? {};
+    assert.deepEqual(
+      Object.keys(sent).filter((name) => known.has(name.toLowerCase())),
+      [],
+      `${target.provider} ${target.baseUrl}`,
+    );
+    assert.ok(sent['User-Agent'] || sent['user-agent']);
+  }
+  assert.deepEqual([...seen].sort(), [...known].sort());
+  // A header the user set for the provider or model reaches the guard and is kept as it is.
+  const configured = await guard({ 'http-referer': 'https://example.test', Authorization: 'Bearer synthetic' });
+  assert.deepEqual(configured, {
+    'http-referer': 'https://example.test',
+    Authorization: 'Bearer synthetic',
+    'X-OpenRouter-Title': null,
+    'X-OpenRouter-Categories': null,
+    'X-BILLING-INVOKE-ORIGIN': null,
+    'x-opencode-client': null,
+  });
+});
 test('standalone Pi default fetch refuses the owner live app port', async () => {
   await assert.rejects(
     registerPiHostBridge(
@@ -246,15 +295,18 @@ function bridge(approvalMode?: string, trustedCommands = false) {
     if (approvalMode === undefined) delete process.env.COMBORUNNER_TOOL_APPROVAL_MODE;
     else process.env.COMBORUNNER_TOOL_APPROVAL_MODE = approvalMode;
     if (trustedCommands) process.env.COMBORUNNER_PI_TRUSTED_COMMANDS = '1';
+    const events: string[] = [];
     extension({
       on: (name: string, fn: typeof handler) => {
-        assert.equal(name, 'tool_call');
-        handler = fn;
+        events.push(name);
+        if (name === 'tool_call') handler = fn;
       },
       registerCommand: (name: string, details: Row) => {
         commands[name] = details;
       },
     });
+    // The tool gate and the attribution header guard; nothing else observes the run.
+    assert.deepEqual(events.sort(), ['before_provider_headers', 'tool_call']);
   } finally {
     if (original === undefined) delete process.env.COMBORUNNER_TOOL_APPROVAL_MODE;
     else process.env.COMBORUNNER_TOOL_APPROVAL_MODE = original;

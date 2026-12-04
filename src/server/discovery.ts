@@ -83,6 +83,8 @@ export function defaultTargets(): RuntimeTarget[] {
     };
     if (provider === 'codex') target.command = codex || 'codex';
     if (provider === 'claude') target.command = findClaudeExecutable() || 'claude';
+    // Antigravity's binary is `agy`; nothing else may stand in for it (see adapters/antigravity.ts).
+    if (provider === 'antigravity') target.command = findExecutable('agy') || 'agy';
     if (provider === 'cursor')
       Object.assign(target, {
         command: findCursorExecutable() || 'cursor-agent',
@@ -134,6 +136,18 @@ export function refreshManagedTargets(
           changed = true;
         }
       }
+      continue;
+    }
+    if (
+      target.provider === 'antigravity' &&
+      target.id === 'antigravity-native' &&
+      target.environment === 'native' &&
+      !target.gateway &&
+      target.commandDiscovery === 'auto' &&
+      !target.args?.length
+    ) {
+      const next = discovered.find((value) => value.id === target.id);
+      if (next) changed = refreshCommand(target, next) || changed;
       continue;
     }
     if (

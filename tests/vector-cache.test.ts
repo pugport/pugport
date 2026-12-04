@@ -6,12 +6,13 @@ import test from 'node:test';
 import { Worker } from 'node:worker_threads';
 import { closeVectorCache, vectorCacheFile } from '../src/server/vector-cache.ts';
 import { BackendActivity, EventLoopLag } from '../src/server/backend-activity.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 test('five cold vector cache reads and writes run with live event-loop samples', async (t) => {
   const directory = await mkdtemp(join(tmpdir(), 'pugport-cache-worker-'));
   t.after(async () => {
     await closeVectorCache();
-    await rm(directory, { recursive: true, force: true });
+    await rm(directory, removeTreeOptions);
   });
   const value = {
     items: Array.from({ length: 3000 }, (_, n) => ({ messageId: `synthetic-${n}`, text: 'a'.repeat(200) })),
@@ -42,7 +43,7 @@ test('malformed cache rejects only that request and a closed worker can restart'
   const directory = await mkdtemp(join(tmpdir(), 'pugport-cache-errors-'));
   t.after(async () => {
     await closeVectorCache();
-    await rm(directory, { recursive: true, force: true });
+    await rm(directory, removeTreeOptions);
   });
   const file = join(directory, 'cache.json');
   await writeFile(file, '{invalid');
@@ -75,7 +76,7 @@ test('a stuck cache request times out, rejects other requests, and the worker re
   const directory = await mkdtemp(join(tmpdir(), 'pugport-cache-restart-'));
   t.after(async () => {
     await closeVectorCache();
-    await rm(directory, { recursive: true, force: true });
+    await rm(directory, removeTreeOptions);
   });
   const file = join(directory, 'cache.json');
   await vectorCacheFile(file, { value: { recovered: true } });

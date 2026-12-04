@@ -1,4 +1,5 @@
 import { StartupMaintenance } from './startup-maintenance.ts';
+import { sharedUseInput } from '../shared/provider-terms.ts';
 import {
   snapshotRepository,
   landDeviceBranch,
@@ -4015,6 +4016,7 @@ ${(report || '尚无最终结果，请先检查实际项目状态。').slice(-12
       permissionMode: readOnly ? 'read-only' : 'workspace-write',
       permissionOrigin: {
         ...parent.input.permissionOrigin,
+        ...(sharedUseInput(parent.input) ? { shared: true as const } : {}),
         mode: readOnly ? 'read-only' : 'workspace-write',
         source:
           parent.input.permissionMode === 'read-only'
@@ -4386,6 +4388,7 @@ ${(report || '尚无最终结果，请先检查实际项目状态。').slice(-12
       permissionMode: write ? 'workspace-write' : 'read-only',
       permissionOrigin: {
         ...parent.input.permissionOrigin,
+        ...(sharedUseInput(parent.input) ? { shared: true as const } : {}),
         ...(device ? { note: deviceReason } : {}),
         mode: write ? 'workspace-write' : 'read-only',
         source: device
@@ -8782,7 +8785,7 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
         automaticExecutors: input.automaticExecutors,
         automaticExecutorSelection: true,
         // Never Google's CLIs.
-        excludeProviders: [...new Set([...(input.excludeProviders ?? []), 'gemini' as const])],
+        excludeProviders: [...new Set([...(input.excludeProviders ?? []), 'gemini' as const, 'antigravity' as const])],
         excludeRuntimeIds: [...excluded],
         agentCalls: false,
         agentChild: false,

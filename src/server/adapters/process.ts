@@ -24,6 +24,7 @@ import { isMxcHelperPid, mxcHelpers } from '../sandbox/helper-client.ts';
 import { captureDenialsStreamingSupported } from '../../shared/sandbox-capabilities.ts';
 import { cliEnvironment, isRemovedGoogleCliLaunch } from '../platform/executables.ts';
 export { isRemovedGoogleCliLaunch } from '../platform/executables.ts';
+import { antigravityLaunchProblem } from './antigravity-policy.ts';
 export { windowsWrapperCommand } from '../sandbox/command-line.ts';
 
 export type TargetSpawnOptions = {
@@ -85,6 +86,8 @@ export function redactError(error: unknown): string {
     return message;
   if (/^api-budget-(?:exhausted|expired|usage-unknown)$/.test(message)) return message;
   if (message === 'provider-retired' || message === 'privacy-text-only') return message;
+  // Antigravity's terms (see adapters/antigravity-policy.ts): refusals, never retried as a quota or network error.
+  if (/^antigravity-(?:runtime-modified|personal-only|whole-tasks-only)$/.test(message)) return message;
   if (
     /^(?:runtime-(?:not-found|timeout|permission-or-sandbox-error|protocol-incompatible|process-closed|network-error|request-failed|model-unavailable)|native-session-unavailable|native-session-identity-(?:changed|unverified)|authentication-required|api-key-auth-or-configuration|api-key-workspace-required|quota-or-rate-limit|provider-refused|operation-cancelled|unsafe-wrapper-argument|unsupported-runtime-wrapper|unsupported-wsl-path)$/.test(
       message,
@@ -418,8 +421,16 @@ export async function spawnTarget(
 ): Promise<ChildProcessWithoutNullStreams> {
   if (isRetiredProvider(target.provider)) throw new Error('provider-retired');
   if (target.environment === 'wsl' || target.id === 'codex-wsl') throw new Error('wsl-runtime-retired');
-  if (isRemovedGoogleCliLaunch({ command: target.command, args: [...(target.args ?? []), ...args] }))
+  if (
+    isRemovedGoogleCliLaunch({
+      command: target.command,
+      args: [...(target.args ?? []), ...args],
+      provider: target.provider,
+    })
+  )
     throw new Error('provider-retired');
+  const antigravityProblem = antigravityLaunchProblem(target, args);
+  if (antigravityProblem) throw new Error(antigravityProblem);
   // Under test, a bare name is checked where resolveExecutable will find it.
   assertTestProcess(
     target.command,

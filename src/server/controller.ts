@@ -1,3 +1,4 @@
+import { antigravityAdapter } from './adapters/antigravity.ts';
 import { baselineCheckCommand, failingCheckFiles, preexistingCheckFailure } from './check-baseline.ts';
 import { workflowAttention } from '../shared/conversation-activity.ts';
 import { StartupMaintenance } from './startup-maintenance.ts';
@@ -20,6 +21,7 @@ import { freePresets, isFreePreset, validateFreeBaseUrl } from '../shared/api-pr
 import { probeFreeSource, syncFreeSourceConfig, type FreeProbe } from './free-sources.ts';
 import { FreeSourceHealth } from './free-source-health.ts';
 import { ExecutorCooldownStore } from './executor-cooldown.ts';
+import { inPlaceRetryPolicy, inPlaceRetryReasons, retryDelayMs, transientFailure } from './in-place-retry.ts';
 import { fill, Inbox } from './inbox.ts';
 import { ExecutorDiagnosis } from './executor-diagnosis.ts';
 import { ExecutorUpdater } from './executor-update.ts';
@@ -62,9 +64,10 @@ import { hindsightSettingsSchema, loadHindsightSettings } from './hindsight-sett
 import { withContinuationSuffix } from './continuation-input.ts';
 import { deferredBridgeToolNames } from '../shared/bridge-catalog.ts';
 import { IdleNativeSessionSlot } from './idle-native-session.ts';
-import { VerificationReceipts } from './verification-receipts.ts';
+import { VerificationReceipts, type ExecutedVerification, type VerificationRequest } from './verification-receipts.ts';
 import { claudeSessionConfig } from './claude-session-config.ts';
 import { EventEmitter } from 'node:events';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { defaultSandboxModes } from '../shared/sandbox.ts';
 import { mxcRuntime } from './sandbox/mxc-runtime.ts';
 import { sandboxSettingsSchema } from './sandbox/settings.ts';
@@ -140,6 +143,7 @@ import {
   quotaPoolKey,
   quotaReservationKeys,
   RouteUnavailableError,
+  providerTermsAllow,
   supportsToolless,
   withoutStepTransport,
   type RouteCapacity,
@@ -268,6 +272,12 @@ import {
 } from './member-allocation.ts';
 import { createMachineReader, machineSampleMs } from './platform/machine-load.ts';
 import { capabilities } from './platform/host.ts';
+import {
+  prepareVerificationLaunch,
+  refusedWriteNote,
+  withVerificationEnvironment,
+  type PreparedVerification,
+} from './platform/verification-sandbox.ts';
 
 const defaults = (root: string): Settings => ({
   externalCallers: {},
@@ -457,6 +467,7 @@ const adapters: Partial<Record<string, Adapter>> = {
   grok: grokAdapter,
   pi: piAdapter,
   cursor: cursorAdapter,
+  antigravity: antigravityAdapter,
 };
 export const removedDshMessage = `DSH 已从 ${APP_NAME} 核心版移出；旧配置、会话和用量仍保留。请明确选择其他执行器后提交新任务。`;
 export const removedMagpieMessage = 'Magpie 网关已移除；历史会话和用量保留。请另选原生 CLI 或 API 执行器。';
@@ -621,7 +632,7 @@ export class Controller extends EventEmitter {
     }
   }
   private readonly verificationReceipts = new VerificationReceipts((request, signal) =>
-    this.executeVerification(request.command, request.cwd, signal, request.environment),
+    this.executeVerification(request, signal),
   );
   private verificationLine: Promise<void> = Promise.resolve();
   private verifications = 0;
@@ -642,6 +653,7 @@ export class Controller extends EventEmitter {
   readonly accountHealth: AccountHealth;
   readonly freeHealth: FreeSourceHealth;
   readonly cooldown: ExecutorCooldownStore;
+  inPlaceRetry = inPlaceRetryPolicy;
   readonly inbox: Inbox;
   private readonly diagnosis = new ExecutorDiagnosis(this);
   readonly executorUpdate: ExecutorUpdater;
@@ -1057,7 +1069,11 @@ export class Controller extends EventEmitter {
     return {
       providers: nativeCliProviders.map((id) => ({
         id,
-        supported: capabilities().accountLogin && (id !== 'cursor' || process.platform === 'win32'),
+        supported:
+          capabilities().accountLogin &&
+          (id !== 'cursor' || process.platform === 'win32') &&
+          // Antigravity: only the owner's own agy login, never a second account PugPort makes.
+          !providerSpec(id)?.personalOnly,
       })),
       accounts: profiles.map((target) => {
         const snapshot = this.snapshots.find((s) => s.id === target.id);
@@ -4832,6 +4848,7 @@ export class Controller extends EventEmitter {
           !(input.executionPolicy === 'cli-only' && isApiHarness(snapshot.provider)) &&
           !(input.executionPolicy === 'api-only' && !isApiHarness(snapshot.provider)) &&
           !input.excludeProviders?.includes(snapshot.provider) &&
+          providerTermsAllow(snapshot.provider, input) &&
           automaticExecutorAllowed({ ...input, automaticExecutorSelection: true }, this.settings, snapshot.id) &&
           (!input.attachments?.some((file) => file.kind === 'image') || supportsImageInput(snapshot)) &&
           this.targets.some(
@@ -5114,6 +5131,7 @@ export class Controller extends EventEmitter {
         !(input.executionPolicy === 'cli-only' && isApiHarness(snapshot.provider)) &&
         !(input.executionPolicy === 'api-only' && !isApiHarness(snapshot.provider)) &&
         !input.excludeProviders?.includes(snapshot.provider) &&
+        providerTermsAllow(snapshot.provider, input) &&
         automaticExecutorAllowed({ ...input, automaticExecutorSelection: true }, this.settings, snapshot.id) &&
         this.targets.some(
           (target) =>
@@ -5732,6 +5750,7 @@ export class Controller extends EventEmitter {
     let idleNativeSession: IdleNativeSession | undefined;
     const handoffProgress = new TaskContinuationProgress(this.githubToolNames?.(false));
     let blockedByToolPolicy = false;
+    let billed = false;
     const blockedToolDetails: string[] = [];
     let fallbackToolDetail = '';
     const withToolDenials = (message: string): string => {
@@ -5787,6 +5806,7 @@ export class Controller extends EventEmitter {
       if (this.closed) return;
       run.steeringProgress = steeringProgressFromEvent(run.steeringProgress, event);
       if (event.type === 'tool' || event.type === 'approval') run.hadToolActivity = true;
+      if (event.type === 'usage' && Number(event.data?.costUsd) > 0) billed = true;
       if (webInformationEvent(event)) run.webInformationUsed = true;
       if (event.type === 'text' && event.text) {
         if (
@@ -6214,12 +6234,74 @@ export class Controller extends EventEmitter {
       };
       // Startup fallback happens within spawnTarget before returning a child to the adapter.
       // A later crash can follow tool side effects; never replay a completed/partial task.
+      // The one exception, a transient failure retried in place: only when the attempt left no trace (no tool call or
+      // approval, steering, delivered output, billed usage or measured file change); anything else relays as before.
+      const retryInPlace = async (error: unknown, attempt: number) => {
+        const failure = transientFailure(error, this.inPlaceRetry);
+        const entry = this.active.get(run.id);
+        if (
+          !failure ||
+          attempt > this.inPlaceRetry.retries ||
+          abort.signal.aborted ||
+          this.closing ||
+          billed ||
+          run.hadToolActivity ||
+          run.output.trim() ||
+          run.events.some((event) => event.type === 'tool' || event.type === 'approval') ||
+          entry?.bridgeMutations ||
+          entry?.steerChain ||
+          run.steeringInputs?.length ||
+          run.steeringProgress ||
+          this.hasCommandRelay(run.id)
+        )
+          return;
+        if (beforeFiles) {
+          const [files, head] = await Promise.all([
+            dirtyFiles(input.projectPath, abort.signal).catch(() => undefined),
+            headCommit(input.projectPath, abort.signal).catch(() => undefined),
+          ]);
+          if (!files || head !== beforeHead || changedBetween(beforeFiles, files).length) return;
+        }
+        return failure;
+      };
       endBusyStep();
-      const result = await busyStep('adapter-start', () => {
-        adapterStartedAt = performance.now();
-        run.adapterStartedAt = now();
-        return adapters[target.provider]!.execute(context);
-      });
+      adapterStartedAt = performance.now();
+      run.adapterStartedAt = now();
+      let result: ExecuteResult;
+      for (let attempt = 1; ; attempt++) {
+        try {
+          result = await busyStep('adapter-start', () => adapters[target.provider]!.execute(context));
+          break;
+        } catch (error) {
+          const failure = await retryInPlace(error, attempt);
+          if (!failure) throw error;
+          const delayMs = retryDelayMs(attempt, failure.retryAfterMs, this.inPlaceRetry);
+          const detail = runtimeError(error, { paths: [this.dataDir, target.agentDir], prompt: input.prompt }).detail;
+          emit({
+            at: now(),
+            type: 'status',
+            text: `临时故障（${inPlaceRetryReasons[failure.reason]}），${(delayMs / 1000).toFixed(1)} 秒后在同一执行器重试（第 ${attempt}/${this.inPlaceRetry.retries} 次）。`,
+            data: {
+              source: 'pugport',
+              kind: 'in-place-retry',
+              reason: failure.reason,
+              errorCode: failure.errorCode,
+              attempt,
+              retries: this.inPlaceRetry.retries,
+              delayMs,
+              ...(failure.retryAfterMs !== undefined ? { retryAfterMs: failure.retryAfterMs } : {}),
+              ...(detail ? { detail } : {}),
+            },
+          });
+          await sleep(delayMs, undefined, { signal: abort.signal });
+          if (agentBridge && grant && !this.bridgeTokens.has(agentBridge.token))
+            this.bridgeTokens.set(agentBridge.token, {
+              ...grant,
+              abort: new AbortController(),
+              searchAbort: grant.searchAbort && new AbortController(),
+            });
+        }
+      }
       run.adapterEndedAt = now();
       idleNativeSession = result.idleNativeSession;
       if (idleNativeSession) await this.idleClaudeSession.hold(idleNativeSession);
@@ -6363,8 +6445,13 @@ export class Controller extends EventEmitter {
           : run.verification?.status === 'failed' || incompleteTask
             ? 'failed'
             : 'completed';
+        const refusedWrite = run.verification?.receipt?.refusedWrite;
         if (run.verification?.status === 'failed')
-          run.error = withToolDenials('验收命令失败。可以提高 effort 后续接，或交接给另一执行器。');
+          run.error = withToolDenials(
+            refusedWrite
+              ? refusedWriteNote(refusedWrite)
+              : '验收命令失败。可以提高 effort 后续接，或交接给另一执行器。',
+          );
         else if (incompleteTask) {
           run.error = withToolDenials(
             `${unconfirmed ? '结果未确认：' : run.verification?.status === 'passed' ? '验收命令通过，但执行器报告仍有未完成事项：' : '任务尚未完成：'}${run.taskOutcome?.summary || '执行器报告未完成实际操作，请检查工具、路径和权限。'}`,
@@ -6944,6 +7031,7 @@ export class Controller extends EventEmitter {
           previous,
           new Promise<void>((resolve) => signal.addEventListener('abort', () => resolve(), { once: true })),
         ]);
+      const managed = input && this.managedExecutionWorkspace?.(input);
       // Cancelled while waiting: the receipt layer returns a cancelled receipt without running anything.
       return await this.verificationReceipts.verify({
         command,
@@ -6951,6 +7039,15 @@ export class Controller extends EventEmitter {
         signal,
         environment,
         permissionMode: input?.permissionMode ?? 'read-only',
+        network: !!input && runNetworkAllowed(input),
+        ...(managed
+          ? {
+              managedCheckout: {
+                directory: managed.directory,
+                repositoryCommonDirectory: managed.repositoryCommonDirectory,
+              },
+            }
+          : {}),
         authorizationScope: JSON.stringify({
           permissionMode: input?.permissionMode,
           permissionOrigin: input?.permissionOrigin,
@@ -6968,26 +7065,37 @@ export class Controller extends EventEmitter {
       release();
     }
   }
-  private async executeVerification(
-    command: string,
-    cwd: string,
-    signal: AbortSignal,
-    environment: RuntimeTarget['environment'],
-  ): Promise<NonNullable<RunRecord['verification']>> {
-    const windows = environment === 'native' && process.platform === 'win32';
+  private async executeVerification(request: VerificationRequest, signal: AbortSignal): Promise<ExecutedVerification> {
+    const { command, cwd, environment } = request;
+    let launch: PreparedVerification;
+    try {
+      launch = await prepareVerificationLaunch(command, {
+        cwd,
+        projectPath: cwd,
+        network: request.network === true,
+        native: environment === 'native',
+        managedCheckout: request.managedCheckout,
+      });
+    } catch (error) {
+      return { command, status: 'failed', exitCode: null, output: (error as Error).message };
+    }
     const target: RuntimeTarget = {
       id: 'verify',
       provider: 'codex',
       label: '验收',
       enabled: true,
       environment,
-      command: windows ? 'powershell.exe' : '/bin/sh',
+      command: launch.file,
     };
-    const child = await spawnTarget(
-      target,
-      windows ? ['-NoProfile', '-NonInteractive', '-Command', command] : ['-c', command],
-      { cwd, signal },
-    );
+    const child = await spawnTarget(target, launch.args, {
+      cwd,
+      signal,
+      ...(launch.tempDir ? { runTemp: launch.tempDir } : {}),
+      ...(launch.env ? { env: withVerificationEnvironment(process.env, launch.env) } : {}),
+    }).catch((error: unknown) => {
+      launch.dispose();
+      throw error;
+    });
     let output = '';
     const collect = (chunk: Buffer) => {
       output = (output + chunk.toString('utf8')).slice(-30000);
@@ -7010,16 +7118,21 @@ export class Controller extends EventEmitter {
         child.once('close', resolveCode);
         child.once('error', reject);
       });
+      const status = signal.aborted ? 'cancelled' : !timedOut && code === 0 ? 'passed' : 'failed';
+      const text = output.replace(/^AGENT_STUDIO_OWNED_PGID=[1-9][0-9]*\r?\n/gm, '');
+      const refusedWrite = status === 'failed' ? launch.refusedWrite(text) : undefined;
       return {
         command,
-        status: signal.aborted ? 'cancelled' : !timedOut && code === 0 ? 'passed' : 'failed',
+        status,
         exitCode: code,
-        output: output.replace(/^AGENT_STUDIO_OWNED_PGID=[1-9][0-9]*\r?\n/gm, ''),
+        output: refusedWrite ? `${text}\n${refusedWriteNote(refusedWrite)}` : text,
+        ...(refusedWrite ? { refusedWrite } : {}),
       };
     } finally {
       clearTimeout(timeout);
       signal.removeEventListener('abort', stop);
       await terminateProcess(child);
+      launch.dispose();
     }
   }
   async handoff(
@@ -7041,27 +7154,6 @@ export class Controller extends EventEmitter {
     this.store.saveRun(created);
     this.broadcast();
     return created;
-  }
-  async exportRun(id: string) {
-    const run = this.store.run(id);
-    if (!run) throw new Error('任务不存在');
-    const dir = join(this.dataDir, 'exports');
-    await mkdir(dir, { recursive: true });
-    const path = join(dir, `${run.id}.json`);
-    await writeFile(
-      path,
-      JSON.stringify(
-        {
-          schemaVersion: 1,
-          exportedAt: now(),
-          run,
-          note: '保存任务与可见输出；不包含凭据、隐藏推理或原生进程状态。迁移到其他设备需要重新绑定项目目录与登录。',
-        },
-        null,
-        2,
-      ),
-    );
-    return { path };
   }
   async close() {
     this.closing = true;

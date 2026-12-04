@@ -99,7 +99,7 @@ if (!inElectron) {
     process.exitCode = result.status ?? 1;
   } finally {
     // Only this invocation's validated random fixture directory is removed.
-    fs.rmSync(fullTemporary, { recursive: true, force: true });
+    fs.rmSync(fullTemporary, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 } else {
   let window;

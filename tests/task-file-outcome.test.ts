@@ -12,6 +12,7 @@ import {
 import { cursorToolEventData } from '../src/server/adapters/cursor.ts';
 import { toolEventDetails } from '../src/shared/tool-event-data.ts';
 import type { RunRecord } from '../src/shared/types.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 const run = (projectPath: string): RunRecord => ({
   id: 'fixture',
@@ -46,7 +47,7 @@ test('receipt confirmation never grants prose or step-position exemptions', asyn
 
 test('outside-project write receipts neither confirm nor contradict project changes', async (t) => {
   const directory = mkdtempSync(join(tmpdir(), 'outside-receipt-'));
-  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  t.after(() => rmSync(directory, removeTreeOptions));
   const projectPath = join(directory, 'project');
   const outside = join(directory, 'adapter-temp-report.md');
   for (const exists of [false, true]) {
@@ -400,7 +401,7 @@ test('host verification confirms an already correct file result without changes 
 
 test('organize receipts retain partial successes and require the actual target state', async (t) => {
   const directory = mkdtempSync(join(tmpdir(), 'pugport-file-outcome-'));
-  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  t.after(() => rmSync(directory, removeTreeOptions));
   const target = join(directory, 'moved.txt');
   writeFileSync(target, 'synthetic');
   const record = run(directory);
@@ -470,7 +471,7 @@ test('zero-success receipts override completion prose and do not disappear', asy
 
 test('native file receipts combine started arguments with terminal status and check current files', async (t) => {
   const directory = mkdtempSync(join(tmpdir(), 'pugport-file-outcome-'));
-  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  t.after(() => rmSync(directory, removeTreeOptions));
   writeFileSync(join(directory, 'result.txt'), 'synthetic');
   for (const tool of ['codex', 'claude']) {
     const record = run(directory);
@@ -507,7 +508,7 @@ test('native file receipts combine started arguments with terminal status and ch
 
 test('successful receipts cannot hide another unsettled write or a capture gap', async (t) => {
   const directory = mkdtempSync(join(tmpdir(), 'pugport-file-outcome-'));
-  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  t.after(() => rmSync(directory, removeTreeOptions));
   writeFileSync(join(directory, 'result.txt'), 'synthetic');
   const record = run(directory);
   record.verification = { command: 'test', status: 'passed', exitCode: 0, output: 'Verified by PugPort.' };
@@ -541,7 +542,7 @@ test('successful receipts cannot hide another unsettled write or a capture gap',
 
 test('Cursor, Grok and Pi completed edit paths are accepted; missing completion and read tools are not', async (t) => {
   const directory = mkdtempSync(join(tmpdir(), 'pugport-file-outcome-'));
-  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  t.after(() => rmSync(directory, removeTreeOptions));
   writeFileSync(join(directory, 'result.txt'), 'synthetic');
   const cursor = cursorToolEventData({
     toolCallId: 'cursor-edit',
@@ -591,7 +592,7 @@ test('Cursor, Grok and Pi completed edit paths are accepted; missing completion 
 
 test('host measurements combine with receipts without double counting and cannot hide contradictory receipts', async (t) => {
   const directory = mkdtempSync(join(tmpdir(), 'pugport-file-outcome-'));
-  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  t.after(() => rmSync(directory, removeTreeOptions));
   writeFileSync(join(directory, 'result.txt'), 'synthetic');
   const record = run(directory);
   record.measuredFileChanges = { source: 'pugport-scope-snapshot', paths: ['result.txt'] };
@@ -640,7 +641,7 @@ test('host measurements combine with receipts without double counting and cannot
 
 test('ordinary failed commands, failed reads and anonymous tools do not invalidate file receipts', async (t) => {
   const directory = mkdtempSync(join(tmpdir(), 'pugport-file-outcome-'));
-  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  t.after(() => rmSync(directory, removeTreeOptions));
   writeFileSync(join(directory, 'result.txt'), 'synthetic');
   const record = run(directory);
   record.events = [
@@ -730,7 +731,7 @@ test('capture gaps require in-project measurement and commit summaries identify 
 
 test('a later verified write retires an earlier failure, and a mismatched receipt stays unverified', async (t) => {
   const directory = mkdtempSync(join(tmpdir(), 'pugport-file-outcome-'));
-  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  t.after(() => rmSync(directory, removeTreeOptions));
   writeFileSync(join(directory, 'result.txt'), 'synthetic');
   const change = (itemId: string, path: string, status: string, output?: string) => ({
     at: '',
@@ -797,7 +798,7 @@ test('tool-reported file claims still require real matching receipts', async () 
 // its structured completion report stands and the failed commands stay visible; without a report it blocks.
 test('a failed check keeps a reported completion visible, and blocks only without a structured report', async (t) => {
   const directory = mkdtempSync(join(tmpdir(), 'pugport-file-outcome-'));
-  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  t.after(() => rmSync(directory, removeTreeOptions));
   writeFileSync(join(directory, 'result.txt'), 'synthetic');
   const failing = (record: RunRecord) => {
     record.events = [
@@ -882,7 +883,7 @@ test('workflow Git evidence accepts unchanged paths in a completion report', asy
 
 test('claimed ignored output changed during run counts; stale, outside and dependency files do not', async (t) => {
   const directory = mkdtempSync(join(tmpdir(), 'ignored-outcome-'));
-  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  t.after(() => rmSync(directory, removeTreeOptions));
   mkdirSync(join(directory, 'reports'));
   mkdirSync(join(directory, 'node_modules'));
   writeFileSync(join(directory, '.gitignore'), 'reports/\n');

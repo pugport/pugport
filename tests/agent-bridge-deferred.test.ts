@@ -11,6 +11,7 @@ import type { Workspace } from '../src/server/workspace.ts';
 import type { ConnectorService } from '../src/server/connectors.ts';
 import type { RunEvent } from '../src/shared/types.ts';
 import type { BridgeCatalogTool } from '../src/shared/bridge-catalog.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 function fixture(t: TestContext, provider = 'codex') {
   const directory = mkdtempSync(join(tmpdir(), 'pugport-deferred-'));
@@ -124,7 +125,7 @@ function fixture(t: TestContext, provider = 'codex') {
     assert.ok(
       resolve(directory).startsWith(resolve(tmpdir()) + '\\') || resolve(directory).startsWith(resolve(tmpdir()) + '/'),
     );
-    rmSync(directory, { recursive: true, force: true });
+    rmSync(directory, removeTreeOptions);
   });
   const request = async (method: string, params?: object) => {
     const response = await bridge.handle('Bearer synthetic', { jsonrpc: '2.0', id: 1, method, params });

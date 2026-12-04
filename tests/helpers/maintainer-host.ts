@@ -11,6 +11,7 @@ import type { Gh } from '../../src/server/maintainer/gh.ts';
 import type { PullRecord, IssueRecord } from '../../src/server/maintainer/pipeline.ts';
 import { fakeGh, memoryStore, pullFixture, stamp } from './maintainer.ts';
 import { botLabels } from '../../src/server/maintainer/labels.ts';
+import { removeTreeOptions } from './temp-dir.ts';
 
 export async function hostFixture(t: TestContext, options: { runner?: (flagFile: string) => NoToolsRunner } = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'maintainer-host-'));
@@ -191,7 +192,7 @@ export async function hostFixture(t: TestContext, options: { runner?: (flagFile:
   });
   t.after(async () => {
     await running.close();
-    await rm(dir, { recursive: true, force: true });
+    await rm(dir, removeTreeOptions);
   });
   return {
     dir,

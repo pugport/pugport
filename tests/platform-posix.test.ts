@@ -36,6 +36,7 @@ import {
 } from '../src/server/platform/system-stats.ts';
 import { runtimeDirectories, runtimeRoot, userRuntimeRoot } from '../scripts/runtime-paths.mjs';
 import { fakeFs, fakeHost, fakeTree, recordingRun } from './helpers/fake-host.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 /* macOS and Linux branches, run on every system through fake hosts (POSIX paths via host.path). */
 
@@ -262,7 +263,7 @@ test('macOS adds the login shell PATH once, after PATH and before the fixed fold
   // The shell inherits the environment; copying it would read every variable, retired keys included.
   assert.equal(calls[0]!.options?.env, undefined);
   assert.deepEqual(readdirSync(folder), [], 'the PATH file is removed');
-  rmSync(folder, { recursive: true, force: true });
+  rmSync(folder, removeTreeOptions);
   assert.ok(searchDirs(mac).indexOf('/Users/fixture/.cargo/bin') < searchDirs(mac).indexOf('/usr/local/bin'));
   const failing = fakeHost('darwin', {
     env: { SHELL: 'zsh' },
@@ -296,7 +297,7 @@ test('macOS keeps the PATH a login shell wrote even when the run then times out'
   assert.deepEqual(loginShellPath(mac), ['/Users/fixture/.local/share/mise/shims', '/usr/bin']);
   assert.equal(calls.length, 1);
   assert.deepEqual(readdirSync(folder), []);
-  rmSync(folder, { recursive: true, force: true });
+  rmSync(folder, removeTreeOptions);
 });
 
 test('a CLI also sees its own folder and the search folders after PATH, so `#!/usr/bin/env node` finds node', () => {

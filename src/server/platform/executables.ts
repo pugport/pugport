@@ -2,22 +2,37 @@ import { isolatedUserPath } from './under-test.ts';
 import { currentHost, type Host } from './host.ts';
 import { loginShellPath } from './shell-env.ts';
 
-/** Saved MCP commands use the API harness too, so provider retirement alone cannot block these CLIs. */
-export function isRemovedGoogleCliLaunch(target: { command?: unknown; args?: unknown } | null | undefined): boolean {
+const executableName = (command: string) =>
+  command
+    .replace(/\\/g, '/')
+    .split('/')
+    .at(-1)!
+    .replace(/\.(?:exe|cmd|bat|ps1)$/i, '');
+
+/** Whether a command launches Google's Antigravity CLI (`agy`). */
+export const isAntigravityCommand = (command: unknown): boolean =>
+  typeof command === 'string' && /^agy$/i.test(executableName(command));
+
+/**
+ * Google CLIs PugPort must not launch. The Gemini CLI (`gemini`, `@google/gemini-cli`) is always blocked. `agy` is
+ * blocked everywhere except as the Antigravity executor itself (provider `antigravity`), because Google's FAQ allows
+ * only the unmodified CLI in headless mode as a tool or sub-agent, never as an MCP server, wrapper or other harness.
+ * Saved MCP commands use the API harness too, so provider retirement alone cannot block these CLIs.
+ */
+export function isRemovedGoogleCliLaunch(
+  target: { command?: unknown; args?: unknown; provider?: unknown } | null | undefined,
+): boolean {
   if (
     !target ||
     typeof target.command !== 'string' ||
     (target.args !== undefined && (!Array.isArray(target.args) || !target.args.every((arg) => typeof arg === 'string')))
   )
     return false;
-  const executable = target.command
-    .replace(/\\/g, '/')
-    .split('/')
-    .at(-1)!
-    .replace(/\.(?:exe|cmd|bat|ps1)$/i, '');
+  const executable = executableName(target.command);
   const officialPackage = /(?:^|[\\/]|--package=|-p=)@google[\\/]gemini-cli(?:[\\/]|@[^\\/]*$|$)/i;
   return (
-    /^(?:gemini|agy)$/i.test(executable) ||
+    /^gemini$/i.test(executable) ||
+    (/^agy$/i.test(executable) && target.provider !== 'antigravity') ||
     officialPackage.test(target.command) ||
     (/^(?:node|npm|npx|pnpm|pnpx|yarn|bun|bunx)$/i.test(executable) &&
       (target.args ?? []).some((arg: string) => officialPackage.test(arg)))
@@ -71,6 +86,8 @@ export function searchDirs(host: Host = currentHost()): string[] {
   const dirs = [path.join(home, '.local', 'bin'), path.join(home, '.grok', 'bin'), path.join(home, 'bin')];
   if (host.platform === 'win32') {
     dirs.push(path.join(env.LOCALAPPDATA || '', 'Microsoft', 'WindowsApps'), path.join(env.APPDATA || '', 'npm'));
+    // Antigravity's own installer puts agy.exe here. Never a relative folder, which would search the current one.
+    if (env.LOCALAPPDATA) dirs.push(path.join(env.LOCALAPPDATA, 'agy', 'bin'));
     return dirs;
   }
   const userTools = [

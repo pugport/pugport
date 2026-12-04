@@ -10,6 +10,7 @@ import { codexAdapter } from '../src/server/adapters/codex.ts';
 import { syntheticCodex } from './helpers/codex-rpc.ts';
 import { RouteUnavailableError } from '../src/server/routing.ts';
 import type { ExecuteContext, RunRecord, RuntimeSnapshot, RuntimeTarget } from '../src/shared/types.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 type Mode = NonNullable<RuntimeSnapshot['authMode']>;
 function snapshot(target: RuntimeTarget, mode: Mode): RuntimeSnapshot {
@@ -69,7 +70,7 @@ function fixture(t: TestContext, mode: Mode, managed = false) {
         resolve(directory).startsWith(realpathSync.native(tmpdir()) + sep) &&
           basename(directory).startsWith('comborunner-codex-auth-mode-'),
       );
-      rmSync(directory, { recursive: true, force: true });
+      rmSync(directory, removeTreeOptions);
     }
   });
   for (const [key, value] of Object.entries(overrides))

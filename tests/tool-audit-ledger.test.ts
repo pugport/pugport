@@ -9,6 +9,7 @@ import { Workspace } from '../src/server/workspace.ts';
 import { AgentBridge } from '../src/server/agent-bridge.ts';
 import { retainRunEvent, retainedRunEventLimit } from '../src/shared/run-events.ts';
 import type { RunRecord } from '../src/shared/types.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 function record(id = 'fixture'): RunRecord {
   return {
@@ -32,7 +33,7 @@ function clean(path: string) {
   const absolute = resolve(path);
   assert.ok(absolute.startsWith(realpathSync.native(tmpdir()) + sep));
   assert.ok(absolute.split(sep).at(-1)?.startsWith('pugport-audit-test-'));
-  rmSync(absolute, { recursive: true, force: true });
+  rmSync(absolute, removeTreeOptions);
 }
 
 test('durable tool archive restores every call after live retention, without archiving private reasoning', () => {

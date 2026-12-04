@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test, { type TestContext } from 'node:test';
 import { backoffMs, BankConnections, type BankNotice } from '../src/server/bank-connections.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 // A fake Plaid on 127.0.0.1 shaped like Sandbox. No bank, Plaid account or real credential is involved.
 const CLIENT = 'synthetic-client-0001';
@@ -163,7 +164,7 @@ async function fixture(t: TestContext) {
   t.after(async () => {
     bank.stop();
     plaid.server.close();
-    await rm(dir, { recursive: true, force: true });
+    await rm(dir, removeTreeOptions);
   });
   return { bank, plaid, notices, file, advance: (ms: number) => (now += ms) };
 }

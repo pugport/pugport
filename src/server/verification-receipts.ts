@@ -1,3 +1,4 @@
+import type { ChildProcess } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { readFileSync, watch, type FSWatcher, type Stats } from 'node:fs';
 import { lstat, readFile, readdir, realpath, stat } from 'node:fs/promises';
@@ -7,8 +8,11 @@ import { setImmediate as nextTurn } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import type { RunRecord, RuntimeTarget } from '../shared/types.ts';
 import type { VerificationEvidenceReceipt } from '../shared/run-evidence.ts';
+import { verificationSandbox, type ManagedCheckout } from './platform/verification-sandbox.ts';
 
 type Result = NonNullable<RunRecord['verification']>;
+/** An execution result; `refusedWrite` moves into its receipt. */
+export type ExecutedVerification = Result & { refusedWrite?: string };
 type Snapshot = {
   id: string;
   durationMs: number;
@@ -26,6 +30,10 @@ export type VerificationRequest = {
   authorizationScope: string;
   approved: () => boolean;
   signal: AbortSignal;
+  /** Whether the task may use the network; a sandboxed check gets it only then. */
+  network?: boolean;
+  /** Host-validated: `cwd` is this disposable managed child checkout. */
+  managedCheckout?: ManagedCheckout;
 };
 
 // Dependency/runtime payloads are covered by compiler reads and executable identities, including managed junctions.
@@ -219,7 +227,11 @@ export async function verificationSnapshot(
       ]);
     } finally {
       clearTimeout(timeout);
+      // close() only ends tsgo's stdin, and tsgo never exits when that happens while one of its readFile callbacks is
+      // unanswered (the timeout above): its process would keep this one alive. It holds nothing to save.
+      const server = (api as unknown as { client?: { process?: ChildProcess } }).client?.process;
       await api.close();
+      server?.kill('SIGKILL');
     }
     const stampPaths = [
       ...new Set([...[...inputs].flatMap((input) => [input, dirname(input)]), ...roots, ...ancestorPaths]),
@@ -280,6 +292,11 @@ export async function verificationSnapshot(
   }
 }
 
+const sandboxScope = (request: VerificationRequest) => {
+  const sandbox = verificationSandbox({ ...request, network: request.network === true });
+  return sandbox ? { sandbox } : {};
+};
+
 type Entry = {
   snapshot: Snapshot;
   abort: AbortController;
@@ -294,7 +311,9 @@ export class VerificationReceipts {
   private entries = new Map<string, Entry>();
   private flights = new Set<Entry>();
   private snapshots = new Map<string, { promise: Promise<Snapshot | undefined>; timer: NodeJS.Timeout }>();
-  constructor(private readonly execute: (request: VerificationRequest, signal: AbortSignal) => Promise<Result>) {}
+  constructor(
+    private readonly execute: (request: VerificationRequest, signal: AbortSignal) => Promise<ExecutedVerification>,
+  ) {}
 
   async close() {
     this.closed = true;
@@ -341,9 +360,10 @@ export class VerificationReceipts {
       environment: request.environment,
       permissionMode: request.permissionMode,
       command: request.command,
+      ...sandboxScope(request),
     };
     const receipt = (
-      result: Result,
+      { refusedWrite, ...result }: ExecutedVerification,
       reused: boolean,
       id = randomUUID(),
       checkedAt = new Date().toISOString(),
@@ -358,6 +378,7 @@ export class VerificationReceipts {
         stable: snapshot?.valid() ?? false,
         snapshotDurationMs,
         scope,
+        ...(refusedWrite ? { refusedWrite } : {}),
       },
     });
     if (!snapshot) return receipt(await this.execute(request, request.signal), false);
@@ -518,6 +539,7 @@ export class VerificationReceipts {
           environment: request.environment,
           permissionMode: request.permissionMode,
           command: request.command,
+          ...sandboxScope(request),
         },
       },
     };

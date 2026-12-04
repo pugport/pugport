@@ -9,6 +9,7 @@ import type { ConnectorCapability, ConnectorProvider } from '../src/shared/conne
 import { connectorCapabilities } from '../src/shared/connectors.ts';
 import { connectorToolNames } from '../src/server/connectors.ts';
 import { createWord } from '../src/server/connectors-office-xml.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 const googleScope =
   'openid email profile https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/gmail.compose https://www.googleapis.com/auth/drive.readonly';
@@ -25,7 +26,7 @@ async function fixture(
   t.after(async () => {
     assert.ok(resolve(dir).startsWith(resolve(tmpdir()) + sep));
     assert.match(dir, /pugport-connectors-test-/);
-    await rm(dir, { recursive: true, force: true });
+    await rm(dir, removeTreeOptions);
   });
   const file = join(dir, 'private.json');
   let time = Date.now();

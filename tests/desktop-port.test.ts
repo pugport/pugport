@@ -23,6 +23,7 @@ import { testDirectory } from '../src/server/platform/under-test.ts';
 import { electronModule } from './helpers/electron-harness.ts';
 import { listenForFetch } from './helpers/fetch-port.ts';
 import { nextTurn } from './helpers/ui-harness.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 test('default desktop port falls back immediately for Windows exclusion EACCES and throws other errors', async () => {
   const calls: number[] = [];
@@ -469,7 +470,7 @@ test('session files validate owner and port and clean up only their own content'
   assert.match(sessionEndpoint.sessionTokenFile(4317), /[\\/]\.pugport[\\/]session-4317\.json$/);
   const dir = join(testDirectory(), 'session-token-fixture');
   mkdirSync(dir, { recursive: true });
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  t.after(() => rmSync(dir, removeTreeOptions));
   const first = join(dir, 'first.json');
   const second = join(dir, 'second.json');
   const remove = sessionEndpoint.publishSessionToken('synthetic', 4317, first);

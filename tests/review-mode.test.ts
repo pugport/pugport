@@ -9,6 +9,7 @@ import { Workspace, parseReviewVerdict } from '../src/server/workspace.ts';
 import { codexAdapter } from '../src/server/adapters/codex.ts';
 import { claudeAdapter } from '../src/server/adapters/claude.ts';
 import type { ExecuteContext, MessageInput, RuntimeSnapshot, RuntimeTarget, Workflow } from '../src/shared/types.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 const verdict = (value: string, reason = 'reason', fix = 'fix it', extra: object = {}) =>
   `Checked the files.\nCOMBORUNNER_REVIEW ${JSON.stringify({ verdict: value, reason, fix, ...extra })}`;
@@ -85,7 +86,7 @@ function fixture(t: TestContext, verdicts: string[], worker?: (call: number) => 
     assert.ok(
       absolute.startsWith(realpathSync.native(tmpdir()) + sep) && basename(absolute).startsWith('review-mode-test-'),
     );
-    rmSync(absolute, { recursive: true, force: true });
+    rmSync(absolute, removeTreeOptions);
   });
   return { workspace, calls, directory, controller };
 }

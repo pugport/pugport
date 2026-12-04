@@ -3,6 +3,7 @@ import test from 'node:test';
 import { win32 as path } from 'node:path';
 import {
   buildSandboxRequest,
+  containsPath,
   type SandboxHost,
   type SandboxPolicyInput,
 } from '../src/server/sandbox/policy-builder.ts';
@@ -30,7 +31,104 @@ const input: SandboxPolicyInput = {
   taskKind: 'write',
   projectPath: 'D:\\project',
   runTemp: 'C:\\Temp\\pugport-pi-fixture',
+  reportDirectory: 'C:\\Temp\\pugport-sandbox-reports\\pi-fixture',
+  reportRoot: 'C:\\Temp\\pugport-sandbox-reports',
 };
+const grants = (request: ReturnType<typeof buildSandboxRequest>) => [
+  ...(request.filesystem?.readwritePaths ?? []),
+  ...(request.filesystem?.readonlyPaths ?? []),
+];
+test('the denial report goes to a host-only folder: never granted, always denied, even inside a granted folder (#116)', () => {
+  for (const taskKind of ['write', 'read-only', 'tool-less'] as const) {
+    // A project that contains the report folder, and one written with another case and a trailing separator.
+    for (const projectPath of [input.projectPath, 'C:\\Temp', 'c:\\temp\\']) {
+      const request = buildSandboxRequest({ ...input, taskKind, projectPath }, host);
+      const report = request.reportDirectory;
+      assert.equal(report, input.reportDirectory);
+      assert.notEqual(report.toLowerCase(), request.runTemp.toLowerCase());
+      if (request.containment?.type === 'processcontainer')
+        assert.equal(request.containment.config?.captureDenials?.outputPath, path.join(report, 'denials.json'));
+      assert.ok(request.filesystem?.deniedPaths?.includes(report), `${taskKind} ${projectPath}`);
+      for (const granted of grants(request))
+        assert.ok(!containsPath(report, granted), `${granted} is inside the report folder`);
+      assert.ok(!(request.filesystem?.readwritePaths ?? []).some((p) => p.toLowerCase() === report.toLowerCase()));
+    }
+  }
+  // A grant that names the report folder itself, through a link the host resolves, is dropped rather than granted.
+  const linked = buildSandboxRequest(
+    { ...input, projectPath: 'D:\\link-to-report' },
+    { ...host, realpath: (p) => (p === 'D:\\link-to-report' ? input.reportDirectory : path.resolve(p)) },
+  );
+  assert.ok(!linked.filesystem?.readwritePaths?.includes(input.reportDirectory));
+  assert.ok(linked.filesystem?.deniedPaths?.includes(input.reportDirectory));
+});
+test('a report folder that shares or nests with the writable run folder is refused', () => {
+  for (const reportDirectory of [
+    input.runTemp,
+    input.runTemp.toUpperCase(),
+    path.join(input.runTemp, 'report'),
+    path.dirname(input.runTemp),
+  ])
+    assert.throws(
+      () => buildSandboxRequest({ ...input, reportDirectory }, host),
+      /sandbox-report-directory-overlaps-run-temp/,
+      reportDirectory,
+    );
+  // The same folder reached through a link the host resolves is refused too.
+  assert.throws(
+    () =>
+      buildSandboxRequest(
+        { ...input, reportDirectory: 'D:\\alias' },
+        { ...host, realpath: (p) => (p === 'D:\\alias' ? input.runTemp : path.resolve(p)) },
+      ),
+    /sandbox-report-directory-overlaps-run-temp/,
+  );
+  // A report root that contains, or sits inside, the writable run folder is refused as well.
+  for (const reportRoot of [path.dirname(input.runTemp), input.runTemp, path.join(input.runTemp, 'reports')])
+    assert.throws(
+      () => buildSandboxRequest({ ...input, reportRoot, reportDirectory: path.join(reportRoot, 'pi-fixture') }, host),
+      /sandbox-report-directory-overlaps-run-temp/,
+      reportRoot,
+    );
+});
+test('a report folder outside, or equal to, the shared report root is refused', () => {
+  for (const reportDirectory of ['C:\\Temp\\pugport-report-pi-fixture', input.reportRoot, 'D:\\elsewhere\\pi-fixture'])
+    assert.throws(
+      () => buildSandboxRequest({ ...input, reportDirectory }, host),
+      /sandbox-report-directory-outside-report-root/,
+      reportDirectory,
+    );
+});
+test('every run denies the whole report root, so a concurrent learning run cannot reach another run report folder', () => {
+  // Learning mode enforces only deniedPaths, so run B must be denied run A's report folder, not just its own.
+  const runA = {
+    ...input,
+    runTemp: 'C:\\Temp\\pugport-pi-aaaaaa',
+    reportDirectory: 'C:\\Temp\\pugport-sandbox-reports\\pi-aaaaaa',
+  };
+  const runB = {
+    ...input,
+    runTemp: 'C:\\Temp\\pugport-claude-bbbbbb',
+    reportDirectory: 'C:\\Temp\\pugport-sandbox-reports\\claude-bbbbbb',
+  };
+  for (const taskKind of ['write', 'read-only', 'tool-less'] as const)
+    for (const projectPath of [input.projectPath, 'C:\\Temp', 'C:\\Temp\\pugport-sandbox-reports']) {
+      for (const [self, other] of [
+        [runA, runB],
+        [runB, runA],
+      ] as const) {
+        const request = buildSandboxRequest({ ...self, taskKind, projectPath }, host);
+        const label = `${taskKind} ${projectPath} ${self.runTemp}`;
+        assert.ok(request.filesystem?.deniedPaths?.includes(input.reportRoot), label);
+        assert.ok(
+          request.filesystem?.deniedPaths?.some((denied) => containsPath(denied, other.reportDirectory)),
+          `${label}: the other run's report folder is denied`,
+        );
+        for (const granted of grants(request))
+          assert.ok(!containsPath(input.reportRoot, granted), `${label}: ${granted} is inside the report root`);
+      }
+    }
+});
 test('project modes, canonical tools, private temp, own profile, and fixed permissive capture policy', () => {
   for (const taskKind of ['write', 'read-only', 'tool-less'] as const) {
     const request = buildSandboxRequest({ ...input, taskKind }, host);

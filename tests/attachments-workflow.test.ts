@@ -21,7 +21,9 @@ const base: MessageInput = {
   autoEscalate: true,
 };
 type FixtureProvider = 'codex' | 'claude' | 'grok';
-function snapshot(provider: FixtureProvider): RuntimeSnapshot {
+// Every executor in one fixture reads quota on the same clock. Routing prefers the window that resets first, to the
+// millisecond, so separate `Date.now()` calls (or a later discovery refresh) made the configured preference flaky.
+function snapshot(provider: FixtureProvider, at: number): RuntimeSnapshot {
   return {
     id: `fixture-${provider}`,
     provider,
@@ -33,14 +35,12 @@ function snapshot(provider: FixtureProvider): RuntimeSnapshot {
     quota: {
       status: 'known',
       source: 'Fixture subscription',
-      observedAt: new Date().toISOString(),
-      windows: [
-        { id: 'week', label: 'week', usedPercent: 10, resetsAt: new Date(Date.now() + 3600_000).toISOString() },
-      ],
+      observedAt: new Date(at).toISOString(),
+      windows: [{ id: 'week', label: 'week', usedPercent: 10, resetsAt: new Date(at + 3600_000).toISOString() }],
     },
     accounting: { mode: 'subscription', source: 'Fixture subscription' },
     capabilities: { execute: true, resume: true, cancel: true, approvals: true },
-    refreshedAt: new Date().toISOString(),
+    refreshedAt: new Date(at).toISOString(),
   };
 }
 async function fixture(t: TestContext, secondary: boolean | readonly FixtureProvider[] = false) {
@@ -65,10 +65,11 @@ async function fixture(t: TestContext, secondary: boolean | readonly FixtureProv
     environment: 'native',
     enabled: true,
   }));
-  controller.snapshots = providers.map(snapshot);
-  t.mock.method(codexAdapter, 'discover', async () => snapshot('codex'));
-  t.mock.method(claudeAdapter, 'discover', async () => snapshot('claude'));
-  t.mock.method(grokAdapter, 'discover', async () => snapshot('grok'));
+  const at = Date.now();
+  controller.snapshots = providers.map((provider) => snapshot(provider, at));
+  t.mock.method(codexAdapter, 'discover', async () => snapshot('codex', at));
+  t.mock.method(claudeAdapter, 'discover', async () => snapshot('claude', at));
+  t.mock.method(grokAdapter, 'discover', async () => snapshot('grok', at));
   for (const adapter of [codexAdapter, claudeAdapter, grokAdapter])
     t.mock.method(adapter, 'execute', async () => {
       throw new Error('Every dispatched attachment fixture must install its own adapter mock.');
@@ -451,7 +452,10 @@ test('a fixed text-only Grok receives Codex visual facts and finishes on its ori
 });
 
 function enableGrokImages(t: TestContext, controller: Controller) {
-  const visual = snapshot('grok');
+  const visual = snapshot(
+    'grok',
+    Date.parse(controller.snapshots.find((item) => item.provider === 'grok')!.refreshedAt),
+  );
   visual.capabilities.imageInput = true;
   visual.accountFingerprint = 'fixture-grok-identity';
   controller.snapshots = controller.snapshots.map((item) => (item.provider === 'grok' ? visual : item));

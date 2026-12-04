@@ -21,6 +21,7 @@ import type { RuntimeSnapshot, Settings, RunRecord, RuntimeTarget } from '../src
 
 import { apiCreditPace } from '../src/shared/api-providers.ts';
 import { automaticApiTarget } from '../src/shared/automatic-executors.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 const now = Date.parse('2026-10-09T16:00:00Z');
 const at = (hours = 0) => new Date(now + hours * 3_600_000).toISOString();
@@ -394,7 +395,7 @@ test('unknown cost remains reserved across restarts, a run with no reply holds n
     assert.equal(controller.apiProviders()[0]!.budget!.unreportedRuns, 1);
   } finally {
     store.db.close();
-    rmSync(dir, { recursive: true, force: true });
+    rmSync(dir, removeTreeOptions);
   }
 });
 
@@ -496,7 +497,7 @@ test('the API budget reads each settled run once, not on every state build', () 
     assert.ok(controller.spendLive()[0]!.budget!.spentUsd > beforeUsage + 1, 'new usage invalidates the view');
   } finally {
     store.db.close();
-    rmSync(dir, { recursive: true, force: true });
+    rmSync(dir, removeTreeOptions);
   }
 });
 
@@ -1020,7 +1021,7 @@ test('the card renews itself when read: the new period counts only new spend and
     assert.equal(automaticApiTarget(api(0, { apiBudgetState: lapsed }), now), false);
   } finally {
     store.db.close();
-    rmSync(dir, { recursive: true, force: true });
+    rmSync(dir, removeTreeOptions);
   }
 });
 

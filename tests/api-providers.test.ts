@@ -24,12 +24,13 @@ import { composeModelProvider } from '../node_modules/@earendil-works/pi-coding-
 import { createPiAdapter } from '../src/server/adapters/pi.ts';
 import { selectAutomaticModel } from '../src/server/model-selection.ts';
 import { testDirectory } from '../src/server/platform/under-test.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 const deepseek = apiPreset('deepseek')!;
 
 test('an API executor gets only its own key, an isolated home and no ambient credentials', (t) => {
   const home = mkdtempSync(join(tmpdir(), 'pugport-api-env-'));
-  t.after(() => rmSync(home, { recursive: true, force: true }));
+  t.after(() => rmSync(home, removeTreeOptions));
   const target = apiTarget('C:/app', home, deepseek, 'api-deepseek', 'DeepSeek');
   assert.equal(target.gateway, 'api');
   assert.equal(target.apiProvider, 'deepseek');
@@ -70,7 +71,7 @@ test('keys are saved outside the data folder and can be replaced and removed', a
   } finally {
     if (previous === undefined) delete process.env.COMBORUNNER_SECRETS_DIR;
     else process.env.COMBORUNNER_SECRETS_DIR = previous;
-    rmSync(dir, { recursive: true, force: true });
+    rmSync(dir, removeTreeOptions);
   }
 });
 

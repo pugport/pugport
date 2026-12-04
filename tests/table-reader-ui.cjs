@@ -105,7 +105,7 @@ if (!inElectron) {
     if (result.error) throw result.error;
     process.exitCode = result.status ?? 1;
   } finally {
-    fs.rmSync(fullTemporary, { recursive: true, force: true });
+    fs.rmSync(fullTemporary, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 } else {
   let window;

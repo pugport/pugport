@@ -17,6 +17,7 @@ import {
 import { projectSyncIdentity } from '../src/server/account-sync-project.ts';
 import { filterSyncValue, syncSettingsKeys } from '../src/shared/account-sync.ts';
 import { mapApiRouting } from '../src/shared/account-sync-routing.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 const config = { url: 'https://synthetic.invalid', publishableKey: 'sb_publishable_synthetic' };
 const key = createDataKey();
@@ -43,7 +44,7 @@ function device(t: TestContext, remote = new MemorySyncRemote(), id = 'a') {
   t.after(() => {
     engine.stop();
     db.close();
-    rmSync(dir, { recursive: true, force: true });
+    rmSync(dir, removeTreeOptions);
   });
   return { dir, db, workspace, local, engine, remote };
 }

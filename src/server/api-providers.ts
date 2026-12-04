@@ -152,7 +152,6 @@ export function apiEnvironment(
     ELECTRON_RUN_AS_NODE: '1',
     PI_OFFLINE: '1',
     PI_SKIP_VERSION_CHECK: '1',
-    PI_TELEMETRY: '0',
     ...(underTest()
       ? {
           PUGPORT_UNDER_TEST: '1',

@@ -78,6 +78,7 @@ test('runAsk sends probed identity only for writable requests', async () => {
 });
 import type { RuntimeTarget } from '../src/shared/types.ts';
 import { listenForFetch } from './helpers/fetch-port.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 // A synthetic session token: it must reach the fake PugPort, and never the terminal.
@@ -972,7 +973,7 @@ function cli(
   const noFetch = `data:text/javascript;base64,${Buffer.from('globalThis.fetch = () => { process.exit(88); }').toString('base64')}`;
   const home = options.home ?? mkdtempSync(join(tmpdir(), 'pugport-cli-home-'));
   if (!options.home) {
-    t.after(() => rmSync(home, { recursive: true, force: true }));
+    t.after(() => rmSync(home, removeTreeOptions));
     t.after(publishSessionToken(token, options.port, join(home, '.pugport', `session-${options.port}.json`)));
   }
   const child = spawn(
@@ -1018,7 +1019,7 @@ test('executor cannot ask for a writable task before contacting the backend', as
 
 test('pugport ask: dispatches as "Terminal" from this folder, shows who took it, prints only the answer', async (t) => {
   const folder = realpathSync.native(mkdtempSync(join(tmpdir(), 'pugport-ask-')));
-  t.after(() => rmSync(folder, { recursive: true, force: true }));
+  t.after(() => rmSync(folder, removeTreeOptions));
   let polls = 0;
   const backend = await fakePugPort(t, (req, body, reply) => {
     if (req.method === 'POST' && req.url === '/api/external/tasks')
@@ -1053,7 +1054,7 @@ test('pugport ask: dispatches as "Terminal" from this folder, shows who took it,
   assert.ok(backend.seen.some((item) => /result\?wait=\d+/.test(item.url)));
 
   const home = mkdtempSync(join(tmpdir(), 'pugport-cli-home-'));
-  t.after(() => rmSync(home, { recursive: true, force: true }));
+  t.after(() => rmSync(home, removeTreeOptions));
   const removeSession = publishSessionToken(
     token,
     backend.port,
@@ -1168,7 +1169,7 @@ test('client recovers from a live PID stale file token and events reconnect afte
     },
   );
   const home = mkdtempSync(join(tmpdir(), 'pugport-cli-stale-'));
-  t.after(() => rmSync(home, { recursive: true, force: true }));
+  t.after(() => rmSync(home, removeTreeOptions));
   file = join(home, '.pugport', `session-${backend.port}.json`);
   t.after(publishSessionToken('wrong', backend.port, file));
   const result = await cli(t, ['ask', 'synthetic'], { port: backend.port, home });
@@ -1204,7 +1205,7 @@ test('events reconnect after a cached token rotates', async (t) => {
 test('client without a session file still asks PugPort, which says why, and does not retry the same token', async (t) => {
   const backend = await fakePugPort(t, () => true);
   const home = mkdtempSync(join(tmpdir(), 'pugport-cli-missing-'));
-  t.after(() => rmSync(home, { recursive: true, force: true }));
+  t.after(() => rmSync(home, removeTreeOptions));
   const result = await cli(t, ['ask', 'synthetic'], { port: backend.port, home });
   assert.ok(result.stderr.includes('Local session token required'));
   assert.ok(backend.seen.every((r) => r.url !== '/api/session' && r.token === undefined));

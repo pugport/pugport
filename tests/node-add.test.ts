@@ -24,6 +24,7 @@ import { createHash } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { PassThrough, Readable } from 'node:stream';
 import { electronModule } from './helpers/electron-harness.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 const commit = 'a'.repeat(40);
 const ready = { name: 'ubuntu', peer: { status: 'listening', host: '100.101.102.103', port: 4318 }, running: 0 };
@@ -574,7 +575,7 @@ test(
         `ln -s target ${quote(join(folder, 'link'))}; test "$(readlink ${quote(join(folder, 'link'))})" = target`,
       ]);
     } catch {
-      rmSync(folder, { recursive: true, force: true });
+      rmSync(folder, removeTreeOptions);
       t.skip('ln -s/readlink unavailable');
       return;
     }
@@ -754,7 +755,7 @@ if [ "$count" -ge 42 ] && [ ${scenario === 'mac-stop' ? 'yes' : 'no'} = yes ]; t
         });
       }
     } finally {
-      rmSync(folder, { recursive: true, force: true });
+      rmSync(folder, removeTreeOptions);
     }
   },
 );

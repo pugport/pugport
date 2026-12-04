@@ -15,6 +15,7 @@ import type { WorkspaceStore } from '../src/server/workspace-store.ts';
 import type { TargetSpawnOptions } from '../src/server/adapters/process.ts';
 import type { ProjectCliContextUpdate } from '../src/shared/project-cli-context.ts';
 import { electronArgs } from './helpers/electron-app.cjs';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 class FakeChild extends EventEmitter {
   stdin = new PassThrough();
@@ -33,7 +34,7 @@ async function fixture(t: TestContext) {
   t.after(async () => {
     assert.equal(dirname(root).toLowerCase(), (await realpath(tmpdir())).toLowerCase());
     assert.ok(basename(root).startsWith('pugport-project-context-'));
-    await rm(root, { recursive: true, force: true });
+    await rm(root, removeTreeOptions);
   });
   const records = new Map<string, unknown>();
   records.set('project:p', { id: 'p', path: root, scope: 'project' });
