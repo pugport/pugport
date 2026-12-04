@@ -13,6 +13,7 @@ import { assessLocalMemoryEvidence, MemoryEvidenceJudge } from '../src/server/me
 import { retrieveLocalMemory } from '../src/server/memory-retrieval.ts';
 import type { MemoryEvidenceReport } from '../src/shared/memory-evidence.ts';
 import type { ExecuteContext, MessageInput, RuntimeSnapshot, RuntimeTarget, Workflow } from '../src/shared/types.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 type AssessmentInput = Parameters<MemoryEvidenceJudge['assess']>[0];
 type AssessmentOptions = Parameters<MemoryEvidenceJudge['assess']>[1];
@@ -165,7 +166,7 @@ function fixture(
         cleanup.startsWith(resolve(tmpdir()) + sep) &&
           basename(cleanup).startsWith('pugport-memory-evidence-workflow-'),
       );
-      rmSync(cleanup, { recursive: true, force: true });
+      rmSync(cleanup, removeTreeOptions);
     }
   });
   return { root, workspace, controller, calls, assessments, taskAssessments: () => taskAssessments };

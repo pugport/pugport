@@ -522,6 +522,7 @@ const cliNames: Record<string, string> = {
   grok: 'Grok',
   cursor: 'Cursor',
   gemini: 'Gemini',
+  antigravity: 'Antigravity',
 };
 export const routeKeyLabel = (key: string) =>
   key.startsWith('api:')

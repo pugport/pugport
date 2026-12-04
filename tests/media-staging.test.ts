@@ -9,6 +9,7 @@ import {
   MediaStagingChangedError,
 } from '../src/server/media-staging.ts';
 import { MediaWorkQueue } from '../src/server/media-work-queue.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 const availableSpace = async () => 100 * 1024 * 1024;
 const signal = () => new AbortController().signal;
@@ -112,7 +113,7 @@ async function fixture(t: { after(fn: () => Promise<void>): void }) {
       temporary = await realpath(tmpdir());
     assert.equal(relative(temporary, resolved), basename(resolved));
     assert.ok(basename(resolved).startsWith('pugport-media-staging-test-'));
-    await rm(resolved, { recursive: true, force: true });
+    await rm(resolved, removeTreeOptions);
   });
   return {
     root,

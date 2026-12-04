@@ -12,6 +12,7 @@ import { WorkspaceStore } from '../src/server/workspace-store.ts';
 import { extensions } from '../src/server/extensions.ts';
 import { Controller } from '../src/server/controller.ts';
 import type { Conversation, ConversationMessage, Workflow, RunEvent, RunRecord } from '../src/shared/types.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 function fixture(t: TestContext) {
   const directory = mkdtempSync(join(tmpdir(), 'pugport-conversation-management-'));
@@ -113,7 +114,7 @@ function fixture(t: TestContext) {
   t.after(async () => {
     await bridge.close();
     db.close();
-    rmSync(directory, { recursive: true, force: true });
+    rmSync(directory, removeTreeOptions);
   });
   const rpc = async (method: string, params?: object) =>
     (await bridge.handle('Bearer synthetic', { jsonrpc: '2.0', id: 1, method, params })).body as any;

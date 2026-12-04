@@ -7,6 +7,7 @@ import { test, type TestContext } from 'node:test';
 import { AgentBridge, type AgentBridgeTiming } from '../src/server/agent-bridge.ts';
 import type { Controller } from '../src/server/controller.ts';
 import type { Workspace } from '../src/server/workspace.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 const short: AgentBridgeTiming = { toolTimeoutMs: 150, returnMarginMs: 10, restoreMarginMs: 40, pollMs: 5 };
 function fixture(t: TestContext, provider = 'grok', timing: AgentBridgeTiming = short) {
@@ -111,7 +112,7 @@ function fixture(t: TestContext, provider = 'grok', timing: AgentBridgeTiming = 
     controller.removeAllListeners();
     assert.equal(dirname(directory).toLowerCase(), realpathSync.native(tmpdir()).toLowerCase());
     assert.ok(basename(directory).startsWith('pugport-bridge-deadline-'));
-    rmSync(directory, { recursive: true, force: true });
+    rmSync(directory, removeTreeOptions);
   });
   const call = async (name: string, args: Record<string, unknown>, token = 'parent', signal?: AbortSignal) => {
     const response = await bridge.handle(

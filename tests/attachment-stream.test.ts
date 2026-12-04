@@ -16,6 +16,7 @@ import { attachmentLimits } from '../src/shared/attachments.ts';
 import { attachmentDimensions, executorImage } from '../src/server/attachment-image.ts';
 import { deleteIncognito } from '../src/server/incognito.ts';
 import type { RunEvent, RuntimeTarget } from '../src/shared/types.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 function fixture(t: TestContext) {
   const directory = mkdtempSync(join(tmpdir(), 'pugport-attachment-stream-'));
@@ -27,7 +28,7 @@ function fixture(t: TestContext) {
   t.after(() => {
     db.close();
     assert.equal(dirname(directory), tmpdir().replace(/[\\/]$/, ''));
-    rmSync(directory, { recursive: true, force: true });
+    rmSync(directory, removeTreeOptions);
   });
   return { directory, db, store, files, id };
 }

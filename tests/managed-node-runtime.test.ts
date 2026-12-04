@@ -11,6 +11,7 @@ import { nativeDiscoveryRuntime } from '../src/server/native-discovery-client.ts
 import { repairManagedPiTarget } from '../src/server/managed-paths.ts';
 import { Controller } from '../src/server/controller.ts';
 import { Store } from '../src/server/store.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 function fixture(t: TestContext, electron = true) {
   const root = mkdtempSync(join(tmpdir(), 'pugport-managed-node-'));
@@ -21,7 +22,7 @@ function fixture(t: TestContext, electron = true) {
     else Reflect.deleteProperty(process.versions, 'electron');
     assert.equal(dirname(resolve(root)), resolve(tmpdir()));
     assert.ok(root.split(/[\\/]/).at(-1)?.startsWith('pugport-managed-node-'));
-    rmSync(root, { recursive: true, force: true });
+    rmSync(root, removeTreeOptions);
   });
   const node = join(root, '.runtime', 'node.exe');
   mkdirSync(dirname(node));

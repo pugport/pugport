@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { electronArgs } from './helpers/electron-app.cjs';
 import { offscreenElectronEnv } from './helpers/offscreen-electron.cjs';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 const electron = createRequire(import.meta.url)('electron') as string;
 const report =
@@ -15,7 +16,7 @@ const report =
 test('a missing or broken Electron app prints its error and exits instead of opening a dialog', (t) => {
   // Electron reports a script's folder by its real path (macOS: /private/var for the /var temporary folder).
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'pugport-electron-loader-')));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  t.after(() => rmSync(dir, removeTreeOptions));
   const apps: Record<string, string> = {
     'throws.cjs': "throw new Error('synthetic load failure');",
     'later.cjs': "setTimeout(() => { throw new Error('synthetic later failure'); }, 50);",

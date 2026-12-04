@@ -17,6 +17,7 @@ import type {
   Workflow,
 } from '../src/shared/types.ts';
 import { settledWorkflow, workflowState } from './helpers/workflow-state.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 const question = 'How does the synthetic protocol work?';
 const input: MessageInput = {
@@ -97,7 +98,7 @@ function fixture(t: TestContext, provider: 'codex' | 'pi' = 'codex') {
       directory.startsWith(realpathSync.native(tmpdir()) + sep) &&
         basename(directory).startsWith('pugport-search-answer-'),
     );
-    rmSync(directory, { recursive: true, force: true });
+    rmSync(directory, removeTreeOptions);
     if (previousMemory === undefined) delete process.env.COMBORUNNER_MEMORY_DIR;
     else process.env.COMBORUNNER_MEMORY_DIR = previousMemory;
   });

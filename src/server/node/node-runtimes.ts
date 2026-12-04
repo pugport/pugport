@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import type { QuotaLine } from '../../shared/quota-summary.ts';
 import type { DesktopApp } from './desktop-app.ts';
+import { allowsSharedUse } from '../../shared/provider-registry.ts';
 import { peerExecutorSchema, type PeerExecutor, type PeerRuntimes } from './peer-protocol.ts';
 
 const capped = (max: number) => z.string().transform((value) => value.slice(0, max));
@@ -27,6 +28,8 @@ export function lineExecutor(value: unknown): PeerExecutor | undefined {
   const parsed = lineSchema.safeParse(value);
   if (!parsed.success) return undefined;
   const line = parsed.data;
+  // A personal-only CLI (Antigravity) is never offered to another device.
+  if (!allowsSharedUse(line.provider)) return undefined;
   const web = line.provider === 'web' && line.windows.length === 1;
   return peerExecutorSchema.parse({
     label: line.label,

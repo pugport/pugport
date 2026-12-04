@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync, realpathSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative, isAbsolute, sep } from 'node:path';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 const { verifyLitePackage } = await import(new URL('../scripts/verify-lite-package.mjs', import.meta.url).href);
 
@@ -11,7 +12,7 @@ function fixture(t: TestContext, platform = 'win32') {
   t.after(() => {
     const rel = relative(realpathSync.native(tmpdir()), root);
     assert.ok(rel && !isAbsolute(rel) && rel !== '..' && !rel.startsWith(`..${sep}`));
-    rmSync(root, { recursive: true, force: true });
+    rmSync(root, removeTreeOptions);
   });
   const put = (path: string, text = 'fixture') => {
     mkdirSync(dirname(join(root, path)), { recursive: true });

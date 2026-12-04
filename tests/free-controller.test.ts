@@ -9,6 +9,7 @@ import { apiTarget } from '../src/server/api-providers.ts';
 import { apiPreset } from '../src/shared/api-providers.ts';
 import { automaticExecutorAllowed } from '../src/shared/automatic-executors.ts';
 import type { probeFreeSource } from '../src/server/free-sources.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 function fixture(t: TestContext, probe: typeof probeFreeSource) {
   const dir = mkdtempSync(join(tmpdir(), 'pugport-free-controller-'));
@@ -27,7 +28,7 @@ function fixture(t: TestContext, probe: typeof probeFreeSource) {
     for (const instance of controllers.reverse()) if (instance.store.db.isOpen) await instance.close();
     if (previous === undefined) delete process.env.COMBORUNNER_SECRETS_DIR;
     else process.env.COMBORUNNER_SECRETS_DIR = previous;
-    rmSync(dir, { recursive: true, force: true });
+    rmSync(dir, removeTreeOptions);
   });
   return { controller, dir, controllers };
 }

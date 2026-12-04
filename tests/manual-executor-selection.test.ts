@@ -12,6 +12,7 @@ import { Store } from '../src/server/store.ts';
 import { TaskJudge } from '../src/server/task-judgment.ts';
 import { Workspace } from '../src/server/workspace.ts';
 import type { ExecuteContext, MessageInput, RuntimeSnapshot, RuntimeTarget, Workflow } from '../src/shared/types.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 const input: MessageInput = {
   content: 'Explain the alternatives.',
@@ -53,7 +54,7 @@ function fixture(t: TestContext, decisionMode: 'auto' | 'confirm' = 'auto') {
       assert.ok(
         absolute.startsWith(resolve(tmpdir()) + sep) && basename(absolute).startsWith('comborunner-manual-executor-'),
       );
-      rmSync(absolute, { recursive: true, force: true });
+      rmSync(absolute, removeTreeOptions);
     }
   });
   for (const [name, value] of Object.entries(environment))

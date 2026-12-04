@@ -6,6 +6,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { MediaAnalysisManager } from '../src/server/media-analysis.ts';
 import type { MediaDecoder } from '../src/server/media-decoder.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 const signature = { time: 0, hash: '1234567890abcdef', texture: 0, colours: Array(12).fill(0.25) };
 function decoder(image: MediaDecoder['image'] = async () => signature): MediaDecoder {
@@ -25,7 +26,7 @@ async function fixture(t: { after(fn: () => Promise<void>): void }) {
   const managers: MediaAnalysisManager[] = [];
   t.after(async () => {
     for (const manager of managers) await manager.close();
-    await rm(root, { recursive: true, force: true });
+    await rm(root, removeTreeOptions);
   });
   return {
     folder,

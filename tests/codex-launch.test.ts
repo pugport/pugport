@@ -12,6 +12,7 @@ import {
 import { captureTarget } from '../src/server/adapters/process.ts';
 import { nativeAccountEnvironment } from '../src/server/native-accounts.ts';
 import type { ExecuteContext, RuntimeTarget } from '../src/shared/types.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 const target: RuntimeTarget = {
   id: 'codex-fixture',
@@ -62,9 +63,10 @@ test('Codex runs never inherit OpenAI key variables, so image generation stays o
   assert.equal(source.OPENAI_API_KEY, 'sk-synthetic', 'the caller environment is not changed');
   // The CLI's own saved login (no PugPort account) drops them at spawn time too; isolated accounts already did.
   for (const key of Object.keys(keys)) assert.equal(nativeAccountEnvironment(target, source)[key], undefined, key);
-  // Other providers are unaffected by this rule.
+  // Other CLIs never get OpenAI's keys either (see withoutOtherServiceKeys); its other settings pass through.
   const claude = nativeAccountEnvironment({ ...target, id: 'claude-fixture', provider: 'claude' }, source);
-  assert.equal(claude.OPENAI_API_KEY, 'sk-synthetic');
+  assert.equal(claude.OPENAI_API_KEY, undefined);
+  assert.equal(claude.OPENAI_ORG_ID, 'org-synthetic');
 
   // The adapter's real launch path hands Codex an environment without the key, even when the host has one.
   const previous = process.env.OPENAI_API_KEY;
@@ -112,7 +114,7 @@ test('Codex launch environment can run a fake executor, Node test worker and tsx
   const directory = await mkdtemp(join(tempRoot, 'pugport-codex-launch-test-'));
   t.after(async () => {
     assert.equal(dirname(directory), tempRoot);
-    await rm(directory, { recursive: true, force: true });
+    await rm(directory, removeTreeOptions);
   });
   const temporary = join(directory, 'temp');
   const accountId = '00000000-0000-4000-8000-000000000001';

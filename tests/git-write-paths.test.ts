@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { promisify } from 'node:util';
 import { execFile } from '../src/server/platform/test-process.ts';
 import { gitCommitPaths, inspectGitWritePaths } from '../src/server/managed-worktrees.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 const run = promisify(execFile);
 const git = async (cwd: string, ...args: string[]) =>
@@ -23,7 +24,7 @@ async function fixture(t: TestContext) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'pugport-git-paths-')));
   t.after(async () => {
     assert.match(basename(root), /^pugport-git-paths-/);
-    await rm(root, { recursive: true, force: true });
+    await rm(root, removeTreeOptions);
   });
   const main = join(root, 'main');
   await mkdir(main);
@@ -128,7 +129,7 @@ test('a linked worktree root resolves its layout without starting Git', async (t
   const root = await realpath(await mkdtemp(join(tmpdir(), 'pugport-git-paths-')));
   t.after(async () => {
     assert.match(basename(root), /^pugport-git-paths-/);
-    await rm(root, { recursive: true, force: true });
+    await rm(root, removeTreeOptions);
   });
   const common = join(root, 'common');
   const gitDirectory = join(common, 'worktrees', 'lane');

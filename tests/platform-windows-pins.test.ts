@@ -285,6 +285,7 @@ test('Windows search folders, executable rules and taskkill arguments are unchan
     `${home}\\bin`,
     `${home}\\AppData\\Local\\Microsoft\\WindowsApps`,
     `${home}\\AppData\\Roaming\\npm`,
+    `${home}\\AppData\\Local\\agy\\bin`,
   ]);
   // Without the variables the old relative spellings stay (they never match anything).
   assert.deepEqual(searchDirs(fakeHost('win32')).slice(3), ['Microsoft\\WindowsApps', 'npm']);

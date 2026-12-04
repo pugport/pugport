@@ -6,13 +6,14 @@ import { tmpdir } from 'node:os';
 import { join, resolve, sep } from 'node:path';
 import { runGit, captureGit } from '../src/server/git.ts';
 import { readBridge } from './helpers/read-bridge.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 async function fixture(t: TestContext) {
   const dir = await mkdtemp(join(tmpdir(), 'pugport-git-bridge-'));
   t.after(async () => {
     assert.ok(resolve(dir).startsWith(resolve(tmpdir()) + sep));
     assert.match(dir, /pugport-git-bridge-/);
-    await rm(dir, { recursive: true, force: true });
+    await rm(dir, removeTreeOptions);
   });
   const git = async (...args: string[]) => {
     const result = await runGit(
@@ -131,7 +132,7 @@ test('diff refuses outside files without leaking contents into replies or audit 
   t.after(async () => {
     assert.ok(resolve(outside).startsWith(resolve(tmpdir()) + sep));
     assert.match(outside, /pugport-git-outside-/);
-    await rm(outside, { recursive: true, force: true });
+    await rm(outside, removeTreeOptions);
   });
   await writeFile(join(outside, 'outside'), 'SYNTHETIC_OUTSIDE_CONTENT');
   const result = await f.command(`git diff "../${outside.split(sep).at(-1)}/outside" f`);
@@ -172,7 +173,7 @@ test('Git refuses a project junction that leads to a different synthetic reposit
     await rm(link, { force: true });
     assert.ok(resolve(outside).startsWith(resolve(tmpdir()) + sep));
     assert.match(outside, /pugport-git-outside-/);
-    await rm(outside, { recursive: true, force: true });
+    await rm(outside, removeTreeOptions);
   });
   await symlink(outside, link, process.platform === 'win32' ? 'junction' : 'dir');
   const result = await f.command('git -C linked log');

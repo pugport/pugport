@@ -8,6 +8,7 @@ import { Workspace } from '../src/server/workspace.ts';
 import { conversationTimeline } from '../src/ui/conversation-timeline.ts';
 import type { Conversation, ConversationMessage, Workflow } from '../src/shared/types.ts';
 import { findNode, nextTurn, uiBundle, uiHarness } from './helpers/ui-harness.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 let code: string;
 before(async () => {
@@ -62,7 +63,7 @@ function fixture(t: TestContext) {
     const absolute = resolve(directory);
     assert.ok(absolute.startsWith(realpathSync.native(tmpdir()) + sep));
     assert.ok(basename(absolute).startsWith('comborunner-conversation-history-'));
-    rmSync(absolute, { recursive: true, force: true });
+    rmSync(absolute, removeTreeOptions);
     if (previousMemory === undefined) delete process.env.COMBORUNNER_MEMORY_DIR;
     else process.env.COMBORUNNER_MEMORY_DIR = previousMemory;
   });

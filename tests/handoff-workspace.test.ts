@@ -9,6 +9,7 @@ import { codexAdapter } from '../src/server/adapters/codex.ts';
 import { claudeAdapter } from '../src/server/adapters/claude.ts';
 import { handoffNoteIn } from '../src/shared/handoff-note.ts';
 import type { ExecuteContext, MessageInput, RuntimeSnapshot, Workflow } from '../src/shared/types.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 const input: MessageInput = {
   content: 'Finish the synthetic parser and keep its public API.',
@@ -60,7 +61,7 @@ function fixture(t: TestContext, resume = true) {
       directory.startsWith(realpathSync.native(tmpdir()) + sep) &&
         basename(directory).startsWith('pugport-handoff-workspace-'),
     );
-    rmSync(directory, { recursive: true, force: true });
+    rmSync(directory, removeTreeOptions);
   });
   return { controller, workspace, directory };
 }

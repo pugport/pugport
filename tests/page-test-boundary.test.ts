@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { electronModule } from './helpers/electron-harness.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 const appPort = 43123;
 async function fixture(onLoad?: (contents: any) => void) {
@@ -134,7 +135,7 @@ test('an ordinary local page works, while all of its private-app resource reques
     assert.equal(f.blocked('http://localhost:5173/api/data'), false);
     assert.equal(f.blocked('https://example.com/styles.css'), false, 'external page assets remain usable');
   } finally {
-    rmSync(root, { recursive: true, force: true });
+    rmSync(root, removeTreeOptions);
   }
 });
 
@@ -165,6 +166,6 @@ test('redirects and page navigation cannot gain private-app access or continue e
       assert.equal(f.stats().destroyed, 1);
     }
   } finally {
-    rmSync(root, { recursive: true, force: true });
+    rmSync(root, removeTreeOptions);
   }
 });

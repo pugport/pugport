@@ -16,12 +16,13 @@ import {
 } from '../src/server/video-transcript.ts';
 import type { ExecuteContext } from '../src/shared/types.ts';
 import { finished, fixture, input, result } from './helpers/session-workspace.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 const sample = { title: 'Synthetic talk', description: 'Synthetic description.', duration: 600, language: 'zh' };
 
 function reader(t: { after(fn: () => void): void }, tools: Partial<VideoTools>) {
   const data = mkdtempSync(join(tmpdir(), 'pugport-video-test-'));
-  t.after(() => rmSync(data, { recursive: true, force: true }));
+  t.after(() => rmSync(data, removeTreeOptions));
   const fake: VideoTools = {
     ytDlp: 'synthetic-yt-dlp',
     ffmpeg: 'synthetic-ffmpeg',

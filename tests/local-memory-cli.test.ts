@@ -29,6 +29,7 @@ import { WorkspaceStore } from '../src/server/workspace-store.ts';
 import type { Conversation, ConversationMessage, Project, RunRecord, Workflow } from '../src/shared/types.ts';
 import { fakeHost } from './helpers/fake-host.ts';
 import { listenForFetch } from './helpers/fetch-port.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 const createdAt = '2026-09-30T10:00:00.000Z';
 
@@ -134,7 +135,7 @@ function fixture(t: TestContext) {
     assert.equal(cleanup, root);
     assert.ok(cleanup.startsWith(realpathSync.native(tmpdir()) + sep));
     assert.ok(basename(cleanup).startsWith('comborunner-cli-memory-'));
-    rmSync(cleanup, { recursive: true, force: true });
+    rmSync(cleanup, removeTreeOptions);
   });
   return { root, appRoot, dataDir, project, conversations, grokHome };
 }
@@ -415,7 +416,7 @@ test(
 
 test('Windows helper reads non-ASCII paths as UTF-8 even under a legacy console code page', (t) => {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'comborunner-cli-helper-')));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmSync(root, removeTreeOptions));
   const project = join(root, 'project');
   mkdirSync(project);
   const id = randomUUID();
@@ -547,7 +548,7 @@ async function notificationFixture(t: TestContext) {
     assert.equal(cleanup, root);
     assert.ok(cleanup.startsWith(realpathSync.native(tmpdir()) + sep));
     assert.ok(basename(cleanup).startsWith('comborunner-cli-notify-'));
-    rmSync(cleanup, { recursive: true, force: true });
+    rmSync(cleanup, removeTreeOptions);
   });
   return {
     data,

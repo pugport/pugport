@@ -19,6 +19,7 @@ import { spawn } from '../src/server/platform/test-process.ts';
 import type { ExecuteContext, RuntimeSnapshot } from '../src/shared/types.ts';
 import { listenForFetch } from './helpers/fetch-port.ts';
 import { electronArgs } from './helpers/electron-app.cjs';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 test(
   'offscreen image markup: drawing, notes, focus, editing and executor delivery',
@@ -84,7 +85,7 @@ test(
         resolve(directory).startsWith(resolve(tmpdir()) + sep) &&
           basename(directory).startsWith('pugport-image-markup-'),
       );
-      await rm(directory, { recursive: true, force: true });
+      await rm(directory, removeTreeOptions);
     });
     // A synthetic product screen gives every colored mark a contrasting, non-private background.
     await writeFile(

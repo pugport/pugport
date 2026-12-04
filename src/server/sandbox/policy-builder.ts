@@ -14,6 +14,11 @@ export type SandboxPolicyInput = {
   taskKind: 'write' | 'read-only' | 'tool-less';
   projectPath: string;
   runTemp: string;
+  /** Host-only folder for the denial report, strictly inside reportRoot. */
+  reportDirectory: string;
+  /** Fixed parent of every run's report folder (createRunTemp's reportRoot). It must not overlap runTemp and is
+   * denied as a whole, so a concurrent learning run cannot reach this run's report folder either. */
+  reportRoot: string;
   accountHome?: string;
   bridgeToken?: string;
   /** Host-decided Git folders a linked worktree needs to commit; only used for write tasks. */
@@ -41,6 +46,16 @@ export function buildSandboxRequest(input: SandboxPolicyInput, host: SandboxHost
   const unique = (paths: string[]) => [
     ...new Map(paths.filter(Boolean).map((p) => [canonical(p).toLowerCase(), canonical(p)])).values(),
   ];
+  const runTemp = canonical(input.runTemp);
+  const reportDirectory = canonical(input.reportDirectory);
+  const reportRoot = canonical(input.reportRoot);
+  // The report folders must stay out of every sandbox's reach: a shared or nested folder would let the agent plant
+  // report files the host trusts after the run.
+  for (const folder of [reportDirectory, reportRoot])
+    if (containsPath(folder, runTemp) || containsPath(runTemp, folder))
+      throw new Error('sandbox-report-directory-overlaps-run-temp');
+  if (!containsPath(reportRoot, reportDirectory) || reportRoot.toLowerCase() === reportDirectory.toLowerCase())
+    throw new Error('sandbox-report-directory-outside-report-root');
   const env = host.environment;
   const appData = environmentValue(env, 'APPDATA') || path.join(host.home, 'AppData', 'Roaming');
   const local = environmentValue(env, 'LOCALAPPDATA') || path.join(host.home, 'AppData', 'Local');
@@ -72,6 +87,10 @@ export function buildSandboxRequest(input: SandboxPolicyInput, host: SandboxHost
     ),
     ...roamingPaths.flatMap((p) => ['Mozilla\\Firefox', 'Opera Software'].map((v) => path.join(p, v))),
     host.secrets,
+    // Denied even when a granted folder (a project, an account home) contains them; also drops any grant inside them.
+    // The whole root, because in learning mode only denied paths are enforced and another run's report lives there.
+    reportRoot,
+    reportDirectory,
     ...host.protectedDataPaths,
     ...Object.entries(defaults)
       .filter(([p]) => p !== input.provider)
@@ -94,10 +113,10 @@ export function buildSandboxRequest(input: SandboxPolicyInput, host: SandboxHost
     .filter((p) => !rw.includes(p));
   return {
     provider: input.provider,
-    runTemp: canonical(input.runTemp),
-    reportDirectory: canonical(input.runTemp),
-    workingDirectory: canonical(input.taskKind === 'tool-less' ? input.runTemp : input.projectPath),
-    environment: executionEnvironment(env, canonical(input.runTemp), input.bridgeToken),
+    runTemp,
+    reportDirectory,
+    workingDirectory: input.taskKind === 'tool-less' ? runTemp : canonical(input.projectPath),
+    environment: executionEnvironment(env, runTemp, input.bridgeToken),
     inheritDefaultEnvironment: false,
     filesystem: { readwritePaths: rw, readonlyPaths: ro, deniedPaths: denied },
     containment: {
@@ -107,7 +126,7 @@ export function buildSandboxRequest(input: SandboxPolicyInput, host: SandboxHost
         ui: { isolation: 'desktop', desktopSystemControl: false, systemSettings: 'none', ime: false },
         captureDenials: {
           mode: 'allow',
-          outputPath: path.join(canonical(input.runTemp), 'denials.json'),
+          outputPath: path.join(reportDirectory, 'denials.json'),
           retainEtl: false,
         },
       },

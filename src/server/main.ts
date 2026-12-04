@@ -126,6 +126,7 @@ import { connectorRoutes } from './connector-routes.ts';
 import { ConversationFolders } from './conversation-folders.ts';
 import { conversationFolderRoutes } from './conversation-folder-routes.ts';
 import { conversationExportRoutes } from './conversation-export.ts';
+import { runExportRoutes } from './run-export.ts';
 import { providerNames } from '../shared/delegation.ts';
 import { searchRoutes } from './search-routes.ts';
 import { webSearchRoutes } from './web-search-routes.ts';
@@ -232,8 +233,10 @@ writeFileSync(lock, serverLockText(), { flag: 'wx' });
 useLauncherThread();
 backendActivity.configure(dataDir);
 eventLoopLag.start();
-// Suites launch helpers on the calling thread, where their process guards live.
-if (!underTest()) useNativeDiscoveryThread();
+// Every backend, including one a suite starts, launches discovery helpers from the discovery thread: creating a process
+// holds the calling thread, and on the HTTP thread that stalls every request. The thread applies the same process
+// guards, because it shares this environment.
+useNativeDiscoveryThread();
 const controller = new Controller(root, dataDir);
 void mxcRuntime.probe().then(() => controller.broadcast());
 const workspace = new Workspace(controller, { purgeAllIncognito: process.env.PUGPORT_PURGE_INCOGNITO === '1' });
@@ -1361,8 +1364,9 @@ app.post('/api/runs/:id/cancel', (req, res) => {
   controller.cancel(req.params.id);
   res.json({ ok: true });
 });
-app.post('/api/runs/:id/export', async (req, res) => {
-  res.json(await controller.exportRun(req.params.id));
+runExportRoutes(app, dataDir, (id) => {
+  const run = controller.runWithAudit(id);
+  return run && controller.shown(run);
 });
 app.post('/api/approvals/:id', (req, res) => {
   const body = z.object({ allow: z.boolean(), remember: z.boolean().optional() }).parse(req.body);

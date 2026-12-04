@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, writeFile, readFile, access, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, writeFile, readFile, access, rm, realpath, symlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import {
@@ -90,7 +90,7 @@ test('learning rows are validated, deduplicated by resource/access, capped and g
   assert.equal(large.truncated, true);
 });
 test('read reports, remove retained ETL even on parse failure, and persist only checked observed entries', async () => {
-  const directory = await mkdtemp(join(tmpdir(), 'sandbox-report-test-'));
+  const directory = await realpath(await mkdtemp(join(tmpdir(), 'sandbox-report-test-')));
   try {
     const row = { resource: '192.0.2.1:443', resourceType: 'network', accessType: 'connect' };
     await writeFile(join(directory, 'denials.json'), JSON.stringify({ denials: [row] }));
@@ -116,6 +116,151 @@ test('read reports, remove retained ETL even on parse failure, and persist only 
     await assert.rejects(access(etl));
   } finally {
     await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('read the per-process reports MXC SDK 1.1.0 writes instead of denials.json and ignore its verbose log', async () => {
+  const directory = await realpath(await mkdtemp(join(tmpdir(), 'sandbox-report-test-')));
+  try {
+    const row = (resource: string) => ({ resource, resourceType: 'File', accessType: 'read', pid: 1, filetime: 1 });
+    // Names and shapes as observed from a real 1.1.0 capture run on Windows.
+    await writeFile(
+      join(directory, 'denials.198364_a41f5ea3d247d73cb2a4bc2d5f653f9a.json'),
+      JSON.stringify({
+        denials: [row('C:\\synthetic\\one.txt'), row('C:\\synthetic\\two.txt')],
+        summary: { exitCode: 0, totalDenials: 2, deniedResourcesTruncated: false },
+      }),
+    );
+    await writeFile(
+      join(directory, 'denials.38904_6cb800df457567bbcbc79f9a8f9c2304.json'),
+      JSON.stringify({
+        denials: [row('C:\\synthetic\\two.txt'), row('C:\\synthetic\\three.txt')],
+        summary: { exitCode: 0, totalDenials: 2, deniedResourcesTruncated: true },
+      }),
+    );
+    await writeFile(
+      join(directory, 'denials.198364_a41f5ea3d247d73cb2a4bc2d5f653f9a.verbose.json'),
+      JSON.stringify({ version: 1, signatures: [], summary: {}, denials: [row('C:\\synthetic\\verbose.txt')] }),
+    );
+    await writeFile(join(directory, 'retained.etl'), 'synthetic');
+    const report = await readLearningReport(directory, 'pi');
+    assert.deepEqual(
+      report.entries.map((entry) => entry.resource),
+      ['C:\\synthetic\\one.txt', 'C:\\synthetic\\two.txt', 'C:\\synthetic\\three.txt'],
+    );
+    assert.equal(report.truncated, true);
+    await assert.rejects(access(join(directory, 'retained.etl')));
+    await rm(join(directory, 'denials.38904_6cb800df457567bbcbc79f9a8f9c2304.json'));
+    await rm(join(directory, 'denials.198364_a41f5ea3d247d73cb2a4bc2d5f653f9a.json'));
+    await assert.rejects(readLearningReport(directory, 'pi'), /missing-sandbox-report/);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('defence in depth in the report folder: foreign, malformed or over-budget files neither add rows nor discard the real reports', async () => {
+  const directory = await realpath(await mkdtemp(join(tmpdir(), 'sandbox-report-test-')));
+  try {
+    const document = (...resources: string[]) =>
+      JSON.stringify({
+        denials: resources.map((resource) => ({ resource, resourceType: 'File', accessType: 'read' })),
+        summary: { deniedResourcesTruncated: false },
+      });
+    const real = 'denials.198364_a41f5ea3d247d73cb2a4bc2d5f653f9a.json';
+    await writeFile(join(directory, real), document('C:\\synthetic\\real.txt'));
+    // Names the native runtime never writes are not read at all.
+    for (const name of ['denials.x.json', 'denials.1.json', 'denials.1_abc.json', 'denials.extra.verbose.json'])
+      await writeFile(join(directory, name), document('C:\\synthetic\\planted.txt'));
+    const clean = await readLearningReport(directory, 'pi');
+    assert.deepEqual(
+      clean.entries.map((entry) => entry.resource),
+      ['C:\\synthetic\\real.txt'],
+    );
+    assert.equal(clean.truncated, false);
+
+    // A malformed report with a native-looking name is skipped and the result is marked incomplete.
+    await writeFile(join(directory, 'denials.1_00000000000000000000000000000000.json'), '{');
+    const skipped = await readLearningReport(directory, 'pi');
+    assert.deepEqual(
+      skipped.entries.map((entry) => entry.resource),
+      ['C:\\synthetic\\real.txt'],
+    );
+    assert.equal(skipped.truncated, true);
+
+    // Over the 32 MiB total, the reports already read are kept and the rest is marked incomplete.
+    const padding = ' '.repeat(17 * 1024 * 1024);
+    await writeFile(
+      join(directory, 'denials.1_00000000000000000000000000000000.json'),
+      document('C:\\synthetic\\a.txt') + padding,
+    );
+    await writeFile(
+      join(directory, 'denials.2_00000000000000000000000000000000.json'),
+      document('C:\\synthetic\\b.txt') + padding,
+    );
+    const budget = await readLearningReport(directory, 'pi');
+    assert.deepEqual(
+      budget.entries.map((entry) => entry.resource),
+      ['C:\\synthetic\\real.txt', 'C:\\synthetic\\a.txt'],
+    );
+    assert.equal(budget.truncated, true);
+
+    // Only when no report is usable does the run fail.
+    await rm(join(directory, real));
+    await rm(join(directory, 'denials.2_00000000000000000000000000000000.json'));
+    await writeFile(join(directory, 'denials.1_00000000000000000000000000000000.json'), '{');
+    await assert.rejects(readLearningReport(directory, 'pi'), /invalid-sandbox-report/);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('a report folder replaced by a junction is neither read nor cleaned through', async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'sandbox-report-link-')));
+  try {
+    const target = join(root, 'agent-controlled');
+    await mkdir(target);
+    const planted = 'denials.1_00000000000000000000000000000000.json';
+    await writeFile(
+      join(target, planted),
+      JSON.stringify({
+        denials: [{ resource: 'C:\\synthetic\\planted.txt', resourceType: 'File', accessType: 'write' }],
+      }),
+    );
+    await writeFile(join(target, 'trace.etl'), 'synthetic');
+    const report = join(root, 'report');
+    await symlink(target, report, 'junction');
+    await assert.rejects(readLearningReport(report, 'pi'), /unsafe-sandbox-report-directory/);
+    // Nothing was removed through the link either.
+    await access(join(target, planted));
+    await access(join(target, 'trace.etl'));
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('a report folder reached through a linked report root or a linked ancestor is refused', async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'sandbox-report-alias-')));
+  try {
+    const real = join(root, 'real');
+    const reports = join(real, 'reports');
+    await mkdir(join(reports, 'run'), { recursive: true });
+    await writeFile(
+      join(reports, 'run', 'denials.json'),
+      JSON.stringify({ denials: [{ resource: '198.51.100.7:443', resourceType: 'network', accessType: 'connect' }] }),
+    );
+    // The report root itself replaced by a link.
+    await symlink(reports, join(root, 'linked-root'), 'junction');
+    await assert.rejects(readLearningReport(join(root, 'linked-root', 'run'), 'pi'), /unsafe-sandbox-report-directory/);
+    // Any ancestor higher up replaced by a link: the real path no longer matches the path we were given.
+    await symlink(real, join(root, 'linked-ancestor'), 'junction');
+    await assert.rejects(
+      readLearningReport(join(root, 'linked-ancestor', 'reports', 'run'), 'pi'),
+      /unsafe-sandbox-report-directory/,
+    );
+    // Nothing was removed through either link.
+    await access(join(reports, 'run', 'denials.json'));
+  } finally {
+    await rm(root, { recursive: true, force: true });
   }
 });
 

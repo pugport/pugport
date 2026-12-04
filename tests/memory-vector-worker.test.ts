@@ -8,6 +8,7 @@ import { performance } from 'node:perf_hooks';
 import { WorkspaceStore } from '../src/server/workspace-store.ts';
 import { indexMemory } from '../src/server/memory-vectors.ts';
 import { runMemoryVectorWorker } from '../src/server/memory-vector-client.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 test('file-backed vector indexing scans in a worker, retains privacy filters and recovers after failure', async (t) => {
   const root = mkdtempSync(join(tmpdir(), 'memory-vector-worker-'));
@@ -44,7 +45,7 @@ test('file-backed vector indexing scans in a worker, retains privacy filters and
   });
   t.after(() => {
     db.close();
-    rmSync(root, { recursive: true, force: true });
+    rmSync(root, removeTreeOptions);
   });
   const job = { databasePath, appRoot: root, projectId: 'p', vectorDirectory, until: 0 };
   await assert.rejects(runMemoryVectorWorker({ ...job, databasePath: join(root, 'absent.sqlite') }));

@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { ensurePtyHelperExecutable } from '../src/server/platform/pty-helper.ts';
 import { fakeFs, fakeHost } from './helpers/fake-host.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 /* node-pty 1.1.0 ships spawn-helper as -rw-r--r--; the desktop terminal adds execute permission before a launch. */
 
@@ -85,7 +86,7 @@ test(
   { skip: process.platform === 'win32' && 'POSIX permissions' },
   async (t) => {
     const folder = await mkdtemp(join(tmpdir(), 'pugport-pty-helper-'));
-    t.after(() => rm(folder, { recursive: true, force: true }));
+    t.after(() => rm(folder, removeTreeOptions));
     const helper = join(folder, 'prebuilds', `${process.platform}-${process.arch}`, 'spawn-helper');
     await mkdir(join(helper, '..'), { recursive: true });
     await writeFile(helper, 'synthetic');

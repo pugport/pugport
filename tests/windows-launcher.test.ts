@@ -14,11 +14,12 @@ import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createWindowsLauncher } from '../scripts/create-windows-launcher.mjs';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 const source = resolve('.');
 function fixture(t: { after: (cleanup: () => void) => void }) {
   const temporary = mkdtempSync(join(tmpdir(), 'pugport launcher '));
-  t.after(() => rmSync(temporary, { recursive: true, force: true }));
+  t.after(() => rmSync(temporary, removeTreeOptions));
   const root = join(temporary, 'checkout with spaces');
   mkdirSync(join(root, 'launchers'), { recursive: true });
   copyFileSync(join(source, 'launchers', 'Start-PugPort.vbs'), join(root, 'launchers', 'Start-PugPort.vbs'));

@@ -189,6 +189,7 @@ export function failureNotice(
         grok: 'Grok',
         cursor: 'Cursor',
         gemini: 'Gemini',
+        antigravity: 'Antigravity',
         pi: 'Pi',
         dsh: 'DSH',
       } as Record<string, string>

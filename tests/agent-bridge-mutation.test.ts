@@ -9,6 +9,7 @@ import { Controller } from '../src/server/controller.ts';
 import { extensions } from '../src/server/extensions.ts';
 import type { Workspace } from '../src/server/workspace.ts';
 import type { RunEvent, RunRecord, RuntimeTarget, Settings, Workflow } from '../src/shared/types.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -149,7 +150,7 @@ function fixture(t: TestContext) {
     controller.removeAllListeners();
     assert.equal(dirname(directory).toLowerCase(), realpathSync.native(tmpdir()).toLowerCase());
     assert.ok(basename(directory).startsWith('pugport-bridge-mutation-'));
-    rmSync(directory, { recursive: true, force: true });
+    rmSync(directory, removeTreeOptions);
   });
   return {
     controller,

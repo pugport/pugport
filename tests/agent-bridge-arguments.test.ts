@@ -1,11 +1,16 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { AgentBridge } from '../src/server/agent-bridge.ts';
 import { extensions } from '../src/server/extensions.ts';
 import type { ConnectorService } from '../src/server/connectors.ts';
 import type { Controller } from '../src/server/controller.ts';
 import type { Workspace } from '../src/server/workspace.ts';
+import type { ToolSchema } from '../src/server/tool-arguments.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 const sha = 'b'.repeat(40);
 
@@ -14,6 +19,7 @@ function fixture(t: TestContext, project = true) {
   const started: unknown[] = [];
   const watched: Record<string, unknown>[] = [];
   const waits: unknown[] = [];
+  const scheduled: Record<string, unknown>[] = [];
   const caller = {
     run: { id: 'run', workflowId: 'wf' },
     target: { provider: 'codex' },
@@ -28,6 +34,7 @@ function fixture(t: TestContext, project = true) {
     dataDir: '.',
     agentBridgeCaller: () => caller,
     returnExecution: () => async () => {},
+    broadcast: () => {},
     recordRunEvent: (_id: string, event: { type: string; data?: Record<string, unknown> }) => events.push(event),
   }) as unknown as Controller;
   const workspace = {
@@ -59,13 +66,17 @@ function fixture(t: TestContext, project = true) {
         watched.push(args);
         return { id: 'job', schedule: { type: 'interval', minutes: 5 } };
       },
+      create: (_actor: unknown, args: Record<string, unknown>) => {
+        scheduled.push(args);
+        return { id: 'job', schedule: args.schedule };
+      },
     },
   } as unknown as Workspace;
   const bridge = new AgentBridge(workspace, controller, 'unused', {}, {
     toolsFor: async () => [],
   } as unknown as ConnectorService);
   t.after(() => bridge.close());
-  return { bridge, events, started, watched, waits };
+  return { bridge, events, started, watched, waits, scheduled };
 }
 
 async function call(bridge: AgentBridge, name: string, args: unknown) {
@@ -157,4 +168,85 @@ test('the shape is checked before eligibility; a well-formed call still gets the
   assert.equal(wellFormed.isError, true);
   assert.match(wellFormed.content[0].text, /只有项目任务可以运行判官/);
   assert.deepEqual(f.started, []);
+});
+
+test('tools/list advertises folder and video_sample_seconds, and still not pullRequest', async (t) => {
+  t.mock.method(extensions, 'bridgeTools', () => []);
+  const f = fixture(t);
+  const response = await f.bridge.handle('Bearer synthetic', { jsonrpc: '2.0', id: 1, method: 'tools/list' });
+  const tools = (response.body as { result: { tools: { name: string; inputSchema: ToolSchema }[] } }).result.tools;
+  const properties = (name: string) => tools.find((tool) => tool.name === name)?.inputSchema.properties ?? {};
+  assert.equal(properties('find_similar_images').folder?.type, 'string');
+  assert.equal(properties('find_duplicates').folder?.type, 'string');
+  const sample = properties('analyze_media').video_sample_seconds;
+  assert.deepEqual([sample?.type, sample?.minimum, sample?.maximum], ['number', 5, 120]);
+  assert.ok(Object.keys(properties('schedule_work')).length);
+  assert.equal(Object.hasOwn(properties('schedule_work'), 'pullRequest'), false);
+});
+
+test('folder passes the shape check and reaches find_duplicates and find_similar_images', async (t) => {
+  t.mock.method(extensions, 'bridgeTools', () => []);
+  const f = fixture(t);
+  const folder = await mkdtemp(join(tmpdir(), 'pugport-tool-folder-'));
+  t.after(() => rm(folder, removeTreeOptions));
+  const content = 'Synthetic duplicate content. '.repeat(100);
+  await writeFile(join(folder, 'first.txt'), content);
+  await writeFile(join(folder, 'second.txt'), content);
+  const duplicates = await call(f.bridge, 'find_duplicates', { folder, min_size_kb: 1 });
+  assert.equal(duplicates.isError, undefined, duplicates.content[0]?.text);
+  assert.match(duplicates.content[0].text, /找到 1 组/);
+  const missing = join(folder, 'missing-synthetic');
+  const images = await call(f.bridge, 'find_similar_images', { from: '2024', folder: missing });
+  assert.equal(images.isError, true);
+  assert.equal(images.content[0].text, `文件夹不存在：${missing}`, 'the handler read folder');
+  const mistyped = await call(f.bridge, 'find_duplicates', { folder: [folder] });
+  assert.match(mistyped.content[0].text, /^Invalid arguments for find_duplicates: folder must be string, got array/);
+});
+
+test('video_sample_seconds passes the shape check and reaches the analyze_media start', async (t) => {
+  t.mock.method(extensions, 'bridgeTools', () => []);
+  const f = fixture(t);
+  const starts: Record<string, unknown>[] = [];
+  Object.assign(f.bridge, {
+    mediaWorkflows: { options: (_id: string, folders: string[]) => ({ folders, videoSampleSeconds: 30 }) },
+    mediaManager: {
+      start: async (options: Record<string, unknown>) => {
+        starts.push(options);
+        return { id: 'media-synthetic', status: 'running', updatedAt: '2026-01-01T00:00:00.000Z' };
+      },
+      close: async () => {},
+    },
+  });
+  const folders = ['/synthetic/media'];
+  const result = await call(f.bridge, 'analyze_media', { action: 'start', folders, video_sample_seconds: 12.5 });
+  assert.equal(result.isError, undefined, result.content[0]?.text);
+  assert.deepEqual(starts, [{ folders, videoSampleSeconds: 12.5 }]);
+  const mistyped = await call(f.bridge, 'analyze_media', { action: 'start', folders, video_sample_seconds: '12' });
+  assert.match(mistyped.content[0].text, /video_sample_seconds must be number, got string/);
+  assert.equal(starts.length, 1);
+});
+
+test('schedule_work refuses a model-supplied pullRequest before the scheduler runs', async (t) => {
+  t.mock.method(extensions, 'bridgeTools', () => []);
+  const f = fixture(t);
+  const job = {
+    requestId: '00000000-0000-4000-8000-000000000001',
+    name: 'Synthetic watch',
+    prompt: 'Report the synthetic status.',
+    schedule: { type: 'interval', minutes: 5 },
+    write: true,
+  };
+  const refused = await call(f.bridge, 'schedule_work', {
+    ...job,
+    pullRequest: { repository: 'synthetic/repo', number: 1 },
+  });
+  assert.equal(refused.isError, true);
+  assert.match(refused.content[0].text, /pullRequest is not a parameter of this tool/);
+  const nulled = await call(f.bridge, 'schedule_work', { ...job, pullRequest: null });
+  assert.equal(nulled.isError, true);
+  assert.equal(nulled.content[0].text, 'schedule_work 不能监控 PR；请改用 watch_pull_request。');
+  assert.deepEqual(f.scheduled, []);
+  const plain = await call(f.bridge, 'schedule_work', job);
+  assert.equal(plain.isError, undefined, plain.content[0]?.text);
+  assert.deepEqual(f.scheduled, [job]);
 });

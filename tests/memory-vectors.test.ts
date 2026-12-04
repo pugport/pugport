@@ -7,6 +7,7 @@ import { passagesOf, ProjectVectors } from '../src/server/memory-vectors.ts';
 import { fuseHits } from '../src/server/memory-retrieval.ts';
 import { encode } from '../src/server/text-embedding.ts';
 import type { MemorySearchHit } from '../src/server/workspace-store.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 const modelDir = join(resolve(import.meta.dirname, '..'), '.runtime', 'memory-search');
 
@@ -25,7 +26,7 @@ test('small vector caches survive a fresh load without reading unrelated Buffer 
       assert.deepEqual(reloaded.vectors, vectors);
     }
   } finally {
-    rmSync(root, { recursive: true, force: true });
+    rmSync(root, removeTreeOptions);
   }
 });
 

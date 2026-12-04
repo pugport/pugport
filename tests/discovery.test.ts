@@ -16,7 +16,7 @@ import { captureTarget } from '../src/server/adapters/process.ts';
 import type { RuntimeTarget, RuntimeSnapshot } from '../src/shared/types.ts';
 const directory = join(tmpdir(), 'studio-managed-codex');
 
-test('discovery ignores installed Gemini and Antigravity executables and the Gemini npm bundle', (t) => {
+test('discovery ignores the Gemini CLI and its npm bundle; agy is found only as the Antigravity executor', (t) => {
   const f = managedFixture(t);
   const bin = join(f.root, 'bin');
   for (const name of ['gemini', 'agy', 'node'])
@@ -32,7 +32,15 @@ test('discovery ignores installed Gemini and Antigravity executables and the Gem
   });
   const targets = defaultTargets();
   assert.ok(targets.length > 0);
-  assert.ok(targets.every((target) => target.provider !== 'gemini' && !/gemini|agy/i.test(target.command)));
+  assert.ok(targets.every((target) => target.provider !== 'gemini' && !/gemini/i.test(target.command)));
+  assert.ok(
+    targets.every((target) => target.provider === 'antigravity' || !/agy/i.test(target.command)),
+    'agy is never another provider’s command',
+  );
+  assert.equal(
+    targets.find((target) => target.provider === 'antigravity')?.command,
+    join(bin, 'agy' + (process.platform === 'win32' ? '.exe' : '')),
+  );
 });
 const target = (command = join(directory, 'old', 'codex.exe')): RuntimeTarget => ({
   id: 'codex-native',

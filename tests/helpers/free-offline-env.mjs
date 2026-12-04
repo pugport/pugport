@@ -22,4 +22,4 @@ for (const name of [
 globalThis.fetch = async () => {
   throw new Error('Offline test: inject fetch explicitly');
 };
-process.on('exit', () => rmSync(root, { recursive: true, force: true }));
+process.on('exit', () => rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }));

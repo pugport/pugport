@@ -14,6 +14,7 @@ import { applyCursorEditorUsage, cursorEditorUsage } from '../src/server/cursor-
 import { cursorTimeoutReference, missedCheckReferenceMs } from '../src/shared/runtime-health.ts';
 import { collectProcessOutput } from '../src/server/adapters/process.ts';
 import { QuotaCard } from '../src/ui/App.tsx';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 function fixture(t: TestContext, statusLatency?: number, readUsage = true) {
   const directory = mkdtempSync(join(tmpdir(), 'pugport-cursor-health-'));
@@ -141,7 +142,7 @@ function fixture(t: TestContext, statusLatency?: number, readUsage = true) {
   t.after(async () => {
     await controller.close();
     cursorEditorUsage.enabled = wasEnabled;
-    rmSync(directory, { recursive: true, force: true });
+    rmSync(directory, removeTreeOptions);
   });
   return {
     get controller() {

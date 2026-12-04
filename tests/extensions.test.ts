@@ -98,8 +98,10 @@ test('tools come from any app’s configuration, a command line or an address', 
 });
 
 test('Gemini CLI and Antigravity command imports are refused', () => {
-  for (const command of ['gemini mcp add fetch -- uvx mcp-server-fetch', 'gemini', 'agy'])
+  for (const command of ['gemini mcp add fetch -- uvx mcp-server-fetch', 'gemini'])
     assert.throws(() => parseMcpInput(command), /不再支持 Gemini CLI/);
+  // agy is allowed only as its own executor, never as an MCP server.
+  for (const command of ['agy', 'agy acp']) assert.throws(() => parseMcpInput(command), /不能作为 MCP 工具添加/);
 });
 
 test('extension imports ignore Gemini settings and skills present on disk', async () => {

@@ -12,6 +12,7 @@ import { defaultHindsightSettings } from '../src/shared/hindsight.ts';
 import type { ExecuteContext, RuntimeSnapshot, Workflow } from '../src/shared/types.ts';
 import { finished, result } from './helpers/session-workspace.ts';
 import { listenForFetch } from './helpers/fetch-port.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 test('Hindsight routes are wired behind the app mutation guards without starting the app', () => {
   // Inspect wiring only: importing main would start a live app and its background integrations.
@@ -76,7 +77,7 @@ function fixture(t: TestContext) {
     else process.env.COMBORUNNER_MEMORY_DIR = previousMemory;
     assert.equal(dirname(directory).toLowerCase(), realpathSync.native(tmpdir()).toLowerCase());
     assert.ok(basename(directory).startsWith('pugport-hindsight-workspace-'));
-    rmSync(directory, { recursive: true, force: true });
+    rmSync(directory, removeTreeOptions);
   });
   return {
     directory,

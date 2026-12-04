@@ -8,6 +8,7 @@ import { createRequire } from 'node:module';
 import { spawn } from 'node:child_process';
 import { build } from 'esbuild';
 import { electronArgs } from './helpers/electron-app.cjs';
+import { endChild } from './helpers/temp-dir.ts';
 import { packMod } from '../scripts/pack-mod.ts';
 
 test(
@@ -232,7 +233,7 @@ app.whenReady().then(async()=>{let win;try{
         assert.match(output, /PASS full Mod workspace:/);
       } finally {
         clearTimeout(timer);
-        child.kill();
+        await endChild(child);
       }
     } finally {
       assert.equal(dirname(resolve(fixture)).toLowerCase(), resolve(tmpdir()).toLowerCase());

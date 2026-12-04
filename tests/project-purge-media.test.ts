@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { MediaAnalysisManager } from '../src/server/media-analysis.ts';
 import type { MediaDecoder } from '../src/server/media-decoder.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 test('media cleanup rejects active owners and deletes only the selected conversation checkpoint records', async (t) => {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'pugport-purge-media-')));
@@ -25,7 +26,7 @@ test('media cleanup rejects active owners and deletes only the selected conversa
     await manager.close();
     assert.equal(dirname(root).toLowerCase(), realpathSync.native(tmpdir()).toLowerCase());
     assert.ok(basename(root).startsWith('pugport-purge-media-'));
-    rmSync(root, { recursive: true, force: true });
+    rmSync(root, removeTreeOptions);
   });
   const insert = db.prepare(
     'INSERT INTO jobs(id,options,status,phase,progress,created,updated,coverage,owner) VALUES(?,?,?,?,?,?,?,?,?)',

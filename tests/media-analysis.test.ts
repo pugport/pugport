@@ -24,12 +24,13 @@ import {
   type FrameSignature,
   type MediaDecoder,
 } from '../src/server/media-decoder.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 async function fixture() {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'pugport-media-')));
   const media = join(root, 'media');
   await mkdir(media);
-  return { root, media, close: () => rm(root, { recursive: true, force: true }) };
+  return { root, media, close: () => rm(root, removeTreeOptions) };
 }
 const colour = [0.25, 0.25, 0.25, 0.25, 0.25, 0.25, 0.25, 0.25, 0.25, 0.25, 0.25, 0.25];
 function frame(index: number, time = index): FrameSignature {

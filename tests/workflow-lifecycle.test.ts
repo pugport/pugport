@@ -9,6 +9,7 @@ import { Controller } from '../src/server/controller.ts';
 import { Workspace } from '../src/server/workspace.ts';
 import { GrokHistorySyncWorker } from '../src/server/grok-history-worker-client.ts';
 import type { MessageInput, RunInput, RunRecord, Workflow } from '../src/shared/types.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 const input: MessageInput = {
   content: 'Synthetic current question',
@@ -52,7 +53,7 @@ function fixture(t: TestContext) {
     const absolute = resolve(directory);
     assert.ok(absolute.startsWith(realpathSync.native(tmpdir()) + sep));
     assert.ok(basename(absolute).startsWith('comborunner-workflow-lifecycle-'));
-    rmSync(absolute, { recursive: true, force: true });
+    rmSync(absolute, removeTreeOptions);
     if (previousMemory === undefined) delete process.env.COMBORUNNER_MEMORY_DIR;
     else process.env.COMBORUNNER_MEMORY_DIR = previousMemory;
   });
