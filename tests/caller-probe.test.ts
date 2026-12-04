@@ -75,20 +75,25 @@ test('Windows queries one chain, skips shims and caches concurrent calls', async
   assert.match(f.calls[0].args[3], /ConvertTo-Json/);
 });
 
-test('Windows real probe script returns an array for one row', { skip: process.platform !== 'win32' }, async () => {
-  const f = fixture();
-  f.deps.ppid = process.pid;
-  f.deps.env.SystemRoot = process.env.SystemRoot;
-  f.deps.run = async (file, args, timeout) => {
-    args[3] = args[3].replace('-lt 5', '-lt 1');
-    const { stdout } = await promisify(execFile)(file, args, { timeout, windowsHide: true });
-    const rows = JSON.parse(stdout);
-    assert.ok(Array.isArray(rows));
-    assert.equal(rows.length, 1);
-    return stdout;
-  };
-  assert.equal((await createCallerProbe(f.deps)()).chain.length, 1);
-});
+test(
+  'Windows real probe script returns an array for one row',
+  { skip: process.platform !== 'win32', timeout: 70_000 },
+  async () => {
+    const f = fixture();
+    f.deps.ppid = process.pid;
+    f.deps.env.SystemRoot = process.env.SystemRoot;
+    // The real execFile bound is a fixed generous 60 seconds, not the product budget: a slow PowerShell start on a busy runner is not what this test checks, see #140.
+    f.deps.run = async (file, args, _timeout) => {
+      args[3] = args[3].replace('-lt 5', '-lt 1');
+      const { stdout } = await promisify(execFile)(file, args, { timeout: 60_000, windowsHide: true });
+      const rows = JSON.parse(stdout);
+      assert.ok(Array.isArray(rows));
+      assert.equal(rows.length, 1);
+      return stdout;
+    };
+    assert.equal((await createCallerProbe(f.deps)()).chain.length, 1);
+  },
+);
 
 test('ten second budget does not cache an empty timeout', async () => {
   const f = fixture();
