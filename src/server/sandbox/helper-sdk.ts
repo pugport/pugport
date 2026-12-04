@@ -10,7 +10,12 @@ import {
   captureDenialsStreamingUnavailableReason,
 } from '../../shared/sandbox-capabilities.ts';
 
-export const reviewedSdkVersion = '1.0.0';
+/** Reviewed on Windows (issue #50) against 1.0.0: the private v1/container.js mapper still exports
+ * prepareContainerRequest, emits the 1.0.0 wire contract and drops fallback (only Linux network handling
+ * changed), and bindings/streaming.js still exports spawnBindingSandboxProcess(wire, experimental). A real
+ * learning run with captureDenials records denials without crashing, but writes the report next to the
+ * requested outputPath as denials.<id>.json; readLearningReport reads that name. */
+export const reviewedSdkVersion = '1.1.0';
 let sdkVersion: Promise<string> | undefined;
 
 /** Package metadata only; the backend receives this value through the helper probe. */

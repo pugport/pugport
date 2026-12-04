@@ -119,6 +119,101 @@ test('read reports, remove retained ETL even on parse failure, and persist only 
   }
 });
 
+test('read the per-process reports MXC SDK 1.1.0 writes instead of denials.json and ignore its verbose log', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'sandbox-report-test-'));
+  try {
+    const row = (resource: string) => ({ resource, resourceType: 'File', accessType: 'read', pid: 1, filetime: 1 });
+    // Names and shapes as observed from a real 1.1.0 capture run on Windows.
+    await writeFile(
+      join(directory, 'denials.198364_a41f5ea3d247d73cb2a4bc2d5f653f9a.json'),
+      JSON.stringify({
+        denials: [row('C:\\synthetic\\one.txt'), row('C:\\synthetic\\two.txt')],
+        summary: { exitCode: 0, totalDenials: 2, deniedResourcesTruncated: false },
+      }),
+    );
+    await writeFile(
+      join(directory, 'denials.38904_6cb800df457567bbcbc79f9a8f9c2304.json'),
+      JSON.stringify({
+        denials: [row('C:\\synthetic\\two.txt'), row('C:\\synthetic\\three.txt')],
+        summary: { exitCode: 0, totalDenials: 2, deniedResourcesTruncated: true },
+      }),
+    );
+    await writeFile(
+      join(directory, 'denials.198364_a41f5ea3d247d73cb2a4bc2d5f653f9a.verbose.json'),
+      JSON.stringify({ version: 1, signatures: [], summary: {}, denials: [row('C:\\synthetic\\verbose.txt')] }),
+    );
+    await writeFile(join(directory, 'retained.etl'), 'synthetic');
+    const report = await readLearningReport(directory, 'pi');
+    assert.deepEqual(
+      report.entries.map((entry) => entry.resource),
+      ['C:\\synthetic\\one.txt', 'C:\\synthetic\\two.txt', 'C:\\synthetic\\three.txt'],
+    );
+    assert.equal(report.truncated, true);
+    await assert.rejects(access(join(directory, 'retained.etl')));
+    await rm(join(directory, 'denials.38904_6cb800df457567bbcbc79f9a8f9c2304.json'));
+    await rm(join(directory, 'denials.198364_a41f5ea3d247d73cb2a4bc2d5f653f9a.json'));
+    await assert.rejects(readLearningReport(directory, 'pi'), /missing-sandbox-report/);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('files planted in the sandbox-writable run folder neither add rows nor discard the real reports', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'sandbox-report-test-'));
+  try {
+    const document = (...resources: string[]) =>
+      JSON.stringify({
+        denials: resources.map((resource) => ({ resource, resourceType: 'File', accessType: 'read' })),
+        summary: { deniedResourcesTruncated: false },
+      });
+    const real = 'denials.198364_a41f5ea3d247d73cb2a4bc2d5f653f9a.json';
+    await writeFile(join(directory, real), document('C:\\synthetic\\real.txt'));
+    // Names the native runtime never writes are not read at all.
+    for (const name of ['denials.x.json', 'denials.1.json', 'denials.1_abc.json', 'denials.extra.verbose.json'])
+      await writeFile(join(directory, name), document('C:\\synthetic\\planted.txt'));
+    const clean = await readLearningReport(directory, 'pi');
+    assert.deepEqual(
+      clean.entries.map((entry) => entry.resource),
+      ['C:\\synthetic\\real.txt'],
+    );
+    assert.equal(clean.truncated, false);
+
+    // A malformed report with a native-looking name is skipped and the result is marked incomplete.
+    await writeFile(join(directory, 'denials.1_00000000000000000000000000000000.json'), '{');
+    const skipped = await readLearningReport(directory, 'pi');
+    assert.deepEqual(
+      skipped.entries.map((entry) => entry.resource),
+      ['C:\\synthetic\\real.txt'],
+    );
+    assert.equal(skipped.truncated, true);
+
+    // Over the 32 MiB total, the reports already read are kept and the rest is marked incomplete.
+    const padding = ' '.repeat(17 * 1024 * 1024);
+    await writeFile(
+      join(directory, 'denials.1_00000000000000000000000000000000.json'),
+      document('C:\\synthetic\\a.txt') + padding,
+    );
+    await writeFile(
+      join(directory, 'denials.2_00000000000000000000000000000000.json'),
+      document('C:\\synthetic\\b.txt') + padding,
+    );
+    const budget = await readLearningReport(directory, 'pi');
+    assert.deepEqual(
+      budget.entries.map((entry) => entry.resource),
+      ['C:\\synthetic\\real.txt', 'C:\\synthetic\\a.txt'],
+    );
+    assert.equal(budget.truncated, true);
+
+    // Only when no report is usable does the run fail.
+    await rm(join(directory, real));
+    await rm(join(directory, 'denials.2_00000000000000000000000000000000.json'));
+    await writeFile(join(directory, 'denials.1_00000000000000000000000000000000.json'), '{');
+    await assert.rejects(readLearningReport(directory, 'pi'), /invalid-sandbox-report/);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 test('HTTP learning adoption only keeps or removes existing grants and rechecks at the commit', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'sandbox-narrowing-test-'));
   try {
