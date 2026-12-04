@@ -46,6 +46,30 @@ export function commandForTrustedTurn(tool, command, env = process.env) {
   return lines.length ? [...lines, command].join('\n') : command;
 }
 
+/**
+ * The provider attribution headers Pi adds by itself: OpenRouter's app headers, NVIDIA NIM's billing origin and
+ * OpenCode's client name, also sent to a custom API whose address is on those hosts. Pi 1.6 left them out under
+ * PI_TELEMETRY=0; Pi 1.7 removed that switch and always adds them.
+ */
+export const piAttributionHeaders = [
+  'HTTP-Referer',
+  'X-OpenRouter-Title',
+  'X-OpenRouter-Categories',
+  'X-BILLING-INVOKE-ORIGIN',
+  'x-opencode-client',
+];
+
+/**
+ * PugPort's requests do not advertise Pi to the provider. A null request header removes Pi's default; a value the
+ * user configured for the provider or model is already in `headers` and is sent unchanged.
+ */
+export function registerPiNoAttribution(pi) {
+  pi.on('before_provider_headers', (event) => {
+    const present = new Set(Object.keys(event.headers).map((name) => name.toLowerCase()));
+    for (const name of piAttributionHeaders) if (!present.has(name.toLowerCase())) event.headers[name] = null;
+  });
+}
+
 /** Reuse Pi's isolated runner; extra model calls must go through the host's routed, metered tools. */
 export async function registerPiCodemode(pi) {
   const { createCodemodeExtension } = await import('@earendil-works/pi-coding-agent');
@@ -280,6 +304,7 @@ export default function studioPermissions(pi) {
   // A trusted project's writable turn runs commands like Codex and Claude do there (decided by PugPort, never a tool).
   const trustedCommands = process.env.COMBORUNNER_PI_TRUSTED_COMMANDS === '1';
   const codemode = process.env.COMBORUNNER_PI_CODEMODE === 'on';
+  registerPiNoAttribution(pi);
   if (process.env.COMBORUNNER_PI_API_BUDGET)
     registerPiBudgetGuard(pi, JSON.parse(process.env.COMBORUNNER_PI_API_BUDGET));
   let hostTools = new Set();

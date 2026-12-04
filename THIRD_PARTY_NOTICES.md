@@ -6,8 +6,8 @@ This file records dependencies, reference sources and attribution against pinned
 
 | Component | Current version | License / attribution | Use in this project and original notices |
 | --- | --- | --- | --- |
-| [Pi](https://github.com/earendil-works/pi/tree/v1.6.0) / `@earendil-works/pi-coding-agent` | 1.6.0 | MIT; Copyright (c) 2025 Mario Zechner | Separate child process and RPC for API tasks; Pi's MIT text is kept in [licenses/Pi-MIT.txt](licenses/Pi-MIT.txt) and below in this file |
-| `@earendil-works/pi-tui` (installed with Pi) and its dependencies `marked`, `get-east-asian-width` | 1.6.0 / 18.0.11 / 1.6.0 | pi-tui: MIT, Copyright (c) 2025 Mario Zechner (see Pi's MIT text below); marked: MIT, Copyright (c) 2018+ MarkedJS, 2011-2018 Christopher Jeffrey, plus the BSD notice of John Gruber, the original Markdown author; get-east-asian-width: MIT, Copyright (c) Sindre Sorhus | Interface library for the `pugport` terminal command, bundled into `dist/cli/pugport.js` at build time. The layout, key handling and display of terminal chats follow Pi's interactive mode; PugPort's implementation is written independently. Original licenses: `node_modules/marked/LICENSE` and `node_modules/get-east-asian-width/license` |
+| [Pi](https://github.com/earendil-works/pi/tree/v1.7.0) / `@earendil-works/pi-coding-agent` | 1.7.0 | MIT; Copyright (c) 2026 Earendil Inc. | Separate child process and RPC for API tasks; Pi's MIT text is kept in [licenses/Pi-MIT.txt](licenses/Pi-MIT.txt) and below in this file |
+| `@earendil-works/pi-tui` (installed with Pi) and its dependencies `marked`, `get-east-asian-width` | 1.7.0 / 18.0.11 / 1.6.0 | pi-tui: MIT, Copyright (c) 2026 Earendil Inc. (see Pi's MIT text below); marked: MIT, Copyright (c) 2018+ MarkedJS, 2011-2018 Christopher Jeffrey, plus the BSD notice of John Gruber, the original Markdown author; get-east-asian-width: MIT, Copyright (c) Sindre Sorhus | Interface library for the `pugport` terminal command, bundled into `dist/cli/pugport.js` at build time. The layout, key handling and display of terminal chats follow Pi's interactive mode; PugPort's implementation is written independently. Original licenses: `node_modules/marked/LICENSE` and `node_modules/get-east-asian-width/license` |
 | `marked-cjk-friendly` (installed with Pi TUI) | 0.1.2 | MIT; Copyright (c) 2024 Tatsunori Uchino, and authors and contributors of original packages | Better CJK Markdown rendering; original license at `node_modules/marked-cjk-friendly/LICENSE` |
 | [Orca](https://github.com/stablyai/orca) | Source snapshot 2026-10 | MIT; Copyright (c) 2026 Lovecast Inc. | Reference for, and partial port of, the web element picker rules and the image scaling budget for annotations (`src/electron/page-markup.ts`, `src/ui/markup-compose.ts`); full license text in [licenses/Orca-MIT.txt](licenses/Orca-MIT.txt) |
 | React / React DOM | 19.3.0 | MIT; Meta Platforms, Inc. and affiliates | UI; `node_modules/react/LICENSE`, `node_modules/react-dom/LICENSE` |
@@ -85,14 +85,14 @@ The top-level LICENSE of all five snapshots is MIT. The jev-router `NOTICE` is k
 
 The original download paths and sources were recorded locally when the snapshots were taken. The manifests and original archives of the three references still kept are in `vendor/.manifests/` and `vendor/.archives/`; the files for the two retired references were moved to the external archive. This information confirms the exact version of each reference; it does not mean compatibility testing, installation or runtime use has been done.
 
-## Pi 1.6.0 MIT license text
+## Pi 1.7.0 MIT license text
 
-The current 1.6.0 npm package metadata declares MIT, but the package roots have no LICENSE file. [licenses/Pi-MIT.txt](licenses/Pi-MIT.txt) keeps the unchanged [LICENSE at the official v1.6.0 tag](https://github.com/earendil-works/pi/blob/faac585884ae2c013a6b1400f3e9e77f10b34bac/LICENSE) (commit `faac585884ae2c013a6b1400f3e9e77f10b34bac`), original bytes SHA-256 `0457f5bcec3b3b211605dfb5d1a49042fd638f3686a410fe099c24a25af13c48`; the v1.2.0 and v1.4.0 tags carry the same bytes. The same text is repeated below. It is the only LICENSE in that repository and covers the Pi code in use and the subpackages published from it that declare MIT: `@earendil-works/pi-agent-core`, `pi-ai`, `pi-codemode`, `pi-mcp`, `pi-schema`, `pi-telemetry` and `pi-tui`. It does not replace the licenses of Pi's own transitive dependencies; the MCP SDK license bundled with `pi-mcp` and the TypeBox license bundled with `pi-schema` are in each package's `THIRD_PARTY_NOTICES/` directory.
+The current 1.7.0 npm package metadata declares MIT, but the package roots have no LICENSE file. [licenses/Pi-MIT.txt](licenses/Pi-MIT.txt) keeps the unchanged [LICENSE at the official v1.7.0 tag](https://github.com/earendil-works/pi/blob/fb0fe823539f6d04850f6e34748c01f01f212e1f/LICENSE) (commit `fb0fe823539f6d04850f6e34748c01f01f212e1f`), original bytes SHA-256 `4780a6e9d4b2213784027092b8f305d49059728495fab1ddb93f3c6fb8b283c7`. Before this release upstream changed only the copyright line, from `Copyright (c) 2025 Mario Zechner` (the v1.2.0, v1.4.0 and v1.6.0 tags, SHA-256 `0457f5bcec3b3b211605dfb5d1a49042fd638f3686a410fe099c24a25af13c48`) to `Copyright (c) 2026 Earendil Inc.` (upstream commits `0de2a508725944a9e0d2f1ce0794f84075152bbc` and `8d3150229ae63673bb7f99407a4d4bff8716a5cc`); the license terms are the same. The same text is repeated below. It is the repository's root LICENSE and covers the Pi code in use (the other LICENSE files in that tree belong to vendored code under `apps/` and a schema test fixture, none of which is in the published packages) and the subpackages published from it that declare MIT: `@earendil-works/pi-agent-core`, `pi-ai`, `pi-codemode`, `pi-mcp`, `pi-schema`, `pi-telemetry` and `pi-tui`. It does not replace the licenses of Pi's own transitive dependencies; the MCP SDK license bundled with `pi-mcp` and the TypeBox license bundled with `pi-schema` are in each package's `THIRD_PARTY_NOTICES/` directory.
 
 ```text
 MIT License
 
-Copyright (c) 2025 Mario Zechner
+Copyright (c) 2026 Earendil Inc.
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -100,8 +100,10 @@ in the Software without restriction, including without limitation the rights
 to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
 copies of the Software, and to permit persons to whom the Software is
 furnished to do so, subject to the following conditions:
+
 The above copyright notice and this permission notice shall be included in all
 copies or substantial portions of the Software.
+
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
 IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
 FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
@@ -119,7 +121,7 @@ The protobuf field mapping and implicit-zero check in `src/server/grok-billing-s
 
 | Component | Bundled license | Source and scope |
 | --- | --- | --- |
-| `standardwebhooks` 1.3.0 | [StandardWebhooks-MIT.txt](licenses/StandardWebhooks-MIT.txt); Copyright (c) 2023 Svix | [libraries/LICENSE](https://github.com/standard-webhooks/standard-webhooks/blob/daee8284cfe9d4e435ec16e3e68a8f30084d6aaf/libraries/LICENSE) from the npm-published source at gitHead `daee8284cfe9d4e435ec16e3e68a8f30084d6aaf`, original bytes SHA-256 `5ec8c7b26b64d881a6706617bed25c049f97f2f35de034c756de8546fd6dbe27`. This library is under MIT; the Apache license at that repository's root does not apply to it. |
+| `standardwebhooks` 1.4.1 | [StandardWebhooks-MIT.txt](licenses/StandardWebhooks-MIT.txt); Copyright (c) 2023 Svix | [libraries/LICENSE](https://github.com/standard-webhooks/standard-webhooks/blob/1b26acab97e04d7350341a632999ef3d45fea966/libraries/LICENSE) from the npm-published source at gitHead `1b26acab97e04d7350341a632999ef3d45fea966` (unchanged since 1.3.0 at `daee8284cfe9d4e435ec16e3e68a8f30084d6aaf`), original bytes SHA-256 `5ec8c7b26b64d881a6706617bed25c049f97f2f35de034c756de8546fd6dbe27`. This library is under MIT; the Apache license at that repository's root does not apply to it. |
 | AWS SDK for JavaScript v3 components | [AWS-SDK-JS-Apache-2.0.txt](licenses/AWS-SDK-JS-Apache-2.0.txt); Copyright 2018 Amazon.com, Inc. or its affiliates | Keeps the full LICENSE of the installed `@aws-sdk/core`, checked against the [official AWS LICENSE](https://github.com/aws/aws-sdk-js-v3/blob/main/LICENSE). It also covers `@aws-sdk/credential-provider-http` 3.972.72, `credential-provider-login` 3.972.77 and `nested-clients` 3.997.44, which have no separate LICENSE file and whose metadata declares the same license; notices shipped with other packages are kept as usual. |
 | esbuild / `@esbuild/win32-x64` 0.28.2 | [esbuild-MIT.txt](licenses/esbuild-MIT.txt); Copyright (c) 2020 Evan Wallace | Saved unchanged from the `LICENSE.md` of the installed esbuild of the same version; [official license for that version](https://github.com/evanw/esbuild/blob/v0.28.2/LICENSE.md). |
 

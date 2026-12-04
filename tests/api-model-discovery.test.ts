@@ -544,9 +544,15 @@ test('an automatic connection test uses a model the key lists, not a catalog def
     (...names: string[]) =>
     () =>
       new Response(JSON.stringify({ data: names.map((id) => ({ id })) }));
-  // The catalog's cheap default, gpt-4.1-nano, is absent from this key's own list: a project key that
-  // may call only some models is refused on it, while testing any listed model passes.
+  // The catalog's cheap default is the first cheap model in Pi's catalog. Pi retires models between releases
+  // (1.7.0 dropped gpt-4.1-nano), so read it from the catalog instead of naming one.
+  const cheapDefault = apiCatalog(targetFor('openai'))
+    .map((model) => model.id)
+    .find((id) => /luna|haiku|build-fast|gpt-[\d.]+-nano/.test(id))!;
+  // The cheap default is absent from this key's own list: a project key that may call only some models is
+  // refused on it, while testing any listed model passes.
   const listed = ['gpt-5.4-mini', 'gpt-5.4-nano'];
+  assert.ok(cheapDefault && !listed.includes(cheapDefault), `catalog default ${cheapDefault} must be unlisted here`);
   const picked = await modelTested('unlisted', ids(...listed));
   assert.ok(listed.map((id) => `openai/${id}`).includes(picked!), `picked ${picked}, which this key does not list`);
   assert.equal(
@@ -554,10 +560,10 @@ test('an automatic connection test uses a model the key lists, not a catalog def
     'openai/gpt-5.4-nano',
     'the cheap pick still wins among listed models',
   );
-  assert.equal(await modelTested('listed', ids('gpt-4.1-nano', ...listed)), 'openai/gpt-4.1-nano');
+  assert.equal(await modelTested('listed', ids(cheapDefault, ...listed)), `openai/${cheapDefault}`);
   assert.equal(
     await modelTested('no-list', () => new Response('{}', { status: 401 })),
-    'openai/gpt-4.1-nano',
+    `openai/${cheapDefault}`,
     'without a list from the platform the catalog default is still the guess',
   );
 });
