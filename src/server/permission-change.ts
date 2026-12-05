@@ -1,3 +1,5 @@
+import { relaxedPrivacyCategories } from '../shared/permission-change.ts';
+import { normalizePrivacyPolicy, privacyCategoryLabels } from '../shared/privacy-gate.ts';
 import { gateLoosening, normalizeGates } from '../shared/project-gates.ts';
 import {
   permissionChangeSchema,
@@ -84,6 +86,16 @@ export async function desktopPermissionChange(
     if (patch.sandboxWhenUnavailable) lines.push('沙箱不可用时仍然运行');
     if (patch.toolApprovalMode) lines.push('工具调用自动批准');
     if (patch.autoUseResetCards) lines.push('自动使用重置卡');
+    if (patch.privacyPolicy) {
+      if (!controller.hybridAvailable()) throw new Error('隐私关卡只在 macOS 上可用。');
+      const actions = { mask: '遮住', ask: '每次询问', allow: '放行' };
+      const before = normalizePrivacyPolicy(current.privacyPolicy);
+      const after = normalizePrivacyPolicy(patch.privacyPolicy);
+      for (const category of relaxedPrivacyCategories(current.privacyPolicy, patch.privacyPolicy))
+        lines.push(
+          `隐私关卡 · ${privacyCategoryLabels[category]}\n${actions[before[category]]} → ${actions[after[category]]}`,
+        );
+    }
     description = lines.length ? ['放宽安全设置', ...lines].join('\n') : '';
     if (apply) {
       confirm();

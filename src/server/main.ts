@@ -179,6 +179,8 @@ import { agentDirectory } from './agent-names.ts';
 import { externalAgentCatalog } from '../shared/external-agents.ts';
 import { participantLimit } from '../shared/participants.ts';
 import { workModeIds } from '../shared/work-modes.ts';
+import { hybridRouteSchema } from './hybrid.ts';
+import { privacyPolicySchema } from '../shared/privacy-gate.ts';
 import { resolveParticipants } from './participants.ts';
 import { hostname, homedir, tmpdir } from 'node:os';
 import { AccountSyncFiles } from './account-sync-files.ts';
@@ -1429,6 +1431,7 @@ app.patch('/api/settings', (req, res) => {
       maxRunsPerAccount: z.number().int().min(0).max(64).optional(),
       agentBridge: z.boolean().optional(),
       recycleWithoutAsking: z.boolean().optional(),
+      privacyPolicy: privacyPolicySchema.optional(),
       steerOnSend: z.boolean().optional(),
       composerSendKey: z.enum(['enter', 'ctrl-enter']).optional(),
       appearanceTheme: z.enum(['system', 'light', 'dark']).optional(),
@@ -1467,6 +1470,8 @@ app.patch('/api/settings', (req, res) => {
       ...(controller.settings.routingRulesHistory ?? []),
       controller.settings.routingRules,
     ].slice(-10);
+  if (patch.privacyPolicy !== undefined && !controller.hybridAvailable())
+    throw new Error('隐私关卡只在 macOS 上可用。');
   assertSettingsNarrowing(controller.settings, patch);
   assertCallerNarrowing(controller.settings.externalCallers, patch.externalCallers);
   controller.updateSettings(patch);
@@ -1804,10 +1809,14 @@ app.patch('/api/conversations/:id', (req, res) => {
         .strict()
         .nullable()
         .optional(),
+      hybridRoute: hybridRouteSchema.nullable().optional(),
     })
     .parse(req.body);
   if (body.promote) workspace.promoteSideChat(req.params.id);
+  // The pair first, so one request can pick the cards and turn the mode on.
+  if (body.hybridRoute) conversationActions.setHybridRoute(req.params.id, body.hybridRoute);
   if (body.workMode !== undefined) conversationActions.setWorkMode(req.params.id, body.workMode);
+  if (body.hybridRoute === null) conversationActions.setHybridRoute(req.params.id, null);
   if (body.navigatorRoute !== undefined) conversationActions.setNavigatorRoute(req.params.id, body.navigatorRoute);
   if (body.defaultExternalAgentId === null) workspace.unbindExternalAgent(req.params.id);
   if (body.archived !== undefined) workspace.archiveConversation(req.params.id, body.archived);

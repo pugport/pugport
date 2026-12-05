@@ -1,11 +1,11 @@
 import { currentLocale, translateInterfaceText, withNames } from './i18n';
-import { Check, CircleDashed, Compass, Puzzle, Sparkles, X } from 'lucide-react';
+import { Check, CircleDashed, Compass, Puzzle, ShieldHalf, Sparkles, X } from 'lucide-react';
 import { Fragment, useEffect, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react';
 import { effortName, orderedEfforts } from '../shared/effort';
 import type { RouteDecision, RuntimeSnapshot } from '../shared/types';
 import { workModeCopy, workModeIds, type WorkMode } from '../shared/work-modes';
 
-const modeIcons = { normal: CircleDashed, 'mods-author': Puzzle, navigator: Compass } as const;
+const modeIcons = { normal: CircleDashed, 'mods-author': Puzzle, navigator: Compass, hybrid: ShieldHalf } as const;
 const modeLocked = '这一轮运行中不能切换模式；改动本来也从下一条消息开始生效';
 
 /** The composer's mode chip: a quiet icon in Normal, a tag with × back to Normal otherwise. */
@@ -67,6 +67,9 @@ export function ModeMenu({
   onChooseRoute,
   folder,
   onChangeFolder,
+  hybridOffered,
+  hybridPair,
+  onChooseHybrid,
 }: {
   mode?: WorkMode;
   menuRef?: RefObject<HTMLDivElement | null>;
@@ -77,11 +80,17 @@ export function ModeMenu({
   /** Mods author's one setting: where its folder is ("PugPort 数据 › mods-workspace" by default). */
   folder?: ReactNode;
   onChangeFolder?: () => void;
+  /** The server offers Hybrid on this computer; elsewhere the row shows only on a chat already in it. */
+  hybridOffered?: boolean;
+  /** Hybrid's one setting: the cloud and local models picked for this chat. */
+  hybridPair?: ReactNode;
+  onChooseHybrid?: () => void;
 }) {
   return (
     <div className="composer-menu composer-mode-menu" role="menu" aria-label="模式" ref={menuRef}>
       <p className="composer-menu-hint">只对这个对话生效，从下一条消息开始</p>
       {(['normal', ...workModeIds] as const).map((id) => {
+        if (id === 'hybrid' && !hybridOffered && mode !== 'hybrid') return null;
         const Icon = modeIcons[id];
         const checked = (mode ?? 'normal') === id;
         // The chosen mode's one setting sits directly under its own row.
@@ -109,6 +118,19 @@ export function ModeMenu({
             >
               <span>
                 领航员使用：<span className="composer-mode-route">{route ?? '自动'}</span>
+                <span className="composer-mode-choose"> · 选择…</span>
+              </span>
+            </button>
+          ) : checked && id === 'hybrid' && onChooseHybrid ? (
+            <button
+              type="button"
+              role="menuitem"
+              tabIndex={-1}
+              className="composer-mode-setting"
+              onClick={onChooseHybrid}
+            >
+              <span>
+                模型：<span className="composer-mode-route">{hybridPair ?? '未选择'}</span>
                 <span className="composer-mode-choose"> · 选择…</span>
               </span>
             </button>

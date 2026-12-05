@@ -1,3 +1,4 @@
+import { hybridCloudTools } from '../../shared/hybrid.ts';
 import { executorImage } from '../attachment-image.ts';
 import { conversationWorkTools } from '../conversation-work-tools.ts';
 import { approvalKey } from '../approval-rules.ts';
@@ -351,8 +352,32 @@ export function claudeSecretRule(path: string): string | undefined {
   return `Edit(/${absolute.replace(/\/$/, '')}/**)`;
 }
 
+/** Keeps user, project and local settings files out of a Hybrid cloud run, with slash commands and skills. */
+export const claudeHybridIsolation = ['--setting-sources', '', '--disable-slash-commands'] as const;
+
+/**
+ * What the CLI itself says it started with. On the cloud side of a Hybrid turn every tool it lists must be one of
+ * PugPort's Hybrid tools and the only MCP server PugPort's own; anything else stops the run before the first turn.
+ */
+export function claudeHybridInitProblem(
+  ctx: Pick<ExecuteContext, 'input'>,
+  packet: { tools?: unknown; mcp_servers?: unknown },
+): { tools: string[]; servers: string[] } | undefined {
+  if (ctx.input.hybrid?.role !== 'cloud' || ctx.input.untrustedContent) return undefined;
+  const allowed = new Set<string>(hybridCloudTools.map((name) => `mcp__pugport__${name}`));
+  const tools = Array.isArray(packet.tools) ? packet.tools.map(String) : ['(not reported)'];
+  const servers = Array.isArray(packet.mcp_servers)
+    ? packet.mcp_servers.map((server) => String((server as { name?: unknown } | null)?.name ?? ''))
+    : ['(not reported)'];
+  const extraTools = tools.filter((tool) => !allowed.has(tool));
+  const extraServers = servers.filter((name) => name !== 'pugport');
+  return extraTools.length || extraServers.length ? { tools: extraTools, servers: extraServers } : undefined;
+}
+
 export function claudeExecutionArgs(ctx: ExecuteContext, mcpConfigPath?: string): string[] {
   const automatic = ctx.approvalMode === 'auto';
+  const extra = new Set(ctx.agentBridge?.extraTools ?? []);
+  const hybridCloud = ctx.input.hybrid?.role === 'cloud' && !ctx.input.untrustedContent;
   const args = [
     '-p',
     '--input-format',
@@ -363,11 +388,13 @@ export function claudeExecutionArgs(ctx: ExecuteContext, mcpConfigPath?: string)
     '--include-partial-messages',
     '--replay-user-messages',
     '--permission-mode',
-    automatic && deviceFullAccess(ctx) ? 'bypassPermissions' : automatic ? 'auto' : 'manual',
+    // The cloud side of a Hybrid turn has nothing to approve: its only tools are the pre-approved PugPort ones,
+    // and anything else that would prompt is denied. This also lets models without an automatic mode take it.
+    hybridCloud ? 'manual' : automatic && deviceFullAccess(ctx) ? 'bypassPermissions' : automatic ? 'auto' : 'manual',
     '--permission-prompts',
-    automatic ? 'none' : 'host',
+    automatic || hybridCloud ? 'none' : 'host',
   ];
-  if (!automatic) args.push('--permission-prompt-tool', 'stdio');
+  if (!automatic && !hybridCloud) args.push('--permission-prompt-tool', 'stdio');
   if (ctx.route.model) args.push('--model', checkedArgument(ctx.route.model, 'model ID'));
   if (ctx.route.effort) {
     if (!effortLevels.includes(ctx.route.effort)) throw new Error('Unsupported Claude effort.');
@@ -378,6 +405,22 @@ export function claudeExecutionArgs(ctx: ExecuteContext, mcpConfigPath?: string)
   // plugins and hooks, so the model sees only the prompt it was given.
   if (ctx.input.untrustedContent) {
     args.push('--tools', '', '--strict-mcp-config', '--safe-mode');
+    return args;
+  }
+  // The cloud side of a Hybrid turn: no built-in tool can touch a file, user and project settings (hooks, MCP
+  // servers, plugins, CLAUDE.md) are left out, and of PugPort's tools only the Hybrid allow-list is offered.
+  if (hybridCloud) {
+    args.push('--tools', '', '--strict-mcp-config', ...claudeHybridIsolation);
+    if (mcpConfigPath)
+      args.push(
+        '--mcp-config',
+        mcpConfigPath,
+        '--allowedTools',
+        hybridCloudTools
+          .filter((name) => name === 'ask_local' || name === 'ask_user' || name === 'set_plan' || extra.has(name))
+          .map((name) => `mcp__pugport__${name}`)
+          .join(','),
+      );
     return args;
   }
   if (claudeNativeToolMode(ctx.target, ctx.input) === 'none') {
@@ -1435,8 +1478,20 @@ export function createClaudeAdapter(overrides: Partial<Dependencies> = {}): Adap
               packet.capabilities.includes('interrupt_receipt_v1');
             steeringInitialized = true;
             publishSteer();
+            const hybridProblem = claudeHybridInitProblem(ctx, packet);
+            if (hybridProblem) {
+              ctx.emit({
+                at: new Date().toISOString(),
+                type: 'status',
+                text: '混合模式：Claude 报告的工具超出了云端模型允许的范围，已停止执行。',
+                data: { source: 'pugport', kind: 'hybrid-tools-mismatch', detail: hybridProblem },
+              });
+              fail(new Error('runtime-permission-or-sandbox-error'));
+              return;
+            }
             if (
               ctx.approvalMode === 'auto' &&
+              ctx.input.hybrid?.role !== 'cloud' &&
               typeof packet.permissionMode === 'string' &&
               packet.permissionMode !== (deviceFullAccess(ctx) ? 'bypassPermissions' : 'auto')
             ) {

@@ -5,6 +5,7 @@ import { dirname, join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { LayaReviewRecord } from '../shared/laya.ts';
 import { trustedDirectory } from './platform/trusted-path.ts';
+import { redactCredentials } from './sensitive-patterns.ts';
 
 type TrainingStatus = LayaReviewRecord['training']['status'];
 export type StoredLayaReviewRecord = LayaReviewRecord & { capture: { redacted: boolean; truncated: boolean } };
@@ -81,57 +82,7 @@ function localDate(timestamp: string): string {
 }
 
 /** Same credential families as tool diagnostics, while preserving training text formatting and public URLs. */
-function redact(text: string): string {
-  return text
-    .replace(
-      /-----BEGIN [^-\r\n]*PRIVATE KEY-----[\s\S]*?(?:-----END [^-\r\n]*PRIVATE KEY-----|$)/g,
-      '[redacted private key]',
-    )
-    .replace(
-      /(^|\n)(\s*(?:authorization|proxy-authorization|cookie|set-cookie|x-api-key)\s*:\s*)[^\r\n]*/gi,
-      '$1$2[redacted]',
-    )
-    .replace(/\b(?:sk|pk|xai)-[\w-]+/gi, '[redacted]')
-    .replace(
-      /\b(?:gh[pousr]_[\w]+|github_pat_[\w]+|xox[baprs]-[\w-]+|AKIA[A-Z0-9]{16}|AIza[\w-]{20,})\b/g,
-      '[redacted]',
-    )
-    .replace(/\beyJ[\w-]+(?:\.[\w-]+){0,2}\b/g, '[redacted]')
-    .replace(/((?:bearer|basic)\s+)[^\s"',;]+/gi, '$1[redacted]')
-    .replace(
-      /\b(["']?(?:[\w-]*(?:api[_-]?key|access[_-]?key|token|password|secret)|authorization|credentials?|cookie)["']?\s*[:=]\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;&#]+)/gi,
-      '$1[redacted]',
-    )
-    .replace(/\bhttps?:\/\/[^\s<>"']+/gi, (url) => {
-      try {
-        const parsed = new URL(url);
-        let changed = false;
-        if (parsed.username || parsed.password) {
-          parsed.username = '[redacted]';
-          parsed.password = '';
-          changed = true;
-        }
-        for (const key of [...parsed.searchParams.keys()]) {
-          if (
-            /token|secret|password|credential|signature|authorization|api[-_]?key|access[-_]?key|^key$|^sig$|^code$/i.test(
-              key,
-            )
-          ) {
-            parsed.searchParams.set(key, '[redacted]');
-            changed = true;
-          }
-        }
-        if (parsed.hash && /token|secret|password|credential|authorization|api[-_]?key/i.test(parsed.hash)) {
-          parsed.hash = '[redacted]';
-          changed = true;
-        }
-        return changed ? parsed.toString().replace(/%5Bredacted%5D/g, '[redacted]') : url;
-      } catch {
-        return '[redacted invalid URL]';
-      }
-    })
-    .replace(/data:[^;,\s]+;base64,[^\s"']+/gi, '[redacted attachment content]');
-}
+const redact = redactCredentials;
 
 function sanitize<T>(
   value: T,

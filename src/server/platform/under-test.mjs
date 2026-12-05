@@ -264,14 +264,16 @@ function testProcessArgs(command, args, env = process.env) {
   if (!existsSync(electronLoader)) throw new UnderTestError('Electron app without the test loader');
   return [electronLoader, ...args];
 }
+const reservedPorts = ['4317', '4319', '11434', '1234', '8000'];
 function assertTestUrl(input) {
   if (!underTest()) return;
   const url = new URL(input);
   const loopback =
     url.hostname === 'localhost' || url.hostname === '[::1]' || /^127\.\d+\.\d+\.\d+$/.test(url.hostname);
-  // 4317 is the desktop app's backend, 4319 a device node's.
-  if (!['http:', 'https:'].includes(url.protocol) || !loopback || url.port === '4317' || url.port === '4319')
-    throw new UnderTestError('network request (only loopback outside ports 4317 and 4319 is allowed)');
+  // 4317 is the desktop app's backend, 4319 a device node's. 11434, 1234 and 8000 are the local model servers
+  // (Ollama, LM Studio, oMLX) a developer may run; a test controller would otherwise detect them as cards.
+  if (!['http:', 'https:'].includes(url.protocol) || !loopback || reservedPorts.includes(url.port))
+    throw new UnderTestError(`network request (only loopback outside ports ${reservedPorts.join(', ')} is allowed)`);
 }
 function installFetchGuard() {
   if (installed) return;
