@@ -1,6 +1,7 @@
 import { effectiveGates } from '../shared/project-gates.ts';
 export { effectiveGates } from '../shared/project-gates.ts';
 import type { ProjectGates } from '../shared/types.ts';
+import { findEmails, userPathPattern } from './sensitive-patterns.ts';
 
 export type RuleId = 'local-path' | 'email' | 'secret' | 'record-file' | 'chat-quote';
 export type ScanInput = { field: string; value: unknown; only?: RuleId[] };
@@ -74,34 +75,14 @@ export function scanOutbound(
       for (const [index, line] of input.value.split('\n').entries()) {
         const lineNo = index + 1;
         if (enabled('local-path')) {
-          const paths =
-            /(?:[A-Za-z]:[\\/]+[Uu]sers[\\/]+[^\\/\s]+[\\/]+|(?<![\w.-])\/(?:Users|home)\/[^/\s]+\/)[^\s"'<>)]*/g;
-          for (const m of line.matchAll(paths))
+          for (const m of line.matchAll(userPathPattern))
             if (!m[0].toLowerCase().startsWith('/home/runner/')) add('local-path', lineNo, m[0], redactPath(m[0]));
         }
         if (enabled('email') && line.includes('@')) {
-          for (const word of line.split(/[^\w.+@-]+/)) {
-            const pieces = word.split('@');
-            for (let i = 1; i < pieces.length; i++) {
-              const local = pieces[i - 1];
-              if (!local) continue;
-              const labels = pieces[i]!.split('.');
-              let end = -1;
-              let suffix = '';
-              for (let j = 1; j < labels.length; j++) {
-                if (!labels[j - 1] || !/^[\w-]+$/.test(labels[j - 1]!)) break;
-                const tld = labels[j]!.match(/^[a-z]{2,}/i)?.[0];
-                if (tld) {
-                  end = j;
-                  suffix = tld;
-                }
-              }
-              if (end < 1) continue;
-              const match = `${local}@${[...labels.slice(0, end), suffix].join('.')}`;
-              const lower = match.toLowerCase();
-              if (!builtinEmails.has(lower) && !lower.endsWith('@users.noreply.github.com') && !emails.includes(lower))
-                add('email', lineNo, match, redactEmail(match));
-            }
+          for (const { text: match } of findEmails(line)) {
+            const lower = match.toLowerCase();
+            if (!builtinEmails.has(lower) && !lower.endsWith('@users.noreply.github.com') && !emails.includes(lower))
+              add('email', lineNo, match, redactEmail(match));
           }
         }
         if (enabled('secret')) {

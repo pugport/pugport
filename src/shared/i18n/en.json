@@ -10289,5 +10289,14 @@
   "macOS 沙箱拒绝写入实时检出中的": "The macOS sandbox refused a write in the live checkout to",
   "：这不是测试失败。验收命令在实时检出里只能读取；请在托管子工作区中运行这项任务，或让命令把输出写到 $TMPDIR。": ". This isn't a test failure: verification can only read the live checkout. Run this task in a managed child workspace, or have the command write its output to $TMPDIR.",
   "导出执行记录": "Export run",
-  "已导出执行记录，密钥等敏感信息已隐去：{0}": "Run exported with secrets redacted: {0}"
+  "已导出执行记录，密钥等敏感信息已隐去：{0}": "Run exported with secrets redacted: {0}",
+  "密钥和凭据": "Keys and credentials",
+  "证件号码": "ID numbers",
+  "银行卡号": "Card numbers",
+  "银行账号": "Bank account numbers",
+  "邮箱地址": "Email addresses",
+  "电话号码": "Phone numbers",
+  "含用户名的本地路径": "Local paths with user names",
+  "邮寄地址": "Postal addresses",
+  "人名": "Names"
 }
