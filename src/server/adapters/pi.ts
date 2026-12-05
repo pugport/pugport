@@ -1,4 +1,3 @@
-import { sourceMayLog } from '../../shared/free-privacy.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import { access, readFile, realpath, stat } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
@@ -16,6 +15,7 @@ import { safeToolEventText, safeToolEventValue, toolEventDetails } from '../../s
 import { trustedCommandTurn } from '../../shared/permission-reason.ts';
 import { hostBridgeToolNames as piBridgeToolNames } from './host-bridge.ts';
 import { currentHost, type Host } from '../platform/host.ts';
+import { freeSourceLocal, targetMayLog } from '../platform/local-models.ts';
 import { managedNodeRuntime } from '../platform/node-runtime.ts';
 import { executorImage } from '../attachment-image.ts';
 import {
@@ -171,6 +171,7 @@ type Dependencies = {
   catalogDefaults: (state: unknown) => Record<string, string>;
   bridgeTools: (bridge: NonNullable<ExecuteContext['agentBridge']>, signal: AbortSignal) => Promise<string[]>;
   fetch: typeof fetch;
+  host: Host;
 };
 const dependencies: Dependencies = {
   probe: probeFreeSource,
@@ -189,6 +190,7 @@ const dependencies: Dependencies = {
   },
   bridgeTools: piBridgeToolNames,
   fetch: (input, init) => fetch(input, init),
+  host: currentHost(),
   version: async (target) => {
     const cli = target.args?.[0];
     if (!cli) return undefined;
@@ -471,8 +473,8 @@ export function createPiAdapter(overrides: Partial<Dependencies> = {}): Adapter 
         const preset = apiPreset(target.apiProvider);
         if (preset?.tier === 'free') {
           result.costTier = 'free';
-          result.local = preset.local === true;
-          result.mayLog = preset.id === 'custom' ? target.apiMayLog !== false : preset.mayLog;
+          result.local = freeSourceLocal(target, deps.host);
+          result.mayLog = targetMayLog(target, deps.host);
           const probe = await deps.probe(target, preset.local ? undefined : deps.key(target.id));
           result.installed = probe.error !== 'runtime-network-error';
           result.status =
@@ -605,7 +607,7 @@ export function createPiAdapter(overrides: Partial<Dependencies> = {}): Adapter 
       // extension still loads: it removes Pi's provider attribution headers and holds an API budget's guard, and
       // neither registers a tool.
       if (
-        sourceMayLog(ctx.target) &&
+        targetMayLog(ctx.target, deps.host) &&
         (!ctx.input.textOnly ||
           !ctx.input.textOnlyPrompt?.trim() ||
           ctx.input.prompt !== ctx.input.textOnlyPrompt ||

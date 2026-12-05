@@ -787,6 +787,8 @@ export type AppState = {
     commit?: string;
     arch?: string;
     packaged?: boolean;
+    /** Local model servers are first-class sources here: the oMLX preset, and a loopback custom address is local. */
+    localModelSources?: boolean;
   };
   runtimes: RuntimeSnapshot[];
   targets: RuntimeTarget[];

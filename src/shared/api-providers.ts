@@ -14,6 +14,8 @@ export type ApiPreset = {
   keyPage: string;
   tier?: 'free';
   local?: boolean;
+  /** Offered and detected only where the server reports local model sources (server/platform/local-models.ts). */
+  macOnly?: boolean;
   mayLog?: boolean;
   keyless?: boolean;
   endpoint?: {
@@ -301,6 +303,17 @@ export const freePresets: ApiPreset[] = [
     terms: 'https://lmstudio.ai/terms',
   },
   {
+    id: 'omlx',
+    label: 'oMLX',
+    runtimeProvider: 'pugport-omlx',
+    local: true,
+    macOnly: true,
+    keyless: true,
+    url: 'http://127.0.0.1:8000/v1',
+    discovery: 'openai-models',
+    terms: 'https://github.com/jundot/omlx',
+  },
+  {
     id: 'openrouter-free',
     label: 'OpenRouter',
     runtimeProvider: 'pugport-openrouter-free',
@@ -351,6 +364,7 @@ export const freePresets: ApiPreset[] = [
   runtimeProvider: source.runtimeProvider,
   tier: 'free',
   local: source.local === true,
+  ...(source.macOnly ? { macOnly: true } : {}),
   mayLog: source.local !== true,
   keyless: source.keyless === true,
   keyVariable: 'PUGPORT_SOURCE_KEY',
@@ -365,6 +379,16 @@ export const freePresets: ApiPreset[] = [
 }));
 
 export const isFreePreset = (id: string | undefined) => freePresets.some((preset) => preset.id === id);
+
+/** An address on this computer: localhost, 127.0.0.0/8 or [::1]. The URL parser normalizes other spellings first. */
+export function isLoopbackUrl(value: string | undefined): boolean {
+  try {
+    const host = new URL(value ?? '').hostname;
+    return host === 'localhost' || host === '[::1]' || /^127(?:\.\d{1,3}){3}$/.test(host);
+  } catch {
+    return false;
+  }
+}
 
 /** Shared by the form and server; credentials never belong in a persisted URL. */
 export function validateFreeBaseUrl(value: string): string {

@@ -16,8 +16,7 @@ import { trackBusy, busyStep } from './backend-activity.ts';
 import { approvalRuleLabel } from '../shared/approval-rules.ts';
 import { contextFromEvent } from '../shared/context-usage.ts';
 import { webInformationEvent } from './fact-check.ts';
-import { sourceMayLog } from '../shared/free-privacy.ts';
-import { freePresets, isFreePreset, validateFreeBaseUrl } from '../shared/api-providers.ts';
+import { isFreePreset, validateFreeBaseUrl } from '../shared/api-providers.ts';
 import { probeFreeSource, syncFreeSourceConfig, type FreeProbe } from './free-sources.ts';
 import { FreeSourceHealth } from './free-source-health.ts';
 import { ExecutorCooldownStore } from './executor-cooldown.ts';
@@ -271,7 +270,8 @@ import {
   type MachineReading,
 } from './member-allocation.ts';
 import { createMachineReader, machineSampleMs } from './platform/machine-load.ts';
-import { capabilities } from './platform/host.ts';
+import { capabilities, currentHost, type Host } from './platform/host.ts';
+import { freeSourceLocal, localModelSources, offeredFreePresets, targetMayLog } from './platform/local-models.ts';
 import {
   prepareVerificationLaunch,
   refusedWriteNote,
@@ -487,6 +487,8 @@ type RefreshOptions = {
 };
 type ControllerOptions = {
   freeProbe?: typeof probeFreeSource;
+  /** The machine whose platform rules apply; tests pass a fake one. */
+  host?: Host;
   readAccountIdentity?: (target: RuntimeTarget) => string | undefined;
   now?: () => number;
   taskJudge?: Pick<TaskJudge, 'judge'>;
@@ -660,6 +662,7 @@ export class Controller extends EventEmitter {
   readonly appUpdateCheck: AppUpdateCheck;
   private readonly updating = new Set<string>();
   private readonly freeProbe: typeof probeFreeSource;
+  private readonly host: Host;
   private localDetection?: Promise<void>;
   private apiMutations: Promise<void> = Promise.resolve();
   store: Store;
@@ -869,6 +872,7 @@ export class Controller extends EventEmitter {
       void this.diagnosis.check();
     });
     this.freeProbe = options.freeProbe ?? probeFreeSource;
+    this.host = options.host ?? currentHost();
     this.accountHealth.enrichExistingEvidence((runId) => this.store.run(runId));
     this.quotaHistory = new QuotaHistory(this.store.db, this.clock);
     this.spendLedger = new SpendLedger(this.store.db, this.clock);
@@ -1423,8 +1427,8 @@ export class Controller extends EventEmitter {
           ...(preset.tier === 'free'
             ? {
                 tier: preset.tier,
-                local: preset.local,
-                mayLog: preset.id === 'custom' ? target.apiMayLog !== false : preset.mayLog,
+                local: freeSourceLocal(target, this.host),
+                mayLog: targetMayLog(target, this.host),
                 baseUrl: target.apiBaseUrl ?? preset.endpoint?.baseUrl,
                 detected: (snapshot?.models.length ?? 0) > 0,
                 modelCount: snapshot?.models.length ?? 0,
@@ -1671,8 +1675,8 @@ export class Controller extends EventEmitter {
   }
   async addFreeSource(presetId: string, key?: string, label?: string, baseUrl?: string, mayLog?: boolean) {
     return this.mutateApiAccount(async () => {
-      const preset = apiPreset(presetId);
-      if (preset?.tier !== 'free') throw new Error('未知免费来源。');
+      const preset = offeredFreePresets(this.host).find((item) => item.id === presetId);
+      if (!preset) throw new Error('未知免费来源。');
       const url = validateFreeBaseUrl(preset.id === 'custom' ? (baseUrl ?? '') : preset.endpoint!.baseUrl);
       if (baseUrl && preset.id !== 'custom' && validateFreeBaseUrl(baseUrl) !== url)
         throw new Error('预设来源的地址不能修改。');
@@ -1704,7 +1708,11 @@ export class Controller extends EventEmitter {
     if (this.closing) return [];
     if (generation !== this.targetGeneration) return this.apiProviders();
     this.freeHealth.probe(target, result);
-    const snapshot = await createPiAdapter({ probe: async () => result, key: () => undefined }).discover({
+    const snapshot = await createPiAdapter({
+      probe: async () => result,
+      key: () => undefined,
+      host: this.host,
+    }).discover({
       ...target,
       enabled: false,
     });
@@ -1724,7 +1732,7 @@ export class Controller extends EventEmitter {
   private detectLocalFreeSources(): Promise<void> {
     if (this.localDetection) return this.localDetection;
     this.localDetection = (async () => {
-      for (const preset of freePresets.filter((p) => p.local)) {
+      for (const preset of offeredFreePresets(this.host).filter((p) => p.local)) {
         if (this.closing) return;
         if (
           this.targets.some((t) => t.apiProvider === preset.id) ||
@@ -2254,6 +2262,7 @@ export class Controller extends EventEmitter {
     if (!adapter) throw new Error('适配器尚未配置');
     const selectedAdapter = isFreePreset(target.apiProvider)
       ? createPiAdapter({
+          host: this.host,
           probe: async (value, key) => {
             const generation = this.targetGeneration;
             const result = await this.freeProbe(value, key);
@@ -2670,6 +2679,7 @@ export class Controller extends EventEmitter {
         commit: compiledCommit,
         arch: process.arch,
         packaged: process.env.COMBORUNNER_PACKAGED === '1',
+        ...(localModelSources(this.host) ? { localModelSources: true } : {}),
       },
       appUpdate: this.appUpdateCheck?.visible(),
       runtimes: measure('runtimes', () => {
@@ -5355,7 +5365,7 @@ export class Controller extends EventEmitter {
     if (parent && parent.projectPath !== project) throw new Error('恢复原生会话时请使用原项目目录；跨项目请新建任务。');
     const effective = { ...input, projectPath: project, ...(parent ? { runtimeId: parent.route.runtimeId } : {}) };
     const protectTextOnly = (target: RuntimeTarget) => {
-      if (!sourceMayLog(target)) return;
+      if (!targetMayLog(target, this.host)) return;
       if (!effective.textOnlyPrompt?.trim() || effective.attachments?.length) throw new Error('privacy-text-only');
       effective.prompt = effective.textOnlyPrompt;
       effective.continuationPrompt = effective.textOnlyPrompt;
@@ -5869,7 +5879,7 @@ export class Controller extends EventEmitter {
       if (abort.signal.aborted) throw abort.signal.reason ?? new Error('cancelled');
       if (isRemovedMagpie(target)) throw new Error(removedMagpieMessage);
       if (
-        sourceMayLog(target) &&
+        targetMayLog(target, this.host) &&
         (!input.textOnly ||
           !run.textOnly ||
           !input.textOnlyPrompt?.trim() ||

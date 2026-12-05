@@ -26,6 +26,7 @@ import {
   apiPresets,
   apiCreditGone,
   freePresets,
+  isLoopbackUrl,
   validateApiConnection,
   validateFreeBaseUrl,
   USD_TO_CNY,
@@ -1869,6 +1870,9 @@ export function AddDialog({
   const supported = (id: string) => accounts?.providers.some((item) => item.id === id && item.supported);
   const chosen = apiPreset(preset)!;
   const customApi = kind === 'api' && preset === 'custom-api';
+  const localSources = props.state.app?.localModelSources === true;
+  // The server counts a loopback address as local here; the stored choice stays the default for other systems.
+  const localAddress = localSources && preset === 'custom' && isLoopbackUrl(baseUrl.trim());
   // Context and output limits are a macOS setting; the server ignores them on other systems.
   const customLimits = customApi && props.state.app.platform === 'darwin';
   const selectedBot = botAgents?.find((agent) => agent.id === bot);
@@ -1918,7 +1922,7 @@ export function AddDialog({
           key: key.trim() || undefined,
           label: label.trim() || undefined,
           baseUrl: url,
-          mayLog: preset === 'custom' ? mayLog : undefined,
+          mayLog: preset === 'custom' && !localAddress ? mayLog : undefined,
         });
         props.notify({
           tone: 'success',
@@ -2134,21 +2138,23 @@ export function AddDialog({
             ) : kind === 'free' ? (
               <>
                 <div className="preset-grid" role="radiogroup" aria-label="免费来源">
-                  {freePresets.map((item) => (
-                    <button
-                      type="button"
-                      key={item.id}
-                      role="radio"
-                      aria-checked={preset === item.id}
-                      className={`route-chip ${preset === item.id ? 'on' : ''}`}
-                      onClick={() => {
-                        setPreset(item.id);
-                        setKey('');
-                      }}
-                    >
-                      {item.label}
-                    </button>
-                  ))}
+                  {freePresets
+                    .filter((item) => !item.macOnly || localSources)
+                    .map((item) => (
+                      <button
+                        type="button"
+                        key={item.id}
+                        role="radio"
+                        aria-checked={preset === item.id}
+                        className={`route-chip ${preset === item.id ? 'on' : ''}`}
+                        onClick={() => {
+                          setPreset(item.id);
+                          setKey('');
+                        }}
+                      >
+                        {item.label}
+                      </button>
+                    ))}
                 </div>
                 {preset === 'custom' && (
                   <>
@@ -2161,12 +2167,18 @@ export function AddDialog({
                         onChange={(event) => setBaseUrl(event.target.value)}
                       />
                     </label>
-                    <label className="field">
-                      <span>
-                        <input type="checkbox" checked={mayLog} onChange={(event) => setMayLog(event.target.checked)} />
-                        可能被记录
-                      </span>
-                    </label>
+                    {!localAddress && (
+                      <label className="field">
+                        <span>
+                          <input
+                            type="checkbox"
+                            checked={mayLog}
+                            onChange={(event) => setMayLog(event.target.checked)}
+                          />
+                          可能被记录
+                        </span>
+                      </label>
+                    )}
                   </>
                 )}
                 {!chosen.local && (
