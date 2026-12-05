@@ -35,6 +35,7 @@ Round 2 decisions approved by the owner on 2026-10-15. These replace the round 1
 | 蜂群 | swarm: 60; swarms: 0 | Swarm | A group of agents working on delegated parts of one task. | hive, colony | KEEP |
 | 模式芯片 | — | Mode chip | The icon next to + in the composer that picks a chat's work mode; Normal shows only the icon. | mode toggle, mode switcher | Approved 2026-11-04 |
 | Mod 作者 | — | Mods author | The work mode that builds and debugs a Mod in a chat, in its own folder. | Mod builder, creator mode | Approved 2026-11-04 |
+| 群聊 | — | Group chat | The work mode where two to six members each answer your message, see each other's replies and hand off with @. | bot group, roundtable, team chat | PROPOSED |
 | 领航 | — | Navigator | The work mode whose read-only lead plans, delegates, reviews and sums up; sub-tasks do the work. | lead, director, manager | Approved 2026-11-04 |
 | 本地构建 | — | Local build | A Mod version built from a Mods author folder on this computer. | dev build, sideload | Approved 2026-11-04 |
 | 例程 | routine: 25; routines: 0 | Routine | A saved recurring task or an external bot routine; qualify the host when needed. | recipe for a scheduled task | KEEP |

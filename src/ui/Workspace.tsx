@@ -161,6 +161,8 @@ import {
   type PendingComposerSend,
 } from './composer-session';
 import { composerEfforts, EffortSlider, ModeChip, ModeMenu, SchedulePanel } from './ComposerControls';
+import { GroupMembersPopover, groupDraftAudience, groupMembersLabel, groupTurnMember, shownMember } from './GroupChat';
+import { groupMemberKey } from '../shared/group-chat';
 import type { WorkMode } from '../shared/work-modes';
 import { QuestionCard, openQuestion } from './QuestionCard';
 import { ModApprovalCard } from './ModApprovalCard';
@@ -2436,6 +2438,19 @@ export function ConversationWorkspace({
   const [navigatorRouteOpen, setNavigatorRouteOpen] = useState(false);
   const navigatorRouteRef = useRef<HTMLDivElement>(null);
   useDismiss(navigatorRouteOpen, navigatorRouteRef, () => setNavigatorRouteOpen(false));
+  const groupMode = conversation?.workMode === 'group';
+  const [groupMembersOpen, setGroupMembersOpen] = useState(false);
+  const groupMembersRef = useRef<HTMLDivElement>(null);
+  useDismiss(groupMembersOpen, groupMembersRef, () => setGroupMembersOpen(false));
+  const saveGroupChat = (group: unknown) => {
+    if (!conversation) return;
+    void api(`/api/conversations/${conversation.id}/group-chat`, { group }, 'PATCH')
+      .then(() => {
+        setGroupMembersOpen(false);
+        return reload();
+      })
+      .catch((error) => notify({ tone: 'error', message: errorText(error) }));
+  };
   const saveNavigatorRoute = (route: NavigatorRoute | null) => {
     if (!conversation) return;
     void api(`/api/conversations/${conversation.id}`, { navigatorRoute: route }, 'PATCH')
@@ -2469,6 +2484,8 @@ export function ConversationWorkspace({
         const id = conversation?.id ?? (await ensureMediaConversation());
         await api(`/api/conversations/${id}`, { workMode: next }, 'PATCH');
         await reload();
+        // A new group has nobody in it yet: pick the members right away.
+        if (next === 'group' && !conversation?.groupChat) setGroupMembersOpen(true);
       } catch (error) {
         notify({ tone: 'error', message: errorText(error) });
       } finally {
@@ -2628,9 +2645,21 @@ export function ConversationWorkspace({
     if (mentionQuery) setServerEnrollment({ server, at: mentionQuery, scope });
     setMentionQuery(undefined);
   };
-  const mentionChoices = useMemo(
+  const allMentionChoices = useMemo(
     () => mentionChoicesFor(agentPresets, availableCoreTargets(state.targets), externalAgents, devices, state.targets),
     [agentPresets, state.targets, externalAgents, devices],
+  );
+  // A group chat calls only its own members.
+  const groupMemberKeys = useMemo(
+    () => (groupMode ? new Set(conversation?.groupChat?.members.map(groupMemberKey) ?? []) : undefined),
+    [groupMode, conversation?.groupChat],
+  );
+  const mentionChoices = useMemo(
+    () =>
+      groupMemberKeys
+        ? allMentionChoices.filter((item) => groupMemberKeys.has(groupMemberKey(item)))
+        : allMentionChoices,
+    [allMentionChoices, groupMemberKeys],
   );
   // Everyone this message calls, in the order they were picked; the list marks them instead of offering them again.
   const called = useMemo(() => draft.called ?? [], [draft.called]);
@@ -3592,7 +3621,14 @@ export function ConversationWorkspace({
         : composerMessageSchedule(deadline, notBefore, priority, preferExpiringQuota);
       // One called answers the message itself, as always; several make it one coordinated task (participants).
       const calledNow = snapshot.called ?? [];
-      const { agentPresetId: calledRole, runtimeId: calledRuntime, ...outside } = calledFields(calledNow);
+      // In a group chat the called members are who answers; the server checks them against the group.
+      const groupCalled =
+        conversation?.workMode === 'group' ? { groupMentions: calledNow.map(groupMemberKey) } : undefined;
+      const {
+        agentPresetId: calledRole,
+        runtimeId: calledRuntime,
+        ...outside
+      } = groupCalled ? {} : calledFields(calledNow);
       const planFirst =
         snapshot.planFirst &&
         !conversation?.swarm &&
@@ -3631,6 +3667,7 @@ export function ConversationWorkspace({
             ...(model && !calledRuntime && !snapshot.freeChain ? { model } : {}),
             ...(effort && !calledRuntime && !snapshot.freeChain ? { effort } : {}),
             ...(mode !== 'chat' && verification.trim() ? { verificationCommand: verification.trim() } : {}),
+            ...(groupCalled?.groupMentions.length ? groupCalled : {}),
           };
       for (const item of calledNow) recordMentionUse(item);
       let target = conversation ?? draft.createdConversation;
@@ -4895,6 +4932,19 @@ export function ConversationWorkspace({
                   route={navigatorRouteLabel(state, conversation?.navigatorRoute)}
                   folder={modFolder && <span translate="no">{modFolder}</span>}
                   onChangeFolder={changeModFolder}
+                  members={
+                    groupMembersLabel(conversation?.groupChat) && (
+                      <span translate="no">{groupMembersLabel(conversation?.groupChat)}</span>
+                    )
+                  }
+                  onChooseMembers={
+                    conversation
+                      ? () => {
+                          setModeOpen(false);
+                          setGroupMembersOpen(true);
+                        }
+                      : undefined
+                  }
                   onChooseRoute={
                     conversation
                       ? () => {
@@ -4903,6 +4953,14 @@ export function ConversationWorkspace({
                         }
                       : undefined
                   }
+                />
+              )}
+              {groupMembersOpen && modeChip && conversation && groupMode && (
+                <GroupMembersPopover
+                  choices={allMentionChoices}
+                  group={conversation.groupChat}
+                  onSave={saveGroupChat}
+                  popoverRef={groupMembersRef}
                 />
               )}
               {navigatorRouteOpen && modeChip && conversation?.workMode === 'navigator' && (
@@ -5625,18 +5683,38 @@ export function ConversationWorkspace({
                         detail={
                           conversation?.workMode === 'navigator'
                             ? navigatorRouteLabel(state, conversation.navigatorRoute)
-                            : undefined
+                            : groupMode && conversation?.groupChat
+                              ? withNames('{0} 位成员', [String(conversation.groupChat.members.length)])
+                              : undefined
                         }
                       />
                     )}
+                    {groupMode &&
+                      (() => {
+                        const audience = groupDraftAudience(conversation?.groupChat, called, content);
+                        return (
+                          <span
+                            className={`composer-tag group-audience${audience.blocked ? ' blocked' : ''}`}
+                            role="status"
+                            translate="no"
+                            title={translateInterfaceText(
+                              '没有 @ 成员时按模式菜单里的设置；成员回复里 @ 别人会请它接着做',
+                            )}
+                          >
+                            {audience.text}
+                          </span>
+                        );
+                      })()}
                     {called.map((item) => (
                       <span
                         key={participantKey(item)}
                         className={`composer-tag mention${calledDevice && item.kind === 'device' ? ' device-folder-tag' : ''}`}
                         title={
-                          called.length > 1
-                            ? '这一条交给几位分工完成：按你写的谁做什么来分'
-                            : '后续消息继续交给它，点 × 取消'
+                          groupMode
+                            ? '这一条只发给被 @ 的成员，各自回答'
+                            : called.length > 1
+                              ? '这一条交给几位分工完成：按你写的谁做什么来分'
+                              : '后续消息继续交给它，点 × 取消'
                         }
                       >
                         <span translate="no">@{shownMentionName(item)}</span>
@@ -6224,6 +6302,72 @@ export const ConversationHistory = memo(function ConversationHistory({
           <time dateTime={row.stage.at}>{dateLabel(row.stage.at, true)}</time>
         </div>
       );
+    // A group chat message: each member's reply is shown as said, in the order they were asked.
+    if (row.kind === 'delegation-group' && row.parent?.input.group && !row.parent.delegation) {
+      const root = row.parent;
+      return (
+        <div key={`group:${row.id}`} className="group-turns">
+          {row.children.map(({ workflow, messages: childMessages, historical }) => {
+            const member = groupTurnMember(root, workflow.delegation?.groupTurn?.member);
+            const from = groupTurnMember(root, workflow.delegation?.groupTurn?.from);
+            const name = member ? shownMember(member) : shownAgentLabel(workflow.delegation!.agent ?? { label: '' });
+            const replies = childMessages
+              .filter((message) => message.role === 'assistant')
+              .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+            const ended = ['completed', 'failed', 'blocked', 'cancelled', 'interrupted'].includes(workflow.status);
+            return (
+              <div key={workflow.id} className="group-turn">
+                {from && (
+                  <p className="group-handoff-line" translate="no">
+                    {withNames('{0} 请 {1} 接着做', [shownMember(from), name])}
+                  </p>
+                )}
+                {replies.map((message) => (
+                  <DelegatedMessage
+                    key={message.id}
+                    message={message}
+                    workflow={workflow}
+                    caller={root}
+                    state={state}
+                    pinned={pinnedIds?.has(message.id)}
+                    onPinMessage={onPinMessage}
+                    pinBusy={pinBusy}
+                    onQuoteMessage={onQuoteMessage}
+                    notify={notify}
+                    api={api}
+                    onConversation={onConversation}
+                  />
+                ))}
+                {!replies.length && (
+                  <p className={`group-turn-status${ended ? ' ended' : ''}`} translate="no">
+                    {ended
+                      ? withNames('{0} 没有完成：{1}', [name, workflow.error ?? ''])
+                      : withNames('{0} 正在回答…', [name])}
+                  </p>
+                )}
+                {!workflow.deletedAt && !historical && (
+                  <details className="delegation-execution-details">
+                    <summary>执行详情</summary>
+                    <WorkflowTrace
+                      workflow={workflow}
+                      state={state}
+                      api={api}
+                      notify={notify}
+                      onInspect={onInspect}
+                      onTrace={onTrace ? () => onTrace(workflow) : undefined}
+                      stage={row.stage}
+                      onJumpMessage={onJumpMessage}
+                      sourceMessageIds={sourceMessageIds}
+                      hasSystemNotice={noticeWorkflows.has(workflow.id)}
+                    />
+                  </details>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      );
+    }
     if (row.kind === 'delegation-group') {
       return (
         <div key={`delegations:${row.id}`} className="delegation-group-list">
@@ -6509,7 +6653,12 @@ function delegatedParties(
 ) {
   const delegation = workflow.delegation!;
   const callerLabel = delegation.agent?.caller ?? executorOf(caller, state);
-  const from = callerLabel ? shownName(callerLabel) : translateInterfaceText('主任务');
+  // A group member answers the group, whoever handed it the turn (that is shown above its reply).
+  const from = delegation.groupTurn
+    ? translateInterfaceText('群聊')
+    : callerLabel
+      ? shownName(callerLabel)
+      : translateInterfaceText('主任务');
   const account =
     (message?.role === 'assistant' ? message.replyIdentity?.runs.at(-1)?.accountLabel : undefined) ??
     (workflow.runIds.length ? executorOf(workflow, state) : undefined);
@@ -6580,7 +6729,7 @@ function DelegatedMessage({
         name={result ? to : from}
         identity={speakerIdentity}
         to={result ? from : to}
-        kind={result ? participantKind(message) : `子任务 · ${role}`}
+        kind={result ? (delegation.groupTurn ? '群聊成员' : participantKind(message)) : `子任务 · ${role}`}
         at={message.createdAt}
       ></ParticipantHeading>
       <div className="delegated-body">
