@@ -6,7 +6,7 @@ import { basename, join, sep } from 'node:path';
 import { AgentBridge } from '../src/server/agent-bridge.ts';
 import { claudeAdapter } from '../src/server/adapters/claude.ts';
 import { codexAdapter } from '../src/server/adapters/codex.ts';
-import { piAdapter } from '../src/server/adapters/pi.ts';
+import { piAdapter, piToolArguments } from '../src/server/adapters/pi.ts';
 import { Controller } from '../src/server/controller.ts';
 import { ConversationActions } from '../src/server/conversation-actions.ts';
 import { extensions } from '../src/server/extensions.ts';
@@ -561,3 +561,44 @@ for (const platform of ['win32', 'linux'] as const)
     actions.setWorkMode(synced.id, null);
     assert.equal((await f.settled((await f.workspace.send(synced.id, message)).workflow.id)).status, 'completed');
   });
+
+test('a writable Hybrid chat lets the local model edit files but never run commands', async (t) => {
+  const f = fixture(t);
+  const { conversation } = await f.chat();
+  const actions = new ConversationActions(f.workspace);
+  actions.setHybridRoute(conversation.id, route);
+  actions.setWorkMode(conversation.id, 'hybrid');
+  let asked: { isError?: boolean; content: { text: string }[] } | undefined;
+  t.mock.method(claudeAdapter, 'execute', async (ctx: ExecuteContext) => {
+    asked = await f.tool(ctx, 'tools/call', {
+      name: 'ask_local',
+      arguments: { task: 'Fix the typo in notes.md.', write: true },
+    });
+    return { output: 'Done.' };
+  });
+  const local: ExecuteContext[] = [];
+  t.mock.method(piAdapter, 'execute', async (ctx: ExecuteContext) => {
+    local.push(ctx);
+    return { output: 'Fixed the typo in notes.md.' };
+  });
+  const flow = await f.settled(
+    (await f.workspace.send(conversation.id, { ...message, mode: 'build', permissionMode: 'workspace-write' })).workflow
+      .id,
+  );
+  assert.equal(flow.status, 'completed', done(flow));
+  assert.notEqual(asked?.isError, true, asked ? text(asked) : 'ask_local was not called');
+  assert.equal(local.length, 1);
+  assert.equal(local[0]!.input.permissionMode, 'workspace-write');
+  assert.equal(local[0]!.input.prohibitCommands, true);
+  const tools = piToolArguments({
+    toolless: false,
+    hybridCloud: false,
+    writable: true,
+    factCheck: false,
+    prohibitCommands: local[0]!.input.prohibitCommands === true,
+    hostTools: [],
+  });
+  const list = tools[tools.indexOf('--tools') + 1]!.split(',');
+  assert.ok(list.includes('edit') && list.includes('write'));
+  assert.ok(!list.includes('bash') && !list.includes('powershell'));
+});

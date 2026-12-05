@@ -41,7 +41,7 @@ The host enforces this, not the prompt.
 - **No attachments.** Files and pictures you attach aren't sent. The cloud model gets their names and paths (masked like everything else) and asks the local model to read them.
 - **No other route.** The turn runs only on the cloud card you picked. Account relays, fallbacks, reviewers, image generation, other devices and `@@` participants are off in a Hybrid chat. Sub-tasks run only on the local card.
 
-The local model gets the project folder, PugPort's file readers and nothing that reaches the network through PugPort: no web search, no delegation, no connectors. Its usual file tools still apply, and with write access in a trusted project it can run commands as any Pi card can.
+The local model gets the project folder, PugPort's file readers and nothing that reaches the network through PugPort: no web search, no delegation, no connectors. It reads with Pi's file tools and, when the chat is writable and the cloud model asks for `write`, edits with them. It never gets commands (no shell, even in a trusted project), because a command could send the real values off the computer.
 
 ## Privacy gate settings
 

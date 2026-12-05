@@ -4435,6 +4435,8 @@ ${(report || '尚无最终结果，请先检查实际项目状态。').slice(-12
           ? options.acceptance.command
           : undefined,
       schedule: undefined,
+      // The local side of Hybrid reads the real values; with no commands it has no way to send them off the computer.
+      ...(options.hybridLocal ? { prohibitCommands: true } : {}),
     };
     const recoveryContext = this.assertDelegationRecovery(parent, agent, task, input, scope);
     return { parent, agent, task, options, input, scope, routed, preset, write, recoveryContext };
