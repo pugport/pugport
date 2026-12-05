@@ -7,6 +7,7 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 // @ts-expect-error Standalone diagnostic script has no TypeScript declaration.
 import { inspectEnvironment } from '../scripts/doctor.mjs';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 const artifacts = [
   'dist/server/main.js',
   'dist/server/bootstrap.js',
@@ -16,7 +17,7 @@ const artifacts = [
 ];
 function fixture(t: { after: (fn: () => void) => void }) {
   const root = mkdtempSync(join(tmpdir(), 'pugport-doctor-'));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmSync(root, removeTreeOptions));
   const put = (file: string, content = 'synthetic') => {
     mkdirSync(dirname(join(root, file)), { recursive: true });
     writeFileSync(join(root, file), content);

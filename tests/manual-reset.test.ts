@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve, sep } from 'node:path';
 import { Store } from '../src/server/store.ts';
 import { ManualResetNotes, manualResetInput } from '../src/server/manual-reset.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 test('local annotations persist, remain runtime-scoped, and can be edited or removed without changing quota config', () => {
   const dir = mkdtempSync(join(tmpdir(), 'combo-manual-test-'));
   let store = new Store(dir);
@@ -33,7 +34,7 @@ test('local annotations persist, remain runtime-scoped, and can be edited or rem
   } finally {
     store.close();
     assert.ok(resolve(dir).startsWith(resolve(tmpdir()) + sep));
-    rmSync(dir, { recursive: true, force: true });
+    rmSync(dir, removeTreeOptions);
   }
 });
 test('cloud amounts and date precision are validated without inventing missing quantities', () => {

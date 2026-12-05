@@ -14,6 +14,7 @@ import {
   collectReturnFiles,
   downloadsFolder,
   fileBatchCheck,
+  nodeReceivedFolder,
   openRecordedFile,
   receiveFile,
   stripSendFileLines,
@@ -553,7 +554,11 @@ test('raw authenticated upload bypasses JSON parser, sanitizes paths and gives r
 });
 
 test('non-transfer deadline remains, while a slow steady transfer outlives that deadline', async (t) => {
-  const peer = await paired(t, { requestTimeoutMs: 60, transferIdleMs: 80 });
+  // Only the ordinary request deadline is short: the transfer's own deadlines keep their defaults, so a slow runner
+  // cannot cut the upload off before it shows it outlived the request deadline. The idle clock that each chunk
+  // resets is checked on a controlled clock in its own test below.
+  const requestTimeoutMs = 60;
+  const peer = await paired(t, { requestTimeoutMs });
   const created = await (
     await fetch(`${peer.url}/peer/v1/tasks`, {
       method: 'POST',
@@ -568,6 +573,7 @@ test('non-transfer deadline remains, while a slow steady transfer outlives that 
       yield Buffer.from('a');
     }
   }
+  const started = performance.now();
   const reply = await fetch(`${peer.url}/peer/v1/files?name=steady.txt&size=5&requestId=steady-0`, {
     method: 'PUT',
     headers: { ...peer.headers, 'content-type': 'application/octet-stream' },
@@ -575,7 +581,158 @@ test('non-transfer deadline remains, while a slow steady transfer outlives that 
     duplex: 'half',
   } as RequestInit);
   assert.equal(reply.status, 200);
+  assert.ok(performance.now() - started > requestTimeoutMs, 'the upload ran past the ordinary request deadline');
   assert.equal((await stat((await reply.json()).path)).size, 5);
+});
+
+test('each chunk resets the idle deadline, and the total deadline still ends a steady transfer', async (t) => {
+  const { transferDeadline } = await import('../src/server/node/peer-files.ts');
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const reasons: string[] = [];
+  const steady = transferDeadline((reason) => reasons.push(reason), 80, 90);
+  for (let n = 0; n < 3; n++) {
+    t.mock.timers.tick(25);
+    steady.touch();
+  }
+  assert.deepEqual([...reasons], [], 'chunks 25 ms apart never trip an 80 ms idle deadline');
+  t.mock.timers.tick(15);
+  assert.deepEqual([...reasons], ['total'], 'a steady transfer still meets its 90 ms total deadline');
+  steady.close();
+
+  const stalled = transferDeadline((reason) => reasons.push(reason), 80, 10_000);
+  for (let n = 0; n < 10; n++) {
+    t.mock.timers.tick(79);
+    stalled.touch();
+  }
+  assert.deepEqual([...reasons], ['total'], 'chunks each inside the idle window outlive many idle windows');
+  t.mock.timers.tick(80);
+  assert.deepEqual([...reasons], ['total', 'idle']);
+  stalled.close();
+  t.mock.timers.tick(20_000);
+  assert.deepEqual([...reasons], ['total', 'idle'], 'a closed deadline never fires');
+});
+
+test('the upload route resets its idle deadline on every chunk the peer sends', async (t) => {
+  // Only the idle deadline is short; the total one never fires here. Five chunks each arrive 79 ms of controlled clock
+  // after the last, 316 ms in all: the upload survives only if the route resets the 80 ms idle clock per chunk.
+  const peer = await paired(t, { transferIdleMs: 80, transferMaxMs: 3_600_000 });
+  const received = nodeReceivedFolder('Desk');
+  const partNames = async () =>
+    (await readdir(received).catch(() => [] as string[])).filter((name) => /^\.pugport-.+\.part$/.test(name));
+  const before = new Set(await partNames());
+  const chunks = 5;
+  const sendNext: Array<() => void> = [];
+  const nextChunk = Array.from(
+    { length: chunks },
+    () =>
+      new Promise<void>((resolve) => {
+        sendNext.push(resolve);
+      }),
+  );
+  async function* paced() {
+    for (let n = 0; n < chunks; n++) {
+      await nextChunk[n];
+      yield Buffer.from('a');
+    }
+  }
+  // The route starts its deadlines on this clock, so only the ticks below move them.
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let settled = false;
+  const reply = fetch(`${peer.url}/peer/v1/files?name=paced.txt&size=${chunks}&requestId=paced-0`, {
+    method: 'PUT',
+    headers: { ...peer.headers, 'content-type': 'application/octet-stream' },
+    body: paced() as unknown as BodyInit,
+    duplex: 'half',
+  } as RequestInit).finally(() => {
+    settled = true;
+  });
+  reply.catch(() => {});
+  const partSize = async () => {
+    const part = (await partNames()).find((name) => !before.has(name));
+    return part ? ((await stat(join(received, part)).catch(() => undefined))?.size ?? 0) : 0;
+  };
+  const started = performance.now();
+  for (let n = 1; n <= chunks; n++) {
+    sendNext[n - 1]!();
+    // Wait (on the real clock) until the node has written chunk n, so the route has seen it before time moves on.
+    while ((await partSize()) < n) {
+      assert.ok(!settled, `the upload was still open when chunk ${n} was sent`);
+      assert.ok(performance.now() - started < 30_000, `chunk ${n} reached the node`);
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    if (n < chunks) t.mock.timers.tick(79);
+  }
+  const response = await reply;
+  assert.equal(response.status, 200);
+  assert.equal(await readFile((await response.json()).path, 'utf8'), 'a'.repeat(chunks));
+});
+
+test('a fully received upload is not failed by its transfer deadline while the file is saved', async (t) => {
+  const peer = await paired(t, { transferIdleMs: 80, transferMaxMs: 90 });
+  const realRename = promises.rename;
+  let renaming!: () => void;
+  const renameStarted = new Promise<void>((resolve) => {
+    renaming = resolve;
+  });
+  let finishRename!: () => void;
+  const renameGate = new Promise<void>((resolve) => {
+    finishRename = resolve;
+  });
+  t.mock.method(promises, 'rename', async (...args: Parameters<typeof promises.rename>) => {
+    renaming();
+    await renameGate;
+    return realRename(...args);
+  });
+  syncBuiltinESMExports();
+  t.after(() => {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  });
+  // The route starts its deadlines on this clock, so they fire exactly when the test says.
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const reply = fetch(`${peer.url}/peer/v1/files?name=saved.txt&size=5&requestId=saved-0`, {
+    method: 'PUT',
+    headers: { ...peer.headers, 'content-type': 'application/octet-stream' },
+    body: 'saved',
+  });
+  await renameStarted;
+  t.mock.timers.tick(1_000);
+  finishRename();
+  const response = await reply;
+  assert.equal(response.status, 200);
+  assert.equal(await readFile((await response.json()).path, 'utf8'), 'saved');
+});
+
+test('an abort during the final rename fails the receive, and one after delivery keeps the file', async (t) => {
+  const folder = temporaryFolder(t, 'peer-files-late-abort-');
+  const { rename: realRename, unlink: realUnlink } = promises;
+  t.after(() => {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  });
+  const duringRename = new AbortController();
+  t.mock.method(promises, 'rename', async (...args: Parameters<typeof promises.rename>) => {
+    await realRename(...args);
+    duringRename.abort(new Error('synthetic abort during rename'));
+  });
+  syncBuiltinESMExports();
+  await assert.rejects(
+    receiveFile(bytes('late'), 4, folder, 'late.txt', undefined, duringRename.signal),
+    /synthetic abort during rename/,
+  );
+  assert.deepEqual(await readdir(folder), [], 'no path is handed back for a file the cleanup removes');
+
+  t.mock.restoreAll();
+  const afterDelivery = new AbortController();
+  // The cleanup of the already renamed .part file is the first unlink after the rename succeeds.
+  t.mock.method(promises, 'unlink', async (...args: Parameters<typeof promises.unlink>) => {
+    afterDelivery.abort(new Error('synthetic abort after delivery'));
+    return realUnlink(...args);
+  });
+  syncBuiltinESMExports();
+  const kept = await receiveFile(bytes('kept'), 4, folder, 'kept.txt', undefined, afterDelivery.signal);
+  assert.ok(afterDelivery.signal.aborted);
+  assert.equal(await readFile(kept, 'utf8'), 'kept', 'a returned path still names the received file');
 });
 
 test('download route enforces task ownership and refuses file replacement after validation', async (t) => {
@@ -627,12 +784,18 @@ test('peer uploads enforce batch and per-peer quotas, concurrency caps, total de
   const gate = new Promise<void>((resolve) => {
     releaseFirst = resolve;
   });
+  let firstReading!: () => void;
+  const firstReserved = new Promise<void>((resolve) => {
+    firstReading = resolve;
+  });
   async function* held(text: string) {
+    // receiveFile asks for bytes only after it has reserved their space, so this is the moment to compete.
+    firstReading();
     yield Buffer.from(text);
     await gate;
   }
   const firstReceive = receiveFile(held('a'.repeat(80)), 80, folder, 'first.txt', available);
-  await new Promise((resolve) => setTimeout(resolve, 25));
+  await firstReserved;
   await assert.rejects(
     receiveFile(bytes('b'.repeat(80)), 80, folder, 'second.txt', available),
     /可用空间不足/,
@@ -643,19 +806,29 @@ test('peer uploads enforce batch and per-peer quotas, concurrency caps, total de
 
   const abortFolder = temporaryFolder(t, 'peer-files-abort-');
   const controller = new AbortController();
+  let partWritten!: () => void;
+  const written = new Promise<void>((resolve) => {
+    partWritten = resolve;
+  });
   async function* stalled() {
     yield Buffer.from('part');
+    // Asked for more: the first chunk is already in the .part file.
+    partWritten();
     await new Promise(() => {});
   }
   const abortedReceive = receiveFile(stalled(), 10, abortFolder, 'aborted.txt', undefined, controller.signal);
-  await new Promise((resolve) => setTimeout(resolve, 25));
+  await written;
+  assert.equal(
+    (await readdir(abortFolder)).filter((name) => name.endsWith('.part')).length,
+    1,
+    'the receive had a .part file to clean up',
+  );
   controller.abort(new Error('synthetic abort'));
   await assert.rejects(abortedReceive, /synthetic abort/);
   assert.deepEqual(await readdir(abortFolder), [], 'aborted receive cleans up its .part file');
 
+  // Quotas only: no short transfer deadline here, or a slow runner times out uploads these checks expect to pass.
   const peer = await paired(t, {
-    transferIdleMs: 80,
-    transferMaxMs: 90,
     maxConcurrentTransfersPerPeer: 2,
     maxUploadFilesPerPeer: 20,
     maxUploadBytesPerPeer: 50,
@@ -680,12 +853,8 @@ test('peer uploads enforce batch and per-peer quotas, concurrency caps, total de
   const overPeerCount = await upload('extra-4', 'a', 1);
   assert.equal(overPeerCount.status, 429);
 
-  // Generous time limits here: this part checks the concurrency cap, and a slow runner must not hit a deadline first.
-  const peer2 = await paired(t, {
-    transferIdleMs: 2_000,
-    transferMaxMs: 5_000,
-    maxConcurrentTransfersPerPeer: 2,
-  });
+  // The concurrency cap on its own peer with the default transfer deadlines: a slow runner must not hit one first.
+  const peer2 = await paired(t, { maxConcurrentTransfersPerPeer: 2 });
   let releaseHold!: () => void;
   const hold = new Promise<void>((resolve) => {
     releaseHold = resolve;
@@ -705,7 +874,15 @@ test('peer uploads enforce batch and per-peer quotas, concurrency caps, total de
     } as RequestInit);
   const inFlight1 = putSlow('c-1');
   const inFlight2 = putSlow('c-2');
-  await new Promise((resolve) => setTimeout(resolve, 30));
+  // Wait until the node holds both uploads (each has its .part file only after it was counted), not a fixed time
+  // a busy runner may need more than.
+  const received = nodeReceivedFolder('Desk');
+  const partFiles = async () =>
+    (await readdir(received).catch(() => [] as string[])).filter((name) => /^\.pugport-.+\.part$/.test(name)).length;
+  for (const started = Date.now(); (await partFiles()) < 2;) {
+    assert.ok(Date.now() - started < 30_000, 'both concurrent uploads reached the node');
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
   const thirdConcurrent = await fetch(`${peer2.url}/peer/v1/files?name=concurrent.txt&size=1&requestId=c-3`, {
     method: 'PUT',
     headers: { ...peer2.headers, 'content-type': 'application/octet-stream' },
@@ -716,15 +893,17 @@ test('peer uploads enforce batch and per-peer quotas, concurrency caps, total de
   assert.equal((await inFlight1).status, 200);
   assert.equal((await inFlight2).status, 200);
 
+  // The upload is still unfinished when any deadline can fire (it never reaches its declared size), so however slow
+  // the runner, only the node cutting it off settles it; were the deadline missing, the short body would get a 400.
   async function* endlessSteady() {
-    for (let n = 0; n < 10; n++) {
+    for (let n = 0; n < 400; n++) {
       await new Promise((resolve) => setTimeout(resolve, 25));
       yield Buffer.from('a');
     }
   }
   const peer3 = await paired(t, { transferIdleMs: 80, transferMaxMs: 90 });
   await assert.rejects(
-    fetch(`${peer3.url}/peer/v1/files?name=deadline.txt&size=10&requestId=deadline-1`, {
+    fetch(`${peer3.url}/peer/v1/files?name=deadline.txt&size=1000&requestId=deadline-1`, {
       method: 'PUT',
       headers: { ...peer3.headers, 'content-type': 'application/octet-stream' },
       body: endlessSteady() as unknown as BodyInit,

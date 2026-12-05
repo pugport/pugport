@@ -1,4 +1,4 @@
-import type { Workflow } from '../shared/types.ts';
+import type { Delegation, Workflow } from '../shared/types.ts';
 import { usageMetricKeys, type TaskCost, type UsageMeasures, type UsageRun } from '../shared/usage.ts';
 
 /*
@@ -8,7 +8,10 @@ import { usageMetricKeys, type TaskCost, type UsageMeasures, type UsageRun } fro
  */
 
 /** The task a workflow belongs to: up through the subtask's caller and the fix's original, to the first message. */
-function rootOf(workflow: Workflow, byId: Map<string, Workflow>): Workflow {
+export function rootOf<T extends Pick<Workflow, 'parentWorkflowId'> & { delegation?: Pick<Delegation, 'parentId'> }>(
+  workflow: T,
+  byId: Map<string, T>,
+): T {
   let current = workflow;
   for (let depth = 0; depth < 50; depth++) {
     const up = current.delegation?.parentId ?? current.parentWorkflowId;

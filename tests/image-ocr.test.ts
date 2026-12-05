@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync }
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import sharp from 'sharp';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 // Uses the real picture and text models when they are set up (npm run setup:image-search); CPU only, so the
 // result does not depend on the graphics card.
@@ -23,7 +24,7 @@ if (models)
 process.env.COMBORUNNER_IMAGE_INDEX_DIR = join(scratch, 'index');
 process.env.COMBORUNNER_IMAGE_BACKGROUND = '0';
 process.env.COMBORUNNER_IMAGE_GPU = '0';
-test.after(() => rmSync(scratch, { recursive: true, force: true }));
+test.after(() => rmSync(scratch, removeTreeOptions));
 
 /** A screenshot-like picture: dark text lines on a light page. */
 async function screenshot(path: string, lines: string[]) {

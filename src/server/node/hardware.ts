@@ -1,6 +1,6 @@
 import * as os from 'node:os';
 import { readFile, statfs } from 'node:fs/promises';
-import { execFile } from 'node:child_process';
+import { uncheckedExecFile as execFile } from '../platform/test-process.ts';
 import { promisify } from 'node:util';
 import { readHardware as platformHardware } from '../platform/hardware.ts';
 import { availableMemory } from '../platform/system-stats.ts';

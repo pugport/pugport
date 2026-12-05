@@ -21,6 +21,7 @@ import type {
   Settings,
   Workflow,
 } from '../src/shared/types.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 function task(id: string, parentId?: string, overrides: Partial<Workflow> = {}): Workflow {
   return {
@@ -341,7 +342,7 @@ test('original root archive retains continuation runs, new descendants, original
     archive.close();
     assert.ok(resolve(directory).startsWith(realpathSync.native(tmpdir()) + sep));
     assert.ok(basename(directory).startsWith('pug-swarm-archive-'));
-    rmSync(directory, { recursive: true, force: true });
+    rmSync(directory, removeTreeOptions);
   });
   const f = fixture(t, [original, continued, child], archive.db);
   const savedRuns = [original, continued, child].map(
@@ -854,7 +855,7 @@ test('real Controller onCreated acknowledges the dispatched mailbox before the m
     assert.ok(
       absolute.startsWith(realpathSync.native(tmpdir()) + sep) && basename(absolute).startsWith('swarm-created-test-'),
     );
-    rmSync(absolute, { recursive: true, force: true });
+    rmSync(absolute, removeTreeOptions);
   });
   await workspace.sendSwarmMessage(root.id, 'A durable user supplement');
   let executed = false;

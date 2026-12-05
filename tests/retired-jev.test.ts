@@ -6,6 +6,7 @@ import { basename, dirname, join, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { fork } from '../src/server/platform/test-process.ts';
 import { Store } from '../src/server/store.ts';
+import { nativeCliProviders } from '../src/shared/provider-registry.ts';
 import type { AppState, Settings } from '../src/shared/types.ts';
 
 test(
@@ -36,6 +37,8 @@ test(
         enabled: false,
       })),
     );
+    // A native CLI PugPort supports later must not add a factory card this fixture did not plan for.
+    seed.setConfig('nativeCliFactoryMigration', { providers: nativeCliProviders });
     seed.close();
     const entry = join(directory, 'retired-jev.mjs');
     writeFileSync(

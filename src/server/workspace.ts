@@ -1,4 +1,5 @@
 import { StartupMaintenance } from './startup-maintenance.ts';
+import { sharedUseInput } from '../shared/provider-terms.ts';
 import {
   snapshotRepository,
   landDeviceBranch,
@@ -151,6 +152,8 @@ import {
   resolveLaneBase,
   assertLaneBranchAvailable,
 } from './managed-worktrees.ts';
+import { deliveryQualityNote } from './delivery-signals.ts';
+import type { ManagedWorktreeDelivery } from '../shared/managed-worktrees.ts';
 import { ConversationModes } from './conversation-modes.ts';
 import { ModRuns, runHiddenModel } from './mod-runs.ts';
 import { PinSummaryJob, type PinSummaryCandidate, type PinSummaryRef } from './pin-summaries.ts';
@@ -4013,6 +4016,7 @@ ${(report || '尚无最终结果，请先检查实际项目状态。').slice(-12
       permissionMode: readOnly ? 'read-only' : 'workspace-write',
       permissionOrigin: {
         ...parent.input.permissionOrigin,
+        ...(sharedUseInput(parent.input) ? { shared: true as const } : {}),
         mode: readOnly ? 'read-only' : 'workspace-write',
         source:
           parent.input.permissionMode === 'read-only'
@@ -4384,6 +4388,7 @@ ${(report || '尚无最终结果，请先检查实际项目状态。').slice(-12
       permissionMode: write ? 'workspace-write' : 'read-only',
       permissionOrigin: {
         ...parent.input.permissionOrigin,
+        ...(sharedUseInput(parent.input) ? { shared: true as const } : {}),
         ...(device ? { note: deviceReason } : {}),
         mode: write ? 'workspace-write' : 'read-only',
         source: device
@@ -5443,6 +5448,7 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
       this.scopeAbort.signal,
       ...(this.active.get(parent.id) ? [this.active.get(parent.id)!.abort.signal] : []),
     ]);
+    let delivery: ManagedWorktreeDelivery | undefined;
     try {
       await this.controller.deliverProject(parentDirectory, this.physicalLeaseOwner(parent), async () => {
         signal.throwIfAborted();
@@ -5459,12 +5465,13 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
           currentChild.deletedAt
         )
           throw new Error('交付前权限或任务状态已变化，工作目录已保留。');
-        await this.managedWorktrees.apply(
+        delivery = await this.managedWorktrees.apply(
           workflow!.executionWorkspaceId!,
           { parentDirectory, scope: workflow!.delegation?.scope },
           signal,
         );
       });
+      this.recordDeliveryQuality(workflow, delivery);
       const recovered = await this.managedWorktrees.inspect(workflow.executionWorkspaceId!);
       workflow = this.store.get<Workflow>('workflow', id) ?? workflow;
       if (recovered) workflow.executionWorkspace = recovered;
@@ -5481,6 +5488,21 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
       if (recovered) workflow.executionWorkspace = recovered;
       if (this.controller.writerExecuting(parentDirectory) && !signal.aborted) this.pendingWorkspaceDeliveries.add(id);
       return refuse(error instanceof Error ? error.message : '文件尚未交付，子任务目录已保留。');
+    }
+  }
+  /** Audit only: once files are applied, a failure here must not turn the delivery into a refusal. */
+  private recordDeliveryQuality(workflow: Workflow, delivery?: ManagedWorktreeDelivery) {
+    const runId = workflow.runIds.at(-1);
+    if (!delivery?.quality || !runId) return;
+    try {
+      this.controller.recordRunEvent(runId, {
+        at: this.now(),
+        type: 'status',
+        text: deliveryQualityNote(delivery.quality, true),
+        data: { source: 'pugport', kind: 'delivery-quality', detail: delivery.quality },
+      });
+    } catch {
+      // The receipt still carries the signals and the delivery note shows them.
     }
   }
   /** A writing sub-task's caller and declared files, which let it write beside them (see sideBySide). */
@@ -8763,7 +8785,7 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
         automaticExecutors: input.automaticExecutors,
         automaticExecutorSelection: true,
         // Never Google's CLIs.
-        excludeProviders: [...new Set([...(input.excludeProviders ?? []), 'gemini' as const])],
+        excludeProviders: [...new Set([...(input.excludeProviders ?? []), 'gemini' as const, 'antigravity' as const])],
         excludeRuntimeIds: [...excluded],
         agentCalls: false,
         agentChild: false,
@@ -11807,7 +11829,11 @@ export function workspaceDeliveryNote(workflow: Workflow): string {
   if (workspace?.mode === 'branch')
     return `\n\n独立分支：${workspace.branch}。目录：${workspace.directory}。${workspace.state !== 'ready' ? `工作目录尚未就绪：${workspace.error ?? workspace.state}。` : ''}${workspace.symlinkMode === 'git-placeholder' ? 'Git 符号链接使用占位文件；需要真实链接的构建仍需系统支持。' : ''}文件没有自动写回父目录；提交或 PR 的完成不代表已经合并。`;
   const delivery = workspace?.delivery;
-  return workspaceDeliveryComplete(workflow)
-    ? `\n\n文件交付已核验（${delivery!.status}）：${delivery!.changedPaths.join('、') || '无文件变更'}。接收目录：${workspace!.sourceDirectory}。`
-    : `\n\n文件尚未交付到父任务。子任务目录：${workspace?.directory ?? '准备或恢复中'}。${workflow.deliveryPendingReason ?? delivery?.reason ?? workspace?.error ?? '等待宿主检查并交付。'}不得声称父任务文件已改变。`;
+  const tests = deliveryQualityNote(delivery?.quality);
+  return (
+    (workspaceDeliveryComplete(workflow)
+      ? `\n\n文件交付已核验（${delivery!.status}）：${delivery!.changedPaths.join('、') || '无文件变更'}。接收目录：${workspace!.sourceDirectory}。`
+      : `\n\n文件尚未交付到父任务。子任务目录：${workspace?.directory ?? '准备或恢复中'}。${workflow.deliveryPendingReason ?? delivery?.reason ?? workspace?.error ?? '等待宿主检查并交付。'}不得声称父任务文件已改变。`) +
+    (tests ? `\n\n${tests}` : '')
+  );
 }

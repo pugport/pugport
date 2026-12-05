@@ -10,6 +10,7 @@ import { grokAdapter } from '../src/server/adapters/grok.ts';
 import { piAdapter } from '../src/server/adapters/pi.ts';
 import { codexAdapter } from '../src/server/adapters/codex.ts';
 import type { ExecuteContext, Provider, RuntimeSnapshot, RunInput } from '../src/shared/types.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 function fixture(t: TestContext, provider: Provider, git = true) {
   const directory = realpathSync.native(mkdtempSync(join(tmpdir(), 'pugport-file-measurement-')));
@@ -46,7 +47,7 @@ function fixture(t: TestContext, provider: Provider, git = true) {
     await controller.close();
     assert.equal(dirname(directory).toLowerCase(), realpathSync.native(tmpdir()).toLowerCase());
     assert.ok(basename(directory).startsWith('pugport-file-measurement-'));
-    rmSync(directory, { recursive: true, force: true });
+    rmSync(directory, removeTreeOptions);
   });
   const execute = async (
     work: (ctx: ExecuteContext) => void,

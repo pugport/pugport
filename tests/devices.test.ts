@@ -155,6 +155,13 @@ test('repo shuttle: writable project snapshots and failed device work both retur
       }
       assert.doesNotMatch(message.content, /收到来自.*\.bundle/);
       if (failed) assert.match(message.content, /任务没有完成，但已把设备上的改动放到分支/);
+      // The shuttle ref is removed only after the final status is stored; wait briefly before reading it. (#138)
+      const deadline = Date.now() + 10_000;
+      let refs = (await git(['for-each-ref', '--format=%(refname)', 'refs/pugport/shuttle/'])).stdout.trim();
+      while (refs !== '' && Date.now() < deadline) {
+        await new Promise((done) => setTimeout(done, 50));
+        refs = (await git(['for-each-ref', '--format=%(refname)', 'refs/pugport/shuttle/'])).stdout.trim();
+      }
       assert.equal((await git(['for-each-ref', '--format=%(refname)', 'refs/pugport/shuttle/'])).stdout, '');
       assert.equal(readFileSync(join(directory, 'a.txt'), 'utf8'), 'owner draft\n');
     });

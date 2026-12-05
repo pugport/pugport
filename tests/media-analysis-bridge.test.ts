@@ -15,6 +15,7 @@ import { createMediaDecoder } from '../src/server/media-decoder.ts';
 import { inspectQuitWork } from '../src/server/quit-inspection.ts';
 import type { ExecuteContext, Project, RuntimeSnapshot, RuntimeTarget, Workflow } from '../src/shared/types.ts';
 import { idleMachineReading } from './helpers/machine-reading.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 const request = (args: Record<string, unknown>) => ({
   jsonrpc: '2.0',
@@ -307,7 +308,7 @@ async function fixture(t: TestContext) {
         else process.env[key] = value;
       assert.equal(dirname(root).toLowerCase(), realpathSync.native(tmpdir()).toLowerCase());
       assert.ok(basename(root).startsWith('pugport-media-bridge-'));
-      rmSync(root, { recursive: true, force: true });
+      rmSync(root, removeTreeOptions);
     }
   });
   return {
@@ -327,18 +328,50 @@ async function fixture(t: TestContext) {
   };
 }
 
+test('analyze_media treats null optional options as not given, through tools/call', async (t) => {
+  const f = await fixture(t);
+  const run = await f.startRun();
+  const created = payload(
+    await f.bridge.handle(
+      run.auth,
+      request({
+        action: 'start',
+        folders: [f.projectPath],
+        kind: null,
+        max_files: null,
+        engine: null,
+        retrieval_mode: null,
+        io_concurrency: null,
+        top_k: null,
+        video_sample_seconds: null,
+        workflow_id: null,
+      }),
+    ),
+  );
+  assert.equal(created.error, false, created.text);
+  const job = JSON.parse(created.text) as MediaAnalysisReport;
+  assert.equal((await f.internal.mediaManager!.wait(job.id)).status, 'completed');
+  const status = payload(
+    await f.bridge.handle(run.auth, request({ action: 'status', job_id: job.id, offset: null, limit: null })),
+  );
+  assert.equal(status.error, false, status.text);
+});
+
 test('media bridge uses real Sharp fixtures, scopes results to the conversation, and rejects expired native tokens', async (t) => {
   const f = await fixture(t);
   const first = await f.startRun();
-  const created = payload(
+  const spoofed = payload(
     await f.bridge.handle(
       first.auth,
       request({ action: 'start', folders: [f.projectPath], owner: { conversationId: f.other.id } }),
     ),
   );
+  assert.equal(spoofed.error, true, 'a model-supplied owner is refused before any job starts');
+  assert.match(spoofed.text, /owner is not a parameter of this tool/);
+  const created = payload(await f.bridge.handle(first.auth, request({ action: 'start', folders: [f.projectPath] })));
   assert.equal(created.error, false, created.text);
   const job = JSON.parse(created.text) as MediaAnalysisReport;
-  assert.equal(job.owner?.conversationId, f.conversation.id, 'model-supplied owner must be ignored');
+  assert.equal(job.owner?.conversationId, f.conversation.id, 'the owner always comes from the calling run');
   const completed = await f.internal.mediaManager!.wait(job.id);
   assert.equal(completed.status, 'completed');
   assert.equal(completed.results[0]?.classification, 'exact-bytes');

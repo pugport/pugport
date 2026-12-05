@@ -8,10 +8,11 @@ import { fileURLToPath } from 'node:url';
 import test, { type TestContext } from 'node:test';
 import { resolveDataLocation } from '../src/shared/data-location.ts';
 import { desktopDataDirectory } from '../src/electron/data-directory.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 function fixture(t: TestContext) {
   const root = mkdtempSync(join(tmpdir(), 'pugport-data-location-'));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmSync(root, removeTreeOptions));
   const target = join(root, 'outside data');
   mkdirSync(target);
   writeFileSync(join(target, 'studio.sqlite'), 'synthetic');

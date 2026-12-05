@@ -8,6 +8,7 @@ import { AgentBridge } from '../src/server/agent-bridge.ts';
 import { memberResultText, memberSummary, saveMemberResult, summaryLimit } from '../src/server/member-results.ts';
 import type { Controller } from '../src/server/controller.ts';
 import type { Workspace } from '../src/server/workspace.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 const longReply = (ending: string) => `${'详细过程，逐条核对每个文件。\n'.repeat(160)}\n${ending}`;
 
@@ -42,7 +43,7 @@ test('a member’s reply reaches its caller as the conclusion, with the full tex
   assert.ok(plain.summary.length <= summaryLimit + 1);
   assert.equal(memberSummary(longReply('全文：见上')).artifact, undefined, 'only a path counts as a result file');
   const directory = realpathSync.native(mkdtempSync(join(tmpdir(), 'pugport-member-results-')));
-  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  t.after(() => rmSync(directory, removeTreeOptions));
   const text = longReply('结论：发现三处问题。');
   const reply = memberResultText(text, false, () => saveMemberResult(directory, 'conversation-1', 'task-1', text));
   const path = join(directory, 'member-results', 'conversation-1', 'task-1.md');
@@ -145,7 +146,7 @@ function fixture(t: TestContext) {
     controller.removeAllListeners();
     assert.equal(dirname(directory).toLowerCase(), realpathSync.native(tmpdir()).toLowerCase());
     assert.ok(basename(directory).startsWith('pugport-swarm-fanout-'));
-    rmSync(directory, { recursive: true, force: true });
+    rmSync(directory, removeTreeOptions);
   });
   const call = async (name: string, args: Record<string, unknown>) => {
     const response = await bridge.handle('Bearer parent', {
@@ -205,6 +206,48 @@ test('delegate_many creates every independent sub-task in one call and reports a
   assert.equal(none.error, true, 'nothing created is an error');
   const tooMany = await f.call('delegate_many', { tasks: Array.from({ length: 17 }, () => ({ task: 'x' })) });
   assert.match(tooMany.text, /一次最多派出 16 个子任务/);
+  const mixed = await f.call('delegate_many', { tasks: [{ task: 'Fine' }, { task: 5 }] });
+  assert.equal(mixed.error, false, 'one malformed item is refused on its own; the rest of an independent batch runs');
+  assert.match(mixed.text, /1\. .*已派出/);
+  assert.match(mixed.text, /2\. 没有派出/);
+});
+
+test('independent delegate_many and an agents fan-out still create overlapping writers but warn about them', async (t) => {
+  const f = fixture(t);
+  const tasks = [
+    { task: 'Edit the engine', write: true, files: ['src/engine'] },
+    { task: 'Read the engine', files: ['src/engine'] },
+    { task: 'Edit the rules', write: true, files: ['src\\engine\\rules.ts'] },
+    { task: 'Edit the docs', write: true, files: ['docs'] },
+  ];
+  const batch = await f.call('delegate_many', { tasks });
+  assert.equal(batch.error, false);
+  assert.equal(f.delegated.length, 4);
+  assert.ok(
+    batch.text.endsWith(
+      '\n\n注意：files 重叠的可写子任务不能放心并行：共用目录时依次执行，在各自的 Git 工作目录里会同时写、后交付的可能冲突。重叠的有：第 1 项和第 3 项（src/engine/rules.ts）。',
+    ),
+    batch.text,
+  );
+  const fanOut = await f.call('delegate', {
+    agents: ['Codex B', 'Codex B'],
+    task: 'Fix the parser',
+    write: true,
+    files: ['src/parser.ts'],
+    wait_seconds: 0,
+  });
+  assert.equal(f.delegated.length, 6);
+  assert.ok(
+    fanOut.text.includes(
+      '注意：这 2 个执行器改的是同一批 files，不能放心并行：共用目录时依次执行，在各自的 Git 工作目录里会同时写、后交付的可能冲突。要并行请用 delegate_many 给每个子任务不重叠的 files。',
+    ),
+    fanOut.text,
+  );
+  const readers = await f.call('delegate', { agents: ['Codex B', 'Codex B'], task: 'Review it', wait_seconds: 0 });
+  const single = await f.call('delegate', { task: 'Fix it', write: true, files: ['src'], wait_seconds: 0 });
+  f.records.get('parent').input.permissionMode = 'read-only';
+  const readOnlyCaller = await f.call('delegate_many', { tasks });
+  for (const reply of [readers, single, readOnlyCaller]) assert.doesNotMatch(reply.text, /注意：/);
 });
 
 test('get_result with wait=any returns as soon as one member finishes, and never hands back the same result twice', async (t) => {

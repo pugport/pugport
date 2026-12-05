@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { uncheckedSpawn as spawn } from './platform/test-process.ts';
 import { readFile } from 'node:fs/promises';
 import type { Express, Request } from 'express';
 import type { InstaboxMonitor } from './instabox.ts';

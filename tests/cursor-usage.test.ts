@@ -13,9 +13,10 @@ import {
   type CursorUsageIdentity,
 } from '../src/server/cursor-usage.ts';
 import type { RuntimeSnapshot } from '../src/shared/types.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 const scratch = mkdtempSync(join(tmpdir(), 'comborunner-cursor-usage-'));
-after(() => rmSync(scratch, { recursive: true, force: true }));
+after(() => rmSync(scratch, removeTreeOptions));
 
 /** A synthetic token: same shape as Cursor's, signed by nobody. */
 const token = (claims: Record<string, unknown>) =>

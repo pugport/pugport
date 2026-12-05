@@ -23,13 +23,16 @@ import {
 } from '../src/server/adapters/process.ts';
 import { discoverNativeInHelper, nativeDiscoveryRuntime } from '../src/server/native-discovery-client.ts';
 import { cursorEditorUsage, cursorStateDatabase } from '../src/server/cursor-usage.ts';
+import { fixtureExitClient, startFixtureExitWatcher, type WatchedProcess } from './helpers/fixture-exit.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
-const fixtureSource = String.raw`
+const fixtureSource = String.raw`${fixtureExitClient}
 const fs = require('node:fs');
 const [provider, trace, configPath, ...args] = process.argv.slice(2);
 const config = JSON.parse(fs.readFileSync(configPath, 'utf8'));
+watchExit(config.exitWatcher, (token) => {
 // Cursor discovery launches ACP with its execution flags, so the subcommand is the last argument.
-fs.appendFileSync(trace, JSON.stringify({ pid: process.pid, stage: args.at(-1) === 'acp' ? 'acp' : args[0] }) + '\n');
+fs.appendFileSync(trace, JSON.stringify({ pid: process.pid, token, stage: args.at(-1) === 'acp' ? 'acp' : args[0] }) + '\n');
 const identity = { status: 'authenticated', isAuthenticated: true, userInfo: { userId: 'user_fixture', email: 'fixture@example.test' } };
 const send = value => console.log(JSON.stringify(value));
 if (config.hang === args[0]) { process.stdin.resume(); setInterval(() => {}, 1000); }
@@ -42,7 +45,7 @@ else {
     const packet = JSON.parse(line);
     const method = provider === 'claude' ? packet.request?.subtype : packet.method;
     if (provider === 'codex') {
-      fs.appendFileSync(trace, JSON.stringify({ pid: process.pid, stage: 'rpc', method, refreshToken: packet.params?.refreshToken }) + '\n');
+      fs.appendFileSync(trace, JSON.stringify({ pid: process.pid, token, stage: 'rpc', method, refreshToken: packet.params?.refreshToken }) + '\n');
       if (method === 'initialized') return;
       if (!['initialize', 'account/read', 'model/list', 'account/rateLimits/read'].includes(method)) process.exit(14);
       if (config.authError && method.startsWith('account/')) {
@@ -70,6 +73,7 @@ else {
     else if (packet.id !== undefined) process.exit(13);
   }).on('close', () => process.exit(0));
 }
+});
 `;
 
 async function fixture(provider: 'claude' | 'codex' | 'cursor', config: Record<string, unknown> = {}) {
@@ -77,8 +81,9 @@ async function fixture(provider: 'claude' | 'codex' | 'cursor', config: Record<s
   const script = join(root, 'fixture.cjs');
   const tracePath = join(root, 'trace.jsonl');
   const configPath = join(root, 'config.json');
+  const exits = await startFixtureExitWatcher();
   await writeFile(script, fixtureSource);
-  await writeFile(configPath, JSON.stringify(config));
+  await writeFile(configPath, JSON.stringify({ ...config, exitWatcher: exits.port }));
   const target: RuntimeTarget = {
     id: `synthetic-${provider}`,
     provider,
@@ -88,16 +93,23 @@ async function fixture(provider: 'claude' | 'codex' | 'cursor', config: Record<s
     environment: 'native',
     enabled: true,
   };
+  const trace = async () =>
+    (await readFile(tracePath, 'utf8').catch(() => ''))
+      .split('\n')
+      .filter(Boolean)
+      .map((line) => JSON.parse(line) as WatchedProcess & { stage: string; method?: string; refreshToken?: boolean });
   return {
     target,
     root,
-    trace: async () =>
-      (await readFile(tracePath, 'utf8').catch(() => ''))
-        .split('\n')
-        .filter(Boolean)
-        .map((line) => JSON.parse(line) as { pid: number; stage: string; method?: string; refreshToken?: boolean }),
-    set: (value: Record<string, unknown>) => writeFile(configPath, JSON.stringify(value)),
-    clean: () => rm(root, { recursive: true, force: true }),
+    trace,
+    /** Every fixture process recorded so far has ended. */
+    ended: async () => exits.assertEnded(await trace()),
+    set: (value: Record<string, unknown>) =>
+      writeFile(configPath, JSON.stringify({ ...value, exitWatcher: exits.port })),
+    clean: async () => {
+      await exits.close();
+      await rm(root, removeTreeOptions);
+    },
   };
 }
 
@@ -113,7 +125,7 @@ test('Electron metadata uses installed Windows Node while Node hosts and missing
     assert.equal(nativeDiscoveryRuntime(root, 'darwin', true), process.execPath);
     assert.equal(nativeDiscoveryRuntime(root, 'linux', true), process.execPath);
   } finally {
-    await rm(root, { recursive: true, force: true });
+    await rm(root, removeTreeOptions);
   }
 });
 
@@ -145,7 +157,7 @@ for (const provider of ['claude', 'codex', 'cursor'] as const)
         if (provider !== 'codex') assert.ok(result.accountFingerprint);
         assert.ok(result.models.length);
         assertHelperLaunches(starts);
-        for (const { pid } of await f.trace()) assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
+        await f.ended();
       } finally {
         childProcess.spawn = original;
         syncBuiltinESMExports();
@@ -215,7 +227,7 @@ test(
         'model/list',
       ]);
       assert.ok(trace.filter((row) => row.method === 'account/read').every((row) => row.refreshToken === false));
-      for (const { pid } of trace) assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
+      await f.ended();
     } finally {
       await f.clean();
     }
@@ -231,7 +243,7 @@ test('Codex metadata helper retains authentication failure without starting a tu
     assert.equal(snapshot.id, f.target.id);
     const trace = await f.trace();
     assert.ok(trace.every((row) => !/^(?:thread|turn)\//.test(row.method ?? '')));
-    for (const { pid } of trace) assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
+    await f.ended();
   } finally {
     await f.clean();
   }
@@ -244,7 +256,7 @@ test('Codex metadata helper timeout reaps its pending app-server', { timeout: 30
     const trace = await f.trace();
     assert.equal(trace.length, 1);
     assert.equal(trace[0]?.stage, 'app-server');
-    for (const { pid } of trace) assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
+    await f.ended();
   } finally {
     await f.clean();
   }
@@ -263,7 +275,7 @@ for (const provider of ['claude', 'cursor'] as const)
       const snapshot = await adapter.discover(f.target);
       assert.equal(snapshot.status, 'ready');
       assert.equal(captures, provider === 'claude' ? 2 : 4);
-      for (const { pid } of await f.trace()) assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
+      await f.ended();
     } finally {
       await f.clean();
     }
@@ -527,7 +539,7 @@ test(
           assert.equal(snapshot.id, f.target.id);
           if (provider === 'cursor') assert.equal(usageIdentity.state, 'verified');
           else assert.equal(snapshot.quota.windows[0]?.usedPercent, 12);
-          for (const { pid } of await f.trace()) assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
+          await f.ended();
         } finally {
           process.chdir(cwd);
           await f.clean();
@@ -535,7 +547,7 @@ test(
       }
     } finally {
       process.chdir(cwd);
-      await rm(appRoot, { recursive: true, force: true });
+      await rm(appRoot, removeTreeOptions);
     }
   },
 );
@@ -550,7 +562,7 @@ test('native helper timeout reaps a pending Claude metadata process', { timeout:
       trace.every((row) => row.stage === 'auth'),
       'shutdown must close the gate before late control/usage startup',
     );
-    for (const { pid } of trace) assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
+    await f.ended();
   } finally {
     await f.clean();
   }
@@ -573,7 +585,7 @@ test(
       await rejected;
       const trace = await f.trace();
       assert.ok(trace.every((row) => row.stage !== 'acp'));
-      for (const { pid } of trace) assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
+      await f.ended();
       await assert.rejects(discoverNativeInHelper(f.target), /operation-cancelled/);
     } finally {
       await f.clean();

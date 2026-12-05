@@ -10,6 +10,7 @@ import { TaskJudge } from '../src/server/task-judgment.ts';
 import { codexAdapter } from '../src/server/adapters/codex.ts';
 import { syntheticCodex, type CodexScript } from './helpers/codex-rpc.ts';
 import type { ExecuteContext, MessageInput, RuntimeSnapshot, RuntimeTarget, Workflow } from '../src/shared/types.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 const input: MessageInput = {
   content: 'Explain this implementation choice.',
@@ -87,7 +88,7 @@ function fixture(t: TestContext, options: Options = {}) {
         resolve(directory).startsWith(resolve(tmpdir()) + sep) &&
           basename(directory).startsWith('comborunner-codex-relay-'),
       );
-      rmSync(directory, { recursive: true, force: true });
+      rmSync(directory, removeTreeOptions);
     }
   });
   for (const [key, value] of Object.entries(overrides))

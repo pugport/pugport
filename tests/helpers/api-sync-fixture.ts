@@ -5,6 +5,7 @@ import type { TestContext } from 'node:test';
 import { Controller } from '../../src/server/controller.ts';
 import { AccountSyncApi, type ApiSyncKeys } from '../../src/server/account-sync-api.ts';
 import { readApiKey, saveApiKey, removeApiKey } from '../../src/server/api-providers.ts';
+import { removeTreeOptions } from './temp-dir.ts';
 
 export function apiSyncFixture(t: TestContext) {
   const dir = mkdtempSync(join(tmpdir(), 'pugport-api-sync-'));
@@ -22,7 +23,7 @@ export function apiSyncFixture(t: TestContext) {
   const api = new AccountSyncApi(controller, keys);
   t.after(async () => {
     if (controller.store.db.isOpen) await controller.close();
-    rmSync(dir, { recursive: true, force: true });
+    rmSync(dir, removeTreeOptions);
   });
   return { dir, secrets, controller, keys, api, refresh };
 }

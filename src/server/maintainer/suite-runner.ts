@@ -2,7 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { z } from 'zod';
 import { execFile, spawn, type ExecFileOptions } from '../platform/test-process.ts';
-import { windowsTreeKill } from '../adapters/process.ts';
+import { pidStillOwned, windowsTreeKill } from '../adapters/process.ts';
+import { launchSettled } from '../platform/launcher-thread.ts';
 import { redactToolDiagnostic } from '../tool-diagnostics.ts';
 import type { WorkspaceStore } from '../workspace-store.ts';
 import type { DesktopMaintainerConfig } from './config.ts';
@@ -287,20 +288,26 @@ export class FullSuiteRunner {
       const stop = async (reason: string) => {
         if (stopping || done) return;
         stopping = true;
-        if (process.platform === 'win32' && child.pid) {
-          const tree = windowsTreeKill(child.pid);
-          await new Promise<void>((resolveKill) => {
-            try {
-              (this.deps.exec ?? execFile)(
-                tree.file,
-                tree.args,
-                { windowsHide: true, shell: false, env: options.env, timeout: 3000 },
-                () => resolveKill(),
-              );
-            } catch {
-              resolveKill();
-            }
-          });
+        // A launch still in progress on the Windows launcher thread has no process ID yet; the tree stop needs it.
+        const launching = launchSettled(child);
+        if (launching) await launching;
+        if (process.platform === 'win32') {
+          // `close` can lag `exit` behind a helper's pipe; by then the id may belong to another process (#127).
+          if (child.pid && pidStillOwned(child)) {
+            const tree = windowsTreeKill(child.pid);
+            await new Promise<void>((resolveKill) => {
+              try {
+                (this.deps.exec ?? execFile)(
+                  tree.file,
+                  tree.args,
+                  { windowsHide: true, shell: false, env: options.env, timeout: 3000 },
+                  () => resolveKill(),
+                );
+              } catch {
+                resolveKill();
+              }
+            });
+          }
         } else if (child.pid)
           try {
             process.kill(-child.pid, 'SIGKILL');

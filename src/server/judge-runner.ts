@@ -10,7 +10,14 @@ import { createDetachedCheckout, hostGit, removeDetachedCheckout } from './manag
 import { nativeAccountEnvironment } from './native-accounts.ts';
 import { mxcRuntime } from './sandbox/mxc-runtime.ts';
 import { redactToolDiagnostic } from './tool-diagnostics.ts';
-import { parseJudgeConfig, parseVerdict, provenanceLine, renderJudgePrompt } from './judge-config.ts';
+import {
+  defaultJudgeTemplate,
+  parseJudgeConfig,
+  parseVerdict,
+  provenanceLine,
+  renderJudgePrompt,
+  type JudgeChecklist,
+} from './judge-config.ts';
 import type { WorkspaceStore } from './workspace-store.ts';
 import { serverRole } from './node/role.ts';
 
@@ -29,6 +36,7 @@ type JudgeRecord = {
   projectId: string;
   sha: string;
   executor: 'codex' | 'claude';
+  checklist?: JudgeChecklist;
   status: 'running' | 'completed' | 'invalid' | 'failed' | 'timed-out' | 'cancelled';
   file: string;
   startedAt: string;
@@ -82,6 +90,7 @@ export class JudgeRunner {
       status: record.status,
       sha: record.sha,
       executor: record.executor,
+      ...(record.checklist ? { checklist: record.checklist } : {}),
       ...(record.verdict ? { verdict: record.verdict } : {}),
       ...(record.firstLine !== undefined ? { first_line: record.firstLine } : {}),
       ...(record.signature ? { signature: record.signature } : {}),
@@ -128,15 +137,16 @@ export class JudgeRunner {
     if (!project || project.removedAt || project.scope === 'chat') throw new Error('只有项目任务可以运行判官。');
     if (this.deps.platform === 'darwin' || this.deps.role === 'node')
       throw new Error('带工具的判官只在 Windows 桌面运行；macOS 和设备节点请用无工具的 PR 判官。');
-    let configText: string;
+    let configText: string | undefined;
     try {
       configText = await readFile(join(project.path, '.pugport', 'judge.md'), 'utf8');
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-      throw new Error('项目里没有 .pugport/judge.md；PugPort 只提供运行器，请把判官提示词放在那里（模板见文档）。');
     }
-    const config = parseJudgeConfig(configText);
+    const checklist: JudgeChecklist = configText === undefined ? 'default' : 'project';
+    const config = parseJudgeConfig(configText ?? defaultJudgeTemplate);
     const tracked =
+      checklist === 'project' &&
       (await hostGit(project.path, ['ls-files', '--error-unmatch', '--', '.pugport/judge.md'], { allowFailure: true }))
         .code === 0;
     if (!input.claim || !input.claim.trim()) throw new Error('claim 不能为空。');
@@ -172,6 +182,7 @@ export class JudgeRunner {
       projectId: input.projectId,
       sha: input.sha,
       executor: config.executor,
+      checklist,
       status: 'running',
       file,
       startedAt: new Date(this.deps.clock()).toISOString(),
@@ -290,6 +301,7 @@ export class JudgeRunner {
       record.provenance = provenanceLine({
         id,
         userDocs,
+        checklist,
         configTracked: tracked,
         executor: config.executor,
         cliVersion: snapshot?.version,
@@ -314,7 +326,14 @@ export class JudgeRunner {
           if (this.active?.id === id) this.active = undefined;
           finish();
         });
-      return { judge_id: id, status: 'running' as const, sha: input.sha, executor: config.executor, file };
+      return {
+        judge_id: id,
+        status: 'running' as const,
+        sha: input.sha,
+        executor: config.executor,
+        checklist,
+        file,
+      };
     } catch (error) {
       record.status = abort.signal.aborted ? 'cancelled' : 'failed';
       record.error = redactToolDiagnostic(String(error), 4096);

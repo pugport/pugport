@@ -84,3 +84,4 @@ they do not launch account CLIs or send model requests.
 | `sync-grok-history.ts` | Incremental Grok history sync into one conversation; source archive and DB backup before changes |
 | `sync-local-memory.ts` | Exports project/conversation history and handoffs, optionally `--all`; no model requests |
 | `import-grok-history.ts`, `merge-grok-history.ts` | Compatibility entry points to the incremental sync service |
+| `routing-outcome-report.mts` | Read-only, offline report of what happened to tasks per executor, tier and effort; writes Markdown and JSON with no message text. See [Routing outcome report](../docs/ROUTING-OUTCOMES.md) |

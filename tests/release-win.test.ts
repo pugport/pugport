@@ -13,6 +13,7 @@ import {
   verifyOutputs,
   // @ts-expect-error Release tooling is JavaScript outside the application TypeScript project.
 } from '../scripts/release-win.mjs';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 const { load } = createRequire(import.meta.url)('js-yaml');
 
@@ -61,7 +62,7 @@ test('version guard compares numeric components and rejects equal, older and mal
 
 test('output check validates all artifacts, version, hash, size and installer path', async (t) => {
   const directory = mkdtempSync(join(tmpdir(), 'pugport-release-test-'));
-  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  t.after(() => rmSync(directory, removeTreeOptions));
   const name = 'PugPort-Setup-1.2.3.exe';
   const bytes = Buffer.from('synthetic installer; never executable');
   const sha512 = createHash('sha512').update(bytes).digest('base64');

@@ -338,6 +338,7 @@ export function deriveTrajectory(run: RunRecord, userInput?: string, compact = f
         codex: 'Codex CLI',
         claude: 'Claude CLI',
         gemini: 'Gemini CLI',
+        antigravity: 'Antigravity CLI',
         cursor: 'Cursor CLI',
         pi: 'Pi CLI',
       } as Record<string, string>
@@ -510,6 +511,7 @@ export function deriveTrajectory(run: RunRecord, userInput?: string, compact = f
               codex: 'Codex CLI',
               claude: 'Claude CLI',
               gemini: 'Gemini CLI',
+              antigravity: 'Antigravity CLI',
               cursor: 'Cursor CLI',
               pi: 'Pi CLI',
             } as Record<string, string>
@@ -663,6 +665,7 @@ export function deriveTrajectory(run: RunRecord, userInput?: string, compact = f
             codex: 'Codex CLI',
             claude: 'Claude CLI',
             gemini: 'Gemini CLI',
+            antigravity: 'Antigravity CLI',
             cursor: 'Cursor CLI',
             pi: 'Pi CLI',
           } as Record<string, string>

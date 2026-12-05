@@ -13,6 +13,7 @@ import { test } from 'node:test';
 import { findMediaExecutables } from '../src/server/media-decoder.ts';
 import { confirmCompressedVideoDuplicate } from '../src/server/media-packet-confirmation.ts';
 import type { MediaFileStamp } from '../src/server/media-confirmation.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 const binaries = findMediaExecutables(process.cwd());
 const execute = promisify(execFile);
@@ -28,7 +29,7 @@ async function fixture() {
     );
     return path;
   };
-  return { root, generate, close: () => rm(root, { recursive: true, force: true }) };
+  return { root, generate, close: () => rm(root, removeTreeOptions) };
 }
 const video = ['-f', 'lavfi', '-i', 'testsrc2=size=64x48:rate=10:duration=3'];
 const encoded = ['-an', '-c:v', 'libx264', '-preset', 'ultrafast', '-g', '10', '-bf', '0', '-pix_fmt', 'yuv420p'];

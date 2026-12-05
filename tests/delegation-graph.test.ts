@@ -26,6 +26,7 @@ import type {
   RuntimeTarget,
   Workflow,
 } from '../src/shared/types.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 const timestamp = '2026-10-24T12:00:00.000Z';
 const run = (patch: Partial<RunRecord> = {}) =>
@@ -258,7 +259,7 @@ function fixture(t: TestContext) {
     await workspace.close();
     await controller.close();
     assert.ok(directory.startsWith(realpathSync.native(tmpdir())) && directory.includes('delegation-graph-test-'));
-    rmSync(directory, { recursive: true, force: true });
+    rmSync(directory, removeTreeOptions);
   });
   return {
     controller,
@@ -340,6 +341,40 @@ test('bridge rejects invalid graphs and a later invalid write without creating a
     assert.equal(f.workspace.store.conversationWorkflows(parent.conversationId).length, 1);
   }
   assert.equal(f.calls.length, 1);
+});
+
+test('bridge refuses overlapping writers without an order and admits them once chained or disjoint', async (t) => {
+  const f = fixture(t);
+  const parent = await f.start(true);
+  const count = () => f.workspace.store.conversationWorkflows(parent.conversationId).length;
+  const refused = await f.ask([
+    { id: 'engine', task: 'Edit the engine', write: true, files: ['src'] },
+    { id: 'rules', task: 'Edit the rules', write: true, files: ['src\\rules.ts'] },
+    { id: 'review', task: 'Review the engine', files: ['src'] },
+    { task: 'Edit everything', write: true, files: ['.'] },
+  ]);
+  assert.ok(
+    refused.includes(
+      'files 重叠，又没有 depends_on 先后：「engine」和「rules」（src/rules.ts）；「engine」和第 4 项（src）；「rules」和第 4 项（src/rules.ts）。',
+    ),
+    refused,
+  );
+  assert.match(refused, /整批没有派出；请在它们之间加 depends_on、给它们不重叠的 files，或合并成一个子任务。/);
+  assert.equal(count(), 1);
+  const chained = await f.ask([
+    { id: 'engine', task: 'Edit the engine', write: true, files: ['src'] },
+    { id: 'check', task: 'Check the engine', depends_on: ['engine'] },
+    { id: 'rules', task: 'Edit the rules', write: true, files: ['src/rules.ts'], depends_on: ['check'] },
+  ]);
+  assert.match(chained, /id: rules）已排队，等待依赖验收/);
+  assert.doesNotMatch(chained, /重叠/);
+  assert.equal(count(), 4);
+  const disjoint = await f.ask([
+    { id: 'docs', task: 'Edit the docs', write: true, files: ['docs'] },
+    { id: 'tests', task: 'Edit the tests', write: true, files: ['tests'] },
+  ]);
+  assert.match(disjoint, /id: tests）已排队/);
+  assert.equal(count(), 6);
 });
 
 test('DAG admission runs independent members together, waits on dependencies and isolates a failed branch', async (t) => {

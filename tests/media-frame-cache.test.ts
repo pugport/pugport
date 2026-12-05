@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { withFrameSignatureCache } from '../src/server/media-frame-cache.ts';
 import type { FrameSignature, MediaDecoder } from '../src/server/media-decoder.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 const signature = (time: number): FrameSignature => ({
   time,
@@ -23,7 +24,7 @@ async function fixture(run: (path: string, db: DatabaseSync, folder: string) => 
     await run(path, db, folder);
   } finally {
     db.close();
-    await rm(folder, { recursive: true, force: true });
+    await rm(folder, removeTreeOptions);
   }
 }
 function decoder(frame: MediaDecoder['frame'], description = 'synthetic decoder v1'): MediaDecoder {

@@ -10,6 +10,7 @@ import type {
   RuntimeSnapshot,
   RuntimeTarget,
 } from '../../shared/types.js';
+import { cursorModelPool } from '../../shared/cursor-models.ts';
 import {
   StartupTail,
   spawnTarget,
@@ -103,7 +104,16 @@ export function grokModels(stdout: string): ModelInfo[] {
       : id === 'grok-4.5'
         ? ['low', 'medium', 'high']
         : [];
-    models.push({ id, label: id, efforts, ...(efforts.length ? { defaultEffort: 'high' } : {}) });
+    // Only third-party families get a pool: on this executor they are never plan quota, so routing must not
+    // pick them itself. Grok's own and unknown ids stay unpooled, as before (#136).
+    const paid = cursorModelPool(id, 'paid') === 'paid';
+    models.push({
+      id,
+      label: id,
+      efforts,
+      ...(efforts.length ? { defaultEffort: 'high' } : {}),
+      ...(paid ? { quotaPool: 'paid' as const } : {}),
+    });
   }
   return models;
 }

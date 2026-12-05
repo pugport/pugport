@@ -1,6 +1,7 @@
 import { nativeCliProviders, providerSpec } from '../shared/provider-registry.ts';
 import { assertTestProcess, isolatedUserPath, underTest, testPath } from './platform/under-test.ts';
 import { spawn, type ChildProcess, type SpawnOptions } from './platform/test-process.ts';
+import { launchSettled } from './platform/launcher-thread.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import {
   closeSync,
@@ -28,7 +29,8 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{1
 const MAX_AUTH_BYTES = 256 * 1024;
 /** Claude keeps its project history in the same file as the account record, so that file grows with use. */
 const MAX_CLAUDE_PROFILE_BYTES = 16 * 1024 * 1024;
-const MANAGED_PROVIDERS: readonly string[] = nativeCliProviders;
+/** A personal-only CLI (Antigravity) never gets a second, PugPort-made account: only its own login runs. */
+const MANAGED_PROVIDERS: readonly string[] = nativeCliProviders.filter((id) => !providerSpec(id)?.personalOnly);
 const unsupported = () =>
   new Error('目前仅支持 Grok、Codex、Claude 和 Cursor 原生独立账号；其他 CLI 的账号隔离尚未开放。');
 const unsafeHome = () => new Error('独立账号目录无效或包含链接，请重新创建账号。');
@@ -43,6 +45,29 @@ const providerEnvironment =
 const openAiKeyEnvironment = /^(?:OPENAI_API_KEY|OPENAI_ADMIN_KEY|CODEX_API_KEY|AZURE_OPENAI_API_KEY)$/i;
 export function withoutOpenAiKeys(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   for (const key of Object.keys(env)) if (openAiKeyEnvironment.test(key)) delete env[key];
+  return env;
+}
+
+/**
+ * Key, token and secret variables of AI model services. A native CLI's agent can read its own environment (`env` in a
+ * shell tool) and would carry another service's key into a transcript sent to its own vendor, so no CLI inherits a
+ * key of a service it does not use. Only secret names match: base URLs, regions, config folders, credential file
+ * paths (Claude on Vertex or Bedrock) and non-AI tokens such as GITHUB_TOKEN pass through unchanged.
+ */
+const aiServiceSecret =
+  /^(?:ANTHROPIC|CLAUDE_CODE|OPENAI|AZURE_OPENAI|CODEX|XAI|GROK|CURSOR|GEMINI|GOOGLE_(?:API|GENAI|GEMINI)|VERTEX|DEEPSEEK|MOONSHOT|KIMI|ZHIPU|ZHIPUAI|ZAI|GLM|BIGMODEL|DASHSCOPE|QWEN|MINIMAX|MISTRAL|CODESTRAL|GROQ|OPENROUTER|TOGETHER|FIREWORKS|PERPLEXITY|PPLX|COHERE|CO|HF|HUGGINGFACE|HUGGING_FACE|HUGGINGFACEHUB|REPLICATE|CEREBRAS|SAMBANOVA|NVIDIA|AI21|ARK|VOLCENGINE|DOUBAO|SILICONFLOW|STEPFUN|BAICHUAN|QIANFAN|HUNYUAN|LINGYIWANWU|YI|NOVITA|DEEPINFRA|OLLAMA|LITELLM)_\w*?(?:KEY|TOKEN|SECRET)\w*$/i;
+/** The services each native CLI signs in to with a key of its own (an API card, a gateway token). */
+const ownServiceSecret: Readonly<Record<string, RegExp>> = {
+  claude: /^(?:ANTHROPIC|CLAUDE_CODE)_/i,
+  codex: /^(?:OPENAI|AZURE_OPENAI|CODEX)_/i,
+  grok: /^(?:XAI|GROK)_/i,
+  cursor: /^CURSOR_/i,
+};
+/** Removes other AI services' keys before a native CLI starts. Pi, MCP servers and installers keep what they get. */
+export function withoutOtherServiceKeys(provider: string, env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  if (!(nativeCliProviders as readonly string[]).includes(provider)) return env;
+  const own = ownServiceSecret[provider];
+  for (const key of Object.keys(env)) if (aiServiceSecret.test(key) && !own?.test(key)) delete env[key];
   return env;
 }
 
@@ -276,7 +301,7 @@ export function nativeAccountEnvironment(
   target: RuntimeTarget,
   source: NodeJS.ProcessEnv = process.env,
 ): NodeJS.ProcessEnv {
-  const env = { ...source };
+  const env = withoutOtherServiceKeys(target.provider, { ...source });
   // Subscription billing for every Codex CLI card, including the CLI's own saved login and fixed commands.
   if (target.provider === 'codex') withoutOpenAiKeys(env);
   if (!target.accountId && !target.accountHome) {
@@ -702,8 +727,22 @@ export async function launchAccountLogin(
       });
       // Only the interactive PowerShell updates phases. A separate helper PID file
       // prevents the parent from overwriting a fast 'finished' with stale 'starting'.
-      if (validPid(child.pid))
-        writeFileSync(loginHelperPidPath(home, nonce), String(child.pid), { flag: 'wx', mode: 0o600 });
+      const recordHelper = () => {
+        if (validPid(child.pid))
+          writeFileSync(loginHelperPidPath(home, nonce), String(child.pid), { flag: 'wx', mode: 0o600 });
+      };
+      // A launch made on the Windows launcher thread has its process ID only once the thread reports it (before any
+      // 'close'). Without the file, a helper closed early would look alive as long as this backend runs.
+      const launching = launchSettled(child);
+      if (launching)
+        void launching.then(() => {
+          try {
+            recordHelper();
+          } catch {
+            failed();
+          }
+        });
+      else recordHelper();
       timer = setTimeout(() => {
         child.kill();
         failed();

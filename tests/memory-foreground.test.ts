@@ -19,6 +19,7 @@ import type {
 } from '../src/shared/types.ts';
 import { appDataEnv } from './helpers/fake-host.ts';
 import { finished, result } from './helpers/session-workspace.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 const input: MessageInput = {
   content: 'Read docs/synthetic.md.',
@@ -94,7 +95,7 @@ function fixture(t: TestContext, debounceMs = 100000) {
     else process.env.COMBORUNNER_MEMORY_DIR = previousMemory;
     assert.equal(dirname(directory).toLowerCase(), realpathSync.native(tmpdir()).toLowerCase());
     assert.ok(basename(directory).startsWith('pugport-memory-foreground-'));
-    rmSync(directory, { recursive: true, force: true });
+    rmSync(directory, removeTreeOptions);
   });
   return { directory, projectPath, controller, workspace, scheduler, jobs };
 }

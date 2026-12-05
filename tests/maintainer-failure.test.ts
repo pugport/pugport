@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import * as audit from '../src/server/maintainer/audit.ts';
 import { createReadGh } from '../src/server/maintainer/gh.ts';
 import { hostFixture } from './helpers/maintainer-host.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 test('failureReason keeps only the first non-empty line and clamps after redaction', () => {
   assert.equal(
@@ -120,7 +121,7 @@ test('poll secrets never reach status JSON or the audit file', async (t) => {
 
 test('gh adapter keeps only the first error line and still redacts its exact App token', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'maintainer-failure-'));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  t.after(() => rm(dir, removeTreeOptions));
   const gh = createReadGh({
     tmpRoot: dir,
     credential: async () => ({ kind: 'app', token: 'synthetic-app-token' }),

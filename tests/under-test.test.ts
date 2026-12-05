@@ -40,6 +40,7 @@ import { execFile } from '../src/server/platform/test-process.ts';
 import { desktopLaunchPlan, ensureBackend } from '../src/cli/launch.ts';
 import { createRequire } from 'node:module';
 import { listenForFetch } from './helpers/fetch-port.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 test('test entry detection exports a child flag without changing NODE_TEST_CONTEXT', () => {
   const context = process.env.NODE_TEST_CONTEXT;
@@ -355,7 +356,7 @@ test('locked cleanup does not change the exit status; a killed child stays under
     console.log(testDirectory());fs.rmSync=()=>{throw Error('synthetic Windows lock');};syncBuiltinESMExports();`;
   const locked = rawExecFileSync(process.execPath, ['--input-type=module', '-e', code], { encoding: 'utf8' }).trim();
   assert.ok(existsSync(locked));
-  rmSync(locked, { recursive: true, force: true });
+  rmSync(locked, removeTreeOptions);
   const wrapper = pathToFileURL(join(process.cwd(), 'src/server/platform/test-process.ts')).href;
   const parentCode = `import {testDirectory} from ${JSON.stringify(module)};
     import {spawn} from ${JSON.stringify(wrapper)};
@@ -392,6 +393,8 @@ test('backend refuses missing and live ports before loading any data', () => {
 });
 
 test('stale roots with dead owners are removed; live owners and recent roots survive', () => {
+  // The cleanup judges owners by PID, so the test needs an id no process can ever hold, not one that recently ended:
+  // Windows ids are multiples of 4, Linux stops at pid_max (at most 2^22) and macOS at 99999.
   const dead = 2147483647;
   assert.throws(() => process.kill(dead, 0), { code: 'ESRCH' });
   const stale = join(tmpdir(), `pugport-test-${dead}-stale-${process.pid}`);
@@ -413,7 +416,7 @@ test('stale roots with dead owners are removed; live owners and recent roots sur
     assert.equal(existsSync(recent), true);
     assert.equal(existsSync(live), true);
   } finally {
-    for (const dir of [stale, recent, live]) rmSync(dir, { recursive: true, force: true });
+    for (const dir of [stale, recent, live]) rmSync(dir, removeTreeOptions);
   }
 });
 

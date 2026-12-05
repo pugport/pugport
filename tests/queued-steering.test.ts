@@ -15,6 +15,7 @@ import type {
   RuntimeSnapshot,
   Workflow,
 } from '../src/shared/types.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 const base: MessageInput = {
   content: 'Explain the synthetic project.',
@@ -120,7 +121,7 @@ async function fixture(t: TestContext, firstInput = base, searchEnabled = false,
       const cleanup = resolve(path);
       assert.ok(cleanup.startsWith(realpathSync.native(tmpdir()) + sep));
       assert.ok(basename(cleanup).startsWith('studio-queued-steering-'));
-      rmSync(cleanup, { recursive: true, force: true });
+      rmSync(cleanup, removeTreeOptions);
     }
     if (previousMemoryDirectory === undefined) delete process.env.COMBORUNNER_MEMORY_DIR;
     else process.env.COMBORUNNER_MEMORY_DIR = previousMemoryDirectory;

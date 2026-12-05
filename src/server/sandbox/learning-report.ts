@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
-import { lstat, readFile, readdir, unlink } from 'node:fs/promises';
-import { extname, join, win32 } from 'node:path';
+import { lstat, readFile, readdir, realpath, unlink } from 'node:fs/promises';
+import { extname, join, resolve, win32 } from 'node:path';
 import type { ExecutionMetadata } from '@microsoft/mxc-sdk/v1';
 import type { LearningAccess, LearningGroup, LearningProvider, LearningResult } from '../../shared/sandbox.ts';
 
@@ -76,13 +76,47 @@ export async function deleteRetainedEtl(metadata?: ExecutionMetadata) {
   }
 }
 
+/** The requested denials.json, or exactly the denials.<pid>_<32 hex>.json name MXC SDK 1.1.0 writes in its place
+ * (one per sandboxed process). Its .verbose.json sibling carries no denial rows and does not match. */
+const reportName = /^denials(?:\.\d+_[0-9a-f]{32})?\.json$/i;
+const reportBytes = 32 * 1024 * 1024;
+
+/** `directory` is the run's host-only report folder (createRunTemp's reportDirectory), inside a root the policy denies
+ * to every sandboxed run, so no agent can plant files here (issue #116). As defence in depth, a folder that is no longer
+ * the real directory (replaced by a junction or link) is not read or cleaned at all, and one bad file (a link,
+ * malformed or over the byte budget) is skipped and marks the result truncated instead of discarding every real
+ * report; only no usable report fails. */
 export async function readLearningReport(directory: string, provider: LearningProvider): Promise<LearningResult> {
+  if ((await realpath(directory)) !== resolve(directory)) throw new Error('unsafe-sandbox-report-directory');
   try {
-    const file = join(directory, 'denials.json');
-    const info = await lstat(file);
-    if (!info.isFile() || info.isSymbolicLink() || info.size > 32 * 1024 * 1024)
-      throw new Error('invalid-sandbox-report');
-    const report = parseLearningReport(JSON.parse(await readFile(file, 'utf8')));
+    const files = (await readdir(directory)).filter((name) => reportName.test(name)).sort();
+    if (!files.length) throw new Error('missing-sandbox-report');
+    const denials: unknown[] = [];
+    let truncated = false;
+    let read = 0;
+    let bytes = 0;
+    for (const name of files) {
+      const file = join(directory, name);
+      const info = await lstat(file);
+      if (!info.isFile() || info.isSymbolicLink() || bytes + info.size > reportBytes) {
+        truncated = true;
+        continue;
+      }
+      let document;
+      try {
+        document = JSON.parse(await readFile(file, 'utf8'));
+      } catch {
+        truncated = true;
+        continue;
+      }
+      bytes += info.size;
+      read++;
+      if (Array.isArray(document?.denials)) denials.push(...document.denials);
+      const summary = document?.summary;
+      truncated ||= summary?.deniedResourcesTruncated === true || summary?.truncated === true;
+    }
+    if (!read) throw new Error('invalid-sandbox-report');
+    const report = parseLearningReport({ denials, summary: { truncated } });
     return { provider, observedAt: new Date().toISOString(), ...report, groups: groupLearningEntries(report.entries) };
   } finally {
     // Also clean traces left next to a report after an interrupted native finalisation.

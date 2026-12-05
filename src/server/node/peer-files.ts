@@ -162,6 +162,7 @@ export async function receiveFile(
   let final: string | undefined;
   let reserved = false;
   let committed = false;
+  let delivered = false;
   try {
     signal?.throwIfAborted();
     temporary = join(folder, `.pugport-${randomUUID()}.part`);
@@ -212,12 +213,16 @@ export async function receiveFile(
     await rename(temporary, final);
     reserved = false;
     committed = true;
+    // An abort that landed while the rename ran fails the receive here, so the caller never gets a path the cleanup
+    // below removes. The decision is made once: a later abort cannot delete a file already handed back.
+    signal?.throwIfAborted();
+    delivered = true;
     return final;
   } finally {
     inFlightBytes = Math.max(0, inFlightBytes - size);
     await handle?.close().catch(() => {});
     if (temporary) await unlink(temporary).catch(() => {});
-    if ((reserved || (committed && signal?.aborted)) && final) await unlink(final).catch(() => {});
+    if ((reserved || (committed && !delivered)) && final) await unlink(final).catch(() => {});
   }
 }
 

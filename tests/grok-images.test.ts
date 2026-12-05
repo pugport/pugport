@@ -10,6 +10,7 @@ import sharp from 'sharp';
 import type { ExecuteContext, RunAttachment, RunEvent } from '../src/shared/types.js';
 import { createGrokAdapter } from '../src/server/adapters/grok.js';
 import { executeGrokAcp, grokAcpImageSupport, grokAcpPromptContent } from '../src/server/adapters/grok-acp.js';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 type Packet = Record<string, any>;
 const verifiedInitialize = {
@@ -34,7 +35,7 @@ async function imageFixture() {
     size: bytes.length,
     path,
   };
-  return { bytes, attachment, cleanup: () => rm(directory, { recursive: true, force: true }) };
+  return { bytes, attachment, cleanup: () => rm(directory, removeTreeOptions) };
 }
 
 function harness(attachments: RunAttachment[] = [], init: Packet = verifiedInitialize) {

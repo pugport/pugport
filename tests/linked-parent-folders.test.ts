@@ -21,6 +21,7 @@ import { ProjectPurger } from '../src/server/project-purge.ts';
 import { Store } from '../src/server/store.ts';
 import { WorkspaceStore } from '../src/server/workspace-store.ts';
 import type { Project } from '../src/shared/types.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 /*
  * A folder the app is given may sit below a link it does not own: macOS reaches its temporary folder through
@@ -33,7 +34,7 @@ const posix = { skip: process.platform === 'win32' && 'Windows keeps refusing ju
 /** `real` is an ordinary folder; `linked` reaches the same folder through a link in its parent. */
 function linkedParent(t: TestContext) {
   const base = realpathSync(mkdtempSync(join(tmpdir(), 'pugport-linked-parent-')));
-  t.after(() => rmSync(base, { recursive: true, force: true }));
+  t.after(() => rmSync(base, removeTreeOptions));
   const real = join(base, 'real');
   mkdirSync(real);
   symlinkSync(real, join(base, 'link'), 'dir');

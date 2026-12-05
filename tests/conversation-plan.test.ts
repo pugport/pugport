@@ -12,6 +12,7 @@ import { Workspace } from '../src/server/workspace.ts';
 import { WorkspaceStore } from '../src/server/workspace-store.ts';
 import { SwarmPlanPanel, conversationPlan } from '../src/ui/SwarmWorkspace.tsx';
 import type { Conversation, Project, Workflow } from '../src/shared/types.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 const at = '2026-10-27T12:00:00.000Z';
 const items = [
@@ -87,7 +88,7 @@ function fixture(t: TestContext) {
   t.after(async () => {
     await automation.close();
     db.close();
-    rmSync(dataDir, { recursive: true, force: true });
+    rmSync(dataDir, removeTreeOptions);
   });
   const settle = (status: Workflow['status']) => {
     const id = randomUUID();

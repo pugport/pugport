@@ -46,6 +46,16 @@ export type ProviderSpec = {
   modelsOnCursor?: true;
   /** How long one PugPort tool call may hold the executor's turn, and the margin kept to restore it. */
   bridge: { callSeconds: number; restoreMarginMs: number };
+  /**
+   * The vendor allows this CLI only as a whole agent run (a task or sub-agent), never as a bare model behind
+   * another agent loop: no routing judge, summary, title, fact check or Mod `model.run` completion may use it.
+   */
+  wholeTasksOnly?: true;
+  /**
+   * The vendor forbids sharing, pooling or reselling the entitlement: only the owner's own login on this machine may
+   * run it, never for another person, a team pool or another device's request.
+   */
+  personalOnly?: true;
 };
 
 const defaultBridge = { callSeconds: 240, restoreMarginMs: 10_000 } as const;
@@ -99,9 +109,24 @@ export const providerSpecs: Readonly<Record<Provider, ProviderSpec>> = {
     runsCommands: true,
     bridge: defaultBridge,
   },
+  /** The retired Gemini CLI (`gemini`). Still blocked: only Antigravity's terms allow headless use. */
   gemini: {
     transport: 'cli',
     retired: true,
+    bridge: defaultBridge,
+  },
+  /**
+   * Google's Antigravity CLI (`agy`), run unmodified in headless mode (`agy -p`), as its FAQ permits
+   * (https://antigravity.google/docs/faq/). The owner signs in inside agy; PugPort never reads, copies or passes its
+   * credentials, never changes its runtime, never uses it as a bare model and never shares it.
+   */
+  antigravity: {
+    transport: 'cli',
+    accountIdentity: 'login',
+    commandAutoDiscovery: true,
+    runsCommands: true,
+    wholeTasksOnly: true,
+    personalOnly: true,
     bridge: defaultBridge,
   },
   pi: {
@@ -145,6 +170,12 @@ export const nativeVisionProviders = providerIds.filter((id) => providerSpecs[id
 /** How a provider makes images, if it can; routing reads only this, so a new provider joins by declaring it. */
 export const imageGenerationKind = (provider: Provider | string | undefined): ProviderSpec['imageGeneration'] =>
   provider && !providerSpec(provider)?.retired ? providerSpec(provider)?.imageGeneration : undefined;
+/** Whether a single prompt-to-completion helper (not a whole agent run) may use this provider. */
+export const allowsBareCompletion = (provider: Provider | string | undefined): boolean =>
+  !provider || !providerSpec(provider)?.wholeTasksOnly;
+/** Whether work for anyone but the owner on this machine (a peer, team pool or shared account) may use it. */
+export const allowsSharedUse = (provider: Provider | string | undefined): boolean =>
+  !provider || !providerSpec(provider)?.personalOnly;
 /** How long one PugPort tool call may hold this provider's turn. */
 export const bridgeTiming = (provider: Provider | string): ProviderSpec['bridge'] =>
   providerSpec(provider)?.bridge ?? defaultBridge;

@@ -35,6 +35,7 @@ const providers: Record<string, string> = {
   grok: 'Grok',
   cursor: 'Cursor',
   gemini: 'Gemini',
+  antigravity: 'Antigravity',
   pi: 'Pi',
   dsh: 'DSH',
 };

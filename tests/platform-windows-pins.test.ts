@@ -16,7 +16,7 @@ import { recycleScript } from '../src/server/recycle-bin.ts';
 import { runtimeRoot } from '../scripts/runtime-paths.mjs';
 import { bridgeWording, organizeToolsFor, recycleToolFor } from '../src/server/agent-bridge.ts';
 import { piWritableTools } from '../src/server/adapters/pi.ts';
-import { windowsTreeKill } from '../src/server/adapters/process.ts';
+import { pidStillOwned, windowsTreeKill } from '../src/server/adapters/process.ts';
 import { revealCommand } from '../src/server/app-settings.ts';
 import { requireDirectExecutable } from '../src/server/native-accounts.ts';
 import { appDirs } from '../src/server/platform/dirs.ts';
@@ -285,6 +285,7 @@ test('Windows search folders, executable rules and taskkill arguments are unchan
     `${home}\\bin`,
     `${home}\\AppData\\Local\\Microsoft\\WindowsApps`,
     `${home}\\AppData\\Roaming\\npm`,
+    `${home}\\AppData\\Local\\agy\\bin`,
   ]);
   // Without the variables the old relative spellings stay (they never match anything).
   assert.deepEqual(searchDirs(fakeHost('win32')).slice(3), ['Microsoft\\WindowsApps', 'npm']);
@@ -304,6 +305,13 @@ test('Windows search folders, executable rules and taskkill arguments are unchan
     file: join('C:\\Windows', 'System32', 'taskkill.exe'),
     args: ['/pid', '4242', '/t', '/f'],
   });
+});
+
+test('a process id is used for a tree kill only while its process has not exited', () => {
+  assert.equal(pidStillOwned({ pid: 4242, exitCode: null, signalCode: null }), true);
+  assert.equal(pidStillOwned({ pid: 4242, exitCode: 0, signalCode: null }), false);
+  assert.equal(pidStillOwned({ pid: 4242, exitCode: null, signalCode: 'SIGTERM' }), false);
+  assert.equal(pidStillOwned({ pid: undefined, exitCode: null, signalCode: null }), false);
 });
 
 test('Windows secrets keep the same whoami and icacls calls', async () => {
@@ -358,20 +366,11 @@ test('Windows battery, memory, lock file, Pi tools, reveal and protected roots a
   assert.equal(await onBattery(fakeHost('win32')), false, 'a failed reading is never "on battery"');
   assert.equal(availableMemory(host), 1234, 'os.freemem() is already the available figure on Windows');
 
-  assert.match(serverLockText(4242, fakeHost('win32')), /^4242\n\d+$/);
+  assert.match(await serverLockText(4242, fakeHost('win32')), /^4242\n\d+$/);
   assert.deepEqual(parseServerLock('4242', fakeHost('win32')), { pid: 4242 });
-  assert.equal(
-    serverLockHeld('4242', fakeHost('win32'), () => true),
-    true,
-  );
-  assert.equal(
-    serverLockHeld('4242', fakeHost('win32'), () => false),
-    false,
-  );
-  assert.equal(
-    serverLockHeld('not a pid', fakeHost('win32'), () => true),
-    false,
-  );
+  assert.equal(await serverLockHeld('4242', fakeHost('win32'), () => true), true);
+  assert.equal(await serverLockHeld('4242', fakeHost('win32'), () => false), false);
+  assert.equal(await serverLockHeld('not a pid', fakeHost('win32'), () => true), false);
 
   assert.deepEqual(piWritableTools(fakeHost('win32')), [
     'read',
@@ -431,13 +430,13 @@ test('Windows memory sync helper is still a .cmd file', windows, (t) => {
   assert.equal(existsSync(join(project, '.comborunner', 'sync-memory.sh')), false);
 });
 
-test('Windows server locks write without spawning and compare Unix ms without terminating any process', (t) => {
+test('Windows server locks write without spawning and compare Unix ms without terminating any process', async (t) => {
   t.mock.method(Date, 'now', () => 1_792_166_410_000);
   t.mock.method(process, 'uptime', () => 10);
   let birth = '1792166400000';
   let queries = 0;
   const host = fakeHost('win32', {
-    runSync: (file, args, options) => {
+    run: (file, args, options) => {
       queries++;
       assert.equal(file, 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe');
       assert.deepEqual(args.slice(0, 3), ['-NoProfile', '-NonInteractive', '-EncodedCommand']);
@@ -447,63 +446,31 @@ test('Windows server locks write without spawning and compare Unix ms without te
       assert.doesNotMatch(script, /Kill|Stop-Process/i);
       assert.equal(options?.windowsHide, true);
       assert.equal(options?.timeout, 5000);
-      return birth + '\r\n';
+      assert.equal(options?.input, '', 'stdin is closed at once');
+      return { stdout: birth + '\r\n', stderr: '' };
     },
   });
-  const lock = serverLockText(4242, host);
+  const lock = await serverLockText(4242, host);
   assert.equal(queries, 0, 'Writing our own lock must not query PowerShell');
   assert.equal(lock, '4242\n1792166400000');
   assert.deepEqual(parseServerLock(lock, host), { pid: 4242, started: birth });
-  assert.equal(
-    serverLockHeld(lock, host, () => true),
-    true,
-  );
+  assert.equal(await serverLockHeld(lock, host, () => true), true);
   for (const offset of [-5000, 3000, 5000]) {
     birth = String(1_792_166_400_000 + offset);
-    assert.equal(
-      serverLockHeld(lock, host, () => true),
-      true,
-      'Within 5 seconds stays held',
-    );
+    assert.equal(await serverLockHeld(lock, host, () => true), true, 'Within 5 seconds stays held');
   }
   birth = '1792166410000';
-  assert.equal(
-    serverLockHeld(lock, host, () => true),
-    false,
-    'A recycled PID does not own the old lock',
-  );
+  assert.equal(await serverLockHeld(lock, host, () => true), false, 'A recycled PID does not own the old lock');
   const before = queries;
-  assert.equal(
-    serverLockHeld(lock, host, () => false),
-    false,
-  );
-  assert.equal(
-    serverLockHeld('4242', host, () => true),
-    true,
-    'Legacy PID-only locks keep their behavior',
-  );
+  assert.equal(await serverLockHeld(lock, host, () => false), false);
+  assert.equal(await serverLockHeld('4242', host, () => true), true, 'Legacy PID-only locks keep their behavior');
   assert.equal(queries, before, 'Dead PIDs and legacy locks must not query PowerShell');
-  assert.equal(
-    serverLockHeld(lock, fakeHost('win32'), () => true),
-    true,
-    'Unknown identity stays conservative',
-  );
+  assert.equal(await serverLockHeld(lock, fakeHost('win32'), () => true), true, 'Unknown identity stays conservative');
   birth = 'invalid';
-  assert.equal(processStartTime(4242, host), undefined);
-  assert.equal(
-    serverLockHeld(lock, host, () => true),
-    true,
-    'Invalid CIM output stays held',
-  );
-  assert.equal(
-    serverLockHeld('4242\ninvalid', host, () => true),
-    true,
-  );
+  assert.equal(await processStartTime(4242, host), undefined);
+  assert.equal(await serverLockHeld(lock, host, () => true), true, 'Invalid CIM output stays held');
+  assert.equal(await serverLockHeld('4242\ninvalid', host, () => true), true);
   birth = '1792166410000';
-  assert.equal(
-    serverLockHeld('4242\ninvalid', host, () => true),
-    true,
-    'Invalid stored time stays held',
-  );
-  assert.equal(processStartTime(0, host), undefined);
+  assert.equal(await serverLockHeld('4242\ninvalid', host, () => true), true, 'Invalid stored time stays held');
+  assert.equal(await processStartTime(0, host), undefined);
 });

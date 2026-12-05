@@ -8,6 +8,7 @@ import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { listenForFetch } from './helpers/fetch-port.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 test('media desktop API applies saved parameters and rejects widened or malformed requests', async () => {
   const folder = realpathSync.native(mkdtempSync(join(tmpdir(), 'pugport-media-routes-')));
@@ -117,6 +118,6 @@ test('media desktop API applies saved parameters and rejects widened or malforme
     server.closeAllConnections();
     assert.equal(dirname(folder).toLowerCase(), realpathSync.native(tmpdir()).toLowerCase());
     assert.ok(basename(folder).startsWith('pugport-media-routes-'));
-    rmSync(folder, { recursive: true, force: true });
+    rmSync(folder, removeTreeOptions);
   }
 });

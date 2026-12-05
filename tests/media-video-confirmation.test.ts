@@ -13,6 +13,7 @@ import { join } from 'node:path';
 import { findMediaExecutables } from '../src/server/media-decoder.ts';
 import { verifyFullVideoDuplicate } from '../src/server/media-video-confirmation.ts';
 import type { MediaFileStamp } from '../src/server/media-confirmation.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 const binaries = findMediaExecutables(process.cwd());
 const enabled = !!binaries.ffmpeg && !!binaries.ffprobe;
@@ -28,7 +29,7 @@ async function fixture() {
     );
     return path;
   };
-  return { root, generate, close: () => rm(root, { recursive: true, force: true }) };
+  return { root, generate, close: () => rm(root, removeTreeOptions) };
 }
 const lossless = ['-an', '-c:v', 'ffv1', '-pix_fmt', 'yuv420p'];
 const source = ['-f', 'lavfi', '-i', 'testsrc2=size=64x48:rate=10:duration=2'];

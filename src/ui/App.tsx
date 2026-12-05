@@ -48,6 +48,7 @@ import {
   Sparkles,
   Command,
   Copy,
+  Download,
   FolderOpen,
   GitBranch,
   Layers,
@@ -81,6 +82,7 @@ import { LayaSettings } from './LayaSettings';
 import { routePolicy } from '../shared/route-policy';
 import { TrajectoryPanel } from './Trajectory';
 import { RunEventLedger } from './RunEventLedger';
+import { revealReplyPath } from './ReplyPaths';
 import {
   executionUserInput,
   executionWorkflowRuns,
@@ -113,6 +115,7 @@ const providerLabels: Record<Provider, string> = {
   grok: 'Grok',
   cursor: 'Cursor',
   gemini: 'Gemini',
+  antigravity: 'Antigravity',
   pi: 'API',
   dsh: 'DeepSeek Harness',
 };
@@ -937,6 +940,7 @@ function RunOutput({
   const detailState = partial && detail?.id === run?.id ? detail : undefined;
   const [tab, setTab] = useState<'output' | 'trajectory' | 'events' | 'verification'>(initialTab);
   const [cancelling, setCancelling] = useState(false);
+  const [exporting, setExporting] = useState(false);
   const [follow, setFollow] = useState(true);
   const outputRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -985,6 +989,27 @@ function RunOutput({
       setCancelling(false);
     }
   }
+  async function exportRun() {
+    if (!run) return;
+    setExporting(true);
+    try {
+      const { path } = await api<{ path: string }>(`/api/runs/${encodeURIComponent(run.id)}/export`, {});
+      notify({
+        tone: 'success',
+        message: '已导出执行记录，密钥等敏感信息已隐去：{0}',
+        names: [path],
+        action: {
+          label: '打开所在文件夹',
+          run: () =>
+            revealReplyPath(path, api).catch((error) => notify({ tone: 'error', message: readableError(error) })),
+        },
+      });
+    } catch (error) {
+      notify({ tone: 'error', message: readableError(error) });
+    } finally {
+      setExporting(false);
+    }
+  }
   async function copy() {
     try {
       await navigator.clipboard.writeText(finalOutput ?? '');
@@ -1019,6 +1044,10 @@ function RunOutput({
                   在对话中查看轨迹
                 </button>
               )}
+              <button className="button tiny secondary" disabled={exporting} onClick={() => void exportRun()}>
+                {exporting ? <Loader2 size={12} className="spinning" /> : <Download size={12} />}
+                导出执行记录
+              </button>
               {!active && (
                 <button className="button tiny secondary" onClick={onHandoff}>
                   <GitBranch size={12} />

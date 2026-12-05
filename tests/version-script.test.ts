@@ -4,6 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 test('version bump rewrites only the version and keeps other identity exports', () => {
   const root = mkdtempSync(join(tmpdir(), 'pugport-version-'));
@@ -35,6 +36,6 @@ test('version bump rewrites only the version and keeps other identity exports', 
       '0.0.35',
     );
   } finally {
-    rmSync(root, { recursive: true, force: true });
+    rmSync(root, removeTreeOptions);
   }
 });

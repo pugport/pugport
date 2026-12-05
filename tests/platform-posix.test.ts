@@ -36,6 +36,7 @@ import {
 } from '../src/server/platform/system-stats.ts';
 import { runtimeDirectories, runtimeRoot, userRuntimeRoot } from '../scripts/runtime-paths.mjs';
 import { fakeFs, fakeHost, fakeTree, recordingRun } from './helpers/fake-host.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 /* macOS and Linux branches, run on every system through fake hosts (POSIX paths via host.path). */
 
@@ -262,7 +263,7 @@ test('macOS adds the login shell PATH once, after PATH and before the fixed fold
   // The shell inherits the environment; copying it would read every variable, retired keys included.
   assert.equal(calls[0]!.options?.env, undefined);
   assert.deepEqual(readdirSync(folder), [], 'the PATH file is removed');
-  rmSync(folder, { recursive: true, force: true });
+  rmSync(folder, removeTreeOptions);
   assert.ok(searchDirs(mac).indexOf('/Users/fixture/.cargo/bin') < searchDirs(mac).indexOf('/usr/local/bin'));
   const failing = fakeHost('darwin', {
     env: { SHELL: 'zsh' },
@@ -296,7 +297,7 @@ test('macOS keeps the PATH a login shell wrote even when the run then times out'
   assert.deepEqual(loginShellPath(mac), ['/Users/fixture/.local/share/mise/shims', '/usr/bin']);
   assert.equal(calls.length, 1);
   assert.deepEqual(readdirSync(folder), []);
-  rmSync(folder, { recursive: true, force: true });
+  rmSync(folder, removeTreeOptions);
 });
 
 test('a CLI also sees its own folder and the search folders after PATH, so `#!/usr/bin/env node` finds node', () => {
@@ -599,63 +600,44 @@ test('Linux protects the system tree, dot folders and localized main folders, wi
   assert.equal(protectedInside('/usrx', '/usr', linux), false);
 });
 
-test('lock files on macOS and Linux record the start time, so a reused PID does not block startup', () => {
+test('lock files on macOS and Linux record the start time, so a reused PID does not block startup', async () => {
   const runs: { file: string; args: readonly string[]; env?: NodeJS.ProcessEnv }[] = [];
   let started = 'Sat Oct 10 09:00:00 2026';
   const linux = fakeHost('linux', {
-    runSync: (file, args, options) => {
+    run: (file, args, options) => {
       runs.push({ file, args, ...(options?.env ? { env: options.env } : {}) });
-      return `${started}\n`;
+      return { stdout: `${started}\n`, stderr: '' };
     },
   });
-  const text = serverLockText(4242, linux);
+  const text = await serverLockText(4242, linux);
   assert.equal(text, '4242\nSat Oct 10 09:00:00 2026');
   assert.deepEqual(runs[0]!.args, ['-o', 'lstart=', '-p', '4242']);
   assert.equal(runs[0]!.env?.LC_ALL, 'C');
   assert.deepEqual(parseServerLock(text, linux), { pid: 4242, started: 'Sat Oct 10 09:00:00 2026' });
-  assert.equal(
-    serverLockHeld(text, linux, () => true),
-    true,
-  );
+  assert.equal(await serverLockHeld(text, linux, () => true), true);
   started = 'Sun Oct 11 08:00:00 2026';
-  assert.equal(
-    serverLockHeld(text, linux, () => true),
-    false,
-    'same PID, another process',
-  );
-  assert.equal(
-    serverLockHeld(text, linux, () => false),
-    false,
-  );
-  assert.equal(
-    serverLockHeld('4242', linux, () => true),
-    true,
-    'an older lock without a start time',
-  );
+  assert.equal(await serverLockHeld(text, linux, () => true), false, 'same PID, another process');
+  assert.equal(await serverLockHeld(text, linux, () => false), false);
+  assert.equal(await serverLockHeld('4242', linux, () => true), true, 'an older lock without a start time');
   const noPs = fakeHost('darwin');
-  assert.equal(processStartTime(4242, noPs), undefined);
-  assert.equal(
-    serverLockHeld(text, noPs, () => true),
-    true,
-    'unknown start time: stay careful',
-  );
-  assert.equal(serverLockText(4242, noPs), '4242');
+  assert.equal(await processStartTime(4242, noPs), undefined);
+  assert.equal(await serverLockHeld(text, noPs, () => true), true, 'unknown start time: stay careful');
+  assert.equal(await serverLockText(4242, noPs), '4242');
 });
 
 for (const platform of ['linux', 'darwin'] as const)
-  test(`backend local-time lock remains held under a non-UTC TZ on ${platform}`, () => {
+  test(`backend local-time lock remains held under a non-UTC TZ on ${platform}`, async () => {
     const localStart = 'Thu Oct 29 07:00:00 2026';
     const host = fakeHost(platform, {
       env: { TZ: 'EST5' },
-      runSync: (_file, _args, options) =>
-        options?.env?.TZ === 'UTC0' ? 'Thu Oct 29 12:00:00 2026\n' : `${localStart}\n`,
+      run: (_file, _args, options) => ({
+        stdout: options?.env?.TZ === 'UTC0' ? 'Thu Oct 29 12:00:00 2026\n' : `${localStart}\n`,
+        stderr: '',
+      }),
     });
     const oldLock = `4242\n${localStart}`;
-    assert.equal(
-      serverLockHeld(oldLock, host, () => true),
-      true,
-    );
-    assert.equal(serverLockText(4242, host), oldLock);
+    assert.equal(await serverLockHeld(oldLock, host, () => true), true);
+    assert.equal(await serverLockText(4242, host), oldLock);
     assert.equal(host.env.TZ, 'EST5');
   });
 

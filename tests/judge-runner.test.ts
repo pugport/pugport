@@ -7,8 +7,10 @@ import { PassThrough } from 'node:stream';
 import childProcess from 'node:child_process';
 import { syncBuiltinESMExports } from 'node:module';
 import { JudgeRunner } from '../src/server/judge-runner.ts';
+import { defaultJudgeTemplate, renderJudgePrompt } from '../src/server/judge-config.ts';
 import { removeDetachedCheckout } from '../src/server/managed-worktrees.ts';
 import { join } from 'node:path';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 class FakeChild extends EventEmitter {
   stdin = new PassThrough();
@@ -57,7 +59,7 @@ test('start returns while running, limits concurrency and sends prompt only on s
     else process.env.GIT_DIR = originalGitDir;
     childProcess.execFile = original;
     syncBuiltinESMExports();
-    await rm(root, { recursive: true, force: true });
+    await rm(root, removeTreeOptions);
   });
   const records = new Map<string, unknown>([['project:p', { id: 'p', path: repo, scope: 'project' }]]);
   const store = {
@@ -457,3 +459,89 @@ for (const deps of [
     assert.equal(spawns, 0);
   });
 }
+
+test('a project without .pugport/judge.md runs the built-in checklist; a project file replaces it', async (t) => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'pugport-judge-default-')));
+  const repo = join(root, 'repo');
+  await mkdir(repo, { recursive: true });
+  const original = childProcess.execFile;
+  const gitCalls: string[][] = [];
+  childProcess.execFile = ((
+    _command: unknown,
+    args: string[],
+    _options: unknown,
+    callback: (error: unknown, stdout: Buffer, stderr: Buffer) => void,
+  ) => {
+    gitCalls.push(args);
+    queueMicrotask(() =>
+      callback(
+        args.includes('ls-files') ? Object.assign(new Error('untracked'), { code: 1 }) : null,
+        Buffer.alloc(0),
+        Buffer.alloc(0),
+      ),
+    );
+    return new FakeChild();
+  }) as unknown as typeof childProcess.execFile;
+  syncBuiltinESMExports();
+  t.after(async () => {
+    childProcess.execFile = original;
+    syncBuiltinESMExports();
+    await rm(root, removeTreeOptions);
+  });
+  const records = new Map<string, unknown>([['project:p', { id: 'p', path: repo, scope: 'project' }]]);
+  const store = {
+    get: (kind: string, id: string) => records.get(`${kind}:${id}`),
+    list: (kind: string) => [...records].filter(([key]) => key.startsWith(`${kind}:`)).map(([, value]) => value),
+    save: (kind: string, id: string, _owner: string, value: unknown) => records.set(`${kind}:${id}`, value),
+  };
+  let child = new FakeChild();
+  const runner = new JudgeRunner(
+    {
+      dataDir: root,
+      store: store as never,
+      targets: () => [
+        { id: 'c', provider: 'codex', label: 'test', command: 'fake', environment: 'native', enabled: true },
+      ],
+      snapshots: () => [{ id: 'c', status: 'ready', version: 'synthetic' } as never],
+    },
+    {
+      platform: 'linux',
+      createCheckout: async () => {},
+      removeCheckout: async () => {},
+      spawn: async () => child as never,
+    },
+  );
+  t.after(() => runner.close());
+  const sha = 'b'.repeat(40);
+  const builtIn = await runner.start({ projectId: 'p', sha, claim: 'synthetic claim' });
+  assert.ok(builtIn.status === 'running');
+  assert.equal(builtIn.checklist, 'default');
+  const builtInDir = join(root, 'judge', builtIn.judge_id);
+  assert.equal(
+    await readFile(join(builtInDir, 'prompt.md'), 'utf8'),
+    renderJudgePrompt(defaultJudgeTemplate, { sha, claim: 'synthetic claim' }),
+  );
+  assert.ok(!gitCalls.some((args) => args.includes('ls-files')));
+  await writeFile(join(builtInDir, 'last.txt'), `UNVERIFIABLE @ ${sha}\nJUDGE: default-checklist`);
+  child.finish(0);
+  const builtInResult = await runner.result('p', builtIn.judge_id, 1);
+  assert.equal(builtInResult.verdict, 'blocked');
+  assert.equal(builtInResult.checklist, 'default');
+  assert.match(builtInResult.provenance!, / checklist=default config=none executor=codex /);
+  assert.equal(builtInResult.note, undefined);
+  assert.match(await readFile(builtInResult.file, 'utf8'), /checklist=default/);
+  await mkdir(join(repo, '.pugport'));
+  await writeFile(join(repo, '.pugport', 'judge.md'), '---\ntimeout_minutes: 5\n---\nProject checklist {{claim}}');
+  child = new FakeChild();
+  const project = await runner.start({ projectId: 'p', sha, claim: 'synthetic claim' });
+  assert.ok(project.status === 'running');
+  assert.equal(project.checklist, 'project');
+  const projectDir = join(root, 'judge', project.judge_id);
+  assert.equal(await readFile(join(projectDir, 'prompt.md'), 'utf8'), 'Project checklist synthetic claim');
+  await writeFile(join(projectDir, 'last.txt'), `PASS @ ${sha}`);
+  child.finish(0);
+  const projectResult = await runner.result('p', project.judge_id, 1);
+  assert.equal(projectResult.verdict, 'pass');
+  assert.equal(projectResult.checklist, 'project');
+  assert.match(projectResult.provenance!, / checklist=project config=untracked executor=codex /);
+});

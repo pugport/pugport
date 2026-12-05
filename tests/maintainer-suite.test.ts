@@ -15,6 +15,7 @@ import { Inbox } from '../src/server/inbox.ts';
 import { githubResolveSchema, type GitHubResolve } from '../src/server/node/peer-protocol.ts';
 import type { AuditLine } from '../src/server/maintainer/audit.ts';
 import { card, fakeGh, memoryStore, sha } from './helpers/maintainer.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 type RunnerDeps = ConstructorParameters<typeof FullSuiteRunner>[0];
 const request: SuiteRequest = {
@@ -110,7 +111,7 @@ function fixture() {
 
 test('fullSuite config validates bounds, exact placeholder, absolute cwd, and defaults', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'maintainer-suite-config-'));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  t.after(() => rm(dir, removeTreeOptions));
   const file = join(dir, 'maintainer.json');
   const parse = async (fullSuite?: unknown) => {
     await writeFile(file, JSON.stringify({ repository: 'o/r', fullSuite }));
@@ -337,6 +338,24 @@ for (const platform of ['win32', 'linux'] as const)
     assert.deepEqual(f.children[0].kills, ['SIGKILL']);
     assert.deepEqual(await f.runner.canRun(request), { ok: true });
   });
+
+test('a win32 timeout never tree-kills the id of a suite process that already exited', async (t) => {
+  t.mock.property(process, 'platform', 'win32');
+  const f = fixture();
+  f.state.slow = true;
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const pending = f.runner.run(request);
+  await until(() => f.children.length === 1);
+  // Exited, but `close` has not come: a helper still holds the output pipe (#127).
+  Object.assign(f.children[0].child, { exitCode: 0 });
+  t.mock.timers.tick(5 * 60_000);
+  const result = await pending;
+  assert.equal(result.detail, 'timed out');
+  assert.deepEqual(
+    f.execCalls.filter((call) => /taskkill/i.test(call.file)),
+    [],
+  );
+});
 
 function deskFixture(t: TestContext, configured = true) {
   const f = fixture();

@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process';
+import { uncheckedExecFile as execFile } from './platform/test-process.ts';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';

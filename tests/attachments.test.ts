@@ -12,6 +12,7 @@ import { route } from '../src/server/routing.ts';
 import { deleteIncognito } from '../src/server/incognito.ts';
 import type { RuntimeSnapshot, Settings } from '../src/shared/types.ts';
 import { Readable } from 'node:stream';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l2kAAAAASUVORK5CYII=';
 function fixture(t: TestContext) {
   const dir = realpathSync.native(mkdtempSync(join(tmpdir(), 'comborunner-attachments-'))),
@@ -23,7 +24,7 @@ function fixture(t: TestContext) {
   t.after(() => {
     db.close();
     assert.ok(resolve(dir).startsWith(realpathSync.native(tmpdir()) + sep));
-    rmSync(dir, { recursive: true, force: true });
+    rmSync(dir, removeTreeOptions);
   });
   return { files, store, conversationId, dir };
 }

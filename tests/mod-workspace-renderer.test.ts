@@ -9,6 +9,7 @@ import { spawn } from 'node:child_process';
 import { build } from 'esbuild';
 import { pathToFileURL } from 'node:url';
 import { electronArgs } from './helpers/electron-app.cjs';
+import { endChild } from './helpers/temp-dir.ts';
 
 test(
   'real Workspace keeps the same unsaved Mod input across visibility, side chat and reload',
@@ -167,7 +168,7 @@ app.whenReady().then(async()=>{let win;try{
         assert.match(output, /PASS Mod workspace:/);
       } finally {
         clearTimeout(timer);
-        child.kill();
+        await endChild(child);
       }
     } finally {
       assert.equal(dirname(resolve(fixture)).toLowerCase(), resolve(tmpdir()).toLowerCase());

@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process';
+import { uncheckedExecFile as execFile } from './platform/test-process.ts';
 import type { Request, RequestHandler, Response } from 'express';
 import type { Socket } from 'node:net';
 import { readFile } from 'node:fs/promises';

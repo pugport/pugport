@@ -7,6 +7,7 @@ import { PassThrough } from 'node:stream';
 import { test } from 'node:test';
 import { defaultHindsightSettings } from '../src/shared/hindsight.ts';
 import { HindsightRuntime, hindsightDatabaseUrl, type HindsightRuntimeHost } from '../src/server/hindsight-runtime.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 function fixture(ready: boolean | 'manual' = true) {
   const stateDir = mkdtempSync(join(tmpdir(), 'pugport-hindsight-runtime-'));
@@ -69,7 +70,7 @@ function fixture(ready: boolean | 'manual' = true) {
     child,
     async close() {
       await runtime.stop();
-      rmSync(stateDir, { recursive: true, force: true });
+      rmSync(stateDir, removeTreeOptions);
     },
   };
 }
