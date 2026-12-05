@@ -15,7 +15,7 @@ import { safeToolEventText, safeToolEventValue, toolEventDetails } from '../../s
 import { trustedCommandTurn } from '../../shared/permission-reason.ts';
 import { hostBridgeToolNames as piBridgeToolNames } from './host-bridge.ts';
 import { currentHost, type Host } from '../platform/host.ts';
-import { freeSourceLocal, targetMayLog } from '../platform/local-models.ts';
+import { freeSourceLocal, localModelCard, targetMayLog } from '../platform/local-models.ts';
 import { managedNodeRuntime } from '../platform/node-runtime.ts';
 import { executorImage } from '../attachment-image.ts';
 import {
@@ -617,6 +617,7 @@ export function createPiAdapter(overrides: Partial<Dependencies> = {}): Adapter 
         throw new Error('privacy-text-only');
       const toolless = ctx.input.untrustedContent === true || ctx.input.textOnly === true;
       const writable = ctx.input.permissionMode === 'workspace-write' && !toolless;
+      const showsReasoning = localModelCard(ctx.target, deps.host);
       const approvalMode = ctx.approvalMode === 'auto' ? 'auto' : 'ask';
       const trustedCommands =
         writable && approvalMode === 'auto' && trustedCommandTurn(ctx.input, ctx.trustedProject === true);
@@ -874,7 +875,13 @@ export function createPiAdapter(overrides: Partial<Dependencies> = {}): Adapter 
             currentText += delta.delta;
             output += delta.delta;
             emit('text', delta.delta);
-          }
+          } else if (
+            showsReasoning &&
+            delta.type === 'thinking_delta' &&
+            typeof delta.delta === 'string' &&
+            delta.delta
+          )
+            emit('reasoning', delta.delta);
         }
         if (packet.type === 'message_end' && message.role === 'assistant') {
           const content = Array.isArray(message.content) ? message.content : [];

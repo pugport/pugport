@@ -209,20 +209,29 @@ const before = {
   contextWindow: apiLimitDefaults.contextWindow,
   maxTokens: apiLimitDefaults.maxTokens,
 };
+const thinking = { thinkingFormat: 'qwen-chat-template', supportsReasoningEffort: false };
 
-test('models.json takes the reported limits for local models on macOS', () => {
+test('models.json takes the reported limits and the thinking switch for local models on macOS', () => {
   const reported = { id: 'model', name: 'model', contextWindow: 1048576, maxTokens: 393216 };
   assert.deepEqual(entryOf(card('omlx'), reported, mac), {
     ...before,
+    reasoning: true,
     contextWindow: 1048576,
     maxTokens: 393216,
-    compat: { maxTokensField: 'max_tokens' },
+    compat: { ...thinking, maxTokensField: 'max_tokens' },
   });
   assert.deepEqual(entryOf(loopbackCustom, { id: 'model', name: 'model', contextWindow: 131072 }, mac), {
     ...before,
+    reasoning: true,
     contextWindow: 131072,
+    compat: thinking,
   });
-  assert.deepEqual(entryOf(card('omlx'), { id: 'model', name: 'model' }, mac), before);
+  assert.deepEqual(entryOf(card('omlx'), { id: 'model', name: 'model' }, mac), {
+    ...before,
+    reasoning: true,
+    compat: thinking,
+  });
+  // Ollama and LM Studio do not read the chat-template switch; their models keep reasoning off.
   assert.deepEqual(entryOf(card('ollama'), { id: 'model', name: 'model' }, mac), before);
   assert.deepEqual(entryOf(card('lmstudio'), { id: 'model', name: 'model', contextWindow: 65536 }, mac), {
     ...before,

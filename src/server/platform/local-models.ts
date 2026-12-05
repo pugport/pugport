@@ -12,7 +12,8 @@ import { currentHost, type Host } from './host.ts';
 
 /**
  * The owner limited local model servers as first-class sources to macOS: the oMLX preset, loopback custom addresses
- * counted as local and limits read from the server. Every other system keeps the earlier behaviour.
+ * counted as local, limits read from the server and thinking shown apart from the answer. Every other system keeps
+ * the earlier behaviour.
  */
 export function localModelSources(host: Host = currentHost()): boolean {
   return host.platform === 'darwin';
@@ -42,7 +43,7 @@ export function targetMayLog(target: FreeCard & Pick<RuntimeTarget, 'apiMayLog'>
   return !freeSourceLocal(target, host) && sourceMayLog(target);
 }
 
-/** A local card that gets the macOS treatment: limits read from its server. */
+/** A local card that gets the macOS treatment: limits read from its server and its thinking kept apart. */
 export function localModelCard(target: FreeCard, host: Host = currentHost()): boolean {
   return localModelSources(host) && freeSourceLocal(target, host);
 }
@@ -52,16 +53,27 @@ export type ReportedLimits = { contextWindow?: number; maxTokens?: number };
 const limit = (value: number | undefined) =>
   value === undefined ? undefined : Math.min(apiLimitRange.max, Math.max(apiLimitRange.min, value));
 
+// oMLX 0.8.5 and the vLLM, llama.cpp and SGLang servers usually behind a loopback address switch thinking with
+// chat_template_kwargs.enable_thinking; templates without a thinking mode ignore it. Ollama and LM Studio do not read
+// it, so their models keep reasoning off and the server's own default.
+const chatTemplateThinking = new Set(['omlx', 'custom']);
+
 /** The models.json fields of one model on a local card on macOS; undefined keeps the fixed defaults. */
 export function localModelEntry(target: FreeCard, reported: ReportedLimits, host: Host = currentHost()) {
   if (!localModelCard(target, host)) return undefined;
   const contextWindow = limit(reported.contextWindow) ?? apiLimitDefaults.contextWindow;
   const output = limit(reported.maxTokens);
-  return {
-    contextWindow,
-    maxTokens: Math.min(output ?? apiLimitDefaults.maxTokens, contextWindow),
+  const thinking = chatTemplateThinking.has(apiPreset(target.apiProvider)!.id);
+  const compat = {
+    ...(thinking ? { thinkingFormat: 'qwen-chat-template', supportsReasoningEffort: false } : {}),
     // Pi sends max_completion_tokens by default, which oMLX 0.8.5 ignores; a limit the server reported goes in the
     // max_tokens field local servers read. Without one, requests stay as they were.
-    ...(output !== undefined ? { compat: { maxTokensField: 'max_tokens' } } : {}),
+    ...(output !== undefined ? { maxTokensField: 'max_tokens' } : {}),
+  };
+  return {
+    reasoning: thinking,
+    contextWindow,
+    maxTokens: Math.min(output ?? apiLimitDefaults.maxTokens, contextWindow),
+    ...(Object.keys(compat).length ? { compat } : {}),
   };
 }

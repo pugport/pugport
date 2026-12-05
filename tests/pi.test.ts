@@ -16,7 +16,8 @@ import {
   piModelAuditDetails,
   piModels,
 } from '../src/server/adapters/pi.js';
-import { apiEnvironment } from '../src/server/api-providers.ts';
+import { apiEnvironment, apiTarget } from '../src/server/api-providers.ts';
+import { fakeHost } from './helpers/fake-host.ts';
 import { contextFromEvent } from '../src/shared/context-usage.ts';
 import { testDirectory } from '../src/server/platform/under-test.ts';
 import { apiPreset } from '../src/shared/api-providers.ts';
@@ -902,6 +903,84 @@ for (const aborted of [false, true]) {
     else assert.equal((await pending).output, '');
   });
 }
+
+test('Pi shows the thinking of a local card as reasoning on macOS and drops it elsewhere, as before', async () => {
+  const card = (preset: string, apiBaseUrl?: string) => ({
+    ...apiTarget('fixture', 'fixture', apiPreset(preset)!, `api-${preset}`, preset),
+    ...(apiBaseUrl ? { apiBaseUrl, apiMayLog: false } : {}),
+  });
+  for (const [platform, target, shown] of [
+    ['darwin', card('ollama'), true],
+    ['darwin', card('custom', 'http://127.0.0.1:8080/v1'), true],
+    ['darwin', card('custom', 'https://models.example.invalid/v1'), false],
+    ['win32', card('ollama'), false],
+    ['win32', card('custom', 'http://127.0.0.1:8080/v1'), false],
+    ['linux', card('ollama'), false],
+  ] as const) {
+    const provider = apiPreset(target.apiProvider)!.runtimeProvider;
+    const { child } = fixture((packet, send) => {
+      if (packet.type === 'get_available_models') {
+        send({
+          id: packet.id,
+          type: 'response',
+          success: true,
+          data: { models: [{ provider, id: 'served', reasoning: true }] },
+        });
+        return true;
+      }
+      if (packet.type !== 'prompt') return;
+      send({ id: packet.id, type: 'response', success: true });
+      send({ type: 'message_start', message: { role: 'assistant' } });
+      for (const event of [
+        { type: 'thinking_start', contentIndex: 0 },
+        { type: 'thinking_delta', contentIndex: 0, delta: 'Synthetic thought ' },
+        { type: 'thinking_delta', contentIndex: 0, delta: 'continues.' },
+        { type: 'thinking_end', contentIndex: 0, content: 'Synthetic thought continues.' },
+        { type: 'text_delta', contentIndex: 1, delta: 'Answer.' },
+      ])
+        send({ type: 'message_update', assistantMessageEvent: event });
+      send({
+        type: 'message_end',
+        message: {
+          role: 'assistant',
+          content: [
+            { type: 'thinking', thinking: 'Synthetic thought continues.' },
+            { type: 'text', text: 'Answer.' },
+          ],
+          stopReason: 'stop',
+        },
+      });
+      send({ type: 'agent_settled' });
+      return true;
+    });
+    const events: RunEvent[] = [];
+    const result = await createPiAdapter({
+      spawn: async () => child,
+      terminate: async () => {},
+      version: async () => 'fixture',
+      environment: () => ({}),
+      host: fakeHost(platform),
+    }).execute(
+      context({
+        target,
+        route: { ...context().route, runtimeId: target.id, model: `${provider}/served` },
+        emit: (event) => events.push(event),
+      }),
+    );
+    const label = `${platform} ${target.apiBaseUrl}`;
+    assert.equal(result.output, 'Answer.', label);
+    assert.deepEqual(
+      events.filter((event) => event.type === 'reasoning').map((event) => event.text),
+      shown ? ['Synthetic thought ', 'continues.'] : [],
+      label,
+    );
+    assert.deepEqual(
+      events.filter((event) => event.type === 'text').map((event) => event.text),
+      ['Answer.'],
+      label,
+    );
+  }
+});
 
 test('Pi steering uses correlated native steer requests and remains available until agent_settled', async () => {
   const { child, requests, send } = fixture();
