@@ -37,6 +37,9 @@ Round 2 decisions approved by the owner on 2026-10-15. These replace the round 1
 | Mod 作者 | — | Mods author | The work mode that builds and debugs a Mod in a chat, in its own folder. | Mod builder, creator mode | Approved 2026-11-04 |
 | 领航 | — | Navigator | The work mode whose read-only lead plans, delegates, reviews and sums up; sub-tasks do the work. | lead, director, manager | Approved 2026-11-04 |
 | 本地构建 | — | Local build | A Mod version built from a Mods author folder on this computer. | dev build, sideload | Approved 2026-11-04 |
+| 混合模式 | — | Hybrid | The work mode (macOS only) that pairs a cloud model, which reasons and searches the web, with a local model that reads and changes files. 混合 alone stays Mixed. | hybrid compute, mixed mode, dual mode | PROPOSED |
+| 隐私关卡 | — | Privacy gate | The check on this computer that masks personal details before text reaches the cloud model in Hybrid, and its settings section. | privacy filter, privacy shield, redaction | PROPOSED |
+| 云端模型 / 本机模型 | — | Cloud model / Local model | The two sides of a Hybrid chat. Local stays the word for this computer, as in the card names. | remote model, on-device model, edge model | PROPOSED |
 | 例程 | routine: 25; routines: 0 | Routine | A saved recurring task or an external bot routine; qualify the host when needed. | recipe for a scheduled task | KEEP |
 | 交接 | hand off: 6; handoff: 29; handoffs: 0; relay: 4; relays: 1 | Hand off (verb); handoff (noun) | Continuation of unfinished work with another executor and saved context. | handover; handoff for every queued message | Approved 2026-10-15 |
 | 接力 | account relay: 1; relay continuation: 1; relay source: 1; relay: 4; relays: 1 | Handoff; auto handoff (automatic) | Continuing unfinished work on another account or executor after a usage limit. | relay | Approved 2026-10-15 |

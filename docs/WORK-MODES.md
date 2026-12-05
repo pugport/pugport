@@ -1,10 +1,11 @@
-# Work modes: Normal, Mods author and Navigator
+# Work modes: Normal, Mods author, Navigator and Hybrid
 
-A chat can work in one of three modes. Pick it with the **mode chip**, the small icon next to **+** in the composer.
+A chat can work in one of four modes. Pick it with the **mode chip**, the small icon next to **+** in the composer.
 
 - **Normal** shows only the icon. Chats and tasks work as usual.
 - **Mods author** builds and debugs a PugPort Mod in this chat.
 - **Navigator** has a lead that plans, hands out the work, reviews it and sums up. Sub-tasks do the actual work.
+- **Hybrid** (macOS only) has a cloud model that thinks and a local model that touches your files, with a privacy gate between them.
 
 The mode is saved on the chat. A change applies from your next message: a running or queued task keeps the mode it started with, so the chip is locked while a turn is running. There is no settings page and no global default. A new chat starts in Normal. Side chats and work lanes have no mode. A forked chat keeps its mode.
 
@@ -73,4 +74,15 @@ In Navigator mode, the chat's main task is a lead. It understands the request, w
 
 If a project rule contradicts the mode, for example “always edit files yourself”, the project rule wins. The lead still can't write, so it delegates.
 
-See also: [Mods author guide](MODS.md) and [Task Router](LAYA-ROUTING.md).
+## Hybrid
+
+Hybrid is offered on macOS only. The mode chip shows it when PugPort runs on a Mac; on other systems the row is absent and the other modes work as before.
+
+- **Two models.** Choosing Hybrid asks for a cloud model and a local model. Without both, the chat stays in its current mode. **Models: … · Choose…** in the mode menu changes the pair.
+- **Fixed pair.** The turn runs only on the cloud card you picked and its file work only on the local card. Nothing is re-routed; a card that can't run stops the turn with an explanation.
+- **The cloud model can't read files.** It gets masked text, and asks the local model through `ask_local`.
+- **Side chats, other devices and participants** are off in a Hybrid chat, and the chat is kept out of memory.
+
+The full description, the guarantees and the limits are in [Hybrid mode](HYBRID.md).
+
+See also: [Mods author guide](MODS.md), [Hybrid mode](HYBRID.md) and [Task Router](LAYA-ROUTING.md).

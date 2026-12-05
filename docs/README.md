@@ -10,6 +10,7 @@ Find setup instructions, development guides and release records here. Start with
 - [User guides](guides/README.md) — chat, routing, the terminal, remote servers, notices, the desktop and safety.
 - [Features](FEATURES.md) — everything PugPort does, in detail.
 - [Work modes](WORK-MODES.md) — Mods author and Navigator: building Mods in a chat, and a lead that plans and delegates.
+- [Hybrid mode](HYBRID.md) — macOS only: a cloud model that thinks, a local model that touches files, and the privacy gate between them.
 - [Mac desktop setup and acceptance](MAC-PORT.md) — current desktop priority, local builds, verification limits and deferred device-node plan.
 - [Launchers and platform support](../launchers/README.md) — desktop, web and experimental macOS entry points.
 - [Hindsight memory pilot](HINDSIGHT.md) — optional local service setup, API budgets, source checks and forgetting copies.
