@@ -103,14 +103,14 @@ app.whenReady().then(async()=>{let win;try{
  const both=async(name,selector)=>{for(const theme of ['light','dark']){await evaluate('document.documentElement.dataset.theme='+JSON.stringify(theme)+';document.body.style.background=getComputedStyle(document.documentElement).getPropertyValue("--bg")||"";');await frame();await shot(name+'-'+theme,selector);}await evaluate('document.documentElement.dataset.theme="light"');};
  const rows='[...document.querySelectorAll(".composer-mode-menu [role=menuitemradio]")].map(e=>e.querySelector("span").textContent)';
  await ready('!!document.querySelector(".composer-mode-menu")');await evaluate('document.fonts.ready');
- assert.deepEqual(await evaluate(rows),['Normal','Mods author','Navigator','Hybrid']);
+ assert.deepEqual(await evaluate(rows),['Normal','Mods author','Navigator','Hybrid','Group chat']);
  assert.match(await evaluate('document.querySelector(".composer-mode-menu").textContent'),/A cloud model reasons and searches; a local model handles your files and private details\./);
  assert.deepEqual(await evaluate('window.fixture.ready'),[true,false,false,false]);
  await both('mode-menu','.composer-mode-menu, .conversation-composer');
  // Where the server does not offer it, the row is absent; a chat that arrived already in Hybrid can still leave it.
- await evaluate('window.fixture.scene("not-offered")');await ready(rows+'.length===3');
- assert.deepEqual(await evaluate(rows),['Normal','Mods author','Navigator']);
- await evaluate('window.fixture.scene("synced")');await ready(rows+'.length===4');
+ await evaluate('window.fixture.scene("not-offered")');await ready(rows+'.length===4');
+ assert.deepEqual(await evaluate(rows),['Normal','Mods author','Navigator','Group chat']);
+ await evaluate('window.fixture.scene("synced")');await ready(rows+'.length===5');
  assert.equal(await evaluate('document.querySelector(".composer-mode-menu [aria-checked=true] span").textContent'),'Hybrid');
  await evaluate('window.fixture.scene("picker-empty")');await ready('!!document.querySelector(".hybrid-popover")');
  assert.equal(await evaluate('document.querySelector(".hybrid-actions button").disabled'),true,'no pair yet');

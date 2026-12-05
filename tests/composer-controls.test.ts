@@ -99,14 +99,27 @@ test('mode chip is a quiet icon in Normal, a tag with × otherwise, and locks wh
   assert.match(chip({ disabled: true }), /disabled=""/);
 });
 
-test('mode menu lists Normal, Mods author and Navigator with the current one checked', () => {
+test('mode menu lists Normal, Mods author, Navigator and Group chat with the current one checked', () => {
   const html = renderToStaticMarkup(createElement(ModeMenu, { mode: 'mods-author', onPick() {} }));
   assert.deepEqual(
     [...html.matchAll(/role="menuitemradio" aria-checked="(true|false)"/g)].map((match) => match[1]),
-    ['false', 'true', 'false'],
+    ['false', 'true', 'false', 'false'],
   );
-  for (const label of ['普通', 'Mod 作者', '领航']) assert.match(html, new RegExp(`<span>${label}</span>`));
+  for (const label of ['普通', 'Mod 作者', '领航', '群聊']) assert.match(html, new RegExp(`<span>${label}</span>`));
   assert.match(renderToStaticMarkup(createElement(ModeMenu, { onPick() {} })), /aria-checked="true"[^>]*><svg/);
+});
+
+test('Group chat shows its members in the menu, or asks for them', () => {
+  const menu = (members?: string) =>
+    renderToStaticMarkup(createElement(ModeMenu, { mode: 'group', onPick() {}, members, onChooseMembers() {} }));
+  assert.match(menu('代码审查、Codex'), /成员：<span class="composer-mode-route">代码审查、Codex<\/span>/);
+  assert.match(menu('代码审查、Codex'), /<span class="composer-mode-choose"> · 更改…<\/span>/);
+  assert.match(menu(), /<span class="composer-mode-choose">选择成员…<\/span>/);
+  assert.doesNotMatch(
+    renderToStaticMarkup(createElement(ModeMenu, { mode: 'navigator', onPick() {}, onChooseMembers() {} })),
+    /选择成员/,
+    'the members row belongs to Group chat only',
+  );
 });
 
 test('Navigator shows its saved route on the chip and offers one setting in the menu', () => {

@@ -112,7 +112,7 @@ app.whenReady().then(async()=>{let win;try{
   await fs.writeFile(path.join(${JSON.stringify(shots)},name+'.png'),(await win.webContents.capturePage(r)).toPNG());};
  const both=async(name,selector)=>{for(const theme of ['light','dark']){await evaluate('document.documentElement.dataset.theme='+JSON.stringify(theme)+';document.body.style.background=getComputedStyle(document.documentElement).getPropertyValue("--bg")||"";');await frame();await shot(name+'-'+theme,selector);}await evaluate('document.documentElement.dataset.theme="light"');};
  await ready('!!document.querySelector(".composer-mode-menu")');await evaluate('document.fonts.ready');
- assert.deepEqual(await evaluate('[...document.querySelectorAll(".composer-mode-menu [role=menuitemradio]")].map(e=>[e.querySelector("span").textContent,e.getAttribute("aria-checked")])'),[['Normal','true'],['Mods author','false'],['Navigator','false']]);
+ assert.deepEqual(await evaluate('[...document.querySelectorAll(".composer-mode-menu [role=menuitemradio]")].map(e=>[e.querySelector("span").textContent,e.getAttribute("aria-checked")])'),[['Normal','true'],['Mods author','false'],['Navigator','false'],['Group chat','false']]);
  assert.equal(await evaluate('document.querySelector(".composer-mode").title'),'Mode: Normal');
  assert.equal(await evaluate('document.querySelector(".composer-mode").textContent'),'','Normal shows only the icon');
  await both('chip-menu','.composer-mode-menu, .conversation-composer');
@@ -128,7 +128,7 @@ app.whenReady().then(async()=>{let win;try{
  await both('navigator-chip','.conversation-composer');
  await evaluate('window.fixture.scene("navigator-menu")');await ready('!!document.querySelector(".composer-mode-setting")');
  assert.equal(await evaluate('document.querySelector(".composer-mode-setting").textContent'),'Runs on: Auto · Choose…');
- assert.deepEqual(await evaluate('[...document.querySelectorAll(".composer-mode-menu [role=menuitemradio]")].map(e=>e.getAttribute("aria-checked"))'),['false','false','true']);
+ assert.deepEqual(await evaluate('[...document.querySelectorAll(".composer-mode-menu [role=menuitemradio]")].map(e=>e.getAttribute("aria-checked"))'),['false','false','true','false']);
  await both('navigator-menu','.composer-mode-menu, .conversation-composer');
  await evaluate('window.fixture.scene("navigator-route")');await ready('!!document.querySelector(".navigator-route-popover .effort-slider")');
  assert.match(await evaluate('document.querySelector(".navigator-route-popover").textContent'),/What the navigator runs on/);

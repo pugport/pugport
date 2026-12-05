@@ -2,7 +2,7 @@
  * Conversation work modes (docs: .design/modes/design.md). Absent means Normal. A mode adds one prompt block after
  * personal instructions and never becomes a message, so no memory sink can store it.
  */
-export const workModeIds = ['mods-author', 'navigator', 'hybrid'] as const;
+export const workModeIds = ['mods-author', 'navigator', 'hybrid', 'group'] as const;
 export type WorkMode = (typeof workModeIds)[number];
 
 export const isWorkMode = (value: unknown): value is WorkMode => workModeIds.includes(value as WorkMode);
@@ -13,6 +13,7 @@ export const workModeCopy: Record<WorkMode | 'normal', { label: string; descript
   'mods-author': { label: 'Mod 作者', description: '在这个对话里制作和调试 PugPort Mod。' },
   navigator: { label: '领航', description: '领航员负责规划、派发和复核，子任务完成具体工作。' },
   hybrid: { label: '混合模式', description: '云端模型思考和联网，本机模型处理本机文件和敏感内容。' },
+  group: { label: '群聊', description: '几位成员各自回答你的消息，能看到彼此的回复，也能互相点名接着做。' },
 };
 
 /** Markers the memory guard looks for; nothing outside RunInput.prompt may contain them. */
@@ -89,7 +90,9 @@ Do not put personal details into web_search queries. ${precedence}`;
 
 /**
  * The mode block for one run. `lead` is the root task of the turn; `member` a delegated child. A navigator's
- * children are ordinary delegated tasks and get no block; neither does the local task of a Hybrid chat. `write` is the user's permission ceiling for the turn.
+ * children are ordinary delegated tasks and get no block; neither does the local task of a Hybrid chat. `write` is the
+ * user's permission ceiling for the turn.
+ * Group chat has no block: its message runs no executor, and each member's task text carries the group rules.
  */
 export function modePrompt(
   kind: WorkMode | undefined,

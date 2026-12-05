@@ -30,7 +30,7 @@ function files(dir) {
 const keys = new Map();
 // Files that only write agent prompts, memory files or keyword rules — never interface text.
 const promptOnly =
-  /src\/shared\/markup-text\.ts$|src\/server\/(local-memory(?:-cli|-runtime)?|memory-[^/]*|task-outcome|agent-bridge|side-chat-context|one-for-all-policy|task-judgment|image-search|image-match|file-manager|photo-date|content-refusal|conversation-routing|style-check|grok-history|pi-extension|video-transcript)\.m?ts$/;
+  /src\/shared\/markup-text\.ts$|src\/server\/(local-memory(?:-cli|-runtime)?|memory-[^/]*|task-outcome|agent-bridge|side-chat-context|one-for-all-policy|task-judgment|image-search|image-match|file-manager|photo-date|content-refusal|conversation-routing|group-chat-prompt|style-check|grok-history|pi-extension|video-transcript)\.m?ts$/;
 const add = (key, file) => {
   const text = normalize(key);
   if (!text || !cjk.test(text) || text.length > maxLength || promptOnly.test(file)) return;
