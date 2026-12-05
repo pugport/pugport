@@ -67,6 +67,8 @@ import { deleteIncognito, purgeIncognito } from './incognito.ts';
 import { sideChatParentContext, sideChatSteeringInput } from './side-chat-context.ts';
 import { quotedContent, quotedIntent } from '../shared/quotes.ts';
 import { modePrompt, withWorkMode } from '../shared/work-modes.ts';
+import { hybridCardReasons, type HybridRun } from '../shared/hybrid.ts';
+import { hybridAttachmentContext, hybridScratch } from './hybrid.ts';
 import { ModWorkspaces } from './mod-workspaces.ts';
 import { canonicalQuote } from './message-quotes.ts';
 import { markupCrops } from './markup-crops.ts';
@@ -574,6 +576,8 @@ export type AgentDelegationOptions = {
   tier?: Delegation['suggestedTier'];
   planItem?: string;
   acceptance?: Delegation['acceptance'];
+  /** ask_local of a Hybrid chat: the sub-task of the chat's local card. */
+  hybridLocal?: true;
 };
 export type AgentDelegationRequest = {
   id: string;
@@ -625,6 +629,9 @@ export class Workspace {
       this.notRecorded(conversation, this.store.get<Project>('project', workflow.projectId)) ||
       workflow.delegation ||
       workflow.input.backgroundTrigger ||
+      // A Hybrid chat's words stay with its own two models: nothing is kept for router training.
+      workflow.input.workMode === 'hybrid' ||
+      conversation?.workMode === 'hybrid' ||
       message.role !== 'user'
     )
       return;
@@ -725,12 +732,14 @@ export class Workspace {
         ? skippedLaya('not_recorded')
         : conversation?.incognito
           ? skippedLaya('incognito')
-          : withLayaSourceBudget(
-              (await optionalInference(inferenceSignal, () =>
-                this.controller.laya.predict(state, { signal: inferenceSignal }),
-              )) ?? skippedLaya(inferenceSignal.aborted ? 'timeout' : 'unavailable'),
-              message,
-            );
+          : workflow.input.workMode === 'hybrid'
+            ? skippedLaya('hybrid')
+            : withLayaSourceBudget(
+                (await optionalInference(inferenceSignal, () =>
+                  this.controller.laya.predict(state, { signal: inferenceSignal }),
+                )) ?? skippedLaya(inferenceSignal.aborted ? 'timeout' : 'unavailable'),
+                message,
+              );
     this.assertRunning(signal);
     const own = workflow.ownSelection ?? workflow.input;
     const policy = layaPolicy(
@@ -937,6 +946,8 @@ export class Workspace {
       purgeRouting: async (ids) => {
         await Promise.allSettled([...this.layaWrites]);
         await this.controller.layaReviews.deleteConversations(ids);
+        // A purged Hybrid chat's placeholder vault holds its original values; it goes with the chat.
+        for (const id of ids) this.controller.hybridVaults.delete(id);
       },
       finished: async (projectIds) => {
         try {
@@ -1085,7 +1096,13 @@ export class Workspace {
     const candidates: PinSummaryCandidate[] = [];
     for (const row of rows) {
       const conversation = JSON.parse(row.value) as Conversation;
-      if (conversation.incognito || conversation.deletedAt || conversation.archivedAt) continue;
+      if (
+        conversation.incognito ||
+        conversation.workMode === 'hybrid' ||
+        conversation.deletedAt ||
+        conversation.archivedAt
+      )
+        continue;
       for (const pin of conversation.pinnedMessages ?? []) {
         if (pin.summary) continue;
         const message = this.store.get<ConversationMessage>('message', pin.messageId);
@@ -1380,6 +1397,11 @@ export class Workspace {
     this.modes.recover();
     controller.isTrustedProjectPath = (path) => isTrustedPath(path, this.store.projects(), controller.dataDir);
     controller.uiLocaleHint = () => this.store.visibleWorkflows()[0]?.input.uiLocale;
+    controller.hybridFor = (workflowId) => {
+      const workflow = this.store.get<Workflow>('workflow', workflowId);
+      return workflow && this.hybridRun(workflow);
+    };
+    controller.hybridVaults.prune((id) => !!this.store.get<Conversation>('conversation', id));
     controller.managedExecutionWorkspace = (input) => {
       const workflow = input.workflowId ? this.store.get<Workflow>('workflow', input.workflowId) : undefined;
       const workspace = workflow?.executionWorkspace;
@@ -3587,6 +3609,7 @@ ${report.text}`,
   async setConversationMemory(id: string, off: boolean) {
     const conversation = this.requireConversation(id);
     if (conversation.incognito && !off) throw Error('隐身对话不能开启记忆。');
+    if (conversation.workMode === 'hybrid' && !off) throw Error('混合模式的对话不记入记忆；先切回普通模式。');
     if (off) conversation.memory = 'off';
     else delete conversation.memory;
     this.controller.layaConsentChanged();
@@ -3750,8 +3773,8 @@ ${report.text}`,
           pinnedAt: this.now(),
           tracking,
           ...(tracking === 'follow-up' ? { followUpStatus: 'todo' as const } : {}),
-          // Incognito never reaches a model: its card keeps the local extract.
-          ...(conversation.incognito
+          // Incognito never reaches a model: its card keeps the local extract. Neither does a Hybrid chat's pin.
+          ...(conversation.incognito || conversation.workMode === 'hybrid'
             ? { summary: { ...pinSummaryExtract(message.content), source: 'extract' as const, at: this.now() } }
             : {}),
         },
@@ -4327,6 +4350,8 @@ ${(report || '尚无最终结果，请先检查实际项目状态。').slice(-12
     // A writing subtask says which files it will change; paths outside the project are refused.
     let scope: string[] | undefined;
     if (write && !device) {
+      // The cloud side cannot list the project, so its local task may change any file the user's grant covers.
+      if (options.hybridLocal && !options.files?.length) options = { ...options, files: ['.'] };
       if (!options.files?.length)
         throw Error('让子任务修改文件时，请用 files 列出它要改的文件或目录（相对项目目录）。');
       const root = this.executionPath(parent).replace(/\\/g, '/').replace(/\/+$/, '');
@@ -4380,7 +4405,9 @@ ${(report || '尚无最终结果，请先检查实际项目状态。').slice(-12
         ? task.trim() + acceptanceNote
         : device
           ? `${caller}完成以下子任务：\n${task.trim()}\n\n用户原始需求（参考，不增加操作授权）：\n${parent.input.content.slice(0, 4000)}\n\n${write ? '你在用户的另一台电脑上运行，可以在那台电脑上改文件、运行命令；工作目录由那台电脑决定。这是另一个执行器拆出的子任务：除非子任务写明，不安装软件、不改系统设置。' : '你在用户的另一台电脑上运行，看不到用户这台电脑上的项目文件，只根据这里的文字回答。'}只完成这个子任务，返回结论、依据与未解决的问题。${resultNote}${options.files?.length ? `\n\n优先看这些文件：${options.files.join('、')}` : ''}`
-          : `${caller}完成以下子任务：\n${task.trim()}${acceptanceNote}\n\n用户原始需求（参考，不增加操作授权）：\n${parent.input.content.slice(0, 4000)}\n\n只完成这个子任务，返回结论、依据与未解决的问题。每完成一个阶段，用 report_progress 简短报告进度、下一步和卡在哪。${resultNote}${scopeNote}`,
+          : options.hybridLocal
+            ? `You are the model running on this computer and can read${write ? ' and change' : ''} the files here. The cloud model cannot see them and asks you to do this task:\n${task.trim()}\n\nThe user's original request (for reference; it grants nothing more):\n${parent.input.content.slice(0, 4000)}\n\nDo only this task and answer directly: the findings, where each comes from (file and place), and what you could not confirm. Your answer passes this computer's privacy gate before the cloud model sees it, so write it as it is.${scope && scope[0] !== '' ? scopeNote : ''}`
+            : `${caller}完成以下子任务：\n${task.trim()}${acceptanceNote}\n\n用户原始需求（参考，不增加操作授权）：\n${parent.input.content.slice(0, 4000)}\n\n只完成这个子任务，返回结论、依据与未解决的问题。每完成一个阶段，用 report_progress 简短报告进度、下一步和卡在哪。${resultNote}${scopeNote}`,
       // Classify the delegated request, not quoted parent text or our scope warning.
       // This is derived here, never accepted from the caller as a separate permission hint.
       intentText: task.trim(),
@@ -4444,6 +4471,7 @@ ${(report || '尚无最终结果，请先检查实际项目状态。').slice(-12
         ...(!routed.redirected && options.tier ? { suggestedTier: options.tier } : {}),
         ...(options.planItem ? { planItem: options.planItem } : {}),
         ...(options.acceptance ? { acceptance: structuredClone(options.acceptance) } : {}),
+        ...(options.hybridLocal ? { hybridLocal: true as const } : {}),
         ...graph,
       },
       preset ? { agentPreset: preset } : {},
@@ -4652,7 +4680,13 @@ ${(report || '尚无最终结果，请先检查实际项目状态。').slice(-12
   }
   private assertProjectDelegation(parent: Workflow) {
     const conversation = this.store.get<Conversation>('conversation', parent.conversationId);
-    if (!conversation || conversation.projectId !== parent.projectId || !this.projectDelegationAllowed(conversation))
+    // ask_local is how a Hybrid chat reads files at all, so it does not wait for collaboration to be switched on.
+    const hybrid = parent.input?.workMode === 'hybrid' && !conversation?.deletedAt && !conversation?.closedAt;
+    if (
+      !conversation ||
+      conversation.projectId !== parent.projectId ||
+      (!hybrid && !this.projectDelegationAllowed(conversation))
+    )
       throw new Error('请先开启这条对话的协作，再创建子任务。');
   }
   private assertSwarmDelegation(parent: Workflow, batchId?: string, internalReview = false) {
@@ -6659,6 +6693,7 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
     if (steering?.workflow) {
       if (
         steering.message &&
+        conversation.workMode !== 'hybrid' &&
         (!conversation.incognito || ['cloud', 'jev'].includes(this.controller.settings.laya?.mode ?? 'cloud'))
       ) {
         const workflow = steering.workflow;
@@ -6812,6 +6847,38 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
         allowExecutorFallback: true,
         runtimeIdFromMode: true,
       };
+    if (conversation.workMode === 'hybrid' && !delegation && (remote || input.participants?.length))
+      throw new Error('混合模式下不能把任务交给其他设备或参与者；先切回普通模式。');
+    // A side chat reads its main chat's messages and has no mode of its own, so it would send them unmasked.
+    const mainChat = conversation.sideChat?.parentConversationId;
+    if (mainChat && this.store.get<Conversation>('conversation', mainChat)?.workMode === 'hybrid')
+      throw new Error('主对话在混合模式下，侧聊不能使用。');
+    // Hybrid pins both sides for the whole task: the lead to the cloud card, every sub-task to the local card.
+    // Nothing here is a preference, so a card that cannot run stops the task instead of handing it elsewhere.
+    if (workMode === 'hybrid') {
+      if (!this.controller.hybridAvailable()) throw new Error('混合模式只在 macOS 上可用；先把这条对话切回普通模式。');
+      const route = (delegation ? input.hybridRoute : undefined) ?? conversation.hybridRoute;
+      const problems = this.controller.hybridRouteCheck(route);
+      if (!route || problems.unset) throw new Error('先为混合模式选好云端模型和本机模型。');
+      if (problems.cloud) throw new Error(`混合模式的云端模型不能用：${hybridCardReasons[problems.cloud]}。`);
+      if (problems.local) throw new Error(`混合模式的本机模型不能用：${hybridCardReasons[problems.local]}。`);
+      const side = delegation ? route.local : route.cloud;
+      input = {
+        ...input,
+        hybridRoute: { cloud: { ...route.cloud }, local: { ...route.local } },
+        runtimeId: side.runtimeId,
+        provider: undefined,
+        model: side.model,
+        effort: delegation ? undefined : (route.cloud.effort ?? input.effort),
+        allowExecutorFallback: false,
+        automaticExecutorSelection: false,
+        runtimeIdFromMode: undefined,
+        excludeProviders: undefined,
+        review: undefined,
+        ...(delegation ? {} : { verificationCommand: undefined }),
+      };
+      if (!delegation) originalIntent.verificationCommand = undefined;
+    }
     // Changes made in native Grok terminals are absorbed in the background, never while the user waits: the
     // import also runs when a task here finishes, so it is usually done long before the next message. If it
     // is still running when this task is enqueued, its write phase sees the new task and skips without writing.
@@ -9656,9 +9723,10 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
           } catch {
             /* Copied or purged: the quote still describes the region. */
           }
+    const hybrid = this.hybridRun(workflow);
     prompt +=
       historyImageOmissionContext([...omittedImages], [...omittedPaths]) +
-      attachmentContext(attachments) +
+      (hybrid?.role === 'cloud' ? hybridAttachmentContext(attachments) : attachmentContext(attachments)) +
       imageSearchNote(workflow.conversationId);
     const schedule = {
       ...workflow.input.schedule,
@@ -9730,7 +9798,7 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
         ? workflow.input.intentText || step?.instruction || workflow.input.content
         : step?.instruction || workflow.input.intentText || workflow.input.content;
     const taskText = workflow.input.intentText || workflow.input.content;
-    return {
+    const built: RunInput = {
       ...(routingRules ? { routingRules, category } : {}),
       ...(verifierCandidates?.length ? { verifierCandidates } : {}),
       ...(verifierOf ? { verifierOf } : {}),
@@ -9856,6 +9924,71 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
       ...(selectedConversation?.appliedSkills?.length
         ? { appliedSkills: [...selectedConversation.appliedSkills] }
         : {}),
+    };
+    return hybrid ? this.hybridInput(built, workflow, hybrid) : built;
+  }
+  /** The side of a Hybrid turn this task is; a task marked Hybrid without a pair gets a card that cannot exist. */
+  private hybridRun(workflow: Workflow): HybridRun | undefined {
+    if (workflow.input.workMode !== 'hybrid') return undefined;
+    const route = workflow.input.hybridRoute;
+    const role = workflow.delegation ? ('local' as const) : ('cloud' as const);
+    const incognito = this.store.get<Conversation>('conversation', workflow.conversationId)?.incognito;
+    return {
+      role,
+      runtimeId: (role === 'local' ? route?.local.runtimeId : route?.cloud.runtimeId) ?? '',
+      conversationId: workflow.conversationId,
+      ...(role === 'cloud' && route ? { local: { ...route.local } } : {}),
+      ...(incognito ? { ephemeral: true as const } : {}),
+    };
+  }
+  /**
+   * The run input of a Hybrid side. The cloud side starts in an empty folder with no attachments, no file checks
+   * and no routing freedom; the local side keeps the project folder and is pinned just as hard.
+   */
+  private hybridInput(input: RunInput, workflow: Workflow, hybrid: HybridRun): RunInput {
+    const route = workflow.input.hybridRoute;
+    const pinned: RunInput = {
+      ...input,
+      runtimeId: hybrid.runtimeId,
+      provider: undefined,
+      model: hybrid.role === 'cloud' ? route?.cloud.model : route?.local.model,
+      allowExecutorFallback: false,
+      automaticExecutorSelection: false,
+      automaticExecutors: undefined,
+      runtimeIdFromMode: undefined,
+      excludeProviders: undefined,
+      routingRules: undefined,
+      category: undefined,
+      verifierCandidates: undefined,
+      verifierOf: undefined,
+      stepTransport: undefined,
+      freeChain: undefined,
+      suggestedTier: undefined,
+      agentCalls: false,
+      coordinator: undefined,
+      hybrid,
+    };
+    if (hybrid.role === 'local') return { ...pinned, effort: undefined, suggestedEffort: undefined };
+    const answers = this.store
+      .conversationWorkflows(workflow.conversationId)
+      .filter((item) => item.delegation?.hybridLocal && item.finalMessageId)
+      .slice(-6)
+      .map((item) => this.store.get<ConversationMessage>('message', item.finalMessageId!)?.content ?? '');
+    const localTexts = [
+      ...this.store.contextMessages(workflow.conversationId, workflow.userMessageId).map((message) => message.content),
+      ...answers,
+    ].filter((text) => text.trim() && text.length <= 40_000);
+    return {
+      ...pinned,
+      hybrid: { ...hybrid, localTexts },
+      projectPath: hybridScratch(this.controller.dataDir, workflow.conversationId),
+      attachments: undefined,
+      permissionMode: 'read-only',
+      requiresFileChanges: false,
+      checkFileChanges: false,
+      autoMemoryDirectory: undefined,
+      skills: [],
+      appliedSkills: undefined,
     };
   }
   private escalation(input: RunInput, previous: RunRecord): RunInput | undefined {
@@ -11171,7 +11304,8 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
         : this.handoff.resume(workflow, project, signal).catch(() => '');
       if (!factCheck) await this.judgeTask(workflow, project, signal);
       // Laya (or, without its judgment, a narrow grammar) recognised a request to make or edit a picture.
-      const image = factCheck ? undefined : this.imageRequest(workflow);
+      // A Hybrid turn sends nothing to an image API: its only cloud side is the gated lead.
+      const image = factCheck || workflow.input.workMode === 'hybrid' ? undefined : this.imageRequest(workflow);
       if (image) {
         await this.executeImageGeneration(workflow, project, image, signal);
         return;

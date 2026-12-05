@@ -56,7 +56,8 @@ export const localLaneKeys = [
   'baseBranch',
   'executionDirectory',
 ] as const;
-export const localConversationKeys = ['modWorkspaceId', 'modApproval'] as const;
+// hybridRoute names cards of this computer: another computer picks its own pair.
+export const localConversationKeys = ['modWorkspaceId', 'modApproval', 'hybridRoute'] as const;
 
 // Equivalent to toWellFormed().replaceAll('\u0000', '�'), with the project's ES2022 typings.
 function normalizeSyncStrings(value: unknown): unknown {

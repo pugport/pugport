@@ -246,6 +246,8 @@ export type RunInput = {
   runtimeIdFromMode?: boolean;
   /** Trusted hint for the root task of a work-mode turn; children carry none. */
   workMode?: import('./work-modes.ts').WorkMode;
+  /** A side of a Hybrid turn (server-set): the run starts only on that card, and the cloud side only through the gate. */
+  hybrid?: import('./hybrid.ts').HybridRun;
   agentPreset?: { id: string; name: string };
   /** Per task kind, executors that recently failed most of their tasks of that kind; automatic routing tries others first. */
   struggling?: Partial<Record<TaskKind, string[]>>;
@@ -469,6 +471,10 @@ export type RunRecord = {
   permissionOrigin?: import('./permission-reason.ts').PermissionOrigin;
   /** Ran with no tools at all, answering from the given text only, because the task carried other people's words. */
   toolless?: boolean;
+  /** A side of a Hybrid turn: the cloud model behind the privacy gate, or the model on this computer. */
+  hybrid?: import('./hybrid.ts').HybridRun;
+  /** Hybrid cloud side: what the privacy gate hid or let through on this run's crossings, as counts. */
+  hybridGate?: Pick<import('./hybrid.ts').GateSummary, 'findings' | 'classifier'>;
   taskOutcome?: {
     status: 'completed' | 'partial' | 'blocked' | 'failed' | 'dropped' | 'unverified';
     source: 'executor-tool' | 'executor-report' | 'missing-report' | 'native-permission' | 'file-receipts';
@@ -629,6 +635,8 @@ export type Settings = {
   routePreferencesEnabled?: boolean;
   /** Writable tasks may move files inside the project to the Recycle Bin without asking; on unless turned off. */
   recycleWithoutAsking?: boolean;
+  /** Hybrid privacy gate: overrides of the default action per category. Stays on this computer. */
+  privacyPolicy?: import('./privacy-gate.ts').StoredPrivacyPolicy;
   /**
    * Auto-steer is on by default. MessageInput.queue explicitly chooses queueing or steering for one send.
    */
@@ -789,7 +797,11 @@ export type AppState = {
     packaged?: boolean;
     /** Local model servers are first-class sources here: the oMLX preset, and a loopback custom address is local. */
     localModelSources?: boolean;
+    /** Hybrid mode and the privacy gate settings are offered on this computer. */
+    hybridMode?: boolean;
   };
+  /** Hybrid mode only: which cards may take each side, with the reason for those that may not. */
+  hybridCards?: import('./hybrid.ts').HybridCards;
   runtimes: RuntimeSnapshot[];
   targets: RuntimeTarget[];
   apiProviders?: import('./api-providers.ts').ApiProviderView[];
@@ -1103,6 +1115,8 @@ export type Conversation = {
   navigatorRoute?: { runtimeId: string; model?: string; effort?: string };
   /** Navigator only: the swarm/collaboration flags from before the mode, restored when leaving it. */
   navigatorRestore?: { swarm?: boolean; collaborationEnabled?: boolean };
+  /** Hybrid only: the cloud card and the local card of this chat. Card ids belong to this computer; never synced. */
+  hybridRoute?: import('./hybrid.ts').HybridRoute;
   /** Mods author: the authoring folder record (mod-workspace) this chat builds in. */
   modWorkspaceId?: string;
   /** Mods author: a loaded local build waits for the user's approval of these permissions. */
@@ -1336,6 +1350,8 @@ export type MessageInput = {
   workMode?: import('./work-modes.ts').WorkMode;
   /** runtimeId came from the chat's saved Navigator route (server-set): a preference that never blocks. */
   runtimeIdFromMode?: boolean;
+  /** Hybrid only (server-set): the pair this task started with; its sub-tasks run on the local card. */
+  hybridRoute?: import('./hybrid.ts').HybridRoute;
   /** Preserves the optimistic message's identity through server broadcasts. */
   clientMessageId?: string;
   /** Passages quoted from the conversation, each with the user's note; sent to executors as numbered references. */
@@ -1434,6 +1450,8 @@ export type Delegation = {
   outOfScope?: string[];
   /** Progress the subtask reported (latest last): what is done, what comes next, what it is stuck on. */
   checkpoints?: Array<{ at: string; progress: string; next?: string; blocker?: string }>;
+  /** The local side of a Hybrid turn (ask_local): runs on the chat's local card only. */
+  hybridLocal?: true;
 };
 export type RemoteProgress = {
   lastActivityAt?: string;

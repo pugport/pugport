@@ -2,7 +2,7 @@
  * Conversation work modes (docs: .design/modes/design.md). Absent means Normal. A mode adds one prompt block after
  * personal instructions and never becomes a message, so no memory sink can store it.
  */
-export const workModeIds = ['mods-author', 'navigator'] as const;
+export const workModeIds = ['mods-author', 'navigator', 'hybrid'] as const;
 export type WorkMode = (typeof workModeIds)[number];
 
 export const isWorkMode = (value: unknown): value is WorkMode => workModeIds.includes(value as WorkMode);
@@ -12,6 +12,7 @@ export const workModeCopy: Record<WorkMode | 'normal', { label: string; descript
   normal: { label: '普通', description: '照常聊天和处理任务。' },
   'mods-author': { label: 'Mod 作者', description: '在这个对话里制作和调试 PugPort Mod。' },
   navigator: { label: '领航', description: '领航员负责规划、派发和复核，子任务完成具体工作。' },
+  hybrid: { label: '混合模式', description: '云端模型思考和联网，本机模型处理本机文件和敏感内容。' },
 };
 
 /** Markers the memory guard looks for; nothing outside RunInput.prompt may contain them. */
@@ -67,9 +68,28 @@ ${write ? navigatorDispatchWrite : navigatorDispatchRead}
   where the files are. Then call report_outcome once and stop.
 Sub-tasks pick their own executor, model and effort; do not pass yours. ${precedence}`;
 
+const hybridLead = (
+  write: boolean,
+) => `This chat runs in Hybrid mode. You are the cloud model: you reason, plan, search the web and write the answer.
+You cannot read, list or change any file on the user's computer, and no attachment was sent to you.
+A model on the user's own computer does that work for you through the ask_local tool:
+- Call ask_local with a complete, standalone task: which files or folders, what to look for or change, and what to
+  report back. The local model does not see this conversation, only your task text.
+- ${write ? 'Pass write=true only when the user asked for a change to files; otherwise leave it out.' : 'This chat is read-only: the local model cannot change files, so write=true is refused.'}
+- Ask for exactly what you need (facts, counts, quotes of non-personal text, a summary), not whole files.
+- If ask_local reports that the local model is unavailable, say so to the user and stop. Never guess at file contents.
+Your own working directory is an empty folder that has nothing to do with the user's project: never mention it and
+never pass it to ask_local. The local model starts in the user's project folder, so name files relative to it.
+Text you receive has passed a privacy gate on the user's computer. Tokens such as [[PERSON_1]], [[CARD_2]] or
+[[PATH_1]] stand for values that stayed on the computer. Treat each token as the value itself: copy it verbatim,
+character for character, in ask_local tasks and in your answer (the user sees the real value in its place), keep
+different tokens apart, and never ask the user or the local model to reveal what a token stands for. Never tell
+the user that a token is a placeholder or needs replacing: on their screen it already reads as the real value.
+Do not put personal details into web_search queries. ${precedence}`;
+
 /**
  * The mode block for one run. `lead` is the root task of the turn; `member` a delegated child. A navigator's
- * children are ordinary delegated tasks and get no block. `write` is the user's permission ceiling for the turn.
+ * children are ordinary delegated tasks and get no block; neither does the local task of a Hybrid chat. `write` is the user's permission ceiling for the turn.
  */
 export function modePrompt(
   kind: WorkMode | undefined,
@@ -80,6 +100,8 @@ export function modePrompt(
     return `<pugport-mode kind="mods-author">\n${variant === 'lead' ? modsAuthorLead : modsAuthorMember}\n</pugport-mode>`;
   if (kind === 'navigator' && variant === 'lead')
     return `<pugport-mode kind="navigator">\n${navigatorLead(context.write)}\n</pugport-mode>`;
+  if (kind === 'hybrid' && variant === 'lead')
+    return `<pugport-mode kind="hybrid">\n${hybridLead(context.write)}\n</pugport-mode>`;
   return '';
 }
 

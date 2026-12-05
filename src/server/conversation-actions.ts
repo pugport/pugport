@@ -18,6 +18,7 @@ import { upgradeRouting } from '../shared/conversation-routing.ts';
 import { conversationRoutingSchema } from '../shared/routing-schema.ts';
 import { routingProfileIdSchema } from '../shared/routing-profiles.ts';
 import type { WorkMode } from '../shared/work-modes.ts';
+import { hybridCardReasons, type HybridRoute } from '../shared/hybrid.ts';
 
 export type SideChatInput = {
   requestId: string;
@@ -122,6 +123,10 @@ export class ConversationActions {
     if (mode && (value.sideChat || value.lane)) throw new Error('侧边对话和工作线不能切换模式。');
     const project = this.workspace.store.get<Project>('project', value.projectId);
     const chatScope = !project || project.scope === 'chat' || !!project.removedAt;
+    if (mode === 'hybrid' && value.workMode !== 'hybrid') {
+      if (!this.workspace.controller.hybridAvailable()) throw new Error('混合模式只在 macOS 上可用。');
+      this.hybridPair(value.hybridRoute);
+    }
     if (mode === 'navigator' && value.workMode !== 'navigator') {
       if (chatScope && value.incognito) throw new Error('隐身对话不能使用领航模式。');
       // A project chat becomes a swarm; an everyday chat only opens collaboration, with its smaller limits.
@@ -141,8 +146,13 @@ export class ConversationActions {
     }
     if (mode) value.workMode = mode;
     else delete value.workMode;
+    // What a Hybrid chat says must not come back through memory into another chat's cloud prompt. Memory goes off
+    // with the mode and stays off until the user turns it on again in Normal mode.
+    const forget = mode === 'hybrid' && value.memory !== 'off';
+    if (forget) value.memory = 'off';
     this.workspace.store.save('conversation', id, value.projectId, value);
     this.workspace.notifyConversationChanged(id);
+    if (forget) void this.workspace.setConversationMemory(id, true).catch(() => undefined);
     return value;
   }
   /** The card/model/effort a Navigator turn runs on; null goes back to automatic. */
@@ -153,6 +163,30 @@ export class ConversationActions {
     this.workspace.store.save('conversation', id, value.projectId, value);
     this.workspace.notifyConversationChanged(id);
     return value;
+  }
+  /** The cloud card and the local card of a Hybrid chat. Both must qualify now; nothing is chosen for the user. */
+  setHybridRoute(id: string, route: HybridRoute | null) {
+    const value = this.conversation(id);
+    if (route) {
+      if (!this.workspace.controller.hybridAvailable()) throw new Error('混合模式只在 macOS 上可用。');
+      this.hybridPair(route);
+      value.hybridRoute = {
+        cloud: { ...route.cloud },
+        local: { ...route.local },
+      };
+    } else {
+      if (value.workMode === 'hybrid') throw new Error('先切回普通模式，再清除混合模式的模型。');
+      delete value.hybridRoute;
+    }
+    this.workspace.store.save('conversation', id, value.projectId, value);
+    this.workspace.notifyConversationChanged(id);
+    return value;
+  }
+  private hybridPair(route: HybridRoute | undefined) {
+    const problems = this.workspace.controller.hybridRouteCheck(route);
+    if (problems.unset) throw new Error('先为混合模式选好云端模型和本机模型。');
+    if (problems.cloud) throw new Error(`云端模型不能用：${hybridCardReasons[problems.cloud]}。`);
+    if (problems.local) throw new Error(`本机模型不能用：${hybridCardReasons[problems.local]}。`);
   }
   /** Saves the rules the user confirmed for this conversation; null removes them. */
   setRouting(id: string, routing: Omit<ConversationRouting, 'updatedAt'> | null) {
@@ -236,6 +270,7 @@ export class ConversationActions {
   sideChat(parentId: string, input: SideChatInput): Conversation {
     const parent = this.conversation(parentId);
     if (parent.incognito) throw Error('隐身对话不能创建侧聊。');
+    if (parent.workMode === 'hybrid') throw new Error('混合模式的对话不能创建侧聊。');
     if (parent.sideChat) throw new Error('请从主对话打开侧聊，不创建嵌套的侧聊记录。');
     const remembered = this.workspace.store.get<{ parentId: string; conversationId: string }>(
       'side-chat-request',

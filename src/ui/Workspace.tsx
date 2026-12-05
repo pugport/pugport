@@ -161,6 +161,7 @@ import {
   type PendingComposerSend,
 } from './composer-session';
 import { composerEfforts, EffortSlider, ModeChip, ModeMenu, SchedulePanel } from './ComposerControls';
+import { HybridLine, hybridPairLabel, hybridPairReady, HybridRoutePopover } from './HybridMode';
 import type { WorkMode } from '../shared/work-modes';
 import { QuestionCard, openQuestion } from './QuestionCard';
 import { ModApprovalCard } from './ModApprovalCard';
@@ -2436,6 +2437,18 @@ export function ConversationWorkspace({
   const [navigatorRouteOpen, setNavigatorRouteOpen] = useState(false);
   const navigatorRouteRef = useRef<HTMLDivElement>(null);
   useDismiss(navigatorRouteOpen, navigatorRouteRef, () => setNavigatorRouteOpen(false));
+  const [hybridOpen, setHybridOpen] = useState<string>();
+  const hybridRef = useRef<HTMLDivElement>(null);
+  useDismiss(!!hybridOpen, hybridRef, () => setHybridOpen(undefined));
+  // The pair and the mode go in one request, so a chat is never left in Hybrid without its two models.
+  const saveHybridRoute = (route: NonNullable<Conversation['hybridRoute']>) => {
+    const id = hybridOpen;
+    setHybridOpen(undefined);
+    if (!id) return;
+    void api(`/api/conversations/${id}`, { hybridRoute: route, workMode: 'hybrid' }, 'PATCH')
+      .then(() => reload())
+      .catch((error) => notify({ tone: 'error', message: errorText(error) }));
+  };
   const saveNavigatorRoute = (route: NavigatorRoute | null) => {
     if (!conversation) return;
     void api(`/api/conversations/${conversation.id}`, { navigatorRoute: route }, 'PATCH')
@@ -2467,6 +2480,10 @@ export function ConversationWorkspace({
     void (async () => {
       try {
         const id = conversation?.id ?? (await ensureMediaConversation());
+        if (next === 'hybrid' && !hybridPairReady(state.hybridCards, conversation?.hybridRoute)) {
+          setHybridOpen(id);
+          return;
+        }
         await api(`/api/conversations/${id}`, { workMode: next }, 'PATCH');
         await reload();
       } catch (error) {
@@ -4903,6 +4920,24 @@ export function ConversationWorkspace({
                         }
                       : undefined
                   }
+                  hybridOffered={state.app?.hybridMode === true}
+                  hybridPair={hybridPairLabel(state, conversation?.hybridRoute)}
+                  onChooseHybrid={
+                    conversation && state.app?.hybridMode
+                      ? () => {
+                          setModeOpen(false);
+                          setHybridOpen(conversation.id);
+                        }
+                      : undefined
+                  }
+                />
+              )}
+              {hybridOpen && modeChip && (
+                <HybridRoutePopover
+                  state={state}
+                  route={conversation?.hybridRoute}
+                  onSave={saveHybridRoute}
+                  popoverRef={hybridRef}
                 />
               )}
               {navigatorRouteOpen && modeChip && conversation?.workMode === 'navigator' && (
@@ -5625,7 +5660,9 @@ export function ConversationWorkspace({
                         detail={
                           conversation?.workMode === 'navigator'
                             ? navigatorRouteLabel(state, conversation.navigatorRoute)
-                            : undefined
+                            : conversation?.workMode === 'hybrid'
+                              ? hybridPairLabel(state, conversation.hybridRoute)
+                              : undefined
                         }
                       />
                     )}
@@ -6367,6 +6404,14 @@ export const ConversationHistory = memo(function ConversationHistory({
             ? namedIdentity(replyIdentity(row.message, owner, state.runs), state.targets)
             : undefined
         }
+        hybrid={
+          owner?.input.workMode === 'hybrid' &&
+          !owner.delegation &&
+          row.message.role === 'assistant' &&
+          row.message.id === owner.finalMessageId ? (
+            <HybridLine workflow={owner} state={state} />
+          ) : undefined
+        }
         notify={notify}
         pending={row.message.id.startsWith('pending:') ? pendingById.get(row.message.clientMessageId!) : undefined}
         onRecoverPending={onRecoverPending}
@@ -6671,6 +6716,7 @@ function Message({
   persona,
   participantIdentity: speakerIdentity,
   identity,
+  hybrid,
   notify,
   pending,
   onRecoverPending,
@@ -6700,6 +6746,8 @@ function Message({
   persona?: string;
   participantIdentity?: ParticipantIdentity;
   identity?: ConversationMessage['replyIdentity'];
+  /** Hybrid answers: which card ran where and what the privacy gate hid. */
+  hybrid?: ReactNode;
   notify: Notify;
   pending?: PendingComposerSend;
   onRecoverPending?: (item: PendingComposerSend) => void;
@@ -6809,6 +6857,7 @@ function Message({
           )}
         </div>
       )}
+      {hybrid}
       {pending?.error && (
         <div className="pending-send-error" role="alert">
           <p>{pending.error}</p>

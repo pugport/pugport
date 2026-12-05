@@ -71,6 +71,7 @@ import {
   unavailableRuntimeLabel,
 } from './core-runtime';
 import { RunAccountSummary } from './RunAccountSummary';
+import { PrivacyGateSettings } from './HybridMode';
 import { CardName } from './CardName';
 import type { SettingsCategory } from './settings-categories';
 import { AppSection, SettingsFolder } from './AppSettings';
@@ -2115,6 +2116,9 @@ function SettingsPage({
               reload={reload}
               notify={notify}
             />
+            {state.app?.hybridMode && (
+              <PrivacyGateSettings settings={form} onChange={(policy) => change('privacyPolicy', policy)} />
+            )}
             <p className="quiet-text">PugPort 不会生成涉及未成年人的性内容。</p>
           </>
         )}
