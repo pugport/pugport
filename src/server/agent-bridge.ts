@@ -1886,7 +1886,11 @@ export class AgentBridge {
                 )
               : []),
             ...(caller.delegate ? delegateTools : []),
-            ...(caller.child ? childTools : []),
+            ...(caller.child
+              ? this.groupMember(caller)
+                ? childTools.filter((tool) => tool.name !== 'message_parent')
+                : childTools
+              : []),
             ...(this.swarmCaller(caller) ? swarmTools : []),
             ...(this.planCaller(caller) ? [planTool] : []),
             ...(this.modsAuthorCaller(caller) ? modsAuthorTools : []),
@@ -3430,8 +3434,17 @@ export class AgentBridge {
       : '已记录。';
   }
 
+  /** A group chat member's turn: the message's own task runs no executor, so nobody answers message_parent. */
+  private groupMember(caller: Caller): boolean {
+    const id = caller.run.workflowId;
+    return !!id && !!this.workspace.store.get<Workflow>('workflow', id)?.delegation?.groupTurn;
+  }
   private async messageParent(caller: Caller, args: Record<string, unknown>, signal?: AbortSignal) {
     if (!caller.child) throw new Error('只有被其他执行器调用的子任务可以用 message_parent。');
+    if (this.groupMember(caller))
+      throw new Error(
+        '群聊里没有调用方能回答：需要用户决定的事写进最终回复；要另一位成员接着做，在最终回复里写 @它的名字。',
+      );
     const childId = caller.run.workflowId;
     const child = childId ? this.workspace.store.get<Workflow>('workflow', childId) : undefined;
     const parentId = child?.delegation?.parentId;

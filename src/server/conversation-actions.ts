@@ -18,6 +18,7 @@ import { upgradeRouting } from '../shared/conversation-routing.ts';
 import { conversationRoutingSchema } from '../shared/routing-schema.ts';
 import { routingProfileIdSchema } from '../shared/routing-profiles.ts';
 import type { WorkMode } from '../shared/work-modes.ts';
+import type { GroupChat } from '../shared/group-chat.ts';
 
 export type SideChatInput = {
   requestId: string;
@@ -122,6 +123,22 @@ export class ConversationActions {
     if (mode && (value.sideChat || value.lane)) throw new Error('侧边对话和工作线不能切换模式。');
     const project = this.workspace.store.get<Project>('project', value.projectId);
     const chatScope = !project || project.scope === 'chat' || !!project.removedAt;
+    // Group chat members are sub-tasks, so an everyday chat opens collaboration (its family limits) while in it.
+    if (mode === 'group' && value.workMode !== 'group') {
+      if (chatScope && value.incognito) throw new Error('隐身对话不能使用群聊模式。');
+      if (chatScope) {
+        value.groupRestore =
+          value.collaborationEnabled !== undefined ? { collaborationEnabled: value.collaborationEnabled } : {};
+        value.collaborationEnabled = true;
+      }
+    } else if (mode !== 'group' && value.workMode === 'group') {
+      const restore = value.groupRestore;
+      if (restore) {
+        if (restore.collaborationEnabled === undefined) delete value.collaborationEnabled;
+        else value.collaborationEnabled = restore.collaborationEnabled;
+      }
+      delete value.groupRestore;
+    }
     if (mode === 'navigator' && value.workMode !== 'navigator') {
       if (chatScope && value.incognito) throw new Error('隐身对话不能使用领航模式。');
       // A project chat becomes a swarm; an everyday chat only opens collaboration, with its smaller limits.
@@ -141,6 +158,16 @@ export class ConversationActions {
     }
     if (mode) value.workMode = mode;
     else delete value.workMode;
+    this.workspace.store.save('conversation', id, value.projectId, value);
+    this.workspace.notifyConversationChanged(id);
+    return value;
+  }
+  /** The group chat's members and default audience, checked by the caller; null forgets them. */
+  setGroupChat(id: string, group: GroupChat | null) {
+    const value = this.conversation(id);
+    if (value.sideChat || value.lane) throw new Error('侧边对话和工作线不能设置群聊成员。');
+    if (group) value.groupChat = structuredClone(group);
+    else delete value.groupChat;
     this.workspace.store.save('conversation', id, value.projectId, value);
     this.workspace.notifyConversationChanged(id);
     return value;

@@ -686,3 +686,114 @@ button.composer-tag:hover {
 .composer-mode-route {
   color: var(--text);
 }
+
+/* Group chat: who the draft reaches, and the member picker under the mode menu. */
+.composer-tag.group-audience {
+  border-color: transparent;
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  max-width: min(320px, 50vw);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.composer-tag.group-audience.blocked {
+  background: var(--warning-soft);
+  color: var(--warning);
+}
+/* Only the member list scrolls; who answers and Save stay in view. */
+.composer-popover.group-members-popover {
+  left: 44px;
+  right: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: min(340px, calc(100% - 16px));
+  max-height: min(520px, 75vh);
+  padding: 8px;
+  overflow: hidden;
+}
+.group-members-list {
+  display: grid;
+  flex: 1 1 auto;
+  gap: 2px;
+  min-height: 0;
+  overflow-y: auto;
+}
+.group-members-section {
+  margin: 6px 8px 2px;
+  color: var(--muted);
+  font-size: 11px;
+}
+.group-member-row {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  grid-template-areas:
+    'label check'
+    'hint check';
+  align-items: center;
+  width: 100%;
+  min-height: 30px;
+  padding: 4px 8px;
+  border: 0;
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--text);
+  font-size: 13px;
+  text-align: left;
+}
+.group-member-row > span {
+  grid-area: label;
+}
+.group-member-row > small {
+  grid-area: hint;
+  overflow: hidden;
+  color: var(--faint);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.group-member-row .composer-menu-check {
+  grid-area: check;
+  color: var(--accent-text);
+}
+.group-member-row:hover,
+.group-member-row:focus-visible {
+  background: var(--hover);
+}
+.group-member-row:disabled {
+  opacity: 0.45;
+}
+.group-reply-mode {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  font-size: 13px;
+}
+.group-reply-mode legend {
+  padding: 0 4px;
+  color: var(--muted);
+  font-size: 11px;
+}
+.group-reply-mode label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.group-reply-mode select {
+  margin-left: auto;
+  max-width: 150px;
+}
+.group-members-actions small {
+  color: var(--muted);
+  font-size: 12px;
+}
+.group-members-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 4px;
+}

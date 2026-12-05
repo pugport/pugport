@@ -175,3 +175,36 @@
 .delegated-message > .message-actions {
   margin: 0 14px 10px;
 }
+
+/* Group chat: each member's reply in the order they were asked, with a line where one handed the turn on. */
+.group-turns {
+  display: grid;
+  gap: 14px;
+  margin: 0 0 22px;
+}
+.group-turn {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+.group-turn > .delegated-message,
+.group-turn > .delegation-execution-details {
+  margin: 0;
+}
+.group-handoff-line,
+.group-turn-status {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+.group-handoff-line::before {
+  content: '↪ ';
+}
+.group-turn-status {
+  padding: 10px 14px;
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius-lg);
+}
+.group-turn-status.ended {
+  color: var(--warning);
+}
