@@ -82,15 +82,17 @@ test(
     const f = fixture();
     f.deps.ppid = process.pid;
     f.deps.env.SystemRoot = process.env.SystemRoot;
-    // The real execFile bound is a fixed generous 60 seconds, not the product budget: a slow PowerShell start on a busy runner is not what this test checks, see #140.
-    f.deps.run = async (file, args, _timeout) => {
-      args[3] = args[3].replace('-lt 5', '-lt 1');
-      const { stdout } = await promisify(execFile)(file, args, { timeout: 60_000, windowsHide: true });
-      const rows = JSON.parse(stdout);
-      assert.ok(Array.isArray(rows));
-      assert.equal(rows.length, 1);
-      return stdout;
-    };
+    // The probe cuts every run off with a real 10 second timer whatever the fixture clock says, so PowerShell runs
+    // outside the probe under its own 60 seconds and the probe then reads that output: a slow start on a busy runner
+    // is not what this test checks, see #140 and #144.
+    await createCallerProbe(f.deps)();
+    const { file, args } = f.calls[0];
+    args[3] = args[3].replace('-lt 5', '-lt 1');
+    const { stdout } = await promisify(execFile)(file, args, { timeout: 60_000, windowsHide: true });
+    const rows = JSON.parse(stdout);
+    assert.ok(Array.isArray(rows));
+    assert.equal(rows.length, 1);
+    f.deps.run = async () => stdout;
     assert.equal((await createCallerProbe(f.deps)()).chain.length, 1);
   },
 );
