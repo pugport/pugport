@@ -21,6 +21,7 @@ Find setup instructions, development guides and release records here. Start with
 - [English UI glossary](ui-glossary.md) — terminology, voice rules and navigation-label dependencies.
 - [Contributing](../.github/CONTRIBUTING.md) — environment setup, workflow and required checks.
 - [Scripts](../scripts/README.md) — build, packaging, license checks, fixture tests and live checks.
+- [Backend performance](PERFORMANCE.md) — the backend load benchmark, how to run it and recorded results.
 - [Security policy](../.github/SECURITY.md) · [Contributor license agreement](CLA.md) · [Code of conduct](../.github/CODE_OF_CONDUCT.md).
 
 ## Releases

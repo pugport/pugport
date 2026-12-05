@@ -60,6 +60,12 @@ composition keys, pending reorder and conversation switching during a held recei
 Run one independently with `node tests/<filename>` (or `.runtime/node.exe` on Windows). They use isolated profiles and mocked APIs;
 they do not launch account CLIs or send model requests.
 
+## Performance (no accounts, no model requests)
+
+| Script | What it does |
+| --- | --- |
+| `bench-backend.mts` | Starts the real backend on synthetic owner-scale data with a mocked executor, drives a fixed polling, SSE and task load, and reports event-loop utilization (over CDP) and response-time percentiles. See [PERFORMANCE.md](../docs/PERFORMANCE.md) |
+
 ## Live checks ⚠️
 
 | Script | What it does |

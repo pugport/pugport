@@ -15,6 +15,7 @@ import { WorkspaceStore } from '../src/server/workspace-store.ts';
 import type { Workflow, RunRecord } from '../src/shared/types.ts';
 import { nativeCliProviders } from '../src/shared/provider-registry.ts';
 import { UsageLedger } from '../src/server/usage.ts';
+import { seedOwnerScaleData } from './helpers/owner-scale-data.ts';
 
 function startupCpuBenchmark() {
   let value = 0x12345678;
@@ -596,79 +597,9 @@ test(
     const data = join(root, 'data');
     mkdirSync(data);
     const store = new Store(data);
-    const records = new WorkspaceStore(store.db);
-    const stamp = '2026-01-01T00:00:00.000Z';
-    records.transaction(() => {
-      for (let i = 0; i < 180; i++) {
-        records.save('project', `p${i}`, `p${i}`, {
-          id: `p${i}`,
-          name: 'Synthetic',
-          path: join(root, `p${i}`),
-          createdAt: stamp,
-          updatedAt: stamp,
-          localMemory: { exportEnabled: false, cliEnabled: false },
-        });
-        records.save('conversation', `c${i}`, `p${i}`, {
-          id: `c${i}`,
-          projectId: `p${i}`,
-          title: 'Synthetic',
-          ...(i === 179 ? { deletedAt: stamp } : {}),
-          createdAt: stamp,
-          updatedAt: stamp,
-        });
-      }
-      for (let i = 0; i < 800; i++) {
-        const workflow: Workflow = {
-          id: `w${i}`,
-          projectId: `p${i % 180}`,
-          conversationId: `c${i % 180}`,
-          userMessageId: `m${i}`,
-          input: {
-            content: 'Synthetic task',
-            mode: 'build',
-            permissionMode: 'read-only',
-            executionPolicy: 'cli-first',
-          },
-          status: i === 0 ? 'blocked' : 'completed',
-          ...(i > 180
-            ? { delegation: { parentId: `w${i % 180}`, role: 'worker' as const, requestId: `request-${i}` } }
-            : {}),
-          phase: 'execute',
-          plan: [],
-          runIds: [],
-          memoryRevision: 0,
-          memoryExcerpt: '',
-          createdAt: stamp,
-          updatedAt: stamp,
-        };
-        records.save('workflow', workflow.id, workflow.conversationId, workflow);
-        records.save('message', `m${i}`, workflow.conversationId, {
-          id: `m${i}`,
-          conversationId: workflow.conversationId,
-          role: 'user',
-          content: 'Synthetic',
-          workflowId: workflow.id,
-          createdAt: stamp,
-        });
-      }
-      for (let i = 0; i < 3000; i++) {
-        const run: RunRecord = {
-          id: `r${i}`,
-          workflowId: `w${i % 800}`,
-          prompt: 'Synthetic',
-          projectPath: root,
-          kind: 'routine',
-          status: 'completed',
-          startedAt: stamp,
-          output: 'Synthetic output'.repeat(50),
-          events: [],
-          route: { runtimeId: 'synthetic', model: 'synthetic', kind: 'routine', reasons: [], warnings: [] },
-        };
-        store.saveRun(run);
-      }
-      store.setConfig('targets', []);
-      store.setConfig('nativeCliFactoryMigration', { providers: nativeCliProviders });
-    });
+    seedOwnerScaleData(store, new WorkspaceStore(store.db), root);
+    store.setConfig('targets', []);
+    store.setConfig('nativeCliFactoryMigration', { providers: nativeCliProviders });
     store.close();
     const probe = await startLagProbe();
     t.after(() => probe.stop());
