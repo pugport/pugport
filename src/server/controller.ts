@@ -1704,7 +1704,7 @@ export class Controller extends EventEmitter {
     if (preset.tier !== 'free') throw new Error('未知免费来源。');
     // Explicit probes never spawn Pi, including for enabled cards.
     const generation = this.targetGeneration;
-    const result = await this.freeProbe(target, preset.local ? undefined : readApiKey(id));
+    const result = await this.freeProbe(target, preset.local ? undefined : readApiKey(id), undefined, this.host);
     if (this.closing) return [];
     if (generation !== this.targetGeneration) return this.apiProviders();
     this.freeHealth.probe(target, result);
@@ -1724,7 +1724,7 @@ export class Controller extends EventEmitter {
     }
     if (this.closing) return [];
     if (generation !== this.targetGeneration) return this.apiProviders();
-    if (target.enabled && !result.error) syncFreeSourceConfig(target, result.models);
+    if (target.enabled && !result.error) syncFreeSourceConfig(target, result.models, this.host);
     this.snapshots = [...this.snapshots.filter((s) => s.id !== id), this.freeHealth.apply(snapshot)];
     this.broadcast();
     return this.apiProviders();
@@ -1743,7 +1743,7 @@ export class Controller extends EventEmitter {
           ...apiTarget(this.root, this.dataDir, preset, `api-${preset.id}`, preset.label),
           enabled: false,
         };
-        const result: FreeProbe = await this.freeProbe(target);
+        const result: FreeProbe = await this.freeProbe(target, undefined, undefined, this.host);
         if (this.closing || result.error) continue;
         await this.mutateApiAccount(async () => {
           if (
@@ -2265,7 +2265,7 @@ export class Controller extends EventEmitter {
           host: this.host,
           probe: async (value, key) => {
             const generation = this.targetGeneration;
-            const result = await this.freeProbe(value, key);
+            const result = await this.freeProbe(value, key, undefined, this.host);
             if (!this.closed && generation === this.targetGeneration) this.freeHealth.probe(value, result);
             return result;
           },

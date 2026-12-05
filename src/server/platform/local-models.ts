@@ -1,11 +1,18 @@
-import { apiPreset, freePresets, isLoopbackUrl, type ApiPreset } from '../../shared/api-providers.ts';
+import {
+  apiLimitDefaults,
+  apiLimitRange,
+  apiPreset,
+  freePresets,
+  isLoopbackUrl,
+  type ApiPreset,
+} from '../../shared/api-providers.ts';
 import { sourceMayLog } from '../../shared/free-privacy.ts';
 import type { RuntimeTarget } from '../../shared/types.ts';
 import { currentHost, type Host } from './host.ts';
 
 /**
- * The owner limited local model servers as first-class sources to macOS: the oMLX preset and loopback custom
- * addresses counted as local. Every other system keeps the earlier behaviour.
+ * The owner limited local model servers as first-class sources to macOS: the oMLX preset, loopback custom addresses
+ * counted as local and limits read from the server. Every other system keeps the earlier behaviour.
  */
 export function localModelSources(host: Host = currentHost()): boolean {
   return host.platform === 'darwin';
@@ -33,4 +40,28 @@ export function freeSourceLocal(target: FreeCard, host: Host = currentHost()): b
  */
 export function targetMayLog(target: FreeCard & Pick<RuntimeTarget, 'apiMayLog'>, host: Host = currentHost()): boolean {
   return !freeSourceLocal(target, host) && sourceMayLog(target);
+}
+
+/** A local card that gets the macOS treatment: limits read from its server. */
+export function localModelCard(target: FreeCard, host: Host = currentHost()): boolean {
+  return localModelSources(host) && freeSourceLocal(target, host);
+}
+
+export type ReportedLimits = { contextWindow?: number; maxTokens?: number };
+
+const limit = (value: number | undefined) =>
+  value === undefined ? undefined : Math.min(apiLimitRange.max, Math.max(apiLimitRange.min, value));
+
+/** The models.json fields of one model on a local card on macOS; undefined keeps the fixed defaults. */
+export function localModelEntry(target: FreeCard, reported: ReportedLimits, host: Host = currentHost()) {
+  if (!localModelCard(target, host)) return undefined;
+  const contextWindow = limit(reported.contextWindow) ?? apiLimitDefaults.contextWindow;
+  const output = limit(reported.maxTokens);
+  return {
+    contextWindow,
+    maxTokens: Math.min(output ?? apiLimitDefaults.maxTokens, contextWindow),
+    // Pi sends max_completion_tokens by default, which oMLX 0.8.5 ignores; a limit the server reported goes in the
+    // max_tokens field local servers read. Without one, requests stay as they were.
+    ...(output !== undefined ? { compat: { maxTokensField: 'max_tokens' } } : {}),
+  };
 }

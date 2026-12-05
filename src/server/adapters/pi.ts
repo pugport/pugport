@@ -475,7 +475,7 @@ export function createPiAdapter(overrides: Partial<Dependencies> = {}): Adapter 
           result.costTier = 'free';
           result.local = freeSourceLocal(target, deps.host);
           result.mayLog = targetMayLog(target, deps.host);
-          const probe = await deps.probe(target, preset.local ? undefined : deps.key(target.id));
+          const probe = await deps.probe(target, preset.local ? undefined : deps.key(target.id), undefined, deps.host);
           result.installed = probe.error !== 'runtime-network-error';
           result.status =
             probe.error === 'authentication-required'
@@ -504,7 +504,7 @@ export function createPiAdapter(overrides: Partial<Dependencies> = {}): Adapter 
             price: { input: 0, output: 0 },
           }));
           if (!target.enabled) return result;
-          syncFreeSourceConfig(target, probe.models);
+          syncFreeSourceConfig(target, probe.models, deps.host);
         }
         if (!preset?.keyless && !deps.key(target.id)) {
           result.installed = true;

@@ -4,8 +4,11 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { apiPreset, metaModelIds, validateFreeBaseUrl } from '../shared/api-providers.ts';
 import type { RuntimeTarget } from '../shared/types.ts';
+import { currentHost, type Host } from './platform/host.ts';
+import { localModelCard, localModelEntry, type ReportedLimits } from './platform/local-models.ts';
 
-export type FreeModel = { id: string; name: string };
+/** A local card on macOS also keeps the token limits its server reported for the model. */
+export type FreeModel = { id: string; name: string } & ReportedLimits;
 export type FreeProbe = {
   models: FreeModel[];
   retiredIds?: string[];
@@ -37,6 +40,7 @@ export async function probeFreeSource(
   target: RuntimeTarget,
   key?: string,
   fetchImpl: typeof fetch = fetch,
+  host: Host = currentHost(),
 ): Promise<FreeProbe> {
   const preset = apiPreset(target.apiProvider);
   if (!preset?.endpoint) throw new Error('未知模型来源。');
@@ -44,6 +48,7 @@ export async function probeFreeSource(
   const paid = preset.tier !== 'free';
   const base = validateFreeBaseUrl(paid ? preset.endpoint.baseUrl : (target.apiBaseUrl ?? preset.endpoint.baseUrl));
   const discovery = preset.endpoint.discovery;
+  const serverLimits = discovery === 'openai-models' && localModelCard(target, host);
   const url =
     discovery === 'ollama-tags'
       ? `${base.replace(/\/v1$/, '')}/api/tags`
@@ -160,8 +165,13 @@ export async function probeFreeSource(
         if (discovery === 'openrouter' && !item.architecture?.output_modalities?.includes('text')) continue;
         if (discovery === 'xai' && !item.output_modalities?.includes('text')) continue;
       }
-      models.push({ id, name: id });
+      const contextWindow = serverLimits ? tokenCount(item.max_model_len) : undefined;
+      models.push({ id, name: id, ...(contextWindow ? { contextWindow } : {}) });
       if (models.length === (paid ? 4000 : 200)) break;
+    }
+    if (serverLimits && models.length) {
+      const status = await statusLimits(base, headers, signal, fetchImpl);
+      for (const model of models) Object.assign(model, status.get(model.id));
     }
     return {
       models,
@@ -173,7 +183,34 @@ export async function probeFreeSource(
   }
 }
 
-export function freeModelsJson(target: RuntimeTarget, models: FreeModel[]) {
+const tokenCount = (value: unknown) =>
+  typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : undefined;
+
+/** oMLX reports each model's context window and output limit here; other servers refuse it and keep /models. */
+async function statusLimits(
+  base: string,
+  headers: Record<string, string>,
+  signal: AbortSignal,
+  fetchImpl: typeof fetch,
+): Promise<Map<string, ReportedLimits>> {
+  const limits = new Map<string, ReportedLimits>();
+  try {
+    const response = await fetchImpl(`${base}/models/status`, { headers, signal, redirect: 'error' });
+    if (!response.ok) return limits;
+    const body = await response.json();
+    for (const item of Array.isArray(body?.models) ? body.models : []) {
+      if (typeof item?.id !== 'string') continue;
+      const contextWindow = tokenCount(item.max_context_window),
+        maxTokens = tokenCount(item.max_tokens);
+      limits.set(item.id, { ...(contextWindow ? { contextWindow } : {}), ...(maxTokens ? { maxTokens } : {}) });
+    }
+  } catch {
+    /* The listing stands without limits; the fixed defaults apply. */
+  }
+  return limits;
+}
+
+export function freeModelsJson(target: RuntimeTarget, models: FreeModel[], host: Host = currentHost()) {
   const preset = apiPreset(target.apiProvider);
   if (preset?.tier !== 'free' || !preset.endpoint) throw new Error('未知免费来源。');
   return {
@@ -182,7 +219,7 @@ export function freeModelsJson(target: RuntimeTarget, models: FreeModel[]) {
         baseUrl: validateFreeBaseUrl(target.apiBaseUrl ?? preset.endpoint.baseUrl),
         api: preset.endpoint.api,
         apiKey: preset.local ? 'local' : '$PUGPORT_SOURCE_KEY',
-        models: models.map(({ id, name }) => ({
+        models: models.map(({ id, name, contextWindow, maxTokens }) => ({
           id,
           name,
           reasoning: false,
@@ -190,16 +227,20 @@ export function freeModelsJson(target: RuntimeTarget, models: FreeModel[]) {
           cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
           contextWindow: 32768,
           maxTokens: 4096,
+          ...localModelEntry(target, { contextWindow, maxTokens }, host),
         })),
       },
     },
   };
 }
 
-export function syncFreeSourceConfig(target: RuntimeTarget, models: FreeModel[]) {
+export function syncFreeSourceConfig(target: RuntimeTarget, models: FreeModel[], host: Host = currentHost()) {
   if (!target.agentDir) throw new Error('免费来源缺少独立配置目录。');
   mkdirSync(target.agentDir, { recursive: true });
-  writeFileSync(join(target.agentDir, 'models.json'), `${JSON.stringify(freeModelsJson(target, models), null, 2)}\n`);
+  writeFileSync(
+    join(target.agentDir, 'models.json'),
+    `${JSON.stringify(freeModelsJson(target, models, host), null, 2)}\n`,
+  );
   // Verified against pi-coding-agent/docs/configuration.md and settings.md.
   if (!apiPreset(target.apiProvider)?.local)
     writeFileSync(

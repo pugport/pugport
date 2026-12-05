@@ -3,15 +3,17 @@ import { test, type TestContext } from 'node:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { apiPreset, freePresets, isLoopbackUrl } from '../src/shared/api-providers.ts';
+import { apiLimitDefaults, apiPreset, freePresets, isLoopbackUrl } from '../src/shared/api-providers.ts';
 import type { AppState, RuntimeTarget } from '../src/shared/types.ts';
 import { apiTarget } from '../src/server/api-providers.ts';
-import type { probeFreeSource } from '../src/server/free-sources.ts';
+import { freeModelsJson, probeFreeSource, type FreeModel } from '../src/server/free-sources.ts';
 import { createPiAdapter } from '../src/server/adapters/pi.ts';
 import { Controller } from '../src/server/controller.ts';
 import { Store } from '../src/server/store.ts';
 import {
   freeSourceLocal,
+  localModelCard,
+  localModelEntry,
   localModelSources,
   offeredFreePresets,
   targetMayLog,
@@ -84,6 +86,7 @@ test('macOS offers and treats local model sources; Windows and Linux keep the ea
 test('a loopback custom address is local and never logged on macOS only', () => {
   assert.equal(freeSourceLocal(loopbackCustom, mac), true);
   assert.equal(targetMayLog(loopbackCustom, mac), false);
+  assert.equal(localModelCard(loopbackCustom, mac), true);
   for (const url of ['http://localhost:1234/v1', 'http://[::1]:8080/v1'])
     assert.equal(freeSourceLocal(card('custom', url, true), mac), true, url);
   assert.equal(freeSourceLocal(hostedCustom, mac), false);
@@ -92,6 +95,7 @@ test('a loopback custom address is local and never logged on macOS only', () => 
   for (const host of others) {
     assert.equal(freeSourceLocal(loopbackCustom, host), false);
     assert.equal(targetMayLog(loopbackCustom, host), true);
+    assert.equal(localModelCard(loopbackCustom, host), false);
     assert.equal(targetMayLog(card('custom', 'http://127.0.0.1:8080/v1', false), host), false);
   }
   for (const host of [mac, ...others]) {
@@ -105,7 +109,148 @@ test('a loopback custom address is local and never logged on macOS only', () => 
   }
 });
 
-test('Pi discovery reports local and may-log per system', async () => {
+function recordingFetch(routes: Record<string, () => Response | Promise<Response>>) {
+  const urls: string[] = [];
+  const fetchImpl = (async (url) => {
+    urls.push(String(url));
+    const route = routes[String(url)];
+    return route ? route() : new Response('{}', { status: 404 });
+  }) as typeof fetch;
+  return { urls, fetchImpl };
+}
+const json = (body: unknown) => () => new Response(JSON.stringify(body));
+const omlxRoutes = {
+  'http://127.0.0.1:8000/v1/models': json({
+    data: [
+      { id: 'synthetic-reasoner', max_model_len: 262144 },
+      { id: 'synthetic-small', max_model_len: 65536 },
+      { id: 'synthetic-bare' },
+    ],
+  }),
+  'http://127.0.0.1:8000/v1/models/status': json({
+    models: [
+      { id: 'synthetic-reasoner', max_context_window: 1048576, max_tokens: 393216 },
+      { id: 'synthetic-small', max_context_window: -1, max_tokens: '8192' },
+      { id: 'not-listed', max_context_window: 4096, max_tokens: 1024 },
+    ],
+  }),
+};
+
+test('on macOS a local OpenAI-style probe reads limits from /models/status, then /models', async () => {
+  const { urls, fetchImpl } = recordingFetch(omlxRoutes);
+  const result = await probeFreeSource(card('omlx'), undefined, fetchImpl, mac);
+  assert.deepEqual(urls, ['http://127.0.0.1:8000/v1/models', 'http://127.0.0.1:8000/v1/models/status']);
+  assert.deepEqual(result.models, [
+    { id: 'synthetic-reasoner', name: 'synthetic-reasoner', contextWindow: 1048576, maxTokens: 393216 },
+    { id: 'synthetic-small', name: 'synthetic-small', contextWindow: 65536 },
+    { id: 'synthetic-bare', name: 'synthetic-bare' },
+  ]);
+
+  const custom = recordingFetch({
+    'http://127.0.0.1:8080/v1/models': json({ data: [{ id: 'served', max_model_len: 131072 }] }),
+  });
+  const served = await probeFreeSource(loopbackCustom, undefined, custom.fetchImpl, mac);
+  assert.deepEqual(custom.urls, ['http://127.0.0.1:8080/v1/models', 'http://127.0.0.1:8080/v1/models/status']);
+  assert.deepEqual(served.models, [{ id: 'served', name: 'served', contextWindow: 131072 }]);
+
+  const statusCalls: string[] = [];
+  const broken = await probeFreeSource(
+    card('omlx'),
+    undefined,
+    (async (url) => {
+      if (String(url).endsWith('/status')) {
+        statusCalls.push(String(url));
+        throw new Error('synthetic status failure');
+      }
+      return new Response(JSON.stringify({ data: [{ id: 'still-listed', max_model_len: 32768.5 }] }));
+    }) as typeof fetch,
+    mac,
+  );
+  assert.equal(statusCalls.length, 1);
+  assert.deepEqual(broken, { models: [{ id: 'still-listed', name: 'still-listed' }] });
+});
+
+test('hosted sources, Ollama and every other system make the same single request as before', async () => {
+  const hosted = recordingFetch({
+    'https://models.example.invalid/v1/models': json({ data: [{ id: 'hosted', max_model_len: 131072 }] }),
+  });
+  assert.deepEqual((await probeFreeSource(hostedCustom, undefined, hosted.fetchImpl, mac)).models, [
+    { id: 'hosted', name: 'hosted' },
+  ]);
+  assert.deepEqual(hosted.urls, ['https://models.example.invalid/v1/models']);
+  const ollama = recordingFetch({ 'http://127.0.0.1:11434/api/tags': json({ models: [{ name: 'tagged' }] }) });
+  assert.deepEqual((await probeFreeSource(card('ollama'), undefined, ollama.fetchImpl, mac)).models, [
+    { id: 'tagged', name: 'tagged' },
+  ]);
+  assert.deepEqual(ollama.urls, ['http://127.0.0.1:11434/api/tags']);
+  for (const host of others) {
+    for (const target of [card('omlx'), card('lmstudio', 'http://127.0.0.1:8000/v1'), loopbackCustom]) {
+      const { urls, fetchImpl } = recordingFetch({
+        [`${target.apiBaseUrl}/models`]: omlxRoutes['http://127.0.0.1:8000/v1/models'],
+      });
+      const result = await probeFreeSource(target, undefined, fetchImpl, host);
+      assert.deepEqual(urls, [`${target.apiBaseUrl}/models`]);
+      assert.deepEqual(
+        result.models,
+        ['synthetic-reasoner', 'synthetic-small', 'synthetic-bare'].map((id) => ({ id, name: id })),
+      );
+    }
+  }
+});
+
+const entryOf = (target: RuntimeTarget, model: FreeModel, host: Host) =>
+  Object.values(freeModelsJson(target, [model], host).providers)[0]!.models[0]!;
+const before = {
+  id: 'model',
+  name: 'model',
+  reasoning: false,
+  input: ['text'],
+  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+  contextWindow: apiLimitDefaults.contextWindow,
+  maxTokens: apiLimitDefaults.maxTokens,
+};
+
+test('models.json takes the reported limits for local models on macOS', () => {
+  const reported = { id: 'model', name: 'model', contextWindow: 1048576, maxTokens: 393216 };
+  assert.deepEqual(entryOf(card('omlx'), reported, mac), {
+    ...before,
+    contextWindow: 1048576,
+    maxTokens: 393216,
+    compat: { maxTokensField: 'max_tokens' },
+  });
+  assert.deepEqual(entryOf(loopbackCustom, { id: 'model', name: 'model', contextWindow: 131072 }, mac), {
+    ...before,
+    contextWindow: 131072,
+  });
+  assert.deepEqual(entryOf(card('omlx'), { id: 'model', name: 'model' }, mac), before);
+  assert.deepEqual(entryOf(card('ollama'), { id: 'model', name: 'model' }, mac), before);
+  assert.deepEqual(entryOf(card('lmstudio'), { id: 'model', name: 'model', contextWindow: 65536 }, mac), {
+    ...before,
+    contextWindow: 65536,
+  });
+  assert.deepEqual(entryOf(hostedCustom, reported, mac), before);
+  for (const host of others)
+    for (const target of [card('omlx'), loopbackCustom, card('ollama'), card('lmstudio')])
+      assert.deepEqual(entryOf(target, reported, host), before);
+});
+
+test('reported limits are clamped to the allowed range and the output limit never exceeds the context', () => {
+  const omlx = card('omlx');
+  const limits = (contextWindow?: number, maxTokens?: number) => {
+    const entry = localModelEntry(omlx, { contextWindow, maxTokens }, mac)!;
+    return [entry.contextWindow, entry.maxTokens];
+  };
+  assert.deepEqual(limits(4_000_000, 3_000_000), [2_097_152, 2_097_152]);
+  assert.deepEqual(limits(512), [1024, 1024]);
+  assert.deepEqual(limits(65536, 131072), [65536, 65536]);
+  assert.deepEqual(limits(undefined, 100), [apiLimitDefaults.contextWindow, 1024]);
+  assert.deepEqual(limits(undefined, 65536), [apiLimitDefaults.contextWindow, apiLimitDefaults.contextWindow]);
+  assert.deepEqual(limits(8192), [8192, apiLimitDefaults.maxTokens]);
+  for (const host of others) assert.equal(localModelEntry(omlx, { contextWindow: 65536 }, host), undefined);
+});
+
+test('Pi discovery reports local and may-log per system and probes with that system', async () => {
+  const seen: (Host | undefined)[] = [];
   for (const [host, local] of [
     [mac, true],
     [fakeHost('win32'), false],
@@ -114,10 +259,14 @@ test('Pi discovery reports local and may-log per system', async () => {
     const snapshot = await createPiAdapter({
       host,
       key: () => undefined,
-      probe: async () => ({ models: [{ id: 'served', name: 'served' }] }),
+      probe: async (_target, _key, _fetch, probeHost) => {
+        seen.push(probeHost);
+        return { models: [{ id: 'served', name: 'served' }] };
+      },
     }).discover({ ...loopbackCustom, enabled: false });
     assert.equal(snapshot.local, local);
     assert.equal(snapshot.mayLog, !local);
+    assert.equal(seen.at(-1), host);
     const omlx = await createPiAdapter({
       host,
       key: () => undefined,
@@ -156,7 +305,8 @@ test('only macOS detects oMLX, offers it and reports the capability to the inter
   for (const host of [mac, ...others]) {
     const probed: string[] = [];
     let answering = true;
-    const { controller } = controllerFixture(t, host, async (target) => {
+    const { controller } = controllerFixture(t, host, async (target, _key, _fetch, probeHost) => {
+      assert.equal(probeHost, host);
       probed.push(target.apiProvider!);
       // An enabled card that answers would start Pi; only the disabled detected card may answer.
       return answering && target.apiProvider === 'omlx'
