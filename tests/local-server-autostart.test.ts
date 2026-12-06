@@ -384,7 +384,7 @@ test('the card connection test starts its stopped server; the card says how it w
   const providers = await f.controller.probeFreeSource('api-omlx');
   assert.deepEqual(f.commands, [[brew, 'services', 'run', 'omlx']]);
   assert.equal(providers.find((item) => item.targetId === 'api-omlx')?.detected, true);
-  assert.deepEqual(view().localServer, { launcher: 'Homebrew', startedByPugPort: { idleStopMinutes: 30 } });
+  assert.deepEqual(view().localServer, { launcher: 'Homebrew', startedByPugPort: { idleStopMinutes: 10 } });
 
   f.controller.settings.localServerIdleStopMinutes = 0;
   assert.deepEqual(view().localServer, { launcher: 'Homebrew', startedByPugPort: {} });
@@ -571,16 +571,16 @@ test('a desktop chat pinned to the oMLX card waits while PugPort starts its serv
   assert.deepEqual((record?.data?.detail as { command: string[] }).command, [brew, 'services', 'run', 'omlx']);
 
   // Running now: the next message goes straight to the card, and nothing is started or recorded again. It counts as
-  // use, however short, so the server is stopped only 30 minutes after it, not after the start.
+  // use, however short, so the server is stopped only the default 10 minutes after it, not after the start.
   const minute = 60_000;
-  f.state.clock += 29 * minute;
+  f.state.clock += 9 * minute;
   const again = await f.settled(
     (await f.workspace.send(f.conversation.id, { ...message, runtimeId: 'local' })).workflow.id,
   );
   assert.equal(again.status, 'completed', again.error ?? again.status);
   assert.equal(f.commands.length, 1);
   assert.deepEqual(startRecords(f, again), []);
-  f.state.clock += 29 * minute;
+  f.state.clock += 9 * minute;
   await f.controller.localServers.sweep(new Set());
   assert.equal(f.commands.length, 1);
   f.state.clock += 2 * minute;

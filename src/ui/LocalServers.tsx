@@ -1,4 +1,4 @@
-import type { LocalServerView } from '../shared/api-providers';
+import { localServerIdleStopDefault, type LocalServerView } from '../shared/api-providers';
 import type { Settings } from '../shared/types';
 
 export function LocalServerNote({ view, down }: { view: LocalServerView; down: boolean }) {
@@ -26,11 +26,11 @@ export function LocalServerNote({ view, down }: { view: LocalServerView; down: b
 }
 
 const idleChoices: [number, string][] = [
-  [0, '一直运行'],
-  [15, '15 分钟'],
+  [5, '5 分钟'],
+  [10, '10 分钟'],
   [30, '30 分钟'],
   [60, '1 小时'],
-  [120, '2 小时'],
+  [0, '一直运行'],
 ];
 
 /** The macOS settings for starting local model servers; shown only where the server reports local model sources. */
@@ -72,7 +72,7 @@ export function LocalServerSettings({
         <span>PugPort 启动的服务闲置多久后停止</span>
         <select
           aria-label="PugPort 启动的服务闲置多久后停止"
-          value={String(settings.localServerIdleStopMinutes ?? 30)}
+          value={String(settings.localServerIdleStopMinutes ?? localServerIdleStopDefault)}
           onChange={(event) => onIdleStop(Number(event.target.value))}
         >
           {idleChoices.map(([minutes, label]) => (

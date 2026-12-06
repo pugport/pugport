@@ -410,6 +410,9 @@ export function validateFreeBaseUrl(value: string): string {
 export const apiPreset = (id: string | undefined) => [...apiPresets, ...freePresets].find((preset) => preset.id === id);
 
 /** One API platform as the executors page shows it. The key itself never leaves the server. */
+/** Minutes a server PugPort started may sit unused before PugPort stops it; a large model holds tens of GB. */
+export const localServerIdleStopDefault = 10;
+
 /** A local card's server on macOS: whether PugPort can start it when it is needed, and what it did. */
 export type LocalServerView = {
   /** The line shown while PugPort starts the server. */

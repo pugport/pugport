@@ -16,7 +16,7 @@ import { trackBusy, busyStep } from './backend-activity.ts';
 import { approvalRuleLabel } from '../shared/approval-rules.ts';
 import { contextFromEvent } from '../shared/context-usage.ts';
 import { webInformationEvent } from './fact-check.ts';
-import { isFreePreset, validateFreeBaseUrl } from '../shared/api-providers.ts';
+import { isFreePreset, localServerIdleStopDefault, validateFreeBaseUrl } from '../shared/api-providers.ts';
 import { probeFreeSource, syncFreeSourceConfig, type FreeProbe } from './free-sources.ts';
 import { FreeSourceHealth } from './free-source-health.ts';
 import { ExecutorCooldownStore } from './executor-cooldown.ts';
@@ -926,7 +926,7 @@ export class Controller extends EventEmitter {
         ).error,
       settings: () => ({
         autoStart: this.settings.localServerAutoStart !== false,
-        idleStopMinutes: this.settings.localServerIdleStopMinutes ?? 30,
+        idleStopMinutes: this.settings.localServerIdleStopMinutes ?? localServerIdleStopDefault,
       }),
       changed: () => this.broadcast(),
       stopped: (address) => {

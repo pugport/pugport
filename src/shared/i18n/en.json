@@ -10440,8 +10440,6 @@
   "本机模型服务上没有模型 {0}。可用：{1}": "The local model server has no model {0}. Available: {1}",
   "。可用：": ". Available:",
   "1 小时": "1 hour",
-  "15 分钟": "15 minutes",
-  "2 小时": "2 hours",
   "30 分钟": "30 minutes",
   "PugPort 启动的服务闲置多久后停止": "Stop a server PugPort started after it is idle for",
   "PugPort 用": "PugPort used",
@@ -10486,5 +10484,7 @@
   "选定本机模型卡片、用 --local、混合模式或检查来源时，如果它的服务没在运行，PugPort 会用这台 Mac 上已装好的 oMLX、Ollama 或 LM Studio 启动它。不会安装任何东西。": "When you pick a local model card, use --local or Hybrid, or probe the source, and its server is not running, PugPort starts it with the oMLX, Ollama or LM Studio already installed on this Mac. It never installs anything.",
   "需要时自动启动本地模型服务": "Start local model servers when needed",
   "，或下载 macOS 应用：": ", or download the macOS app:",
-  "，最多等": ", waiting up to"
+  "，最多等": ", waiting up to",
+  "5 分钟": "5 minutes",
+  "10 分钟": "10 minutes"
 }
