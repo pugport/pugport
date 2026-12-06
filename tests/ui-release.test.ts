@@ -177,3 +177,26 @@ test('legacy entry works in development but a compiled backend never falls throu
   assert.equal(legacy.status, 200);
   assert.match(await legacy.text(), /legacy/);
 });
+
+test('a Mac package without the versioned baseline copy serves the baseline from dist/ui', async (t) => {
+  const f = await fixture(t);
+  await f.release('baseline');
+  await rm(join(f.releases.directory, 'baseline'), { recursive: true });
+  await mkdir(join(f.releases.legacyDirectory, 'assets'), { recursive: true });
+  await writeFile(join(f.releases.legacyDirectory, 'index.html'), '<title>baseline</title>');
+  await writeFile(join(f.releases.legacyDirectory, 'assets/main.js'), "window.release = 'baseline'");
+  await writeFile(
+    join(f.releases.legacyDirectory, 'ui-release.json'),
+    JSON.stringify({ schema: 1, buildId: 'baseline', compatibility, assets: ['index.html', 'assets/main.js'] }),
+  );
+  await f.active('baseline');
+  assert.deepEqual(f.releases.status(), {
+    buildId: 'baseline',
+    compatibility,
+    previousBuildId: undefined,
+    enabled: true,
+  });
+  assert.equal(f.releases.active()?.directory, f.releases.legacyDirectory);
+  assert.equal(await readFile(f.releases.asset('baseline', 'assets/main.js')!, 'utf8'), "window.release = 'baseline'");
+  assert.equal(f.releases.release('older-build'), undefined);
+});

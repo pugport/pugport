@@ -14,7 +14,11 @@ and ad-hoc otherwise.
    signing configured, it also requires the signing identity in the keychain and a notarytool profile that works.
 2. Bumps the version, then runs the build and desktop packaging.
 3. Produces the app at `release/PugPort-darwin-<arch>/PugPort.app` for the building Mac's architecture; Apple Silicon
-   builds use `arm64`, Intel builds use `x64`.
+   builds use `arm64`, Intel builds use `x64`. The Mac package leaves out what nothing loads at run time (`packageIgnore`
+   in `scripts/package-policy.mjs`): source maps, type declarations, TypeScript sources only those maps refer to, the
+   code of packages Vite already compiled into the interface (their licences stay), ONNX Runtime's duplicate
+   full-version library, other platforms' terminal and clipboard binaries, and interface builds the packaged backend
+   cannot serve. Packaging stops if a native addon links a library the package lacks.
 4. Signs the app:
    - with Developer ID signing configured, signs every binary from the inside out with `@electron/osx-sign`, the
      hardened runtime and a secure timestamp. It then submits the app to Apple's notary service and waits, staples the

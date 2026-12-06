@@ -9,6 +9,13 @@ export function packageLayout(directory: string): {
   electronLicense: string;
   chromiumLicense: string;
 };
-export function packageIgnore(path: string, target?: PackageTarget): boolean;
+export type PackagedUiFiles = { releases: Set<string>; legacy: Set<string> };
+export const UI_BUNDLED_PACKAGES: string[];
+export function packagedUiFiles(root: string): PackagedUiFiles | undefined;
+export function missingMacLinks(
+  app: string,
+  inspect?: (file: string) => { links: string[]; rpaths: string[] },
+): string[];
+export function packageIgnore(path: string, target?: PackageTarget, options?: { ui?: PackagedUiFiles }): boolean;
 export function localComponentsRequested(argv?: string[]): boolean;
 export function copyLocalComponents(root: string, output: string, options?: { includeComponents?: boolean }): string[];
