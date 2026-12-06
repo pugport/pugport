@@ -272,22 +272,50 @@ test('ask --local: PugPort chooses the local card; one line says when it added o
   assert.equal(localModelNotice({ runtimeId: 'api-omlx', label: 'oMLX', model: 'pugport-omlx/qwen' }), undefined);
 });
 
-test('pugport ask --local: a local server that does not answer is a clear error, and nothing else is asked', async (t) => {
-  const message =
-    '本机模型服务 http://127.0.0.1:8000/v1 没有回应。请先启动 oMLX（brew services start omlx），再试一次。';
+test('pugport ask --local: a stopped local server is started with a status line; one it cannot start is a clear error', async (t) => {
+  const starting = '正在用 Homebrew 启动 oMLX，最多等 120 秒…';
+  const missing =
+    '本机模型服务 http://127.0.0.1:8000/v1 没有回应，这台 Mac 上也没找到 oMLX。安装：brew tap jundot/omlx https://github.com/jundot/omlx && brew install jundot/omlx/omlx，或下载 macOS 应用：https://github.com/jundot/omlx/releases';
+  let installed = true;
+  const done = { status: 'completed', result: 'ok' };
   const backend = await fakePugPort(t, (req, body, reply) => {
-    if (req.method === 'POST' && req.url === '/api/external/tasks' && body.local === true)
-      return reply(400, { error: message });
+    if (req.method === 'GET' && req.url === '/api/external/local-model')
+      return reply(200, installed ? { answering: false, starting } : { answering: false });
+    if (req.method === 'POST' && req.url === '/api/external/tasks' && body.local === true) {
+      if (!installed) return reply(400, { error: missing });
+      const local = {
+        runtimeId: 'api-omlx',
+        label: 'oMLX',
+        model: 'pugport-omlx/qwen',
+        started: { server: 'oMLX', launcher: 'Homebrew', seconds: 23 },
+      };
+      // The backend answers once the server it started is up.
+      setTimeout(() => reply(200, { taskId: 't1', conversationId: 'c1', local }), 200);
+      return;
+    }
+    if (req.url === '/api/external/tasks/t1' || req.url?.startsWith('/api/external/tasks/t1/result'))
+      return reply(200, done);
     return true;
   });
-  const result = await cli(t, ['ask', '--local', 'hello'], { port: backend.port });
-  assert.equal(result.code, 1, result.stderr);
-  assert.equal(result.stderr.trim(), message);
-  assert.equal(result.stdout, '');
-  assert.deepEqual(
-    backend.seen.filter((item) => item.url !== '/api/health').map((item) => `${item.method} ${item.url}`),
-    ['POST /api/external/tasks'],
+  const asked = () =>
+    backend.seen.filter((item) => item.url !== '/api/health').map((item) => `${item.method} ${item.url}`);
+
+  const started = await cli(t, ['ask', '--local', 'hello'], { port: backend.port });
+  assert.equal(started.code, 0, started.stderr);
+  assert.match(
+    started.stderr,
+    /^… 正在用 Homebrew 启动 oMLX，最多等 120 秒…\n已用 Homebrew 启动 oMLX，用了 23 秒。\n对话 c1\n/,
   );
+  assert.equal(started.stdout, 'ok\n');
+  assert.deepEqual(asked().slice(0, 2), ['GET /api/external/local-model', 'POST /api/external/tasks']);
+
+  installed = false;
+  backend.seen.length = 0;
+  const failed = await cli(t, ['ask', '--local', 'hello'], { port: backend.port });
+  assert.equal(failed.code, 1, failed.stderr);
+  assert.equal(failed.stderr.trim(), missing);
+  assert.equal(failed.stdout, '');
+  assert.deepEqual(asked(), ['GET /api/external/local-model', 'POST /api/external/tasks']);
 });
 
 test('scriptable arguments', () => {

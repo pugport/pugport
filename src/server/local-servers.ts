@@ -1,0 +1,308 @@
+import { setTimeout as sleep } from 'node:timers/promises';
+import { apiPreset, type LocalServerView } from '../shared/api-providers.ts';
+import type { RuntimeTarget } from '../shared/types.ts';
+import type { Host } from './platform/host.ts';
+import { localModelCard } from './platform/local-models.ts';
+import {
+  localServerInstall,
+  localServerLauncher,
+  localServerName,
+  type LocalServerLauncher,
+} from './platform/local-servers.ts';
+
+/** A large local model (Qwen4-35B, about 58 GB) takes 15–60 s to load; twice the slow end before giving up. */
+export const localServerStartMs = 120_000;
+const claimMs = 10 * 60_000;
+
+export type LocalServerStart = {
+  server: string;
+  address: string;
+  launcher: string;
+  command: string[];
+  startedAt: string;
+  readyAt: string;
+  seconds: number;
+};
+
+export type LocalServerCheck =
+  | { state: 'ready'; claim: () => LocalServerStart | undefined }
+  | { state: 'starting'; text: string }
+  | { state: 'failed'; text: string };
+
+type Plan = { launcher: LocalServerLauncher } | { problem: string; install?: LocalServerView['install'] };
+
+type Attempt = {
+  card: RuntimeTarget;
+  launcher: LocalServerLauncher;
+  started: number;
+  done: Promise<void>;
+  settled?: true;
+  error?: string;
+  record?: LocalServerStart;
+  /** The launcher found it already running (still loading): the user's, never PugPort's to stop. */
+  theirs?: true;
+  claimed?: true;
+  /** Tasks that waited for this start: each records it once, or reads why it failed. */
+  waiters: Set<string>;
+};
+
+type Options = {
+  host: Host;
+  answers: (card: RuntimeTarget) => Promise<boolean>;
+  settings: () => { autoStart: boolean; idleStopMinutes: number };
+  changed?: () => void;
+  stopped?: (address: string) => void;
+  now?: () => number;
+  timeoutMs?: number;
+  pollMs?: number;
+};
+
+export const localServerAddress = (card: Pick<RuntimeTarget, 'apiProvider' | 'apiBaseUrl'>) =>
+  card.apiBaseUrl ?? apiPreset(card.apiProvider)?.endpoint?.baseUrl ?? '';
+
+function failure(error: unknown): string {
+  const value = error as { stderr?: unknown; stdout?: unknown; message?: unknown; killed?: boolean };
+  if (value?.killed) return '超时';
+  const text = [value?.stderr, value?.stdout, value?.message].find(
+    (item): item is string => typeof item === 'string' && !!item.trim(),
+  );
+  return (
+    text
+      ?.trim()
+      .split(/\r?\n/)
+      .filter((line) => line.trim())
+      .at(-1)
+      ?.slice(0, 300) ?? '未知错误'
+  );
+}
+
+/**
+ * Starts the server behind a local model card on this Mac when the user picks that card and it does not answer,
+ * once per address however many tasks wait for it, and stops a server it started after it sat unused.
+ */
+export class LocalServers {
+  private readonly attempts = new Map<string, Attempt>();
+  private readonly owned = new Map<string, { card: RuntimeTarget; launcher: LocalServerLauncher; used: number }>();
+  private sweeping = false;
+  private readonly now: () => number;
+  private readonly timeoutMs: number;
+
+  constructor(private readonly options: Options) {
+    this.now = options.now ?? Date.now;
+    this.timeoutMs = options.timeoutMs ?? localServerStartMs;
+  }
+
+  private serverLabel(card: RuntimeTarget) {
+    const name = localServerName(card, this.options.host);
+    return name ? localServerInstall[name].label : card.label;
+  }
+
+  private plan(card: RuntimeTarget): Plan {
+    const address = localServerAddress(card);
+    const name = localServerName(card, this.options.host);
+    if (!name)
+      return {
+        problem: `本机地址 ${address} 没有回应。PugPort 不知道是哪个程序提供这个地址，不会替你启动；请先启动它，再试一次。`,
+      };
+    const launcher = localServerLauncher(name, this.options.host);
+    const install = localServerInstall[name];
+    if (!launcher)
+      return {
+        problem: install.command
+          ? `本机模型服务 ${address} 没有回应，这台 Mac 上也没找到 ${install.label}。安装：${install.command}，或下载 macOS 应用：${install.url}`
+          : `本机模型服务 ${address} 没有回应，这台 Mac 上也没找到 ${install.label}。安装：${install.url}`,
+        install: { ...(install.command ? { command: install.command } : {}), url: install.url },
+      };
+    if (!this.options.settings().autoStart)
+      return {
+        problem: `本机模型服务 ${address} 没有回应。“需要时自动启动本地模型服务”已关闭：请在设置里打开，或先手动启动 ${install.label}。`,
+      };
+    return { launcher };
+  }
+
+  private startingText(attempt: Pick<Attempt, 'card' | 'launcher'>) {
+    return `正在用 ${attempt.launcher.label} 启动 ${this.serverLabel(attempt.card)}，最多等 ${Math.round(this.timeoutMs / 1000)} 秒…`;
+  }
+
+  private begin(card: RuntimeTarget, launcher: LocalServerLauncher): Attempt {
+    const attempt = { card, launcher, started: this.now(), waiters: new Set<string>() } as Attempt;
+    const address = localServerAddress(card);
+    this.attempts.set(address, attempt);
+    attempt.done = this.start(attempt)
+      .then(
+        (record) => {
+          if (attempt.theirs) return;
+          attempt.record = record;
+          this.owned.set(address, { card, launcher, used: this.now() });
+        },
+        (error: unknown) => {
+          attempt.error = error instanceof Error ? error.message : String(error);
+        },
+      )
+      .finally(() => {
+        attempt.settled = true;
+        this.options.changed?.();
+      });
+    this.options.changed?.();
+    return attempt;
+  }
+
+  private async start(attempt: Attempt): Promise<LocalServerStart> {
+    const { card, launcher, started } = attempt;
+    const { host, answers } = this.options;
+    const server = this.serverLabel(card);
+    const address = localServerAddress(card);
+    const [file, ...args] = launcher.command;
+    try {
+      const { stdout, stderr } = await host.run(file!, args, {
+        timeout: this.timeoutMs,
+        env: { ...host.env, HOMEBREW_NO_AUTO_UPDATE: '1' },
+      });
+      if (/already running/i.test(`${stdout}\n${stderr}`)) attempt.theirs = true;
+    } catch (error) {
+      // A launcher can exit with an error after the server came up (Homebrew warnings, an app already open).
+      if (!(await answers(card))) throw new Error(`用 ${launcher.label} 启动 ${server} 失败：${failure(error)}`);
+    }
+    while (!(await answers(card))) {
+      if (this.now() - started >= this.timeoutMs)
+        throw new Error(
+          `已用 ${launcher.label} 启动 ${server}，但 ${Math.round(this.timeoutMs / 1000)} 秒内 ${address} 没有回应。请打开 ${server} 看看是否出错，再试一次。`,
+        );
+      await sleep(this.options.pollMs ?? 1000);
+    }
+    const ready = this.now();
+    return {
+      server,
+      address,
+      launcher: launcher.label,
+      command: launcher.command,
+      startedAt: new Date(started).toISOString(),
+      readyAt: new Date(ready).toISOString(),
+      seconds: Math.round((ready - started) / 1000),
+    };
+  }
+
+  private running(card: RuntimeTarget) {
+    const attempt = this.attempts.get(localServerAddress(card));
+    return attempt && !attempt.settled ? attempt : undefined;
+  }
+
+  /** The start `waiter` waited for, or one no task has recorded yet, once; for the audit of the run that follows. */
+  claim(card: Pick<RuntimeTarget, 'apiProvider' | 'apiBaseUrl'>, waiter = '') {
+    const attempt = this.attempts.get(localServerAddress(card));
+    if (!attempt?.record || this.now() - Date.parse(attempt.record.readyAt) > claimMs) return undefined;
+    if (!attempt.waiters.delete(waiter) && attempt.claimed) return undefined;
+    attempt.claimed = true;
+    return attempt.record;
+  }
+
+  /**
+   * For a task about to run on the card: ready, starting (the task waits and asks again) or failed with the reason.
+   * `waiter` names the task, so a start it waited for is recorded in its first run and a failure reaches it.
+   */
+  async check(card: RuntimeTarget, waiter = ''): Promise<LocalServerCheck> {
+    const address = localServerAddress(card);
+    const previous = this.attempts.get(address);
+    if (previous && !previous.settled) {
+      previous.waiters.add(waiter);
+      return { state: 'starting', text: this.startingText(previous) };
+    }
+    if (previous?.error && previous.waiters.delete(waiter)) return { state: 'failed', text: previous.error };
+    if (await this.options.answers(card)) {
+      this.touch(card);
+      return { state: 'ready', claim: () => this.claim(card, waiter) };
+    }
+    let attempt = this.running(card);
+    if (!attempt) {
+      const plan = this.plan(card);
+      if (!('launcher' in plan)) return { state: 'failed', text: plan.problem };
+      attempt = this.begin(card, plan.launcher);
+    }
+    attempt.waiters.add(waiter);
+    return { state: 'starting', text: this.startingText(attempt) };
+  }
+
+  async ensure(card: RuntimeTarget): Promise<LocalServerStart | undefined> {
+    let attempt = this.running(card);
+    if (!attempt) {
+      if (await this.options.answers(card)) {
+        this.touch(card);
+        return undefined;
+      }
+      attempt = this.running(card);
+    }
+    if (!attempt) {
+      const plan = this.plan(card);
+      if (!('launcher' in plan)) throw new Error(plan.problem);
+      attempt = this.begin(card, plan.launcher);
+    }
+    await attempt.done;
+    if (attempt.error) throw new Error(attempt.error);
+    return attempt.record;
+  }
+
+  async preview(card: RuntimeTarget): Promise<{ answering: boolean; starting?: string }> {
+    const attempt = this.running(card);
+    if (attempt) return { answering: false, starting: this.startingText(attempt) };
+    if (await this.options.answers(card)) return { answering: true };
+    const plan = this.plan(card);
+    return 'launcher' in plan
+      ? { answering: false, starting: this.startingText({ card, launcher: plan.launcher }) }
+      : { answering: false };
+  }
+
+  view(card: RuntimeTarget): LocalServerView | undefined {
+    if (!localModelCard(card, this.options.host)) return undefined;
+    const attempt = this.attempts.get(localServerAddress(card));
+    if (attempt && !attempt.settled) return { starting: this.startingText(attempt) };
+    const plan = this.plan(card);
+    const owned = this.owned.get(localServerAddress(card));
+    const minutes = this.options.settings().idleStopMinutes;
+    return {
+      ...('launcher' in plan
+        ? { launcher: plan.launcher.label }
+        : { problem: plan.problem, ...(plan.install ? { install: plan.install } : {}) }),
+      ...(owned ? { startedByPugPort: owned.launcher.stop && minutes > 0 ? { idleStopMinutes: minutes } : {} } : {}),
+      ...(attempt?.error ? { failed: attempt.error } : {}),
+    };
+  }
+
+  touch(card: Pick<RuntimeTarget, 'apiProvider' | 'apiBaseUrl'>) {
+    const owned = this.owned.get(localServerAddress(card));
+    if (owned) owned.used = this.now();
+  }
+
+  /**
+   * Stops each server PugPort started that no running task has used for the idle setting. A server that stopped
+   * answering in between was stopped or restarted by someone else and is no longer PugPort's to stop.
+   */
+  async sweep(inUse: ReadonlySet<string>) {
+    if (this.sweeping || !this.owned.size) return;
+    this.sweeping = true;
+    try {
+      const minutes = this.options.settings().idleStopMinutes;
+      for (const [address, owned] of [...this.owned]) {
+        if (inUse.has(address)) {
+          owned.used = this.now();
+          continue;
+        }
+        if (this.running(owned.card)) continue;
+        if (!(await this.options.answers(owned.card))) {
+          this.owned.delete(address);
+          this.options.changed?.();
+          continue;
+        }
+        if (minutes <= 0 || !owned.launcher.stop || this.now() - owned.used < minutes * 60_000) continue;
+        this.owned.delete(address);
+        const [file, ...args] = owned.launcher.stop;
+        await this.options.host
+          .run(file!, args, { timeout: 60_000, env: { ...this.options.host.env, HOMEBREW_NO_AUTO_UPDATE: '1' } })
+          .catch(() => undefined);
+        this.options.stopped?.(address);
+        this.options.changed?.();
+      }
+    } finally {
+      this.sweeping = false;
+    }
+  }
+}

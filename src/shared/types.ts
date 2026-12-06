@@ -609,6 +609,10 @@ export type Settings = {
   maxQuotaAgeSeconds: number;
   /** Only automatic redemption; routing never reads this setting. Off unless explicitly enabled. */
   autoUseResetCards?: boolean;
+  /** macOS: start a local model card's server when the user picks the card and it does not answer (absent = on). */
+  localServerAutoStart?: boolean;
+  /** macOS: minutes a server PugPort started may sit unused before PugPort stops it; 0 keeps it (absent = 30). */
+  localServerIdleStopMinutes?: number;
   preferCli: boolean;
   preferNative?: boolean;
   designProvider: Provider;

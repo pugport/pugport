@@ -273,6 +273,7 @@ import { createMachineReader, machineSampleMs } from './platform/machine-load.ts
 import { capabilities, currentHost, type Host } from './platform/host.ts';
 import {
   freeSourceLocal,
+  localModelCard,
   localModelSources,
   offeredFreePresets,
   preferredLocalCard,
@@ -280,6 +281,7 @@ import {
   type LocalModelPick,
 } from './platform/local-models.ts';
 import { hybridModeAvailable } from './platform/hybrid.ts';
+import { LocalServers, localServerAddress, type LocalServerStart } from './local-servers.ts';
 import {
   checkHybridRoute,
   hybridCardUnavailable,
@@ -527,6 +529,7 @@ type ControllerOptions = {
   memoryEvidenceJudge?: Pick<MemoryEvidenceJudge, 'assess'>;
   nativeLogin?: { pending?: typeof nativeAccountLoginPending; launch?: typeof launchAccountLogin; pollMs?: number };
   recycleAccountHome?: typeof moveToRecycleBin;
+  localServers?: { timeoutMs?: number; pollMs?: number; now?: () => number };
 };
 const providerSettings = ['designProvider', 'architectureProvider', 'routineProvider'] as const;
 type ConnectionTest = NonNullable<RuntimeSnapshot['lastConnectionTest']>;
@@ -696,6 +699,7 @@ export class Controller extends EventEmitter {
   private readonly updating = new Set<string>();
   private readonly freeProbe: typeof probeFreeSource;
   private readonly host: Host;
+  readonly localServers: LocalServers;
   private localDetection?: Promise<void>;
   private apiMutations: Promise<void> = Promise.resolve();
   store: Store;
@@ -909,6 +913,30 @@ export class Controller extends EventEmitter {
     });
     this.freeProbe = options.freeProbe ?? probeFreeSource;
     this.host = options.host ?? currentHost();
+    this.localServers = new LocalServers({
+      host: this.host,
+      answers: async (card) =>
+        !(
+          await this.freeProbe(
+            card,
+            apiPreset(card.apiProvider)?.local ? undefined : readApiKey(card.id),
+            undefined,
+            this.host,
+          )
+        ).error,
+      settings: () => ({
+        autoStart: this.settings.localServerAutoStart !== false,
+        idleStopMinutes: this.settings.localServerIdleStopMinutes ?? 30,
+      }),
+      changed: () => this.broadcast(),
+      stopped: (address) => {
+        const runtimeIds = this.targets
+          .filter((target) => localModelCard(target, this.host) && localServerAddress(target) === address)
+          .map((target) => target.id);
+        if (runtimeIds.length) void this.refresh({ runtimeIds }).catch(() => undefined);
+      },
+      ...options.localServers,
+    });
     this.hybridVaults = new HybridVaults(this.dataDir);
     this.accountHealth.enrichExistingEvidence((runId) => this.store.run(runId));
     this.quotaHistory = new QuotaHistory(this.store.db, this.clock);
@@ -1470,6 +1498,7 @@ export class Controller extends EventEmitter {
                 detected: (snapshot?.models.length ?? 0) > 0,
                 modelCount: snapshot?.models.length ?? 0,
                 cooldown: snapshot ? this.freeHealth.apply(snapshot).availability : undefined,
+                ...(localModelCard(target, this.host) ? { localServer: this.localServers.view(target) } : {}),
               }
             : {}),
           console: preset.console,
@@ -1741,7 +1770,16 @@ export class Controller extends EventEmitter {
     if (preset.tier !== 'free') throw new Error('未知免费来源。');
     // Explicit probes never spawn Pi, including for enabled cards.
     const generation = this.targetGeneration;
-    const result = await this.freeProbe(target, preset.local ? undefined : readApiKey(id), undefined, this.host);
+    let result = await this.freeProbe(target, preset.local ? undefined : readApiKey(id), undefined, this.host);
+    let startFailure: unknown;
+    if (result.error === 'runtime-network-error' && localModelCard(target, this.host)) {
+      try {
+        await this.localServers.ensure(target);
+        result = await this.freeProbe(target, preset.local ? undefined : readApiKey(id), undefined, this.host);
+      } catch (error) {
+        startFailure = error;
+      }
+    }
     if (this.closing) return [];
     if (generation !== this.targetGeneration) return this.apiProviders();
     this.freeHealth.probe(target, result);
@@ -1764,6 +1802,7 @@ export class Controller extends EventEmitter {
     if (target.enabled && !result.error) syncFreeSourceConfig(target, result.models, this.host);
     this.snapshots = [...this.snapshots.filter((s) => s.id !== id), this.freeHealth.apply(snapshot)];
     this.broadcast();
+    if (startFailure) throw startFailure;
     return this.apiProviders();
   }
   /**
@@ -1780,13 +1819,14 @@ export class Controller extends EventEmitter {
       enabled: false,
     };
     const address = card.apiBaseUrl ?? preset.endpoint!.baseUrl;
-    const probe = await this.freeProbe(card, preset.local ? undefined : readApiKey(card.id), undefined, this.host);
-    if (probe.error)
-      throw new Error(
-        preset.id === 'omlx'
-          ? `本机模型服务 ${address} 没有回应。请先启动 oMLX（brew services start omlx），再试一次。`
-          : `本机模型服务 ${address} 没有回应。请先启动 ${card.label}，再试一次。`,
-      );
+    const key = preset.local ? undefined : readApiKey(card.id);
+    let probe = await this.freeProbe(card, key, undefined, this.host);
+    let started: LocalServerStart | undefined;
+    if (probe.error === 'runtime-network-error') {
+      started = await this.localServers.ensure(card);
+      probe = await this.freeProbe(card, key, undefined, this.host);
+    }
+    if (probe.error) throw new Error(`本机模型服务 ${address} 没有正常回应，请检查 ${card.label} 后再试一次。`);
     const served = probe.models.map((item) => item.id);
     if (!served.length) throw new Error(`本机模型服务 ${address} 上还没有模型。`);
     const prefix = `${preset.runtimeProvider}/`;
@@ -1806,7 +1846,17 @@ export class Controller extends EventEmitter {
       label: target.label,
       model: chosen,
       ...(!existing ? { added: true as const } : !wasEnabled ? { enabled: true as const } : {}),
+      ...(started ? { started: { server: started.server, launcher: started.launcher, seconds: started.seconds } } : {}),
     };
+  }
+  async localModelStatus(): Promise<{ answering: boolean; starting?: string }> {
+    if (!localModelSources(this.host)) return { answering: false };
+    const preset = apiPreset('omlx')!;
+    const card = preferredLocalCard(this.targets, this.host) ?? {
+      ...apiTarget(this.root, this.dataDir, preset, 'api-omlx', preset.label),
+      enabled: false,
+    };
+    return this.localServers.preview(card);
   }
   private detectLocalFreeSources(): Promise<void> {
     if (this.localDetection) return this.localDetection;
@@ -2948,10 +2998,19 @@ export class Controller extends EventEmitter {
           ]),
         ];
         if (due || runtimeIds.length) void this.refresh({ periodic: true, ...(due ? {} : { runtimeIds }) });
+        void this.localServers.sweep(this.localServersInUse()).catch(() => undefined);
       },
       Math.min(activeQuotaRefreshMs, this.settings.refreshSeconds * 1000),
     );
     this.timer.unref();
+  }
+  private localServersInUse(): Set<string> {
+    const cards = [...this.active.values()]
+      .filter((entry) => this.executing(entry.run) && !entry.abort.signal.aborted)
+      .map((entry) => this.targets.find((target) => target.id === entry.run.route.runtimeId));
+    return new Set(
+      cards.flatMap((card) => (card && localModelCard(card, this.host) ? [localServerAddress(card)] : [])),
+    );
   }
   private needsPeriodicDiscovery(target: RuntimeTarget): boolean {
     const snapshot = this.snapshots.find((value) => value.id === target.id);
@@ -5565,6 +5624,9 @@ export class Controller extends EventEmitter {
     startSignal?.throwIfAborted();
     if (this.closing) throw new Error('应用正在关闭。');
     const requestedRuntime = input.resumeRunId ? this.store.run(input.resumeRunId)?.route.runtimeId : input.runtimeId;
+    const localServerStart = await this.localServerGate(input, requestedRuntime);
+    startSignal?.throwIfAborted();
+    if (this.closing) throw new Error('应用正在关闭。');
     const candidates = this.snapshots.filter(
       (snapshot) =>
         (!requestedRuntime || snapshot.id === requestedRuntime) &&
@@ -5852,9 +5914,52 @@ export class Controller extends EventEmitter {
     });
     this.store.saveRun(run);
     onCreated?.(run);
+    const started = localServerStart?.();
+    if (started) this.recordLocalServerStart(run.id, started);
+    // A run shorter than the idle check between two timer ticks still counts as use.
+    if (localModelCard(target, this.host)) this.localServers.touch(target);
     this.broadcast();
     void this.execute(run, effective, target, abort, parent?.nativeSessionId);
     return run;
+  }
+  /**
+   * A task the user pinned to a local model card on this Mac (`--local`, a chosen card, either side of a Hybrid
+   * turn) starts the card's server when it does not answer. The task waits while it starts and fails with the
+   * reason when it cannot; a card routing picked by itself is never started.
+   */
+  private async localServerGate(input: RunInput, runtimeId: string | undefined) {
+    const hybrid = input.hybrid;
+    const id = hybrid?.role === 'cloud' ? hybrid.local?.runtimeId : runtimeId;
+    const card = id ? this.targets.find((target) => target.id === id) : undefined;
+    if (!card?.enabled || !localModelCard(card, this.host)) return undefined;
+    const chosen =
+      !!hybrid ||
+      (input.automaticExecutorSelection !== true &&
+        input.routeRule?.derived !== true &&
+        input.agentChild !== true &&
+        (!input.relayReason || input.relayReason === 'selection'));
+    if (!chosen) return undefined;
+    const waiter = input.workflowId ?? '';
+    const snapshot = this.snapshots.find((item) => item.id === card.id);
+    if (snapshot?.status === 'ready' && snapshot.models.length) return () => this.localServers.claim(card, waiter);
+    const check = await this.localServers.check(card, waiter);
+    if (check.state === 'ready') return check.claim;
+    if (check.state === 'failed') {
+      // The cloud side does not run on the local card; its local reads report the card unavailable as before.
+      if (hybrid?.role === 'cloud') return undefined;
+      throw new Error(check.text);
+    }
+    const wait = new RouteUnavailableError('refresh', [check.text], new Date(this.clock() + 2000).toISOString());
+    wait.localServerStart = true;
+    throw wait;
+  }
+  private recordLocalServerStart(runId: string, started: LocalServerStart) {
+    this.recordRunEvent(runId, {
+      at: now(),
+      type: 'status',
+      text: `PugPort 用 ${started.launcher} 启动了 ${started.server}，${started.seconds} 秒后可用。`,
+      data: { source: 'pugport', kind: 'local-server-start', detail: started },
+    });
   }
   private applyLiveQuota(run: RunRecord, target: RuntimeTarget, launchFingerprint: string, event: RunEvent): boolean {
     const active = this.active.get(run.id);

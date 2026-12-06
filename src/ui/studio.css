@@ -6189,6 +6189,12 @@ kbd {
   display: block;
   margin: 4px 0 0;
 }
+.free-source-row .local-server-install code {
+  display: block;
+  margin: 4px 0;
+  overflow-wrap: anywhere;
+  user-select: all;
+}
 .free-source-row .setting-control {
   justify-content: flex-end;
   flex-wrap: wrap;
