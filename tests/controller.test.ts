@@ -82,7 +82,12 @@ function fixture(t: TestContext, options: { now?: () => number } = {}) {
   // project paths used by Workspace before comparing leases with Controller.start().
   const directory = realpathSync.native(mkdtempSync(join(tmpdir(), 'agent-studio-controller-test-')));
   const dataDir = join(directory, 'data');
-  const controller = new Controller(directory, dataDir, options);
+  // Local-source detection runs before every full refresh; its probe count differs per system and shifts the timing
+  // of the refresh races these tests pin down, so it answers at once here.
+  const controller = new Controller(directory, dataDir, {
+    freeProbe: async () => ({ models: [], error: 'runtime-network-error' }),
+    ...options,
+  });
   t.mock.method(controller, 'machineReading', () => ({
     totalBytes: 32 * 1024 ** 3,
     cpus: 16,

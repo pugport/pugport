@@ -23,7 +23,7 @@ const reply = (body: unknown, status = 200, headers?: HeadersInit) =>
   (async () => new Response(JSON.stringify(body), { status, headers })) as typeof fetch;
 
 test('free preset defaults, labels, and policy options preserve the paid catalog', () => {
-  assert.equal(freePresets.length, 7);
+  assert.equal(freePresets.length, 8);
   for (const preset of freePresets) {
     assert.equal(preset.mayLog, !preset.local);
     assert.equal(preset.keyVariable, 'PUGPORT_SOURCE_KEY');

@@ -1,5 +1,8 @@
 import { reportTaskOutcome } from './task-outcome.ts';
 import { bridgeTiming } from '../shared/provider-registry.ts';
+import { isHybridCloudTool, isHybridLocalTool } from '../shared/hybrid.ts';
+import { privacyCategoryLabels } from '../shared/privacy-gate.ts';
+import type { GateResult } from './privacy-gate.ts';
 import { inboxText } from '../shared/inbox.ts';
 import { fill } from './inbox.ts';
 import {
@@ -400,6 +403,23 @@ const askUserTool = {
       },
     },
     required: ['question', 'options'],
+    additionalProperties: false,
+  },
+};
+
+/** Hybrid mode: the cloud side's only way to this computer's files. */
+const askLocalTool = {
+  name: 'ask_local',
+  annotations: { readOnlyHint: false },
+  description:
+    "Hybrid mode. Hands work on this computer's files to the local model and waits for its answer. Write a complete, standalone task: the local model sees only this text and the files. Copy [[...]] tokens verbatim; they become the real values on the computer. The answer comes back through the privacy gate. If it says the local model is still working, call ask_local again with only that task_id. If the local model is unavailable, tell the user; the work is never sent anywhere else.",
+  inputSchema: {
+    type: 'object',
+    properties: {
+      task: { type: 'string', minLength: 1, maxLength: 20000, description: 'What the local model should do.' },
+      write: { type: 'boolean', description: 'true only when the user asked for files to be changed.' },
+      task_id: { type: 'string', description: 'Keep waiting for a local task started earlier; omit task.' },
+    },
     additionalProperties: false,
   },
 };
@@ -1161,6 +1181,7 @@ const conversationWorkToolNames = conversationWorkTools.map((tool) => tool.name)
 // Families listed conditionally in tools/list join here, not in agentBridgeToolNames (the Claude pre-approval base).
 const builtInTools = new Set([
   ...agentBridgeToolNames,
+  askLocalTool.name,
   ...judgeNames,
   ...conversationWorkToolNames,
   'list_remote_queries',
@@ -1190,6 +1211,7 @@ const declaredToolSchemas = (() => {
     planTool,
     ...modsAuthorTools,
     askUserTool,
+    askLocalTool,
     projectRuleTool,
     recycleTool,
     ...webSearchTools,
@@ -1889,6 +1911,7 @@ export class AgentBridge {
             ...(caller.child ? childTools : []),
             ...(this.swarmCaller(caller) ? swarmTools : []),
             ...(this.planCaller(caller) ? [planTool] : []),
+            ...(caller.run.hybrid?.role === 'cloud' ? [askLocalTool] : []),
             ...(this.modsAuthorCaller(caller) ? modsAuthorTools : []),
             ...(this.foregroundRoot(caller)
               ? [this.laneQuestionRelay(caller) ? askLaneQuestionTool : askUserTool, projectRuleTool]
@@ -1909,6 +1932,7 @@ export class AgentBridge {
               ? deferredBridgeTools.filter((tool) => caller.write || tool.name !== 'call_tool')
               : await this.externalTools(caller)),
           ]).flatMap((tool) => {
+            if (!this.hybridAllows(caller, tool.name)) return [];
             if (!lead) return [tool];
             if (navigatorHiddenTools.has(tool.name)) return [];
             if (tool.name !== 'delegate' && tool.name !== 'delegate_many') return [tool];
@@ -1970,10 +1994,29 @@ export class AgentBridge {
             },
           });
         recordTool('inProgress', { arguments: safeToolEventValue(args) });
-        const replyTool = (
+        const replyTool = async (
           result: { content: unknown[]; isError?: boolean; structuredContent?: { status: string } },
           notices: string[] = [],
         ) => {
+          // Whatever a tool returns to the cloud side of a Hybrid turn crosses the privacy gate, errors included.
+          if (caller.run.hybrid?.role === 'cloud') {
+            const cross = async (text: string, classify: boolean) =>
+              (
+                await this.controller.hybridCross(caller.run, text, 'tool-result', {
+                  quiet: true,
+                  ...(classify ? { classify: true, deadlineMs: 30_000 } : {}),
+                })
+              ).text;
+            const content: unknown[] = [];
+            for (const item of result.content) {
+              const text = (item as { type?: unknown; text?: unknown } | null)?.text;
+              if ((item as { type?: unknown } | null)?.type === 'text' && typeof text === 'string')
+                content.push({ type: 'text', text: await cross(text, false) });
+            }
+            const { structuredContent: _dropped, ...rest } = result;
+            result = { ...rest, content };
+            notices = await Promise.all(notices.map((notice) => cross(notice, true)));
+          }
           recordTool(result.structuredContent?.status ?? (result.isError ? 'failed' : 'completed'), {
             result: safeToolEventValue(result),
             ...(result.isError ? { isError: true } : {}),
@@ -2022,6 +2065,12 @@ export class AgentBridge {
         let releaseMutation: (() => void) | undefined;
         try {
           signal?.throwIfAborted();
+          if (!this.hybridAllows(caller, requestedName))
+            throw new Error(
+              caller.run.hybrid?.role === 'cloud'
+                ? `混合模式下云端模型不能用 ${requestedName}；要读或改本机文件，用 ask_local 交给本机模型。`
+                : `混合模式下本机模型不能用 ${requestedName}。`,
+            );
           if (
             caller.prohibitCommands &&
             ([
@@ -2729,6 +2778,20 @@ export class AgentBridge {
       return reportOutcomeRecorded;
     }
     if (name === 'mod_load' || name === 'mod_debug') return this.modsAuthor(caller, name, args);
+    if (name === 'ask_local') return this.askLocal(caller, args, signal);
+    // The user reads the question and the task list, so placeholders become the values again (after the call was
+    // recorded as the cloud side wrote it).
+    if (caller.run.hybrid?.role === 'cloud' && (name === 'ask_user' || name === 'set_plan')) {
+      const shown = (value: unknown): unknown =>
+        typeof value === 'string'
+          ? this.controller.hybridUnmask(caller.run, value)
+          : Array.isArray(value)
+            ? value.map(shown)
+            : value && typeof value === 'object'
+              ? Object.fromEntries(Object.entries(value).map(([key, item]) => [key, shown(item)]))
+              : value;
+      args = shown(args) as Record<string, unknown>;
+    }
     if (name === 'message_parent') return this.messageParent(caller, args, signal);
     if (name === 'report_progress') return this.reportProgress(caller, args);
     if (name === 'set_plan') {
@@ -3279,9 +3342,112 @@ export class AgentBridge {
 
   /** Outside swarm mode a delegated child plans nothing of its own; only the root task's list is shown. */
   private planCaller(caller: Caller) {
+    if (caller.run.hybrid) return caller.run.hybrid.role === 'cloud' && !!caller.run.workflowId;
     if (!caller.delegate || !this.swarmCaller(caller)) return false;
     const workflow = this.workspace.store.get<Workflow>('workflow', caller.run.workflowId!)!;
     return !!workflow.input.swarm || !workflow.delegation;
+  }
+
+  /** A Hybrid side gets the tools on its allow-list and nothing else, whatever the name. */
+  private hybridAllows(caller: Caller, name: string): boolean {
+    const side = caller.run.hybrid?.role;
+    return !side || (side === 'cloud' ? isHybridCloudTool(name) : isHybridLocalTool(name));
+  }
+
+  /**
+   * ask_local: one task for the chat's local card, in the project folder. The answer is read by the local
+   * classifier and masked before any of it reaches the cloud side; the whole answer stays in the conversation.
+   * A local card that cannot run is an error for the cloud side to report, never a reason to use another card.
+   */
+  private async askLocal(caller: Caller, args: Record<string, unknown>, signal = caller.signal): Promise<string> {
+    const parentId = caller.run.workflowId;
+    const parent = parentId ? this.workspace.store.get<Workflow>('workflow', parentId) : undefined;
+    const route = parent?.input.hybridRoute;
+    if (caller.run.hybrid?.role !== 'cloud' || !parentId || !parent || !route)
+      throw new Error('ask_local 只在混合模式的云端一侧可用。');
+    const unavailable = (why: string) => {
+      this.controller.recordRunEvent(caller.run.id, {
+        at: new Date().toISOString(),
+        type: 'status',
+        text: `本机模型不可用（${why}）；这一步没有改交给其他执行器。`,
+        data: { source: 'pugport', kind: 'hybrid-local-unavailable' },
+      });
+      return new Error(
+        `The local model is unavailable (${why}). This work was not sent to any other model. Tell the user plainly; do not guess at file contents.`,
+      );
+    };
+    let id = typeof args.task_id === 'string' ? args.task_id.trim() : '';
+    if (id) {
+      const known = this.workspace.store.get<Workflow>('workflow', id);
+      if (!known || known.delegation?.parentId !== parentId || !known.delegation.hybridLocal)
+        throw new Error('没有这个本机任务，或它不属于当前任务。');
+    } else {
+      if (typeof args.task !== 'string' || !args.task.trim()) throw new Error('请用 task 写清要本机模型做什么。');
+      const write = args.write === true;
+      if (write && parent.input.permissionMode !== 'workspace-write')
+        throw new Error('这条对话只读，本机模型不能改文件；去掉 write=true，或请用户打开写入权限。');
+      const target = this.controller.targets.find((item) => item.id === route.local.runtimeId);
+      const problem = this.controller.hybridRouteCheck(route).local;
+      if (!target || problem) throw unavailable(problem ?? 'missing');
+      let created;
+      try {
+        created = await this.workspace.delegateToAgent(
+          parentId,
+          { label: target.label, provider: target.provider, runtimeId: target.id },
+          this.controller.hybridUnmask(caller.run, args.task),
+          { write, caller: caller.target.label, hybridLocal: true },
+        );
+      } catch (error) {
+        throw unavailable(error instanceof Error ? error.message : 'could not start');
+      }
+      id = created.workflow.id;
+      this.controller.recordRunEvent(caller.run.id, {
+        at: new Date().toISOString(),
+        type: 'status',
+        text: `已交给本机模型 ${target.label}`,
+        data: {
+          source: 'pugport',
+          kind: 'routing',
+          detail: { fromRunId: caller.run.id, toWorkflowId: id, runtimeId: target.id, write, hybrid: 'local' },
+        },
+      });
+    }
+    // Leave room inside the caller's tool budget for the local classifier and the user's answer.
+    const limit = bridgeTiming(caller.target.provider).callSeconds;
+    await this.results(caller, [id], Math.max(5, limit - 120), signal);
+    const child = this.workspace.store.get<Workflow>('workflow', id);
+    if (!child) throw unavailable('task lost');
+    if (!settled.includes(child.status))
+      return `The local model is still working (task_id: ${id}, status: ${child.status}). Call ask_local again with only this task_id to keep waiting; do not send the task again.`;
+    const final = child.finalMessageId
+      ? this.workspace.store.get<ConversationMessage>('message', child.finalMessageId)
+      : undefined;
+    const answer = final?.content.trim() ?? '';
+    if (child.status !== 'completed' || !answer) throw unavailable(child.status);
+    const limitChars = 60_000;
+    const gated = await this.controller.hybridCross(caller.run, answer.slice(0, limitChars), 'local-result', {
+      classify: true,
+      deadlineMs: 45_000,
+      signal,
+      ask: (result) => this.askGate(caller, result, signal),
+    });
+    return `The local model finished (task_id: ${id}). Its answer passed the privacy gate; [[...]] tokens stand for values kept on the computer.${answer.length > limitChars ? ' The answer was cut at 60,000 characters; ask for a narrower report if you need the rest.' : ''}\n\n${gated.text}`;
+  }
+
+  /** Values the policy leaves to the user: shown shortened, sent as written only on a yes within a minute. */
+  private async askGate(caller: Caller, result: GateResult, signal: AbortSignal): Promise<'mask' | 'allow'> {
+    const shorten = (text: string) => (text.length <= 6 ? '…' : `${text.slice(0, 2)}…${text.slice(-2)}`);
+    const lines = result.asks.map(
+      (ask) => `${privacyCategoryLabels[ask.category]}：${shorten(ask.text)}（${ask.ranges.length} 处）`,
+    );
+    const approved = await this.controller.approve(
+      caller.run,
+      '隐私关卡 · 发给云端模型',
+      `本机模型的结果里有下面这些内容。允许后原样发给云端模型；拒绝或一分钟内不回答，就遮住再发。\n${lines.join('\n')}`,
+      signal,
+      { requireUser: true, timeoutMs: 60_000 },
+    );
+    return approved ? 'allow' : 'mask';
   }
 
   /** The root task of a Navigator turn, with the user's write grant for its children; undefined otherwise. */

@@ -218,6 +218,13 @@ test('fetch rejects public hosts, live app and redirects; another loopback port 
   await assert.rejects(fetch('http://[::1]:4317/'), UnderTestError);
   // A device node's backend on this computer.
   await assert.rejects(fetch('http://127.0.0.1:4319/api/node/pairing', { method: 'POST' }), UnderTestError);
+  // The developer's own local model servers: Ollama, LM Studio and oMLX.
+  for (const url of [
+    'http://127.0.0.1:11434/api/tags',
+    'http://localhost:1234/v1/models',
+    'http://[::1]:8000/v1/models',
+  ])
+    await assert.rejects(fetch(url), UnderTestError);
   const server = createServer((req, res) => {
     if (req.url === '/redirect') {
       res.writeHead(302, { location: 'https://api2.cursor.sh/' });

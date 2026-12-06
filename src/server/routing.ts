@@ -1498,6 +1498,8 @@ export function freeTierAllowed(
   if (sourceMayLog(snapshot) && (!input.textOnlyPrompt?.trim() || input.attachments?.length)) return false;
   return (
     input.freeChain === true ||
+    // The local side of a Hybrid turn is a sub-task on a free card by design; only that one card is let through.
+    (input.hybrid?.role === 'local' && input.hybrid.runtimeId === snapshot.id && input.runtimeId === snapshot.id) ||
     (input.runtimeId === snapshot.id &&
       input.automaticExecutorSelection !== true &&
       input.routeRule?.derived !== true &&
@@ -1916,7 +1918,8 @@ function routeOnce(
       reject(`${model.label} 不在 Grok Build 套餐内，按 API 标价从预付余额扣费，不参与自动选择，钉选后可用`);
       continue;
     }
-    if (automatic && model.noAutoApproval) {
+    // The cloud side of a Hybrid turn runs without any tool that could need approval.
+    if (automatic && model.noAutoApproval && input.hybrid?.role !== 'cloud') {
       reject(`${model.label} 不支持自动执行模式；请换模型，或在设置里把工具执行改为逐项确认`);
       continue;
     }

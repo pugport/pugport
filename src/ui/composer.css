@@ -168,6 +168,104 @@
   right: auto;
 }
 
+.composer-popover.hybrid-popover {
+  left: 44px;
+  right: auto;
+  width: min(420px, calc(100vw - 48px));
+  max-height: min(70vh, 560px);
+  overflow-y: auto;
+  display: grid;
+  gap: 10px;
+}
+.hybrid-side {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+.hybrid-side legend {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0;
+  font-size: 12px;
+  font-weight: 600;
+}
+.hybrid-side .composer-menu-hint {
+  margin: 2px 0 4px;
+}
+.hybrid-card {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  column-gap: 8px;
+  padding: 5px 6px;
+  border-radius: 7px;
+  font-size: 13px;
+  cursor: pointer;
+}
+.hybrid-card:hover {
+  background: var(--hover);
+}
+.hybrid-card.blocked {
+  color: var(--faint);
+  cursor: default;
+}
+.hybrid-card.blocked:hover {
+  background: none;
+}
+.hybrid-card > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.hybrid-card > small {
+  grid-column: 2;
+  color: var(--faint);
+  font-size: 11px;
+}
+.hybrid-model {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 6px 0 28px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.hybrid-model select {
+  flex: 1;
+  min-width: 0;
+}
+.hybrid-empty {
+  margin: 0;
+  padding: 4px 6px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.hybrid-actions {
+  display: flex;
+  justify-content: flex-end;
+}
+.hybrid-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 3px 10px;
+  margin: 2px 0 6px;
+  color: var(--faint);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+.privacy-gate-locked {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
 .composer-tag {
   display: inline-flex;
   align-items: center;
@@ -685,4 +783,13 @@ button.composer-tag:hover {
 }
 .composer-mode-route {
   color: var(--text);
+}
+.privacy-gate-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(140px, 200px);
+  align-items: center;
+  gap: 12px;
+}
+.privacy-gate-row select {
+  width: 100%;
 }

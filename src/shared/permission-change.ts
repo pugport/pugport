@@ -2,6 +2,7 @@ import { projectGatesInputSchema } from './project-gates.ts';
 import { z } from 'zod';
 import type { Settings } from './types.ts';
 import { defaultSandboxModes, sandboxProviders, learningProviders } from './sandbox.ts';
+import { normalizePrivacyPolicy, privacyCategories, privacyPolicySchema } from './privacy-gate.ts';
 
 export const safetySettingsSchema = z
   .object({
@@ -9,6 +10,7 @@ export const safetySettingsSchema = z
     sandboxWhenUnavailable: z.enum(['stop', 'run-as-today']).optional(),
     toolApprovalMode: z.enum(['auto', 'ask']).optional(),
     autoUseResetCards: z.boolean().optional(),
+    privacyPolicy: privacyPolicySchema.optional(),
   })
   .strict();
 export const targetCommandSchema = z
@@ -82,6 +84,14 @@ export const permissionChangeSchema = z.discriminatedUnion('kind', [
 ]);
 export type PermissionChange = z.infer<typeof permissionChangeSchema>;
 
+const privacyRank = { allow: 0, ask: 1, mask: 2 };
+/** Categories the next policy would let through more freely than the current one. */
+export function relaxedPrivacyCategories(current: unknown, next: unknown) {
+  const before = normalizePrivacyPolicy(current);
+  const after = normalizePrivacyPolicy(next);
+  return privacyCategories.filter((category) => privacyRank[after[category]] < privacyRank[before[category]]);
+}
+
 /** Return whole fields that relax safety; a supplied sandbox map replaces the old map. */
 export function relaxingSettingsPatch(current: Partial<Settings>, next: Partial<Settings>) {
   const patch: z.infer<typeof safetySettingsSchema> = {};
@@ -100,6 +110,8 @@ export function relaxingSettingsPatch(current: Partial<Settings>, next: Partial<
   if (next.toolApprovalMode === 'auto' && (current.toolApprovalMode ?? 'auto') !== 'auto')
     patch.toolApprovalMode = next.toolApprovalMode;
   if (next.autoUseResetCards === true && current.autoUseResetCards !== true) patch.autoUseResetCards = true;
+  if (next.privacyPolicy !== undefined && relaxedPrivacyCategories(current.privacyPolicy, next.privacyPolicy).length)
+    patch.privacyPolicy = next.privacyPolicy;
   return patch;
 }
 

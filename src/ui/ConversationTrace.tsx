@@ -1,4 +1,5 @@
-﻿import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
+﻿import { HybridRunNote } from './HybridMode';
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import { X, ExternalLink, FolderOpen } from 'lucide-react';
 import type { AppState, ConversationMessage, RunRecord, Workflow } from '../shared/types';
 import { sentParts, traceRecords } from '../shared/conversation-trace';
@@ -749,6 +750,7 @@ export function ConversationTrace({
                 </p>
               )}
               {run?.textOnly && <p className="conversation-trace-note">本次运行仅接收文字。</p>}
+              {run && <HybridRunNote run={run} />}
             </section>
             <section
               className="conversation-trace-panel"

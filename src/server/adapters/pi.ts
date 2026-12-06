@@ -1,4 +1,3 @@
-import { sourceMayLog } from '../../shared/free-privacy.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import { access, readFile, realpath, stat } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
@@ -11,11 +10,13 @@ import { apiEnvironment, readApiKey } from '../api-providers.js';
 import { probeFreeSource, syncFreeSourceConfig, retryAfterSeconds } from '../free-sources.ts';
 export { retryAfterSeconds } from '../free-sources.ts';
 import { apiPreset, validateApiConnection } from '../../shared/api-providers.js';
+import { isHybridCloudTool, isHybridLocalTool } from '../../shared/hybrid.js';
 import { apiCatalog, mergeApiModels } from '../api-model-discovery.ts';
 import { safeToolEventText, safeToolEventValue, toolEventDetails } from '../../shared/tool-event-data.ts';
 import { trustedCommandTurn } from '../../shared/permission-reason.ts';
 import { hostBridgeToolNames as piBridgeToolNames } from './host-bridge.ts';
 import { currentHost, type Host } from '../platform/host.ts';
+import { freeSourceLocal, localModelCard, targetMayLog } from '../platform/local-models.ts';
 import { managedNodeRuntime } from '../platform/node-runtime.ts';
 import { executorImage } from '../attachment-image.ts';
 import {
@@ -171,6 +172,7 @@ type Dependencies = {
   catalogDefaults: (state: unknown) => Record<string, string>;
   bridgeTools: (bridge: NonNullable<ExecuteContext['agentBridge']>, signal: AbortSignal) => Promise<string[]>;
   fetch: typeof fetch;
+  host: Host;
 };
 const dependencies: Dependencies = {
   probe: probeFreeSource,
@@ -189,6 +191,7 @@ const dependencies: Dependencies = {
   },
   bridgeTools: piBridgeToolNames,
   fetch: (input, init) => fetch(input, init),
+  host: currentHost(),
   version: async (target) => {
     const cli = target.args?.[0];
     if (!cli) return undefined;
@@ -435,6 +438,36 @@ async function apiListingKey(target: RuntimeTarget, result: RuntimeSnapshot, key
     .digest('hex');
 }
 
+/**
+ * Which tools one Pi run gets. Tool-less runs get none; the cloud side of a Hybrid turn gets PugPort's own tools
+ * only (nothing that reads, writes or runs anything on this computer) and no AGENTS.md or CLAUDE.md.
+ */
+export function piToolArguments(options: {
+  toolless: boolean;
+  hybridCloud: boolean;
+  writable: boolean;
+  factCheck: boolean;
+  prohibitCommands: boolean;
+  hostTools: readonly string[];
+}): string[] {
+  const host = options.hostTools.map((name) => `pugport_${name}`);
+  if (options.toolless)
+    return [...(options.factCheck ? ['--no-context-files'] : []), '--no-tools', '--no-context-files'];
+  if (options.hybridCloud)
+    return ['--no-context-files', ...(host.length ? ['--tools', host.join(',')] : ['--no-tools'])];
+  return [
+    ...(options.factCheck ? ['--no-context-files'] : []),
+    '--tools',
+    [
+      ...(options.writable
+        ? piWritableTools().filter((tool) => !options.prohibitCommands || !['bash', 'powershell'].includes(tool))
+        : ['read', 'grep', 'find', 'ls']),
+      'codemode',
+      ...host,
+    ].join(','),
+  ];
+}
+
 export function createPiAdapter(overrides: Partial<Dependencies> = {}): Adapter {
   const deps = { ...dependencies, ...overrides };
   const listings = new Map<string, { key: string; at: number; defaults: Record<string, string>; available: unknown }>();
@@ -471,9 +504,9 @@ export function createPiAdapter(overrides: Partial<Dependencies> = {}): Adapter 
         const preset = apiPreset(target.apiProvider);
         if (preset?.tier === 'free') {
           result.costTier = 'free';
-          result.local = preset.local === true;
-          result.mayLog = preset.id === 'custom' ? target.apiMayLog !== false : preset.mayLog;
-          const probe = await deps.probe(target, preset.local ? undefined : deps.key(target.id));
+          result.local = freeSourceLocal(target, deps.host);
+          result.mayLog = targetMayLog(target, deps.host);
+          const probe = await deps.probe(target, preset.local ? undefined : deps.key(target.id), undefined, deps.host);
           result.installed = probe.error !== 'runtime-network-error';
           result.status =
             probe.error === 'authentication-required'
@@ -502,7 +535,7 @@ export function createPiAdapter(overrides: Partial<Dependencies> = {}): Adapter 
             price: { input: 0, output: 0 },
           }));
           if (!target.enabled) return result;
-          syncFreeSourceConfig(target, probe.models);
+          syncFreeSourceConfig(target, probe.models, deps.host);
         }
         if (!preset?.keyless && !deps.key(target.id)) {
           result.installed = true;
@@ -605,7 +638,7 @@ export function createPiAdapter(overrides: Partial<Dependencies> = {}): Adapter 
       // extension still loads: it removes Pi's provider attribution headers and holds an API budget's guard, and
       // neither registers a tool.
       if (
-        sourceMayLog(ctx.target) &&
+        targetMayLog(ctx.target, deps.host) &&
         (!ctx.input.textOnly ||
           !ctx.input.textOnlyPrompt?.trim() ||
           ctx.input.prompt !== ctx.input.textOnlyPrompt ||
@@ -615,6 +648,7 @@ export function createPiAdapter(overrides: Partial<Dependencies> = {}): Adapter 
         throw new Error('privacy-text-only');
       const toolless = ctx.input.untrustedContent === true || ctx.input.textOnly === true;
       const writable = ctx.input.permissionMode === 'workspace-write' && !toolless;
+      const showsReasoning = localModelCard(ctx.target, deps.host);
       const approvalMode = ctx.approvalMode === 'auto' ? 'auto' : 'ask';
       const trustedCommands =
         writable && approvalMode === 'auto' && trustedCommandTurn(ctx.input, ctx.trustedProject === true);
@@ -629,25 +663,24 @@ export function createPiAdapter(overrides: Partial<Dependencies> = {}): Adapter 
         throw new Error('runtime-permission-or-sandbox-error');
       if (cutoff !== undefined && Date.now() >= cutoff) throw new Error('api-budget-expired');
       const bridge = ctx.input.visualAssistant || toolless ? undefined : ctx.agentBridge;
-      const hostTools = bridge ? await deps.bridgeTools(bridge, ctx.signal) : [];
+      const side = ctx.input.hybrid?.role;
+      // A Hybrid side keeps only its allow-list, whatever the bridge lists.
+      const hostTools = (bridge ? await deps.bridgeTools(bridge, ctx.signal) : []).filter((name) =>
+        side === 'cloud' ? isHybridCloudTool(name) : side === 'local' ? isHybridLocalTool(name) : true,
+      );
+      // The cloud side of a Hybrid turn gets no tool that reads, writes or runs anything on this computer.
+      const hybridCloud = side === 'cloud';
       const extension = await deps.permissionExtension();
       const args = [
         ...protections,
-        ...(ctx.input.factCheck ? ['--no-context-files'] : []),
-        ...(toolless
-          ? ['--no-tools', '--no-context-files']
-          : [
-              '--tools',
-              [
-                ...(writable
-                  ? piWritableTools().filter(
-                      (tool) => ctx.input.prohibitCommands !== true || !['bash', 'powershell'].includes(tool),
-                    )
-                  : ['read', 'grep', 'find', 'ls']),
-                'codemode',
-                ...hostTools.map((name) => `pugport_${name}`),
-              ].join(','),
-            ]),
+        ...piToolArguments({
+          toolless,
+          hybridCloud,
+          writable,
+          factCheck: ctx.input.factCheck === true,
+          prohibitCommands: ctx.input.prohibitCommands === true,
+          hostTools,
+        }),
       ];
       if (extension) args.push('--extension', extension);
       if (ctx.nativeSessionId) args.push('--session', await checkedSession(ctx.target, ctx.nativeSessionId, deps));
@@ -666,7 +699,7 @@ export function createPiAdapter(overrides: Partial<Dependencies> = {}): Adapter 
           COMBORUNNER_PI_TRUSTED_COMMANDS: trustedCommands ? '1' : '',
           // The user's own home folders for commands; never credentials.
           COMBORUNNER_PI_USER_HOME: trustedCommands ? JSON.stringify(userHome()) : '',
-          COMBORUNNER_PI_CODEMODE: toolless ? '' : 'on',
+          COMBORUNNER_PI_CODEMODE: toolless || hybridCloud ? '' : 'on',
           // Clear ambient bridge data; only this live run's temporary token may be used.
           COMBORUNNER_AGENT_BRIDGE_URL: bridge?.url ?? '',
           COMBORUNNER_AGENT_BRIDGE_TOKEN: bridge?.token ?? '',
@@ -678,7 +711,7 @@ export function createPiAdapter(overrides: Partial<Dependencies> = {}): Adapter 
       auditPermissionConfig(ctx, 'process/spawn', 'requested', {
         approvalMode,
         permissionExtensionEnabled: !!extension,
-        tools: toolless ? 'none' : args[args.indexOf('--tools') + 1],
+        tools: args.includes('--tools') ? args[args.indexOf('--tools') + 1] : 'none',
         cwd: ctx.input.projectPath,
       });
       const errorOptions = {
@@ -872,7 +905,13 @@ export function createPiAdapter(overrides: Partial<Dependencies> = {}): Adapter 
             currentText += delta.delta;
             output += delta.delta;
             emit('text', delta.delta);
-          }
+          } else if (
+            showsReasoning &&
+            delta.type === 'thinking_delta' &&
+            typeof delta.delta === 'string' &&
+            delta.delta
+          )
+            emit('reasoning', delta.delta);
         }
         if (packet.type === 'message_end' && message.role === 'assistant') {
           const content = Array.isArray(message.content) ? message.content : [];
