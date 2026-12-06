@@ -8,9 +8,11 @@ import { verifyLitePackage } from './verify-lite-package.mjs';
 import {
   copyLocalComponents,
   localComponentsRequested,
+  missingMacLinks,
   packageIgnore,
   packageLayout,
   packageTarget,
+  packagedUiFiles,
 } from './package-policy.mjs';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -45,6 +47,7 @@ if (process.argv.includes('--check-assets')) {
       icon = join(iconDirectory, 'pugport.icns');
       execFileSync('/usr/bin/iconutil', ['--convert', 'icns', '--output', icon, iconset]);
     }
+    const ui = target.platform === 'darwin' ? packagedUiFiles(root) : undefined;
     const paths = await packager({
       dir: root,
       out: join(root, 'release'),
@@ -58,7 +61,7 @@ if (process.argv.includes('--check-assets')) {
       icon,
       overwrite: true,
       prune: true,
-      ignore: (path) => packageIgnore(path, target),
+      ignore: (path) => packageIgnore(path, target, { ui }),
       ...(target.platform === 'darwin'
         ? {
             appBundleId: 'com.pugport.desktop',
@@ -90,6 +93,8 @@ if (process.argv.includes('--check-assets')) {
         // A Mac user copies just the .app, so Electron's notices must travel inside it.
         copyFileSync(join(output, 'LICENSE'), layout.electronLicense);
         copyFileSync(join(output, 'LICENSES.chromium.html'), layout.chromiumLicense);
+        const missing = missingMacLinks(join(layout.app, 'node_modules'));
+        if (missing.length) throw new Error(`Native libraries missing from the package:\n${missing.join('\n')}`);
       }
       const components = copyLocalComponents(root, output, { includeComponents: localComponentsRequested() });
       console.log(

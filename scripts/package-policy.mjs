@@ -1,5 +1,6 @@
-import { copyFileSync, existsSync, mkdirSync } from 'node:fs';
-import { basename, dirname, join, resolve } from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync } from 'node:fs';
+import { basename, dirname, join, relative, resolve } from 'node:path';
 
 /** Native Mac builds use the host architecture; the established Windows target stays x64. */
 export function packageTarget(argv = process.argv.slice(2), host = process) {
@@ -49,8 +50,114 @@ const installerScripts = new Set([
   'model-download.mjs',
 ]);
 
+/** Vite compiles these into dist/ui; nothing outside src/ui loads them (tests/package-policy.test.ts). */
+export const UI_BUNDLED_PACKAGES = [
+  'lucide-react',
+  'react-dom',
+  '@xterm/xterm',
+  '@xterm/addon-fit',
+  '@fontsource-variable/inter',
+  '@fontsource-variable/jetbrains-mono',
+  '@fontsource-variable/noto-sans-sc',
+];
+/** TypeScript that only the omitted source maps point at; package exports select it only under a custom condition. */
+const TYPESCRIPT_SOURCE_DIRECTORIES = ['openai/src', '@anthropic-ai/sdk/src', 'zod/src'];
+const licenseOrManifest = /^(?:package\.json|(?:licen[cs]e|copying|copyright|notice)(?:[._-][^/]*)?)$/i;
+
+/**
+ * Mac only: Windows keeps its established package layout (docs/MAC-PORT.md section 8).
+ * `ui` is packagedUiFiles(); without it every UI build is kept.
+ */
+function macOmits(path, ui) {
+  if (/^(?:dist|node_modules)\/.*\.map$/i.test(path)) return true;
+  if (path.startsWith('node_modules/')) {
+    // Pi's own typings stay: agents read the Pi package when they write extensions for it.
+    if (/\.d\.[cm]?ts$/i.test(path) && !/^node_modules\/(?:.+\/)?@earendil-works\//.test(path)) return true;
+    if (TYPESCRIPT_SOURCE_DIRECTORIES.some((directory) => path.startsWith(`node_modules/${directory}/`))) return true;
+    const bundled = UI_BUNDLED_PACKAGES.find((name) => path.startsWith(`node_modules/${name}/`));
+    // The licence stays because the compiled interface still contains the package.
+    if (bundled) return !licenseOrManifest.test(path.slice(`node_modules/${bundled}/`.length));
+    // The binding links only libonnxruntime.<major>.dylib; the full-version file is a byte copy (missingMacLinks guards it).
+    if (
+      /^node_modules\/onnxruntime-node\/bin\/napi-v\d+\/darwin\/[^/]+\/libonnxruntime\.\d+\.\d+\.\d+\.dylib$/.test(path)
+    )
+      return true;
+  }
+  if (!ui) return false;
+  const release = /^dist\/ui-releases\/([^/]+)/.exec(path)?.[1];
+  if (release && release !== 'active.json' && !ui.releases.has(release)) return true;
+  const legacy = /^dist\/ui\/(.+)$/.exec(path)?.[1];
+  return Boolean(legacy && !ui.legacy.has(legacy) && ![...ui.legacy].some((asset) => asset.startsWith(`${legacy}/`)));
+}
+
+/**
+ * The UI builds a packaged backend can still serve: dist/ui holds the baseline (served when its versioned copy is
+ * absent, src/server/ui-release.ts), plus later builds for the same backend contract. Undefined keeps everything.
+ */
+export function packagedUiFiles(root) {
+  try {
+    const contract = JSON.parse(readFileSync(join(root, 'dist', 'ui-contract.json'), 'utf8'));
+    const baseline = JSON.parse(readFileSync(join(root, 'dist', 'ui', 'ui-release.json'), 'utf8'));
+    if (baseline.buildId !== contract.buildId || baseline.compatibility !== contract.compatibility) return;
+    if (!Array.isArray(baseline.assets) || !baseline.assets.includes('index.html')) return;
+    const releases = new Set();
+    for (const entry of readdirSync(join(root, 'dist', 'ui-releases'), { withFileTypes: true })) {
+      if (!entry.isDirectory() || entry.name === contract.buildId) continue;
+      try {
+        const manifest = JSON.parse(
+          readFileSync(join(root, 'dist', 'ui-releases', entry.name, 'ui-release.json'), 'utf8'),
+        );
+        if (manifest.buildId === entry.name && manifest.compatibility === contract.compatibility)
+          releases.add(entry.name);
+      } catch {
+        // An interrupted or foreign directory is not a servable release.
+      }
+    }
+    return { releases, legacy: new Set(['ui-release.json', ...baseline.assets]) };
+  } catch {
+    return;
+  }
+}
+
+function machOLinks(file) {
+  const links = [];
+  const rpaths = [];
+  for (const command of execFileSync('/usr/bin/otool', ['-l', file], { encoding: 'utf8' }).split(/\nLoad command /)) {
+    const kind = /^\s*cmd (\S+)$/m.exec(command)?.[1];
+    const field = (key) => new RegExp(`^\\s*${key} (.+?) \\(offset \\d+\\)$`, 'm').exec(command)?.[1];
+    if (/^LC_(?:LOAD|LOAD_WEAK|REEXPORT)_DYLIB$/.test(kind ?? '') && field('name')) links.push(field('name'));
+    if (kind === 'LC_RPATH' && field('path')) rpaths.push(field('path'));
+  }
+  return { links, rpaths };
+}
+
+/** Mac native addons and libraries whose @rpath/@loader_path dependencies are not in the package. */
+export function missingMacLinks(app, inspect = machOLinks) {
+  const missing = [];
+  const visit = (directory) => {
+    for (const entry of readdirSync(directory, { withFileTypes: true })) {
+      const file = join(directory, entry.name);
+      if (entry.isDirectory()) visit(file);
+      if (!entry.isFile() || !/\.(?:node|dylib)$/.test(entry.name)) continue;
+      const { links, rpaths } = inspect(file);
+      const searched = rpaths.map((path) => path.replace(/^@loader_path(?=\/|$)/, dirname(file)));
+      for (const link of links) {
+        const name = /^@(?:rpath|loader_path)\/(.+)$/.exec(link)?.[1];
+        if (!name) continue;
+        const candidates = link.startsWith('@rpath/')
+          ? searched.map((path) => join(path, name))
+          : [join(dirname(file), name)];
+        if (!candidates.some((candidate) => existsSync(candidate)))
+          missing.push(`${relative(app, file).split('\\').join('/')} -> ${link}`);
+      }
+    }
+  };
+  visit(app);
+  return missing;
+}
+
 /** Shipping is opt-in: scratch diagnostics, profiles and source never enter the desktop archive. */
-export function packageIgnore(path, target = { platform: 'win32', arch: 'x64' }) {
+export function packageIgnore(path, target = { platform: 'win32', arch: 'x64' }, { ui } = {}) {
   const normalized = path.replaceAll('\\', '/').replace(/^\//, '');
   if (!normalized) return false;
   const parts = normalized.split('/');
@@ -91,6 +198,17 @@ export function packageIgnore(path, target = { platform: 'win32', arch: 'x64' })
   }
   const pty = /^node_modules\/node-pty\/prebuilds\/([^/]+)(?:\/|$)/.exec(normalized);
   if (pty && pty[1] !== `${target.platform}-${target.arch}`) return true;
+  // node-pty loads conpty.dll from its prebuilds folder; third_party is the Windows install-time source.
+  if (target.platform !== 'win32' && /^node_modules\/node-pty\/third_party\/conpty(?:\/|$)/.test(normalized))
+    return true;
+  const conpty = /^node_modules\/node-pty\/third_party\/conpty\/[^/]+\/win10-([^/]+)(?:\/|$)/.exec(normalized);
+  if (conpty && conpty[1] !== target.arch) return true;
+  const tui =
+    /^node_modules\/(?:.+\/)?@earendil-works\/pi-tui\/native\/(darwin|linux|win32)(?:\/prebuilds\/([^/]+))?/.exec(
+      normalized,
+    );
+  if (tui && (tui[1] !== target.platform || (tui[2] && tui[2] !== `${target.platform}-${target.arch}`))) return true;
+  if (target.platform === 'darwin' && macOmits(normalized, ui)) return true;
   if (/^node_modules\/@img\/sharp-wasm32(?:\/|$)/.test(normalized)) return true;
   // Ignore only matching package entries during copying. Never prune the source node_modules junction.
   const mxc = /^node_modules\/@microsoft\/mxc-sdk\/(.+)$/.exec(normalized)?.[1];
