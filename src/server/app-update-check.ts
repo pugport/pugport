@@ -11,6 +11,8 @@ export function usesNativeWindowsUpdater(env = process.env, platform = process.p
 }
 
 export const APP_UPDATE_INTERVAL = 6 * 60 * 60_000;
+/** A Mac reads one small file from PugPort's own feed per check, so it checks hourly instead. */
+export const MAC_APP_UPDATE_INTERVAL = 60 * 60_000;
 const releases = `${GITHUB_REPO_URL}/releases/`;
 const failed: AppUpdateCheckResult = { status: 'error' };
 
@@ -28,6 +30,7 @@ export class AppUpdateCheck {
   private manual?: Promise<AppUpdateCheckResult>;
   private abort?: AbortController;
   private closed = false;
+  private checked = false;
   constructor(
     private readonly host: { db: DatabaseSync; enabled(): boolean; changed(): void },
     private readonly deps: {
@@ -43,6 +46,9 @@ export class AppUpdateCheck {
       'CREATE TABLE IF NOT EXISTS app_update_check (id INTEGER PRIMARY KEY CHECK(id=1), lastCheck INTEGER NOT NULL)',
     );
   }
+  checksHourly(): boolean {
+    return !!this.feed();
+  }
   visible(): AppUpdate | undefined {
     return this.foundManually || this.host.enabled() ? this.update : undefined;
   }
@@ -51,7 +57,11 @@ export class AppUpdateCheck {
     const now = (this.deps.now ?? Date.now)();
     const previous = this.host.db.prepare('SELECT lastCheck FROM app_update_check WHERE id=1').get() as
       { lastCheck: number } | undefined;
-    if (previous && now - previous.lastCheck < APP_UPDATE_INTERVAL) return;
+    const mac = this.checksHourly();
+    // A found update lives only in memory, so a Mac checks once after each launch whatever the last check was.
+    const launch = mac && !this.checked;
+    const interval = mac ? MAC_APP_UPDATE_INTERVAL : APP_UPDATE_INTERVAL;
+    if (previous && !launch && now - previous.lastCheck < interval) return;
     return this.start(false).then(() => undefined);
   }
   /** Ignores the throttle and the automatic-check setting, but still records the time so the next tick waits. */
@@ -63,7 +73,13 @@ export class AppUpdateCheck {
       this.manual = undefined;
     }));
   }
+  private feed() {
+    return this.deps.mac !== undefined
+      ? this.deps.mac
+      : macUpdateFeed({ packaged: process.env.COMBORUNNER_PACKAGED === '1', env: process.env });
+  }
   private start(manual: boolean) {
+    this.checked = true;
     this.host.db
       .prepare(
         'INSERT INTO app_update_check(id,lastCheck) VALUES(1,?) ON CONFLICT(id) DO UPDATE SET lastCheck=excluded.lastCheck',
@@ -89,10 +105,7 @@ export class AppUpdateCheck {
     const current = this.deps.version ?? APP_VERSION;
     // A result arriving after automatic checks were turned off is dropped; one the user asked for is kept.
     const wanted = () => !signal.aborted && (manual || this.host.enabled());
-    const mac =
-      this.deps.mac !== undefined
-        ? this.deps.mac
-        : macUpdateFeed({ packaged: process.env.COMBORUNNER_PACKAGED === '1', env: process.env });
+    const mac = this.feed();
     try {
       if (mac) {
         try {

@@ -178,6 +178,7 @@ export function AppSection({
         enabled={updateCheck}
         version={state.app.version}
         pending={updatePending}
+        hourly={state.app.updateHourly === true}
         onEnabled={onUpdateCheck}
       />
       <SettingsRow

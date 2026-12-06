@@ -215,6 +215,10 @@ test('settings check on demand with automatic checks off and show each result in
   let tree = harness.render('AppUpdateSettings', props);
   const status = () => findNode(tree.props.description, (n) => n.props?.role === 'status');
   assert.match(text(tree), /自动检查更新当前版本 0\.0\.40。开启后每 6 小时检查一次新版本。/);
+  assert.match(
+    text(harness.render('AppUpdateSettings', { ...props, hourly: true })),
+    /当前版本 0\.0\.40。开启后每小时检查一次新版本，每次打开应用时也会检查。/,
+  );
   assert.equal(status(), undefined);
   const check = () => findNode(tree, (n) => n.type === 'button' && n.props.className === 'button secondary')!;
   assert.equal(text(check()), '检查更新');

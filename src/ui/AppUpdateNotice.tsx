@@ -371,6 +371,7 @@ export function AppUpdateSettings({
   enabled,
   version,
   pending,
+  hourly = false,
   onEnabled,
 }: {
   api: Api;
@@ -378,6 +379,8 @@ export function AppUpdateSettings({
   enabled: boolean;
   version: string;
   pending: boolean;
+  /** From `state.app.updateHourly`: this computer checks hourly and at every launch. */
+  hourly?: boolean;
   onEnabled: (value: boolean) => void;
 }) {
   const { update, mac, native, check } = useAppUpdate(source, enabled);
@@ -414,7 +417,9 @@ export function AppUpdateSettings({
       title="自动检查更新"
       description={
         <>
-          {`当前版本 ${version}。开启后每 6 小时检查一次新版本。`}
+          {hourly
+            ? `当前版本 ${version}。开启后每小时检查一次新版本，每次打开应用时也会检查。`
+            : `当前版本 ${version}。开启后每 6 小时检查一次新版本。`}
           {status && (
             <span
               className={`app-update-settings-status${!step && check.result?.status === 'error' ? ' danger' : ''}`}

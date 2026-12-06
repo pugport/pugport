@@ -55,6 +55,7 @@ test('checks every 6 hours, records before fetching, and persists the throttle a
     },
   );
   assert.equal(restarted.tick(), undefined);
+  assert.equal(restarted.checksHourly(), false);
   f.state.now++;
   await f.check.tick();
   assert.equal(f.state.calls, 2);
