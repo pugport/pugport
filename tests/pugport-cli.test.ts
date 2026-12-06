@@ -25,7 +25,7 @@ import { desktopLaunchPlan, ensureBackend, openFile } from '../src/cli/launch.ts
 import { fakeHost } from './helpers/fake-host.ts';
 import { mentionItems, PugAutocomplete, rankMentions } from '../src/cli/mentions.ts';
 import { namedIn, calledFields } from '../src/shared/participants.ts';
-import { askRequest, messageRouting, pinnedRouting } from '../src/cli/routing.ts';
+import { askRequest, localModelNotice, localPick, messageRouting, pinnedRouting } from '../src/cli/routing.ts';
 
 test('writable ask recognizes AI ancestors and uses terminal for empty probes', async () => {
   const { askCallerContext } = await import('../src/cli/routing.ts');
@@ -197,6 +197,97 @@ test('arguments: chat by default, ask with its task, status/open/help/version, a
     assert.equal(parseArgs(argv).kind, 'error', argv.join(' '));
   assert.match((parseArgs(['--model', 'opus']) as { message: string }).message, /\/model/);
   assert.match((parseArgs(['hello', 'world']) as { message: string }).message, /pugport ask "hello world"/);
+});
+
+test('--local: ask and the chat take it, with --model; --agent, --resume and other commands refuse it', async () => {
+  assert.deepEqual(parseArgs(['ask', '--local', 'summarize']), {
+    kind: 'ask',
+    task: 'summarize',
+    write: false,
+    local: true,
+  });
+  assert.deepEqual(parseArgs(['ask', '-w', '--local', '--model', 'qwen', 'fix it']), {
+    kind: 'ask',
+    task: 'fix it',
+    write: true,
+    model: 'qwen',
+    local: true,
+  });
+  assert.deepEqual(parseArgs(['--local']), { kind: 'chat', write: false, continueLast: false, local: true });
+  assert.deepEqual(parseArgs(['--local', '--model=qwen', '-c']), {
+    kind: 'chat',
+    write: false,
+    continueLast: true,
+    local: true,
+    model: 'qwen',
+  });
+  const both = { kind: 'error', message: '--local 不能和 --agent 一起用：--local 只用这台电脑上的本机模型。' };
+  for (const argv of [
+    ['ask', '--local', '--agent', 'Claude', 'x'],
+    ['--agent=Claude', '--local', 'ask', 'x'],
+    ['--local', '--agent', 'Claude'],
+  ])
+    assert.deepEqual(parseArgs(argv), both, argv.join(' '));
+  assert.deepEqual(parseArgs(['ask', '--local', '-r', 'c1', 'more']), {
+    kind: 'error',
+    message: '--local 不能和 --resume 一起用。要接着上次的对话用本机模型，请用 pugport --local -c。',
+  });
+  for (const argv of [
+    ['status', '--local'],
+    ['agents', '--local'],
+    ['wait', 't', '--local'],
+  ])
+    assert.deepEqual(parseArgs(argv), { kind: 'error', message: '--local 只用于 ask 和对话。' }, argv.join(' '));
+  // A usage error exits 2 before PugPort is contacted.
+  const stderr = captured();
+  assert.equal(await run(parseArgs(['ask', '--local', '--agent', 'Claude', 'x']), { stderr, stdout: captured() }), 2);
+  assert.equal(stderr.text, `${both.message}\n`);
+});
+
+test('ask --local: PugPort chooses the local card; one line says when it added or turned it on', async () => {
+  const posted: Array<{ url: string; body: unknown }> = [];
+  let local: object = { runtimeId: 'api-omlx', label: 'oMLX', model: 'pugport-omlx/qwen', enabled: true };
+  const client = {
+    post: async (url: string, body: unknown) => {
+      posted.push({ url, body });
+      return { taskId: 'task', conversationId: 'c', local };
+    },
+    get: async (url: string) =>
+      url.includes('/result?') ? { status: 'completed', result: 'ok' } : { status: 'completed' },
+  } as unknown as PugPortClient;
+  const stderr = captured();
+  const deps = { client, cwd: '/p', theme: new Theme(false), stdout: captured(), stderr };
+  assert.equal(await runAsk({ task: 'hi', write: false, local: true, model: 'qwen' }, deps), 0);
+  assert.deepEqual(posted, [
+    {
+      url: '/api/external/tasks',
+      body: { task: 'hi', projectPath: '/p', caller: 'Terminal', model: 'qwen', local: true },
+    },
+  ]);
+  assert.match(stderr.text, /^已启用本机模型卡片“oMLX”。\n对话 c\n/);
+  local = { ...local, enabled: undefined, added: true };
+  const added = captured();
+  await runAsk({ task: 'hi', write: false, local: true }, { ...deps, stderr: added });
+  assert.match(added.text, /^已添加本机模型卡片“oMLX”。\n/);
+  assert.equal(localModelNotice({ runtimeId: 'api-omlx', label: 'oMLX', model: 'pugport-omlx/qwen' }), undefined);
+});
+
+test('pugport ask --local: a local server that does not answer is a clear error, and nothing else is asked', async (t) => {
+  const message =
+    '本机模型服务 http://127.0.0.1:8000/v1 没有回应。请先启动 oMLX（brew services start omlx），再试一次。';
+  const backend = await fakePugPort(t, (req, body, reply) => {
+    if (req.method === 'POST' && req.url === '/api/external/tasks' && body.local === true)
+      return reply(400, { error: message });
+    return true;
+  });
+  const result = await cli(t, ['ask', '--local', 'hello'], { port: backend.port });
+  assert.equal(result.code, 1, result.stderr);
+  assert.equal(result.stderr.trim(), message);
+  assert.equal(result.stdout, '');
+  assert.deepEqual(
+    backend.seen.filter((item) => item.url !== '/api/health').map((item) => `${item.method} ${item.url}`),
+    ['POST /api/external/tasks'],
+  );
 });
 
 test('scriptable arguments', () => {
@@ -660,6 +751,20 @@ test('routing: every message goes through automatic routing unless @ pins a role
   assert.deepEqual(pinnedRouting({ runtimeId: 'work-key', model: 'openai/gpt-4.1' }), {
     runtimeId: 'work-key',
     model: 'openai/gpt-4.1',
+  });
+  // --local: the local card and model, never moved to another card or a stronger model.
+  const local = localPick({ runtimeId: 'api-omlx', label: 'oMLX', model: 'pugport-omlx/mlx-community/qwen' });
+  assert.deepEqual(local, {
+    runtimeId: 'api-omlx',
+    model: 'pugport-omlx/mlx-community/qwen',
+    label: 'oMLX · mlx-community/qwen',
+    local: true,
+  });
+  assert.deepEqual(pinnedRouting(local), {
+    runtimeId: 'api-omlx',
+    model: 'pugport-omlx/mlx-community/qwen',
+    allowExecutorFallback: false,
+    autoEscalate: false,
   });
 });
 

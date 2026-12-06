@@ -16,7 +16,7 @@ import {
 import type { Theme } from './theme.ts';
 
 /** An executor without a model runs its own default model, as the desktop composer's 自动 model does. */
-export type FixedPick = { runtimeId: string; model?: string; label: string; image?: true };
+export type FixedPick = { runtimeId: string; model?: string; label: string; image?: true; local?: true };
 export type PickChoice = { pick?: FixedPick; label: string; description: string; search: string };
 
 const maxVisible = 10;

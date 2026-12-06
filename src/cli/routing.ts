@@ -7,7 +7,9 @@
  */
 import { inferCaller, type CallerContext, type CallerProbeInput } from '../shared/caller-signals.ts';
 import type { MessageInput } from '../shared/types.ts';
+import type { LocalModelPick } from '../server/platform/local-models.ts';
 import { defaultComposerSelection } from '../ui/composer-memory.ts';
+import type { FixedPick } from './model-picker.ts';
 
 /** The routing fields of `POST /api/conversations/:id/messages`. */
 export function messageRouting(options: { write: boolean }) {
@@ -22,8 +24,27 @@ export function messageRouting(options: { write: boolean }) {
 }
 
 /** The executor and model fixed with /model, as the desktop composer sends its executor and model chips. */
-export function pinnedRouting(pick: { runtimeId: string; model?: string } | undefined) {
-  return pick ? { runtimeId: pick.runtimeId, ...(pick.model ? { model: pick.model } : {}) } : {};
+export function pinnedRouting(pick: { runtimeId: string; model?: string; local?: true } | undefined) {
+  if (!pick) return {};
+  return {
+    runtimeId: pick.runtimeId,
+    ...(pick.model ? { model: pick.model } : {}),
+    // --local runs on the local model or fails: never moved to another card or a stronger model.
+    ...(pick.local ? { allowExecutorFallback: false, autoEscalate: false } : {}),
+  };
+}
+
+/** `pugport --local`: the chat is fixed to the local card and model the server chose. */
+export function localPick(local: LocalModelPick): FixedPick {
+  const model = local.model.slice(local.model.indexOf('/') + 1);
+  return { runtimeId: local.runtimeId, model: local.model, label: `${local.label} · ${model}`, local: true };
+}
+
+/** The one line shown when --local had to add the local card or turn it on. */
+export function localModelNotice(local: LocalModelPick) {
+  if (local.added) return `已添加本机模型卡片“${local.label}”。`;
+  if (local.enabled) return `已启用本机模型卡片“${local.label}”。`;
+  return undefined;
 }
 
 /** `POST /api/external/tasks` for `pugport ask`; PugPort routes it like any other task from outside. */
@@ -49,6 +70,7 @@ export function askRequest(options: {
   write: boolean;
   agent?: string;
   model?: string;
+  local?: boolean;
   callerContext?: CallerContext;
 }) {
   return {
@@ -72,5 +94,6 @@ export function askRequest(options: {
       : {}),
     ...(options.agent ? { agent: options.agent } : {}),
     ...(options.model ? { model: options.model } : {}),
+    ...(options.local ? { local: true as const } : {}),
   };
 }

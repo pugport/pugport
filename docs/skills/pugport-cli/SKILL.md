@@ -10,6 +10,8 @@ Use `pugport ask -` to read stdin, or `pugport ask "context" -` to append it aft
 The task, trimmed, may be at most 50 000 characters.
 Use `pugport ask -r <conversationId> "follow-up"` to continue a conversation.
 Add `-w` when the task is authorized to write files.
+On macOS, `pugport ask --local "task"` runs only on this Mac's local model (oMLX first); add `--model <id>` to choose the model.
+If the local server is not running it exits 1 with how to start it, and never uses another executor.
 
 `ask --json` prints one line on stdout. When PugPort runs the task:
 

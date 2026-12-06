@@ -601,6 +601,46 @@ test('terminal chat /model: the pick holds for every later message, @ overrides 
   assert.equal(await finished, 0);
 });
 
+test('terminal chat --local: fixed to the local model from the start, says the card was turned on, never falls back', async (t) => {
+  const backend = await fakeChatBackend(t);
+  const terminal = new FakeTerminal(110, 40);
+  const local = { runtimeId: 'api-omlx', label: 'oMLX', model: 'pugport-omlx/qwen', enabled: true as const };
+  const chat = new TerminalChat(
+    { cwd: process.cwd(), write: false, resume: false, local },
+    {
+      client: new PugPortClient(backend.port),
+      theme: new Theme(false),
+      openDesktop: () => true,
+      terminal,
+      renderer: (term): TUI => new TuiMainScreen(term),
+    },
+  );
+  t.after(() => chat.quit());
+  const finished = chat.run();
+  const shown = () => text(chat.ui.render(110));
+  await until(() => terminal.screen.includes('额度 Claude 60%'), 'the first state');
+  assert.match(shown(), /已启用本机模型卡片“oMLX”。/);
+  assert.match(shown(), /只读 • 固定：oMLX · qwen/);
+  // The state lists no such card (turned off in the app since): the message still goes to it, and fails there.
+  for (const key of 'hello') terminal.type(key);
+  terminal.type('\r');
+  const message = () => backend.posts.find((post) => post.url === '/api/conversations/c1/messages');
+  await until(() => !!message(), 'the message');
+  const { clientMessageId: _id, ...body } = message()!.body;
+  assert.deepEqual(body, {
+    content: 'hello',
+    ...messageRouting({ write: false }),
+    runtimeId: 'api-omlx',
+    model: 'pugport-omlx/qwen',
+    allowExecutorFallback: false,
+    autoEscalate: false,
+  });
+  assert.doesNotMatch(shown(), /已不可用|全自动/);
+  terminal.type('\x03');
+  terminal.type('\x03');
+  assert.equal(await finished, 0);
+});
+
 test('terminal chat: a reply with pictures prints where they are and opens each once', async (t) => {
   const images = [join(process.cwd(), 'fixture-a.png'), join(process.cwd(), 'fixture-b.png')];
   const backend = await fakeChatBackend(t, { images });

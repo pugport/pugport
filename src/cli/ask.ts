@@ -4,7 +4,8 @@
  */
 import { type PugPortClient } from './client.ts';
 import { pugFace } from './pug-logo.ts';
-import { askCallerContext, askRequest } from './routing.ts';
+import { askCallerContext, askRequest, localModelNotice } from './routing.ts';
+import type { LocalModelPick } from '../server/platform/local-models.ts';
 import { probeCaller } from '../mcp/caller-probe.ts';
 import type { Theme } from './theme.ts';
 
@@ -58,7 +59,15 @@ export function progressText(status: TaskStatus) {
 }
 
 export async function runAsk(
-  command: { task: string; write: boolean; agent?: string; model?: string; json?: boolean; resumeId?: string },
+  command: {
+    task: string;
+    write: boolean;
+    agent?: string;
+    model?: string;
+    local?: boolean;
+    json?: boolean;
+    resumeId?: string;
+  },
   deps: {
     client: PugPortClient;
     cwd: string;
@@ -103,6 +112,7 @@ export async function runAsk(
           write: command.write,
           agent: command.agent,
           model: command.model,
+          local: command.local,
           callerContext,
         }),
       ];
@@ -114,7 +124,10 @@ export async function runAsk(
     note?: string;
     queued?: boolean;
     handedTo?: string;
+    local?: LocalModelPick;
   }>(url, body, { timeoutMs: 60_000 });
+  const notice = created.local && localModelNotice(created.local);
+  if (notice) stderr.write(`${notice}\n`);
   const conversationId = created.conversationId ?? command.resumeId;
   if (conversationId) stderr.write(`对话 ${conversationId}\n`);
   if (!created.taskId) {

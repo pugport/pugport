@@ -10169,7 +10169,7 @@
   "交给 PugPort 做一件事，显示进度，打印结果后退出": "Hand PugPort one task, show its progress, print the result and exit",
   "允许修改当前文件夹里的文件": "Allow changes to files in the current folder",
   "只用于 ask：指定执行器，例如 Claude、Codex": "ask only: pick the executor, for example Claude or Codex",
-  "只用于 ask：指定模型，ID 见 pugport agents，可以和 --agent 一起用": "ask only: pick the model (IDs are in pugport agents); works with --agent",
+  "只用于 ask 或 --local：指定模型，ID 见 pugport agents，可以和 --agent 一起用": "ask or --local only: pick the model (IDs are in pugport agents); works with --agent",
   "只用于 wait：指定 PugPort 端口": "wait only: the PugPort port to use",
   "只用于 wait：最长等多久，例如 90s、25m，默认 9m": "wait only: the longest time to wait, for example 90s or 25m; 9m by default",
   "在下面输入问题，回车发送；Shift+Enter 或 Alt+Enter 换行。": "Type your question below and press Enter to send; Shift+Enter or Alt+Enter starts a new line.",
@@ -10423,5 +10423,18 @@
   "默认回答的成员不在群里了": "The answering member left the group",
   "默认回答的成员已经不在群里了，请在模式菜单里重新选。": "The member set to answer isn't in the group anymore. Pick another in the mode menu.",
   "默认回答的成员必须在群里。": "The member set to answer must be in the group.",
-  "这一条只发给被 @ 的成员，各自回答": "This message goes only to the members you mention, and each answers"
+  "这一条只发给被 @ 的成员，各自回答": "This message goes only to the members you mention, and each answers",
+  "--local 只在 macOS 上可用。": "--local is available on macOS only.",
+  "仅 macOS：ask 或对话只用这台电脑上的本机模型（如 oMLX）": "macOS only: ask or the chat uses only this computer's local model (such as oMLX)",
+  "本机模型服务": "The local model server",
+  "本机模型服务 {0} 没有回应。请先启动 oMLX（brew services start omlx），再试一次。": "The local model server at {0} is not answering. Start oMLX (brew services start omlx) and try again.",
+  "本机模型服务 {0} 没有回应。请先启动 {1}，再试一次。": "The local model server at {0} is not answering. Start {1} and try again.",
+  "没有回应。请先启动": "is not answering. Start",
+  "没有回应。请先启动 oMLX（brew services start omlx），再试一次。": "is not answering. Start oMLX (brew services start omlx) and try again.",
+  "，再试一次。": "and try again.",
+  "本机模型服务 {0} 上还没有模型。": "The local model server at {0} has no models yet.",
+  "上还没有模型。": "has no models yet.",
+  "本机模型服务上没有模型": "The local model server has no model",
+  "本机模型服务上没有模型 {0}。可用：{1}": "The local model server has no model {0}. Available: {1}",
+  "。可用：": ". Available:"
 }

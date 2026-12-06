@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { apiLimitDefaults, apiPreset, freePresets, isLoopbackUrl } from '../src/shared/api-providers.ts';
 import type { AppState, RuntimeTarget } from '../src/shared/types.ts';
 import { apiTarget } from '../src/server/api-providers.ts';
-import { freeModelsJson, probeFreeSource, type FreeModel } from '../src/server/free-sources.ts';
+import { freeModelsJson, probeFreeSource, type FreeModel, type FreeProbe } from '../src/server/free-sources.ts';
 import { createPiAdapter } from '../src/server/adapters/pi.ts';
 import { Controller } from '../src/server/controller.ts';
 import { Store } from '../src/server/store.ts';
@@ -16,6 +16,7 @@ import {
   localModelEntry,
   localModelSources,
   offeredFreePresets,
+  preferredLocalCard,
   targetMayLog,
 } from '../src/server/platform/local-models.ts';
 import type { Host } from '../src/server/platform/host.ts';
@@ -363,6 +364,152 @@ test('an existing loopback custom card becomes local on macOS without re-adding;
     // The stored choice is untouched, so a synced copy keeps it on another system.
     assert.equal(controller.targets[0]!.apiMayLog, true);
   }
+});
+
+test('--local picks oMLX, then the other local presets, then a loopback address; a card that is on first', () => {
+  const as = (target: RuntimeTarget, id: string, enabled = true) => ({ ...target, id, enabled });
+  const omlxOff = as(card('omlx'), 'api-omlx', false);
+  const omlxOn = as(card('omlx'), 'api-omlx-2');
+  const ollama = as(card('ollama'), 'api-ollama');
+  const lmstudioOff = as(card('lmstudio'), 'api-lmstudio', false);
+  const loopback = as(loopbackCustom, 'api-custom');
+  const hosted = as(hostedCustom, 'api-custom-2');
+  const cloud = as(card('openrouter-free'), 'api-openrouter-free');
+  const pick = (targets: RuntimeTarget[], host = mac) => preferredLocalCard(targets, host)?.id;
+  assert.equal(pick([cloud, hosted, loopback, ollama, omlxOff, omlxOn]), 'api-omlx-2');
+  assert.equal(pick([cloud, hosted, loopback, ollama, omlxOff]), 'api-omlx');
+  assert.equal(pick([cloud, hosted, loopback, lmstudioOff, ollama]), 'api-ollama');
+  assert.equal(pick([cloud, hosted, loopback, lmstudioOff]), 'api-lmstudio');
+  assert.equal(pick([cloud, hosted, loopback]), 'api-custom');
+  assert.equal(pick([cloud, hosted]), undefined);
+  for (const host of others) assert.equal(pick([cloud, loopback, ollama, omlxOn], host), undefined);
+});
+
+const served = (...ids: string[]): FreeProbe => ({ models: ids.map((id) => ({ id, name: id })) });
+const down: FreeProbe = { models: [], error: 'runtime-network-error' };
+/** A controller whose local server answers with `answer()`; refreshes are recorded, never run (no Pi starts). */
+function localFixture(t: TestContext, host: Host, answer: () => FreeProbe) {
+  const probed: RuntimeTarget[] = [];
+  const { controller, dir } = controllerFixture(t, host, async (target) => {
+    probed.push(target);
+    return answer();
+  });
+  const refreshed: unknown[] = [];
+  t.mock.method(controller, 'refresh', async (options?: unknown) => {
+    refreshed.push(options);
+  });
+  const add = (preset: string, enabled: boolean) => {
+    const label = apiPreset(preset)!.label;
+    controller.targets.push({
+      ...apiTarget(dir, join(dir, 'data'), apiPreset(preset)!, `api-${preset}`, label),
+      enabled,
+    });
+    return controller.targets.at(-1)!;
+  };
+  return { controller, probed, refreshed, add };
+}
+
+test('--local is macOS only: Windows and Linux refuse before probing or changing a card', async (t) => {
+  for (const host of others) {
+    const { controller, probed, add } = localFixture(t, host, () => served('qwen'));
+    const ollama = add('ollama', false);
+    await assert.rejects(controller.useLocalModel(), { message: '--local 只在 macOS 上可用。' });
+    assert.deepEqual(probed, []);
+    assert.deepEqual(controller.targets, [ollama]);
+    assert.equal(ollama.enabled, false);
+  }
+});
+
+test('--local adds the oMLX card the app would detect, only once its server answers', async (t) => {
+  let answer = down;
+  const { controller, probed, refreshed } = localFixture(t, mac, () => answer);
+  await assert.rejects(controller.useLocalModel(), {
+    message: '本机模型服务 http://127.0.0.1:8000/v1 没有回应。请先启动 oMLX（brew services start omlx），再试一次。',
+  });
+  assert.deepEqual(controller.targets, []);
+  assert.equal(probed[0]!.apiProvider, 'omlx');
+  assert.equal(probed[0]!.apiBaseUrl, 'http://127.0.0.1:8000/v1');
+
+  answer = served('qwen-a', 'qwen-b');
+  assert.deepEqual(await controller.useLocalModel(), {
+    runtimeId: 'api-omlx',
+    label: 'oMLX',
+    model: 'pugport-omlx/qwen-a',
+    added: true,
+  });
+  assert.deepEqual(
+    controller.targets.map(({ id, apiProvider, enabled }) => ({ id, apiProvider, enabled })),
+    [{ id: 'api-omlx', apiProvider: 'omlx', enabled: true }],
+  );
+  // The new card has no snapshot yet: it is read before the task is routed to it.
+  assert.ok(refreshed.some((options) => (options as { runtimeIds?: string[] })?.runtimeIds?.[0] === 'api-omlx'));
+  assert.deepEqual(await controller.useLocalModel('qwen-b'), {
+    runtimeId: 'api-omlx',
+    label: 'oMLX',
+    model: 'pugport-omlx/qwen-b',
+  });
+  assert.equal(controller.targets.length, 1);
+});
+
+test('--local turns a disabled oMLX card on, ahead of an enabled Ollama; a silent server changes nothing', async (t) => {
+  let answer = down;
+  const { controller, add } = localFixture(t, mac, () => answer);
+  const cloud = add('openrouter-free', true);
+  const ollama = add('ollama', true);
+  const omlx = add('omlx', false);
+  await assert.rejects(controller.useLocalModel(), /127\.0\.0\.1:8000.*brew services start omlx/);
+  assert.equal(omlx.enabled, false);
+
+  answer = served('qwen');
+  assert.deepEqual(await controller.useLocalModel(), {
+    runtimeId: 'api-omlx',
+    label: 'oMLX',
+    model: 'pugport-omlx/qwen',
+    enabled: true,
+  });
+  assert.equal(omlx.enabled, true);
+  assert.equal(ollama.enabled, true);
+  assert.equal(cloud.enabled, true);
+  assert.equal(controller.targets.length, 3);
+
+  // Without oMLX the other local card is used; its own name is the one to start.
+  controller.targets = [cloud, ollama];
+  answer = down;
+  await assert.rejects(controller.useLocalModel(), {
+    message: '本机模型服务 http://127.0.0.1:11434/v1 没有回应。请先启动 Ollama，再试一次。',
+  });
+});
+
+test('--local model: --model with or without the provider prefix, else the first the server reports', async (t) => {
+  let answer = served('mlx-community/qwen-a', 'qwen-b');
+  const { controller, refreshed, add } = localFixture(t, mac, () => answer);
+  add('omlx', true);
+  assert.equal((await controller.useLocalModel()).model, 'pugport-omlx/mlx-community/qwen-a');
+  assert.equal((await controller.useLocalModel('qwen-b')).model, 'pugport-omlx/qwen-b');
+  assert.equal((await controller.useLocalModel('pugport-omlx/qwen-b')).model, 'pugport-omlx/qwen-b');
+  await assert.rejects(controller.useLocalModel('gpt-5'), {
+    message: '本机模型服务上没有模型 gpt-5。可用：mlx-community/qwen-a、qwen-b',
+  });
+  // A card whose snapshot already offers the model is not read again.
+  controller.snapshots = [
+    {
+      id: 'api-omlx',
+      provider: 'pi',
+      label: 'oMLX',
+      environment: 'native',
+      installed: true,
+      status: 'ready',
+      models: [{ id: 'pugport-omlx/qwen-b', label: 'qwen-b', efforts: ['off'] }],
+      quota: { status: 'unknown', source: 'fixture', observedAt: null, windows: [] },
+      capabilities: { execute: true, resume: true, cancel: true, approvals: true },
+      refreshedAt: new Date().toISOString(),
+    },
+  ];
+  refreshed.length = 0;
+  await controller.useLocalModel('qwen-b');
+  assert.deepEqual(refreshed, []);
+  answer = { models: [] };
+  await assert.rejects(controller.useLocalModel(), { message: '本机模型服务 http://127.0.0.1:8000/v1 上还没有模型。' });
 });
 
 const bundle = uiBundle('src/ui/Executors.tsx');

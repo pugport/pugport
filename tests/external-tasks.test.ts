@@ -2278,6 +2278,11 @@ test('cancel_task stops a queued task; the routes list, read, follow up, cancel,
       body: JSON.stringify({ message: 'loop' }),
     }),
     await fetch(`${base}/agents`, { headers: { 'x-pugport-executor': '1' } }),
+    await fetch(`${base}/local-model`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-pugport-executor': '1' },
+      body: '{}',
+    }),
   ]) {
     assert.equal(response.status, 403);
     assert.match(((await response.json()) as { error: string }).error, /own executors/);
@@ -3230,4 +3235,80 @@ test('host-verified Slack owner writes only its default project and keeps quoted
   });
   assert.notEqual(newDefault.conversationId, first.conversationId);
   assert.throws(() => dispatchSchema.parse({ task: 'forge', owner: true, readOnly: false }));
+});
+
+test('--local: the task is pinned to the local card with no fallback; a silent server creates nothing', async (t) => {
+  const f = fixture(t);
+  const local: RuntimeTarget = {
+    ...card('api-omlx', 'pi', 'oMLX'),
+    gateway: 'api',
+    apiProvider: 'omlx',
+    apiBaseUrl: 'http://127.0.0.1:8000/v1',
+  };
+  f.controller.targets.push(local);
+  f.controller.snapshots.push({
+    ...f.controller.snapshots[0]!,
+    ...local,
+    costTier: 'free',
+    local: true,
+    models: [{ id: 'pugport-omlx/qwen', label: 'qwen', efforts: ['off'] }],
+  });
+  const asked: Array<string | undefined> = [];
+  let silent = false;
+  const pick = { runtimeId: 'api-omlx', label: 'oMLX', model: 'pugport-omlx/qwen', enabled: true as const };
+  t.mock.method(f.controller, 'useLocalModel', async (model?: string) => {
+    asked.push(model);
+    if (silent) throw new Error('本机模型服务 http://127.0.0.1:8000/v1 没有回应。');
+    return pick;
+  });
+  const app = express();
+  const handlers = new Map<string, express.RequestHandler>();
+  t.mock.method(app, 'post', (path: string, handler: express.RequestHandler) => {
+    handlers.set(path, handler);
+    return app;
+  });
+  externalTaskRoutes(app, f.tasks, { root: f.directory, port: 4317 });
+  const call = async (path: string, body: unknown) => {
+    let result: any;
+    const response = {
+      status: () => response,
+      json: (value: unknown) => ((result = value), response),
+    };
+    await handlers.get(path)!({ body } as express.Request, response as unknown as express.Response, (error) => {
+      if (error) throw error;
+    });
+    return result;
+  };
+
+  assert.deepEqual(await call('/api/external/local-model', { model: 'qwen' }), pick);
+  const created = await call('/api/external/tasks', {
+    task: 'Summarize this project',
+    projectPath: f.directory,
+    caller: 'Terminal',
+    local: true,
+  });
+  assert.deepEqual(asked, ['qwen', undefined]);
+  assert.deepEqual(created.local, pick);
+  const input = f.workspace.store.get<Workflow>('workflow', created.taskId)!.input;
+  assert.equal(input.runtimeId, 'api-omlx');
+  assert.equal(input.model, 'pugport-omlx/qwen');
+  assert.equal(input.allowExecutorFallback, false);
+  assert.equal(input.autoEscalate, false);
+
+  const conversations = f.workspace.store.conversations().length;
+  const workflows = f.workspace.store.workflows().length;
+  silent = true;
+  await assert.rejects(
+    call('/api/external/tasks', { task: 'Again', projectPath: f.directory, caller: 'Terminal', local: true }),
+    /没有回应/,
+  );
+  // Refused before the local card is looked at, so no card changes for a request that cannot run.
+  await assert.rejects(
+    call('/api/external/tasks', { task: 'Again', projectPath: f.directory, local: true, agent: 'Claude B' }),
+    /names at most its model/,
+  );
+  assert.equal(asked.length, 3);
+  assert.equal(f.workspace.store.conversations().length, conversations);
+  assert.equal(f.workspace.store.workflows().length, workflows);
+  assert.equal(dispatchSchema.safeParse({ task: 'x', local: false }).success, false);
 });
