@@ -21,7 +21,7 @@ import {
 } from '../src/server/platform/mac-update.ts';
 import { MAC_UPDATE_ROOT, isNewerVersion, type MacUpdateManifest } from '../src/shared/app-update.ts';
 import { MacUpdater } from '../src/electron/mac-updater.ts';
-import { AppUpdateCheck } from '../src/server/app-update-check.ts';
+import { AppUpdateCheck, MAC_APP_UPDATE_INTERVAL } from '../src/server/app-update-check.ts';
 import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 const mac = process.platform === 'darwin';
@@ -581,6 +581,48 @@ test('the Mac update check offers only a verified newer manifest', async () => {
     update: undefined,
     changes: 0,
   });
+});
+
+test('a Mac checks at every launch, then hourly, so a waiting update is never hidden for hours', async () => {
+  const db = new DatabaseSync(':memory:');
+  const good = signed(manifest());
+  const seen: string[] = [];
+  let now = 1_000;
+  let enabled = true;
+  const launch = () =>
+    new AppUpdateCheck(
+      { db, enabled: () => enabled, changed() {} },
+      {
+        now: () => now,
+        version: '0.0.34',
+        fetch: serve({ 'latest.json': good.body, 'latest.json.sig': good.signature }, seen),
+        mac: feed,
+        publicKey,
+      },
+    );
+  const checks = () => seen.filter((url) => url.endsWith('latest.json')).length;
+  try {
+    const first = launch();
+    assert.equal(first.checksHourly(), true);
+    await first.tick();
+    assert.equal(first.update?.version, '0.0.35');
+    now += 60_000;
+    assert.equal(first.tick(), undefined, 'the same run waits for the interval');
+    const relaunched = launch();
+    await relaunched.tick();
+    assert.equal(relaunched.update?.version, '0.0.35', 'a relaunch finds the waiting update at once');
+    assert.equal(checks(), 2);
+    now += MAC_APP_UPDATE_INTERVAL - 1;
+    assert.equal(relaunched.tick(), undefined);
+    now++;
+    await relaunched.tick();
+    assert.equal(checks(), 3);
+    enabled = false;
+    assert.equal(launch().tick(), undefined, 'automatic checks off means no launch check either');
+    assert.equal(checks(), 3);
+  } finally {
+    db.close();
+  }
 });
 
 test('a manual Mac check tells a newer release, an up-to-date app and a refused feed apart', async () => {

@@ -799,6 +799,8 @@ export type AppState = {
     localModelSources?: boolean;
     /** Hybrid mode and the privacy gate settings are offered on this computer. */
     hybridMode?: boolean;
+    /** Automatic update checks run hourly and at every launch here (the signed Mac feed). */
+    updateHourly?: boolean;
   };
   /** Hybrid mode only: which cards may take each side, with the reason for those that may not. */
   hybridCards?: import('./hybrid.ts').HybridCards;

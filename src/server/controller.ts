@@ -2760,6 +2760,7 @@ export class Controller extends EventEmitter {
         packaged: process.env.COMBORUNNER_PACKAGED === '1',
         ...(localModelSources(this.host) ? { localModelSources: true } : {}),
         ...(hybridModeAvailable(this.host) ? { hybridMode: true } : {}),
+        ...(this.appUpdateCheck?.checksHourly() ? { updateHourly: true } : {}),
       },
       appUpdate: this.appUpdateCheck?.visible(),
       ...(hybridModeAvailable(this.host) ? { hybridCards: this.hybridCards() } : {}),
