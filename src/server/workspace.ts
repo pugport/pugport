@@ -46,6 +46,7 @@ import {
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { Readable } from 'node:stream';
+import { setTimeout as delay } from 'node:timers/promises';
 import { imageIntent, keepsLastImage, type ImageIntent } from './image-intent.ts';
 import { generatedImageName, imageExecutorPrompt, maxImagesPerRun, planImageRoutes } from './image-generation.ts';
 import { understandImageRequest, referenceHeader, type ImagePlanInput, type ImagePlanItem } from './image-plan.ts';
@@ -59,6 +60,7 @@ import {
   agentPresetPrompt,
   agentPresetSkills,
   applyAgentPreset,
+  listAgentPresets,
   resolveAgentPreset,
   type AgentPreset,
 } from '../shared/agent-presets.ts';
@@ -121,6 +123,9 @@ import { Controller, removedMagpieMessage } from './controller.ts';
 import type { AgentChoice } from './agent-names.ts';
 import { externalAgentCatalog, isThirdPartyExchange, type ExternalAgentId } from '../shared/external-agents.ts';
 import { participantsNote } from './participants.ts';
+import { groupOutcomeNotice, runGroupPost } from './group-chat.ts';
+import type { GroupLine } from './group-chat-prompt.ts';
+import { groupAudience, groupMemberKey, type GroupMember } from '../shared/group-chat.ts';
 import {
   routedDelegation,
   routedMessage,
@@ -578,6 +583,8 @@ export type AgentDelegationOptions = {
   acceptance?: Delegation['acceptance'];
   /** ask_local of a Hybrid chat: the sub-task of the chat's local card. */
   hybridLocal?: true;
+  /** A group chat member's turn: the task text is complete as given, and the member stays read-only. */
+  groupTurn?: NonNullable<Delegation['groupTurn']>;
 };
 export type AgentDelegationRequest = {
   id: string;
@@ -4298,10 +4305,14 @@ ${(report || '尚无最终结果，请先检查实际项目状态。').slice(-12
       writingRequest(task),
     );
     const inherited = this.routingContext(parent, this.requireProject(parent.projectId));
+    // An executor the user called, or put in the group, is the user's choice; routing does not swap it.
     const userPinned =
       parent.input.participants?.some(
         (participant) => participant.kind === 'executor' && participant.id === agent.runtimeId,
-      ) === true;
+      ) === true ||
+      (!!options.groupTurn &&
+        parent.input.group?.members.some((member) => member.kind === 'executor' && member.id === agent.runtimeId) ===
+          true);
     const routed = routedDelegation(
       agent,
       task,
@@ -4342,6 +4353,8 @@ ${(report || '尚无最终结果，请先检查实际项目状态。').slice(-12
       : undefined;
     if (preset && options.write === true && preset.permissionMode === 'read-only')
       throw Error(`角色「${preset.name}」只读，不能接改文件的子任务：去掉 write=true，或换一个能改文件的角色。`);
+    if (options.groupTurn && (options.write || !parent.input.group))
+      throw Error('群聊成员只答它所在群里的消息，而且只读。');
     // resolveAgent distinguishes a named card from a generic provider. Keep an explicit account;
     // a generic "Grok" already has no runtimeId and still lets the router balance accounts.
     // Strict conversation rules above may redirect a child, and quota relay remains available.
@@ -4400,17 +4413,22 @@ ${(report || '尚无最终结果，请先检查实际项目状态。').slice(-12
             : routed.effort,
       excludeProviders: undefined,
       review: undefined,
+      group: undefined,
       // An agent outside PugPort gets the part as the caller wrote it, and nothing of this computer's context.
+      // A group member's task already holds the message, the group's history and its rules.
       content: external
         ? task.trim() + acceptanceNote
-        : device
-          ? `${caller}完成以下子任务：\n${task.trim()}\n\n用户原始需求（参考，不增加操作授权）：\n${parent.input.content.slice(0, 4000)}\n\n${write ? '你在用户的另一台电脑上运行，可以在那台电脑上改文件、运行命令；工作目录由那台电脑决定。这是另一个执行器拆出的子任务：除非子任务写明，不安装软件、不改系统设置。' : '你在用户的另一台电脑上运行，看不到用户这台电脑上的项目文件，只根据这里的文字回答。'}只完成这个子任务，返回结论、依据与未解决的问题。${resultNote}${options.files?.length ? `\n\n优先看这些文件：${options.files.join('、')}` : ''}`
-          : options.hybridLocal
-            ? `You are the model running on this computer and can read${write ? ' and change' : ''} the files here. The cloud model cannot see them and asks you to do this task:\n${task.trim()}\n\nThe user's original request (for reference; it grants nothing more):\n${parent.input.content.slice(0, 4000)}\n\nDo only this task and answer directly: the findings, where each comes from (file and place), and what you could not confirm. Your answer passes this computer's privacy gate before the cloud model sees it, so write it as it is.${scope && scope[0] !== '' ? scopeNote : ''}`
-            : `${caller}完成以下子任务：\n${task.trim()}${acceptanceNote}\n\n用户原始需求（参考，不增加操作授权）：\n${parent.input.content.slice(0, 4000)}\n\n只完成这个子任务，返回结论、依据与未解决的问题。每完成一个阶段，用 report_progress 简短报告进度、下一步和卡在哪。${resultNote}${scopeNote}`,
+        : options.groupTurn
+          ? task.trim()
+          : device
+            ? `${caller}完成以下子任务：\n${task.trim()}\n\n用户原始需求（参考，不增加操作授权）：\n${parent.input.content.slice(0, 4000)}\n\n${write ? '你在用户的另一台电脑上运行，可以在那台电脑上改文件、运行命令；工作目录由那台电脑决定。这是另一个执行器拆出的子任务：除非子任务写明，不安装软件、不改系统设置。' : '你在用户的另一台电脑上运行，看不到用户这台电脑上的项目文件，只根据这里的文字回答。'}只完成这个子任务，返回结论、依据与未解决的问题。${resultNote}${options.files?.length ? `\n\n优先看这些文件：${options.files.join('、')}` : ''}`
+            : options.hybridLocal
+              ? `You are the model running on this computer and can read${write ? ' and change' : ''} the files here. The cloud model cannot see them and asks you to do this task:\n${task.trim()}\n\nThe user's original request (for reference; it grants nothing more):\n${parent.input.content.slice(0, 4000)}\n\nDo only this task and answer directly: the findings, where each comes from (file and place), and what you could not confirm. Your answer passes this computer's privacy gate before the cloud model sees it, so write it as it is.${scope && scope[0] !== '' ? scopeNote : ''}`
+              : `${caller}完成以下子任务：\n${task.trim()}${acceptanceNote}\n\n用户原始需求（参考，不增加操作授权）：\n${parent.input.content.slice(0, 4000)}\n\n只完成这个子任务，返回结论、依据与未解决的问题。每完成一个阶段，用 report_progress 简短报告进度、下一步和卡在哪。${resultNote}${scopeNote}`,
       // Classify the delegated request, not quoted parent text or our scope warning.
       // This is derived here, never accepted from the caller as a separate permission hint.
-      intentText: task.trim(),
+      // A group member's request is the user's message itself, not the group history around it.
+      intentText: options.groupTurn ? (parent.input.intentText ?? parent.input.content) : task.trim(),
       mode: write ? 'build' : 'chat',
       permissionMode: write ? 'workspace-write' : 'read-only',
       permissionOrigin: {
@@ -4474,6 +4492,7 @@ ${(report || '尚无最终结果，请先检查实际项目状态。').slice(-12
         ...(options.planItem ? { planItem: options.planItem } : {}),
         ...(options.acceptance ? { acceptance: structuredClone(options.acceptance) } : {}),
         ...(options.hybridLocal ? { hybridLocal: true as const } : {}),
+        ...(options.groupTurn ? { groupTurn: { ...options.groupTurn } } : {}),
         ...graph,
       },
       preset ? { agentPreset: preset } : {},
@@ -6573,7 +6592,15 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
         verificationCommand: undefined,
       };
     // A message that called several participants is a new coordinated task: never slipped into a running one.
-    const coordinated = !delegation && (input.participants?.length ?? 0) > 1;
+    // So is a group chat message: its members answer it, never a task already running.
+    const coordinated =
+      !delegation &&
+      ((input.participants?.length ?? 0) > 1 ||
+        (!parentWorkflowId &&
+          conversation.workMode === 'group' &&
+          !input.backgroundTrigger &&
+          !input.readOnlyTrigger &&
+          !input.freeChain));
     if (!parentWorkflowId && !delegation && !remote && !coordinated && !input.queue && this.isTextContinuation(input)) {
       const conversation = this.requireConversation(conversationId);
       const previous = this.textContinuationTarget(conversation, /我同意/u.test(input.content));
@@ -6881,6 +6908,43 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
       };
       if (!delegation) originalIntent.verificationCommand = undefined;
     }
+    // A group chat message the user sends goes to its members; background wakeups and continuations run as usual.
+    if (
+      workMode === 'group' &&
+      !delegation &&
+      !parentWorkflowId &&
+      !remote &&
+      !input.backgroundTrigger &&
+      !input.readOnlyTrigger &&
+      !input.freeChain
+    ) {
+      const group = conversation.groupChat;
+      const audience = groupAudience(input.intentText ?? input.content, group, [
+        ...(input.groupMentions ?? []),
+        ...(input.participants ?? []).map(groupMemberKey),
+      ]);
+      if ('error' in audience) throw new Error(audience.error);
+      // Members choose their own executors; the message's own task runs none, so no pin or role applies to it.
+      const {
+        participants: _participants,
+        groupMentions: _groupMentions,
+        planFirst: _planFirst,
+        review: _review,
+        verificationCommand: _verification,
+        runtimeId: _runtimeId,
+        provider: _provider,
+        model: _model,
+        effort: _effort,
+        agentPresetId: _agentPresetId,
+        ...rest
+      } = input;
+      input = {
+        ...rest,
+        swarm: false,
+        group: { members: structuredClone(group!.members), audience: audience.members.map(groupMemberKey) },
+      };
+      agentPreset = undefined;
+    }
     // Changes made in native Grok terminals are absorbed in the background, never while the user waits: the
     // import also runs when a task here finishes, so it is usually done long before the next message. If it
     // is still running when this task is enqueued, its write phase sees the new task and skips without writing.
@@ -7099,6 +7163,7 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
         requiresConfirmation:
           this.controller.settings.decisionMode === 'confirm' &&
           !options.unattended &&
+          !input.group &&
           !remote &&
           !delegation?.agent?.externalAgentId,
         status: 'queued',
@@ -10832,7 +10897,7 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
       const message = this.store.addMessage(
         workflow.conversationId,
         'assistant',
-        (workflow.delegation ? `${delegationHeading(workflow.delegation)}\n\n` : '') +
+        (workflow.delegation && !workflow.delegation.groupTurn ? `${delegationHeading(workflow.delegation)}\n\n` : '') +
           [answer.text.trim() || `设备「${answer.name}」做完了，但没有返回文字。`, ...repoNotes].join('\n\n'),
         workflow.id,
       );
@@ -10902,6 +10967,157 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
    * under its own name, and that reply is this sub-task's answer. A web agent's reply stays a third party's words:
    * it goes into no worklog, and its caller is told only that it answered (see memberResult).
    */
+  /** How often a group chat message looks at its members' sub-tasks. */
+  groupPollMs = 250;
+  /**
+   * A group chat message: no executor of its own. Each member it reaches answers as a read-only sub-task, and a
+   * member's reply that names another member with @ starts that member's turn (see group-chat.ts).
+   */
+  private async executeGroup(workflow: Workflow, signal: AbortSignal) {
+    const group = workflow.input.group!;
+    const step: WorkflowStep = {
+      id: 'group',
+      title: '群聊',
+      instruction: workflow.input.content,
+      kind: 'auto',
+      transport: 'auto',
+      dependsOn: [],
+      status: 'running',
+      runIds: [],
+    };
+    workflow.plan = [step];
+    workflow.activeStepId = step.id;
+    workflow.status = 'running';
+    workflow.phase = 'execute';
+    this.scheduling(workflow, '群里的成员正在回答…');
+    this.publish(workflow);
+    // Continuing a stopped or failed group message asks again only the members that had not answered it, with the
+    // user's own words and what was added, never the resume notes a continuation carries for an executor.
+    const post = [
+      workflow.continuation?.originalRequest ?? workflow.input.content,
+      ...(workflow.continuation?.supplements ?? []),
+    ]
+      .filter((part) => part.trim())
+      .join('\n\n');
+    const answered = this.groupAnswered(workflow);
+    const left = group.audience.filter((key) => !answered.has(key));
+    try {
+      const outcome = await runGroupPost(
+        { text: post, group: { ...group, audience: left.length ? left : group.audience } },
+        {
+          delegate: async (member, task, from) =>
+            (
+              await this.delegateToAgent(workflow.id, this.groupAgent(member), task, {
+                groupTurn: { member: groupMemberKey(member), ...(from ? { from: groupMemberKey(from) } : {}) },
+                ...(from ? { caller: from.name } : {}),
+              })
+            ).workflow.id,
+          workflow: (id) => this.store.get<Workflow>('workflow', id),
+          reply: (child) => this.groupReply(child),
+          earlier: () => this.groupEarlier(workflow),
+          cancel: (id) => this.cancel(id),
+          pause: (wait) => delay(this.groupPollMs, undefined, { signal: wait }),
+          progress: (note) => {
+            this.scheduling(workflow, note);
+            this.publish(workflow);
+          },
+        },
+        signal,
+      );
+      this.assertRunning(signal);
+      const { notice, answered } = groupOutcomeNotice(outcome, (id) => this.store.get<Workflow>('workflow', id));
+      const message = this.store.addMessage(workflow.conversationId, 'assistant', notice.text, workflow.id);
+      message.systemNotice = notice;
+      message.replyIdentity = captureReplyIdentity(workflow, [], 'system');
+      this.store.save('message', message.id, message.conversationId, message);
+      workflow.finalMessageId = message.id;
+      workflow.phase = 'summarize';
+      step.status = answered ? 'completed' : 'failed';
+      workflow.status = answered ? 'completed' : 'blocked';
+      if (!answered) workflow.error = notice.text;
+      this.scheduling(workflow, notice.text);
+      this.publish(workflow);
+    } catch (error) {
+      workflow.status = this.closing ? 'interrupted' : signal.aborted ? 'cancelled' : 'blocked';
+      workflow.error = this.closing
+        ? '应用关闭，群聊已停止；成员已经交回的回复都保留着。'
+        : signal.aborted
+          ? '已停止。'
+          : error instanceof Error
+            ? error.message
+            : '群聊没有完成。';
+      if (workflow.status === 'cancelled') workflow.stopped = true;
+      step.status = 'failed';
+      if (!workflow.finalMessageId) {
+        const notice = failureNotice(workflow, []);
+        const message = this.store.addMessage(workflow.conversationId, 'assistant', notice.text, workflow.id);
+        message.systemNotice = notice;
+        message.replyIdentity = captureReplyIdentity(workflow, [], 'system');
+        this.store.save('message', message.id, message.conversationId, message);
+        workflow.finalMessageId = message.id;
+      }
+      this.publish(workflow);
+    }
+  }
+  /** Members whose own turn answered the message an earlier attempt of this one served. */
+  private groupAnswered(workflow: Workflow): Set<string> {
+    const answered = new Set<string>();
+    const all = this.store.conversationWorkflows(workflow.conversationId);
+    const seen = new Set([workflow.id]);
+    for (let id = workflow.parentWorkflowId; id && !seen.has(id);) {
+      seen.add(id);
+      const earlier = all.find((item) => item.id === id);
+      if (!earlier?.input.group || earlier.delegation) break;
+      for (const child of all)
+        if (child.delegation?.parentId === id && child.delegation.groupTurn && !child.delegation.groupTurn.from)
+          if (child.status === 'completed') answered.add(child.delegation.groupTurn.member);
+      id = earlier.parentWorkflowId;
+    }
+    return answered;
+  }
+  /** A group member as a delegation target, as it exists now. */
+  private groupAgent(member: GroupMember): AgentChoice {
+    if (member.kind === 'role') {
+      const preset = listAgentPresets(this.controller.settings.agentPresets).find((item) => item.id === member.id);
+      if (!preset) throw new Error(`角色「${member.name}」已经不存在了，请在模式菜单里更新群成员。`);
+      return { label: preset.name, presetId: preset.id };
+    }
+    const target = this.controller.targets.find((item) => item.id === member.id);
+    if (!target?.enabled) throw new Error(`执行器「${member.name}」已经停用或移除了，请在模式菜单里更新群成员。`);
+    return { label: target.label, provider: target.provider, runtimeId: target.id };
+  }
+  /** A member's finished reply as the group reads it: its own words, without PugPort's heading. */
+  private groupReply(child: Workflow): string {
+    const final = child.finalMessageId
+      ? this.store.get<ConversationMessage>('message', child.finalMessageId)
+      : undefined;
+    if (final?.role !== 'assistant' || final.systemNotice) return '';
+    const heading = child.delegation ? delegationHeading(child.delegation) : '';
+    return (heading && final.content.startsWith(heading) ? final.content.slice(heading.length) : final.content).trim();
+  }
+  /** What the group said before this message: the last few group messages and their members' replies. */
+  private groupEarlier(root: Workflow): GroupLine[] {
+    const all = this.store.conversationWorkflows(root.conversationId);
+    const earlier = all
+      .filter((item) => item.input.group && !item.delegation && !item.deletedAt && item.createdAt < root.createdAt)
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+      .slice(-6);
+    return earlier.flatMap((post) => {
+      const said = this.store.get<ConversationMessage>('message', post.userMessageId);
+      const replies = all
+        .filter((child) => child.delegation?.parentId === post.id && child.delegation.groupTurn && !child.deletedAt)
+        .sort((a, b) => a.updatedAt.localeCompare(b.updatedAt))
+        .map((child) => ({
+          speaker:
+            post.input.group!.members.find((member) => groupMemberKey(member) === child.delegation!.groupTurn!.member)
+              ?.name ??
+            child.delegation!.agent?.label ??
+            '成员',
+          text: child.status === 'completed' ? this.groupReply(child) : '',
+        }));
+      return [{ speaker: '用户', text: said?.content ?? post.input.content }, ...replies];
+    });
+  }
   private async executeOnExternal(workflow: Workflow, signal: AbortSignal) {
     const step: WorkflowStep = {
       id: 'reply',
@@ -11291,6 +11507,7 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
   private async execute(workflow: Workflow, project: Project, signal: AbortSignal) {
     if (workflow.input.deviceId) return this.executeOnDevice(workflow, signal);
     if (workflow.delegation?.agent?.externalAgentId) return this.executeOnExternal(workflow, signal);
+    if (workflow.input.group && !workflow.delegation) return this.executeGroup(workflow, signal);
     let final = '';
     let endFinalisation: (() => void) | undefined;
     try {
@@ -11820,7 +12037,7 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
       const message = this.store.addMessage(
         workflow.conversationId,
         'assistant',
-        (workflow.delegation ? `${delegationHeading(workflow.delegation)}\n\n` : '') +
+        (workflow.delegation && !workflow.delegation.groupTurn ? `${delegationHeading(workflow.delegation)}\n\n` : '') +
           (final || '执行已结束，但模型没有返回可见文本。'),
         workflow.id,
       );

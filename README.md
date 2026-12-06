@@ -39,7 +39,7 @@ PugPort starts the official command-line tools you've already installed and sign
 - **A queue that survives restarts.** Deadlines and priorities persist. Separate chats run side by side; messages in one chat stay in order.
 - **Agents ask each other.** Write “ask Codex to review it” and the running agent hands the subtask to that account, read-only by default, and gets the answer back.
 - **Mention participants in chat.** Use `@` for roles and executors, `@@` for devices and bots, and `@@@` for remote servers connected over SSH. Add Muse (Meta's web chat) or Grok Bot to mention them with `@@`. Muse replies land in your chat; Grok Bot replies come back once you set up a Grok routine.
-- **Work modes.** Switch a chat to Mods author to build and debug a Mod in it, or to Navigator to have a lead plan the work, hand it out and review it. See [work modes](docs/WORK-MODES.md).
+- **Work modes.** Switch a chat to Mods author to build and debug a Mod in it, to Navigator to have a lead plan the work, hand it out and review it, or to Group chat to have several members answer, read each other and hand off with @. See [work modes](docs/WORK-MODES.md).
 - **Every run on record.** Output, tool calls, approvals and token use for every run, stored on your computer. Resume an interrupted task on the same executor, model and session.
 
 Also included: the `pugport` terminal CLI, side chats, incognito chats, skills, MCP tools and local history search. Voice input and image search are optional components you install only if you want them. See the [user guides](docs/guides/README.md) and [all features](docs/FEATURES.md).

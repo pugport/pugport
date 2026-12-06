@@ -1,11 +1,12 @@
-# Work modes: Normal, Mods author, Navigator and Hybrid
+# Work modes: Normal, Mods author, Navigator, Hybrid and Group chat
 
-A chat can work in one of four modes. Pick it with the **mode chip**, the small icon next to **+** in the composer.
+A chat can work in one of five modes. Pick it with the **mode chip**, the small icon next to **+** in the composer.
 
 - **Normal** shows only the icon. Chats and tasks work as usual.
 - **Mods author** builds and debugs a PugPort Mod in this chat.
 - **Navigator** has a lead that plans, hands out the work, reviews it and sums up. Sub-tasks do the actual work.
 - **Hybrid** (macOS only) has a cloud model that thinks and a local model that touches your files, with a privacy gate between them.
+- **Group chat** has several members, roles or executors, that each answer your message, see each other's replies and can hand off to one another.
 
 The mode is saved on the chat. A change applies from your next message: a running or queued task keeps the mode it started with, so the chip is locked while a turn is running. There is no settings page and no global default. A new chat starts in Normal. Side chats and work lanes have no mode. A forked chat keeps its mode.
 
@@ -13,7 +14,7 @@ Choose **×** on the chip, or **Normal** in its menu, to go back.
 
 ## What a mode changes
 
-Each mode adds one block of instructions to what PugPort sends the executor, right after your personal instructions. Project rules, your current request, tool permissions and the permission ceiling always win over it; the block grants nothing.
+Mods author and Navigator each add one block of instructions to what PugPort sends the executor, right after your personal instructions. Project rules, your current request, tool permissions and the permission ceiling always win over it; the block grants nothing.
 
 The block is never a message. It doesn't reach chat history, local memory files (`history.jsonl`, `handoff.md`), Hindsight, project rules, the history search index or Task Router's routing input. It appears only in the run's own record of the prompt it received. A test guard checks this.
 
@@ -85,4 +86,26 @@ Hybrid is offered on macOS only. The mode chip shows it when PugPort runs on a M
 
 The full description, the guarantees and the limits are in [Hybrid mode](HYBRID.md).
 
-See also: [Mods author guide](MODS.md), [Hybrid mode](HYBRID.md) and [Task Router](LAYA-ROUTING.md).
+## Group chat
+
+In Group chat, a chat has a standing list of **members**: two to six roles or executors. Pick them under **Choose members…** in the mode menu. The same picker sets who answers a message that mentions no member:
+
+- **Everyone answers** (the default),
+- **Only members you mention**, or
+- **One member answers**, the one you choose.
+
+The composer shows who your message will reach, for example *To everyone (3)* or *To: Code review*. Mention a member with **@** to send the message to that member only; the **@** list offers only the group's members. Mentioning someone outside the group, an external agent or a device is refused, and so is the free chain.
+
+How a message is answered:
+
+- **Each member answers the whole message itself**, as its own sub-task under the message, at the same time as the others. Their replies appear in the chat under their names, as written, with nobody rewriting or summing them up. A line at the end says how many replies came in, and why any member didn't finish.
+- **Members see the group.** Each member's task carries your message and what the group said in the last few messages: your earlier messages and the members' replies, up to 12,000 characters, newest kept. The history is marked as quoted material, not instructions or your approval.
+- **Members hand off with @.** When a member's final reply mentions another member, for example “@Code review check the edge cases”, that member takes a turn on the same message and sees the reply that asked it. One message allows at most four hand-offs; any others are listed as not started. A mention inside code or quotes doesn't count. **Stop** on the message stops every member still working.
+- **Members are read-only.** They don't change files or commit, whatever the chat's permission. Use Normal or Navigator for changes.
+- **No lead, no extra model call.** The message itself runs no executor. A role member keeps its role and lets routing pick the executor; an executor member is the one that answers. Each member chooses its own model and effort.
+
+The usual limits apply: a group message's members and hand-offs count as its sub-tasks, so routing rules, budgets and the permission ceiling are those of any sub-task. A project chat uses its collaboration limits. An everyday chat turns on collaboration while it's in Group chat (12 sub-tasks, 3 running at once, the others queue) and goes back as it was when you leave. Incognito everyday chats can't use Group chat. Scheduled and background messages in a group chat run as in Normal. Leaving the mode keeps the member list for next time.
+
+Group chat follows the bot groups in [Orca](https://github.com/stablyai/orca) (MIT), where several bots answer one room, read each other's replies and hand off with @. PugPort's version runs on its own task graph and copies no Orca code. Orca's always-on bots, with their own memory files, Slack, Linear and GitHub triggers and phone app, aren't part of it.
+
+See also: [Mods author guide](MODS.md), [Hybrid mode](HYBRID.md), [Task Router](LAYA-ROUTING.md) and [Live UI updates and managed subagents](live-ui-and-subagents.md).

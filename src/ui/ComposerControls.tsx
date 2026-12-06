@@ -1,11 +1,17 @@
 import { currentLocale, translateInterfaceText, withNames } from './i18n';
-import { Check, CircleDashed, Compass, Puzzle, ShieldHalf, Sparkles, X } from 'lucide-react';
+import { Check, CircleDashed, Compass, Puzzle, ShieldHalf, Sparkles, UsersRound, X } from 'lucide-react';
 import { Fragment, useEffect, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react';
 import { effortName, orderedEfforts } from '../shared/effort';
 import type { RouteDecision, RuntimeSnapshot } from '../shared/types';
 import { workModeCopy, workModeIds, type WorkMode } from '../shared/work-modes';
 
-const modeIcons = { normal: CircleDashed, 'mods-author': Puzzle, navigator: Compass, hybrid: ShieldHalf } as const;
+const modeIcons = {
+  normal: CircleDashed,
+  'mods-author': Puzzle,
+  navigator: Compass,
+  hybrid: ShieldHalf,
+  group: UsersRound,
+} as const;
 const modeLocked = '这一轮运行中不能切换模式；改动本来也从下一条消息开始生效';
 
 /** The composer's mode chip: a quiet icon in Normal, a tag with × back to Normal otherwise. */
@@ -22,7 +28,7 @@ export function ModeChip({
   disabled?: boolean;
   onToggle: () => void;
   onClear: () => void;
-  /** Navigator: the saved route, e.g. "Opus 5.5 · High". */
+  /** Navigator: the saved route, e.g. "Opus 5.5 · High"; Group chat: how many members. */
   detail?: ReactNode;
 }) {
   const Icon = modeIcons[mode ?? 'normal'];
@@ -58,7 +64,7 @@ export function ModeChip({
   );
 }
 
-/** Three rows, one line each; the choice is saved on this chat and applies from the next message. */
+/** One row per mode, one line each; the choice is saved on this chat and applies from the next message. */
 export function ModeMenu({
   mode,
   menuRef,
@@ -70,6 +76,8 @@ export function ModeMenu({
   hybridOffered,
   hybridPair,
   onChooseHybrid,
+  members,
+  onChooseMembers,
 }: {
   mode?: WorkMode;
   menuRef?: RefObject<HTMLDivElement | null>;
@@ -85,6 +93,9 @@ export function ModeMenu({
   /** Hybrid's one setting: the cloud and local models picked for this chat. */
   hybridPair?: ReactNode;
   onChooseHybrid?: () => void;
+  /** Group chat's one setting: who is in the group (empty until members are picked). */
+  members?: ReactNode;
+  onChooseMembers?: () => void;
 }) {
   return (
     <div className="composer-menu composer-mode-menu" role="menu" aria-label="模式" ref={menuRef}>
@@ -107,6 +118,23 @@ export function ModeMenu({
                 文件夹：<span className="composer-mode-route">{folder ?? 'PugPort 数据 › mods-workspace'}</span>
                 <span className="composer-mode-choose"> · 更改…</span>
               </span>
+            </button>
+          ) : checked && id === 'group' && onChooseMembers ? (
+            <button
+              type="button"
+              role="menuitem"
+              tabIndex={-1}
+              className="composer-mode-setting"
+              onClick={onChooseMembers}
+            >
+              {members ? (
+                <span>
+                  成员：<span className="composer-mode-route">{members}</span>
+                  <span className="composer-mode-choose"> · 更改…</span>
+                </span>
+              ) : (
+                <span className="composer-mode-choose">选择成员…</span>
+              )}
             </button>
           ) : checked && id === 'navigator' && onChooseRoute ? (
             <button

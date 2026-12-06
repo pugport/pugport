@@ -19,6 +19,7 @@ import { conversationRoutingSchema } from '../shared/routing-schema.ts';
 import { routingProfileIdSchema } from '../shared/routing-profiles.ts';
 import type { WorkMode } from '../shared/work-modes.ts';
 import { hybridCardReasons, type HybridRoute } from '../shared/hybrid.ts';
+import type { GroupChat } from '../shared/group-chat.ts';
 
 export type SideChatInput = {
   requestId: string;
@@ -127,6 +128,16 @@ export class ConversationActions {
       if (!this.workspace.controller.hybridAvailable()) throw new Error('混合模式只在 macOS 上可用。');
       this.hybridPair(value.hybridRoute);
     }
+    const enteringGroup = mode === 'group' && value.workMode !== 'group';
+    if (enteringGroup && chatScope && value.incognito) throw new Error('隐身对话不能使用群聊模式。');
+    if (mode !== 'group' && value.workMode === 'group') {
+      const restore = value.groupRestore;
+      if (restore) {
+        if (restore.collaborationEnabled === undefined) delete value.collaborationEnabled;
+        else value.collaborationEnabled = restore.collaborationEnabled;
+      }
+      delete value.groupRestore;
+    }
     if (mode === 'navigator' && value.workMode !== 'navigator') {
       if (chatScope && value.incognito) throw new Error('隐身对话不能使用领航模式。');
       // A project chat becomes a swarm; an everyday chat only opens collaboration, with its smaller limits.
@@ -144,6 +155,13 @@ export class ConversationActions {
       else value.collaborationEnabled = restore.collaborationEnabled;
       delete value.navigatorRestore;
     }
+    // Group chat members are sub-tasks, so an everyday chat opens collaboration (its family limits) while in it.
+    // After Navigator's restore, so a direct switch from Navigator saves the chat's own setting.
+    if (enteringGroup && chatScope) {
+      value.groupRestore =
+        value.collaborationEnabled !== undefined ? { collaborationEnabled: value.collaborationEnabled } : {};
+      value.collaborationEnabled = true;
+    }
     if (mode) value.workMode = mode;
     else delete value.workMode;
     // What a Hybrid chat says must not come back through memory into another chat's cloud prompt. Memory goes off
@@ -153,6 +171,16 @@ export class ConversationActions {
     this.workspace.store.save('conversation', id, value.projectId, value);
     this.workspace.notifyConversationChanged(id);
     if (forget) void this.workspace.setConversationMemory(id, true).catch(() => undefined);
+    return value;
+  }
+  /** The group chat's members and default audience, checked by the caller; null forgets them. */
+  setGroupChat(id: string, group: GroupChat | null) {
+    const value = this.conversation(id);
+    if (value.sideChat || value.lane) throw new Error('侧边对话和工作线不能设置群聊成员。');
+    if (group) value.groupChat = structuredClone(group);
+    else delete value.groupChat;
+    this.workspace.store.save('conversation', id, value.projectId, value);
+    this.workspace.notifyConversationChanged(id);
     return value;
   }
   /** The card/model/effort a Navigator turn runs on; null goes back to automatic. */

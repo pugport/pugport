@@ -178,6 +178,8 @@ import { apiBudgetInput } from './api-budget.ts';
 import { agentDirectory } from './agent-names.ts';
 import { externalAgentCatalog } from '../shared/external-agents.ts';
 import { participantLimit } from '../shared/participants.ts';
+import { groupMemberKey, groupMemberLimit } from '../shared/group-chat.ts';
+import { checkedGroupChat } from './group-chat.ts';
 import { workModeIds } from '../shared/work-modes.ts';
 import { hybridRouteSchema } from './hybrid.ts';
 import { privacyPolicySchema } from '../shared/privacy-gate.ts';
@@ -1609,6 +1611,8 @@ const messageSchema = z
       .min(2)
       .max(participantLimit)
       .optional(),
+    /** Group chat: the members called with @, as member keys; checked against the group. */
+    groupMentions: z.array(z.string().min(1).max(130)).max(groupMemberLimit).optional(),
   })
   // A message may be only quotes, each with its note.
   .refine((value) => value.content.trim().length > 0 || !!value.quotes?.length, { message: '消息内容不能为空。' });
@@ -1828,6 +1832,33 @@ app.patch('/api/conversations/:id', (req, res) => {
       : workspace.conversation(req.params.id).conversation,
   );
 });
+app.patch('/api/conversations/:id/group-chat', (req, res) => {
+  const { group } = z
+    .object({
+      group: z
+        .object({
+          members: z
+            .array(z.object({ kind: z.enum(['role', 'executor']), id: z.string().min(1).max(120) }).strict())
+            .max(groupMemberLimit),
+          replyMode: z.discriminatedUnion('kind', [
+            z.object({ kind: z.literal('all') }).strict(),
+            z.object({ kind: z.literal('mentioned') }).strict(),
+            z.object({ kind: z.literal('member'), key: z.string().min(1).max(130) }).strict(),
+          ]),
+        })
+        .strict()
+        .nullable(),
+    })
+    .strict()
+    .parse(req.body);
+  const checked = group
+    ? checkedGroupChat(group, {
+        presets: listAgentPresets(controller.settings.agentPresets),
+        targets: controller.targets,
+      })
+    : null;
+  res.json(conversationActions.setGroupChat(req.params.id, checked));
+});
 app.post('/api/conversations/:id/close-incognito', async (req, res) => {
   res.json(await workspace.closeIncognito(req.params.id));
 });
@@ -1952,6 +1983,19 @@ async function routeTypedMessage(
   )
     return conversationWebSearch.send(conversationId, input);
   if (externalAgentId || deviceId || participants) delete input.planFirst;
+  // A group chat message goes to the group's members (see group-chat.ts); nobody else is called from it.
+  if (workspace.requireConversation(conversationId).workMode === 'group') {
+    if (externalAgentId || deviceId || input.freeChain)
+      throw new Error('群聊里只能 @ 群成员；外部智能体、设备和免费接力请在普通对话里用。');
+    const called = [...(input.groupMentions ?? []), ...(participants ?? []).map(groupMemberKey)];
+    return workspace.send(
+      conversationId,
+      externalAgents.taint({ ...input, ...(called.length ? { groupMentions: [...new Set(called)] } : {}) }),
+      undefined,
+      undefined,
+      { incomingUserMessage },
+    );
+  }
   if (input.freeChain)
     return workspace.send(conversationId, externalAgents.taint(input), undefined, undefined, { incomingUserMessage });
   if (externalAgentId && deviceId) throw new Error('一条消息只能交给一个外部智能体或设备。');

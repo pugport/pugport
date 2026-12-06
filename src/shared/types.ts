@@ -1117,6 +1117,10 @@ export type Conversation = {
   navigatorRestore?: { swarm?: boolean; collaborationEnabled?: boolean };
   /** Hybrid only: the cloud card and the local card of this chat. Card ids belong to this computer; never synced. */
   hybridRoute?: import('./hybrid.ts').HybridRoute;
+  /** Group chat: the members and who answers a message that names none. Kept when leaving the mode. */
+  groupChat?: import('./group-chat.ts').GroupChat;
+  /** Group chat: the collaboration flag from before the mode, restored when leaving it. */
+  groupRestore?: { collaborationEnabled?: boolean };
   /** Mods author: the authoring folder record (mod-workspace) this chat builds in. */
   modWorkspaceId?: string;
   /** Mods author: a loaded local build waits for the user's approval of these permissions. */
@@ -1338,6 +1342,10 @@ export type MessageInput = {
    * coordinated one, whose coordinator hands each of them the part the user's words give it.
    */
   participants?: import('./participants.ts').Participant[];
+  /** Group chat: the members the composer called with @ (member keys); the server checks them against the group. */
+  groupMentions?: string[];
+  /** Server-set on a group chat message: the roster when it was sent and the members it went to. */
+  group?: import('./group-chat.ts').GroupPost;
   /** Runs on another owner computer; deviceFolder is resolved there, never as a local project path. */
   deviceId?: string;
   deviceFolder?: string;
@@ -1444,6 +1452,8 @@ export type Delegation = {
   suggestedTier?: 'light' | 'standard' | 'strong';
   /** The item of the caller's task list this sub-task works on. */
   planItem?: string;
+  /** A group chat member's turn: its member key, and the key of the member whose reply handed it the turn. */
+  groupTurn?: { member: string; from?: string };
   /** A writing subtask's declared files and folders (project-relative); overlapping subtasks take turns. */
   scope?: string[];
   /** Files changed while it ran that lie outside its scope (and outside any other running subtask's). */
