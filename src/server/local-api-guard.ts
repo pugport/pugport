@@ -74,6 +74,8 @@ export function localApiGuard(token: string, allowedHosts: Set<string>, allowedO
 const fileTokenWrites: [string, RegExp][] = [
   ['POST', /^\/api\/external\/tasks$/],
   ['POST', /^\/api\/external\/tasks\/[^/]+\/cancel$/],
+  // `pugport --local` resolves the local card before its chat starts; `ask --local` does it inside the task post.
+  ['POST', /^\/api\/external\/local-model$/],
   ['POST', /^\/api\/external\/conversations\/[^/]+\/messages$/],
   ['POST', /^\/api\/projects$/],
   ['POST', /^\/api\/conversations$/],

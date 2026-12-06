@@ -113,6 +113,7 @@ test('file token writes are restricted to the exact allowlist', async (t) => {
   for (const [method, path] of [
     ['POST', '/api/external/tasks'],
     ['POST', '/api/external/tasks/a/cancel'],
+    ['POST', '/api/external/local-model'],
     ['POST', '/api/external/conversations/a/messages'],
     ['POST', '/api/projects'],
     ['POST', '/api/conversations'],
