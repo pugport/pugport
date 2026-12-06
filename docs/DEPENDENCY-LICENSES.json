@@ -4,14 +4,14 @@
   "projectVersion": "0.1.3",
   "scope": "package-lock.json metadata and installed package-root license files; excludes full bundled-binary dependency analysis",
   "source": "package-lock.json",
-  "packagePathCount": 692,
-  "developmentOnlyCount": 379,
+  "packagePathCount": 685,
+  "developmentOnlyCount": 381,
   "declaredLicenseCounts": {
-    "MIT": 467,
+    "MIT": 459,
     "Apache-2.0": 93,
     "BSD-3-Clause": 26,
     "ISC": 46,
-    "BlueOak-1.0.0": 13,
+    "BlueOak-1.0.0": 15,
     "BSD-2-Clause": 9,
     "OFL-1.1": 3,
     "LGPL-3.0-or-later": 10,
@@ -19,7 +19,6 @@
     "Apache-2.0 AND LGPL-3.0-or-later": 3,
     "(MIT OR CC0-1.0)": 2,
     "Python-2.0": 1,
-    "Unlicense": 1,
     "MPL-2.0": 12,
     "MIT AND Apache-2.0": 1,
     "WTFPL OR ISC": 1,
@@ -111,12 +110,12 @@
     },
     {
       "name": "@aws-sdk/core",
-      "version": "3.981.2",
+      "version": "3.981.3",
       "path": "node_modules/@aws-sdk/core",
       "declaredLicense": "Apache-2.0",
       "developmentOnly": false,
       "optional": false,
-      "packagePage": "https://www.npmjs.com/package/@aws-sdk/core/v/3.981.2",
+      "packagePage": "https://www.npmjs.com/package/@aws-sdk/core/v/3.981.3",
       "installedAtAudit": true,
       "licenseFiles": [
         "node_modules/@aws-sdk/core/LICENSE"
@@ -292,12 +291,12 @@
     },
     {
       "name": "@aws-sdk/eventstream-handler-node",
-      "version": "3.972.43",
+      "version": "3.972.44",
       "path": "node_modules/@aws-sdk/eventstream-handler-node",
       "declaredLicense": "Apache-2.0",
       "developmentOnly": false,
       "optional": false,
-      "packagePage": "https://www.npmjs.com/package/@aws-sdk/eventstream-handler-node/v/3.972.43",
+      "packagePage": "https://www.npmjs.com/package/@aws-sdk/eventstream-handler-node/v/3.972.44",
       "installedAtAudit": true,
       "licenseFiles": [
         "node_modules/@aws-sdk/eventstream-handler-node/LICENSE"
@@ -326,12 +325,12 @@
     },
     {
       "name": "@aws-sdk/middleware-eventstream",
-      "version": "3.972.39",
+      "version": "3.972.40",
       "path": "node_modules/@aws-sdk/middleware-eventstream",
       "declaredLicense": "Apache-2.0",
       "developmentOnly": false,
       "optional": false,
-      "packagePage": "https://www.npmjs.com/package/@aws-sdk/middleware-eventstream/v/3.972.39",
+      "packagePage": "https://www.npmjs.com/package/@aws-sdk/middleware-eventstream/v/3.972.40",
       "installedAtAudit": true,
       "licenseFiles": [
         "node_modules/@aws-sdk/middleware-eventstream/LICENSE"
@@ -360,12 +359,12 @@
     },
     {
       "name": "@aws-sdk/middleware-websocket",
-      "version": "3.972.68",
+      "version": "3.972.69",
       "path": "node_modules/@aws-sdk/middleware-websocket",
       "declaredLicense": "Apache-2.0",
       "developmentOnly": false,
       "optional": false,
-      "packagePage": "https://www.npmjs.com/package/@aws-sdk/middleware-websocket/v/3.972.68",
+      "packagePage": "https://www.npmjs.com/package/@aws-sdk/middleware-websocket/v/3.972.69",
       "installedAtAudit": true,
       "licenseFiles": [
         "node_modules/@aws-sdk/middleware-websocket/LICENSE"
@@ -441,12 +440,12 @@
     },
     {
       "name": "@aws-sdk/types",
-      "version": "3.975.1",
+      "version": "3.975.2",
       "path": "node_modules/@aws-sdk/types",
       "declaredLicense": "Apache-2.0",
       "developmentOnly": false,
       "optional": false,
-      "packagePage": "https://www.npmjs.com/package/@aws-sdk/types/v/3.975.1",
+      "packagePage": "https://www.npmjs.com/package/@aws-sdk/types/v/3.975.2",
       "installedAtAudit": true,
       "licenseFiles": [
         "node_modules/@aws-sdk/types/LICENSE"
@@ -458,12 +457,12 @@
     },
     {
       "name": "@aws-sdk/xml-builder",
-      "version": "3.972.43",
+      "version": "3.972.44",
       "path": "node_modules/@aws-sdk/xml-builder",
       "declaredLicense": "Apache-2.0",
       "developmentOnly": false,
       "optional": false,
-      "packagePage": "https://www.npmjs.com/package/@aws-sdk/xml-builder/v/3.972.43",
+      "packagePage": "https://www.npmjs.com/package/@aws-sdk/xml-builder/v/3.972.44",
       "installedAtAudit": true,
       "licenseFiles": [
         "node_modules/@aws-sdk/xml-builder/LICENSE"
@@ -565,12 +564,12 @@
     },
     {
       "name": "@earendil-works/pi-agent-core",
-      "version": "1.7.0",
+      "version": "1.8.0",
       "path": "node_modules/@earendil-works/pi-agent-core",
       "declaredLicense": "MIT",
       "developmentOnly": false,
       "optional": false,
-      "packagePage": "https://www.npmjs.com/package/@earendil-works/pi-agent-core/v/1.7.0",
+      "packagePage": "https://www.npmjs.com/package/@earendil-works/pi-agent-core/v/1.8.0",
       "installedAtAudit": true,
       "licenseFiles": [],
       "supplementalLicenseFiles": [
@@ -580,12 +579,12 @@
     },
     {
       "name": "@earendil-works/pi-ai",
-      "version": "1.7.0",
+      "version": "1.8.0",
       "path": "node_modules/@earendil-works/pi-ai",
       "declaredLicense": "MIT",
       "developmentOnly": false,
       "optional": false,
-      "packagePage": "https://www.npmjs.com/package/@earendil-works/pi-ai/v/1.7.0",
+      "packagePage": "https://www.npmjs.com/package/@earendil-works/pi-ai/v/1.8.0",
       "installedAtAudit": true,
       "licenseFiles": [],
       "supplementalLicenseFiles": [
@@ -612,12 +611,12 @@
     },
     {
       "name": "@earendil-works/pi-codemode",
-      "version": "1.7.0",
+      "version": "1.8.0",
       "path": "node_modules/@earendil-works/pi-codemode",
       "declaredLicense": "MIT",
       "developmentOnly": false,
       "optional": false,
-      "packagePage": "https://www.npmjs.com/package/@earendil-works/pi-codemode/v/1.7.0",
+      "packagePage": "https://www.npmjs.com/package/@earendil-works/pi-codemode/v/1.8.0",
       "installedAtAudit": true,
       "licenseFiles": [],
       "supplementalLicenseFiles": [
@@ -627,12 +626,12 @@
     },
     {
       "name": "@earendil-works/pi-coding-agent",
-      "version": "1.7.0",
+      "version": "1.8.0",
       "path": "node_modules/@earendil-works/pi-coding-agent",
       "declaredLicense": "MIT",
       "developmentOnly": false,
       "optional": false,
-      "packagePage": "https://www.npmjs.com/package/@earendil-works/pi-coding-agent/v/1.7.0",
+      "packagePage": "https://www.npmjs.com/package/@earendil-works/pi-coding-agent/v/1.8.0",
       "installedAtAudit": true,
       "licenseFiles": [],
       "supplementalLicenseFiles": [
@@ -732,12 +731,12 @@
     },
     {
       "name": "minimatch",
-      "version": "11.0.3",
+      "version": "11.0.10",
       "path": "node_modules/@earendil-works/pi-coding-agent/node_modules/minimatch",
       "declaredLicense": "BlueOak-1.0.0",
       "developmentOnly": false,
       "optional": false,
-      "packagePage": "https://www.npmjs.com/package/minimatch/v/11.0.3",
+      "packagePage": "https://www.npmjs.com/package/minimatch/v/11.0.10",
       "installedAtAudit": true,
       "licenseFiles": [
         "node_modules/@earendil-works/pi-coding-agent/node_modules/minimatch/LICENSE.md"
@@ -762,12 +761,12 @@
     },
     {
       "name": "@earendil-works/pi-mcp",
-      "version": "1.7.0",
+      "version": "1.8.0",
       "path": "node_modules/@earendil-works/pi-mcp",
       "declaredLicense": "MIT",
       "developmentOnly": false,
       "optional": false,
-      "packagePage": "https://www.npmjs.com/package/@earendil-works/pi-mcp/v/1.7.0",
+      "packagePage": "https://www.npmjs.com/package/@earendil-works/pi-mcp/v/1.8.0",
       "installedAtAudit": true,
       "licenseFiles": [],
       "supplementalLicenseFiles": [
@@ -777,12 +776,12 @@
     },
     {
       "name": "@earendil-works/pi-schema",
-      "version": "1.7.0",
+      "version": "1.8.0",
       "path": "node_modules/@earendil-works/pi-schema",
       "declaredLicense": "MIT",
       "developmentOnly": false,
       "optional": false,
-      "packagePage": "https://www.npmjs.com/package/@earendil-works/pi-schema/v/1.7.0",
+      "packagePage": "https://www.npmjs.com/package/@earendil-works/pi-schema/v/1.8.0",
       "installedAtAudit": true,
       "licenseFiles": [],
       "supplementalLicenseFiles": [
@@ -792,12 +791,12 @@
     },
     {
       "name": "@earendil-works/pi-telemetry",
-      "version": "1.7.0",
+      "version": "1.8.0",
       "path": "node_modules/@earendil-works/pi-telemetry",
       "declaredLicense": "MIT",
       "developmentOnly": false,
       "optional": false,
-      "packagePage": "https://www.npmjs.com/package/@earendil-works/pi-telemetry/v/1.7.0",
+      "packagePage": "https://www.npmjs.com/package/@earendil-works/pi-telemetry/v/1.8.0",
       "installedAtAudit": true,
       "licenseFiles": [],
       "supplementalLicenseFiles": [
@@ -807,12 +806,12 @@
     },
     {
       "name": "@earendil-works/pi-tui",
-      "version": "1.7.0",
+      "version": "1.8.0",
       "path": "node_modules/@earendil-works/pi-tui",
       "declaredLicense": "MIT",
       "developmentOnly": false,
       "optional": false,
-      "packagePage": "https://www.npmjs.com/package/@earendil-works/pi-tui/v/1.7.0",
+      "packagePage": "https://www.npmjs.com/package/@earendil-works/pi-tui/v/1.8.0",
       "installedAtAudit": true,
       "licenseFiles": [],
       "supplementalLicenseFiles": [
@@ -840,15 +839,30 @@
     },
     {
       "name": "@electron/asar",
-      "version": "4.3.0",
+      "version": "4.3.4",
       "path": "node_modules/@electron/asar",
       "declaredLicense": "MIT",
       "developmentOnly": true,
       "optional": false,
-      "packagePage": "https://www.npmjs.com/package/@electron/asar/v/4.3.0",
+      "packagePage": "https://www.npmjs.com/package/@electron/asar/v/4.3.4",
       "installedAtAudit": true,
       "licenseFiles": [
         "node_modules/@electron/asar/LICENSE.md"
+      ],
+      "supplementalLicenseFiles": [],
+      "review": "text-located-not-full-compliance-certification"
+    },
+    {
+      "name": "minimatch",
+      "version": "11.0.10",
+      "path": "node_modules/@electron/asar/node_modules/minimatch",
+      "declaredLicense": "BlueOak-1.0.0",
+      "developmentOnly": true,
+      "optional": false,
+      "packagePage": "https://www.npmjs.com/package/minimatch/v/11.0.10",
+      "installedAtAudit": true,
+      "licenseFiles": [
+        "node_modules/@electron/asar/node_modules/minimatch/LICENSE.md"
       ],
       "supplementalLicenseFiles": [],
       "review": "text-located-not-full-compliance-certification"
@@ -2744,12 +2758,12 @@
     },
     {
       "name": "@smithy/core",
-      "version": "3.41.1",
+      "version": "3.42.0",
       "path": "node_modules/@smithy/core",
       "declaredLicense": "Apache-2.0",
       "developmentOnly": false,
       "optional": false,
-      "packagePage": "https://www.npmjs.com/package/@smithy/core/v/3.41.1",
+      "packagePage": "https://www.npmjs.com/package/@smithy/core/v/3.42.0",
       "installedAtAudit": true,
       "licenseFiles": [
         "node_modules/@smithy/core/LICENSE"
@@ -2804,12 +2818,12 @@
     },
     {
       "name": "@smithy/signature-v4",
-      "version": "5.7.5",
+      "version": "5.7.6",
       "path": "node_modules/@smithy/signature-v4",
       "declaredLicense": "Apache-2.0",
       "developmentOnly": false,
       "optional": false,
-      "packagePage": "https://www.npmjs.com/package/@smithy/signature-v4/v/5.7.5",
+      "packagePage": "https://www.npmjs.com/package/@smithy/signature-v4/v/5.7.6",
       "installedAtAudit": true,
       "licenseFiles": [
         "node_modules/@smithy/signature-v4/LICENSE"
@@ -2819,135 +2833,15 @@
     },
     {
       "name": "@smithy/types",
-      "version": "4.20.0",
+      "version": "4.21.0",
       "path": "node_modules/@smithy/types",
       "declaredLicense": "Apache-2.0",
       "developmentOnly": false,
       "optional": false,
-      "packagePage": "https://www.npmjs.com/package/@smithy/types/v/4.20.0",
+      "packagePage": "https://www.npmjs.com/package/@smithy/types/v/4.21.0",
       "installedAtAudit": true,
       "licenseFiles": [
         "node_modules/@smithy/types/LICENSE"
-      ],
-      "supplementalLicenseFiles": [],
-      "review": "text-located-not-full-compliance-certification"
-    },
-    {
-      "name": "@stablelib/base64",
-      "version": "1.0.1",
-      "path": "node_modules/@stablelib/base64",
-      "declaredLicense": "MIT",
-      "developmentOnly": false,
-      "optional": false,
-      "packagePage": "https://www.npmjs.com/package/@stablelib/base64/v/1.0.1",
-      "installedAtAudit": true,
-      "licenseFiles": [
-        "node_modules/@stablelib/base64/LICENSE"
-      ],
-      "supplementalLicenseFiles": [],
-      "review": "text-located-not-full-compliance-certification"
-    },
-    {
-      "name": "@stablelib/binary",
-      "version": "1.0.1",
-      "path": "node_modules/@stablelib/binary",
-      "declaredLicense": "MIT",
-      "developmentOnly": false,
-      "optional": false,
-      "packagePage": "https://www.npmjs.com/package/@stablelib/binary/v/1.0.1",
-      "installedAtAudit": true,
-      "licenseFiles": [
-        "node_modules/@stablelib/binary/LICENSE"
-      ],
-      "supplementalLicenseFiles": [],
-      "review": "text-located-not-full-compliance-certification"
-    },
-    {
-      "name": "@stablelib/ed25519",
-      "version": "1.0.3",
-      "path": "node_modules/@stablelib/ed25519",
-      "declaredLicense": "MIT",
-      "developmentOnly": false,
-      "optional": false,
-      "packagePage": "https://www.npmjs.com/package/@stablelib/ed25519/v/1.0.3",
-      "installedAtAudit": true,
-      "licenseFiles": [
-        "node_modules/@stablelib/ed25519/LICENSE"
-      ],
-      "supplementalLicenseFiles": [],
-      "review": "text-located-not-full-compliance-certification"
-    },
-    {
-      "name": "@stablelib/hash",
-      "version": "1.0.1",
-      "path": "node_modules/@stablelib/hash",
-      "declaredLicense": "MIT",
-      "developmentOnly": false,
-      "optional": false,
-      "packagePage": "https://www.npmjs.com/package/@stablelib/hash/v/1.0.1",
-      "installedAtAudit": true,
-      "licenseFiles": [
-        "node_modules/@stablelib/hash/LICENSE"
-      ],
-      "supplementalLicenseFiles": [],
-      "review": "text-located-not-full-compliance-certification"
-    },
-    {
-      "name": "@stablelib/int",
-      "version": "1.0.1",
-      "path": "node_modules/@stablelib/int",
-      "declaredLicense": "MIT",
-      "developmentOnly": false,
-      "optional": false,
-      "packagePage": "https://www.npmjs.com/package/@stablelib/int/v/1.0.1",
-      "installedAtAudit": true,
-      "licenseFiles": [
-        "node_modules/@stablelib/int/LICENSE"
-      ],
-      "supplementalLicenseFiles": [],
-      "review": "text-located-not-full-compliance-certification"
-    },
-    {
-      "name": "@stablelib/random",
-      "version": "1.0.2",
-      "path": "node_modules/@stablelib/random",
-      "declaredLicense": "MIT",
-      "developmentOnly": false,
-      "optional": false,
-      "packagePage": "https://www.npmjs.com/package/@stablelib/random/v/1.0.2",
-      "installedAtAudit": true,
-      "licenseFiles": [
-        "node_modules/@stablelib/random/LICENSE"
-      ],
-      "supplementalLicenseFiles": [],
-      "review": "text-located-not-full-compliance-certification"
-    },
-    {
-      "name": "@stablelib/sha512",
-      "version": "1.0.1",
-      "path": "node_modules/@stablelib/sha512",
-      "declaredLicense": "MIT",
-      "developmentOnly": false,
-      "optional": false,
-      "packagePage": "https://www.npmjs.com/package/@stablelib/sha512/v/1.0.1",
-      "installedAtAudit": true,
-      "licenseFiles": [
-        "node_modules/@stablelib/sha512/LICENSE"
-      ],
-      "supplementalLicenseFiles": [],
-      "review": "text-located-not-full-compliance-certification"
-    },
-    {
-      "name": "@stablelib/wipe",
-      "version": "1.0.1",
-      "path": "node_modules/@stablelib/wipe",
-      "declaredLicense": "MIT",
-      "developmentOnly": false,
-      "optional": false,
-      "packagePage": "https://www.npmjs.com/package/@stablelib/wipe/v/1.0.1",
-      "installedAtAudit": true,
-      "licenseFiles": [
-        "node_modules/@stablelib/wipe/LICENSE"
       ],
       "supplementalLicenseFiles": [],
       "review": "text-located-not-full-compliance-certification"
@@ -5120,12 +5014,12 @@
     },
     {
       "name": "cross-spawn",
-      "version": "7.0.6",
+      "version": "7.1.2",
       "path": "node_modules/cross-spawn",
       "declaredLicense": "MIT",
       "developmentOnly": false,
       "optional": false,
-      "packagePage": "https://www.npmjs.com/package/cross-spawn/v/7.0.6",
+      "packagePage": "https://www.npmjs.com/package/cross-spawn/v/7.1.2",
       "installedAtAudit": true,
       "licenseFiles": [
         "node_modules/cross-spawn/LICENSE"
@@ -6130,21 +6024,6 @@
       "review": "text-located-not-full-compliance-certification"
     },
     {
-      "name": "fast-sha256",
-      "version": "1.3.0",
-      "path": "node_modules/fast-sha256",
-      "declaredLicense": "Unlicense",
-      "developmentOnly": false,
-      "optional": false,
-      "packagePage": "https://www.npmjs.com/package/fast-sha256/v/1.3.0",
-      "installedAtAudit": true,
-      "licenseFiles": [
-        "node_modules/fast-sha256/LICENSE"
-      ],
-      "supplementalLicenseFiles": [],
-      "review": "text-located-not-full-compliance-certification"
-    },
-    {
       "name": "fast-uri",
       "version": "3.1.9",
       "path": "node_modules/fast-uri",
@@ -6609,15 +6488,30 @@
     },
     {
       "name": "glob",
-      "version": "13.0.6",
+      "version": "14.0.7",
       "path": "node_modules/glob",
       "declaredLicense": "BlueOak-1.0.0",
       "developmentOnly": true,
       "optional": false,
-      "packagePage": "https://www.npmjs.com/package/glob/v/13.0.6",
+      "packagePage": "https://www.npmjs.com/package/glob/v/14.0.7",
       "installedAtAudit": true,
       "licenseFiles": [
         "node_modules/glob/LICENSE.md"
+      ],
+      "supplementalLicenseFiles": [],
+      "review": "text-located-not-full-compliance-certification"
+    },
+    {
+      "name": "minimatch",
+      "version": "11.0.10",
+      "path": "node_modules/glob/node_modules/minimatch",
+      "declaredLicense": "BlueOak-1.0.0",
+      "developmentOnly": true,
+      "optional": false,
+      "packagePage": "https://www.npmjs.com/package/minimatch/v/11.0.10",
+      "installedAtAudit": true,
+      "licenseFiles": [
+        "node_modules/glob/node_modules/minimatch/LICENSE.md"
       ],
       "supplementalLicenseFiles": [],
       "review": "text-located-not-full-compliance-certification"
@@ -8324,12 +8218,12 @@
     },
     {
       "name": "path-scurry",
-      "version": "2.0.2",
+      "version": "3.0.3",
       "path": "node_modules/path-scurry",
       "declaredLicense": "BlueOak-1.0.0",
       "developmentOnly": true,
       "optional": false,
-      "packagePage": "https://www.npmjs.com/package/path-scurry/v/2.0.2",
+      "packagePage": "https://www.npmjs.com/package/path-scurry/v/3.0.3",
       "installedAtAudit": true,
       "licenseFiles": [
         "node_modules/path-scurry/LICENSE.md"
@@ -9531,17 +9425,17 @@
     },
     {
       "name": "standardwebhooks",
-      "version": "1.4.1",
+      "version": "1.4.2",
       "path": "node_modules/standardwebhooks",
       "declaredLicense": "MIT",
       "developmentOnly": false,
       "optional": false,
-      "packagePage": "https://www.npmjs.com/package/standardwebhooks/v/1.4.1",
+      "packagePage": "https://www.npmjs.com/package/standardwebhooks/v/1.4.2",
       "installedAtAudit": true,
-      "licenseFiles": [],
-      "supplementalLicenseFiles": [
-        "licenses/StandardWebhooks-MIT.txt"
+      "licenseFiles": [
+        "node_modules/standardwebhooks/LICENSE"
       ],
+      "supplementalLicenseFiles": [],
       "review": "text-located-not-full-compliance-certification"
     },
     {
@@ -9666,12 +9560,12 @@
     },
     {
       "name": "tar",
-      "version": "7.5.22",
+      "version": "7.5.24",
       "path": "node_modules/tar",
       "declaredLicense": "BlueOak-1.0.0",
       "developmentOnly": true,
       "optional": false,
-      "packagePage": "https://www.npmjs.com/package/tar/v/7.5.22",
+      "packagePage": "https://www.npmjs.com/package/tar/v/7.5.24",
       "installedAtAudit": true,
       "licenseFiles": [
         "node_modules/tar/LICENSE.md"
