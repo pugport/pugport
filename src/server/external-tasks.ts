@@ -1160,19 +1160,22 @@ export function externalTaskRoutes(
   };
   // The pugport MCP server names the process that started it. When that is an executor PugPort itself runs (its
   // user config also lists the server), the executor would be handing work back to PugPort in a loop.
-  app.use(['/api/external/tasks', '/api/external/conversations', '/api/external/agents'], (req, res, next) => {
-    const parent = Number(req.headers['x-pugport-mcp-parent']);
-    if (
-      req.headers['x-pugport-executor'] === '1' ||
-      (Number.isSafeInteger(parent) && parent > 0 && options.ownsProcess?.(parent))
-    ) {
-      res.status(403).json({
-        error: executorError,
-      });
-      return;
-    }
-    next();
-  });
+  app.use(
+    ['/api/external/tasks', '/api/external/conversations', '/api/external/agents', '/api/external/local-model'],
+    (req, res, next) => {
+      const parent = Number(req.headers['x-pugport-mcp-parent']);
+      if (
+        req.headers['x-pugport-executor'] === '1' ||
+        (Number.isSafeInteger(parent) && parent > 0 && options.ownsProcess?.(parent))
+      ) {
+        res.status(403).json({
+          error: executorError,
+        });
+        return;
+      }
+      next();
+    },
+  );
   const limit = (fallback: number, max: number) => z.coerce.number().int().min(1).max(max).default(fallback);
   app.get('/api/external/mcp-command', (_req, res) => res.json(mcpCommand(options.root, options.port)));
   app.get('/api/external/agents', (_req, res) => res.json(tasks.agents()));

@@ -2278,6 +2278,11 @@ test('cancel_task stops a queued task; the routes list, read, follow up, cancel,
       body: JSON.stringify({ message: 'loop' }),
     }),
     await fetch(`${base}/agents`, { headers: { 'x-pugport-executor': '1' } }),
+    await fetch(`${base}/local-model`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-pugport-executor': '1' },
+      body: '{}',
+    }),
   ]) {
     assert.equal(response.status, 403);
     assert.match(((await response.json()) as { error: string }).error, /own executors/);
