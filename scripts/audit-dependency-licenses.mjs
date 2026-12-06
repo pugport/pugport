@@ -36,19 +36,17 @@ const supplemental = (name, item) => {
       throw new Error(`Supplement does not match locked package identity: ${name}`);
     return [...component.licenseFiles.map((file) => file.path), component.attributionFile.path];
   }
-  return piPackages.has(name) && item.version === '1.7.0' && item.license === 'MIT'
+  return piPackages.has(name) && item.version === '1.8.0' && item.license === 'MIT'
     ? ['licenses/Pi-MIT.txt']
-    : name === 'standardwebhooks' && item.version === '1.4.1' && item.license === 'MIT'
-      ? ['licenses/StandardWebhooks-MIT.txt']
-      : name.startsWith('@aws-sdk/') && item.license === 'Apache-2.0'
-        ? ['licenses/AWS-SDK-JS-Apache-2.0.txt']
-        : (name === 'esbuild' || name.startsWith('@esbuild/')) && item.version === '0.28.2' && item.license === 'MIT'
-          ? ['licenses/esbuild-MIT.txt']
-          : (name === 'onnxruntime-node' || name === 'onnxruntime-common') &&
-              item.version === '1.30.0' &&
-              item.license === 'MIT'
-            ? ['licenses/onnxruntime-MIT.txt']
-            : [];
+    : name.startsWith('@aws-sdk/') && item.license === 'Apache-2.0'
+      ? ['licenses/AWS-SDK-JS-Apache-2.0.txt']
+      : (name === 'esbuild' || name.startsWith('@esbuild/')) && item.version === '0.28.2' && item.license === 'MIT'
+        ? ['licenses/esbuild-MIT.txt']
+        : (name === 'onnxruntime-node' || name === 'onnxruntime-common') &&
+            item.version === '1.30.0' &&
+            item.license === 'MIT'
+          ? ['licenses/onnxruntime-MIT.txt']
+          : [];
 };
 const packages = Object.entries(lock.packages)
   .filter(([path]) => path)
