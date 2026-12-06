@@ -29,6 +29,7 @@ import { taskExecutors } from './executor-checklist.ts';
 import { automaticExecutorAllowed, executorCards } from '../shared/automatic-executors.ts';
 import { agentModelLine } from '../shared/agent-models.ts';
 import { resolveAgent, type NamedAgent } from './agent-names.ts';
+import type { LocalModelPick } from './platform/local-models.ts';
 import { noToollessExecutor } from './routing.ts';
 import type { SlackTaskRunner } from './slack-gateway.ts';
 import type { Workspace } from './workspace.ts';
@@ -170,6 +171,8 @@ export const dispatchSchema = z
     exclude: executorNames,
     agent: z.string().trim().min(1).max(100).optional(),
     ...modelFields,
+    /** `pugport ask --local`: only this Mac's local model card, never another executor. */
+    local: z.literal(true).optional(),
     device: z.string().trim().min(1).max(24).optional(),
     files: z.array(z.string().min(1).max(4000)).max(16).optional(),
     write: z.boolean().optional(),
@@ -268,6 +271,17 @@ export class ExternalTasks {
     });
   }
   async dispatch(input: DispatchInput, send?: TypedSend) {
+    let local: LocalModelPick | undefined;
+    if (input.local) {
+      if (
+        [input.agent, input.executors, input.exclude, input.effort, input.device, input.routingProfileId].some(
+          (value) => value !== undefined,
+        )
+      )
+        throw new Error('A local task names at most its model.');
+      local = await this.workspace.controller.useLocalModel(input.model);
+      input = { ...input, model: undefined, pin: { runtimeId: local.runtimeId, model: local.model } };
+    }
     if (input.pin) {
       if (
         input.agent !== undefined ||
@@ -480,10 +494,16 @@ export class ExternalTasks {
       title: conversation.title,
       status: workflow.status,
       ...(input.routingProfileId ? { routingProfileId: input.routingProfileId } : {}),
+      ...(local ? { local } : {}),
       readOnlyTrigger: workflow.input.readOnlyTrigger,
       scopeNote: workflow.input.scopeNote,
       permissionOrigin: workflow.input.permissionOrigin,
     };
+  }
+
+  /** The local model `pugport --local` pins the terminal chat to; see Controller.useLocalModel. */
+  localModel(model?: string) {
+    return this.workspace.controller.useLocalModel(model);
   }
 
   agents() {
@@ -1156,6 +1176,13 @@ export function externalTaskRoutes(
   const limit = (fallback: number, max: number) => z.coerce.number().int().min(1).max(max).default(fallback);
   app.get('/api/external/mcp-command', (_req, res) => res.json(mcpCommand(options.root, options.port)));
   app.get('/api/external/agents', (_req, res) => res.json(tasks.agents()));
+  app.post('/api/external/local-model', async (req, res) => {
+    const { model } = z
+      .object({ model: modelFields.model })
+      .strict()
+      .parse(req.body ?? {});
+    res.json(await tasks.localModel(model));
+  });
   app.get('/api/external/tasks', (req, res) => {
     const query = z
       .object({

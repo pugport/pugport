@@ -1,12 +1,13 @@
 /** What the user asked `pugport` to do. */
 export type CliCommand =
-  | { kind: 'chat'; write: boolean; continueLast: boolean }
+  | { kind: 'chat'; write: boolean; continueLast: boolean; local?: true; model?: string }
   | {
       kind: 'ask';
       task: string;
       write: boolean;
       agent?: string;
       model?: string;
+      local?: true;
       json?: boolean;
       resumeId?: string;
       stdin?: boolean;
@@ -102,6 +103,7 @@ export function parseArgs(argv: readonly string[]): CliCommand {
   let version = false;
   let agent: string | undefined;
   let model: string | undefined;
+  let local = false;
   let subcommand: string | undefined;
   const words: string[] = [];
   for (let index = 0; index < argv.length; index++) {
@@ -126,6 +128,7 @@ export function parseArgs(argv: readonly string[]): CliCommand {
       if (!resumeId || resumeId.startsWith('-')) return { kind: 'error', message: '--resume 后面需要对话 ID。' };
     } else if (arg === '-w' || arg === '--write') write = true;
     else if (arg === '-c' || arg === '--continue') continueLast = true;
+    else if (arg === '--local') local = true;
     else if (arg === '-h' || arg === '--help') help = true;
     else if (arg === '-v' || arg === '-V' || arg === '--version') version = true;
     else if (arg === '--agent' || arg.startsWith('--agent=')) {
@@ -144,6 +147,9 @@ export function parseArgs(argv: readonly string[]): CliCommand {
   }
   if (help || subcommand === 'help') return { kind: 'help' };
   if (version) return { kind: 'version' };
+  if (local && agent)
+    return { kind: 'error', message: '--local 不能和 --agent 一起用：--local 只用这台电脑上的本机模型。' };
+  if (local && subcommand && subcommand !== 'ask') return { kind: 'error', message: '--local 只用于 ask 和对话。' };
   if (timeoutMs !== undefined && subcommand !== 'wait')
     return { kind: 'error', message: '--timeout 只用于 pugport wait。' };
   if (port !== undefined && subcommand !== 'wait') return { kind: 'error', message: '--port 只用于 pugport wait。' };
@@ -155,12 +161,18 @@ export function parseArgs(argv: readonly string[]): CliCommand {
       .trim();
     if (!task && !stdin) return { kind: 'error', message: '请写上要做的事，例如：pugport ask "总结这个项目"' };
     if (continueLast) return { kind: 'error', message: '--continue 不能用于 ask。' };
+    if (local && resumeId)
+      return {
+        kind: 'error',
+        message: '--local 不能和 --resume 一起用。要接着上次的对话用本机模型，请用 pugport --local -c。',
+      };
     return {
       kind: 'ask',
       task,
       write,
       ...(agent ? { agent } : {}),
       ...(model ? { model } : {}),
+      ...(local ? { local: true as const } : {}),
       ...(json ? { json } : {}),
       ...(resumeId ? { resumeId } : {}),
       ...(stdin ? { stdin } : {}),
@@ -168,7 +180,8 @@ export function parseArgs(argv: readonly string[]): CliCommand {
   }
   if (resumeId) return { kind: 'error', message: '--resume 只用于 ask。' };
   if (agent) return { kind: 'error', message: '--agent 只用于 pugport ask。对话里可以用 @ 指定执行器。' };
-  if (model) return { kind: 'error', message: '--model 只用于 pugport ask。对话里可以用 /model 固定执行器和模型。' };
+  if (model && !local)
+    return { kind: 'error', message: '--model 只用于 pugport ask 或 --local。对话里可以用 /model 固定执行器和模型。' };
   if (subcommand === 'wait') {
     if (!words.length) return { kind: 'error', message: 'pugport wait 需要任务 ID。' };
     if (words.length > 20 || words.some((id) => !/^[A-Za-z0-9-]{1,80}$/.test(id)))
@@ -206,5 +219,5 @@ export function parseArgs(argv: readonly string[]): CliCommand {
       : { kind: subcommand, ...(json ? { json } : {}) };
   }
   if (json) return { kind: 'error', message: '--json 不适用于对话。' };
-  return { kind: 'chat', write, continueLast };
+  return { kind: 'chat', write, continueLast, ...(local ? { local: true as const, ...(model ? { model } : {}) } : {}) };
 }

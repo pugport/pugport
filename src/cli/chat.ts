@@ -46,7 +46,8 @@ import {
   type TUI,
 } from './pi-tui.ts';
 import { quotaReport, totalsSummary, type QuotaView } from './quota.ts';
-import { messageRouting, pinnedRouting } from './routing.ts';
+import { localModelNotice, localPick, messageRouting, pinnedRouting } from './routing.ts';
+import type { LocalModelPick } from '../server/platform/local-models.ts';
 import type { Theme } from './theme.ts';
 
 /** Conversations started from the terminal (and by `pugport ask`) carry this title prefix; --continue finds them. */
@@ -56,7 +57,7 @@ const spinner = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', 
 const stateParseIntervalMs = 500;
 const liveRunLimit = 20;
 
-export type ChatOptions = { cwd: string; write: boolean; resume: boolean };
+export type ChatOptions = { cwd: string; write: boolean; resume: boolean; local?: LocalModelPick };
 export type ChatDeps = {
   client: PugPortClient;
   theme: Theme;
@@ -118,6 +119,7 @@ export class TerminalChat {
   ) {
     const terminal = deps.terminal ?? new ProcessTerminal();
     const theme = deps.theme;
+    if (options.local) this.pick = localPick(options.local);
     this.ui = deps.renderer
       ? deps.renderer(terminal)
       : new TuiAltScreen(terminal, false, undefined, {
@@ -196,6 +198,8 @@ export class TerminalChat {
     this.ui.start();
     void this.followTerminalColors();
     void this.connect();
+    const notice = this.options.local && localModelNotice(this.options.local);
+    if (notice) this.note(notice);
     if (this.options.resume) void this.resume();
     return this.done;
   }
@@ -565,11 +569,15 @@ export class TerminalChat {
     this.render();
   }
 
-  /** The fixed pick, unless its executor has gone since: then back to automatic, as the desktop composer does. */
+  /**
+   * The fixed pick, unless its executor has gone since: then back to automatic, as the desktop composer does. A
+   * --local pick stays: its message then fails instead of going to another card.
+   */
   private currentPick() {
     const pick = this.pick;
     if (
       !pick ||
+      pick.local ||
       !this.state ||
       availableCoreTargets(this.state.targets ?? []).some((target) => target.id === pick.runtimeId)
     )

@@ -271,7 +271,14 @@ import {
 } from './member-allocation.ts';
 import { createMachineReader, machineSampleMs } from './platform/machine-load.ts';
 import { capabilities, currentHost, type Host } from './platform/host.ts';
-import { freeSourceLocal, localModelSources, offeredFreePresets, targetMayLog } from './platform/local-models.ts';
+import {
+  freeSourceLocal,
+  localModelSources,
+  offeredFreePresets,
+  preferredLocalCard,
+  targetMayLog,
+  type LocalModelPick,
+} from './platform/local-models.ts';
 import { hybridModeAvailable } from './platform/hybrid.ts';
 import {
   checkHybridRoute,
@@ -1758,6 +1765,48 @@ export class Controller extends EventEmitter {
     this.snapshots = [...this.snapshots.filter((s) => s.id !== id), this.freeHealth.apply(snapshot)];
     this.broadcast();
     return this.apiProviders();
+  }
+  /**
+   * `pugport --local`: this Mac's local model card and the model to pin to it. The flag is the user's opt-in, so a
+   * missing oMLX card is added and a card that is off is turned on; no other card is ever chosen instead.
+   */
+  async useLocalModel(model?: string): Promise<LocalModelPick> {
+    if (!localModelSources(this.host)) throw new Error('--local 只在 macOS 上可用。');
+    const existing = preferredLocalCard(this.targets, this.host);
+    const wasEnabled = existing?.enabled === true;
+    const preset = apiPreset(existing?.apiProvider ?? 'omlx')!;
+    const card = existing ?? {
+      ...apiTarget(this.root, this.dataDir, preset, 'api-omlx', preset.label),
+      enabled: false,
+    };
+    const address = card.apiBaseUrl ?? preset.endpoint!.baseUrl;
+    const probe = await this.freeProbe(card, preset.local ? undefined : readApiKey(card.id), undefined, this.host);
+    if (probe.error)
+      throw new Error(
+        preset.id === 'omlx'
+          ? `本机模型服务 ${address} 没有回应。请先启动 oMLX（brew services start omlx），再试一次。`
+          : `本机模型服务 ${address} 没有回应。请先启动 ${card.label}，再试一次。`,
+      );
+    const served = probe.models.map((item) => item.id);
+    if (!served.length) throw new Error(`本机模型服务 ${address} 上还没有模型。`);
+    const prefix = `${preset.runtimeProvider}/`;
+    const wanted = model?.startsWith(prefix) ? model.slice(prefix.length) : model;
+    if (wanted && !served.includes(wanted))
+      throw new Error(`本机模型服务上没有模型 ${wanted}。可用：${served.join('、')}`);
+    const chosen = `${prefix}${wanted ?? served[0]}`;
+    if (!existing) await this.addFreeSource(preset.id);
+    else if (!wasEnabled) this.updateTarget(existing.id, { enabled: true });
+    const target = existing ?? this.targets.filter((item) => item.apiProvider === preset.id).at(-1)!;
+    const snapshot = this.snapshots.find((item) => item.id === target.id);
+    // Routing places a pinned run only on a card whose snapshot offers the model; a new or just-enabled card has none.
+    if (snapshot?.status !== 'ready' || !snapshot.models.some((item) => item.id === chosen))
+      await this.refresh({ runtimeIds: [target.id] }).catch(() => undefined);
+    return {
+      runtimeId: target.id,
+      label: target.label,
+      model: chosen,
+      ...(!existing ? { added: true as const } : !wasEnabled ? { enabled: true as const } : {}),
+    };
   }
   private detectLocalFreeSources(): Promise<void> {
     if (this.localDetection) return this.localDetection;

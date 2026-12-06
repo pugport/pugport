@@ -48,6 +48,22 @@ export function localModelCard(target: FreeCard, host: Host = currentHost()): bo
   return localModelSources(host) && freeSourceLocal(target, host);
 }
 
+/** What `pugport --local` runs on: the card, the model pinned to it, and whether the flag added or turned it on. */
+export type LocalModelPick = { runtimeId: string; label: string; model: string; added?: true; enabled?: true };
+
+const localRank = (target: FreeCard) =>
+  target.apiProvider === 'omlx' ? 0 : apiPreset(target.apiProvider)?.local ? 1 : 2;
+
+/** `--local`'s card on macOS: oMLX, then the other local presets, then a loopback address; a card that is on first. */
+export function preferredLocalCard<T extends FreeCard & Pick<RuntimeTarget, 'enabled'>>(
+  targets: readonly T[],
+  host: Host = currentHost(),
+): T | undefined {
+  return targets
+    .filter((target) => localModelCard(target, host))
+    .sort((a, b) => localRank(a) - localRank(b) || Number(b.enabled) - Number(a.enabled))[0];
+}
+
 export type ReportedLimits = { contextWindow?: number; maxTokens?: number };
 
 const limit = (value: number | undefined) =>

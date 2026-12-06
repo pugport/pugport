@@ -26,7 +26,10 @@ LC_ALL=en_US.UTF-8 pugport --help   # English
 pugport              # open full-screen chat in the current folder (read-only by default)
 pugport -w           # allow the agent to modify files in this folder (--write)
 pugport -c           # continue the latest Terminal chat in this folder (--continue)
+pugport --local      # macOS only: every message goes to this Mac's local model (see --local below)
 ```
+
+With `--local` the chat starts fixed to the local model, the way `/model` fixes an executor and model; add `--model <id>` to choose the model. `/model` and `@` still change it when you ask them to.
 
 Inside the full-screen chat:
 
@@ -50,6 +53,7 @@ Send a task from the command line, stream live progress on `stderr`, and print t
 pugport ask "Explain why this test fails"
 pugport ask -w "Fix the failing import in the project"
 pugport ask --agent Claude "Review the last commit"
+pugport ask --local "Summarize this folder"
 git diff | pugport ask - "Review this diff for race conditions"
 pugport ask --resume <conversationId> "Now add a unit test for it"
 pugport ask --json "Summarize package.json"
@@ -59,6 +63,8 @@ pugport ask --json "Summarize package.json"
 
 - `-w`, `--write` — allow modifying files in the current working directory. Without `-w`, `ask` runs **Read-only**.
 - `--agent <name>` — pick a specific executor card or provider (such as `Claude`, `Codex`, or `Second Codex`). Omit `--agent` to let PugPort route automatically.
+- `--model <id>` — pick the model (IDs are in `pugport agents`), alone, with `--agent`, or with `--local`.
+- `--local` — macOS only: run the task on this Mac's local model card and nothing else. PugPort uses the oMLX card first, then another local server (Ollama, LM Studio, or a custom address on `127.0.0.1` or `localhost`). With no such card it adds the oMLX card, and a card that is off is turned on, with one line saying so. The model is `--model` when given, otherwise the first model the server lists. When the server does not answer, the command fails with its address and how to start it (`brew services start omlx` for oMLX); it never falls back to another account or to automatic routing. `--local` with `--agent` is a usage error (exit code `2`), and it cannot be combined with `--resume`. On Windows and Linux it fails with a macOS-only message.
 - `-` — read `stdin` (UTF-8 BOM is stripped automatically) and append it to the task prompt. Tasks can be up to **50,000 characters** in total.
 - `-r <id>`, `--resume <id>` — continue the existing conversation `<id>` instead of starting a new terminal conversation.
 - `--json` — print a single JSON object line on `stdout` when the command finishes.
