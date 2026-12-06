@@ -7,12 +7,15 @@ import {
   localServerInstall,
   localServerLauncher,
   localServerName,
+  registeredAtLogin,
   type LocalServerLauncher,
 } from './platform/local-servers.ts';
 
 /** A large local model (Qwen4-35B, about 58 GB) takes 15–60 s to load; twice the slow end before giving up. */
 export const localServerStartMs = 120_000;
 const claimMs = 10 * 60_000;
+/** How long quitting PugPort may wait for the servers it started to stop. */
+export const localServerCloseMs = 5_000;
 
 export type LocalServerStart = {
   server: string;
@@ -28,6 +31,15 @@ export type LocalServerCheck =
   | { state: 'ready'; claim: () => LocalServerStart | undefined }
   | { state: 'starting'; text: string }
   | { state: 'failed'; text: string };
+
+/** A server PugPort started, kept in the database so a restarted PugPort still stops it. */
+export type SavedLocalServer = {
+  card: Pick<RuntimeTarget, 'id' | 'label' | 'apiProvider' | 'apiBaseUrl'>;
+  launcher: LocalServerLauncher;
+  used: number;
+};
+
+type Owned = { card: RuntimeTarget; launcher: LocalServerLauncher; used: number };
 
 type Plan = { launcher: LocalServerLauncher } | { problem: string; install?: LocalServerView['install'] };
 
@@ -52,6 +64,7 @@ type Options = {
   settings: () => { autoStart: boolean; idleStopMinutes: number };
   changed?: () => void;
   stopped?: (address: string) => void;
+  saved?: { load: () => Record<string, SavedLocalServer>; save: (servers: Record<string, SavedLocalServer>) => void };
   now?: () => number;
   timeoutMs?: number;
   pollMs?: number;
@@ -82,14 +95,43 @@ function failure(error: unknown): string {
  */
 export class LocalServers {
   private readonly attempts = new Map<string, Attempt>();
-  private readonly owned = new Map<string, { card: RuntimeTarget; launcher: LocalServerLauncher; used: number }>();
+  private readonly owned = new Map<string, Owned>();
   private sweeping = false;
+  private closed = false;
   private readonly now: () => number;
   private readonly timeoutMs: number;
 
   constructor(private readonly options: Options) {
     this.now = options.now ?? Date.now;
     this.timeoutMs = options.timeoutMs ?? localServerStartMs;
+    const saved = Object.entries(options.saved?.load() ?? {});
+    for (const [address, { card, launcher, used }] of saved) {
+      const name = localServerName(card, options.host);
+      const current = name ? localServerLauncher(name, options.host) : undefined;
+      // A stop command is never taken from the database: only one this Mac would use for that server today.
+      if (current && JSON.stringify(current) === JSON.stringify(launcher) && localServerAddress(card) === address)
+        this.owned.set(address, { card: card as RuntimeTarget, launcher: current, used });
+    }
+    if (this.owned.size !== saved.length) this.persist();
+  }
+
+  private persist() {
+    if (this.closed || !this.options.saved) return;
+    const entry = (
+      { id, label, apiProvider, apiBaseUrl }: RuntimeTarget,
+      launcher: LocalServerLauncher,
+      used: number,
+    ) => ({
+      card: { id, label, apiProvider, apiBaseUrl },
+      launcher,
+      used,
+    });
+    const servers: Record<string, SavedLocalServer> = {};
+    // A start still under way is saved too, so a PugPort that quits or crashes meanwhile still stops what it started.
+    for (const [address, attempt] of this.attempts)
+      if (!attempt.settled) servers[address] = entry(attempt.card, attempt.launcher, attempt.started);
+    for (const [address, owned] of this.owned) servers[address] = entry(owned.card, owned.launcher, owned.used);
+    this.options.saved.save(servers);
   }
 
   private serverLabel(card: RuntimeTarget) {
@@ -141,8 +183,10 @@ export class LocalServers {
       )
       .finally(() => {
         attempt.settled = true;
+        this.persist();
         this.options.changed?.();
       });
+    this.persist();
     this.options.changed?.();
     return attempt;
   }
@@ -269,7 +313,42 @@ export class LocalServers {
 
   touch(card: Pick<RuntimeTarget, 'apiProvider' | 'apiBaseUrl'>) {
     const owned = this.owned.get(localServerAddress(card));
-    if (owned) owned.used = this.now();
+    if (!owned) return;
+    owned.used = this.now();
+    this.persist();
+  }
+
+  /** Stops a server PugPort started, unless Homebrew says it is the user's; one that did not stop is kept for later. */
+  private async release(address: string, owned: Owned) {
+    const { host } = this.options;
+    const theirs = await registeredAtLogin(owned.launcher, host, 60_000);
+    if (!theirs) {
+      const [file, ...args] = owned.launcher.stop!;
+      try {
+        await host.run(file!, args, { timeout: 60_000, env: { ...host.env, HOMEBREW_NO_AUTO_UPDATE: '1' } });
+      } catch {
+        owned.used = this.now();
+        this.persist();
+        return;
+      }
+    }
+    this.owned.delete(address);
+    // A stop that outlasted quitting finishes on its own; the saved record goes when a later PugPort finds it gone.
+    if (this.closed) return;
+    this.persist();
+    if (!theirs) this.options.stopped?.(address);
+    this.options.changed?.();
+  }
+
+  /** Quitting PugPort stops the servers it started, unless they are kept running; it waits a few seconds at most. */
+  async close(budgetMs = localServerCloseMs) {
+    if (this.options.settings().idleStopMinutes > 0) {
+      const stops = [...this.owned]
+        .filter(([, owned]) => owned.launcher.stop && !this.running(owned.card))
+        .map(([address, owned]) => this.release(address, owned));
+      await Promise.race([Promise.allSettled(stops), sleep(budgetMs)]);
+    }
+    this.closed = true;
   }
 
   /**
@@ -284,22 +363,20 @@ export class LocalServers {
       for (const [address, owned] of [...this.owned]) {
         if (inUse.has(address)) {
           owned.used = this.now();
+          this.persist();
           continue;
         }
         if (this.running(owned.card)) continue;
         if (!(await this.options.answers(owned.card))) {
+          // Not yet answering within a start's wait may still be loading (a start a quit PugPort left under way).
+          if (this.now() - owned.used <= this.timeoutMs) continue;
           this.owned.delete(address);
+          this.persist();
           this.options.changed?.();
           continue;
         }
         if (minutes <= 0 || !owned.launcher.stop || this.now() - owned.used < minutes * 60_000) continue;
-        this.owned.delete(address);
-        const [file, ...args] = owned.launcher.stop;
-        await this.options.host
-          .run(file!, args, { timeout: 60_000, env: { ...this.options.host.env, HOMEBREW_NO_AUTO_UPDATE: '1' } })
-          .catch(() => undefined);
-        this.options.stopped?.(address);
-        this.options.changed?.();
+        await this.release(address, owned);
       }
     } finally {
       this.sweeping = false;

@@ -12,6 +12,8 @@ export type LocalServerLauncher = {
   command: string[];
   /** How a server PugPort started is stopped again; absent when only the user can stop it (an app it opened). */
   stop?: string[];
+  /** Homebrew's status of the service, read before stopping it. */
+  info?: string[];
 };
 
 export const localServerInstall: Record<LocalServerName, { label: string; command?: string; url: string }> = {
@@ -53,6 +55,7 @@ function brewFormula(formula: string, host: Host): LocalServerLauncher | undefin
       label: 'Homebrew',
       command: [brew, 'services', 'run', formula],
       stop: [brew, 'services', 'stop', formula],
+      info: [brew, 'services', 'info', formula, '--json'],
     };
   }
 }
@@ -92,4 +95,20 @@ export function localServerLauncher(
   if (executable(lms, host)) return { label: 'lms', command: [lms, 'server', 'start'], stop: [lms, 'server', 'stop'] };
   const bundled = app('LM Studio.app', host);
   return bundled ? openApp('LM Studio.app', bundled) : undefined;
+}
+
+/**
+ * Only `brew services start` registers a service to start at login; PugPort uses `run`. A registered service is the
+ * user's, even one PugPort once started, and is never stopped by PugPort.
+ */
+export async function registeredAtLogin(launcher: LocalServerLauncher, host: Host, timeout: number): Promise<boolean> {
+  if (!launcher.info) return false;
+  const [file, ...args] = launcher.info;
+  try {
+    const { stdout } = await host.run(file!, args, { timeout, env: { ...host.env, HOMEBREW_NO_AUTO_UPDATE: '1' } });
+    const services: unknown = JSON.parse(stdout);
+    return Array.isArray(services) && (services[0] as { registered?: unknown })?.registered === true;
+  } catch {
+    return false;
+  }
 }

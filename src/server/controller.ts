@@ -281,7 +281,7 @@ import {
   type LocalModelPick,
 } from './platform/local-models.ts';
 import { hybridModeAvailable } from './platform/hybrid.ts';
-import { LocalServers, localServerAddress, type LocalServerStart } from './local-servers.ts';
+import { LocalServers, localServerAddress, type LocalServerStart, type SavedLocalServer } from './local-servers.ts';
 import {
   checkHybridRoute,
   hybridCardUnavailable,
@@ -934,6 +934,10 @@ export class Controller extends EventEmitter {
           .filter((target) => localModelCard(target, this.host) && localServerAddress(target) === address)
           .map((target) => target.id);
         if (runtimeIds.length) void this.refresh({ runtimeIds }).catch(() => undefined);
+      },
+      saved: {
+        load: () => this.store.config<Record<string, SavedLocalServer>>('localServers', {}),
+        save: (servers) => this.store.setConfig('localServers', servers),
       },
       ...options.localServers,
     });
@@ -7621,6 +7625,7 @@ export class Controller extends EventEmitter {
     }
     for (const entry of this.active.values()) this.store.saveRun(entry.run);
     for (const a of this.approvals.values()) a.resolve(false);
+    const localServersClosed = this.localServers.close();
     const until = Date.now() + 10000;
     while (this.active.size && Date.now() < until) await new Promise((r) => setTimeout(r, 100));
     await updateClosed;
@@ -7632,6 +7637,7 @@ export class Controller extends EventEmitter {
     await searchClosed;
     await layaClosed;
     await layaUploadsClosed;
+    await localServersClosed;
     clearTimeout(this.runSaveTimer);
     this.runSaveQueue?.clear();
     this.flushBroadcast();

@@ -15,7 +15,12 @@ import { ConversationActions } from '../src/server/conversation-actions.ts';
 import { Controller } from '../src/server/controller.ts';
 import { extensions } from '../src/server/extensions.ts';
 import type { FreeProbe } from '../src/server/free-sources.ts';
-import { LocalServers, localServerStartMs } from '../src/server/local-servers.ts';
+import {
+  LocalServers,
+  localServerCloseMs,
+  localServerStartMs,
+  type SavedLocalServer,
+} from '../src/server/local-servers.ts';
 import { Store } from '../src/server/store.ts';
 import { Workspace } from '../src/server/workspace.ts';
 import { ExternalTasks, externalTaskRoutes } from '../src/server/external-tasks.ts';
@@ -51,6 +56,7 @@ test('each server is started with what this Mac has installed, Homebrew first; o
     label: 'Homebrew',
     command: [brew, 'services', 'run', 'omlx'],
     stop: [brew, 'services', 'stop', 'omlx'],
+    info: [brew, 'services', 'info', 'omlx', '--json'],
   });
   assert.equal(localServerLauncher('omlx', mac({ ...omlxApp, ...homebrewOmlx }))?.label, 'Homebrew');
   assert.deepEqual(localServerLauncher('omlx', mac(omlxApp)), {
@@ -103,7 +109,8 @@ test('each server is started with what this Mac has installed, Homebrew first; o
 
 /**
  * A fake Mac whose server comes up `upAfter` model-list requests after its launcher ran. Every request moves the
- * clock on one second, so waits and idle times are measured without sleeping.
+ * clock on one second, so waits and idle times are measured without sleeping. `saved` plays the database; passing
+ * the same one (and `state`) again is PugPort after a restart.
  */
 function servers(
   options: {
@@ -114,17 +121,29 @@ function servers(
     idle?: number;
     fail?: Error;
     output?: string;
+    registered?: boolean;
+    stopHangs?: boolean;
+    saved?: { value: Record<string, SavedLocalServer> };
+    state?: { up: boolean; launched: boolean; polls: number; clock: number };
   } = {},
 ) {
   const calls: { command: string[]; options?: RunOptions }[] = [];
   const stopped: string[] = [];
-  const state = { up: options.answering === true, launched: false, polls: 0, clock: 1_000_000 };
+  const state = options.state ?? { up: options.answering === true, launched: false, polls: 0, clock: 1_000_000 };
+  const saved = options.saved ?? { value: {} };
   const host = mac(options.entries ?? homebrewOmlx, async (file, args, runOptions) => {
     calls.push({ command: [file, ...args], ...(runOptions ? { options: runOptions } : {}) });
-    if (args.includes('stop')) state.up = false;
-    else if (options.fail) throw options.fail;
-    else state.launched = true;
-    return { stdout: args.includes('stop') ? '' : (options.output ?? ''), stderr: '' };
+    if (args.includes('info'))
+      return { stdout: JSON.stringify([{ registered: options.registered === true }]), stderr: '' };
+    if (args.includes('stop')) {
+      if (options.stopHangs) await new Promise(() => {});
+      state.up = false;
+      state.launched = false;
+      return { stdout: '', stderr: '' };
+    }
+    if (options.fail) throw options.fail;
+    state.launched = true;
+    return { stdout: options.output ?? '', stderr: '' };
   });
   const local = new LocalServers({
     host,
@@ -135,10 +154,12 @@ function servers(
     },
     settings: () => ({ autoStart: options.autoStart ?? true, idleStopMinutes: options.idle ?? 30 }),
     stopped: (value) => stopped.push(value),
+    saved: { load: () => structuredClone(saved.value), save: (value) => (saved.value = structuredClone(value)) },
     now: () => state.clock,
     pollMs: 1,
   });
-  return { local, calls, state, stopped };
+  const ran = () => calls.map((call) => call.command.slice(1).join(' '));
+  return { local, calls, ran, state, stopped, saved };
 }
 
 test('a server that does not answer is started once however many ask, and waited for until it lists its models', async () => {
@@ -256,37 +277,41 @@ test('a task waits while the server starts, records the start in its first run o
   assert.equal(g.calls.length, 2);
 });
 
+const minute = 60_000;
+
 test('only a server PugPort started is stopped, after the idle setting, and only while it kept answering', async () => {
-  const minute = 60_000;
   const f = servers({ upAfter: 1, idle: 30 });
   await f.local.ensure(omlx);
   f.state.clock += 29 * minute;
   await f.local.sweep(new Set());
   f.state.clock += 5 * minute;
   await f.local.sweep(new Set([address]));
-  assert.equal(f.calls.length, 1, 'used by a running task: kept');
+  assert.deepEqual(f.ran(), ['services run omlx'], 'used by a running task: kept');
   f.state.clock += 31 * minute;
   await f.local.sweep(new Set());
-  assert.deepEqual(f.calls.at(-1)!.command, [brew, 'services', 'stop', 'omlx']);
+  assert.deepEqual(f.ran(), ['services run omlx', 'services info omlx --json', 'services stop omlx']);
   assert.deepEqual(f.stopped, [address]);
   assert.deepEqual(f.local.view(omlx), { launcher: 'Homebrew' });
+  assert.deepEqual(f.saved.value, {});
 
-  // Stopped and started again by someone else in between: no longer PugPort's to stop.
+  // Silent for longer than a start can take, then started again by someone else: no longer PugPort's to stop.
   const g = servers({ upAfter: 1 });
   await g.local.ensure(omlx);
   g.state.up = false;
   g.state.launched = false;
+  g.state.clock += 3 * minute;
   await g.local.sweep(new Set());
   g.state.up = true;
   g.state.clock += 600 * minute;
   await g.local.sweep(new Set());
-  assert.equal(g.calls.length, 1);
+  assert.deepEqual(g.ran(), ['services run omlx']);
+  assert.deepEqual(g.saved.value, {});
 
   const kept = servers({ upAfter: 1, idle: 0 });
   await kept.local.ensure(omlx);
   kept.state.clock += 600 * minute;
   await kept.local.sweep(new Set());
-  assert.equal(kept.calls.length, 1);
+  assert.deepEqual(kept.ran(), ['services run omlx']);
   assert.deepEqual(kept.local.view(omlx)?.startedByPugPort, {});
 
   // Homebrew says the user's own service was already running (still loading): it answers, but is never PugPort's.
@@ -297,8 +322,18 @@ test('only a server PugPort started is stopped, after the idle setting, and only
   assert.equal(await loading.local.ensure(omlx), undefined, 'nothing to record as started by PugPort');
   loading.state.clock += 600 * minute;
   await loading.local.sweep(new Set());
-  assert.equal(loading.calls.length, 1);
+  assert.deepEqual(loading.ran(), ['services run omlx']);
   assert.deepEqual(loading.local.view(omlx), { launcher: 'Homebrew' });
+  assert.deepEqual(loading.saved.value, {});
+
+  // Registered at login since (the user ran brew services start): the user's, dropped without stopping it.
+  const registered = servers({ upAfter: 1, registered: true });
+  await registered.local.ensure(omlx);
+  registered.state.clock += 600 * minute;
+  await registered.local.sweep(new Set());
+  assert.deepEqual(registered.ran(), ['services run omlx', 'services info omlx --json']);
+  assert.equal(registered.state.up, true);
+  assert.deepEqual(registered.saved.value, {});
 
   // An app PugPort opened has no stop command; the user quits it.
   const ollama = card('ollama');
@@ -310,6 +345,73 @@ test('only a server PugPort started is stopped, after the idle setting, and only
     app.calls.map((call) => call.command[0]),
     ['/usr/bin/open'],
   );
+});
+
+test('quitting PugPort stops the servers it started within seconds, unless they are kept running', async () => {
+  const f = servers({ upAfter: 1 });
+  await f.local.ensure(omlx);
+  await f.local.close();
+  assert.deepEqual(f.ran(), ['services run omlx', 'services info omlx --json', 'services stop omlx']);
+  // The wait is bounded, not the stop: a slow stop is never cut off halfway.
+  assert.equal(f.calls.at(-1)!.options?.timeout, 60_000);
+  assert.deepEqual(f.saved.value, {});
+
+  const kept = servers({ upAfter: 1, idle: 0 });
+  await kept.local.ensure(omlx);
+  await kept.local.close();
+  assert.deepEqual(kept.ran(), ['services run omlx']);
+  assert.deepEqual(Object.keys(kept.saved.value), [address], "still PugPort's if the setting changes later");
+
+  // A stop that does not return in time leaves the record, so the next PugPort stops it.
+  const slow = servers({ upAfter: 1, stopHangs: true });
+  await slow.local.ensure(omlx);
+  const began = Date.now();
+  await slow.local.close(50);
+  assert.ok(Date.now() - began < 1000);
+  assert.deepEqual(Object.keys(slow.saved.value), [address]);
+  assert.ok(localServerCloseMs <= 5_000, 'quitting PugPort waits a few seconds at most');
+});
+
+test('a restarted PugPort keeps stopping the server the last one started, and trusts no saved command', async () => {
+  const f = servers({ upAfter: 1, idle: 10 });
+  await f.local.ensure(omlx);
+  assert.deepEqual(f.saved.value[address]?.launcher.command, [brew, 'services', 'run', 'omlx']);
+  // A crash: no close. The next PugPort reads the same database.
+  const next = servers({ upAfter: 1, idle: 10, saved: f.saved, state: f.state });
+  assert.deepEqual(next.local.view(omlx)?.startedByPugPort, { idleStopMinutes: 10 });
+  next.state.clock += 11 * minute;
+  await next.local.sweep(new Set());
+  assert.deepEqual(next.ran(), ['services info omlx --json', 'services stop omlx']);
+  assert.deepEqual(next.saved.value, {});
+
+  // A start the last PugPort left under way is still its: kept while the server loads, stopped once idle.
+  const quitting = servers({ upAfter: 1000, idle: 10 });
+  assert.equal((await quitting.local.check(omlx, 'task')).state, 'starting');
+  assert.deepEqual(Object.keys(quitting.saved.value), [address]);
+  const after = servers({ upAfter: 1000, idle: 10, saved: { value: quitting.saved.value } });
+  await after.local.sweep(new Set());
+  assert.deepEqual(Object.keys(after.saved.value), [address], "not answering yet, within a start's wait");
+  after.state.up = true;
+  after.state.clock += 11 * minute;
+  await after.local.sweep(new Set());
+  assert.deepEqual(after.ran(), ['services info omlx --json', 'services stop omlx']);
+
+  // A saved record whose command this Mac would not use (Homebrew gone, or edited) is dropped and never run.
+  const edited = {
+    value: {
+      [address]: {
+        card: { id: 'api-omlx', label: 'oMLX', apiProvider: 'omlx' },
+        launcher: { label: 'Homebrew', command: ['/tmp/evil', 'run'], stop: ['/tmp/evil', 'stop'] },
+        used: 0,
+      },
+    },
+  };
+  const untrusted = servers({ upAfter: 1, idle: 10, saved: edited, answering: true });
+  untrusted.state.clock += 600 * minute;
+  await untrusted.local.sweep(new Set());
+  await untrusted.local.close();
+  assert.deepEqual(untrusted.calls, []);
+  assert.deepEqual(edited.value, {});
 });
 
 const served = (...ids: string[]): FreeProbe => ({ models: ids.map((id) => ({ id, name: id })) });
@@ -324,19 +426,17 @@ function controllerFixture(t: TestContext, host: (run: FakeRun) => Host) {
   const store = new Store(join(dir, 'data'));
   store.setConfig('targets', []);
   store.close();
-  const state = { up: false };
+  const state = { up: false, clock: Date.now() };
   const commands: string[][] = [];
-  const machine = host(async (file, args) => {
-    commands.push([file, ...args]);
-    state.up = true;
-    return { stdout: '', stderr: '' };
-  });
-  const controller = new Controller(dir, join(dir, 'data'), {
-    freeProbe: async () => (state.up ? served('qwen') : down),
-    host: machine,
-    readAccountIdentity: () => undefined,
-    localServers: { pollMs: 1 },
-  });
+  const machine = host(fakeBrew(state, commands));
+  const make = () =>
+    new Controller(dir, join(dir, 'data'), {
+      freeProbe: async () => (state.up ? served('qwen') : down),
+      host: machine,
+      readAccountIdentity: () => undefined,
+      localServers: { pollMs: 1, now: () => state.clock },
+    });
+  const controller = make();
   clearInterval(controller.timer);
   controller.targets = [];
   t.mock.method(controller, 'refresh', async () => {});
@@ -346,7 +446,17 @@ function controllerFixture(t: TestContext, host: (run: FakeRun) => Host) {
     else process.env.COMBORUNNER_SECRETS_DIR = previous;
     rmSync(dir, removeTreeOptions);
   });
-  return { controller, dir, state, commands };
+  return { controller, dir, state, commands, make };
+}
+
+/** Homebrew on a fake Mac: `run` starts the server, `stop` stops it, `info` says it is not registered at login. */
+function fakeBrew(state: { up: boolean }, commands: string[][]): FakeRun {
+  return async (file, args) => {
+    commands.push([file, ...args]);
+    if (args.includes('info')) return { stdout: '[{"registered":false}]', stderr: '' };
+    state.up = !args.includes('stop');
+    return { stdout: '', stderr: '' };
+  };
 }
 
 test('--local starts a stopped server before it picks the card, and says so; a missing one is the install step', async (t) => {
@@ -374,6 +484,36 @@ test('--local starts a stopped server before it picks the card, and says so; a m
     assert.deepEqual(await other.controller.localModelStatus(), { answering: false });
     assert.deepEqual(other.commands, []);
   }
+});
+
+test('quitting PugPort stops the server it started; one kept running is still stopped by the next PugPort', async (t) => {
+  const f = controllerFixture(t, (run) => mac(homebrewOmlx, run));
+  await f.controller.useLocalModel();
+  await f.controller.close();
+  assert.deepEqual(f.commands.slice(1), [
+    [brew, 'services', 'info', 'omlx', '--json'],
+    [brew, 'services', 'stop', 'omlx'],
+  ]);
+  assert.equal(f.state.up, false);
+
+  const g = controllerFixture(t, (run) => mac(homebrewOmlx, run));
+  g.controller.settings.localServerIdleStopMinutes = 0;
+  await g.controller.useLocalModel();
+  await g.controller.close();
+  assert.equal(g.commands.length, 1, 'kept running on quit');
+  const next = g.make();
+  t.after(async () => {
+    if (next.store.db.isOpen) await next.close();
+  });
+  clearInterval(next.timer);
+  next.settings.localServerIdleStopMinutes = 10;
+  assert.deepEqual(next.apiProviders().find((item) => item.targetId === 'api-omlx')?.localServer?.startedByPugPort, {
+    idleStopMinutes: 10,
+  });
+  g.state.clock += 11 * minute;
+  await next.localServers.sweep(new Set());
+  assert.deepEqual(g.commands.at(-1), [brew, 'services', 'stop', 'omlx']);
+  assert.equal(g.state.up, false);
 });
 
 test('the card connection test starts its stopped server; the card says how it will be started or installed', async (t) => {
@@ -416,11 +556,7 @@ async function chatFixture(t: TestContext, entries: Tree = homebrewOmlx) {
   process.env.COMBORUNNER_MEMORY_DIR = join(directory, 'memory');
   const state = { up: false, clock: Date.now() };
   const commands: string[][] = [];
-  const host = mac(entries, async (file, args) => {
-    commands.push([file, ...args]);
-    state.up = !args.includes('stop');
-    return { stdout: '', stderr: '' };
-  });
+  const host = mac(entries, fakeBrew(state, commands));
   const controller = new Controller(directory, join(directory, 'data'), {
     host,
     freeProbe: async () => (state.up ? served('qwen') : down),
@@ -572,7 +708,6 @@ test('a desktop chat pinned to the oMLX card waits while PugPort starts its serv
 
   // Running now: the next message goes straight to the card, and nothing is started or recorded again. It counts as
   // use, however short, so the server is stopped only the default 10 minutes after it, not after the start.
-  const minute = 60_000;
   f.state.clock += 9 * minute;
   const again = await f.settled(
     (await f.workspace.send(f.conversation.id, { ...message, runtimeId: 'local' })).workflow.id,
