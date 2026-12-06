@@ -231,7 +231,7 @@ test('Mac packages keep only the licence and manifest of packages Vite compiles 
 test('interface-only packages are imported by the interface alone and no runtime dependency needs them', () => {
   const root = join(import.meta.dirname, '..');
   const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
-  const names = UI_BUNDLED_PACKAGES.map((name) => name.replace(/[/.-]/g, '\\$&')).join('|');
+  const names = UI_BUNDLED_PACKAGES.map((name) => name.replace(/[\\^$.*+?()[\]{}|/-]/g, '\\$&')).join('|');
   const specifier = new RegExp(`(['"\`])(?:${names})(?:/[^'"\`]*)?\\1`);
   const sources = (directory: string): string[] =>
     readdirSync(directory, { withFileTypes: true }).flatMap((entry) =>

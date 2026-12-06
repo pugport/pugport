@@ -1,7 +1,7 @@
 import { listenForFetch } from './helpers/fetch-port.ts';
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
-import { mkdtemp, mkdir, readFile, realpath, rm, writeFile, symlink } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, rm, writeFile, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createServer } from 'node:http';
@@ -197,9 +197,6 @@ test('a Mac package without the versioned baseline copy serves the baseline from
     enabled: true,
   });
   assert.equal(f.releases.active()?.directory, f.releases.legacyDirectory);
-  assert.equal(
-    f.releases.asset('baseline', 'assets/main.js'),
-    await realpath(join(f.releases.legacyDirectory, 'assets/main.js')),
-  );
+  assert.equal(await readFile(f.releases.asset('baseline', 'assets/main.js')!, 'utf8'), "window.release = 'baseline'");
   assert.equal(f.releases.release('older-build'), undefined);
 });
