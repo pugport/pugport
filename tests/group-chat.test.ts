@@ -606,3 +606,34 @@ test('continuing a stopped group message asks again only the members that had no
     'it sees the reply that came in before the stop',
   );
 });
+
+test('switching straight between Group chat, Navigator and Hybrid leaves the old mode before entering the new one', async (t) => {
+  const f = fixture(t);
+  t.mock.method(f.controller, 'hybridAvailable', () => true);
+  t.mock.method(f.controller, 'hybridRouteCheck', () => ({}));
+  t.mock.method(f.workspace, 'setConversationMemory', async () => undefined);
+  const chat = await f.workspace.createGeneralConversation('Synthetic chat');
+  const collaboration = () => f.workspace.requireConversation(chat.id).collaborationEnabled;
+  const before = collaboration();
+  assert.notEqual(before, true);
+
+  f.actions.setWorkMode(chat.id, 'navigator');
+  f.actions.setWorkMode(chat.id, 'group');
+  assert.equal(collaboration(), true, 'Navigator to Group chat');
+  f.actions.setWorkMode(chat.id, 'navigator');
+  assert.equal(collaboration(), true, 'Group chat to Navigator');
+  f.actions.setWorkMode(chat.id, null);
+  assert.equal(collaboration(), before);
+
+  f.actions.setWorkMode(chat.id, 'group');
+  f.actions.setWorkMode(chat.id, 'hybrid');
+  const hybrid = f.workspace.requireConversation(chat.id);
+  assert.equal(hybrid.workMode, 'hybrid');
+  assert.equal(hybrid.collaborationEnabled, before, 'Group chat to Hybrid restores collaboration');
+  assert.equal(hybrid.groupRestore, undefined);
+  assert.equal(hybrid.memory, 'off');
+  f.actions.setWorkMode(chat.id, 'group');
+  assert.equal(collaboration(), true, 'Hybrid to Group chat');
+  f.actions.setWorkMode(chat.id, null);
+  assert.equal(collaboration(), before);
+});

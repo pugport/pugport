@@ -128,15 +128,9 @@ export class ConversationActions {
       if (!this.workspace.controller.hybridAvailable()) throw new Error('混合模式只在 macOS 上可用。');
       this.hybridPair(value.hybridRoute);
     }
-    // Group chat members are sub-tasks, so an everyday chat opens collaboration (its family limits) while in it.
-    if (mode === 'group' && value.workMode !== 'group') {
-      if (chatScope && value.incognito) throw new Error('隐身对话不能使用群聊模式。');
-      if (chatScope) {
-        value.groupRestore =
-          value.collaborationEnabled !== undefined ? { collaborationEnabled: value.collaborationEnabled } : {};
-        value.collaborationEnabled = true;
-      }
-    } else if (mode !== 'group' && value.workMode === 'group') {
+    const enteringGroup = mode === 'group' && value.workMode !== 'group';
+    if (enteringGroup && chatScope && value.incognito) throw new Error('隐身对话不能使用群聊模式。');
+    if (mode !== 'group' && value.workMode === 'group') {
       const restore = value.groupRestore;
       if (restore) {
         if (restore.collaborationEnabled === undefined) delete value.collaborationEnabled;
@@ -160,6 +154,13 @@ export class ConversationActions {
       if (restore.collaborationEnabled === undefined) delete value.collaborationEnabled;
       else value.collaborationEnabled = restore.collaborationEnabled;
       delete value.navigatorRestore;
+    }
+    // Group chat members are sub-tasks, so an everyday chat opens collaboration (its family limits) while in it.
+    // After Navigator's restore, so a direct switch from Navigator saves the chat's own setting.
+    if (enteringGroup && chatScope) {
+      value.groupRestore =
+        value.collaborationEnabled !== undefined ? { collaborationEnabled: value.collaborationEnabled } : {};
+      value.collaborationEnabled = true;
     }
     if (mode) value.workMode = mode;
     else delete value.workMode;
