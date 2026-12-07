@@ -429,19 +429,24 @@ function controllerFixture(t: TestContext, host: (run: FakeRun) => Host) {
   const state = { up: false, clock: Date.now() };
   const commands: string[][] = [];
   const machine = host(fakeBrew(state, commands));
-  const make = () =>
-    new Controller(dir, join(dir, 'data'), {
+  // Every PugPort made here, a restarted one included, is closed before its folder goes: Windows keeps open files.
+  const made: Controller[] = [];
+  const make = () => {
+    const created = new Controller(dir, join(dir, 'data'), {
       freeProbe: async () => (state.up ? served('qwen') : down),
       host: machine,
       readAccountIdentity: () => undefined,
       localServers: { pollMs: 1, now: () => state.clock },
     });
+    made.push(created);
+    return created;
+  };
   const controller = make();
   clearInterval(controller.timer);
   controller.targets = [];
   t.mock.method(controller, 'refresh', async () => {});
   t.after(async () => {
-    if (controller.store.db.isOpen) await controller.close();
+    for (const item of made) if (item.store.db.isOpen) await item.close();
     if (previous === undefined) delete process.env.COMBORUNNER_SECRETS_DIR;
     else process.env.COMBORUNNER_SECRETS_DIR = previous;
     rmSync(dir, removeTreeOptions);
@@ -502,10 +507,8 @@ test('quitting PugPort stops the server it started; one kept running is still st
   await g.controller.close();
   assert.equal(g.commands.length, 1, 'kept running on quit');
   const next = g.make();
-  t.after(async () => {
-    if (next.store.db.isOpen) await next.close();
-  });
   clearInterval(next.timer);
+  t.mock.method(next, 'refresh', async () => {});
   next.settings.localServerIdleStopMinutes = 10;
   assert.deepEqual(next.apiProviders().find((item) => item.targetId === 'api-omlx')?.localServer?.startedByPugPort, {
     idleStopMinutes: 10,
