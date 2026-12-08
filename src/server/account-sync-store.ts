@@ -18,6 +18,8 @@ import { projectSyncIdentity } from './account-sync-project.ts';
 import { mapApiRouting } from '../shared/account-sync-routing.ts';
 import { messageProvenanceHash, encryptRecord, decryptRecord, type EncryptedBody } from './account-sync-crypto.ts';
 
+/** An interrupted "also clear this computer's account data": the account and the backups still to delete. */
+export type AccountClearing = { account: string; backups: string[]; startedAt: string };
 export type LocalChange = SyncPayload & { kind: string; id: string; generation: number; changedAt: number };
 export type SyncBase = SyncPayload & { seq: number; deviceId: string };
 type PendingRow = Omit<LocalChange, 'value' | 'deleted'> & { value: string; deleted: number };
@@ -219,12 +221,14 @@ export class SyncStore {
         if (stableJson(payload) !== stableJson(this.basePayload(row.kind, row.id)))
           this.enqueue(row.kind, row.id, payload);
       }
+      // A project merged into another is gone here but not deleted: an older version elsewhere may still use it.
       for (const row of this.db
         .prepare(
           `SELECT b.kind,b.id,b.payload FROM sync_base b
         LEFT JOIN workspace_records r ON r.kind=b.kind AND r.id=b.id
         WHERE b.kind<>'settings' AND r.id IS NULL AND COALESCE(json_extract(b.payload,'$.deleted'),0)=0
-        AND (b.kind<>'human-message' OR NOT EXISTS(SELECT 1 FROM sync_human_markers m WHERE m.id=b.id))`,
+        AND (b.kind<>'human-message' OR NOT EXISTS(SELECT 1 FROM sync_human_markers m WHERE m.id=b.id))
+        AND (b.kind<>'project' OR NOT EXISTS(SELECT 1 FROM sync_alias a WHERE a.kind=b.kind AND a.id=b.id))`,
         )
         .all() as {
         kind: string;
@@ -395,7 +399,8 @@ export class SyncStore {
     if (!this.exists()) return [];
     const result: LocalChange[] = [];
     for (const raw of this.db
-      .prepare('SELECT *,changed_at AS changedAt FROM sync_outbox ORDER BY generation')
+      // Deletions first: they are small and free cloud space for everything queued behind them.
+      .prepare('SELECT *,changed_at AS changedAt FROM sync_outbox ORDER BY deleted DESC, generation')
       .iterate()) {
       const row = this.cleanPending(raw as unknown as PendingRow);
       if (row && include(row)) result.push(row);
@@ -444,6 +449,60 @@ export class SyncStore {
         .run(row.kind, row.id, row.generation);
     }
     return row;
+  }
+  /**
+   * Sign-out that clears this computer's account data, step one: the computer forgets the account, so signing in again
+   * starts as on a new computer and nothing deleted afterwards can reach the cloud as a deletion. In the same
+   * transaction it records what is still to delete (the `account-clear` marker, with the pre-sync backups whose rows
+   * this removes), so a quit before the rest finishes is resumed at the next launch, before any sign-in.
+   */
+  forgetAccount(account: string) {
+    this.dispose();
+    const tables = this.exists();
+    if (tables) this.migrate();
+    this.workspace.transaction(() => {
+      const backups = tables
+        ? (this.db.prepare('SELECT path FROM sync_backups WHERE account=?').all(account) as { path: string }[]).map(
+            (row) => row.path,
+          )
+        : [];
+      if (tables) {
+        if (this.state()?.account === account)
+          this.db.exec(
+            "DELETE FROM sync_state; DELETE FROM workspace_records WHERE kind IN ('server-node','api-provider','remote-server'); DELETE FROM sync_outbox; DELETE FROM sync_base; DELETE FROM sync_alias; DELETE FROM sync_retained; DELETE FROM sync_human_markers;",
+          );
+        this.db.prepare('DELETE FROM sync_backups WHERE account=?').run(account);
+      }
+      this.db.prepare("DELETE FROM workspace_records WHERE kind='account-sync-cloud' AND id=?").run(account);
+      this.db
+        .prepare(
+          "DELETE FROM workspace_records WHERE kind='account-sync-files' AND id='manifest' AND json_extract(value,'$.account')=?",
+        )
+        .run(account);
+      const marker: AccountClearing = { account, backups, startedAt: new Date().toISOString() };
+      this.workspace.save('account-clear', 'pending', '', marker);
+    });
+  }
+  /** What a sign-out that clears this computer's account data has still to delete, if one was interrupted. */
+  clearing(): AccountClearing | undefined {
+    return this.workspace.get<AccountClearing>('account-clear', 'pending');
+  }
+  finishClearing() {
+    this.workspace.deleteRecord('account-clear', 'pending');
+  }
+  /**
+   * Changes to what clearing deletes (chats, API cards, server nodes) that the cloud does not have yet: queued while
+   * offline, refused as too large, or waiting while the cloud is full. Deletions are left out: the cloud copy stays.
+   */
+  unuploaded(): number {
+    if (!this.exists()) return 0;
+    return (
+      this.db
+        .prepare(
+          "SELECT COUNT(*) AS n FROM sync_outbox WHERE deleted=0 AND kind IN ('conversation','message','human-message','api-provider','server-node')",
+        )
+        .get() as { n: number }
+    ).n;
   }
   /** Reset after confirmed cloud deletion or a changed cloud generation, never from an empty records pull. */
   resetAfterCloudDeletion() {
@@ -535,6 +594,15 @@ export class SyncStore {
     return row
       ? { ...this.readPayload(kind, row.payload as string), seq: row.seq as number, deviceId: row.device_id as string }
       : undefined;
+  }
+  baseSeq(kind: string, id: string): number | undefined {
+    return this.db.prepare('SELECT seq FROM sync_base WHERE kind=? AND id=?').get(kind, id)?.seq as number | undefined;
+  }
+  /** Queued changes other than deletions. */
+  waitingUploads(): number {
+    return this.exists()
+      ? (this.db.prepare('SELECT COUNT(*) AS n FROM sync_outbox WHERE deleted=0').get()!.n as number)
+      : 0;
   }
   /** The cloud has no row for this base; the next push uploads the queued change as new. */
   dropBase(kind: string, id: string) {

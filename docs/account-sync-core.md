@@ -46,7 +46,12 @@ signed-in session.
   deleted the cloud): shows the merge summary (chats, folders, projects and memories on both sides). No union starts
   until explicit confirmation. Account changes additionally require `allowAccountChange: true`. Until it is
   confirmed, the main window shows a notice and a "Merge pending" status in the sidebar, both opening
-  the merge section.
+  the merge section. On an account change the merge section also lists the API cards (with their keys), remote
+  servers and server nodes (with their access credentials) that the previous account brought to this computer
+  (`merge.leaving`): the merge removes them from this computer rather than carrying them into the next account,
+  unless the owner ticks "keep them", which sends `keepAccountItems: true` and uploads them to the new account.
+  That choice takes effect only once the new account is active, so a switch that fails to start (for example
+  because the backup failed) still recognises them, and a retry without "keep them" still removes them.
 - After a successful enable, the workspace record `account-sync-cloud` stores `{ generation }` for this user.
 
 Every push carries the generation, and the server checks it under the same account lock as cloud deletion.
@@ -108,6 +113,34 @@ Device metadata contains only Codex, Claude, Grok and Cursor provider names. It 
 the other-device list and missing-login checklist. No CLI credentials enter sync. Sign-out stops scheduling and clears
 in-memory secrets; Electron removes the stored refresh token and uses local-scope logout.
 
+**Also clear this account's data on this computer** is a privacy option on sign-out, off by default: an explicit tick
+in Settings → Account, then a confirmation that lists what goes. It needs the current sign-in's id and
+`confirmed: true`, is refused while a task runs or when this computer never synced the account, and needs no network.
+
+Before the confirmation, `clear-preview` counts what would be lost for good: changes to chats, API cards or server
+nodes still in the outbox (made offline, refused as too large, waiting while the cloud is full), attachment and
+generated image files (bytes never sync) and imported history (never syncs). The dialog names the last two; any
+unuploaded change needs a second confirmation ("clear anyway, N not uploaded will be lost"), and the server refuses
+(`UNUPLOADED_CHANGES`) unless `acceptUnuploaded` covers the current count.
+
+The order is what keeps the cloud safe:
+
+1. In one transaction, the computer forgets the account (`sync_state`, base, outbox, aliases, retained rows, mirrors,
+   the files manifest and the cloud generation record) and writes an `account-clear` marker listing the pre-sync
+   backups. If this fails, nothing is deleted and the next sign-in simply resumes.
+2. Then: API cards that carry a key, with the key (keyless cards such as local model servers stay); enrolled server
+   nodes from `devices.json` with their tokens and access keys, their `server-access/` key folders, and Slack or GitHub
+   hosting that pointed at them (personal pairs and `remote-servers.json` stay); the backups; the account's chats and
+   their copies through the recycle-bin purge (incognito chats never sync and stay; chats in a removed project, with
+   their own worktree, or busy stay and are counted).
+3. The marker goes. A quit before that is finished at the next launch, before any sign-in can prepare sync.
+
+So a later sign-in starts as on a new computer and cannot upload these deletions; the cloud copies are untouched.
+Projects, folders, project memory, personal instructions and remote server names stay. Steps of 2 that fail are
+named on the signed-out page; what they left merges back on the next sign-in. Signing out does not revoke tunnel keys
+on a server: remove the key there to stop this computer reaching it. A sign-in that expired
+(`SESSION_EXPIRED`, also after a restart) shows "Sync stopped: sign in again" in the main window.
+
 After UI confirmation, cloud deletion drains active sync writes, calls `delete_my_cloud_data()` (plain records, their
 Vault secrets, legacy records, devices, the legacy key and the account row) and keeps local chats. An interrupted
 confirmed deletion keeps a per-user local intent and retries the idempotent RPC with backoff, including after that user
@@ -160,24 +193,43 @@ startup AccountService disables old sync triggers until a fresh session enables 
 does not change sync state. Reactivation compares only rows changed since the disabled mark and detects deleted rows
 with a SQL anti-join.
 
-The scheduler waits about three seconds after writes stop, batches at most 100 records, holds active assistant
-replies, and polls every 60 seconds (five minutes when inactive). `setActive(true)` requests a foreground pull.
-`syncNow()` serializes a manual flush and contains errors. Retry delays double from one second to five minutes.
-Quota and oversized-record errors retain the row and allow incoming changes to continue. `stop()` cancels scheduling
-and clears the engine's in-memory seal key; it keeps local data and the queue.
+The scheduler waits about three seconds after writes stop, holds active assistant replies, and polls every 60
+seconds (five minutes when inactive). `setActive(true)` requests a foreground pull. `syncNow()` serializes a manual
+flush and contains errors. Retry delays double from one second to five minutes. Deletions upload before other
+changes. A push carries at most 100 records and about 1 MiB; a pull page at most 200 records and about 2 MiB, sized
+from the records it just received. A request that runs out of time (`TIMEOUT`, reported apart from `OFFLINE`) halves
+the next push or page, down to one record. A dead VPN, a captive portal or a sleeping computer also times out, so after
+four requests in a row go through, the limit doubles again, up to the default.
 
-Only the shared settings allowlist syncs. Projects preserve local paths/trust/MCP choices on download. Git matching
-reads the literal origin URL from local Git config, without executing Git, includes or helpers; missing origins keep
-projects separate. Chat-scope projects and normalized folder names merge automatically. Purged conversations enter
-the receiving device's recycle bin. Their messages and provenance remain recoverable; re-enabling sync does not upload
-retained purge data again. Local title history is stored as `sync-title-history`. Conflict notices use the existing
-`systemNotice` message structure and remain local.
+A record the server refuses for good (`RECORD_TOO_LARGE`, `SECRET_IN_BODY`, `INVALID_SECRET`, `SECRET_LIMIT`) stays
+queued but waits until it changes on this computer (`SECRET_LIMIT` also after a deletion reaches the cloud); it does not fail the cycle or slow the next pulls. While the
+cloud answers `QUOTA_EXCEEDED`, only deletions go up, until one is accepted or pulled, or 30 minutes pass.
+`problems()` reports both, and Settings → Account names the chat each held record belongs to and the reason. A
+cloud version written by this computer whose answer was lost becomes the base of the newer queued change instead of
+being merged against it. Only a body this computer sent in this session counts: a computer set up from a copy of
+another's data folder has the same device id, and its changes are still merged. `stop()` cancels scheduling and
+clears the engine's in-memory seal key; it keeps local data and the queue.
+
+Only the shared settings allowlist syncs. Without a common base (a first sync, or after the cloud was reset) the
+cloud's value wins for every field both sides have, and fields only this computer has are kept. Projects preserve
+local paths/trust/MCP choices on download. Git matching reads the literal origin URL from local Git config, without
+executing Git, includes or helpers; missing origins keep projects separate. A repository is its host and path in
+lower case, without protocol, port, user or `.git`, and project names are not compared. Duplicates that older
+versions created fold into the lowest id once per session, before the first pull; two projects that both have a
+folder on this computer stay apart. A removed project takes no part, so it can neither remove the live one nor come
+back with it. Once folded, an update to the folded id from a computer that still has it as its own project (two clones,
+or an older version) never changes whether the kept project is removed. Chat-scope projects and normalized folder
+names merge automatically. Purged conversations enter the receiving device's recycle bin. A recycled conversation
+comes back only for a message dated after the deletion that also reached the cloud after the conversation's current
+version, so a computer with a fast clock cannot undo a deletion. Messages and provenance remain recoverable;
+re-enabling sync does not upload retained purge data again. Local title history is stored as `sync-title-history`.
+Conflict notices use the existing `systemNotice` message structure and remain local.
 
 ## Verification boundary
 
 Tests use synthetic SQLite databases, an in-memory remote (`MemorySyncRemote`, with a Vault stand-in, generations and
 a simulated legacy copy) and injected fetch responses. No real accounts or network are required. SQL gets static
 RLS/grant checks; actual PostgreSQL migration, RLS, Vault and concurrency behavior still needs a disposable Supabase
-branch before `0008` is applied. Records above the 512 KiB limit stay queued with `RECORD_TOO_LARGE`. Attachment bytes
+branch before `0008` is applied. Records above the 512 KiB limit stay queued and held with `RECORD_TOO_LARGE`. Attachment bytes
 and Storage remain deferred. Actual Google/Supabase login, OS keyrings, multi-device deployment and light/dark desktop
 appearance still require acceptance on the intended systems.

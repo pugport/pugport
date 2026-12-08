@@ -1,18 +1,22 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { Cloud, CloudOff, RefreshCw, AlertCircle, CheckCircle2, Clock } from 'lucide-react';
-import type { AccountView } from '../shared/account-ui';
+import type { AccountCleared, AccountClearPreview, AccountItems, AccountView } from '../shared/account-ui';
 import type { AppState } from '../shared/types';
 import type { Api, Notice } from './Workspace';
 import { SettingsGroup, SettingsRow } from './SettingsRow';
 import { CliConnectionAction } from './Executors';
 import { confirmDialog } from './confirm-dialog';
-import { currentLocale, withNames } from './i18n';
+import { currentLocale, translateInterfaceText, withNames } from './i18n';
 
 export type AccountAction = <T = AccountView>(name: string, body?: unknown) => Promise<T>;
 const dismissedKey = 'pugport-account-welcome-dismissed';
 const supportedProviders: Record<string, string> = { codex: 'Codex', claude: 'Claude', grok: 'Grok', cursor: 'Cursor' };
 const errors: Record<string, string> = {
   ACCOUNT_SESSION_CHANGED: '账号已更改，请重新确认。',
+  TASKS_RUNNING: '有任务正在运行。先停止它们，再退出并清除。',
+  NO_ACCOUNT_DATA_HERE: '这台电脑还没有和这个账号同步，没有可清除的账号数据。',
+  CLEAR_CONFIRMATION_REQUIRED: '清除前需要确认。',
+  UNUPLOADED_CHANGES: '刚才又有改动没上传。请再点一次「退出并清除」，看看现在会丢失多少。',
   SESSION_EXPIRED: '登录已过期，请重新登录。',
   REFRESH_REJECTED: '登录已过期，请重新登录。',
   UPGRADE_FAILED: '云端数据升级没有完成，会自动重试。',
@@ -23,6 +27,107 @@ const errors: Record<string, string> = {
   STATE_MISMATCH: '登录验证失败，请重试。',
 };
 const errorText = (code: string) => errors[code] ?? '操作未完成，请重试。';
+const syncErrors: Record<string, string> = {
+  TIMEOUT: '网络太慢，正在分成更小的批次重试',
+  AUTH_REQUIRED: '登录需要刷新，正在重试',
+  SYNC_SERVER_FILE_INVALID: '远程服务器列表文件格式不对，修好后会继续同步',
+  INVALID_RESPONSE: '收到无法识别的云端数据，会自动重试',
+  INVALID_RECORD: '收到无法识别的云端数据，会自动重试',
+  CLIENT_UPGRADE_REQUIRED: '需要更新 PugPort 才能继续同步',
+  CLOUD_DATA_RESET: '云端数据已在另一台电脑上删除，正在重新准备',
+  ACCOUNT_CHANGE_REQUIRES_CONSENT: '这台电脑曾同步到另一个账号，等待确认合并',
+  KEY_REQUIRED: '这台电脑的本地密钥不可用',
+};
+/** Why sync stopped, by the cloud's or the engine's error code. */
+function syncErrorText(code: string) {
+  if (syncErrors[code]) return syncErrors[code];
+  if (/^HTTP_5\d\d$/.test(code)) return '云端服务暂时不可用，会自动重试';
+  return withNames('同步出错（{0}）', [code]);
+}
+const heldReasons: Record<string, string> = {
+  RECORD_TOO_LARGE: '超过 512 KiB，云端放不下。改短后会自动重试。',
+  SECRET_IN_BODY: '含有不能放进云端的密钥字段。',
+  INVALID_SECRET: '含有不能放进云端的密钥字段。',
+  SECRET_LIMIT: '云端保存的密钥已达上限（500 个）。',
+};
+const heldKinds: Record<string, string> = {
+  message: '一条消息',
+  'human-message': '一条消息',
+  conversation: '一个对话',
+  project: '一个项目',
+  memory: '一份项目记忆',
+  'conversation-folder': '一个文件夹',
+  'api-provider': '一张 API 卡片',
+  'server-node': '一台服务器节点',
+  'remote-server': '一个远程服务器',
+  settings: '偏好设置',
+};
+function heldTitle({ kind, title }: { kind: string; title?: string }) {
+  if (!title) return heldKinds[kind] ?? kind;
+  if (kind === 'message' || kind === 'human-message') return withNames('对话「{0}」里的一条消息', [title]);
+  if (kind === 'conversation') return withNames('对话「{0}」', [title]);
+  if (kind === 'memory') return withNames('项目「{0}」的记忆', [title]);
+  if (kind === 'project') return withNames('项目「{0}」', [title]);
+  return withNames('文件夹「{0}」', [title]);
+}
+/** Exactly what "also clear this computer's account data" removes; the confirmation lists it before anything goes. */
+const clearedItems = [
+  '这个账号的对话和它们的附件（隐身对话不同步，会保留）',
+  '带 Key 的 API 卡片和它们的 Key',
+  '已登记的服务器节点：devices.json 里的令牌和访问凭据，以及 server-access 文件夹里的密钥文件（「Slack 由哪台运行」「GitHub 维护由哪台运行」选的是它们时也会清空）',
+  '这个账号第一次同步前留下的本机备份',
+];
+const clearSteps: Record<string, string> = {
+  keys: 'API 卡片或服务器凭据',
+  sync: '同步记录',
+  backups: '同步前的备份',
+  chats: '对话',
+};
+function ClearedNotice({ cleared }: { cleared: AccountCleared }) {
+  if (cleared.failed.includes('sync'))
+    return (
+      <div className="account-cleared" role="status">
+        <p className="inline-error">清除没有开始：没能让这台电脑忘掉这个账号的同步记录，所以什么都没有删除。</p>
+      </div>
+    );
+  return (
+    <div className="account-cleared" role="status" data-names>
+      <p>
+        {withNames('已从这台电脑清除这个账号的 {0} 个对话、{1} 张 API 卡片、{2} 台服务器节点和 {3} 个同步前的备份。', [
+          String(cleared.chats),
+          String(cleared.apiCards),
+          String(cleared.nodes),
+          String(cleared.backups),
+        ])}
+      </p>
+      {cleared.chatsLeft > 0 && (
+        <p>
+          {withNames('还有 {0} 个对话没有删除：它们在已移除的项目里、带自己的工作副本，或当时正在运行。', [
+            String(cleared.chatsLeft),
+          ])}
+        </p>
+      )}
+      {cleared.failed.length > 0 && (
+        <p className="inline-error">
+          {withNames('这些没能清除：{0}。可以重新登录这个账号，再退出并清除一次。', [
+            cleared.failed.map((step) => translateInterfaceText(clearSteps[step] ?? step)).join('、'),
+          ])}
+        </p>
+      )}
+    </div>
+  );
+}
+const expiredErrors = ['SESSION_EXPIRED', 'REFRESH_REJECTED'];
+/** Signed out because the sign-in expired, not by choice: sync has stopped until the owner signs in again. */
+export const accountSignInExpired = (view?: AccountView) =>
+  !!view?.configured && view.auth.phase === 'signed-out' && expiredErrors.includes(view.auth.error ?? '');
+function leavingItems(items?: AccountItems) {
+  return [
+    items?.apiCards ? `${items.apiCards} 张 API 卡片和它们的密钥` : '',
+    items?.servers ? `${items.servers} 个远程服务器` : '',
+    items?.nodes ? `${items.nodes} 台已登记的服务器节点和它们的访问凭据` : '',
+  ].filter(Boolean);
+}
 const dateText = (value?: string) => (value ? new Date(value).toLocaleString(currentLocale()) : '尚未同步');
 type SyncTone = 'ok' | 'busy' | 'wait' | 'error';
 /** One plain status for the whole account: setup steps first, then the engine. */
@@ -36,7 +141,7 @@ function syncState(view: AccountView, merging: boolean): { tone: SyncTone; text:
   if (view.sync === 'off') return { tone: 'wait', text: '等待设置' };
   if (view.sync === 'syncing') return { tone: 'busy', text: view.lastSyncedAt ? '正在同步…' : '正在进行第一次同步…' };
   if (view.sync === 'offline') return { tone: 'error', text: '离线，联网后自动继续' };
-  return { tone: 'error', text: '同步出错' };
+  return { tone: 'error', text: syncErrorText(view.sync.slice(7)) };
 }
 const syncIcons = { ok: CheckCircle2, busy: RefreshCw, wait: Clock, error: AlertCircle };
 function SyncStateText({ view, merging }: { view: AccountView; merging: boolean }) {
@@ -95,20 +200,45 @@ export function accountMergeWaiting(view?: AccountView) {
   return !!view?.configured && view.auth.phase === 'signed-in' && view.setup === 'merge' && !!view.merge;
 }
 export function AccountSyncPill({ view, onOpen }: { view?: AccountView; onOpen: () => void }) {
+  if (accountSignInExpired(view))
+    return (
+      <button className="account-sync-pill error" onClick={onOpen} title="打开账号设置">
+        <AlertCircle size={13} />
+        <span>同步已停：请重新登录</span>
+      </button>
+    );
   const waiting = accountMergeWaiting(view);
-  if (!view?.configured || view.auth.phase !== 'signed-in' || (!waiting && ['off', 'idle'].includes(view.sync)))
+  const partial = view?.sync === 'idle' && (!!view.held?.length || !!view.cloudFull);
+  if (
+    !view?.configured ||
+    view.auth.phase !== 'signed-in' ||
+    (!waiting && !partial && ['off', 'idle'].includes(view.sync))
+  )
     return null;
   const syncing = !waiting && view.sync === 'syncing';
   const offline = !waiting && view.sync === 'offline';
-  const Icon = waiting ? Clock : syncing ? RefreshCw : offline ? CloudOff : AlertCircle;
+  const failed = !waiting && !partial && view.sync.startsWith('error: ');
+  const Icon = waiting || partial ? Clock : syncing ? RefreshCw : offline ? CloudOff : AlertCircle;
   return (
     <button
-      className={`account-sync-pill ${waiting ? 'wait' : syncing ? 'syncing' : offline ? 'offline' : 'error'}`}
+      className={`account-sync-pill ${waiting || partial ? 'wait' : syncing ? 'syncing' : offline ? 'offline' : 'error'}`}
       onClick={onOpen}
-      title="打开账号设置"
+      title={failed ? syncErrorText(view.sync.slice(7)) : '打开账号设置'}
     >
       <Icon size={13} className={syncing ? 'spinning' : undefined} />
-      <span>{waiting ? '待合并' : syncing ? '正在同步' : offline ? '离线' : '同步出错'}</span>
+      <span>
+        {waiting
+          ? '待合并'
+          : partial
+            ? '部分内容未同步'
+            : syncing
+              ? '正在同步'
+              : offline
+                ? '离线'
+                : view.sync === 'error: TIMEOUT'
+                  ? '网络太慢'
+                  : '同步出错'}
+      </span>
     </button>
   );
 }
@@ -170,6 +300,8 @@ export function AccountSettings({
 }) {
   const [error, setError] = useState('');
   const [merging, setMerging] = useState(false);
+  const [keepItems, setKeepItems] = useState(false);
+  const [clearLocal, setClearLocal] = useState(false);
   const mounted = useRef(true);
   const generation = useRef(0);
   useEffect(() => {
@@ -182,6 +314,7 @@ export function AccountSettings({
   useEffect(() => {
     ++generation.current;
     setError('');
+    setClearLocal(false);
   }, [view?.auth.phase, view?.auth.email, view?.sessionId, view?.setup]);
   if (!view?.configured) return null;
   const perform = async (name: string, body?: unknown) => {
@@ -217,15 +350,69 @@ export function AccountSettings({
     )
       await perform('delete-cloud', { confirmed: true });
   };
+  const signOut = async () => {
+    if (!clearLocal) return perform('sign-out');
+    const current = generation.current;
+    setError('');
+    let preview: AccountClearPreview;
+    try {
+      preview = await action<AccountClearPreview>('clear-preview');
+    } catch (failure) {
+      if (mounted.current) setError(errorText(failure instanceof Error ? failure.message : ''));
+      return;
+    }
+    const live = () => mounted.current && current === generation.current;
+    if (!live()) return;
+    const gone = [
+      preview.files ? withNames('其中 {0} 个附件和生成的图片会彻底删除', [String(preview.files)]) : '',
+      preview.imported ? withNames('其中 {0} 条导入的历史会彻底删除', [String(preview.imported)]) : '',
+    ].filter(Boolean);
+    if (
+      !(await confirmDialog({
+        title: '退出登录并清除本机账号数据？',
+        summary:
+          '下面这些会从这台电脑删除，不能撤销。云端已有的对话、API 卡片和服务器节点，用这个账号再登录会重新下载；附件和生成的图片的文件、导入的历史不同步，删除后找不回。',
+        points: [...clearedItems, ...gone],
+        action: '退出并清除',
+        tone: 'danger',
+      })) ||
+      !live()
+    )
+      return;
+    if (
+      preview.unuploaded > 0 &&
+      (!(await confirmDialog({
+        title: withNames('还有 {0} 条改动没有上传', [String(preview.unuploaded)]),
+        summary:
+          '这些对话、API 卡片或服务器节点的改动还没到云端：离线时做的、太大被拒的，或云端已满时排队的。清除后找不回。可以先等同步完成再退出。',
+        action: withNames('仍然清除，{0} 条未上传的会丢失', [String(preview.unuploaded)]),
+        tone: 'danger',
+      })) ||
+        !live())
+    )
+      return;
+    await perform('sign-out', {
+      clearLocalData: true,
+      confirmed: true,
+      ...(preview.unuploaded ? { acceptUnuploaded: preview.unuploaded } : {}),
+    });
+  };
+  const leaving = view.merge?.accountChange ? leavingItems(view.merge.leaving) : [];
   const merge = async () => {
     if (!view.merge) return;
     const changed = view.merge.accountChange;
+    const keep = changed && keepItems && leaving.length > 0;
     const current = generation.current;
     if (
       changed &&
       !(await confirmDialog({
         title: '合并到另一个账号？',
-        summary: '这台电脑曾同步到另一个账号。只有确认后，本地数据才会合并到当前账号。',
+        summary: !leaving.length
+          ? '这台电脑曾同步到另一个账号。只有确认后，本地数据才会合并到当前账号。'
+          : keep
+            ? '对话、文件夹、项目和记忆会合并到当前账号。下面这些会保留，并上传到当前账号：'
+            : '对话、文件夹、项目和记忆会合并到当前账号。下面这些属于上一个账号，会从这台电脑移除：',
+        points: leaving,
         action: '确认合并',
         tone: 'danger',
       }))
@@ -234,7 +421,7 @@ export function AccountSettings({
     if (!mounted.current || current !== generation.current) return;
     setMerging(true);
     try {
-      await perform('merge', { confirmed: true, allowAccountChange: changed });
+      await perform('merge', { confirmed: true, allowAccountChange: changed, keepAccountItems: keep });
     } finally {
       if (mounted.current) setMerging(false);
     }
@@ -248,6 +435,7 @@ export function AccountSettings({
       )}
       {view.auth.memoryOnly && <p className="quiet-text">系统密钥库不可用。关闭应用后需要重新登录。</p>}
       <SettingsGroup>
+        {view.auth.phase === 'signed-out' && view.cleared && <ClearedNotice cleared={view.cleared} />}
         {view.auth.phase === 'signed-out' ? (
           <SettingsRow
             title="PugPort 账号"
@@ -261,8 +449,37 @@ export function AccountSettings({
             <SettingsRow
               title={<span translate="no">{view.auth.email}</span>}
               description="对话和偏好设置自动同步。"
-              control={button('sign-out', '退出登录')}
+              control={
+                <button
+                  type="button"
+                  className="button secondary"
+                  data-account-action="sign-out"
+                  disabled={busy}
+                  onClick={() => void signOut()}
+                >
+                  {clearLocal ? '退出并清除' : '退出登录'}
+                </button>
+              }
             />
+            {view.setup === 'ready' && (
+              <SettingsRow
+                title="同时清除本机账号数据"
+                description="隐私选项，默认关闭。退出登录时，从这台电脑删除这个账号的对话、带 Key 的 API 卡片、服务器节点的令牌和访问凭据，以及同步前的本机备份；「Slack 由哪台运行」「GitHub 维护由哪台运行」选的是被删除的节点时也会清空。项目、文件夹、项目记忆、个人指令、remote-servers.json 里的服务器名和没有 Key 的卡片会保留。适合交还或共用的电脑。退出登录不会撤销服务器上的隧道密钥：要让这台电脑再也连不上某台服务器，请在那台服务器上删除它的密钥。"
+                control={
+                  <span className="switch">
+                    <input
+                      type="checkbox"
+                      aria-label="同时清除本机账号数据"
+                      data-account-clear-local
+                      checked={clearLocal}
+                      disabled={busy}
+                      onChange={(event) => setClearLocal(event.target.checked)}
+                    />
+                    <span />
+                  </span>
+                }
+              />
+            )}
             <SettingsRow title="同步状态" status={<SyncStateText view={view} merging={merging} />} />
             <SettingsRow
               title="上次同步"
@@ -272,6 +489,23 @@ export function AccountSettings({
           </>
         )}
       </SettingsGroup>
+      {view.auth.phase === 'signed-in' && (!!view.held?.length || !!view.cloudFull) && (
+        <SettingsGroup title="没有同步的内容" description="其余内容照常同步。下面这些改动之后会自动重试。">
+          {!!view.cloudFull && (
+            <SettingsRow
+              title="云端空间已满"
+              description={`${view.cloudFull} 项改动等待上传。删除一些对话可以腾出空间，删除会先上传。`}
+            />
+          )}
+          {view.held?.map((record, index) => (
+            <SettingsRow
+              key={index}
+              title={<span translate={record.title ? 'no' : undefined}>{heldTitle(record)}</span>}
+              description={heldReasons[record.code] ?? syncErrorText(record.code)}
+            />
+          ))}
+        </SettingsGroup>
+      )}
       {view.auth.phase === 'signed-in' && (
         <>
           {view.setup === 'loading' && (
@@ -333,6 +567,26 @@ export function AccountSettings({
               </table>
               {view.merge.accountChange && (
                 <p className="inline-warning">这台电脑曾同步到另一个账号。请确认是否合并本地数据。</p>
+              )}
+              {!!leaving.length && (
+                <div className="account-leaving">
+                  <p>下面这些属于上一个账号。合并后会从这台电脑移除，不会带进当前账号：</p>
+                  <ul>
+                    {leaving.map((item) => (
+                      <li key={item}>{item}</li>
+                    ))}
+                  </ul>
+                  <label>
+                    <input
+                      type="checkbox"
+                      data-account-keep-items
+                      checked={keepItems}
+                      disabled={busy || merging}
+                      onChange={(event) => setKeepItems(event.target.checked)}
+                    />
+                    保留它们，并同步到当前账号
+                  </label>
+                </div>
               )}
               <button className="button primary" data-account-merge disabled={busy} onClick={() => void merge()}>
                 {merging ? (

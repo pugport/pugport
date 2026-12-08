@@ -1065,6 +1065,19 @@ export class Workspace {
       },
     }));
   }
+  /**
+   * Sign-out with "also clear this computer's account data": every chat that syncs (incognito chats never do) and
+   * its copies leave this computer, as when emptying the recycle bin. `left` counts the chats that stay: in a removed
+   * project, with their own worktree, or busy.
+   */
+  async clearAccountChats(): Promise<{ deleted: number; left: number }> {
+    const synced = (item: Conversation) => !item.incognito && !item.sideChat;
+    const result = await this.conversationPurge.purgeAll(synced);
+    const left = this.store
+      .list<Conversation>('conversation', undefined, Number.MAX_SAFE_INTEGER)
+      .filter(synced).length;
+    return { deleted: result.deleted, left };
+  }
   conversationHistory() {
     return {
       archived: this.store.archivedConversations().length,

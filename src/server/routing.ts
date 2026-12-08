@@ -24,7 +24,7 @@ import {
   parseCursorModel,
 } from '../shared/model-family.ts';
 import { supportsImageInput } from '../shared/image-input.ts';
-import { pinnedImageInputUnavailable } from '../shared/image-errors.ts';
+import { pinnedImageInputUnavailable, pinnedModelImageInputUnavailable } from '../shared/image-errors.ts';
 import { checkedSubscriptionCli } from '../shared/runtime-readiness.ts';
 import {
   automaticEffort,
@@ -1816,7 +1816,14 @@ function routeOnce(
     // An API card can hold text-only and vision models side by side; images go only to a model that reads them.
     const models = images ? allowedModels.filter((model) => model.imageInput !== false) : allowedModels;
     if (allowedModels.length && !models.length) {
-      reject('模型不支持图片输入', 'unavailable', undefined, true);
+      // The user's own pick stands, as when the whole card reads no images: say which model it was.
+      const picked = input.model ? allowedModels.find((model) => model.id === input.model) : undefined;
+      reject(
+        picked ? `模型 ${picked.label} ${pinnedModelImageInputUnavailable}` : '模型不支持图片输入',
+        'unavailable',
+        undefined,
+        true,
+      );
       continue;
     }
     // A pinned executor's automatic model still follows routing; map effort only after that choice.

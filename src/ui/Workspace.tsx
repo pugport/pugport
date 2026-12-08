@@ -260,7 +260,7 @@ import { renderMarkdown } from './markdown';
 import { ReplyPaths, useProjectPaths, type ReplyPathOpener } from './ReplyPaths';
 import { ChipSelect } from './ChipSelect';
 import { cursorModelPoolLabel } from '../shared/cursor-models';
-import { newModelTitle } from './model-options';
+import { newModelTitle, readsImagesTitle } from './model-options';
 import { availableCoreTargets, runtimeIdentity, unavailableRuntimeLabel } from './core-runtime';
 import { webSearchCommand } from '../shared/web-search';
 import {
@@ -568,6 +568,8 @@ export function WorkspaceExecutionFields({
   );
   const pickedLocalModel = localModels.find((item) => sameLocalModel(item, { runtimeId: selection, model }));
   const groupOf = (target: RuntimeTarget) => (localCards.has(target.id) ? 'local' : executorGroup(target.provider));
+  // A model on this computer says whether it reads the pictures dragged in; a cloud card's catalog is not shown here.
+  const local = choice.chosenRuntime?.local === true;
   return (
     <>
       <ChipSelect
@@ -584,8 +586,8 @@ export function WorkspaceExecutionFields({
         }
         disabled={disabled}
         onChange={(value) => {
-          const local = readLocalModelValue(value);
-          if (local) onSelection(local.runtimeId, local.model);
+          const picked = readLocalModelValue(value);
+          if (picked) onSelection(picked.runtimeId, picked.model);
           else onSelection(value);
         }}
         groupMemory="executor"
@@ -664,9 +666,10 @@ export function WorkspaceExecutionFields({
                     key={item.id}
                     value={item.id}
                     data-discovered={item.discovered}
-                    title={item.discovered ? newModelTitle : undefined}
+                    data-reads-images={(local && item.imageInput) || undefined}
+                    title={item.discovered ? newModelTitle : local && item.imageInput ? readsImagesTitle : undefined}
                   >
-                    {item.label}
+                    {local && item.imageInput ? `${item.label} · 能看图` : item.label}
                     {item.quotaPool ? ` · ${cursorModelPoolLabel(item.quotaPool)}` : ''}
                   </option>
                 ))}

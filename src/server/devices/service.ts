@@ -880,7 +880,7 @@ export class Devices {
   }
 
   /** Removes key files of devices this computer no longer has (another computer's sync can remove them). */
-  private pruneAccessFiles(): Promise<void> {
+  pruneAccessFiles(): Promise<void> {
     return this.options.managedKeys?.prune(this.store.current().devices.map((d) => d.id)) ?? Promise.resolve();
   }
 
