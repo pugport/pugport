@@ -7971,10 +7971,13 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
           old.input.automaticExecutors ??
           this.store.get<Conversation>('conversation', old.conversationId)?.routing?.automaticExecutors,
         automaticExecutorSelection: old.input.automaticExecutorSelection ?? automaticallyRouted(old),
+        continuationRunId: last.id,
+        continuationContext: { tokens: last.context?.tokens, endedAt: last.endedAt },
       });
       return { provider: undefined, ...pinned };
-    } catch {
-      return {};
+    } catch (error) {
+      // The card is still settling the run that just ended: it stays the pick, and the task waits a moment for it.
+      return error instanceof RouteUnavailableError && error.sessionWait ? { provider: undefined, ...pinned } : {};
     }
   }
   private findWorkflowSuccessor(old: Workflow): Workflow | undefined {

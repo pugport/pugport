@@ -402,3 +402,23 @@ test('a card picked while an automatic task runs holds from then on: its failure
     after.map((call) => call.target.id).join(),
   );
 });
+
+test('continuing an automatic task right after it ends keeps its card while that card settles its quota', async (t) => {
+  const f = await fixture(t);
+  // The quota reading after the run is held, as on a slow machine, so the card is still settling that run.
+  let release = () => {};
+  const reading = new Promise<void>((resolve) => (release = resolve));
+  t.mock.method(f.controller, 'refresh', () => reading);
+  t.after(() => release());
+  f.behavior(async () => ({ output: 'Synthetic finished.', nativeSessionId: 'synthetic-session' }));
+  const automatic = { runtimeId: undefined, provider: undefined, model: undefined, effort: undefined };
+  const sent = await f.workspace.send(f.conversation.id, { ...base, ...automatic, allowExecutorFallback: true });
+  await f.workspace.tickQueue();
+  await until(() => f.flow(sent.workflow.id).status === 'completed', 'first turn finished');
+  const ranOn = f.calls[0]!.target.id;
+  assert.ok(f.controller['routeCapacity']().settlingPools.size > 0, 'the card is still settling');
+  const next = await f.workspace.continue(sent.workflow.id, 'Go on.');
+  assert.equal(next.workflow.input.runtimeId, ranOn);
+  assert.equal(next.workflow.replyRouting, 'auto');
+  release();
+});
