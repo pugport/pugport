@@ -33,6 +33,7 @@ export type UploadEntry = {
 };
 export type Manifest = { version: string; url: string; sha256: string; size: number; releasedAt: string };
 export function parseArgs(argv: string[]): ReleaseOptions;
+export function checkUploadSigning(options: ReleaseOptions, signing: { mode: string }): void;
 export function archiveName(version: string, arch: string): string;
 export function archiveArgs(app: string, archive: string): string[];
 export function objectKey(arch: string, file: string): string;

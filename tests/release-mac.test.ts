@@ -22,6 +22,7 @@ import {
   archiveName,
   bumpInventoryVersion,
   checkRelease,
+  checkUploadSigning,
   entitlementsFor,
   gatekeeperAccepts,
   loadSigningKey,
@@ -365,4 +366,12 @@ test('the updater reads what the upload plan publishes, and a release mid-upload
     if (entry.role === 'manifest')
       assert.deepEqual(seen, ['mac/arm64/latest.json', `mac/arm64/${signatureFile(manifest)}`]);
   }
+});
+
+test('only a Developer ID build can be uploaded, because the app installs nothing else', () => {
+  const options = parseArgs(['--upload']);
+  assert.throws(() => checkUploadSigning(options, macSigning({})), /Developer ID/);
+  checkUploadSigning(options, { mode: 'developer-id' });
+  checkUploadSigning(parseArgs([]), macSigning({}));
+  checkUploadSigning(parseArgs(['--rehearsal']), macSigning({}));
 });

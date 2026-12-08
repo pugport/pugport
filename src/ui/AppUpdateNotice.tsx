@@ -295,6 +295,12 @@ export function AppUpdateNotice({
         </a>
         <span aria-hidden="true"> · </span>
         {notesLink(update.version)}
+        {/* After a failed install the user may try once more; nothing retries on its own. */}
+        {typeof mac === 'object' && status?.phase === 'error' && status.installable && (
+          <button type="button" className="button tiny" onClick={() => void mac.bridge.download().catch(() => {})}>
+            重试
+          </button>
+        )}
         {dismiss}
       </div>
     );

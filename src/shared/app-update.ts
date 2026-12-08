@@ -13,6 +13,17 @@ MCowBQYDK2VwAyEA53vN/yibIS0yQmsymAP97Hwc+l8LVIupeCTAZx0eP9g=
 `;
 /** The bundle name inside every update archive. */
 export const MAC_UPDATE_APP_NAME = 'PugPort.app';
+/** The Apple Developer ID team that signs PugPort releases. */
+export const MAC_UPDATE_TEAM_ID = '5WYA8DGB7J';
+/**
+ * What `codesign` must find on a one-click update, in its own requirement language: PugPort's bundle identifier,
+ * signed with a Developer ID certificate from Apple (the two OIDs mark the Developer ID intermediate and leaf), issued
+ * to PugPort's team. It is the designated requirement of a released PugPort.app.
+ */
+export const MAC_UPDATE_REQUIREMENT =
+  'identifier "com.pugport.desktop" and anchor apple generic' +
+  ' and certificate 1[field.1.2.840.113635.100.6.2.6] and certificate leaf[field.1.2.840.113635.100.6.1.13]' +
+  ` and certificate leaf[subject.OU] = "${MAC_UPDATE_TEAM_ID}"`;
 
 export type MacUpdateManifest = { version: string; url: string; sha256: string; size: number; releasedAt: string };
 

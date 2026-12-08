@@ -355,7 +355,7 @@ test('a Mac failure shows even for a closed version, closes with its own button,
   harness.unmount();
 });
 
-test('a failed install offers that version only as a download, and a newer release one-click again', async () => {
+test('a failed install offers the download link and a retry, and a newer release one-click again', async () => {
   const mac = macDesktop({ installable: true, phase: 'error', version: '0.0.41', error: 'install' });
   const harness = uiHarness(await uiBundle('src/ui/AppUpdateNotice.tsx'), {
     window: { comboRunnerDesktop: mac.bridge },
@@ -371,6 +371,10 @@ test('a failed install offers that version only as a download, and a newer relea
     findNode(tree, (n) => n.type === 'button' && text(n) === '升级'),
     undefined,
   );
+  // The user may try once more; that is the only way the same version is fetched again.
+  findNode(tree, (n) => n.type === 'button' && text(n) === '重试')!.props.onClick();
+  assert.deepEqual(mac.actions, ['download']);
+  mac.actions.length = 0;
   let pill = harness.render('AppUpdatePill', { update: failed });
   assert.equal(pill.type, 'a');
   assert.equal(pill.props.href, failed.url);
@@ -382,4 +386,17 @@ test('a failed install offers that version only as a download, and a newer relea
   pill = harness.render('AppUpdatePill', { update: newer });
   assert.equal(pill.type, 'button');
   harness.unmount();
+  // Where the app cannot be replaced in place at all, only the link is offered.
+  const fixed = macDesktop({ installable: false, phase: 'error', error: 'install' });
+  const other = uiHarness(await uiBundle('src/ui/AppUpdateNotice.tsx'), {
+    window: { comboRunnerDesktop: fixed.bridge },
+    localStorage: { getItem: () => null, setItem: () => {} },
+  });
+  other.render('AppUpdateNotice', { update: failed });
+  await nextTurn();
+  assert.equal(
+    findNode(other.render('AppUpdateNotice', { update: failed }), (n) => n.type === 'button' && text(n) === '重试'),
+    undefined,
+  );
+  other.unmount();
 });

@@ -38,6 +38,15 @@ export function macSigning(env = process.env) {
   return { mode: 'developer-id', identity, notaryProfile };
 }
 
+/**
+ * The in-app updater installs only PugPort's Developer ID build (MAC_UPDATE_REQUIREMENT in src/shared/app-update.ts),
+ * so an ad-hoc build may be built and tested but never published to the feed: every Mac would refuse it.
+ */
+export function checkUploadSigning(options, signing) {
+  if (options.upload && signing.mode !== 'developer-id')
+    throw new Error('--upload needs Developer ID signing: the app refuses one-click updates signed any other way.');
+}
+
 /** Chromium's Renderer, GPU and Plugin helpers keep @electron/osx-sign's own entitlements. */
 export function entitlementsFor(file, entitlements = join(root, ENTITLEMENTS)) {
   return /PugPort Helper \((?:Renderer|GPU|Plugin)\)\.app/.test(file) ? {} : { entitlements };
@@ -348,6 +357,7 @@ async function main() {
   const keyPath = process.env.PUGPORT_UPDATE_SIGNING_KEY || DEFAULT_KEY_PATH;
   const privateKey = loadSigningKey(keyPath);
   const signing = macSigning();
+  checkUploadSigning(options, signing);
   if (signing.mode === 'developer-id') checkDeveloperId(signing);
   else console.warn('No Developer ID configured: this build is ad-hoc signed and macOS blocks its first launch.');
   sh('npm', ['run', 'typecheck']);

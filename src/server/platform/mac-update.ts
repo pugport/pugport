@@ -5,6 +5,7 @@ import {
   isNewerVersion,
   MAC_UPDATE_APP_NAME,
   MAC_UPDATE_PUBLIC_KEY,
+  MAC_UPDATE_REQUIREMENT,
   MAC_UPDATE_ROOT,
   type MacUpdateError,
   type MacUpdateManifest,
@@ -122,11 +123,18 @@ export function verifyMacManifest(
   return { version, url, sha256, size, releasedAt };
 }
 
+type ManifestOptions = { currentVersion: string; fetch?: typeof fetch; signal?: AbortSignal; publicKey?: string };
+
 /** Reads and verifies `latest.json` and its signature for this Mac's architecture. */
-export async function fetchMacManifest(
+export async function fetchMacManifest(feed: MacUpdateFeed, options: ManifestOptions): Promise<MacUpdateManifest> {
+  return (await fetchSignedMacManifest(feed, options)).manifest;
+}
+
+/** The verified manifest with the exact bytes and signature it was verified from, so they can be checked again. */
+export async function fetchSignedMacManifest(
   feed: MacUpdateFeed,
-  options: { currentVersion: string; fetch?: typeof fetch; signal?: AbortSignal; publicKey?: string },
-): Promise<MacUpdateManifest> {
+  options: ManifestOptions,
+): Promise<{ manifest: MacUpdateManifest; body: Buffer; signature: string }> {
   const base = `${feed.root}/mac/${feed.arch}/`;
   const get = async (name: string, max: number, optional = false): Promise<Buffer | undefined> => {
     let response: Response;
@@ -154,14 +162,16 @@ export async function fetchMacManifest(
   // `latest.json.sig` serves a manifest published before those copies existed.
   const body = (await get('latest.json', MANIFEST_MAX_BYTES))!;
   const hash = createHash('sha256').update(body).digest('hex');
-  const signature =
+  const signature = (
     (await get(`signatures/${hash}.sig`, SIGNATURE_MAX_BYTES, true)) ??
-    (await get('latest.json.sig', SIGNATURE_MAX_BYTES))!;
-  return verifyMacManifest(body, signature.toString('utf8'), {
+    (await get('latest.json.sig', SIGNATURE_MAX_BYTES))!
+  ).toString('utf8');
+  const manifest = verifyMacManifest(body, signature, {
     feed,
     currentVersion: options.currentVersion,
     publicKey: options.publicKey,
   });
+  return { manifest, body, signature };
 }
 
 /** A write refused for lack of room says so; any other disk error is an unfinished download. */
@@ -170,14 +180,48 @@ function diskFailure(error: unknown) {
   return new MacUpdateFailure(code === 'ENOSPC' || code === 'EDQUOT' ? 'space' : 'download', code ?? 'write');
 }
 
-/** Free bytes for this user on the volume holding `path`, or undefined when the system cannot tell. */
-export function freeBytes(path: string, host: Host = currentHost()): number | undefined {
+/**
+ * macOS's "available for important usage" figure for the volume holding `argv[0]`: the free space plus what the
+ * system frees on demand (purgeable caches, local snapshots), as Finder shows it. Prints nothing when it cannot tell.
+ */
+const IMPORTANT_USAGE_SCRIPT = `function run(argv) {
+  ObjC.import('Foundation');
+  const value = Ref();
+  const url = $.NSURL.fileURLWithPath(argv[0]);
+  return url.getResourceValueForKeyError(value, $.NSURLVolumeAvailableCapacityForImportantUsageKey, null)
+    ? String(value[0].js)
+    : '';
+}`;
+
+/**
+ * Bytes this user can write on the volume holding `path`, or undefined when the system cannot tell. The plain free
+ * count leaves out purgeable space, which macOS releases for a write like an update, so the larger figure counts.
+ */
+export async function freeBytes(path: string, host: Host = currentHost()): Promise<number | undefined> {
+  let free: number | undefined;
   try {
     const stats = host.fs.statfsSync(path);
-    return Number(stats.bavail) * Number(stats.bsize);
+    free = Number(stats.bavail) * Number(stats.bsize);
   } catch {
-    return undefined;
+    /* Not a path the system can measure. */
   }
+  try {
+    const { stdout } = await host.run('/usr/bin/osascript', ['-l', 'JavaScript', '-e', IMPORTANT_USAGE_SCRIPT, path], {
+      timeout: 10_000,
+    });
+    const important = stdout.trim() ? Number(stdout.trim()) : NaN;
+    if (Number.isSafeInteger(important) && important >= 0) return Math.max(important, free ?? 0);
+  } catch {
+    /* Without the figure, the plain free count decides. */
+  }
+  return free;
+}
+
+/** SHA-256 of a file, read as a stream. */
+export async function fileSha256(path: string, host: Host = currentHost()): Promise<string> {
+  const hash = createHash('sha256');
+  for await (const chunk of host.fs.createReadStream(path)) hash.update(chunk);
+  return hash.digest('hex');
 }
 
 /**
@@ -247,13 +291,15 @@ export async function downloadMacUpdate(
 
 /**
  * Unpacks with `ditto -x -k` into an empty `directory`, then requires exactly `PugPort.app`, the manifest's version
- * in its Info.plist, and a passing `codesign --verify --deep --strict`. Returns the app's path.
+ * in its Info.plist, and a passing `codesign --verify --deep --strict` against PugPort's Developer ID requirement.
+ * Returns the app's path.
  */
 export async function unpackMacUpdate(
   zip: string,
   directory: string,
   version: string,
   host: Host = currentHost(),
+  requirement: string | false = MAC_UPDATE_REQUIREMENT,
 ): Promise<string> {
   const timeout = 5 * 60_000;
   try {
@@ -264,15 +310,21 @@ export async function unpackMacUpdate(
   const entries = host.fs.readdirSync(directory);
   if (entries.length !== 1 || entries[0] !== MAC_UPDATE_APP_NAME) throw new MacUpdateFailure('package', 'name');
   const app = host.path.join(directory, MAC_UPDATE_APP_NAME);
-  await verifyMacBundle(app, version, host);
+  await verifyMacBundle(app, version, host, requirement);
   return app;
 }
 
 /**
- * The checks an unpacked update passes again before it is used: a real bundle, the expected version in its
- * Info.plist, and a passing `codesign --verify --deep --strict`.
+ * The bundle checks: a real bundle, the expected version in its Info.plist, and a passing
+ * `codesign --verify --deep --strict` that also tests `requirement` (PugPort's identifier, Developer ID and team), so a
+ * validly signed app from anyone else is refused. Only tests of unsigned fixtures pass `false`.
  */
-export async function verifyMacBundle(app: string, version: string, host: Host = currentHost()): Promise<void> {
+export async function verifyMacBundle(
+  app: string,
+  version: string,
+  host: Host = currentHost(),
+  requirement: string | false = MAC_UPDATE_REQUIREMENT,
+): Promise<void> {
   const timeout = 5 * 60_000;
   if (!host.fs.lstatSync(app, { throwIfNoEntry: false })?.isDirectory())
     throw new MacUpdateFailure('package', 'not a bundle');
@@ -293,7 +345,8 @@ export async function verifyMacBundle(app: string, version: string, host: Host =
   }
   if (bundleVersion !== version) throw new MacUpdateFailure('package', 'version');
   try {
-    await host.run('/usr/bin/codesign', ['--verify', '--deep', '--strict', app], { timeout });
+    const test = requirement ? ['-R', `=${requirement}`] : [];
+    await host.run('/usr/bin/codesign', ['--verify', '--deep', '--strict', ...test, app], { timeout });
   } catch {
     throw new MacUpdateFailure('package', 'codesign');
   }

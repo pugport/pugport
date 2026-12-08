@@ -11,15 +11,22 @@ import { currentHost, type Host } from '../src/server/platform/host.ts';
 import {
   downloadMacUpdate,
   fetchMacManifest,
+  freeBytes,
   macInstallArgs,
   macInstallTarget,
   macUpdateFeed,
   MacUpdateFailure,
   unpackMacUpdate,
+  verifyMacBundle,
   verifyMacManifest,
   type MacInstallJob,
 } from '../src/server/platform/mac-update.ts';
-import { MAC_UPDATE_ROOT, isNewerVersion, type MacUpdateManifest } from '../src/shared/app-update.ts';
+import {
+  MAC_UPDATE_REQUIREMENT,
+  MAC_UPDATE_ROOT,
+  isNewerVersion,
+  type MacUpdateManifest,
+} from '../src/shared/app-update.ts';
 import { MacUpdater } from '../src/electron/mac-updater.ts';
 import { APP_UPDATE_RETRY, AppUpdateCheck, MAC_APP_UPDATE_INTERVAL } from '../src/server/app-update-check.ts';
 import { removeTreeOptions } from './helpers/temp-dir.ts';
@@ -309,6 +316,8 @@ test('the archive must hold exactly PugPort.app with the manifest version and a 
           '--verify',
           '--deep',
           '--strict',
+          '-R',
+          `=${MAC_UPDATE_REQUIREMENT}`,
           path.join(target, 'PugPort.app'),
         ]);
       }
@@ -341,29 +350,95 @@ function bundle(dir: string, name: string, version: string) {
 test('real ditto, plutil and codesign accept a signed bundle and refuse a modified one', { skip: !mac }, async () => {
   for (const tool of ['/usr/bin/ditto', '/usr/bin/plutil', '/usr/bin/codesign']) allowTestTool(tool);
   const dir = scratch();
+  // These fixtures are ad-hoc signed; the test below holds them to PugPort's real Developer ID requirement.
+  const unpack = (zip: string, out: string, version: string) =>
+    unpackMacUpdate(path.join(dir, zip), path.join(dir, out), version, currentHost(), false);
   try {
     const app = bundle(path.join(dir), 'PugPort.app', '0.0.35');
     execFileSync('/usr/bin/ditto', ['-c', '-k', '--keepParent', app, path.join(dir, 'good.zip')]);
     fs.mkdirSync(path.join(dir, 'good'));
-    assert.equal(
-      await unpackMacUpdate(path.join(dir, 'good.zip'), path.join(dir, 'good'), '0.0.35'),
-      path.join(dir, 'good', 'PugPort.app'),
-    );
+    assert.equal(await unpack('good.zip', 'good', '0.0.35'), path.join(dir, 'good', 'PugPort.app'));
     fs.mkdirSync(path.join(dir, 'version'));
-    await rejects('package', () => unpackMacUpdate(path.join(dir, 'good.zip'), path.join(dir, 'version'), '0.0.36'));
+    await rejects('package', () => unpack('good.zip', 'version', '0.0.36'));
     fs.appendFileSync(path.join(app, 'Contents', 'MacOS', 'PugPort'), 'tampered');
     execFileSync('/usr/bin/ditto', ['-c', '-k', '--keepParent', app, path.join(dir, 'bad.zip')]);
     fs.mkdirSync(path.join(dir, 'bad'));
-    await rejects('package', () => unpackMacUpdate(path.join(dir, 'bad.zip'), path.join(dir, 'bad'), '0.0.35'));
+    await rejects('package', () => unpack('bad.zip', 'bad', '0.0.35'));
     const renamed = bundle(path.join(dir, 'renamed'), 'PugPort Beta.app', '0.0.35');
     execFileSync('/usr/bin/ditto', ['-c', '-k', '--keepParent', renamed, path.join(dir, 'renamed.zip')]);
     fs.mkdirSync(path.join(dir, 'renamed-out'));
-    await rejects('package', () =>
-      unpackMacUpdate(path.join(dir, 'renamed.zip'), path.join(dir, 'renamed-out'), '0.0.35'),
-    );
+    await rejects('package', () => unpack('renamed.zip', 'renamed-out', '0.0.35'));
   } finally {
     fs.rmSync(dir, removeTreeOptions);
   }
+});
+
+test('a validly signed app that is not PugPort’s Developer ID build is refused', { skip: !mac }, async () => {
+  for (const tool of ['/usr/bin/plutil', '/usr/bin/codesign']) allowTestTool(tool);
+  const dir = scratch();
+  try {
+    const app = bundle(dir, 'PugPort.app', '0.0.35');
+    // codesign really tests the requirement: one this ad-hoc bundle meets passes, one naming another app fails …
+    await verifyMacBundle(app, '0.0.35', currentHost(), 'identifier "com.pugport.test"');
+    await rejects('package', () => verifyMacBundle(app, '0.0.35', currentHost(), 'identifier "com.other.app"'));
+    // … and by default nothing passes without Apple's Developer ID chain for team 5WYA8DGB7J.
+    assert.match(MAC_UPDATE_REQUIREMENT, /anchor apple generic/);
+    assert.match(MAC_UPDATE_REQUIREMENT, /certificate leaf\[subject\.OU\] = "5WYA8DGB7J"$/);
+    await rejects('package', () => verifyMacBundle(app, '0.0.35'));
+  } finally {
+    fs.rmSync(dir, removeTreeOptions);
+  }
+});
+
+test('free space counts what macOS can purge for important use, and falls back to the plain free count', async () => {
+  const host = (answer: () => string) =>
+    ({
+      ...darwinHost,
+      fs: { ...fs, statfsSync: () => ({ bavail: 1000, bsize: 1 }) },
+      run: async (file: string) => {
+        assert.equal(file, '/usr/bin/osascript');
+        return { stdout: answer(), stderr: '' };
+      },
+    }) as unknown as Host;
+  assert.equal(
+    await freeBytes(
+      '/x',
+      host(() => '5000\n'),
+    ),
+    5000,
+  );
+  assert.equal(
+    await freeBytes(
+      '/x',
+      host(() => '400'),
+    ),
+    1000,
+    'never below the plain free count',
+  );
+  for (const answer of ['', 'nope', '-1'])
+    assert.equal(
+      await freeBytes(
+        '/x',
+        host(() => answer),
+      ),
+      1000,
+    );
+  assert.equal(
+    await freeBytes(
+      '/x',
+      host(() => {
+        throw new Error('osascript missing');
+      }),
+    ),
+    1000,
+  );
+});
+
+test('the real important-usage figure is read for a folder on this Mac', { skip: !mac }, async () => {
+  allowTestTool('/usr/bin/osascript');
+  const stats = fs.statfsSync(tmpdir());
+  const free = await freeBytes(tmpdir());
+  assert.ok(Number.isSafeInteger(free) && free! >= Number(stats.bavail) * Number(stats.bsize) * 0.9, String(free));
 });
 
 test('one-click install needs the packaged app in a writable folder', { skip: !posix }, () => {
@@ -537,6 +612,8 @@ function updater(
     current?: string;
     codesign?: boolean;
     free?: (at: string) => number;
+    /** The feed cannot be reached (the archive URL still answers). */
+    offline?: boolean;
   } = {},
 ) {
   const dir = options.dir ?? scratch();
@@ -576,14 +653,17 @@ function updater(
     },
     launch: (job) => launched.push(job),
     changed: (status) => statuses.push(status.phase + (status.error ? `:${status.error}` : '')),
-    fetch: serve({ 'latest.json': body, 'latest.json.sig': signature, [value.url]: data }, seen),
+    fetch: async (input, init) => {
+      if (options.offline && String(input).includes('latest.json')) throw new TypeError('offline');
+      return serve({ 'latest.json': body, 'latest.json.sig': signature, [value.url]: data }, seen)(input, init);
+    },
     host,
     publicKey,
     pid: 4321,
     env: {},
   });
   const archives = () => seen.filter((url) => url.endsWith('.zip')).length;
-  return { dir, instance, statuses, launched, seen, target, archives, quits: () => quits };
+  return { dir, instance, statuses, launched, seen, target, archives, calls: packaged.calls, quits: () => quits };
 }
 
 test('the updater downloads, verifies and installs only after the normal quit goes ahead', async () => {
@@ -637,35 +717,73 @@ test('a cancelled quit keeps the update ready and starts no installer', async ()
   }
 });
 
-test('a verified download survives a restart and is checked again before it is offered', async () => {
+test('a verified download survives a restart and passes the same checks again before it is offered', async () => {
   const f = updater();
+  const staging = path.join(f.dir, 'updates', 'staging');
+  const kept = () => fs.existsSync(staging);
   try {
     await f.instance.download();
     assert.equal(f.instance.state.phase, 'ready');
-    // A normal quit does not install; the next launch checks the kept copy instead of downloading it again.
+    assert.deepEqual(fs.readdirSync(staging).sort(), ['app', 'latest.json', 'latest.json.sig', 'update.zip']);
+    // A normal quit does not install. The next launch asks the feed, checks the kept archive against the signed
+    // manifest, unpacks it again and verifies the app (codesign with PugPort's Developer ID requirement).
     const next = updater({ dir: f.dir });
     assert.equal(next.instance.state.phase, 'verifying');
     await next.instance.download();
     assert.deepEqual(next.instance.state, { installable: true, phase: 'ready', version: '0.0.35' });
     assert.equal(next.archives(), 0, 'not downloaded again');
+    assert.deepEqual(
+      next.calls.map((call) => call[0]),
+      ['/usr/bin/ditto', '/usr/bin/plutil', '/usr/bin/codesign'],
+    );
+    assert.deepEqual(next.calls.at(-1)?.slice(-3, -1), ['-R', `=${MAC_UPDATE_REQUIREMENT}`]);
     assert.equal(await next.instance.install(), true);
-    assert.equal(next.launched[0]?.staged, path.join(f.dir, 'updates', 'staging', 'app', 'PugPort.app'));
-    // A kept copy that no longer passes codesign is discarded.
+    assert.equal(next.launched[0]?.staged, path.join(staging, 'app', 'PugPort.app'));
+    // Offline, the kept release cannot be compared with the feed, so it stays.
+    const offline = updater({ dir: f.dir, offline: true });
+    await offline.instance.download();
+    assert.equal(offline.instance.state.phase, 'ready');
+    // A newer release was published meanwhile: the old download goes, and the page offers the new one.
+    // (The kept bundle itself would still pass: only the feed's answer removes it.)
+    const newer = updater({ dir: f.dir, published: '0.0.36', version: '0.0.35' });
+    await newer.instance.download();
+    assert.equal(newer.instance.state.phase, 'idle');
+    assert.equal(newer.calls.length, 0, 'not unpacked or verified');
+    assert.equal(kept(), false);
+    // The release was withdrawn (the feed has nothing newer than this app): it goes too.
+    await updater({ dir: f.dir }).instance.download();
+    const feedBack = updater({ dir: f.dir, published: '0.0.34', version: '0.0.35' });
+    await feedBack.instance.download();
+    assert.equal(feedBack.instance.state.phase, 'idle');
+    assert.equal(feedBack.calls.length, 0);
+    assert.equal(kept(), false);
+    // An archive changed on disk no longer matches the signed manifest.
+    await updater({ dir: f.dir }).instance.download();
+    fs.writeFileSync(path.join(staging, 'update.zip'), 'zip byteZ');
+    const tampered = updater({ dir: f.dir });
+    await tampered.instance.download();
+    assert.equal(tampered.instance.state.phase, 'idle');
+    assert.equal(kept(), false);
+    // A kept app that no longer passes codesign is discarded.
+    await updater({ dir: f.dir }).instance.download();
     const broken = updater({ dir: f.dir, codesign: false });
     await broken.instance.download();
     assert.equal(broken.instance.state.phase, 'idle');
-    assert.equal(fs.existsSync(path.join(f.dir, 'updates', 'staging')), false);
-    // So is one this app has already caught up with.
+    assert.equal(kept(), false);
+    // So is one this app has already caught up with, and a signed manifest that was altered.
     await updater({ dir: f.dir }).instance.download();
-    const caughtUp = updater({ dir: f.dir, current: '0.0.35' });
-    assert.equal(caughtUp.instance.state.phase, 'idle');
-    assert.equal(fs.existsSync(path.join(f.dir, 'updates', 'staging')), false);
+    assert.equal(updater({ dir: f.dir, current: '0.0.35' }).instance.state.phase, 'idle');
+    assert.equal(kept(), false);
+    await updater({ dir: f.dir }).instance.download();
+    fs.appendFileSync(path.join(staging, 'latest.json'), ' ');
+    assert.equal(updater({ dir: f.dir }).instance.state.phase, 'idle');
+    assert.equal(kept(), false);
   } finally {
     fs.rmSync(f.dir, removeTreeOptions);
   }
 });
 
-test('a failed install is reported at the next launch and that version is offered only as a download', async () => {
+test('a failed install is reported at the next launch, and only the user retries it', async () => {
   const dir = scratch();
   try {
     const marker = path.join(dir, 'updates', 'install-failed');
@@ -673,14 +791,24 @@ test('a failed install is reported at the next launch and that version is offere
     fs.writeFileSync(marker, '0.0.35\n');
     const f = updater({ dir });
     assert.deepEqual(f.instance.state, { installable: true, phase: 'error', version: '0.0.35', error: 'install' });
+    assert.equal(f.archives(), 0, 'nothing is downloaded on its own');
+    // A failed install leaves nothing to reuse: the next launch starts from an empty staging folder.
+    assert.equal(fs.existsSync(path.join(dir, 'updates', 'staging')), false);
+    // The user's retry clears the record and downloads that version again.
     await f.instance.download();
-    assert.deepEqual(f.instance.state, { installable: true, phase: 'error', version: '0.0.35', error: 'install' });
-    assert.equal(f.archives(), 0, 'the same version is not downloaded again');
-    // A newer release installs as usual.
+    assert.deepEqual(f.instance.state, { installable: true, phase: 'ready', version: '0.0.35' });
+    assert.equal(f.archives(), 1);
+    assert.equal(fs.existsSync(marker), false);
+    // The installer fails again: the next launch says so again, and again waits for the user.
+    fs.writeFileSync(marker, '0.0.35\n');
+    const again = updater({ dir });
+    assert.equal(again.instance.state.error, 'install');
+    // A newer release is offered as usual (the page shows it as available; see the notice tests).
     const newer = updater({ dir, published: '0.0.36' });
     await newer.instance.download();
     assert.deepEqual(newer.instance.state, { installable: true, phase: 'ready', version: '0.0.36' });
     // Once this app has caught up (installed by hand), the record and the kept download go.
+    fs.writeFileSync(marker, '0.0.35\n');
     const updated = updater({ dir, current: '0.0.36' });
     assert.equal(updated.instance.state.phase, 'idle');
     assert.equal(fs.existsSync(marker), false);
