@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { isMainThread } from 'node:worker_threads';
 import { currentHost, type Host } from './host.ts';
 import { processStartTime } from './server-lock.ts';
-import { isolatedUserPath } from './under-test.ts';
+import { testDirectory, underTest } from './under-test.ts';
 
 /*
  * Whether the process that wrote a pid into a lock or marker still runs. Windows gives a freed process id to the next
@@ -18,7 +18,9 @@ const EXCLUSIVE = 0x10000000;
 const NAME = /^pugport-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.presence$/;
 const own = new WeakMap<Host, string | null>();
 
-const directoryOf = (host: Host) => host.path.join(isolatedUserPath(host.home), '.pugport', 'presence');
+// Under test, always this run's own folder: a test that points the profile folder at a temporary folder would otherwise
+// find this process's held file there and fail to delete it.
+const directoryOf = (host: Host) => host.path.join(underTest() ? testDirectory() : host.home, '.pugport', 'presence');
 const code = (error: unknown) => (error as NodeJS.ErrnoException)?.code;
 
 /**

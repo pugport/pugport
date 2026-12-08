@@ -202,7 +202,8 @@ test('Windows: a real presence file stays held while its process runs and is rel
   t.after(() => rm(root, removeTreeOptions));
   /**
    * A child process that reports its presence, then waits to be killed or, with `exit`, exits on its own. One that
-   * waits first starts a helper process of its own that keeps running.
+   * waits first starts a helper process of its own that keeps running: detached, since libuv puts other children in a
+   * job that ends with their parent.
    */
   const child = (exit: boolean) => {
     const script = `
@@ -212,7 +213,7 @@ test('Windows: a real presence file stays held while its process runs and is rel
       ${
         exit
           ? 'console.log(JSON.stringify({ presence })); process.exitCode = 0;'
-          : `const helper = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', windowsHide: true });
+          : `const helper = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', windowsHide: true, detached: true });
              console.log(JSON.stringify({ presence, helper: helper.pid }));
              setInterval(() => {}, 1000);`
       }
