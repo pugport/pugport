@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "scope": "Reviewed npm package/version omissions, including sherpa-onnx 1.13.8 and macOS sharp-libvips 1.3.4. Exact package grants plus original or explicitly identified standard license terms; no certification of all bundled native dependencies.",
+  "scope": "Reviewed npm package/version omissions, including sherpa-onnx 1.13.8 and macOS sharp-libvips 1.3.5. Exact package grants plus original or explicitly identified standard license terms; no certification of all bundled native dependencies.",
   "components": [
     {
       "name": "data-uri-to-buffer",
@@ -191,46 +191,46 @@
     },
     {
       "name": "@rolldown/binding-win32-x64-msvc",
-      "version": "1.2.19",
+      "version": "1.3.4",
       "declaredLicense": "MIT",
       "developmentOnly": true,
       "packagePaths": [
         "node_modules/@rolldown/binding-win32-x64-msvc"
       ],
-      "packageIntegrity": "sha512-y/sqRRc6d7hECzOFc5n3LSeqctmIp9mMjY1Kq4s14uLPd/LZ4z7i1zrW6fMtp2mPeuQIC4e6ULMcwQzMomqQag==",
-      "tarballUrl": "https://registry.npmjs.org/@rolldown/binding-win32-x64-msvc/-/binding-win32-x64-msvc-1.2.19.tgz",
-      "tarballSha256": "a84c57e86c32f0dcf36b8c5591782315972e2cfd18cba3e1a9c64db24a266cd6",
-      "upstreamCommit": "b9c75ddc8bd50f2c1a4c7be0b548bdab5cba85ab",
+      "packageIntegrity": "sha512-rIMjtESdXJCIoOiUTroQ1Y1rjVDZkuUVRUxs3APX2vNv175D7TDWvzdELiIhzGq9cUNUFat+co+PTmPHPqSREg==",
+      "tarballUrl": "https://registry.npmjs.org/@rolldown/binding-win32-x64-msvc/-/binding-win32-x64-msvc-1.3.4.tgz",
+      "tarballSha256": "73a9b076d834a4b18122b02f8769f095753aa2b7740717ca191c7db75be52ca3",
+      "upstreamCommit": "7b6091df36258c6c908243ec15549872275e4413",
       "basis": "npm release provenance identifies this source commit. Its full original MIT license and original THIRD-PARTY-LICENSE are retained unchanged. This is a development-only native binding, excluded from PugPort Windows runtime packaging.",
       "licenseFiles": [
         {
-          "path": "licenses/npm/rolldown-binding-1.2.19/LICENSE.txt",
+          "path": "licenses/npm/rolldown-binding-1.3.4/LICENSE.txt",
           "sha256": "23ecfff35a5a2e80d92142f75228912c3b1abc4b5a8337a821ff4397e2f9f734",
-          "sourceUrl": "https://raw.githubusercontent.com/rolldown/rolldown/b9c75ddc8bd50f2c1a4c7be0b548bdab5cba85ab/LICENSE"
+          "sourceUrl": "https://raw.githubusercontent.com/rolldown/rolldown/7b6091df36258c6c908243ec15549872275e4413/LICENSE"
         },
         {
-          "path": "licenses/npm/rolldown-binding-1.2.19/THIRD-PARTY-LICENSE.txt",
-          "sha256": "a877291d800ed43692f3f9ae09d8e01cc6f7293ad39d43896059c188ffbb8b7c",
-          "sourceUrl": "https://raw.githubusercontent.com/rolldown/rolldown/b9c75ddc8bd50f2c1a4c7be0b548bdab5cba85ab/THIRD-PARTY-LICENSE"
+          "path": "licenses/npm/rolldown-binding-1.3.4/THIRD-PARTY-LICENSE.txt",
+          "sha256": "06ca95d152cebd84d9b67ca6db331a35918fc6a4958f7fb4c6f235a86f74f8e0",
+          "sourceUrl": "https://raw.githubusercontent.com/rolldown/rolldown/7b6091df36258c6c908243ec15549872275e4413/THIRD-PARTY-LICENSE"
         }
       ],
       "attributionFile": {
-        "path": "licenses/npm/rolldown-binding-1.2.19/ATTRIBUTION.md",
-        "sha256": "273f44fdd145d1518548edc494ae5dd78e475a0d20e3103de2a678845c99527f",
-        "sourceUrl": "https://registry.npmjs.org/@rolldown/binding-win32-x64-msvc/-/binding-win32-x64-msvc-1.2.19.tgz",
+        "path": "licenses/npm/rolldown-binding-1.3.4/ATTRIBUTION.md",
+        "sha256": "47c7aa5d9c837e499d12a530718efa3fc799c55e2849ce86b4ef30e68d8ba7b6",
+        "sourceUrl": "https://registry.npmjs.org/@rolldown/binding-win32-x64-msvc/-/binding-win32-x64-msvc-1.3.4.tgz",
         "origin": "PugPort distribution attribution note; source license text is kept in separate files."
       },
       "evidence": [
         {
-          "path": "licenses/npm/rolldown-binding-1.2.19/upstream-package.json",
-          "sha256": "f7f54af48c8268c4401471b4a0c6e9947671cb6f232b319c01ef15d0fc2d5d8c",
-          "sourceUrl": "https://registry.npmjs.org/@rolldown/binding-win32-x64-msvc/-/binding-win32-x64-msvc-1.2.19.tgz",
+          "path": "licenses/npm/rolldown-binding-1.3.4/upstream-package.json",
+          "sha256": "ca1216a9f94725e2d85d2376971e2d025682260d6d35576e6b32ea740b79a0db",
+          "sourceUrl": "https://registry.npmjs.org/@rolldown/binding-win32-x64-msvc/-/binding-win32-x64-msvc-1.3.4.tgz",
           "archiveEntry": "package/package.json"
         },
         {
-          "path": "licenses/npm/rolldown-binding-1.2.19/npm-provenance-statement.json",
-          "sha256": "21ab319ada8ca07abc6a76f82645aa0bfc1998a2c96cc668eafec8e285092482",
-          "sourceUrl": "https://registry.npmjs.org/-/npm/v1/attestations/@rolldown%2fbinding-win32-x64-msvc@1.2.19",
+          "path": "licenses/npm/rolldown-binding-1.3.4/npm-provenance-statement.json",
+          "sha256": "93319a12ebf2db9f495b243c1423542ddf7b1bb090bf76b6adb754d145614c2a",
+          "sourceUrl": "https://registry.npmjs.org/-/npm/v1/attestations/@rolldown%2fbinding-win32-x64-msvc@1.3.4",
           "extraction": "Decoded SLSA dsseEnvelope.payload; provenance source recorded, no claim of independent signature verification."
         }
       ]
@@ -706,104 +706,104 @@
     },
     {
       "name": "@img/sharp-libvips-darwin-arm64",
-      "version": "1.3.4",
+      "version": "1.3.5",
       "declaredLicense": "LGPL-3.0-or-later",
       "developmentOnly": false,
       "packagePaths": [
         "node_modules/@img/sharp-libvips-darwin-arm64"
       ],
-      "packageIntegrity": "sha512-5R89nBYiRdUlSWJxPhO+GVtaXzXSxKnRu/xqMn3KTA3L9EB9Oy/P+Nn2f2vlhPuUdy/Zusb2DarbyTpGCfEDuw==",
-      "tarballUrl": "https://registry.npmjs.org/@img/sharp-libvips-darwin-arm64/-/sharp-libvips-darwin-arm64-1.3.4.tgz",
-      "tarballSha256": "e8350e62344d027995ef46cdd97a5ea1c88bc54ab82ab8c3fcb0c076d839675f",
+      "packageIntegrity": "sha512-MJiGpG6czDeMzK6UdnrrCLYJEouGtLtsqiZZK8MOk0i+GPuKQ+lcpt7Hdi28h5Q0PLGpgTSm1AdWtAxSn6CD+A==",
+      "tarballUrl": "https://registry.npmjs.org/@img/sharp-libvips-darwin-arm64/-/sharp-libvips-darwin-arm64-1.3.5.tgz",
+      "tarballSha256": "621dcd7e48eabaa250f822f6cba9aabc77fc1349c448e1c2e46837c9049f4e70",
       "basis": "Exact npm archive declares LGPL-3.0-or-later and retains the original component licensing table. Package-lock SHA-512 verified. Complete standard LGPLv3 and incorporated GPLv3 wording supplied from a pinned SPDX source; no claim of embedded-library compliance certification.",
       "licenseFiles": [
         {
-          "path": "licenses/npm/sharp-libvips-1.3.4/LGPL-3.0-or-later-standard.txt",
+          "path": "licenses/npm/sharp-libvips-1.3.5/LGPL-3.0-or-later-standard.txt",
           "sha256": "996af0513df21f7496288951c41428a03c174e9e4a9d63665c57d670f845ccb1",
           "sourceUrl": "https://raw.githubusercontent.com/spdx/license-list-data/31ba1a50e5397e00a304dbadc76531740e89ee48/text/LGPL-3.0-or-later.txt",
           "origin": "Unmodified SPDX standard LGPL-3.0-or-later text, including the incorporated GPL-3.0 text. This is standard license wording, not an invented upstream copyright notice."
         }
       ],
       "attributionFile": {
-        "path": "licenses/npm/sharp-libvips-1.3.4/ATTRIBUTION.md",
-        "sha256": "e38a30ae56be505ee07d08e901a86fc56ac6aead58e08e53c5c2b66704bedec4",
-        "sourceUrl": "https://github.com/lovell/sharp-libvips/tree/v1.3.4",
+        "path": "licenses/npm/sharp-libvips-1.3.5/ATTRIBUTION.md",
+        "sha256": "87c811cfef9f8c634ee541c32ea4e8400bb65db137a066cac0a54b2766af20ce",
+        "sourceUrl": "https://github.com/lovell/sharp-libvips/tree/v1.3.5",
         "origin": "PugPort distribution attribution and source note; original package evidence retained separately."
       },
       "evidence": [
         {
-          "path": "licenses/npm/sharp-libvips-1.3.4/npm-metadata-darwin-arm64.json",
-          "sha256": "37386f3a91996d622deb24fec04bd1d18d76e414855ece2b7e86b83b22e0395b",
-          "sourceUrl": "https://registry.npmjs.org/@img%2fsharp-libvips-darwin-arm64/1.3.4"
+          "path": "licenses/npm/sharp-libvips-1.3.5/npm-metadata-darwin-arm64.json",
+          "sha256": "11c718d796d8c1298d1b65dfdbe00b470b7b82b2d0b0064e3d4c477483a57bba",
+          "sourceUrl": "https://registry.npmjs.org/@img%2fsharp-libvips-darwin-arm64/1.3.5"
         },
         {
-          "path": "licenses/npm/sharp-libvips-1.3.4/upstream-darwin-arm64-package.json",
-          "sha256": "394ecfe4e823ebf6ddc9f9b7155046aad1f0492300920323ddfb84cae85dbac0",
-          "sourceUrl": "https://registry.npmjs.org/@img/sharp-libvips-darwin-arm64/-/sharp-libvips-darwin-arm64-1.3.4.tgz",
+          "path": "licenses/npm/sharp-libvips-1.3.5/upstream-darwin-arm64-package.json",
+          "sha256": "f08bebaae55f8365c965b039c8049f93d41ee0096d7a4f4eedfea9d58496ea0b",
+          "sourceUrl": "https://registry.npmjs.org/@img/sharp-libvips-darwin-arm64/-/sharp-libvips-darwin-arm64-1.3.5.tgz",
           "archiveEntry": "package/package.json"
         },
         {
-          "path": "licenses/npm/sharp-libvips-1.3.4/upstream-darwin-arm64-README.md",
+          "path": "licenses/npm/sharp-libvips-1.3.5/upstream-darwin-arm64-README.md",
           "sha256": "5dd6d3c034f925604681d49b7bedc71bd08dcf3d0cfc6d16b9f0569497d700dc",
-          "sourceUrl": "https://registry.npmjs.org/@img/sharp-libvips-darwin-arm64/-/sharp-libvips-darwin-arm64-1.3.4.tgz",
+          "sourceUrl": "https://registry.npmjs.org/@img/sharp-libvips-darwin-arm64/-/sharp-libvips-darwin-arm64-1.3.5.tgz",
           "archiveEntry": "package/README.md"
         },
         {
-          "path": "licenses/npm/sharp-libvips-1.3.4/upstream-darwin-arm64-versions.json",
-          "sha256": "e2611d5d854815a8b33c8a3d2ec649511a9596ccf16844e8eae7cf81e79881c4",
-          "sourceUrl": "https://registry.npmjs.org/@img/sharp-libvips-darwin-arm64/-/sharp-libvips-darwin-arm64-1.3.4.tgz",
+          "path": "licenses/npm/sharp-libvips-1.3.5/upstream-darwin-arm64-versions.json",
+          "sha256": "d0211cc39f91a017b11f9fca1a963265d4a9be514c24a2d14f68a6034e5a9222",
+          "sourceUrl": "https://registry.npmjs.org/@img/sharp-libvips-darwin-arm64/-/sharp-libvips-darwin-arm64-1.3.5.tgz",
           "archiveEntry": "package/versions.json"
         }
       ]
     },
     {
       "name": "@img/sharp-libvips-darwin-x64",
-      "version": "1.3.4",
+      "version": "1.3.5",
       "declaredLicense": "LGPL-3.0-or-later",
       "developmentOnly": false,
       "packagePaths": [
         "node_modules/@img/sharp-libvips-darwin-x64"
       ],
-      "packageIntegrity": "sha512-iR2OKH80yi0U+dUplyh3/xdpFvps6YkCwsXenIJxqxR1v9o+xtKTGbS9H7cps+2Vxjc8B1j96p75NmTGjIhtpQ==",
-      "tarballUrl": "https://registry.npmjs.org/@img/sharp-libvips-darwin-x64/-/sharp-libvips-darwin-x64-1.3.4.tgz",
-      "tarballSha256": "02a59a80669f04591bb050398e3fe2aa1a736624339e6aeafb9a7f33d3599b4f",
+      "packageIntegrity": "sha512-jFJxbGYWkY2heVwjNBMGq0C3p/iXO185mnTXXHmMsSU++/gUJRKRaeyEkNXAMq4/G5S+0wgI9cgJi6uPI+N1xw==",
+      "tarballUrl": "https://registry.npmjs.org/@img/sharp-libvips-darwin-x64/-/sharp-libvips-darwin-x64-1.3.5.tgz",
+      "tarballSha256": "7738f7ad3b97c4ff5bbb9ccc272e71717ba7b55c224fdd30fedfbf5a3ede20d4",
       "basis": "Exact npm archive declares LGPL-3.0-or-later and retains the original component licensing table. Package-lock SHA-512 verified. Complete standard LGPLv3 and incorporated GPLv3 wording supplied from a pinned SPDX source; no claim of embedded-library compliance certification.",
       "licenseFiles": [
         {
-          "path": "licenses/npm/sharp-libvips-1.3.4/LGPL-3.0-or-later-standard.txt",
+          "path": "licenses/npm/sharp-libvips-1.3.5/LGPL-3.0-or-later-standard.txt",
           "sha256": "996af0513df21f7496288951c41428a03c174e9e4a9d63665c57d670f845ccb1",
           "sourceUrl": "https://raw.githubusercontent.com/spdx/license-list-data/31ba1a50e5397e00a304dbadc76531740e89ee48/text/LGPL-3.0-or-later.txt",
           "origin": "Unmodified SPDX standard LGPL-3.0-or-later text, including the incorporated GPL-3.0 text. This is standard license wording, not an invented upstream copyright notice."
         }
       ],
       "attributionFile": {
-        "path": "licenses/npm/sharp-libvips-1.3.4/ATTRIBUTION.md",
-        "sha256": "e38a30ae56be505ee07d08e901a86fc56ac6aead58e08e53c5c2b66704bedec4",
-        "sourceUrl": "https://github.com/lovell/sharp-libvips/tree/v1.3.4",
+        "path": "licenses/npm/sharp-libvips-1.3.5/ATTRIBUTION.md",
+        "sha256": "87c811cfef9f8c634ee541c32ea4e8400bb65db137a066cac0a54b2766af20ce",
+        "sourceUrl": "https://github.com/lovell/sharp-libvips/tree/v1.3.5",
         "origin": "PugPort distribution attribution and source note; original package evidence retained separately."
       },
       "evidence": [
         {
-          "path": "licenses/npm/sharp-libvips-1.3.4/npm-metadata-darwin-x64.json",
-          "sha256": "22d855b5746dd229baa1f04ede9397c8dd59eed611748531f5acafdc77a952a3",
-          "sourceUrl": "https://registry.npmjs.org/@img%2fsharp-libvips-darwin-x64/1.3.4"
+          "path": "licenses/npm/sharp-libvips-1.3.5/npm-metadata-darwin-x64.json",
+          "sha256": "c2120564af46eb6d12ba451cbad32a3d0cca7ccff6f243d1496170de2b4048e0",
+          "sourceUrl": "https://registry.npmjs.org/@img%2fsharp-libvips-darwin-x64/1.3.5"
         },
         {
-          "path": "licenses/npm/sharp-libvips-1.3.4/upstream-darwin-x64-package.json",
-          "sha256": "83fed0c22436ac0e5c3d1d9f73622a0428de23f19a33882604ee8dc72b9697b5",
-          "sourceUrl": "https://registry.npmjs.org/@img/sharp-libvips-darwin-x64/-/sharp-libvips-darwin-x64-1.3.4.tgz",
+          "path": "licenses/npm/sharp-libvips-1.3.5/upstream-darwin-x64-package.json",
+          "sha256": "b3466ce2d35b0be447e8c648bf7cdcd82061a821926157f9937f75f3ca755dfd",
+          "sourceUrl": "https://registry.npmjs.org/@img/sharp-libvips-darwin-x64/-/sharp-libvips-darwin-x64-1.3.5.tgz",
           "archiveEntry": "package/package.json"
         },
         {
-          "path": "licenses/npm/sharp-libvips-1.3.4/upstream-darwin-x64-README.md",
+          "path": "licenses/npm/sharp-libvips-1.3.5/upstream-darwin-x64-README.md",
           "sha256": "986086beb25bd1b05712a2a0689a64f2e422ae5d7f0d9e46dad44fba3f9a13ff",
-          "sourceUrl": "https://registry.npmjs.org/@img/sharp-libvips-darwin-x64/-/sharp-libvips-darwin-x64-1.3.4.tgz",
+          "sourceUrl": "https://registry.npmjs.org/@img/sharp-libvips-darwin-x64/-/sharp-libvips-darwin-x64-1.3.5.tgz",
           "archiveEntry": "package/README.md"
         },
         {
-          "path": "licenses/npm/sharp-libvips-1.3.4/upstream-darwin-x64-versions.json",
-          "sha256": "e2611d5d854815a8b33c8a3d2ec649511a9596ccf16844e8eae7cf81e79881c4",
-          "sourceUrl": "https://registry.npmjs.org/@img/sharp-libvips-darwin-x64/-/sharp-libvips-darwin-x64-1.3.4.tgz",
+          "path": "licenses/npm/sharp-libvips-1.3.5/upstream-darwin-x64-versions.json",
+          "sha256": "d0211cc39f91a017b11f9fca1a963265d4a9be514c24a2d14f68a6034e5a9222",
+          "sourceUrl": "https://registry.npmjs.org/@img/sharp-libvips-darwin-x64/-/sharp-libvips-darwin-x64-1.3.5.tgz",
           "archiveEntry": "package/versions.json"
         }
       ]

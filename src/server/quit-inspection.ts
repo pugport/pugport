@@ -8,6 +8,8 @@ export type QuitInspection = {
   queued: number;
   waitingApproval: number;
   scheduled: number;
+  /** Enabled routines, which do not run while the app is closed. */
+  routines?: number;
   incognito?: string[];
 };
 
@@ -64,5 +66,13 @@ export function inspectQuitWork(
     )
     .all() as { id: string }[];
   if (incognito.length) result.incognito = incognito.map((row) => row.id);
+  const routines = (
+    db
+      .prepare(
+        "SELECT COUNT(*) AS count FROM workspace_records WHERE kind='routine' AND json_extract(value,'$.enabled')=1",
+      )
+      .get() as { count: number }
+  ).count;
+  if (routines) result.routines = routines;
   return result;
 }

@@ -222,6 +222,7 @@ export class Inbox {
       | 'bank-connection'
       | 'external-request'
       | 'external-digest'
+      | 'routine'
     >,
     target: RuntimeTarget,
     runId?: string,
@@ -295,6 +296,8 @@ export class Inbox {
             notice.kind !== 'network' &&
             notice.kind !== 'github-card' &&
             notice.kind !== 'rule-added' &&
+            // A routine's notice is keyed by the routine, not by an executor.
+            notice.kind !== 'routine' &&
             !notice.resolvedAt &&
             !live.has(notice.source?.runtimeId ?? notice.key),
         )

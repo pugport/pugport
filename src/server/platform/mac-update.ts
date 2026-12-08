@@ -5,6 +5,7 @@ import {
   isNewerVersion,
   MAC_UPDATE_APP_NAME,
   MAC_UPDATE_PUBLIC_KEY,
+  MAC_UPDATE_REQUIREMENT,
   MAC_UPDATE_ROOT,
   type MacUpdateError,
   type MacUpdateManifest,
@@ -12,6 +13,10 @@ import {
 
 /** Larger archives are refused whatever the manifest says. */
 export const MAC_UPDATE_MAX_BYTES = 1024 * 1024 * 1024;
+/** The archive plus the app unpacked from it (about 2.6 times the archive) must fit before a download starts. */
+export const MAC_UPDATE_SPACE_FACTOR = 4;
+/** Room beyond the new app's file sizes that the swap needs on the Applications volume (blocks, metadata). */
+export const MAC_INSTALL_SPACE_MARGIN = 100 * 1024 * 1024;
 const MANIFEST_MAX_BYTES = 64 * 1024;
 const SIGNATURE_MAX_BYTES = 1024;
 
@@ -118,13 +123,20 @@ export function verifyMacManifest(
   return { version, url, sha256, size, releasedAt };
 }
 
+type ManifestOptions = { currentVersion: string; fetch?: typeof fetch; signal?: AbortSignal; publicKey?: string };
+
 /** Reads and verifies `latest.json` and its signature for this Mac's architecture. */
-export async function fetchMacManifest(
+export async function fetchMacManifest(feed: MacUpdateFeed, options: ManifestOptions): Promise<MacUpdateManifest> {
+  return (await fetchSignedMacManifest(feed, options)).manifest;
+}
+
+/** The verified manifest with the exact bytes and signature it was verified from, so they can be checked again. */
+export async function fetchSignedMacManifest(
   feed: MacUpdateFeed,
-  options: { currentVersion: string; fetch?: typeof fetch; signal?: AbortSignal; publicKey?: string },
-): Promise<MacUpdateManifest> {
+  options: ManifestOptions,
+): Promise<{ manifest: MacUpdateManifest; body: Buffer; signature: string }> {
   const base = `${feed.root}/mac/${feed.arch}/`;
-  const get = async (name: string, max: number) => {
+  const get = async (name: string, max: number, optional = false): Promise<Buffer | undefined> => {
     let response: Response;
     try {
       response = await (options.fetch ?? fetch)(base + name, {
@@ -136,6 +148,7 @@ export async function fetchMacManifest(
     } catch {
       throw new MacUpdateFailure('network');
     }
+    if (response.status === 404 && optional) return;
     if (!response.ok)
       throw new MacUpdateFailure(response.status >= 500 ? 'network' : 'manifest', `HTTP ${response.status}`);
     try {
@@ -144,14 +157,84 @@ export async function fetchMacManifest(
       throw error instanceof MacUpdateFailure ? error : new MacUpdateFailure('network');
     }
   };
-  // The signature is read only once a manifest exists, so an empty feed costs one request.
-  const body = await get('latest.json', MANIFEST_MAX_BYTES);
-  const signature = await get('latest.json.sig', SIGNATURE_MAX_BYTES);
-  return verifyMacManifest(body, signature.toString('utf8'), {
+  // The signature is read only once a manifest exists, so an empty feed costs one request. The copy named after the
+  // manifest's hash goes up before the manifest does, so the two always match, even while a release is uploading;
+  // `latest.json.sig` serves a manifest published before those copies existed.
+  const body = (await get('latest.json', MANIFEST_MAX_BYTES))!;
+  const hash = createHash('sha256').update(body).digest('hex');
+  const signature = (
+    (await get(`signatures/${hash}.sig`, SIGNATURE_MAX_BYTES, true)) ??
+    (await get('latest.json.sig', SIGNATURE_MAX_BYTES))!
+  ).toString('utf8');
+  const manifest = verifyMacManifest(body, signature, {
     feed,
     currentVersion: options.currentVersion,
     publicKey: options.publicKey,
   });
+  return { manifest, body, signature };
+}
+
+/** A write refused for lack of room says so; any other disk error is an unfinished download. */
+function diskFailure(error: unknown) {
+  const code = (error as NodeJS.ErrnoException | undefined)?.code;
+  return new MacUpdateFailure(code === 'ENOSPC' || code === 'EDQUOT' ? 'space' : 'download', code ?? 'write');
+}
+
+/**
+ * macOS's "available for important usage" figure for the volume holding `argv[0]`: the free space plus what the
+ * system frees on demand (purgeable caches, local snapshots), as Finder shows it. Prints nothing when it cannot tell.
+ */
+const IMPORTANT_USAGE_SCRIPT = `function run(argv) {
+  ObjC.import('Foundation');
+  const value = Ref();
+  const url = $.NSURL.fileURLWithPath(argv[0]);
+  return url.getResourceValueForKeyError(value, $.NSURLVolumeAvailableCapacityForImportantUsageKey, null)
+    ? String(value[0].js)
+    : '';
+}`;
+
+/**
+ * Bytes this user can write on the volume holding `path`, or undefined when the system cannot tell. The plain free
+ * count leaves out purgeable space, which macOS releases for a write like an update, so the larger figure counts.
+ */
+export async function freeBytes(path: string, host: Host = currentHost()): Promise<number | undefined> {
+  let free: number | undefined;
+  try {
+    const stats = host.fs.statfsSync(path);
+    free = Number(stats.bavail) * Number(stats.bsize);
+  } catch {
+    /* Not a path the system can measure. */
+  }
+  try {
+    const { stdout } = await host.run('/usr/bin/osascript', ['-l', 'JavaScript', '-e', IMPORTANT_USAGE_SCRIPT, path], {
+      timeout: 10_000,
+    });
+    const important = stdout.trim() ? Number(stdout.trim()) : NaN;
+    if (Number.isSafeInteger(important) && important >= 0) return Math.max(important, free ?? 0);
+  } catch {
+    /* Without the figure, the plain free count decides. */
+  }
+  return free;
+}
+
+/** SHA-256 of a file, read as a stream. */
+export async function fileSha256(path: string, host: Host = currentHost()): Promise<string> {
+  const hash = createHash('sha256');
+  for await (const chunk of host.fs.createReadStream(path)) hash.update(chunk);
+  return hash.digest('hex');
+}
+
+/**
+ * The sizes of every file in a bundle (links count as themselves), for the room the swap needs. Asynchronous: a
+ * packaged app has thousands of files, and this runs in the desktop's main process.
+ */
+export async function bundleBytes(path: string, host: Host = currentHost()): Promise<number> {
+  let total = 0;
+  for (const entry of await host.fs.promises.readdir(path, { withFileTypes: true })) {
+    const child = host.path.join(path, entry.name);
+    total += entry.isDirectory() ? await bundleBytes(child, host) : (await host.fs.promises.lstat(child)).size;
+  }
+  return total;
 }
 
 /** Streams the archive to `file` (which must not exist), refusing more bytes than declared or a different hash. */
@@ -181,14 +264,20 @@ export async function downloadMacUpdate(
   const declared = Number(response.headers.get('content-length'));
   if (Number.isFinite(declared) && declared > manifest.size) throw new MacUpdateFailure('download', 'too large');
   const hash = createHash('sha256');
-  const output = await host.fs.promises.open(file, 'wx', 0o600);
+  const output = await host.fs.promises.open(file, 'wx', 0o600).catch((error: unknown) => {
+    throw diskFailure(error);
+  });
   let received = 0;
   try {
     for await (const chunk of response.body) {
       received += chunk.byteLength;
       if (received > manifest.size) throw new MacUpdateFailure('download', 'larger than declared');
       hash.update(chunk);
-      await output.write(chunk);
+      try {
+        await output.write(chunk);
+      } catch (error) {
+        throw diskFailure(error);
+      }
       options.onProgress?.(received, manifest.size);
     }
   } catch (error) {
@@ -202,13 +291,15 @@ export async function downloadMacUpdate(
 
 /**
  * Unpacks with `ditto -x -k` into an empty `directory`, then requires exactly `PugPort.app`, the manifest's version
- * in its Info.plist, and a passing `codesign --verify --deep --strict`. Returns the app's path.
+ * in its Info.plist, and a passing `codesign --verify --deep --strict` against PugPort's Developer ID requirement.
+ * Returns the app's path.
  */
 export async function unpackMacUpdate(
   zip: string,
   directory: string,
   version: string,
   host: Host = currentHost(),
+  requirement: string | false = MAC_UPDATE_REQUIREMENT,
 ): Promise<string> {
   const timeout = 5 * 60_000;
   try {
@@ -219,7 +310,24 @@ export async function unpackMacUpdate(
   const entries = host.fs.readdirSync(directory);
   if (entries.length !== 1 || entries[0] !== MAC_UPDATE_APP_NAME) throw new MacUpdateFailure('package', 'name');
   const app = host.path.join(directory, MAC_UPDATE_APP_NAME);
-  if (!host.fs.lstatSync(app).isDirectory()) throw new MacUpdateFailure('package', 'not a bundle');
+  await verifyMacBundle(app, version, host, requirement);
+  return app;
+}
+
+/**
+ * The bundle checks: a real bundle, the expected version in its Info.plist, and a passing
+ * `codesign --verify --deep --strict` that also tests `requirement` (PugPort's identifier, Developer ID and team), so a
+ * validly signed app from anyone else is refused. Only tests of unsigned fixtures pass `false`.
+ */
+export async function verifyMacBundle(
+  app: string,
+  version: string,
+  host: Host = currentHost(),
+  requirement: string | false = MAC_UPDATE_REQUIREMENT,
+): Promise<void> {
+  const timeout = 5 * 60_000;
+  if (!host.fs.lstatSync(app, { throwIfNoEntry: false })?.isDirectory())
+    throw new MacUpdateFailure('package', 'not a bundle');
   let bundleVersion = '';
   try {
     bundleVersion = (
@@ -237,11 +345,11 @@ export async function unpackMacUpdate(
   }
   if (bundleVersion !== version) throw new MacUpdateFailure('package', 'version');
   try {
-    await host.run('/usr/bin/codesign', ['--verify', '--deep', '--strict', app], { timeout });
+    const test = requirement ? ['-R', `=${requirement}`] : [];
+    await host.run('/usr/bin/codesign', ['--verify', '--deep', '--strict', ...test, app], { timeout });
   } catch {
     throw new MacUpdateFailure('package', 'codesign');
   }
-  return app;
 }
 
 /**
@@ -270,40 +378,51 @@ export function macInstallTarget(
 /**
  * Detached installer: waits for the app to exit, copies the new bundle beside the old one, swaps them by rename,
  * restores the old bundle on any failure, then opens whichever bundle is in place. All values arrive as arguments.
+ * A failure writes the version to `failed`, so the next launch shows the error and the download link instead of
+ * offering the same install again. The installer starts only once the app's quit can no longer be cancelled, so a
+ * slow quit still ends in the install; the 10-minute limit only stops a shell waiting forever on a hung app.
  */
-export const MAC_INSTALL_SCRIPT = `pid=$1 target=$2 staged=$3 work=$4 log=$5 opener=$6
-shift 6
+export const MAC_INSTALL_SCRIPT = `pid=$1 target=$2 staged=$3 work=$4 log=$5 opener=$6 failed=$7 version=$8 limit=$9
+shift 9
 exec >>"$log" 2>&1
 echo "$(date '+%Y-%m-%dT%H:%M:%S') update: waiting for $pid"
+give_up() {
+  echo "update: $1"
+  printf '%s\\n' "$version" >"$failed"
+}
 n=0
 while kill -0 "$pid" 2>/dev/null; do
   n=$((n + 1))
-  if [ "$n" -ge 600 ]; then echo "update: the app did not exit; nothing changed"; exit 1; fi
+  if [ "$n" -ge $((limit * 5)) ]; then
+    give_up "the app did not exit; nothing changed"
+    "$opener" "$@" "$target"
+    exit 1
+  fi
   sleep 0.2
 done
 dir=$(dirname "$target")
 incoming="$dir/.pugport-update-$$.app"
 backup="$dir/.pugport-backup-$$.app"
 if ! /usr/bin/ditto "$staged" "$incoming"; then
-  echo "update: copy failed; keeping the current app"
+  give_up "copy failed; keeping the current app"
   /bin/rm -rf "$incoming"
   "$opener" "$@" "$target"
   exit 1
 fi
 if ! /bin/mv "$target" "$backup"; then
-  echo "update: could not move the current app aside; keeping it"
+  give_up "could not move the current app aside; keeping it"
   /bin/rm -rf "$incoming"
   "$opener" "$@" "$target"
   exit 1
 fi
 if ! /bin/mv "$incoming" "$target"; then
-  echo "update: could not move the new app in; restoring the current app"
+  give_up "could not move the new app in; restoring the current app"
   /bin/mv "$backup" "$target"
   /bin/rm -rf "$incoming"
   "$opener" "$@" "$target"
   exit 1
 fi
-/bin/rm -rf "$backup" "$work"
+/bin/rm -rf "$backup" "$work" "$failed"
 echo "update: installed"
 "$opener" "$@" "$target"
 `;
@@ -317,6 +436,11 @@ export type MacInstallJob = {
   staged: string;
   work: string;
   log: string;
+  /** Written with `version` when the install fails; removed when it succeeds. */
+  failed: string;
+  version: string;
+  /** Seconds to wait for the app to exit; 10 minutes unless a test says otherwise. */
+  wait?: number;
   env?: NodeJS.ProcessEnv;
   opener?: string;
 };
@@ -334,6 +458,9 @@ export function macInstallArgs(job: MacInstallJob): string[] {
     job.work,
     job.log,
     job.opener ?? '/usr/bin/open',
+    job.failed,
+    job.version,
+    String(job.wait ?? 600),
     ...forwarded,
   ];
 }

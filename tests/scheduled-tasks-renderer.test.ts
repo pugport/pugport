@@ -24,12 +24,14 @@ test('offline Electron renders routines, edits a dialog, navigates history and p
 import { createRoot } from 'react-dom/client';
 import { ScheduledTasks } from './src/ui/ScheduledTasks';
 window.calls = []; window.opened = [];
-let routines = [{id:'daily',name:'每日项目摘要',prompt:'Summarize the synthetic project.',schedule:{type:'daily',time:'09:00'},permissionMode:'read-only',enabled:false,createdAt:'2026-10-13T00:00:00Z',nextRunAt:'2026-10-14T13:00:00Z',history:[{at:'2026-10-13T13:00:00Z',workflowId:'wf',conversationId:'conversation',status:'completed'}]}];
+window.setRunning = () => { routines = routines.map(r=>({...r,history:[{...r.history[0],status:'running'}]})); };
+let routines = [{id:'daily',name:'每日项目摘要',prompt:'Summarize the synthetic project.',schedule:{type:'daily',time:'09:00'},permissionMode:'read-only',enabled:false,createdAt:'2026-10-13T00:00:00Z',nextRunAt:'2026-10-14T13:00:00Z',history:[{at:'2026-10-13T13:00:00Z',workflowId:'wf',conversationId:'conversation',status:'completed',executor:'mock',model:'mock-model'},{at:'2026-10-14T13:00:00Z',workflowId:'',status:'skipped',reason:'上一次运行还没结束，这次跳过。'}]}];
 const api = async (path,body,method='POST') => {
  window.calls.push({path,body,method});
  if(path.startsWith('/api/conversations/')) return {conversation:{id:'conversation',projectId:'project',title:'Synthetic'}};
  if(method==='GET') return routines.map(r=>({...r}));
  if(path.endsWith('/run')) await new Promise(resolve=>{window.releaseRun=resolve});
+ else if(path.endsWith('/stop')) routines=routines.map(r=>({...r,history:[{...r.history[0],status:'cancelled'}]}));
  else if(method==='PATCH') routines=routines.map(r=>({...r,...body}));
  else if(method==='PUT') routines=routines.map(r=>({...r,...body}));
  else if(method==='POST') routines.push({...body,id:'new',enabled:false,history:[],createdAt:'2026-10-13T00:00:00Z',nextRunAt:'2026-10-14T13:00:00Z'});
@@ -65,8 +67,12 @@ app.whenReady().then(async()=>{
   for(let i=0;i<30;i++) { await frame(); if(await evaluate('!!document.querySelector(".routine-card")')) break; }
   assert.equal(await evaluate('document.querySelectorAll(".routine-card").length'),1);
   assert.equal(await evaluate('document.querySelector("[role=switch]").getAttribute("aria-checked")'),'false');
-  assert.equal(await evaluate('document.body.textContent.includes("按本地时间自动运行并使用额度；错过的周期只补跑一次。")'),true);
+  assert.equal(await evaluate('document.body.textContent.includes("按本地时间自动运行并使用额度；错过的时间只补跑一次，晚太久就跳过。")'),true);
   await evaluate('document.querySelector(".routine-history").open=true'); await frame();
+  // A skipped time is history, not the current run; what actually ran is named on its row.
+  assert.equal(await evaluate('document.querySelector(".routine-status.skipped").textContent'),'已跳过');
+  assert.equal(await evaluate('document.querySelector(".routine-history").textContent.includes("Synthetic Codex · mock-model")'),true);
+  assert.equal(await evaluate('[...document.querySelectorAll("button")].some(b=>b.textContent==="停止运行")'),false);
   await fs.writeFile(path.join(${JSON.stringify(artifacts)},'routines-desktop.png'),(await capture()).toPNG());
   await evaluate('document.querySelector(".routine-history a").click()'); await frame();
   assert.deepEqual(await evaluate('window.opened'),['conversation']);
@@ -74,7 +80,11 @@ app.whenReady().then(async()=>{
   assert.equal(await evaluate('document.querySelector("[role=switch]").getAttribute("aria-checked")'),'true');
   await click('立即运行'); await click('立即运行'); await frame();
   assert.equal(await evaluate('window.calls.filter(c=>c.path.endsWith("/run")).length'),1);
-  await evaluate('window.releaseRun()'); await frame();
+  // The run started; while it has not finished, the menu offers to stop it.
+  await evaluate('window.setRunning()'); await evaluate('window.releaseRun()'); await frame();
+  for(let i=0;i<30;i++) { await frame(); if(await evaluate('[...document.querySelectorAll("button")].some(b=>b.textContent==="停止运行"&&!b.disabled)')) break; }
+  await click('停止运行'); await frame();
+  assert.equal(await evaluate('window.calls.filter(c=>c.path.endsWith("/stop")).length'),1);
   await click('编辑'); await frame();
   assert.equal(await evaluate('document.querySelector("dialog").open'),true);
   assert.equal(await evaluate('document.querySelector("dialog input").value'),'每日项目摘要');
@@ -83,7 +93,7 @@ app.whenReady().then(async()=>{
   await evaluate('(()=>{const s=document.querySelectorAll("dialog select")[0];s.value="weekly";s.dispatchEvent(new Event("change",{bubbles:true}));})()'); await frame();
   assert.equal(await evaluate('document.querySelectorAll("dialog select").length'),4);
   await evaluate('(()=>{const s=document.querySelectorAll("dialog select")[2];s.value="workspace-write";s.dispatchEvent(new Event("change",{bubbles:true}));})()'); await frame();
-  assert.equal(await evaluate('document.querySelector("input[placeholder]").required'),true);
+  assert.equal(await evaluate('document.querySelector("input[placeholder^=只读]").required'),true);
   await evaluate('(()=>{const s=document.querySelectorAll("dialog select")[2];s.value="read-only";s.dispatchEvent(new Event("change",{bubbles:true}));})()'); await frame();
   win.setSize(390,820); await frame();
   assert.equal(await evaluate('document.documentElement.scrollWidth<=innerWidth'),true);

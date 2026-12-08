@@ -1,16 +1,16 @@
 {
   "schemaVersion": 1,
   "project": "pugport",
-  "projectVersion": "0.1.4",
+  "projectVersion": "0.1.5",
   "scope": "package-lock.json metadata and installed package-root license files; excludes full bundled-binary dependency analysis",
   "source": "package-lock.json",
-  "packagePathCount": 685,
-  "developmentOnlyCount": 381,
+  "packagePathCount": 692,
+  "developmentOnlyCount": 390,
   "declaredLicenseCounts": {
-    "MIT": 459,
-    "Apache-2.0": 93,
+    "MIT": 452,
+    "Apache-2.0": 106,
     "BSD-3-Clause": 26,
-    "ISC": 46,
+    "ISC": 47,
     "BlueOak-1.0.0": 15,
     "BSD-2-Clause": 9,
     "OFL-1.1": 3,
@@ -44,12 +44,12 @@
     },
     {
       "name": "@aws-sdk/checksums",
-      "version": "3.1002.2",
+      "version": "3.1002.8",
       "path": "node_modules/@aws-sdk/checksums",
       "declaredLicense": "Apache-2.0",
       "developmentOnly": true,
       "optional": false,
-      "packagePage": "https://www.npmjs.com/package/@aws-sdk/checksums/v/3.1002.2",
+      "packagePage": "https://www.npmjs.com/package/@aws-sdk/checksums/v/3.1002.8",
       "installedAtAudit": true,
       "licenseFiles": [
         "node_modules/@aws-sdk/checksums/LICENSE"
@@ -78,12 +78,12 @@
     },
     {
       "name": "@aws-sdk/client-s3",
-      "version": "3.1162.0",
+      "version": "3.1185.0",
       "path": "node_modules/@aws-sdk/client-s3",
       "declaredLicense": "Apache-2.0",
       "developmentOnly": true,
       "optional": false,
-      "packagePage": "https://www.npmjs.com/package/@aws-sdk/client-s3/v/3.1162.0",
+      "packagePage": "https://www.npmjs.com/package/@aws-sdk/client-s3/v/3.1185.0",
       "installedAtAudit": true,
       "licenseFiles": [
         "node_modules/@aws-sdk/client-s3/LICENSE"
@@ -91,6 +91,202 @@
       "supplementalLicenseFiles": [
         "licenses/AWS-SDK-JS-Apache-2.0.txt"
       ],
+      "review": "text-located-not-full-compliance-certification"
+    },
+    {
+      "name": "@aws-sdk/credential-provider-env",
+      "version": "3.972.87",
+      "path": "node_modules/@aws-sdk/client-s3/node_modules/@aws-sdk/credential-provider-env",
+      "declaredLicense": "Apache-2.0",
+      "developmentOnly": true,
+      "optional": false,
+      "packagePage": "https://www.npmjs.com/package/@aws-sdk/credential-provider-env/v/3.972.87",
+      "installedAtAudit": true,
+      "licenseFiles": [
+        "node_modules/@aws-sdk/client-s3/node_modules/@aws-sdk/credential-provider-env/LICENSE"
+      ],
+      "supplementalLicenseFiles": [
+        "licenses/AWS-SDK-JS-Apache-2.0.txt"
+      ],
+      "review": "text-located-not-full-compliance-certification"
+    },
+    {
+      "name": "@aws-sdk/credential-provider-http",
+      "version": "3.972.90",
+      "path": "node_modules/@aws-sdk/client-s3/node_modules/@aws-sdk/credential-provider-http",
+      "declaredLicense": "Apache-2.0",
+      "developmentOnly": true,
+      "optional": false,
+      "packagePage": "https://www.npmjs.com/package/@aws-sdk/credential-provider-http/v/3.972.90",
+      "installedAtAudit": true,
+      "licenseFiles": [],
+      "supplementalLicenseFiles": [
+        "licenses/AWS-SDK-JS-Apache-2.0.txt"
+      ],
+      "review": "text-located-not-full-compliance-certification"
+    },
+    {
+      "name": "@aws-sdk/credential-provider-ini",
+      "version": "3.973.34",
+      "path": "node_modules/@aws-sdk/client-s3/node_modules/@aws-sdk/credential-provider-ini",
+      "declaredLicense": "Apache-2.0",
+      "developmentOnly": true,
+      "optional": false,
+      "packagePage": "https://www.npmjs.com/package/@aws-sdk/credential-provider-ini/v/3.973.34",
+      "installedAtAudit": true,
+      "licenseFiles": [
+        "node_modules/@aws-sdk/client-s3/node_modules/@aws-sdk/credential-provider-ini/LICENSE"
+      ],
+      "supplementalLicenseFiles": [
+        "licenses/AWS-SDK-JS-Apache-2.0.txt"
+      ],
+      "review": "text-located-not-full-compliance-certification"
+    },
+    {
+      "name": "@aws-sdk/credential-provider-login",
+      "version": "3.972.95",
+      "path": "node_modules/@aws-sdk/client-s3/node_modules/@aws-sdk/credential-provider-login",
+      "declaredLicense": "Apache-2.0",
+      "developmentOnly": true,
+      "optional": false,
+      "packagePage": "https://www.npmjs.com/package/@aws-sdk/credential-provider-login/v/3.972.95",
+      "installedAtAudit": true,
+      "licenseFiles": [],
+      "supplementalLicenseFiles": [
+        "licenses/AWS-SDK-JS-Apache-2.0.txt"
+      ],
+      "review": "text-located-not-full-compliance-certification"
+    },
+    {
+      "name": "@aws-sdk/credential-provider-node",
+      "version": "3.972.101",
+      "path": "node_modules/@aws-sdk/client-s3/node_modules/@aws-sdk/credential-provider-node",
+      "declaredLicense": "Apache-2.0",
+      "developmentOnly": true,
+      "optional": false,
+      "packagePage": "https://www.npmjs.com/package/@aws-sdk/credential-provider-node/v/3.972.101",
+      "installedAtAudit": true,
+      "licenseFiles": [
+        "node_modules/@aws-sdk/client-s3/node_modules/@aws-sdk/credential-provider-node/LICENSE"
+      ],
+      "supplementalLicenseFiles": [
+        "licenses/AWS-SDK-JS-Apache-2.0.txt"
+      ],
+      "review": "text-located-not-full-compliance-certification"
+    },
+    {
+      "name": "@aws-sdk/credential-provider-process",
+      "version": "3.972.87",
+      "path": "node_modules/@aws-sdk/client-s3/node_modules/@aws-sdk/credential-provider-process",
+      "declaredLicense": "Apache-2.0",
+      "developmentOnly": true,
+      "optional": false,
+      "packagePage": "https://www.npmjs.com/package/@aws-sdk/credential-provider-process/v/3.972.87",
+      "installedAtAudit": true,
+      "licenseFiles": [
+        "node_modules/@aws-sdk/client-s3/node_modules/@aws-sdk/credential-provider-process/LICENSE"
+      ],
+      "supplementalLicenseFiles": [
+        "licenses/AWS-SDK-JS-Apache-2.0.txt"
+      ],
+      "review": "text-located-not-full-compliance-certification"
+    },
+    {
+      "name": "@aws-sdk/credential-provider-sso",
+      "version": "3.973.31",
+      "path": "node_modules/@aws-sdk/client-s3/node_modules/@aws-sdk/credential-provider-sso",
+      "declaredLicense": "Apache-2.0",
+      "developmentOnly": true,
+      "optional": false,
+      "packagePage": "https://www.npmjs.com/package/@aws-sdk/credential-provider-sso/v/3.973.31",
+      "installedAtAudit": true,
+      "licenseFiles": [
+        "node_modules/@aws-sdk/client-s3/node_modules/@aws-sdk/credential-provider-sso/LICENSE"
+      ],
+      "supplementalLicenseFiles": [
+        "licenses/AWS-SDK-JS-Apache-2.0.txt"
+      ],
+      "review": "text-located-not-full-compliance-certification"
+    },
+    {
+      "name": "@aws-sdk/credential-provider-web-identity",
+      "version": "3.972.93",
+      "path": "node_modules/@aws-sdk/client-s3/node_modules/@aws-sdk/credential-provider-web-identity",
+      "declaredLicense": "Apache-2.0",
+      "developmentOnly": true,
+      "optional": false,
+      "packagePage": "https://www.npmjs.com/package/@aws-sdk/credential-provider-web-identity/v/3.972.93",
+      "installedAtAudit": true,
+      "licenseFiles": [
+        "node_modules/@aws-sdk/client-s3/node_modules/@aws-sdk/credential-provider-web-identity/LICENSE"
+      ],
+      "supplementalLicenseFiles": [
+        "licenses/AWS-SDK-JS-Apache-2.0.txt"
+      ],
+      "review": "text-located-not-full-compliance-certification"
+    },
+    {
+      "name": "@aws-sdk/nested-clients",
+      "version": "3.998.6",
+      "path": "node_modules/@aws-sdk/client-s3/node_modules/@aws-sdk/nested-clients",
+      "declaredLicense": "Apache-2.0",
+      "developmentOnly": true,
+      "optional": false,
+      "packagePage": "https://www.npmjs.com/package/@aws-sdk/nested-clients/v/3.998.6",
+      "installedAtAudit": true,
+      "licenseFiles": [],
+      "supplementalLicenseFiles": [
+        "licenses/AWS-SDK-JS-Apache-2.0.txt"
+      ],
+      "review": "text-located-not-full-compliance-certification"
+    },
+    {
+      "name": "@aws-sdk/signature-v4-multi-region",
+      "version": "3.996.53",
+      "path": "node_modules/@aws-sdk/client-s3/node_modules/@aws-sdk/signature-v4-multi-region",
+      "declaredLicense": "Apache-2.0",
+      "developmentOnly": true,
+      "optional": false,
+      "packagePage": "https://www.npmjs.com/package/@aws-sdk/signature-v4-multi-region/v/3.996.53",
+      "installedAtAudit": true,
+      "licenseFiles": [
+        "node_modules/@aws-sdk/client-s3/node_modules/@aws-sdk/signature-v4-multi-region/LICENSE"
+      ],
+      "supplementalLicenseFiles": [
+        "licenses/AWS-SDK-JS-Apache-2.0.txt"
+      ],
+      "review": "text-located-not-full-compliance-certification"
+    },
+    {
+      "name": "@aws-sdk/token-providers",
+      "version": "3.1185.0",
+      "path": "node_modules/@aws-sdk/client-s3/node_modules/@aws-sdk/token-providers",
+      "declaredLicense": "Apache-2.0",
+      "developmentOnly": true,
+      "optional": false,
+      "packagePage": "https://www.npmjs.com/package/@aws-sdk/token-providers/v/3.1185.0",
+      "installedAtAudit": true,
+      "licenseFiles": [
+        "node_modules/@aws-sdk/client-s3/node_modules/@aws-sdk/token-providers/LICENSE"
+      ],
+      "supplementalLicenseFiles": [
+        "licenses/AWS-SDK-JS-Apache-2.0.txt"
+      ],
+      "review": "text-located-not-full-compliance-certification"
+    },
+    {
+      "name": "@smithy/credential-provider-imds",
+      "version": "4.6.0",
+      "path": "node_modules/@aws-sdk/client-s3/node_modules/@smithy/credential-provider-imds",
+      "declaredLicense": "Apache-2.0",
+      "developmentOnly": true,
+      "optional": false,
+      "packagePage": "https://www.npmjs.com/package/@smithy/credential-provider-imds/v/4.6.0",
+      "installedAtAudit": true,
+      "licenseFiles": [
+        "node_modules/@aws-sdk/client-s3/node_modules/@smithy/credential-provider-imds/LICENSE"
+      ],
+      "supplementalLicenseFiles": [],
       "review": "text-located-not-full-compliance-certification"
     },
     {
@@ -308,12 +504,12 @@
     },
     {
       "name": "@aws-sdk/lib-storage",
-      "version": "3.1162.0",
+      "version": "3.1185.0",
       "path": "node_modules/@aws-sdk/lib-storage",
       "declaredLicense": "Apache-2.0",
       "developmentOnly": true,
       "optional": false,
-      "packagePage": "https://www.npmjs.com/package/@aws-sdk/lib-storage/v/3.1162.0",
+      "packagePage": "https://www.npmjs.com/package/@aws-sdk/lib-storage/v/3.1185.0",
       "installedAtAudit": true,
       "licenseFiles": [
         "node_modules/@aws-sdk/lib-storage/LICENSE"
@@ -342,15 +538,32 @@
     },
     {
       "name": "@aws-sdk/middleware-sdk-s3",
-      "version": "3.972.86",
+      "version": "3.972.93",
       "path": "node_modules/@aws-sdk/middleware-sdk-s3",
       "declaredLicense": "Apache-2.0",
       "developmentOnly": true,
       "optional": false,
-      "packagePage": "https://www.npmjs.com/package/@aws-sdk/middleware-sdk-s3/v/3.972.86",
+      "packagePage": "https://www.npmjs.com/package/@aws-sdk/middleware-sdk-s3/v/3.972.93",
       "installedAtAudit": true,
       "licenseFiles": [
         "node_modules/@aws-sdk/middleware-sdk-s3/LICENSE"
+      ],
+      "supplementalLicenseFiles": [
+        "licenses/AWS-SDK-JS-Apache-2.0.txt"
+      ],
+      "review": "text-located-not-full-compliance-certification"
+    },
+    {
+      "name": "@aws-sdk/signature-v4-multi-region",
+      "version": "3.996.53",
+      "path": "node_modules/@aws-sdk/middleware-sdk-s3/node_modules/@aws-sdk/signature-v4-multi-region",
+      "declaredLicense": "Apache-2.0",
+      "developmentOnly": true,
+      "optional": false,
+      "packagePage": "https://www.npmjs.com/package/@aws-sdk/signature-v4-multi-region/v/3.996.53",
+      "installedAtAudit": true,
+      "licenseFiles": [
+        "node_modules/@aws-sdk/middleware-sdk-s3/node_modules/@aws-sdk/signature-v4-multi-region/LICENSE"
       ],
       "supplementalLicenseFiles": [
         "licenses/AWS-SDK-JS-Apache-2.0.txt"
@@ -489,12 +702,12 @@
     },
     {
       "name": "@babel/helper-string-parser",
-      "version": "7.29.7",
+      "version": "7.29.17",
       "path": "node_modules/@babel/helper-string-parser",
       "declaredLicense": "MIT",
       "developmentOnly": true,
       "optional": false,
-      "packagePage": "https://www.npmjs.com/package/@babel/helper-string-parser/v/7.29.7",
+      "packagePage": "https://www.npmjs.com/package/@babel/helper-string-parser/v/7.29.17",
       "installedAtAudit": true,
       "licenseFiles": [
         "node_modules/@babel/helper-string-parser/LICENSE"
@@ -504,12 +717,12 @@
     },
     {
       "name": "@babel/helper-validator-identifier",
-      "version": "7.29.7",
+      "version": "7.29.17",
       "path": "node_modules/@babel/helper-validator-identifier",
       "declaredLicense": "MIT",
       "developmentOnly": true,
       "optional": false,
-      "packagePage": "https://www.npmjs.com/package/@babel/helper-validator-identifier/v/7.29.7",
+      "packagePage": "https://www.npmjs.com/package/@babel/helper-validator-identifier/v/7.29.17",
       "installedAtAudit": true,
       "licenseFiles": [
         "node_modules/@babel/helper-validator-identifier/LICENSE"
@@ -519,12 +732,12 @@
     },
     {
       "name": "@babel/parser",
-      "version": "7.29.9",
+      "version": "7.29.17",
       "path": "node_modules/@babel/parser",
       "declaredLicense": "MIT",
       "developmentOnly": true,
       "optional": false,
-      "packagePage": "https://www.npmjs.com/package/@babel/parser/v/7.29.9",
+      "packagePage": "https://www.npmjs.com/package/@babel/parser/v/7.29.17",
       "installedAtAudit": true,
       "licenseFiles": [
         "node_modules/@babel/parser/LICENSE"
@@ -549,12 +762,12 @@
     },
     {
       "name": "@babel/types",
-      "version": "7.29.8",
+      "version": "7.29.17",
       "path": "node_modules/@babel/types",
       "declaredLicense": "MIT",
       "developmentOnly": true,
       "optional": false,
-      "packagePage": "https://www.npmjs.com/package/@babel/types/v/7.29.8",
+      "packagePage": "https://www.npmjs.com/package/@babel/types/v/7.29.17",
       "installedAtAudit": true,
       "licenseFiles": [
         "node_modules/@babel/types/LICENSE"
@@ -944,12 +1157,12 @@
     },
     {
       "name": "@electron/osx-sign",
-      "version": "2.7.0",
+      "version": "2.7.2",
       "path": "node_modules/@electron/osx-sign",
       "declaredLicense": "BSD-2-Clause",
       "developmentOnly": true,
       "optional": false,
-      "packagePage": "https://www.npmjs.com/package/@electron/osx-sign/v/2.7.0",
+      "packagePage": "https://www.npmjs.com/package/@electron/osx-sign/v/2.7.2",
       "installedAtAudit": true,
       "licenseFiles": [
         "node_modules/@electron/osx-sign/LICENSE"
@@ -959,12 +1172,12 @@
     },
     {
       "name": "@electron/packager",
-      "version": "20.3.0",
+      "version": "20.3.1",
       "path": "node_modules/@electron/packager",
       "declaredLicense": "BSD-2-Clause",
       "developmentOnly": true,
       "optional": false,
-      "packagePage": "https://www.npmjs.com/package/@electron/packager/v/20.3.0",
+      "packagePage": "https://www.npmjs.com/package/@electron/packager/v/20.3.1",
       "installedAtAudit": true,
       "licenseFiles": [
         "node_modules/@electron/packager/LICENSE"
@@ -1018,19 +1231,6 @@
       "review": "text-located-not-full-compliance-certification"
     },
     {
-      "name": "@emnapi/core",
-      "version": "2.0.0-beta.2",
-      "path": "node_modules/@emnapi/core",
-      "declaredLicense": "MIT",
-      "developmentOnly": true,
-      "optional": true,
-      "packagePage": "https://www.npmjs.com/package/@emnapi/core/v/2.0.0-beta.2",
-      "installedAtAudit": false,
-      "licenseFiles": [],
-      "supplementalLicenseFiles": [],
-      "review": "not-installed-on-audit-host"
-    },
-    {
       "name": "@emnapi/runtime",
       "version": "1.11.3",
       "path": "node_modules/@emnapi/runtime",
@@ -1038,19 +1238,6 @@
       "developmentOnly": false,
       "optional": true,
       "packagePage": "https://www.npmjs.com/package/@emnapi/runtime/v/1.11.3",
-      "installedAtAudit": false,
-      "licenseFiles": [],
-      "supplementalLicenseFiles": [],
-      "review": "not-installed-on-audit-host"
-    },
-    {
-      "name": "@emnapi/wasi-threads",
-      "version": "2.2.0",
-      "path": "node_modules/@emnapi/wasi-threads",
-      "declaredLicense": "MIT",
-      "developmentOnly": true,
-      "optional": true,
-      "packagePage": "https://www.npmjs.com/package/@emnapi/wasi-threads/v/2.2.0",
       "installedAtAudit": false,
       "licenseFiles": [],
       "supplementalLicenseFiles": [],
@@ -1478,12 +1665,12 @@
     },
     {
       "name": "@fontsource-variable/noto-sans-sc",
-      "version": "5.3.0",
+      "version": "5.3.1",
       "path": "node_modules/@fontsource-variable/noto-sans-sc",
       "declaredLicense": "OFL-1.1",
       "developmentOnly": false,
       "optional": false,
-      "packagePage": "https://www.npmjs.com/package/@fontsource-variable/noto-sans-sc/v/5.3.0",
+      "packagePage": "https://www.npmjs.com/package/@fontsource-variable/noto-sans-sc/v/5.3.1",
       "installedAtAudit": true,
       "licenseFiles": [
         "node_modules/@fontsource-variable/noto-sans-sc/LICENSE"
@@ -1523,12 +1710,12 @@
     },
     {
       "name": "@img/sharp-darwin-arm64",
-      "version": "0.35.5",
+      "version": "0.35.6",
       "path": "node_modules/@img/sharp-darwin-arm64",
       "declaredLicense": "Apache-2.0",
       "developmentOnly": false,
       "optional": true,
-      "packagePage": "https://www.npmjs.com/package/@img/sharp-darwin-arm64/v/0.35.5",
+      "packagePage": "https://www.npmjs.com/package/@img/sharp-darwin-arm64/v/0.35.6",
       "installedAtAudit": true,
       "licenseFiles": [
         "node_modules/@img/sharp-darwin-arm64/LICENSE"
@@ -1538,12 +1725,12 @@
     },
     {
       "name": "@img/sharp-darwin-x64",
-      "version": "0.35.5",
+      "version": "0.35.6",
       "path": "node_modules/@img/sharp-darwin-x64",
       "declaredLicense": "Apache-2.0",
       "developmentOnly": false,
       "optional": true,
-      "packagePage": "https://www.npmjs.com/package/@img/sharp-darwin-x64/v/0.35.5",
+      "packagePage": "https://www.npmjs.com/package/@img/sharp-darwin-x64/v/0.35.6",
       "installedAtAudit": false,
       "licenseFiles": [],
       "supplementalLicenseFiles": [],
@@ -1551,12 +1738,12 @@
     },
     {
       "name": "@img/sharp-freebsd-wasm32",
-      "version": "0.35.5",
+      "version": "0.35.6",
       "path": "node_modules/@img/sharp-freebsd-wasm32",
       "declaredLicense": "Apache-2.0",
       "developmentOnly": false,
       "optional": true,
-      "packagePage": "https://www.npmjs.com/package/@img/sharp-freebsd-wasm32/v/0.35.5",
+      "packagePage": "https://www.npmjs.com/package/@img/sharp-freebsd-wasm32/v/0.35.6",
       "installedAtAudit": false,
       "licenseFiles": [],
       "supplementalLicenseFiles": [],
@@ -1564,17 +1751,17 @@
     },
     {
       "name": "@img/sharp-libvips-darwin-arm64",
-      "version": "1.3.4",
+      "version": "1.3.5",
       "path": "node_modules/@img/sharp-libvips-darwin-arm64",
       "declaredLicense": "LGPL-3.0-or-later",
       "developmentOnly": false,
       "optional": true,
-      "packagePage": "https://www.npmjs.com/package/@img/sharp-libvips-darwin-arm64/v/1.3.4",
+      "packagePage": "https://www.npmjs.com/package/@img/sharp-libvips-darwin-arm64/v/1.3.5",
       "installedAtAudit": true,
       "licenseFiles": [],
       "supplementalLicenseFiles": [
-        "licenses/npm/sharp-libvips-1.3.4/LGPL-3.0-or-later-standard.txt",
-        "licenses/npm/sharp-libvips-1.3.4/ATTRIBUTION.md"
+        "licenses/npm/sharp-libvips-1.3.5/LGPL-3.0-or-later-standard.txt",
+        "licenses/npm/sharp-libvips-1.3.5/ATTRIBUTION.md"
       ],
       "supplementManifest": "docs/NPM-LICENSE-SUPPLEMENTS.json",
       "supplementBasis": "Exact npm archive declares LGPL-3.0-or-later and retains the original component licensing table. Package-lock SHA-512 verified. Complete standard LGPLv3 and incorporated GPLv3 wording supplied from a pinned SPDX source; no claim of embedded-library compliance certification.",
@@ -1582,17 +1769,17 @@
     },
     {
       "name": "@img/sharp-libvips-darwin-x64",
-      "version": "1.3.4",
+      "version": "1.3.5",
       "path": "node_modules/@img/sharp-libvips-darwin-x64",
       "declaredLicense": "LGPL-3.0-or-later",
       "developmentOnly": false,
       "optional": true,
-      "packagePage": "https://www.npmjs.com/package/@img/sharp-libvips-darwin-x64/v/1.3.4",
+      "packagePage": "https://www.npmjs.com/package/@img/sharp-libvips-darwin-x64/v/1.3.5",
       "installedAtAudit": false,
       "licenseFiles": [],
       "supplementalLicenseFiles": [
-        "licenses/npm/sharp-libvips-1.3.4/LGPL-3.0-or-later-standard.txt",
-        "licenses/npm/sharp-libvips-1.3.4/ATTRIBUTION.md"
+        "licenses/npm/sharp-libvips-1.3.5/LGPL-3.0-or-later-standard.txt",
+        "licenses/npm/sharp-libvips-1.3.5/ATTRIBUTION.md"
       ],
       "supplementManifest": "docs/NPM-LICENSE-SUPPLEMENTS.json",
       "supplementBasis": "Exact npm archive declares LGPL-3.0-or-later and retains the original component licensing table. Package-lock SHA-512 verified. Complete standard LGPLv3 and incorporated GPLv3 wording supplied from a pinned SPDX source; no claim of embedded-library compliance certification.",
@@ -1600,12 +1787,12 @@
     },
     {
       "name": "@img/sharp-libvips-linux-arm",
-      "version": "1.3.4",
+      "version": "1.3.5",
       "path": "node_modules/@img/sharp-libvips-linux-arm",
       "declaredLicense": "LGPL-3.0-or-later",
       "developmentOnly": false,
       "optional": true,
-      "packagePage": "https://www.npmjs.com/package/@img/sharp-libvips-linux-arm/v/1.3.4",
+      "packagePage": "https://www.npmjs.com/package/@img/sharp-libvips-linux-arm/v/1.3.5",
       "installedAtAudit": false,
       "licenseFiles": [],
       "supplementalLicenseFiles": [],
@@ -1613,12 +1800,12 @@
     },
     {
       "name": "@img/sharp-libvips-linux-arm64",
-      "version": "1.3.4",
+      "version": "1.3.5",
       "path": "node_modules/@img/sharp-libvips-linux-arm64",
       "declaredLicense": "LGPL-3.0-or-later",
       "developmentOnly": false,
       "optional": true,
-      "packagePage": "https://www.npmjs.com/package/@img/sharp-libvips-linux-arm64/v/1.3.4",
+      "packagePage": "https://www.npmjs.com/package/@img/sharp-libvips-linux-arm64/v/1.3.5",
       "installedAtAudit": false,
       "licenseFiles": [],
       "supplementalLicenseFiles": [],
@@ -1626,12 +1813,12 @@
     },
     {
       "name": "@img/sharp-libvips-linux-ppc64",
-      "version": "1.3.4",
+      "version": "1.3.5",
       "path": "node_modules/@img/sharp-libvips-linux-ppc64",
       "declaredLicense": "LGPL-3.0-or-later",
       "developmentOnly": false,
       "optional": true,
-      "packagePage": "https://www.npmjs.com/package/@img/sharp-libvips-linux-ppc64/v/1.3.4",
+      "packagePage": "https://www.npmjs.com/package/@img/sharp-libvips-linux-ppc64/v/1.3.5",
       "installedAtAudit": false,
       "licenseFiles": [],
       "supplementalLicenseFiles": [],
@@ -1639,12 +1826,12 @@
     },
     {
       "name": "@img/sharp-libvips-linux-riscv64",
-      "version": "1.3.4",
+      "version": "1.3.5",
       "path": "node_modules/@img/sharp-libvips-linux-riscv64",
       "declaredLicense": "LGPL-3.0-or-later",
       "developmentOnly": false,
       "optional": true,
-      "packagePage": "https://www.npmjs.com/package/@img/sharp-libvips-linux-riscv64/v/1.3.4",
+      "packagePage": "https://www.npmjs.com/package/@img/sharp-libvips-linux-riscv64/v/1.3.5",
       "installedAtAudit": false,
       "licenseFiles": [],
       "supplementalLicenseFiles": [],
@@ -1652,12 +1839,12 @@
     },
     {
       "name": "@img/sharp-libvips-linux-s390x",
-      "version": "1.3.4",
+      "version": "1.3.5",
       "path": "node_modules/@img/sharp-libvips-linux-s390x",
       "declaredLicense": "LGPL-3.0-or-later",
       "developmentOnly": false,
       "optional": true,
-      "packagePage": "https://www.npmjs.com/package/@img/sharp-libvips-linux-s390x/v/1.3.4",
+      "packagePage": "https://www.npmjs.com/package/@img/sharp-libvips-linux-s390x/v/1.3.5",
       "installedAtAudit": false,
       "licenseFiles": [],
       "supplementalLicenseFiles": [],
@@ -1665,12 +1852,12 @@
     },
     {
       "name": "@img/sharp-libvips-linux-x64",
-      "version": "1.3.4",
+      "version": "1.3.5",
       "path": "node_modules/@img/sharp-libvips-linux-x64",
       "declaredLicense": "LGPL-3.0-or-later",
       "developmentOnly": false,
       "optional": true,
-      "packagePage": "https://www.npmjs.com/package/@img/sharp-libvips-linux-x64/v/1.3.4",
+      "packagePage": "https://www.npmjs.com/package/@img/sharp-libvips-linux-x64/v/1.3.5",
       "installedAtAudit": false,
       "licenseFiles": [],
       "supplementalLicenseFiles": [],
@@ -1678,12 +1865,12 @@
     },
     {
       "name": "@img/sharp-libvips-linuxmusl-arm64",
-      "version": "1.3.4",
+      "version": "1.3.5",
       "path": "node_modules/@img/sharp-libvips-linuxmusl-arm64",
       "declaredLicense": "LGPL-3.0-or-later",
       "developmentOnly": false,
       "optional": true,
-      "packagePage": "https://www.npmjs.com/package/@img/sharp-libvips-linuxmusl-arm64/v/1.3.4",
+      "packagePage": "https://www.npmjs.com/package/@img/sharp-libvips-linuxmusl-arm64/v/1.3.5",
       "installedAtAudit": false,
       "licenseFiles": [],
       "supplementalLicenseFiles": [],
@@ -1691,12 +1878,12 @@
     },
     {
       "name": "@img/sharp-libvips-linuxmusl-x64",
-      "version": "1.3.4",
+      "version": "1.3.5",
       "path": "node_modules/@img/sharp-libvips-linuxmusl-x64",
       "declaredLicense": "LGPL-3.0-or-later",
       "developmentOnly": false,
       "optional": true,
-      "packagePage": "https://www.npmjs.com/package/@img/sharp-libvips-linuxmusl-x64/v/1.3.4",
+      "packagePage": "https://www.npmjs.com/package/@img/sharp-libvips-linuxmusl-x64/v/1.3.5",
       "installedAtAudit": false,
       "licenseFiles": [],
       "supplementalLicenseFiles": [],
@@ -1704,12 +1891,12 @@
     },
     {
       "name": "@img/sharp-linux-arm",
-      "version": "0.35.5",
+      "version": "0.35.6",
       "path": "node_modules/@img/sharp-linux-arm",
       "declaredLicense": "Apache-2.0",
       "developmentOnly": false,
       "optional": true,
-      "packagePage": "https://www.npmjs.com/package/@img/sharp-linux-arm/v/0.35.5",
+      "packagePage": "https://www.npmjs.com/package/@img/sharp-linux-arm/v/0.35.6",
       "installedAtAudit": false,
       "licenseFiles": [],
       "supplementalLicenseFiles": [],
@@ -1717,12 +1904,12 @@
     },
     {
       "name": "@img/sharp-linux-arm64",
-      "version": "0.35.5",
+      "version": "0.35.6",
       "path": "node_modules/@img/sharp-linux-arm64",
       "declaredLicense": "Apache-2.0",
       "developmentOnly": false,
       "optional": true,
-      "packagePage": "https://www.npmjs.com/package/@img/sharp-linux-arm64/v/0.35.5",
+      "packagePage": "https://www.npmjs.com/package/@img/sharp-linux-arm64/v/0.35.6",
       "installedAtAudit": false,
       "licenseFiles": [],
       "supplementalLicenseFiles": [],
@@ -1730,12 +1917,12 @@
     },
     {
       "name": "@img/sharp-linux-ppc64",
-      "version": "0.35.5",
+      "version": "0.35.6",
       "path": "node_modules/@img/sharp-linux-ppc64",
       "declaredLicense": "Apache-2.0",
       "developmentOnly": false,
       "optional": true,
-      "packagePage": "https://www.npmjs.com/package/@img/sharp-linux-ppc64/v/0.35.5",
+      "packagePage": "https://www.npmjs.com/package/@img/sharp-linux-ppc64/v/0.35.6",
       "installedAtAudit": false,
       "licenseFiles": [],
       "supplementalLicenseFiles": [],
@@ -1743,12 +1930,12 @@
     },
     {
       "name": "@img/sharp-linux-riscv64",
-      "version": "0.35.5",
+      "version": "0.35.6",
       "path": "node_modules/@img/sharp-linux-riscv64",
       "declaredLicense": "Apache-2.0",
       "developmentOnly": false,
       "optional": true,
-      "packagePage": "https://www.npmjs.com/package/@img/sharp-linux-riscv64/v/0.35.5",
+      "packagePage": "https://www.npmjs.com/package/@img/sharp-linux-riscv64/v/0.35.6",
       "installedAtAudit": false,
       "licenseFiles": [],
       "supplementalLicenseFiles": [],
@@ -1756,12 +1943,12 @@
     },
     {
       "name": "@img/sharp-linux-s390x",
-      "version": "0.35.5",
+      "version": "0.35.6",
       "path": "node_modules/@img/sharp-linux-s390x",
       "declaredLicense": "Apache-2.0",
       "developmentOnly": false,
       "optional": true,
-      "packagePage": "https://www.npmjs.com/package/@img/sharp-linux-s390x/v/0.35.5",
+      "packagePage": "https://www.npmjs.com/package/@img/sharp-linux-s390x/v/0.35.6",
       "installedAtAudit": false,
       "licenseFiles": [],
       "supplementalLicenseFiles": [],
@@ -1769,12 +1956,12 @@
     },
     {
       "name": "@img/sharp-linux-x64",
-      "version": "0.35.5",
+      "version": "0.35.6",
       "path": "node_modules/@img/sharp-linux-x64",
       "declaredLicense": "Apache-2.0",
       "developmentOnly": false,
       "optional": true,
-      "packagePage": "https://www.npmjs.com/package/@img/sharp-linux-x64/v/0.35.5",
+      "packagePage": "https://www.npmjs.com/package/@img/sharp-linux-x64/v/0.35.6",
       "installedAtAudit": false,
       "licenseFiles": [],
       "supplementalLicenseFiles": [],
@@ -1782,12 +1969,12 @@
     },
     {
       "name": "@img/sharp-linuxmusl-arm64",
-      "version": "0.35.5",
+      "version": "0.35.6",
       "path": "node_modules/@img/sharp-linuxmusl-arm64",
       "declaredLicense": "Apache-2.0",
       "developmentOnly": false,
       "optional": true,
-      "packagePage": "https://www.npmjs.com/package/@img/sharp-linuxmusl-arm64/v/0.35.5",
+      "packagePage": "https://www.npmjs.com/package/@img/sharp-linuxmusl-arm64/v/0.35.6",
       "installedAtAudit": false,
       "licenseFiles": [],
       "supplementalLicenseFiles": [],
@@ -1795,12 +1982,12 @@
     },
     {
       "name": "@img/sharp-linuxmusl-x64",
-      "version": "0.35.5",
+      "version": "0.35.6",
       "path": "node_modules/@img/sharp-linuxmusl-x64",
       "declaredLicense": "Apache-2.0",
       "developmentOnly": false,
       "optional": true,
-      "packagePage": "https://www.npmjs.com/package/@img/sharp-linuxmusl-x64/v/0.35.5",
+      "packagePage": "https://www.npmjs.com/package/@img/sharp-linuxmusl-x64/v/0.35.6",
       "installedAtAudit": false,
       "licenseFiles": [],
       "supplementalLicenseFiles": [],
@@ -1808,12 +1995,12 @@
     },
     {
       "name": "@img/sharp-wasm32",
-      "version": "0.35.5",
+      "version": "0.35.6",
       "path": "node_modules/@img/sharp-wasm32",
       "declaredLicense": "Apache-2.0 AND LGPL-3.0-or-later AND MIT",
       "developmentOnly": false,
       "optional": true,
-      "packagePage": "https://www.npmjs.com/package/@img/sharp-wasm32/v/0.35.5",
+      "packagePage": "https://www.npmjs.com/package/@img/sharp-wasm32/v/0.35.6",
       "installedAtAudit": false,
       "licenseFiles": [],
       "supplementalLicenseFiles": [],
@@ -1821,12 +2008,12 @@
     },
     {
       "name": "@img/sharp-webcontainers-wasm32",
-      "version": "0.35.5",
+      "version": "0.35.6",
       "path": "node_modules/@img/sharp-webcontainers-wasm32",
       "declaredLicense": "Apache-2.0",
       "developmentOnly": false,
       "optional": true,
-      "packagePage": "https://www.npmjs.com/package/@img/sharp-webcontainers-wasm32/v/0.35.5",
+      "packagePage": "https://www.npmjs.com/package/@img/sharp-webcontainers-wasm32/v/0.35.6",
       "installedAtAudit": false,
       "licenseFiles": [],
       "supplementalLicenseFiles": [],
@@ -1834,12 +2021,12 @@
     },
     {
       "name": "@img/sharp-win32-arm64",
-      "version": "0.35.5",
+      "version": "0.35.6",
       "path": "node_modules/@img/sharp-win32-arm64",
       "declaredLicense": "Apache-2.0 AND LGPL-3.0-or-later",
       "developmentOnly": false,
       "optional": true,
-      "packagePage": "https://www.npmjs.com/package/@img/sharp-win32-arm64/v/0.35.5",
+      "packagePage": "https://www.npmjs.com/package/@img/sharp-win32-arm64/v/0.35.6",
       "installedAtAudit": false,
       "licenseFiles": [],
       "supplementalLicenseFiles": [],
@@ -1847,12 +2034,12 @@
     },
     {
       "name": "@img/sharp-win32-ia32",
-      "version": "0.35.5",
+      "version": "0.35.6",
       "path": "node_modules/@img/sharp-win32-ia32",
       "declaredLicense": "Apache-2.0 AND LGPL-3.0-or-later",
       "developmentOnly": false,
       "optional": true,
-      "packagePage": "https://www.npmjs.com/package/@img/sharp-win32-ia32/v/0.35.5",
+      "packagePage": "https://www.npmjs.com/package/@img/sharp-win32-ia32/v/0.35.6",
       "installedAtAudit": false,
       "licenseFiles": [],
       "supplementalLicenseFiles": [],
@@ -1860,12 +2047,12 @@
     },
     {
       "name": "@img/sharp-win32-x64",
-      "version": "0.35.5",
+      "version": "0.35.6",
       "path": "node_modules/@img/sharp-win32-x64",
       "declaredLicense": "Apache-2.0 AND LGPL-3.0-or-later",
       "developmentOnly": false,
       "optional": true,
-      "packagePage": "https://www.npmjs.com/package/@img/sharp-win32-x64/v/0.35.5",
+      "packagePage": "https://www.npmjs.com/package/@img/sharp-win32-x64/v/0.35.6",
       "installedAtAudit": false,
       "licenseFiles": [],
       "supplementalLicenseFiles": [],
@@ -1903,12 +2090,12 @@
     },
     {
       "name": "@koromix/koffi-android-arm64",
-      "version": "3.3.3",
+      "version": "3.3.8",
       "path": "node_modules/@koromix/koffi-android-arm64",
       "declaredLicense": "MIT",
       "developmentOnly": false,
       "optional": true,
-      "packagePage": "https://www.npmjs.com/package/@koromix/koffi-android-arm64/v/3.3.3",
+      "packagePage": "https://www.npmjs.com/package/@koromix/koffi-android-arm64/v/3.3.8",
       "installedAtAudit": false,
       "licenseFiles": [],
       "supplementalLicenseFiles": [
@@ -1918,12 +2105,12 @@
     },
     {
       "name": "@koromix/koffi-android-x64",
-      "version": "3.3.3",
+      "version": "3.3.8",
       "path": "node_modules/@koromix/koffi-android-x64",
       "declaredLicense": "MIT",
       "developmentOnly": false,
       "optional": true,
-      "packagePage": "https://www.npmjs.com/package/@koromix/koffi-android-x64/v/3.3.3",
+      "packagePage": "https://www.npmjs.com/package/@koromix/koffi-android-x64/v/3.3.8",
       "installedAtAudit": false,
       "licenseFiles": [],
       "supplementalLicenseFiles": [
@@ -1933,12 +2120,12 @@
     },
     {
       "name": "@koromix/koffi-darwin-arm64",
-      "version": "3.3.3",
+      "version": "3.3.8",
       "path": "node_modules/@koromix/koffi-darwin-arm64",
       "declaredLicense": "MIT",
       "developmentOnly": false,
       "optional": true,
-      "packagePage": "https://www.npmjs.com/package/@koromix/koffi-darwin-arm64/v/3.3.3",
+      "packagePage": "https://www.npmjs.com/package/@koromix/koffi-darwin-arm64/v/3.3.8",
       "installedAtAudit": true,
       "licenseFiles": [],
       "supplementalLicenseFiles": [
@@ -1948,12 +2135,12 @@
     },
     {
       "name": "@koromix/koffi-darwin-x64",
-      "version": "3.3.3",
+      "version": "3.3.8",
       "path": "node_modules/@koromix/koffi-darwin-x64",
       "declaredLicense": "MIT",
       "developmentOnly": false,
       "optional": true,
-      "packagePage": "https://www.npmjs.com/package/@koromix/koffi-darwin-x64/v/3.3.3",
+      "packagePage": "https://www.npmjs.com/package/@koromix/koffi-darwin-x64/v/3.3.8",
       "installedAtAudit": false,
       "licenseFiles": [],
       "supplementalLicenseFiles": [
@@ -1963,12 +2150,12 @@
     },
     {
       "name": "@koromix/koffi-freebsd-arm64",
-      "version": "3.3.3",
+      "version": "3.3.8",
       "path": "node_modules/@koromix/koffi-freebsd-arm64",
       "declaredLicense": "MIT",
       "developmentOnly": false,
       "optional": true,
-      "packagePage": "https://www.npmjs.com/package/@koromix/koffi-freebsd-arm64/v/3.3.3",
+      "packagePage": "https://www.npmjs.com/package/@koromix/koffi-freebsd-arm64/v/3.3.8",
       "installedAtAudit": false,
       "licenseFiles": [],
       "supplementalLicenseFiles": [
@@ -1978,12 +2165,12 @@
     },
     {
       "name": "@koromix/koffi-freebsd-ia32",
-      "version": "3.3.3",
+      "version": "3.3.8",
       "path": "node_modules/@koromix/koffi-freebsd-ia32",
       "declaredLicense": "MIT",
       "developmentOnly": false,
       "optional": true,
-      "packagePage": "https://www.npmjs.com/package/@koromix/koffi-freebsd-ia32/v/3.3.3",
+      "packagePage": "https://www.npmjs.com/package/@koromix/koffi-freebsd-ia32/v/3.3.8",
       "installedAtAudit": false,
       "licenseFiles": [],
       "supplementalLicenseFiles": [
@@ -1993,12 +2180,12 @@
     },
     {
       "name": "@koromix/koffi-freebsd-x64",
-      "version": "3.3.3",
+      "version": "3.3.8",
       "path": "node_modules/@koromix/koffi-freebsd-x64",
       "declaredLicense": "MIT",
       "developmentOnly": false,
       "optional": true,
-      "packagePage": "https://www.npmjs.com/package/@koromix/koffi-freebsd-x64/v/3.3.3",
+      "packagePage": "https://www.npmjs.com/package/@koromix/koffi-freebsd-x64/v/3.3.8",
       "installedAtAudit": false,
       "licenseFiles": [],
       "supplementalLicenseFiles": [
@@ -2008,12 +2195,12 @@
     },
     {
       "name": "@koromix/koffi-linux-arm",
-      "version": "3.3.3",
+      "version": "3.3.8",
       "path": "node_modules/@koromix/koffi-linux-arm",
       "declaredLicense": "MIT",
       "developmentOnly": false,
       "optional": true,
-      "packagePage": "https://www.npmjs.com/package/@koromix/koffi-linux-arm/v/3.3.3",
+      "packagePage": "https://www.npmjs.com/package/@koromix/koffi-linux-arm/v/3.3.8",
       "installedAtAudit": false,
       "licenseFiles": [],
       "supplementalLicenseFiles": [
@@ -2023,12 +2210,12 @@
     },
     {
       "name": "@koromix/koffi-linux-arm64",
-      "version": "3.3.3",
+      "version": "3.3.8",
       "path": "node_modules/@koromix/koffi-linux-arm64",
       "declaredLicense": "MIT",
       "developmentOnly": false,
       "optional": true,
-      "packagePage": "https://www.npmjs.com/package/@koromix/koffi-linux-arm64/v/3.3.3",
+      "packagePage": "https://www.npmjs.com/package/@koromix/koffi-linux-arm64/v/3.3.8",
       "installedAtAudit": false,
       "licenseFiles": [],
       "supplementalLicenseFiles": [
@@ -2038,12 +2225,12 @@
     },
     {
       "name": "@koromix/koffi-linux-ia32",
-      "version": "3.3.3",
+      "version": "3.3.8",
       "path": "node_modules/@koromix/koffi-linux-ia32",
       "declaredLicense": "MIT",
       "developmentOnly": false,
       "optional": true,
-      "packagePage": "https://www.npmjs.com/package/@koromix/koffi-linux-ia32/v/3.3.3",
+      "packagePage": "https://www.npmjs.com/package/@koromix/koffi-linux-ia32/v/3.3.8",
       "installedAtAudit": false,
       "licenseFiles": [],
       "supplementalLicenseFiles": [
@@ -2053,12 +2240,12 @@
     },
     {
       "name": "@koromix/koffi-linux-loong64",
-      "version": "3.3.3",
+      "version": "3.3.8",
       "path": "node_modules/@koromix/koffi-linux-loong64",
       "declaredLicense": "MIT",
       "developmentOnly": false,
       "optional": true,
-      "packagePage": "https://www.npmjs.com/package/@koromix/koffi-linux-loong64/v/3.3.3",
+      "packagePage": "https://www.npmjs.com/package/@koromix/koffi-linux-loong64/v/3.3.8",
       "installedAtAudit": false,
       "licenseFiles": [],
       "supplementalLicenseFiles": [
@@ -2068,12 +2255,12 @@
     },
     {
       "name": "@koromix/koffi-linux-ppc64",
-      "version": "3.3.3",
+      "version": "3.3.8",
       "path": "node_modules/@koromix/koffi-linux-ppc64",
       "declaredLicense": "MIT",
       "developmentOnly": false,
       "optional": true,
-      "packagePage": "https://www.npmjs.com/package/@koromix/koffi-linux-ppc64/v/3.3.3",
+      "packagePage": "https://www.npmjs.com/package/@koromix/koffi-linux-ppc64/v/3.3.8",
       "installedAtAudit": false,
       "licenseFiles": [],
       "supplementalLicenseFiles": [
@@ -2083,12 +2270,12 @@
     },
     {
       "name": "@koromix/koffi-linux-riscv64",
-      "version": "3.3.3",
+      "version": "3.3.8",
       "path": "node_modules/@koromix/koffi-linux-riscv64",
       "declaredLicense": "MIT",
       "developmentOnly": false,
       "optional": true,
-      "packagePage": "https://www.npmjs.com/package/@koromix/koffi-linux-riscv64/v/3.3.3",
+      "packagePage": "https://www.npmjs.com/package/@koromix/koffi-linux-riscv64/v/3.3.8",
       "installedAtAudit": false,
       "licenseFiles": [],
       "supplementalLicenseFiles": [
@@ -2098,12 +2285,12 @@
     },
     {
       "name": "@koromix/koffi-linux-x64",
-      "version": "3.3.3",
+      "version": "3.3.8",
       "path": "node_modules/@koromix/koffi-linux-x64",
       "declaredLicense": "MIT",
       "developmentOnly": false,
       "optional": true,
-      "packagePage": "https://www.npmjs.com/package/@koromix/koffi-linux-x64/v/3.3.3",
+      "packagePage": "https://www.npmjs.com/package/@koromix/koffi-linux-x64/v/3.3.8",
       "installedAtAudit": false,
       "licenseFiles": [],
       "supplementalLicenseFiles": [
@@ -2113,12 +2300,12 @@
     },
     {
       "name": "@koromix/koffi-openbsd-arm64",
-      "version": "3.3.3",
+      "version": "3.3.8",
       "path": "node_modules/@koromix/koffi-openbsd-arm64",
       "declaredLicense": "MIT",
       "developmentOnly": false,
       "optional": true,
-      "packagePage": "https://www.npmjs.com/package/@koromix/koffi-openbsd-arm64/v/3.3.3",
+      "packagePage": "https://www.npmjs.com/package/@koromix/koffi-openbsd-arm64/v/3.3.8",
       "installedAtAudit": false,
       "licenseFiles": [],
       "supplementalLicenseFiles": [
@@ -2128,12 +2315,12 @@
     },
     {
       "name": "@koromix/koffi-openbsd-ia32",
-      "version": "3.3.3",
+      "version": "3.3.8",
       "path": "node_modules/@koromix/koffi-openbsd-ia32",
       "declaredLicense": "MIT",
       "developmentOnly": false,
       "optional": true,
-      "packagePage": "https://www.npmjs.com/package/@koromix/koffi-openbsd-ia32/v/3.3.3",
+      "packagePage": "https://www.npmjs.com/package/@koromix/koffi-openbsd-ia32/v/3.3.8",
       "installedAtAudit": false,
       "licenseFiles": [],
       "supplementalLicenseFiles": [
@@ -2143,12 +2330,12 @@
     },
     {
       "name": "@koromix/koffi-openbsd-x64",
-      "version": "3.3.3",
+      "version": "3.3.8",
       "path": "node_modules/@koromix/koffi-openbsd-x64",
       "declaredLicense": "MIT",
       "developmentOnly": false,
       "optional": true,
-      "packagePage": "https://www.npmjs.com/package/@koromix/koffi-openbsd-x64/v/3.3.3",
+      "packagePage": "https://www.npmjs.com/package/@koromix/koffi-openbsd-x64/v/3.3.8",
       "installedAtAudit": false,
       "licenseFiles": [],
       "supplementalLicenseFiles": [
@@ -2158,12 +2345,12 @@
     },
     {
       "name": "@koromix/koffi-win32-arm64",
-      "version": "3.3.3",
+      "version": "3.3.8",
       "path": "node_modules/@koromix/koffi-win32-arm64",
       "declaredLicense": "MIT",
       "developmentOnly": false,
       "optional": true,
-      "packagePage": "https://www.npmjs.com/package/@koromix/koffi-win32-arm64/v/3.3.3",
+      "packagePage": "https://www.npmjs.com/package/@koromix/koffi-win32-arm64/v/3.3.8",
       "installedAtAudit": false,
       "licenseFiles": [],
       "supplementalLicenseFiles": [
@@ -2173,12 +2360,12 @@
     },
     {
       "name": "@koromix/koffi-win32-ia32",
-      "version": "3.3.3",
+      "version": "3.3.8",
       "path": "node_modules/@koromix/koffi-win32-ia32",
       "declaredLicense": "MIT",
       "developmentOnly": false,
       "optional": true,
-      "packagePage": "https://www.npmjs.com/package/@koromix/koffi-win32-ia32/v/3.3.3",
+      "packagePage": "https://www.npmjs.com/package/@koromix/koffi-win32-ia32/v/3.3.8",
       "installedAtAudit": false,
       "licenseFiles": [],
       "supplementalLicenseFiles": [
@@ -2188,12 +2375,12 @@
     },
     {
       "name": "@koromix/koffi-win32-x64",
-      "version": "3.3.3",
+      "version": "3.3.8",
       "path": "node_modules/@koromix/koffi-win32-x64",
       "declaredLicense": "MIT",
       "developmentOnly": false,
       "optional": true,
-      "packagePage": "https://www.npmjs.com/package/@koromix/koffi-win32-x64/v/3.3.3",
+      "packagePage": "https://www.npmjs.com/package/@koromix/koffi-win32-x64/v/3.3.8",
       "installedAtAudit": false,
       "licenseFiles": [],
       "supplementalLicenseFiles": [
@@ -2248,31 +2435,18 @@
     },
     {
       "name": "@microsoft/mxc-sdk",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "path": "node_modules/@microsoft/mxc-sdk",
       "declaredLicense": "MIT",
       "developmentOnly": false,
       "optional": false,
-      "packagePage": "https://www.npmjs.com/package/@microsoft/mxc-sdk/v/1.1.0",
+      "packagePage": "https://www.npmjs.com/package/@microsoft/mxc-sdk/v/1.2.0",
       "installedAtAudit": true,
       "licenseFiles": [
         "node_modules/@microsoft/mxc-sdk/LICENSE.md"
       ],
       "supplementalLicenseFiles": [],
       "review": "text-located-not-full-compliance-certification"
-    },
-    {
-      "name": "@napi-rs/wasm-runtime",
-      "version": "1.2.6",
-      "path": "node_modules/@napi-rs/wasm-runtime",
-      "declaredLicense": "MIT",
-      "developmentOnly": true,
-      "optional": true,
-      "packagePage": "https://www.npmjs.com/package/@napi-rs/wasm-runtime/v/1.2.6",
-      "installedAtAudit": false,
-      "licenseFiles": [],
-      "supplementalLicenseFiles": [],
-      "review": "not-installed-on-audit-host"
     },
     {
       "name": "@noble/hashes",
@@ -2291,12 +2465,12 @@
     },
     {
       "name": "@oxc-project/types",
-      "version": "0.156.0",
+      "version": "0.160.0",
       "path": "node_modules/@oxc-project/types",
       "declaredLicense": "MIT",
       "developmentOnly": true,
       "optional": false,
-      "packagePage": "https://www.npmjs.com/package/@oxc-project/types/v/0.156.0",
+      "packagePage": "https://www.npmjs.com/package/@oxc-project/types/v/0.160.0",
       "installedAtAudit": true,
       "licenseFiles": [
         "node_modules/@oxc-project/types/LICENSE"
@@ -2501,12 +2675,12 @@
     },
     {
       "name": "@rolldown/binding-android-arm-eabi",
-      "version": "1.2.19",
+      "version": "1.3.4",
       "path": "node_modules/@rolldown/binding-android-arm-eabi",
       "declaredLicense": "MIT",
       "developmentOnly": true,
       "optional": true,
-      "packagePage": "https://www.npmjs.com/package/@rolldown/binding-android-arm-eabi/v/1.2.19",
+      "packagePage": "https://www.npmjs.com/package/@rolldown/binding-android-arm-eabi/v/1.3.4",
       "installedAtAudit": false,
       "licenseFiles": [],
       "supplementalLicenseFiles": [],
@@ -2514,12 +2688,12 @@
     },
     {
       "name": "@rolldown/binding-android-arm64",
-      "version": "1.2.19",
+      "version": "1.3.4",
       "path": "node_modules/@rolldown/binding-android-arm64",
       "declaredLicense": "MIT",
       "developmentOnly": true,
       "optional": true,
-      "packagePage": "https://www.npmjs.com/package/@rolldown/binding-android-arm64/v/1.2.19",
+      "packagePage": "https://www.npmjs.com/package/@rolldown/binding-android-arm64/v/1.3.4",
       "installedAtAudit": false,
       "licenseFiles": [],
       "supplementalLicenseFiles": [],
@@ -2527,12 +2701,12 @@
     },
     {
       "name": "@rolldown/binding-darwin-arm64",
-      "version": "1.2.19",
+      "version": "1.3.4",
       "path": "node_modules/@rolldown/binding-darwin-arm64",
       "declaredLicense": "MIT",
       "developmentOnly": true,
       "optional": true,
-      "packagePage": "https://www.npmjs.com/package/@rolldown/binding-darwin-arm64/v/1.2.19",
+      "packagePage": "https://www.npmjs.com/package/@rolldown/binding-darwin-arm64/v/1.3.4",
       "installedAtAudit": true,
       "licenseFiles": [],
       "supplementalLicenseFiles": [],
@@ -2540,12 +2714,12 @@
     },
     {
       "name": "@rolldown/binding-darwin-x64",
-      "version": "1.2.19",
+      "version": "1.3.4",
       "path": "node_modules/@rolldown/binding-darwin-x64",
       "declaredLicense": "MIT",
       "developmentOnly": true,
       "optional": true,
-      "packagePage": "https://www.npmjs.com/package/@rolldown/binding-darwin-x64/v/1.2.19",
+      "packagePage": "https://www.npmjs.com/package/@rolldown/binding-darwin-x64/v/1.3.4",
       "installedAtAudit": false,
       "licenseFiles": [],
       "supplementalLicenseFiles": [],
@@ -2553,12 +2727,12 @@
     },
     {
       "name": "@rolldown/binding-freebsd-x64",
-      "version": "1.2.19",
+      "version": "1.3.4",
       "path": "node_modules/@rolldown/binding-freebsd-x64",
       "declaredLicense": "MIT",
       "developmentOnly": true,
       "optional": true,
-      "packagePage": "https://www.npmjs.com/package/@rolldown/binding-freebsd-x64/v/1.2.19",
+      "packagePage": "https://www.npmjs.com/package/@rolldown/binding-freebsd-x64/v/1.3.4",
       "installedAtAudit": false,
       "licenseFiles": [],
       "supplementalLicenseFiles": [],
@@ -2566,12 +2740,12 @@
     },
     {
       "name": "@rolldown/binding-linux-arm-gnueabihf",
-      "version": "1.2.19",
+      "version": "1.3.4",
       "path": "node_modules/@rolldown/binding-linux-arm-gnueabihf",
       "declaredLicense": "MIT",
       "developmentOnly": true,
       "optional": true,
-      "packagePage": "https://www.npmjs.com/package/@rolldown/binding-linux-arm-gnueabihf/v/1.2.19",
+      "packagePage": "https://www.npmjs.com/package/@rolldown/binding-linux-arm-gnueabihf/v/1.3.4",
       "installedAtAudit": false,
       "licenseFiles": [],
       "supplementalLicenseFiles": [],
@@ -2579,12 +2753,12 @@
     },
     {
       "name": "@rolldown/binding-linux-arm64-gnu",
-      "version": "1.2.19",
+      "version": "1.3.4",
       "path": "node_modules/@rolldown/binding-linux-arm64-gnu",
       "declaredLicense": "MIT",
       "developmentOnly": true,
       "optional": true,
-      "packagePage": "https://www.npmjs.com/package/@rolldown/binding-linux-arm64-gnu/v/1.2.19",
+      "packagePage": "https://www.npmjs.com/package/@rolldown/binding-linux-arm64-gnu/v/1.3.4",
       "installedAtAudit": false,
       "licenseFiles": [],
       "supplementalLicenseFiles": [],
@@ -2592,12 +2766,12 @@
     },
     {
       "name": "@rolldown/binding-linux-arm64-musl",
-      "version": "1.2.19",
+      "version": "1.3.4",
       "path": "node_modules/@rolldown/binding-linux-arm64-musl",
       "declaredLicense": "MIT",
       "developmentOnly": true,
       "optional": true,
-      "packagePage": "https://www.npmjs.com/package/@rolldown/binding-linux-arm64-musl/v/1.2.19",
+      "packagePage": "https://www.npmjs.com/package/@rolldown/binding-linux-arm64-musl/v/1.3.4",
       "installedAtAudit": false,
       "licenseFiles": [],
       "supplementalLicenseFiles": [],
@@ -2605,12 +2779,12 @@
     },
     {
       "name": "@rolldown/binding-linux-ppc64-gnu",
-      "version": "1.2.19",
+      "version": "1.3.4",
       "path": "node_modules/@rolldown/binding-linux-ppc64-gnu",
       "declaredLicense": "MIT",
       "developmentOnly": true,
       "optional": true,
-      "packagePage": "https://www.npmjs.com/package/@rolldown/binding-linux-ppc64-gnu/v/1.2.19",
+      "packagePage": "https://www.npmjs.com/package/@rolldown/binding-linux-ppc64-gnu/v/1.3.4",
       "installedAtAudit": false,
       "licenseFiles": [],
       "supplementalLicenseFiles": [],
@@ -2618,12 +2792,12 @@
     },
     {
       "name": "@rolldown/binding-linux-s390x-gnu",
-      "version": "1.2.19",
+      "version": "1.3.4",
       "path": "node_modules/@rolldown/binding-linux-s390x-gnu",
       "declaredLicense": "MIT",
       "developmentOnly": true,
       "optional": true,
-      "packagePage": "https://www.npmjs.com/package/@rolldown/binding-linux-s390x-gnu/v/1.2.19",
+      "packagePage": "https://www.npmjs.com/package/@rolldown/binding-linux-s390x-gnu/v/1.3.4",
       "installedAtAudit": false,
       "licenseFiles": [],
       "supplementalLicenseFiles": [],
@@ -2631,12 +2805,12 @@
     },
     {
       "name": "@rolldown/binding-linux-x64-gnu",
-      "version": "1.2.19",
+      "version": "1.3.4",
       "path": "node_modules/@rolldown/binding-linux-x64-gnu",
       "declaredLicense": "MIT",
       "developmentOnly": true,
       "optional": true,
-      "packagePage": "https://www.npmjs.com/package/@rolldown/binding-linux-x64-gnu/v/1.2.19",
+      "packagePage": "https://www.npmjs.com/package/@rolldown/binding-linux-x64-gnu/v/1.3.4",
       "installedAtAudit": false,
       "licenseFiles": [],
       "supplementalLicenseFiles": [],
@@ -2644,12 +2818,12 @@
     },
     {
       "name": "@rolldown/binding-linux-x64-musl",
-      "version": "1.2.19",
+      "version": "1.3.4",
       "path": "node_modules/@rolldown/binding-linux-x64-musl",
       "declaredLicense": "MIT",
       "developmentOnly": true,
       "optional": true,
-      "packagePage": "https://www.npmjs.com/package/@rolldown/binding-linux-x64-musl/v/1.2.19",
+      "packagePage": "https://www.npmjs.com/package/@rolldown/binding-linux-x64-musl/v/1.3.4",
       "installedAtAudit": false,
       "licenseFiles": [],
       "supplementalLicenseFiles": [],
@@ -2657,12 +2831,12 @@
     },
     {
       "name": "@rolldown/binding-openharmony-arm64",
-      "version": "1.2.19",
+      "version": "1.3.4",
       "path": "node_modules/@rolldown/binding-openharmony-arm64",
       "declaredLicense": "MIT",
       "developmentOnly": true,
       "optional": true,
-      "packagePage": "https://www.npmjs.com/package/@rolldown/binding-openharmony-arm64/v/1.2.19",
+      "packagePage": "https://www.npmjs.com/package/@rolldown/binding-openharmony-arm64/v/1.3.4",
       "installedAtAudit": false,
       "licenseFiles": [],
       "supplementalLicenseFiles": [],
@@ -2670,25 +2844,12 @@
     },
     {
       "name": "@rolldown/binding-wasm32-wasi",
-      "version": "1.2.19",
+      "version": "1.3.4",
       "path": "node_modules/@rolldown/binding-wasm32-wasi",
       "declaredLicense": "MIT",
       "developmentOnly": true,
       "optional": true,
-      "packagePage": "https://www.npmjs.com/package/@rolldown/binding-wasm32-wasi/v/1.2.19",
-      "installedAtAudit": false,
-      "licenseFiles": [],
-      "supplementalLicenseFiles": [],
-      "review": "not-installed-on-audit-host"
-    },
-    {
-      "name": "@emnapi/runtime",
-      "version": "2.0.0-beta.2",
-      "path": "node_modules/@rolldown/binding-wasm32-wasi/node_modules/@emnapi/runtime",
-      "declaredLicense": "MIT",
-      "developmentOnly": true,
-      "optional": true,
-      "packagePage": "https://www.npmjs.com/package/@emnapi/runtime/v/2.0.0-beta.2",
+      "packagePage": "https://www.npmjs.com/package/@rolldown/binding-wasm32-wasi/v/1.3.4",
       "installedAtAudit": false,
       "licenseFiles": [],
       "supplementalLicenseFiles": [],
@@ -2696,12 +2857,12 @@
     },
     {
       "name": "@rolldown/binding-win32-arm64-msvc",
-      "version": "1.2.19",
+      "version": "1.3.4",
       "path": "node_modules/@rolldown/binding-win32-arm64-msvc",
       "declaredLicense": "MIT",
       "developmentOnly": true,
       "optional": true,
-      "packagePage": "https://www.npmjs.com/package/@rolldown/binding-win32-arm64-msvc/v/1.2.19",
+      "packagePage": "https://www.npmjs.com/package/@rolldown/binding-win32-arm64-msvc/v/1.3.4",
       "installedAtAudit": false,
       "licenseFiles": [],
       "supplementalLicenseFiles": [],
@@ -2709,18 +2870,18 @@
     },
     {
       "name": "@rolldown/binding-win32-x64-msvc",
-      "version": "1.2.19",
+      "version": "1.3.4",
       "path": "node_modules/@rolldown/binding-win32-x64-msvc",
       "declaredLicense": "MIT",
       "developmentOnly": true,
       "optional": true,
-      "packagePage": "https://www.npmjs.com/package/@rolldown/binding-win32-x64-msvc/v/1.2.19",
+      "packagePage": "https://www.npmjs.com/package/@rolldown/binding-win32-x64-msvc/v/1.3.4",
       "installedAtAudit": false,
       "licenseFiles": [],
       "supplementalLicenseFiles": [
-        "licenses/npm/rolldown-binding-1.2.19/LICENSE.txt",
-        "licenses/npm/rolldown-binding-1.2.19/THIRD-PARTY-LICENSE.txt",
-        "licenses/npm/rolldown-binding-1.2.19/ATTRIBUTION.md"
+        "licenses/npm/rolldown-binding-1.3.4/LICENSE.txt",
+        "licenses/npm/rolldown-binding-1.3.4/THIRD-PARTY-LICENSE.txt",
+        "licenses/npm/rolldown-binding-1.3.4/ATTRIBUTION.md"
       ],
       "supplementManifest": "docs/NPM-LICENSE-SUPPLEMENTS.json",
       "supplementBasis": "npm release provenance identifies this source commit. Its full original MIT license and original THIRD-PARTY-LICENSE are retained unchanged. This is a development-only native binding, excluded from PugPort Windows runtime packaging.",
@@ -2728,12 +2889,12 @@
     },
     {
       "name": "@rolldown/pluginutils",
-      "version": "1.0.1",
+      "version": "1.1.1",
       "path": "node_modules/@rolldown/pluginutils",
       "declaredLicense": "MIT",
       "developmentOnly": true,
       "optional": false,
-      "packagePage": "https://www.npmjs.com/package/@rolldown/pluginutils/v/1.0.1",
+      "packagePage": "https://www.npmjs.com/package/@rolldown/pluginutils/v/1.1.1",
       "installedAtAudit": true,
       "licenseFiles": [
         "node_modules/@rolldown/pluginutils/LICENSE"
@@ -2875,19 +3036,6 @@
       ],
       "supplementalLicenseFiles": [],
       "review": "text-located-not-full-compliance-certification"
-    },
-    {
-      "name": "@tybys/wasm-util",
-      "version": "0.10.5",
-      "path": "node_modules/@tybys/wasm-util",
-      "declaredLicense": "MIT",
-      "developmentOnly": true,
-      "optional": true,
-      "packagePage": "https://www.npmjs.com/package/@tybys/wasm-util/v/0.10.5",
-      "installedAtAudit": false,
-      "licenseFiles": [],
-      "supplementalLicenseFiles": [],
-      "review": "not-installed-on-audit-host"
     },
     {
       "name": "@types/body-parser",
@@ -3056,12 +3204,12 @@
     },
     {
       "name": "@types/node",
-      "version": "26.6.4",
+      "version": "26.6.11",
       "path": "node_modules/@types/node",
       "declaredLicense": "MIT",
       "developmentOnly": false,
       "optional": false,
-      "packagePage": "https://www.npmjs.com/package/@types/node/v/26.6.4",
+      "packagePage": "https://www.npmjs.com/package/@types/node/v/26.6.11",
       "installedAtAudit": true,
       "licenseFiles": [
         "node_modules/@types/node/LICENSE"
@@ -3101,12 +3249,12 @@
     },
     {
       "name": "@types/react",
-      "version": "19.3.0",
+      "version": "19.3.3",
       "path": "node_modules/@types/react",
       "declaredLicense": "MIT",
       "developmentOnly": false,
       "optional": false,
-      "packagePage": "https://www.npmjs.com/package/@types/react/v/19.3.0",
+      "packagePage": "https://www.npmjs.com/package/@types/react/v/19.3.3",
       "installedAtAudit": true,
       "licenseFiles": [
         "node_modules/@types/react/LICENSE"
@@ -3454,12 +3602,12 @@
     },
     {
       "name": "@vitejs/plugin-react",
-      "version": "6.1.1",
+      "version": "6.3.1",
       "path": "node_modules/@vitejs/plugin-react",
       "declaredLicense": "MIT",
       "developmentOnly": true,
       "optional": false,
-      "packagePage": "https://www.npmjs.com/package/@vitejs/plugin-react/v/6.1.1",
+      "packagePage": "https://www.npmjs.com/package/@vitejs/plugin-react/v/6.3.1",
       "installedAtAudit": true,
       "licenseFiles": [
         "node_modules/@vitejs/plugin-react/LICENSE"
@@ -4479,21 +4627,6 @@
       "review": "text-located-not-full-compliance-certification"
     },
     {
-      "name": "content-type",
-      "version": "2.1.0",
-      "path": "node_modules/body-parser/node_modules/content-type",
-      "declaredLicense": "MIT",
-      "developmentOnly": false,
-      "optional": false,
-      "packagePage": "https://www.npmjs.com/package/content-type/v/2.1.0",
-      "installedAtAudit": true,
-      "licenseFiles": [
-        "node_modules/body-parser/node_modules/content-type/LICENSE"
-      ],
-      "supplementalLicenseFiles": [],
-      "review": "text-located-not-full-compliance-certification"
-    },
-    {
       "name": "boolean",
       "version": "3.2.0",
       "path": "node_modules/boolean",
@@ -4926,12 +5059,12 @@
     },
     {
       "name": "content-disposition",
-      "version": "1.1.0",
+      "version": "2.0.1",
       "path": "node_modules/content-disposition",
       "declaredLicense": "MIT",
       "developmentOnly": false,
       "optional": false,
-      "packagePage": "https://www.npmjs.com/package/content-disposition/v/1.1.0",
+      "packagePage": "https://www.npmjs.com/package/content-disposition/v/2.0.1",
       "installedAtAudit": true,
       "licenseFiles": [
         "node_modules/content-disposition/LICENSE"
@@ -4941,12 +5074,12 @@
     },
     {
       "name": "content-type",
-      "version": "1.0.5",
+      "version": "2.1.0",
       "path": "node_modules/content-type",
       "declaredLicense": "MIT",
       "developmentOnly": false,
       "optional": false,
-      "packagePage": "https://www.npmjs.com/package/content-type/v/1.0.5",
+      "packagePage": "https://www.npmjs.com/package/content-type/v/2.1.0",
       "installedAtAudit": true,
       "licenseFiles": [
         "node_modules/content-type/LICENSE"
@@ -5435,12 +5568,12 @@
     },
     {
       "name": "electron",
-      "version": "44.9.1",
+      "version": "44.12.1",
       "path": "node_modules/electron",
       "declaredLicense": "MIT",
       "developmentOnly": true,
       "optional": false,
-      "packagePage": "https://www.npmjs.com/package/electron/v/44.9.1",
+      "packagePage": "https://www.npmjs.com/package/electron/v/44.12.1",
       "installedAtAudit": true,
       "licenseFiles": [
         "node_modules/electron/LICENSE"
@@ -5980,12 +6113,12 @@
     },
     {
       "name": "express",
-      "version": "5.2.1",
+      "version": "5.3.0",
       "path": "node_modules/express",
       "declaredLicense": "MIT",
       "developmentOnly": false,
       "optional": false,
-      "packagePage": "https://www.npmjs.com/package/express/v/5.2.1",
+      "packagePage": "https://www.npmjs.com/package/express/v/5.3.0",
       "installedAtAudit": true,
       "licenseFiles": [
         "node_modules/express/LICENSE"
@@ -7172,12 +7305,12 @@
     },
     {
       "name": "koffi",
-      "version": "3.3.3",
+      "version": "3.3.8",
       "path": "node_modules/koffi",
       "declaredLicense": "MIT",
       "developmentOnly": false,
       "optional": false,
-      "packagePage": "https://www.npmjs.com/package/koffi/v/3.3.3",
+      "packagePage": "https://www.npmjs.com/package/koffi/v/3.3.8",
       "installedAtAudit": true,
       "licenseFiles": [
         "node_modules/koffi/LICENSE.txt"
@@ -7470,12 +7603,12 @@
     },
     {
       "name": "lucide-react",
-      "version": "1.50.0",
+      "version": "1.88.0",
       "path": "node_modules/lucide-react",
       "declaredLicense": "ISC",
       "developmentOnly": false,
       "optional": false,
-      "packagePage": "https://www.npmjs.com/package/lucide-react/v/1.50.0",
+      "packagePage": "https://www.npmjs.com/package/lucide-react/v/1.88.0",
       "installedAtAudit": true,
       "licenseFiles": [
         "node_modules/lucide-react/LICENSE"
@@ -7754,6 +7887,19 @@
       "review": "text-located-not-full-compliance-certification"
     },
     {
+      "name": "napi-windows-process-start-time",
+      "version": "0.1.0",
+      "path": "node_modules/napi-windows-process-start-time",
+      "declaredLicense": "MIT",
+      "developmentOnly": true,
+      "optional": true,
+      "packagePage": "https://www.npmjs.com/package/napi-windows-process-start-time/v/0.1.0",
+      "installedAtAudit": false,
+      "licenseFiles": [],
+      "supplementalLicenseFiles": [],
+      "review": "not-installed-on-audit-host"
+    },
+    {
       "name": "negotiator",
       "version": "1.1.0",
       "path": "node_modules/negotiator",
@@ -7764,21 +7910,6 @@
       "installedAtAudit": true,
       "licenseFiles": [
         "node_modules/negotiator/LICENSE"
-      ],
-      "supplementalLicenseFiles": [],
-      "review": "text-located-not-full-compliance-certification"
-    },
-    {
-      "name": "content-type",
-      "version": "2.1.0",
-      "path": "node_modules/negotiator/node_modules/content-type",
-      "declaredLicense": "MIT",
-      "developmentOnly": false,
-      "optional": false,
-      "packagePage": "https://www.npmjs.com/package/content-type/v/2.1.0",
-      "installedAtAudit": true,
-      "licenseFiles": [
-        "node_modules/negotiator/node_modules/content-type/LICENSE"
       ],
       "supplementalLicenseFiles": [],
       "review": "text-located-not-full-compliance-certification"
@@ -8053,12 +8184,12 @@
     },
     {
       "name": "onnxruntime-common",
-      "version": "1.30.0",
+      "version": "1.31.1",
       "path": "node_modules/onnxruntime-common",
       "declaredLicense": "MIT",
       "developmentOnly": false,
       "optional": false,
-      "packagePage": "https://www.npmjs.com/package/onnxruntime-common/v/1.30.0",
+      "packagePage": "https://www.npmjs.com/package/onnxruntime-common/v/1.31.1",
       "installedAtAudit": true,
       "licenseFiles": [],
       "supplementalLicenseFiles": [
@@ -8068,12 +8199,12 @@
     },
     {
       "name": "onnxruntime-node",
-      "version": "1.30.0",
+      "version": "1.31.1",
       "path": "node_modules/onnxruntime-node",
       "declaredLicense": "MIT",
       "developmentOnly": false,
       "optional": false,
-      "packagePage": "https://www.npmjs.com/package/onnxruntime-node/v/1.30.0",
+      "packagePage": "https://www.npmjs.com/package/onnxruntime-node/v/1.31.1",
       "installedAtAudit": true,
       "licenseFiles": [],
       "supplementalLicenseFiles": [
@@ -8323,12 +8454,12 @@
     },
     {
       "name": "postcss",
-      "version": "8.5.33",
+      "version": "8.5.34",
       "path": "node_modules/postcss",
       "declaredLicense": "MIT",
       "developmentOnly": true,
       "optional": false,
-      "packagePage": "https://www.npmjs.com/package/postcss/v/8.5.33",
+      "packagePage": "https://www.npmjs.com/package/postcss/v/8.5.34",
       "installedAtAudit": true,
       "licenseFiles": [
         "node_modules/postcss/LICENSE"
@@ -8368,12 +8499,12 @@
     },
     {
       "name": "prettier",
-      "version": "3.9.9",
+      "version": "3.10.2",
       "path": "node_modules/prettier",
       "declaredLicense": "MIT",
       "developmentOnly": true,
       "optional": false,
-      "packagePage": "https://www.npmjs.com/package/prettier/v/3.9.9",
+      "packagePage": "https://www.npmjs.com/package/prettier/v/3.10.2",
       "installedAtAudit": true,
       "licenseFiles": [
         "node_modules/prettier/LICENSE"
@@ -8671,12 +8802,12 @@
     },
     {
       "name": "react",
-      "version": "19.3.0",
+      "version": "19.3.1",
       "path": "node_modules/react",
       "declaredLicense": "MIT",
       "developmentOnly": false,
       "optional": false,
-      "packagePage": "https://www.npmjs.com/package/react/v/19.3.0",
+      "packagePage": "https://www.npmjs.com/package/react/v/19.3.1",
       "installedAtAudit": true,
       "licenseFiles": [
         "node_modules/react/LICENSE"
@@ -8686,12 +8817,12 @@
     },
     {
       "name": "react-dom",
-      "version": "19.3.0",
+      "version": "19.3.1",
       "path": "node_modules/react-dom",
       "declaredLicense": "MIT",
       "developmentOnly": false,
       "optional": false,
-      "packagePage": "https://www.npmjs.com/package/react-dom/v/19.3.0",
+      "packagePage": "https://www.npmjs.com/package/react-dom/v/19.3.1",
       "installedAtAudit": true,
       "licenseFiles": [
         "node_modules/react-dom/LICENSE"
@@ -8909,12 +9040,12 @@
     },
     {
       "name": "rolldown",
-      "version": "1.2.19",
+      "version": "1.3.4",
       "path": "node_modules/rolldown",
       "declaredLicense": "MIT",
       "developmentOnly": true,
       "optional": false,
-      "packagePage": "https://www.npmjs.com/package/rolldown/v/1.2.19",
+      "packagePage": "https://www.npmjs.com/package/rolldown/v/1.3.4",
       "installedAtAudit": true,
       "licenseFiles": [
         "node_modules/rolldown/LICENSE"
@@ -9104,15 +9235,30 @@
     },
     {
       "name": "sharp",
-      "version": "0.35.5",
+      "version": "0.35.6",
       "path": "node_modules/sharp",
       "declaredLicense": "Apache-2.0",
       "developmentOnly": false,
       "optional": false,
-      "packagePage": "https://www.npmjs.com/package/sharp/v/0.35.5",
+      "packagePage": "https://www.npmjs.com/package/sharp/v/0.35.6",
       "installedAtAudit": true,
       "licenseFiles": [
         "node_modules/sharp/LICENSE"
+      ],
+      "supplementalLicenseFiles": [],
+      "review": "text-located-not-full-compliance-certification"
+    },
+    {
+      "name": "semver",
+      "version": "7.8.6",
+      "path": "node_modules/sharp/node_modules/semver",
+      "declaredLicense": "ISC",
+      "developmentOnly": false,
+      "optional": false,
+      "packagePage": "https://www.npmjs.com/package/semver/v/7.8.6",
+      "installedAtAudit": true,
+      "licenseFiles": [
+        "node_modules/sharp/node_modules/semver/LICENSE"
       ],
       "supplementalLicenseFiles": [],
       "review": "text-located-not-full-compliance-certification"
@@ -9380,12 +9526,12 @@
     },
     {
       "name": "source-map-js",
-      "version": "1.2.4",
+      "version": "1.3.0",
       "path": "node_modules/source-map-js",
       "declaredLicense": "BSD-3-Clause",
       "developmentOnly": true,
       "optional": false,
-      "packagePage": "https://www.npmjs.com/package/source-map-js/v/1.2.4",
+      "packagePage": "https://www.npmjs.com/package/source-map-js/v/1.3.0",
       "installedAtAudit": true,
       "licenseFiles": [
         "node_modules/source-map-js/LICENSE"
@@ -9793,21 +9939,6 @@
       "review": "text-located-not-full-compliance-certification"
     },
     {
-      "name": "content-type",
-      "version": "2.1.0",
-      "path": "node_modules/type-is/node_modules/content-type",
-      "declaredLicense": "MIT",
-      "developmentOnly": false,
-      "optional": false,
-      "packagePage": "https://www.npmjs.com/package/content-type/v/2.1.0",
-      "installedAtAudit": true,
-      "licenseFiles": [
-        "node_modules/type-is/node_modules/content-type/LICENSE"
-      ],
-      "supplementalLicenseFiles": [],
-      "review": "text-located-not-full-compliance-certification"
-    },
-    {
       "name": "typebox",
       "version": "1.3.27",
       "path": "node_modules/typebox",
@@ -9976,12 +10107,12 @@
     },
     {
       "name": "vite",
-      "version": "8.3.8",
+      "version": "8.4.1",
       "path": "node_modules/vite",
       "declaredLicense": "MIT",
       "developmentOnly": true,
       "optional": false,
-      "packagePage": "https://www.npmjs.com/package/vite/v/8.3.8",
+      "packagePage": "https://www.npmjs.com/package/vite/v/8.4.1",
       "installedAtAudit": true,
       "licenseFiles": [
         "node_modules/vite/LICENSE.md"

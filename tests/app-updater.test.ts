@@ -1,7 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { EventEmitter } from 'node:events';
-import { AppUpdater, nativeUpdatesEnabled, WINDOWS_UPDATE_FEED } from '../src/electron/app-updater.ts';
+import {
+  AppUpdater,
+  NATIVE_UPDATE_INTERVAL,
+  NATIVE_UPDATE_RETRY,
+  nativeUpdatesEnabled,
+  WINDOWS_UPDATE_FEED,
+} from '../src/electron/app-updater.ts';
 import { DesktopQuitController } from '../src/electron/lifecycle.ts';
 import { usesNativeWindowsUpdater } from '../src/server/app-update-check.ts';
 
@@ -147,11 +153,91 @@ test('a manual check asks electron-updater even with automatic checks off and re
     await controller.restart();
     assert.equal(calls.includes('install'), false, 'nothing to install before the download finishes');
     assert.deepEqual(await controller.checkNow(), { status: 'available', version: '0.0.41' });
-    assert.equal(calls.filter((x) => x === 'check').length, 4, 'a known update answers without asking again');
+    assert.equal(calls.filter((x) => x === 'check').length, 5, 'while it downloads, a check asks again (and joins it)');
     updater.emit('update-downloaded', { version: '0.0.41' });
     assert.equal(controller.update?.status, 'ready');
+    assert.deepEqual(await controller.checkNow(), { status: 'available', version: '0.0.41' });
+    assert.equal(calls.filter((x) => x === 'check').length, 5, 'a downloaded update answers without asking again');
     await controller.restart();
     assert.equal(calls.at(-1), 'install', 'a hand-checked update installs with automatic checks off');
+  } finally {
+    controller.close();
+  }
+});
+
+test('a failed download clears “downloading”, retries sooner, and a manual check starts it again', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+  const calls: unknown[] = [];
+  const updater = Object.assign(new EventEmitter(), {
+    autoDownload: false,
+    autoInstallOnAppQuit: false,
+    setFeedURL() {},
+    // Like electron-updater: an available update starts its download in the background.
+    checkForUpdates: async () => {
+      calls.push('check');
+      updater.emit('update-available', { version: '0.0.41' });
+      return { isUpdateAvailable: true, updateInfo: { version: '0.0.41' } };
+    },
+    quitAndInstall: () => calls.push('install'),
+  });
+  const controller = new AppUpdater(updater, {
+    enabled: async () => true,
+    requestQuit: async () => true,
+    changed: () => calls.push(['changed', controller.update?.status ?? controller.update?.version ?? 'none']),
+    error: () => calls.push('error'),
+  });
+  const checks = () => calls.filter((x) => x === 'check').length;
+  // Read through a function: an assertion on the field would narrow it for the rest of the test.
+  const update = () => controller.update;
+  const settle = async () => {
+    for (let i = 0; i < 5; i++) await Promise.resolve();
+  };
+  try {
+    t.mock.timers.tick(30_000);
+    await settle();
+    assert.equal(checks(), 1, 'the first check, 30 seconds after launch');
+    assert.deepEqual(controller.update, {
+      version: '0.0.41',
+      url: 'https://github.com/pugport/pugport/releases/tag/v0.0.41',
+    });
+    // The download fails: nothing says it is still downloading.
+    updater.emit('error', Error('net::ERR_CONNECTION_RESET'));
+    assert.equal(update(), undefined);
+    assert.deepEqual(calls.at(-2), ['changed', 'none']);
+    assert.equal(calls.at(-1), 'error');
+    // 检查更新 asks again and the download restarts.
+    assert.deepEqual(await controller.checkNow(), { status: 'available', version: '0.0.41' });
+    assert.equal(checks(), 2);
+    assert.equal(update()?.version, '0.0.41');
+    // Without anyone asking, a failure is retried after 5 minutes, then 10, then 20 …
+    assert.equal(NATIVE_UPDATE_RETRY, 5 * 60_000);
+    updater.emit('error', Error('offline'));
+    updater.emit('error', Error('offline'));
+    assert.equal(calls.filter((x) => x === 'error').length, 1, 'logged once');
+    t.mock.timers.tick(NATIVE_UPDATE_RETRY - 1);
+    await settle();
+    assert.equal(checks(), 2);
+    t.mock.timers.tick(1);
+    await settle();
+    assert.equal(checks(), 3, 'one retry for both events');
+    updater.emit('error', Error('offline'));
+    t.mock.timers.tick(2 * NATIVE_UPDATE_RETRY - 1);
+    await settle();
+    assert.equal(checks(), 3);
+    t.mock.timers.tick(1);
+    await settle();
+    assert.equal(checks(), 4);
+    // A finished download stays ready through later errors and needs no retry.
+    updater.emit('update-downloaded', { version: '0.0.41' });
+    updater.emit('error', Error('offline'));
+    assert.equal(update()?.status, 'ready');
+    const elapsed = 30_000 + NATIVE_UPDATE_RETRY + 2 * NATIVE_UPDATE_RETRY;
+    t.mock.timers.tick(NATIVE_UPDATE_INTERVAL - elapsed - 1);
+    await settle();
+    assert.equal(checks(), 4, 'no retry for a downloaded update');
+    t.mock.timers.tick(1);
+    await settle();
+    assert.equal(checks(), 5, 'only the regular 6-hour check');
   } finally {
     controller.close();
   }

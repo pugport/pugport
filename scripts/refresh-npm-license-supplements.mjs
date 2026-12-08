@@ -97,17 +97,17 @@ const specs = [
   },
   {
     name: '@rolldown/binding-win32-x64-msvc',
-    version: '1.2.19',
-    directory: 'rolldown-binding-1.2.19',
-    upstreamCommit: 'b9c75ddc8bd50f2c1a4c7be0b548bdab5cba85ab',
+    version: '1.3.4',
+    directory: 'rolldown-binding-1.3.4',
+    upstreamCommit: '7b6091df36258c6c908243ec15549872275e4413',
     basis:
       'npm release provenance identifies this source commit. Its full original MIT license and original THIRD-PARTY-LICENSE are retained unchanged. This is a development-only native binding, excluded from PugPort Windows runtime packaging.',
     mode: 'upstream',
     licenseUrls: [
-      raw('rolldown/rolldown', 'b9c75ddc8bd50f2c1a4c7be0b548bdab5cba85ab', 'LICENSE'),
-      raw('rolldown/rolldown', 'b9c75ddc8bd50f2c1a4c7be0b548bdab5cba85ab', 'THIRD-PARTY-LICENSE'),
+      raw('rolldown/rolldown', '7b6091df36258c6c908243ec15549872275e4413', 'LICENSE'),
+      raw('rolldown/rolldown', '7b6091df36258c6c908243ec15549872275e4413', 'THIRD-PARTY-LICENSE'),
     ],
-    attestationUrl: 'https://registry.npmjs.org/-/npm/v1/attestations/@rolldown%2fbinding-win32-x64-msvc@1.2.19',
+    attestationUrl: 'https://registry.npmjs.org/-/npm/v1/attestations/@rolldown%2fbinding-win32-x64-msvc@1.3.4',
   },
 ];
 const manifestPath = join(root, 'docs/NPM-LICENSE-SUPPLEMENTS.json');
