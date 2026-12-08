@@ -41,7 +41,13 @@ function launch(): ChildProcess {
   return fork(entry, [], {
     execPath: process.execPath,
     execArgv: source ? ['--import', 'tsx'] : [],
-    env: { ...process.env, ...(process.versions.electron ? { ELECTRON_RUN_AS_NODE: '1' } : {}) },
+    // Only what it needs: Win32 and Node, never the backend's environment with its keys and tokens.
+    env: {
+      ...Object.fromEntries(
+        ['SystemRoot', 'TEMP', 'TMP'].flatMap((name) => (process.env[name] ? [[name, process.env[name]]] : [])),
+      ),
+      ...(process.versions.electron ? { ELECTRON_RUN_AS_NODE: '1' } : {}),
+    },
     stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
     windowsHide: true,
     serialization: 'json',

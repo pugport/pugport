@@ -91,7 +91,7 @@ test('the backend side talks to a broker, and shutdown waits for an idle broker 
   const standIn = join(directory, 'broker.cjs');
   writeFileSync(
     standIn,
-    `process.send({ ready: true });
+    `process.send({ ready: true, secret: process.env.SYNTHETIC_SECRET ?? null });
      const asked = [];
      process.on('message', (m) => { asked.push(m.op); if (m.seq) process.send({ seq: m.seq, ok: true }); });
      process.once('disconnect', () => process.exit(0));`,
@@ -104,10 +104,25 @@ test('the backend side talks to a broker, and shutdown waits for an idle broker 
     const fork = childProcess.fork;
     childProcess.fork = (_entry, _args, options) => fork(${JSON.stringify(standIn)}, [], { ...options, execArgv: [] });
     syncBuiltinESMExports();
+    // The backend's environment holds keys and tokens: the broker gets none of it, and none of it is even read.
+    process.env.SYNTHETIC_SECRET = 'synthetic';
+    let secretReads = 0;
+    process.env = new Proxy(process.env, {
+      get: (target, name) => (name === 'SYNTHETIC_SECRET' && secretReads++, Reflect.get(target, name)),
+      set: (target, name, value) => ((target[name] = value), true),
+    });
+    let brokerSecret;
+    const listen = childProcess.ChildProcess.prototype.emit;
+    childProcess.ChildProcess.prototype.emit = function (event, message, ...rest) {
+      if (event === 'message' && message && 'ready' in message) brokerSecret = message.secret;
+      return listen.call(this, event, message, ...rest);
+    };
     const jobs = await import(${url('../src/server/platform/process-jobs.ts')});
     const { spawn } = await import(${url('../src/server/platform/test-process.ts')});
     jobs.useProcessJobs();
     const ready = await jobs.processJobsReady();
+    // Counted when the broker started; the CLI started below gets the environment, as every CLI does.
+    const brokerReads = secretReads;
     const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
     jobs.trackProcessJob(child, process.execPath);
     const stopped = await jobs.stopProcessJob(child);
@@ -116,9 +131,9 @@ test('the backend side talks to a broker, and shutdown waits for an idle broker 
     jobs.releaseProcessJob(child);
     // An idle broker is unreferenced: without holding it here the process would end with this await unsettled.
     await jobs.closeProcessJobs();
-    process.stdout.write(JSON.stringify({ ready, stopped }));
+    process.stdout.write(JSON.stringify({ ready, stopped, brokerSecret, brokerReads }));
   `);
-  assert.deepEqual(result, { ready: true, stopped: true });
+  assert.deepEqual(result, { ready: true, stopped: true, brokerSecret: null, brokerReads: 0 });
 });
 
 test('the packaged broker is built beside the bundles that start it, loads only koffi, and is not left out', async () => {
