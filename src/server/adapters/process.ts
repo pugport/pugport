@@ -2,6 +2,13 @@ import { isRetiredProvider } from '../../shared/provider-registry.ts';
 import { assertTestProcess } from '../platform/under-test.ts';
 import { spawn, type ChildProcessWithoutNullStreams } from '../platform/test-process.ts';
 import { launchSettled } from '../platform/launcher-thread.ts';
+import {
+  closeProcessJobs,
+  processJobsReady,
+  releaseProcessJob,
+  stopProcessJob,
+  trackProcessJob,
+} from '../platform/process-jobs.ts';
 import { spawnPosixTask, markPosixTaskCancelled, posixTaskExecutorPid } from '../platform/posix-task.ts';
 import { randomUUID } from 'node:crypto';
 import { access } from 'node:fs/promises';
@@ -366,6 +373,11 @@ function registerOwned(child: ChildProcessWithoutNullStreams, mxc = false) {
   liveOwned.add(child);
   child.once('close', () => {
     state.closed = true;
+    // Windows: a stop in progress may still need the job (helpers of a leader that exited, #127). After that the task
+    // is over and only the job's handle is closed.
+    void Promise.resolve(state.stop)
+      .catch(() => {})
+      .finally(() => releaseProcessJob(child));
     if (state.posixGroup && child.pid && processGroupAlive(child.pid)) {
       // A group ID cannot be reused while any of its members remain. Start cleanup now, while
       // ownership is continuous, instead of saving the exited leader's PID for a future shutdown.
@@ -403,6 +415,8 @@ function rawSpawn(
   }) as ChildProcessWithoutNullStreams;
   if (!cleanup) {
     registerOwned(child);
+    // Windows: the CLI and everything it starts go into a job of their own (process-jobs.ts); a no-op elsewhere.
+    trackProcessJob(child, command);
   }
   // Prevent an early EPIPE from becoming an uncaught EventEmitter error; clients still receive it.
   child.stdin.on('error', () => {});
@@ -481,6 +495,8 @@ export async function spawnTarget(
   let child: ChildProcessWithoutNullStreams;
   const command = await resolveExecutable(target.command, options.env);
   options = { ...options, env: cliEnvironment(command, options.env ?? process.env) };
+  // Windows: the job broker must run before the CLI starts, or what the CLI starts first is not in its job.
+  await processJobsReady();
   assertSpawnAllowed();
   if (options.signal?.aborted) throw new Error('operation-cancelled');
   if (options.sandbox && sandboxAvailable) {
@@ -693,7 +709,14 @@ async function releaseExitedPipes(child: ChildProcessWithoutNullStreams, state: 
 
 async function stopUngrouped(child: ChildProcessWithoutNullStreams, state: OwnedProcess): Promise<void> {
   child.stdin.end();
-  if (await waitClosed(child, 600)) return;
+  const closed = await waitClosed(child, 600);
+  // Windows, a CLI in a job: the job ends the CLI and every process it started, including a helper that still holds
+  // the output of a leader that already exited (#127), and never by a process id.
+  if (await stopProcessJob(child)) {
+    if (!closed) await waitClosed(child, 1000);
+    return;
+  }
+  if (closed) return;
   if (state.wsl && state.linuxPid) {
     const stop = rawSpawn(
       'wsl.exe',
@@ -766,6 +789,7 @@ export function shutdownOwnedProcesses(): Promise<void> {
     const children = [...liveOwned];
     const results = await Promise.allSettled(children.map((child) => terminateProcess(child)));
     await mxcHelpers.shutdown();
+    await closeProcessJobs();
     const failures = results.flatMap((result) => (result.status === 'rejected' ? [result.reason] : []));
     const remaining = children.filter((child) => child.exitCode === null && child.signalCode === null);
     for (const child of remaining)

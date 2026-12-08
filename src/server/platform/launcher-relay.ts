@@ -1,7 +1,7 @@
 import { execFile, fork, spawn, type ChildProcess } from 'node:child_process';
 import { finished, type Readable } from 'node:stream';
 import type { Captured, HostMessage, LaunchError, WorkerMessage } from './launcher-thread.ts';
-import { withSpawnLock } from './spawn-lock.ts';
+import { creationWindow, withSpawnLock } from './spawn-lock.ts';
 
 // The side of the Windows launcher (see launcher-thread.ts) that owns the real processes. It runs on the launcher
 // thread, and on the calling thread for launches the thread never loaded to take. The calling thread has already
@@ -86,7 +86,8 @@ export function createLaunchRelay(send: Send) {
       return;
     }
     children.set(id, child);
-    child.once('spawn', () => send({ ev: 'spawn', id, pid: child.pid! }));
+    const created = creationWindow(child);
+    child.once('spawn', () => send({ ev: 'spawn', id, pid: child.pid!, ...(created ? { created } : {}) }));
     child.on('error', (error) => send({ ev: 'error', id, error: serializeError(error), exitCode: child.exitCode }));
     child.stdin?.on('error', (error) => send({ ev: 'stdin-error', id, error: serializeError(error) }));
     const watching = new Set<string>();

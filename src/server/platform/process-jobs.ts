@@ -1,0 +1,192 @@
+import type { ChildProcess } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { currentHost, type Host } from './host.ts';
+import type { AssignRequest } from './job-broker.ts';
+import { creationWindow } from './spawn-lock.ts';
+import { fork } from './test-process.ts';
+
+/*
+ * Windows: each CLI the backend starts goes into a job of its own, kept by the job broker process (job-broker.ts), so
+ * stopping a task ends every process it started without a taskkill by process id (#127). Elsewhere, and whenever the
+ * broker is missing, refused or gone, nothing changes: the caller keeps its existing way of stopping the process.
+ */
+
+type Reply = { seq: number; ok: boolean; reason?: string };
+type Broker = { child: ChildProcess; pending: Map<number, (reply: Reply) => void>; lost: boolean };
+type Job = { id: number; assigned: Promise<boolean> };
+
+/** The broker loads in well under a second; a slower start only leaves the first launches without a job. */
+const START_MS = 5000;
+/** One answer never takes long; a broker that stops answering must not hold a launch or a stop. */
+const ANSWER_MS = 10_000;
+
+let broker: Promise<Broker | undefined> | undefined;
+let disabled = false;
+let nextId = 1;
+let nextSeq = 1;
+const jobs = new WeakMap<object, Job>();
+
+function launch(): ChildProcess {
+  const source = import.meta.url.endsWith('.ts');
+  const entry = new URL(source ? './job-broker-entry.ts' : './job-broker.js', import.meta.url);
+  return fork(fileURLToPath(entry), [], {
+    execPath: process.execPath,
+    execArgv: source ? ['--import', 'tsx'] : [],
+    env: { ...process.env, ...(process.versions.electron ? { ELECTRON_RUN_AS_NODE: '1' } : {}) },
+    stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+    windowsHide: true,
+    serialization: 'json',
+  });
+}
+
+/** Keeps this process alive only while an answer is awaited, so an idle broker never holds a CLI or a test open. */
+function hold(child: ChildProcess, held: boolean) {
+  const channel = (child as ChildProcess & { channel?: { ref(): void; unref(): void } }).channel;
+  if (held) {
+    child.ref();
+    channel?.ref();
+  } else {
+    child.unref();
+    channel?.unref();
+  }
+}
+
+async function start(): Promise<Broker | undefined> {
+  let child: ChildProcess;
+  try {
+    child = launch();
+  } catch {
+    return undefined;
+  }
+  const started = await new Promise<boolean>((resolve) => {
+    const timer = setTimeout(() => resolve(false), START_MS);
+    const done = (value: boolean) => {
+      clearTimeout(timer);
+      resolve(value);
+    };
+    child.once('message', (message) => done((message as { ready?: unknown })?.ready === true));
+    child.once('exit', () => done(false));
+    child.once('error', () => done(false));
+  });
+  if (!started) {
+    try {
+      child.kill();
+    } catch {}
+    return undefined;
+  }
+  const state: Broker = { child, pending: new Map(), lost: false };
+  child.on('message', (reply: Reply) => {
+    state.pending.get(reply.seq)?.(reply);
+  });
+  const lose = () => {
+    state.lost = true;
+    for (const answer of [...state.pending.values()]) answer({ seq: 0, ok: false, reason: 'broker' });
+  };
+  child.once('exit', lose);
+  child.once('disconnect', lose);
+  child.on('error', () => {});
+  hold(child, false);
+  return state;
+}
+
+function ask(state: Broker, message: { op: 'assign' | 'stop' } & Record<string, unknown>): Promise<Reply> {
+  if (state.lost) return Promise.resolve({ seq: 0, ok: false, reason: 'broker' });
+  const seq = nextSeq++;
+  return new Promise((resolve) => {
+    const answer = (reply: Reply) => {
+      clearTimeout(timer);
+      state.pending.delete(seq);
+      if (!state.pending.size && !state.lost) hold(state.child, false);
+      resolve(reply);
+    };
+    const timer = setTimeout(() => answer({ seq, ok: false, reason: 'timeout' }), ANSWER_MS);
+    state.pending.set(seq, answer);
+    hold(state.child, true);
+    try {
+      state.child.send({ ...message, seq });
+    } catch {
+      answer({ seq, ok: false, reason: 'broker' });
+    }
+  });
+}
+
+/**
+ * Starts the broker on Windows (once) and resolves when it can take jobs; false elsewhere or when it cannot start.
+ * Awaited before a launch, so the first CLI does not run before its job can be made.
+ */
+export function processJobsReady(host: Pick<Host, 'platform'> = currentHost()): Promise<boolean> {
+  if (host.platform !== 'win32' || disabled) return Promise.resolve(false);
+  broker ??= start();
+  return broker.then((state) => !!state && !state.lost);
+}
+
+/** Tests of the paths a process without a job takes (taskkill, the handle): no broker for this process. */
+export function disableProcessJobs(): void {
+  disabled = true;
+}
+
+/**
+ * Puts a CLI that was just created in a job of its own, when the broker runs. The broker checks that the process with
+ * this id is the one the backend created (its creation time within the window spawn-lock.ts measured, its parent and
+ * its executable) before taking it, so an id that already went to another program is never put in a job.
+ */
+export function trackProcessJob(child: ChildProcess, command: string): void {
+  const pending = broker;
+  if (!pending || disabled) return;
+  const id = nextId++;
+  const assigned = new Promise<boolean>((resolve) => {
+    const assign = async () => {
+      const state = await pending;
+      const created = creationWindow(child);
+      // An exited process's id may already belong to another program.
+      if (!state || !created || child.pid === undefined || child.exitCode !== null || child.signalCode !== null)
+        return resolve(false);
+      const request: Omit<AssignRequest, 'id'> = { pid: child.pid, parent: process.pid, created, command };
+      resolve((await ask(state, { op: 'assign', id, ...request })).ok);
+    };
+    if (child.pid !== undefined) void assign();
+    else {
+      child.once('spawn', () => void assign());
+      child.once('error', () => resolve(false));
+    }
+  });
+  jobs.set(child, { id, assigned });
+}
+
+/**
+ * Ends every process in the child's job (the CLI and what it started, even after the CLI itself exited) and waits
+ * until they are gone. False when the child has no job or the job did not empty in time: the caller then stops it the
+ * way it did before.
+ */
+export async function stopProcessJob(child: ChildProcess, timeoutMs = 3000): Promise<boolean> {
+  const job = jobs.get(child);
+  if (!job || !(await job.assigned)) return false;
+  const state = await broker;
+  if (!state) return false;
+  return (await ask(state, { op: 'stop', id: job.id, timeoutMs })).ok;
+}
+
+/** The task is over (its process closed): the job's handle is closed and nothing is stopped by that. */
+export function releaseProcessJob(child: ChildProcess): void {
+  const job = jobs.get(child);
+  if (!job) return;
+  jobs.delete(child);
+  void job.assigned.then(async (assigned) => {
+    const state = assigned ? await broker : undefined;
+    if (!state || state.lost) return;
+    try {
+      state.child.send({ op: 'release', id: job.id });
+    } catch {}
+  });
+}
+
+/** Application shutdown, after the owned processes were stopped: the broker closes its handles and exits. */
+export async function closeProcessJobs(): Promise<void> {
+  const state = await broker;
+  if (!state || state.lost) return;
+  const exited = new Promise<void>((resolve) => state.child.once('exit', () => resolve()));
+  try {
+    state.child.disconnect();
+  } catch {}
+  await Promise.race([exited, new Promise((resolve) => setTimeout(resolve, 2000).unref())]);
+}

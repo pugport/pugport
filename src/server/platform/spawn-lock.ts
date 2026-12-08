@@ -104,15 +104,40 @@ function acquire(lock: Int32Array) {
   waits.longestMs = Math.max(waits.longestMs, ms);
 }
 
+const windows = new WeakMap<object, readonly [number, number]>();
+
+/**
+ * When the process `child` was created: Date.now() just before and just after the call that created it. On Windows the
+ * call holds the lock, so no other process of this backend is created inside the window, and a process with the same
+ * id, the same parent and a creation time inside it is this one (process-jobs.ts relies on that).
+ */
+export function creationWindow(child: object): readonly [number, number] | undefined {
+  return windows.get(child);
+}
+
+/** For a process created on a launcher thread, which measured the window there (launcher-thread.ts). */
+export function recordCreationWindow(child: object, window: readonly [number, number]): void {
+  windows.set(child, window);
+}
+
+function timed<T>(create: () => T): T {
+  const before = Date.now();
+  const created = create();
+  if (created !== null && typeof created === 'object') windows.set(created, [before, Date.now()]);
+  return created;
+}
+
 /** Runs `create` (a call that creates a process) holding the lock, when this thread has one. */
 export function withSpawnLock<T>(create: () => T): T {
   const lock = cells;
-  // Not shared on this thread, or already held by this call's caller.
-  if (!lock || held) return create();
+  // Not shared on this thread: one event loop creates one process at a time.
+  if (!lock) return timed(create);
+  // Already held by this call's caller, which measures the window.
+  if (held) return create();
   acquire(lock);
   held = true;
   try {
-    return create();
+    return timed(create);
   } finally {
     held = false;
     // Only if it is still ours (a waiter takes over a holder it thinks is gone).
