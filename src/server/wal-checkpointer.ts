@@ -7,12 +7,16 @@ export const checkpointFrames = 1000;
 export const walFileLimit = 4 * 1024 * 1024;
 /**
  * The WAL restarts only when a commit finds it fully copied back, and commits that keep arriving during this thread's
- * checkpoints never do, so the app connection still checkpoints past this many frames (about 64 MiB). By then this
- * thread has copied most of them back; owner-scale startup (about 23,000 frames) reaches it at most once.
+ * checkpoints never do, so the app connection still checkpoints in a commit past this many frames (about 64 MiB): on
+ * the main thread, once per 16,000 frames instead of once per 1,000. This thread has copied most of them back by then.
+ * SQLite skips that checkpoint while this thread holds the checkpoint lock, so the WAL can pass the backstop by what
+ * the app writes during one of this thread's checkpoints; the first commit after it ends checkpoints.
+ * Owner-scale startup (about 23,000 frames) reaches the backstop once.
  */
 export const backstopFrames = checkpointFrames * 16;
 const pollMs = 250;
-const closeWaitMs = 10_000;
+// Shutdown waits for this; the desktop allows the whole backend 10 s to stop.
+const closeWaitMs = 2500;
 
 // state[0]: 1 once asked to stop. state[1]: 1 while the connection is open, 2 once it is closed (or never opened).
 const source = `
@@ -71,14 +75,19 @@ export class WalCheckpointer {
   private constructor(db: DatabaseSync, path: string) {
     this.worker = new Worker(source, { eval: true, workerData: { path, state: this.state, pollMs, checkpointFrames } });
     this.worker.unref();
-    // A write burst grows the WAL file up to the backstop; the limit trims it back when the WAL next restarts.
-    db.exec(`PRAGMA wal_autocheckpoint=${backstopFrames}; PRAGMA journal_size_limit=${walFileLimit}`);
     this.worker.on('error', (error) => console.warn('Background WAL checkpoints stopped:', error));
     this.worker.once('exit', () => {
       this.exited = true;
       // Never leave the WAL to grow: without this thread the app connection checkpoints again, as SQLite does by default.
       if (!this.closed && db.isOpen) db.exec(`PRAGMA wal_autocheckpoint=${checkpointFrames}`);
     });
+    try {
+      // A write burst grows the WAL file up to the backstop; the limit trims it back when the WAL next restarts.
+      db.exec(`PRAGMA wal_autocheckpoint=${backstopFrames}; PRAGMA journal_size_limit=${walFileLimit}`);
+    } catch (error) {
+      this.close();
+      throw error;
+    }
   }
 
   /** Synchronous, so the app connection closes last: SQLite then checkpoints and removes the WAL as before. */
@@ -90,7 +99,11 @@ export class WalCheckpointer {
     const deadline = performance.now() + closeWaitMs;
     for (let stage = Atomics.load(this.state, 1); stage !== 2 && !this.exited; stage = Atomics.load(this.state, 1)) {
       const left = deadline - performance.now();
-      if (left <= 0) break;
+      if (left <= 0) {
+        // Still safe: the thread's own close copies the WAL back, or SQLite recovers it at the next open.
+        console.warn(`Background WAL checkpoint still running after ${closeWaitMs} ms; closing without it.`);
+        return;
+      }
       Atomics.wait(this.state, 1, stage, left);
     }
   }

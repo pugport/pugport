@@ -58,22 +58,34 @@ test('the app store copies the WAL back on its own thread, not inside its commit
   rmSync(directory, { recursive: true });
 });
 
-test('commits that never pause still restart the WAL at the backstop', () => {
+test('commits that never pause still restart the WAL soon after the backstop', () => {
   const directory = mkdtempSync(join(tmpdir(), 'wal-checkpointer-'));
   const store = new Store(directory, { backgroundCheckpoints: true });
   try {
     store.db.exec('CREATE TABLE filler (id INTEGER PRIMARY KEY, value BLOB)');
     // One 1 MiB row rewritten per commit: about 260 frames each, with no pause for the thread to finish a checkpoint.
     const rewrite = store.db.prepare('INSERT OR REPLACE INTO filler VALUES (1, randomblob(1048576))');
-    let written = 0;
-    for (let before = 0; written < backstopFrames * 1.25;) {
+    // SQLite skips the backstop checkpoint while the thread holds the checkpoint lock, so keep committing until the
+    // first commit after the thread's checkpoint takes it and the WAL restarts.
+    const started = performance.now();
+    let commits = 0;
+    let highest = 0;
+    let restarted = false;
+    let backstopAt: number | undefined;
+    for (let now = started; !restarted && now - (backstopAt ?? now) < 10_000 && now - started < 60_000;) {
       rewrite.run();
+      commits++;
       const { log } = frames(store);
-      written += log > before ? log - before : log;
-      before = log;
+      restarted = log < highest;
+      highest = Math.max(highest, log);
+      now = performance.now();
+      if (highest >= backstopFrames) backstopAt ??= now;
     }
-    const { log } = frames(store);
-    assert.ok(log < backstopFrames, `${written} frames written, ${log} still in the WAL`);
+    const seen = `${commits} commits in ${Math.round(performance.now() - started)} ms, at most ${highest} frames`;
+    assert.ok(restarted, `the WAL never restarted: ${seen}`);
+    // The backstop plus what the loop wrote during one of the thread's checkpoints: at this loop's rate on hosted
+    // Windows (about 14,000 frames/s), room for a checkpoint of about 2 s.
+    assert.ok(highest < backstopFrames * 3, `the WAL restarted too late: ${seen}`);
   } finally {
     store.close();
   }
