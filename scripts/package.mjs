@@ -7,6 +7,7 @@ import { verifyLicenseBundle } from './verify-license-bundle.mjs';
 import { verifyLitePackage } from './verify-lite-package.mjs';
 import {
   copyLocalComponents,
+  linkMacChromiumLocales,
   localComponentsRequested,
   missingMacLinks,
   packageIgnore,
@@ -93,6 +94,10 @@ if (process.argv.includes('--check-assets')) {
         // A Mac user copies just the .app, so Electron's notices must travel inside it.
         copyFileSync(join(output, 'LICENSE'), layout.electronLicense);
         copyFileSync(join(output, 'LICENSES.chromium.html'), layout.chromiumLicense);
+        const locales = linkMacChromiumLocales(layout.bundle);
+        console.log(
+          `Chromium strings: ${locales.linked} other locales use English (${(locales.bytes / 1048576).toFixed(1)} MB less).`,
+        );
         const missing = missingMacLinks(join(layout.app, 'node_modules'));
         if (missing.length) throw new Error(`Native libraries missing from the package:\n${missing.join('\n')}`);
       }

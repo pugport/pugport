@@ -11,11 +11,14 @@ export function packageLayout(directory: string): {
 };
 export type PackagedUiFiles = { releases: Set<string>; legacy: Set<string> };
 export const UI_BUNDLED_PACKAGES: string[];
+export const LICENSE_TEXT: RegExp;
 export function packagedUiFiles(root: string): PackagedUiFiles | undefined;
 export function missingMacLinks(
   app: string,
   inspect?: (file: string) => { links: string[]; rpaths: string[] },
 ): string[];
+export const MAC_CHROMIUM_LOCALES: string[];
+export function linkMacChromiumLocales(bundle: string, keep?: string[]): { linked: number; bytes: number };
 export function packageIgnore(path: string, target?: PackageTarget, options?: { ui?: PackagedUiFiles }): boolean;
 export function localComponentsRequested(argv?: string[]): boolean;
 export function copyLocalComponents(root: string, output: string, options?: { includeComponents?: boolean }): string[];

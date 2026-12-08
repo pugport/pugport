@@ -1,11 +1,26 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  readlinkSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, relative, sep } from 'node:path';
 import {
   copyLocalComponents,
+  LICENSE_TEXT,
+  linkMacChromiumLocales,
   localComponentsRequested,
+  MAC_CHROMIUM_LOCALES,
   missingMacLinks,
   packageIgnore,
   packageTarget,
@@ -214,6 +229,212 @@ test('Mac packages omit source maps, type declarations and map-only TypeScript; 
   ])
     assert.equal(packageIgnore(path, windows), false, path);
 });
+
+test('Mac packages leave out dependencies’ documentation, tests and sources; code, licences and Pi stay', () => {
+  const omitted = [
+    '/node_modules/undici/README.md',
+    '/node_modules/qs/CHANGELOG.md',
+    '/node_modules/undici/docs',
+    '/node_modules/undici/docs/docs/api/Client.md',
+    '/node_modules/bignumber.js/doc/API.html',
+    '/node_modules/qs/test',
+    '/node_modules/qs/test/parse.js',
+    '/node_modules/@protobufjs/utf8/tests/index.js',
+    '/node_modules/foo/__tests__/index.js',
+    '/node_modules/proper-lockfile/node_modules/retry/test/integration/test-forever.js',
+    '/node_modules/node-pty/src/unix/pty.cc',
+    '/node_modules/node-pty/deps/winpty/src/agent/Agent.h',
+    '/node_modules/node-pty/binding.gyp',
+    '/node_modules/node-addon-api/napi.h',
+    '/node_modules/node-addon-api/common.gypi',
+    '/node_modules/sharp/src/pipeline.cc',
+    '/node_modules/koffi/src/koffi/src/ffi.cc',
+    '/node_modules/minisearch/src/MiniSearch.ts',
+    '/node_modules/onnxruntime-common/lib/index.ts',
+    '/node_modules/@isaacs/nonrecursive-glob-match/src/index.mts',
+  ];
+  const kept = [
+    '/node_modules/qs/lib/parse.js',
+    '/node_modules/qs/package.json',
+    '/node_modules/undici/index.js',
+    '/node_modules/undici/LICENSE',
+    '/node_modules/@isaacs/nonrecursive-glob-match/LICENSE.md',
+    '/node_modules/node-pty/lib/index.js',
+    '/node_modules/node-pty/prebuilds/darwin-arm64/pty.node',
+    '/node_modules/node-pty/prebuilds/darwin-arm64/spawn-helper',
+    '/node_modules/minisearch/dist/cjs/index.cjs',
+    '/node_modules/onnxruntime-common/dist/cjs/index.js',
+    '/node_modules/@earendil-works/pi-coding-agent/README.md',
+    '/node_modules/@earendil-works/pi-coding-agent/docs/images/tree-view.png',
+    '/node_modules/@earendil-works/pi-coding-agent/node_modules/highlight.js/README.md',
+    // Licence and attribution texts, whatever their extension.
+    '/node_modules/foo/THIRD_PARTY_LICENSES.md',
+    '/node_modules/foo/ThirdPartyNotices.md',
+    '/node_modules/foo/third-party-notices.markdown',
+    '/node_modules/foo/AUTHORS.md',
+    '/node_modules/foo/PATENTS.md',
+    '/node_modules/foo/NOTICE.md',
+    // Only a package's own test and documentation folders go: deeper ones can be run-time code.
+    '/node_modules/yaml/dist/doc/Document.js',
+    '/node_modules/googleapis/build/src/apis/docs/v1.js',
+    '/node_modules/gaxios/build/cjs/test/test.getch.js',
+    '/node_modules/foo/Docs/index.js',
+    // A package called test or docs is not a folder inside a package.
+    '/node_modules/test/index.js',
+    '/node_modules/docs',
+    '/node_modules/@scope/docs/index.js',
+    '/node_modules/qs/node_modules/test/index.js',
+  ];
+  for (const path of omitted) assert.equal(packageIgnore(path, mac), true, path);
+  for (const path of kept) assert.equal(packageIgnore(path, mac), false, path);
+  for (const path of [...omitted, ...kept.filter((path) => !path.includes('/darwin-'))])
+    assert.equal(packageIgnore(path, windows), false, path);
+});
+
+/**
+ * A package the Mac package leaves out whole, such as the other platforms’ native packages a Windows or Linux install
+ * has (@img/sharp-win32-x64, sherpa-onnx-win-x64): nothing of it ships, so the two checks below have nothing to check.
+ * `path` is the package folder, e.g. node_modules/@img/sharp-win32-x64.
+ */
+const droppedWholeOnMac = (path: string) => packageIgnore(path, mac);
+/** The package folder a shipped path belongs to: its last node_modules/<name> or node_modules/@scope/<name>. */
+const packageFolder = (path: string) => /^\/?(.*node_modules\/(?:@[^/]+\/)?[^/]+)/.exec(path)?.[1];
+
+test('no installed dependency’s entry point or licence is a file the Mac package leaves out', (t) => {
+  const root = join(import.meta.dirname, '..');
+  const lock = JSON.parse(readFileSync(join(root, 'package-lock.json'), 'utf8'));
+  const runtime = new Set(['node', 'import', 'require', 'default', 'module-sync', 'electron']);
+  const targets = (value: unknown, found: string[] = []): string[] => {
+    if (typeof value === 'string') found.push(value);
+    else if (Array.isArray(value)) for (const item of value) targets(item, found);
+    else if (value && typeof value === 'object')
+      for (const [key, item] of Object.entries(value))
+        if (key.startsWith('.') || runtime.has(key)) targets(item, found);
+    return found;
+  };
+  let checked = 0;
+  for (const [path, entry] of Object.entries(lock.packages) as [string, Record<string, unknown>][]) {
+    if (!path || entry.dev || UI_BUNDLED_PACKAGES.some((name) => path === `node_modules/${name}`)) continue;
+    const manifest = join(root, path, 'package.json');
+    if (!existsSync(manifest) || droppedWholeOnMac(path)) continue;
+    const pkg = JSON.parse(readFileSync(manifest, 'utf8'));
+    const entries = [pkg.main, ...targets(pkg.bin), ...targets(pkg.exports)].filter(
+      (target): target is string => typeof target === 'string' && !target.includes('*'),
+    );
+    for (const target of entries) {
+      const file = `/${path}/${target.replace(/^\.\//, '')}`;
+      assert.equal(packageIgnore(file, mac), false, `${path} enters through ${target}`);
+      checked += 1;
+    }
+    for (const name of readdirSync(join(root, path)).filter((name) => LICENSE_TEXT.test(name)))
+      assert.equal(packageIgnore(`/${path}/${name}`, mac), false, `${path}/${name}`);
+  }
+  assert.ok(checked > 100, `checked ${checked} entry points`);
+  t.diagnostic(`${checked} entry points`);
+});
+
+test('no file the Mac package keeps imports a file it leaves out', (t) => {
+  const root = join(import.meta.dirname, '..');
+  const lock = JSON.parse(readFileSync(join(root, 'package-lock.json'), 'utf8'));
+  const shipped = (file: string) => `/${relative(root, file).split(sep).join('/')}`;
+  const isFile = (file: string) => statSync(file, { throwIfNoEntry: false })?.isFile() === true;
+  const resolveRelative = (base: string): string | undefined => {
+    for (const candidate of [base, ...['.js', '.cjs', '.mjs', '.json', '.node'].map((extension) => base + extension)])
+      if (isFile(candidate)) return candidate;
+    const manifest = join(base, 'package.json');
+    const main = isFile(manifest) ? JSON.parse(readFileSync(manifest, 'utf8')).main : undefined;
+    for (const index of [
+      ...(typeof main === 'string' ? [main] : []),
+      'index.js',
+      'index.cjs',
+      'index.mjs',
+      'index.json',
+    ]) {
+      const found = index === main ? resolveRelative(join(base, index)) : join(base, index);
+      if (found && isFile(found)) return found;
+    }
+  };
+  const specifier =
+    /(?:\brequire(?:\.resolve)?\s*\(\s*|\bimport\s*\(\s*|\bfrom\s*|\bimport\s+)(['"])(\.\.?\/[^'"\n]*)\1/g;
+  const scripts = (directory: string): string[] =>
+    readdirSync(directory, { withFileTypes: true }).flatMap((entry) =>
+      entry.isDirectory()
+        ? entry.name === 'node_modules'
+          ? []
+          : scripts(join(directory, entry.name))
+        : /\.(?:c?js|mjs)$/.test(entry.name)
+          ? [join(directory, entry.name)]
+          : [],
+    );
+  let imports = 0;
+  let otherPlatforms = 0;
+  const missing: string[] = [];
+  for (const [path, entry] of Object.entries(lock.packages) as [string, Record<string, unknown>][]) {
+    if (!path || entry.dev || UI_BUNDLED_PACKAGES.some((name) => path === `node_modules/${name}`)) continue;
+    if (!existsSync(join(root, path, 'package.json')) || droppedWholeOnMac(path)) continue;
+    for (const file of scripts(join(root, path))) {
+      if (packageIgnore(shipped(file), mac)) continue;
+      for (const [, , request] of readFileSync(file, 'utf8').matchAll(specifier)) {
+        // JSDoc type imports name declaration files, which nothing loads at run time.
+        if (/\.d\.[cm]?ts$/.test(request)) continue;
+        const target = resolveRelative(join(dirname(file), request.split('?')[0]));
+        if (!target) continue;
+        // sherpa-onnx-node picks sherpa-onnx-<platform>-<arch> at run time; on a Mac only its own one ships.
+        const folder = packageFolder(shipped(target));
+        if (folder && droppedWholeOnMac(folder)) {
+          otherPlatforms += 1;
+          continue;
+        }
+        imports += 1;
+        if (packageIgnore(shipped(target), mac)) missing.push(`${shipped(file)} imports ${request}`);
+      }
+    }
+  }
+  assert.deepEqual(missing, []);
+  assert.ok(imports > 1000, `checked ${imports} relative imports`);
+  t.diagnostic(`${imports} relative imports; ${otherPlatforms} into other platforms’ packages`);
+});
+
+test(
+  'Mac Chromium strings outside the interface languages link to English; the app bundle’s locales stay',
+  { skip: process.platform === 'win32' && 'the Mac bundle uses POSIX links' },
+  (t) => {
+    const bundle = join(mkdtempSync(join(tmpdir(), 'pugport-locales-')), 'PugPort.app');
+    t.after(() => rmSync(dirname(bundle), removeTreeOptions));
+    const framework = join(bundle, 'Contents', 'Frameworks', 'Electron Framework.framework');
+    const resources = join(framework, 'Versions', 'A', 'Resources');
+    const pak = (locale: string, text = `${locale} strings`) => {
+      mkdirSync(join(resources, `${locale}.lproj`), { recursive: true });
+      writeFileSync(join(resources, `${locale}.lproj`, 'locale.pak'), text);
+    };
+    for (const locale of ['en', 'zh_CN', 'zh_TW', 'fr', 'de', 'en_GB']) pak(locale);
+    pak('fr_FEMININE', 'overlay');
+    symlinkSync('A', join(framework, 'Versions', 'Current'));
+    symlinkSync('Versions/Current/Resources', join(framework, 'Resources'));
+    mkdirSync(join(bundle, 'Contents', 'Resources', 'fr.lproj'), { recursive: true });
+
+    assert.deepEqual(linkMacChromiumLocales(bundle), {
+      linked: 3,
+      bytes: 'fr strings'.length * 2 + 'en_GB strings'.length,
+    });
+    for (const locale of ['fr', 'de', 'en_GB']) {
+      const file = join(resources, `${locale}.lproj`, 'locale.pak');
+      assert.equal(readlinkSync(file), '../en.lproj/locale.pak');
+      assert.equal(readFileSync(file, 'utf8'), 'en strings');
+    }
+    for (const locale of MAC_CHROMIUM_LOCALES) {
+      const file = join(resources, `${locale}.lproj`, 'locale.pak');
+      assert.ok(lstatSync(file).isFile(), locale);
+      assert.equal(readFileSync(file, 'utf8'), `${locale} strings`);
+    }
+    assert.equal(readFileSync(join(resources, 'fr_FEMININE.lproj', 'locale.pak'), 'utf8'), 'overlay');
+    assert.ok(existsSync(join(bundle, 'Contents', 'Resources', 'fr.lproj')), 'the app bundle keeps every locale');
+    assert.deepEqual(linkMacChromiumLocales(bundle), { linked: 0, bytes: 0 });
+
+    rmSync(join(resources, 'zh_TW.lproj'), { recursive: true });
+    assert.throws(() => linkMacChromiumLocales(bundle), /no zh_TW strings/);
+  },
+);
 
 test('Mac packages keep only the licence and manifest of packages Vite compiles into the interface', () => {
   for (const name of UI_BUNDLED_PACKAGES) {

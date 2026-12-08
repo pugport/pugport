@@ -27,6 +27,7 @@ export type UploadEntry = { file: string; path: string; key: string; contentType
 export type Manifest = { version: string; url: string; sha256: string; size: number; releasedAt: string };
 export function parseArgs(argv: string[]): ReleaseOptions;
 export function archiveName(version: string, arch: string): string;
+export function archiveArgs(app: string, archive: string): string[];
 export function objectKey(arch: string, file: string): string;
 export function publicUrl(arch: string, file: string): string;
 export function manifestBytes(input: {

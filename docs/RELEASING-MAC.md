@@ -17,8 +17,13 @@ and ad-hoc otherwise.
    builds use `arm64`, Intel builds use `x64`. The Mac package leaves out what nothing loads at run time (`packageIgnore`
    in `scripts/package-policy.mjs`): source maps, type declarations, TypeScript sources only those maps refer to, the
    code of packages Vite already compiled into the interface (their licences stay), ONNX Runtime's duplicate
-   full-version library, other platforms' terminal and clipboard binaries, and interface builds the packaged backend
-   cannot serve. Packaging stops if a native addon links a library the package lacks.
+   full-version library, other platforms' terminal and clipboard binaries, interface builds the packaged backend
+   cannot serve, and what dependencies carry for their developers (Markdown, the test and documentation folders at a
+   package's root, C/C++ sources and TypeScript sources; licence and attribution texts and the whole Pi package
+   stay). Chromium's own strings ship in
+   English and both Chineses, the interface's languages; every other locale's `locale.pak` links to the English one,
+   while the app bundle's locale folders, which set the interface language, stay. Packaging stops if a native addon
+   links a library the package lacks.
 4. Signs the app:
    - with Developer ID signing configured, signs every binary from the inside out with `@electron/osx-sign`, the
      hardened runtime and a secure timestamp. It then submits the app to Apple's notary service and waits, staples the
@@ -27,7 +32,12 @@ and ad-hoc otherwise.
    - otherwise, ad-hoc signs it with `codesign --force --deep --sign -` and verifies it with
      `codesign --verify --deep --strict`. macOS then blocks the first launch of a downloaded copy; the automatic update
      still works through the signed feed.
-5. Archives the bundle with `ditto -c -k --keepParent` into `release/mac/<arch>/PugPort-<version>-mac-<arch>.zip`.
+5. Archives the bundle with `ditto -c -k --norsrc --noextattr --noacl --keepParent` into
+   `release/mac/<arch>/PugPort-<version>-mac-<arch>.zip`: links and permissions stay, while extended attributes (the
+   provenance tag on every file, and on a Developer ID build also `com.apple.cs.*` on some files) would each add an
+   AppleDouble entry and are not needed by the bundle's signatures. The unpacked copy must pass
+   `codesign --verify --deep --strict` (and, when Developer ID signed, `stapler validate` and Gatekeeper) before
+   anything is written.
 6. Writes `release/mac/<arch>/latest.json` (which contains the version, the archive URL, its sha256 and its size) and
    `latest.json.sig`, the Ed25519 detached signature over the exact `latest.json` bytes, and verifies both against the
    release public key in `src/shared/app-update.ts`. A release uploads the archive, then the signature, then the
