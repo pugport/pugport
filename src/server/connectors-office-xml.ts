@@ -8,7 +8,6 @@ const PRESENTATION = 'http://schemas.openxmlformats.org/presentationml/2006/main
 const DRAWING = 'http://schemas.openxmlformats.org/drawingml/2006/main';
 const REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
 const PACKAGE_REL = 'http://schemas.openxmlformats.org/package/2006/relationships';
-const SPREADSHEET = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
 const CONTENT = 'http://schemas.openxmlformats.org/package/2006/content-types';
 export const officePackageLimit = 12 * 1024 * 1024;
 const expandedLimit = 32 * 1024 * 1024;
@@ -465,77 +464,4 @@ export function createWorkbook(sheetName: string) {
     ),
   );
   return finish(zip);
-}
-
-/** "AB12" → 27, the zero-based column of a cell reference. */
-function columnOf(reference: string) {
-  let column = 0;
-  for (const letter of /^[A-Z]+/.exec(reference)?.[0] ?? '') column = column * 26 + letter.charCodeAt(0) - 64;
-  return column - 1;
-}
-/**
- * The cell text of an .xlsx workbook, one tab-separated line per row, sheet by sheet. Values as stored (no formulas
- * evaluated, no number formats applied); stops at `limit` characters.
- */
-export function readWorkbook(input: Uint8Array, limit = 500_000) {
-  const zip = archive(input);
-  const workbook = xml(zip, 'xl/workbook.xml');
-  if (workbook.documentElement?.namespaceURI !== SPREADSHEET)
-    throw new Error('Only standard .xlsx workbooks are supported.');
-  const rels = xml(zip, 'xl/_rels/workbook.xml.rels');
-  const targets = new Map(
-    elements(rels, PACKAGE_REL, 'Relationship').map((r) => [r.getAttribute('Id'), r.getAttribute('Target') || '']),
-  );
-  const shared = zip.getEntry('xl/sharedStrings.xml')
-    ? elements(xml(zip, 'xl/sharedStrings.xml'), SPREADSHEET, 'si').map((item) =>
-        elements(item, SPREADSHEET, 't')
-          .map((t) => t.textContent || '')
-          .join(''),
-      )
-    : [];
-  let used = 0;
-  let truncated = false;
-  const sheets: { name: string; rows: string[] }[] = [];
-  for (const sheet of elements(workbook, SPREADSHEET, 'sheet').slice(0, 200)) {
-    const target = targets.get(sheet.getAttributeNS(REL, 'id')) ?? '';
-    const path = target.startsWith('/') ? target.slice(1) : posix.normalize(posix.join('xl', target));
-    if (!path.startsWith('xl/worksheets/') || !path.endsWith('.xml') || !zip.getEntry(path)) continue;
-    const rows: string[] = [];
-    for (const row of elements(xml(zip, path), SPREADSHEET, 'row')) {
-      const cells: string[] = [];
-      for (const cell of elements(row, SPREADSHEET, 'c')) {
-        const type = cell.getAttribute('t');
-        const value = elements(cell, SPREADSHEET, 'v')[0]?.textContent ?? '';
-        const text =
-          type === 's'
-            ? (shared[Number(value)] ?? '')
-            : type === 'inlineStr'
-              ? elements(cell, SPREADSHEET, 't')
-                  .map((t) => t.textContent || '')
-                  .join('')
-              : type === 'b'
-                ? value === '1'
-                  ? 'TRUE'
-                  : 'FALSE'
-                : value;
-        const column = columnOf(cell.getAttribute('r') ?? '');
-        cells[column >= 0 && column < 16_384 ? column : cells.length] = text.replace(/[\t\r\n]+/g, ' ');
-      }
-      const line = Array.from(cells, (text) => text ?? '').join('\t');
-      if (!line.trim()) continue;
-      if (used + line.length > limit) {
-        truncated = true;
-        break;
-      }
-      used += line.length;
-      rows.push(line);
-    }
-    sheets.push({ name: sheet.getAttribute('name') || `Sheet${sheets.length + 1}`, rows });
-    if (truncated) break;
-  }
-  return {
-    sheets,
-    truncated,
-    scope: 'Stored cell values only. Formulas, formats, charts and pictures are not rendered.',
-  };
 }

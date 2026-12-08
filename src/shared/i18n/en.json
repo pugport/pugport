@@ -10616,5 +10616,13 @@
   "这个 PDF 有密码保护，读不出文字。": "This PDF is password-protected, so no text can be read.",
   "这个文件已经不在了。": "This file is no longer there.",
   "这台电脑读不出它的文字，文件可能已损坏。": "This computer could not read its text; the file may be damaged.",
-  "）：它不是文字，也不是能在这台电脑上转成文字的文档（PDF、Word、Excel、PowerPoint、RTF）；不能读视频和音频。": "): it is not text, nor a document this computer can turn into text (PDF, Word, Excel, PowerPoint, RTF). Video and audio are not supported."
+  "）：它不是文字，也不是能在这台电脑上转成文字的文档（PDF、Word、Excel、PowerPoint、RTF）；不能读视频和音频。": "): it is not text, nor a document this computer can turn into text (PDF, Word, Excel, PowerPoint, RTF). Video and audio are not supported.",
+  "{0}太大，PugPort 自带的读取器读不了；在「扩展」里装「读取本机办公文档」组件可以读完整。": "The {0} is too large for PugPort's built-in reader; install the \"Read local office documents\" component from Extensions to read all of it.",
+  "{0}很长，只读了前 {1} {2}；在「扩展」里装「读取本机办公文档」组件可以读完整。": "The {0} is long, so only the first {1} {2} were read; install the \"Read local office documents\" component from Extensions to read all of it.",
+  "太大，PugPort 自带的读取器读不了；在「扩展」里装「读取本机办公文档」组件可以读完整。": " is too large for PugPort's built-in reader; install the \"Read local office documents\" component from Extensions to read all of it.",
+  "很长，只读了前": " is long, so only the first",
+  "段": "paragraphs",
+  "演示文稿": "presentation",
+  "页幻灯片": "slides",
+  "；在「扩展」里装「读取本机办公文档」组件可以读完整。": "; install the \"Read local office documents\" component from Extensions to read all of it."
 }

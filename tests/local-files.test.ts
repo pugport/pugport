@@ -14,6 +14,7 @@ import { createPresentation, createWord } from '../src/server/connectors-office-
 import { probeFreeSource } from '../src/server/free-sources.ts';
 import { localDocument, localFileContext, localFileText } from '../src/server/local-files.ts';
 import { attachmentContext } from '../src/server/attachments.ts';
+import { officeReadLimits, OfficeTooLarge, sheetText, wordText } from '../src/server/office-text.ts';
 import {
   macDocuments,
   pdfArguments,
@@ -296,6 +297,68 @@ test('any text is read by its bytes, in UTF-8, UTF-16 or GB18030; macOS reads PD
   assert.deepEqual([long.text, long.truncated], ['## 1\nFirst page.', true], 'only the first 300 of 900 pages');
   assert.equal((await read(f.file('letter.rtf', '{\\rtf1 Synthetic}'))).text, 'Synthetic letter from RTF.');
   assert.equal((await read(f.file('old.doc', 'synthetic'))).text, 'Synthetic letter from RTF.');
+});
+
+/** An .xlsx with one sheet whose <sheetData> holds `rows` as given. */
+function spreadsheet(rows: string | Buffer) {
+  const zip = new AdmZip();
+  const ns = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
+  const rel = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+  zip.addFile(
+    'xl/workbook.xml',
+    Buffer.from(
+      `<workbook xmlns="${ns}" xmlns:r="${rel}"><sheets><sheet name="Sheet1" sheetId="1" r:id="rId1"/></sheets></workbook>`,
+    ),
+  );
+  zip.addFile(
+    'xl/_rels/workbook.xml.rels',
+    Buffer.from(
+      `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${rel}/worksheet" Target="worksheets/sheet1.xml"/></Relationships>`,
+    ),
+  );
+  zip.addFile(
+    'xl/worksheets/sheet1.xml',
+    Buffer.concat([
+      Buffer.from(`<worksheet xmlns="${ns}"><sheetData>`),
+      Buffer.from(rows),
+      Buffer.from('</sheetData></worksheet>'),
+    ]),
+  );
+  return zip.toBuffer();
+}
+
+test('a large spreadsheet is read up to the budget and says how much; one too large to inflate is named, not "damaged"', async (t) => {
+  const f = folder(t);
+  // 15,000 rows of 4 numbers: an ordinary sheet the editing limits used to turn down.
+  const rows = Array.from(
+    { length: 15_000 },
+    (_, row) =>
+      `<row r="${row + 1}">${['A', 'B', 'C', 'D'].map((column, index) => `<c r="${column}${row + 1}"><v>${row * 4 + index}</v></c>`).join('')}</row>`,
+  ).join('');
+  const big = spreadsheet(rows);
+  const read = await localFileText(f.file('big.xlsx', big), { appRoot, mac: null, limit: 60_000 });
+  assert.ok(read.text!.startsWith('## Sheet1\n0\t1\t2\t3\n4\t5\t6\t7\n'), read.text!.slice(0, 40));
+  assert.equal(read.truncated, true);
+  assert.match(read.note!, /^表格很长，只读了前 \d+ 行；在「扩展」里装「读取本机办公文档」组件可以读完整。$/);
+  const local = { ...card('omlx', f.directory), id: 'local' };
+  const context = await localFileContext(local, [f.file('copy.xlsx', big)], { appRoot, host: mac, mac: null });
+  assert.match(context.prompt, /（copy\.xlsx：表格很长，只读了前 \d+ 行；/);
+  // A sheet that inflates past 128 MB is stopped while inflating, and said to be too large.
+  const bomb = spreadsheet(Buffer.alloc(130 * 1024 * 1024, 0x20));
+  assert.ok(bomb.length < 1024 * 1024, 'it compresses to under 1 MB');
+  const refused = await localFileText(f.file('bomb.xlsx', bomb), { appRoot, mac: null, limit: 60_000 });
+  assert.equal(
+    refused.problem,
+    '表格太大，PugPort 自带的读取器读不了；在「扩展」里装「读取本机办公文档」组件可以读完整。',
+  );
+  // The same guards and wording for Word and PowerPoint.
+  assert.throws(
+    () => wordText(createWord(['x'.repeat(5_000)]), 60_000, { ...officeReadLimits, partBytes: 1_000 }),
+    OfficeTooLarge,
+  );
+  assert.throws(() => sheetText(big, 60_000, { ...officeReadLimits, entries: 2 }), OfficeTooLarge);
+  const long = wordText(createWord(Array.from({ length: 100 }, (_, index) => `Paragraph ${index}.`)), 200);
+  assert.deepEqual([long.read, long.total, long.truncated], [15, 100, true]);
 });
 
 test('oMLX conversion sends the card key, and its refusals say why', async (t) => {

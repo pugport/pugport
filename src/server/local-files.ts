@@ -1,15 +1,16 @@
 import { readFileSync } from 'node:fs';
+import { Worker } from 'node:worker_threads';
 import { open, readFile, stat } from 'node:fs/promises';
 import { basename, dirname, extname, join } from 'node:path';
 import { apiLimitDefaults, apiPreset } from '../shared/api-providers.ts';
 import { attachmentLimits } from '../shared/attachments.ts';
 import type { RunAttachment, RuntimeSnapshot, RuntimeTarget } from '../shared/types.ts';
 import { quotedText } from './attachments.ts';
-import { officePackageLimit, readPresentation, readWord, readWorkbook } from './connectors-office-xml.ts';
 import { documentTypes, markitdown, readDocument } from './local-tools.ts';
 import type { Host } from './platform/host.ts';
 import { localModelCard } from './platform/local-models.ts';
 import { macDocuments, type MacDocuments } from './platform/mac-documents.ts';
+import type { OfficeText } from './office-text.ts';
 
 /*
  * A local model on macOS gets the files dragged in as text read on this computer, so it needs no tool call and
@@ -30,7 +31,15 @@ const builtIn = new Set(['.docx', '.pptx', '.xlsx']);
 const wordProcessor = new Set(['.rtf', '.doc', '.odt']);
 export const localFileBudget = { max: 200_000, perFile: 60_000, pdfPages: 300 } as const;
 
-export type LocalFile = { name: string; path: string; text?: string; truncated?: boolean; problem?: string };
+export type LocalFile = {
+  name: string;
+  path: string;
+  text?: string;
+  truncated?: boolean;
+  /** Said with a cut-off text instead of the general note: how much was read, and how to read it all. */
+  note?: string;
+  problem?: string;
+};
 
 type Converted = { text: string } | { problem: string } | undefined;
 
@@ -80,21 +89,51 @@ async function omlxMarkdown(
   return undefined;
 }
 
-/** Word, PowerPoint and Excel through PugPort's own reader: body, table, slide and cell text, nothing else. */
-async function builtInText(path: string, extension: string, limit: number) {
-  const bytes = await readFile(path);
-  if (extension === '.docx')
-    return readWord(bytes)
-      .paragraphs.map((paragraph) => paragraph.text)
-      .join('\n');
-  if (extension === '.xlsx')
-    return readWorkbook(bytes, limit)
-      .sheets.map((sheet) => `## ${sheet.name}\n${sheet.rows.join('\n')}`)
-      .join('\n\n');
-  return readPresentation(bytes)
-    .slides.map((slide) => `## ${slide.index + 1}\n${slide.text}`)
-    .join('\n\n');
+type OfficeResult = ({ ok: true } & OfficeText) | { ok: false; tooLarge: boolean };
+
+/**
+ * Word, PowerPoint and Excel through PugPort's own reader (office-text.ts), on a worker thread so a large or crafted
+ * file never holds up the server; at most 60 s and 1 GB.
+ */
+export function officeText(path: string, extension: string, limit: number, signal?: AbortSignal) {
+  const source = import.meta.filename.endsWith('.ts');
+  const entry = new URL(source ? './office-text-worker.ts' : './office-text-worker.js', import.meta.url).href;
+  const worker = new Worker(
+    `(async () => {
+       const { workerData } = await import('node:worker_threads');
+       if (workerData.source) {
+         const { tsImport } = await import('tsx/esm/api');
+         await tsImport(workerData.entry, workerData.parent);
+       } else await import(workerData.entry);
+     })().catch(error => { throw error; });`,
+    {
+      eval: true,
+      workerData: { source, entry, parent: import.meta.url, path, extension, limit },
+      resourceLimits: { maxOldGenerationSizeMb: 1024 },
+    },
+  );
+  return new Promise<OfficeResult>((resolve, reject) => {
+    const stop = (error?: Error, result?: OfficeResult) => {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', aborted);
+      void worker.terminate();
+      if (result) resolve(result);
+      else reject(error);
+    };
+    const aborted = () => stop(new Error('cancelled'));
+    const timer = setTimeout(() => stop(new Error('timed out')), 60_000);
+    signal?.addEventListener('abort', aborted, { once: true });
+    worker.once('message', (result: OfficeResult) => stop(undefined, result));
+    worker.once('error', (error: Error) => stop(error));
+    worker.once('exit', (code) => stop(new Error(`office reader exited (${code})`)));
+  });
 }
+
+const officeKinds: Record<string, { whole: string; unit: string }> = {
+  '.docx': { whole: '文档', unit: '段' },
+  '.pptx': { whole: '演示文稿', unit: '页幻灯片' },
+  '.xlsx': { whole: '表格', unit: '行' },
+};
 
 /**
  * Bytes as text, or undefined: UTF-8, UTF-16 with its byte order mark, then GB18030 (which covers GBK and GB2312).
@@ -175,9 +214,21 @@ export async function localFileText(file: RunAttachment, options: LocalFileOptio
     if (server && 'text' in server) return cut(server.text);
     try {
       if (builtIn.has(extension)) {
-        if (size > officePackageLimit)
-          return problem(`超过 ${officePackageLimit / 1024 / 1024} MB，PugPort 自带的读取器不读这么大的文件。`);
-        return cut(await builtInText(path, extension, options.limit + 1));
+        const kind = officeKinds[extension]!;
+        const office = await officeText(path, extension, options.limit, options.signal);
+        if (!office.ok)
+          return problem(
+            office.tooLarge
+              ? `${kind.whole}太大，PugPort 自带的读取器读不了；在「扩展」里装「读取本机办公文档」组件可以读完整。`
+              : '这台电脑读不出它的文字，文件可能已损坏。',
+          );
+        const read = cut(office.text, office.truncated);
+        return read.text !== undefined && office.truncated
+          ? {
+              ...read,
+              note: `${kind.whole}很长，只读了前 ${office.read} ${kind.unit}；在「扩展」里装「读取本机办公文档」组件可以读完整。`,
+            }
+          : read;
       }
       if (extension === '.pdf' && options.mac) {
         const pdf = await options.mac.pdf(
@@ -296,7 +347,7 @@ export async function localFileContext(
         texts
           .map(
             (file) =>
-              `<attachment-content name=${JSON.stringify(file.name)}>\n${quotedText(file.text!)}\n</attachment-content>${file.truncated ? `\n（${file.name} 只放了前 ${file.text!.length} 字；其余用 read 工具按 ${JSON.stringify(file.path)} 读。）` : ''}`,
+              `<attachment-content name=${JSON.stringify(file.name)}>\n${quotedText(file.text!)}\n</attachment-content>${file.note ? `\n（${file.name}：${file.note}）` : file.truncated ? `\n（${file.name} 只放了前 ${file.text!.length} 字；其余用 read 工具按 ${JSON.stringify(file.path)} 读。）` : ''}`,
           )
           .join('\n\n')
       : '') + problems.map((file) => `\n${file.name}：${file.problem}没有它的内容，不要假装读过。`).join('');
@@ -361,5 +412,6 @@ export async function localDocument(
     },
   );
   if (file.problem) throw new Error(`${file.name}：${file.problem}`);
+  if (file.note) return `${file.text}\n\n（${file.note}）`;
   return file.truncated ? `${file.text}\n\n（内容较长，只给了前 ${file.text!.length} 字。）` : file.text;
 }
