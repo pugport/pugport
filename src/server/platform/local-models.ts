@@ -48,8 +48,16 @@ export function localModelCard(target: FreeCard, host: Host = currentHost()): bo
   return localModelSources(host) && freeSourceLocal(target, host);
 }
 
-/** What `pugport --local` runs on: the card, the model pinned to it, and whether the flag added or turned it on. */
-export type LocalModelPick = { runtimeId: string; label: string; model: string; added?: true; enabled?: true };
+/** What `pugport --local` runs on: the card, the model pinned to it, and what the flag added, turned on or started. */
+export type LocalModelPick = {
+  runtimeId: string;
+  label: string;
+  model: string;
+  added?: true;
+  enabled?: true;
+  /** PugPort started the card's server for this request. */
+  started?: { server: string; launcher: string; seconds: number };
+};
 
 const localRank = (target: FreeCard) =>
   target.apiProvider === 'omlx' ? 0 : apiPreset(target.apiProvider)?.local ? 1 : 2;

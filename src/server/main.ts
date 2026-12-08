@@ -1419,6 +1419,8 @@ app.patch('/api/settings', (req, res) => {
       reservePercent: z.number().min(0).max(95).optional(),
       maxQuotaAgeSeconds: z.number().int().min(30).max(1800).optional(),
       autoUseResetCards: z.boolean().optional(),
+      localServerAutoStart: z.boolean().optional(),
+      localServerIdleStopMinutes: z.number().int().min(0).max(1440).optional(),
       updateCheck: z.boolean().optional(),
       memoryDistillation: z.object({ enabled: z.boolean(), executors: z.array(z.string()).optional() }).optional(),
       hindsight: hindsightSettingsSchema.optional(),

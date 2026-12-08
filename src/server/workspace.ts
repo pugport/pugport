@@ -9283,7 +9283,12 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
       } catch (error) {
         entry.pendingStart = false;
         if (error instanceof ExecutorSelectionChanged) continue;
-        if (error instanceof RouteUnavailableError && workflow.requiresConfirmation && !workflow.runIds.length) {
+        if (
+          error instanceof RouteUnavailableError &&
+          !error.localServerStart &&
+          workflow.requiresConfirmation &&
+          !workflow.runIds.length
+        ) {
           this.withdrawReview(workflow);
           delete workflow.startedAt;
           if (step) step.status = 'pending';

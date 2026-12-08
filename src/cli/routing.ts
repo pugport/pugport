@@ -9,6 +9,7 @@ import { inferCaller, type CallerContext, type CallerProbeInput } from '../share
 import type { MessageInput } from '../shared/types.ts';
 import type { LocalModelPick } from '../server/platform/local-models.ts';
 import { defaultComposerSelection } from '../ui/composer-memory.ts';
+import type { PugPortClient } from './client.ts';
 import type { FixedPick } from './model-picker.ts';
 
 /** The routing fields of `POST /api/conversations/:id/messages`. */
@@ -40,11 +41,28 @@ export function localPick(local: LocalModelPick): FixedPick {
   return { runtimeId: local.runtimeId, model: local.model, label: `${local.label} · ${model}`, local: true };
 }
 
-/** The one line shown when --local had to add the local card or turn it on. */
+/** The lines shown when --local had to start the local model server, add the local card or turn it on. */
 export function localModelNotice(local: LocalModelPick) {
-  if (local.added) return `已添加本机模型卡片“${local.label}”。`;
-  if (local.enabled) return `已启用本机模型卡片“${local.label}”。`;
-  return undefined;
+  const lines = [
+    ...(local.started
+      ? [`已用 ${local.started.launcher} 启动 ${local.started.server}，用了 ${local.started.seconds} 秒。`]
+      : []),
+    ...(local.added
+      ? [`已添加本机模型卡片“${local.label}”。`]
+      : local.enabled
+        ? [`已启用本机模型卡片“${local.label}”。`]
+        : []),
+  ];
+  return lines.length ? lines.join('\n') : undefined;
+}
+
+/** Covers PugPort starting the local model server (up to two minutes) before `--local` gets its card. */
+export const localModelTimeoutMs = 180_000;
+
+/** `--local`: the line to show while PugPort starts the local model server, read before the request that waits. */
+export async function localServerStarting(client: Pick<PugPortClient, 'get'>): Promise<string | undefined> {
+  const status = await client.get<{ starting?: string }>('/api/external/local-model').catch(() => undefined);
+  return status?.starting;
 }
 
 /** `POST /api/external/tasks` for `pugport ask`; PugPort routes it like any other task from outside. */

@@ -68,6 +68,7 @@ function fixture(t: TestContext) {
     }),
     webSearch: { close: async () => {} },
     laya: { close: async () => {} },
+    localServers: { close: async () => {} },
     idleDiscoveries: 0,
     idleDiscoveryQueue: new Map(),
     approvals: new Map(),

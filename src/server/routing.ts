@@ -84,6 +84,8 @@ export class RouteUnavailableError extends Error {
   technicalFallbackAllowed = false;
   /** A short wait for the session's own card: rules must not treat it as an unavailable candidate. */
   sessionWait = false;
+  /** A wait while PugPort starts the chosen local model server; not a reason to propose another route. */
+  localServerStart = false;
 
   constructor(kind: RouteUnavailableKind, reasons: string[], retryAt?: string) {
     super(reasons.join('\n') || '没有已登录且可用的账号。请打开连接页登录或安装 CLI。');

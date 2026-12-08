@@ -506,6 +506,10 @@ export class ExternalTasks {
     return this.workspace.controller.useLocalModel(model);
   }
 
+  localModelStatus() {
+    return this.workspace.controller.localModelStatus();
+  }
+
   agents() {
     const controller = this.workspace.controller;
     const lines = controller.trayState().lines;
@@ -1179,6 +1183,7 @@ export function externalTaskRoutes(
   const limit = (fallback: number, max: number) => z.coerce.number().int().min(1).max(max).default(fallback);
   app.get('/api/external/mcp-command', (_req, res) => res.json(mcpCommand(options.root, options.port)));
   app.get('/api/external/agents', (_req, res) => res.json(tasks.agents()));
+  app.get('/api/external/local-model', async (_req, res) => res.json(await tasks.localModelStatus()));
   app.post('/api/external/local-model', async (req, res) => {
     const { model } = z
       .object({ model: modelFields.model })

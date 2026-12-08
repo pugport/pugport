@@ -423,8 +423,10 @@ test('--local is macOS only: Windows and Linux refuse before probing or changing
 test('--local adds the oMLX card the app would detect, only once its server answers', async (t) => {
   let answer = down;
   const { controller, probed, refreshed } = localFixture(t, mac, () => answer);
+  // Nothing is installed on this fake Mac, so the reason is the install step (local-server-autostart.test.ts).
   await assert.rejects(controller.useLocalModel(), {
-    message: '本机模型服务 http://127.0.0.1:8000/v1 没有回应。请先启动 oMLX（brew services start omlx），再试一次。',
+    message:
+      '本机模型服务 http://127.0.0.1:8000/v1 没有回应，这台 Mac 上也没找到 oMLX。安装：brew tap jundot/omlx https://github.com/jundot/omlx && brew install jundot/omlx/omlx，或下载 macOS 应用：https://github.com/jundot/omlx/releases',
   });
   assert.deepEqual(controller.targets, []);
   assert.equal(probed[0]!.apiProvider, 'omlx');
@@ -457,7 +459,7 @@ test('--local turns a disabled oMLX card on, ahead of an enabled Ollama; a silen
   const cloud = add('openrouter-free', true);
   const ollama = add('ollama', true);
   const omlx = add('omlx', false);
-  await assert.rejects(controller.useLocalModel(), /127\.0\.0\.1:8000.*brew services start omlx/);
+  await assert.rejects(controller.useLocalModel(), /127\.0\.0\.1:8000.*没找到 oMLX/);
   assert.equal(omlx.enabled, false);
 
   answer = served('qwen');
@@ -476,7 +478,8 @@ test('--local turns a disabled oMLX card on, ahead of an enabled Ollama; a silen
   controller.targets = [cloud, ollama];
   answer = down;
   await assert.rejects(controller.useLocalModel(), {
-    message: '本机模型服务 http://127.0.0.1:11434/v1 没有回应。请先启动 Ollama，再试一次。',
+    message:
+      '本机模型服务 http://127.0.0.1:11434/v1 没有回应，这台 Mac 上也没找到 Ollama。安装：https://ollama.com/download',
   });
 });
 

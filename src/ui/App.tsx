@@ -72,6 +72,7 @@ import {
 } from './core-runtime';
 import { RunAccountSummary } from './RunAccountSummary';
 import { PrivacyGateSettings } from './HybridMode';
+import { LocalServerSettings } from './LocalServers';
 import { CardName } from './CardName';
 import type { SettingsCategory } from './settings-categories';
 import { AppSection, SettingsFolder } from './AppSettings';
@@ -2002,6 +2003,14 @@ function SettingsPage({
                 </span>
               </label>
             </section>
+            {state.app?.localModelSources && (
+              <LocalServerSettings
+                settings={form}
+                busy={pendingSwitch === 'localServerAutoStart'}
+                onAutoStart={(on) => void toggle('localServerAutoStart', on, '需要时自动启动本地模型服务')}
+                onIdleStop={(minutes) => change('localServerIdleStopMinutes', minutes)}
+              />
+            )}
             <details className="panel settings-section">
               <summary>
                 <strong>额度策略</strong>

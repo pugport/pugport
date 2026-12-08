@@ -38,6 +38,7 @@ import {
 import { quotaOverviewWindows } from '../shared/quota-summary';
 import { ProviderMark, TargetEditor, dateLabel, readableError, runtimeLabels } from './App';
 import { CardName } from './CardName';
+import { LocalServerNote } from './LocalServers';
 import { cliReadiness, hasUsableAccount, showDiscoveredCli } from '../shared/runtime-readiness';
 import {
   externalAgentCatalog,
@@ -1691,6 +1692,7 @@ export function FreeSourceRow({
           <strong translate="no">{shownName(provider.label)}</strong>
           <small>{status}</small>
           {provider.unavailable && <small role="status">{provider.unavailable}</small>}
+          {provider.localServer && <LocalServerNote view={provider.localServer} down={snapshot?.installed === false} />}
         </div>
         <div className="setting-control">
           {provider.mayLog &&
