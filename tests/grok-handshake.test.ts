@@ -17,13 +17,18 @@ const target: RuntimeTarget = {
   enabled: true,
 };
 
-function adapter(mode: 'ok' | 'reject' | 'unsupported' | 'banner' | 'hang', expired = false) {
+function adapter(
+  mode: 'ok' | 'reject' | 'unsupported' | 'banner' | 'hang',
+  expired = false,
+  initialize: Record<string, unknown> = {},
+  version = '1.0.67',
+) {
   let spawns = 0;
   const instance = createGrokAdapter({
     capture: async (_target, args) => ({
       stdout:
         args[0] === '--version'
-          ? 'grok 1.0.67'
+          ? `grok ${version}`
           : expired
             ? 'authentication required'
             : 'You are logged in with an API key.\n - grok-4.7',
@@ -73,7 +78,7 @@ function adapter(mode: 'ok' | 'reject' | 'unsupported' | 'banner' | 'hang', expi
                 id: packet.id,
                 ...(mode === 'unsupported' && packet.method === '_x.ai/interject'
                   ? { error: { code: -32601 } }
-                  : { result: {} }),
+                  : { result: packet.method === 'initialize' ? initialize : {} }),
               }) + '\n',
             );
           }
@@ -168,4 +173,39 @@ test('same version skips handshake unless startup failed', async () => {
   assert.equal(a.count(), 0);
   await a.instance.discover(target, { grokHandshake: { lastPassedVersion: '1.0.67', afterStartupFailure: true } });
   assert.equal(a.count(), 1);
+});
+
+test('a Grok CLI that reports image input in its handshake can be sent images, and the answer is reused', async () => {
+  const imageReady = { agentCapabilities: { promptCapabilities: { image: true } } };
+  const fresh = adapter('ok', false, imageReady, '1.0.106');
+  const probed = await fresh.instance.discover(target);
+  assert.equal(fresh.count(), 1);
+  assert.equal(probed.capabilities.imageInput, true);
+
+  const silent = adapter('ok', false, { agentCapabilities: { promptCapabilities: { image: false } } }, '1.0.106');
+  assert.equal((await silent.instance.discover(target)).capabilities.imageInput, false);
+
+  const remembered = adapter('ok', false, {}, '1.0.106');
+  const cached = await remembered.instance.discover(target, {
+    grokHandshake: { lastPassedVersion: '1.0.106', lastPassedImage: true },
+  });
+  assert.equal(remembered.count(), 0);
+  assert.equal(cached.capabilities.imageInput, true);
+
+  const upgraded = adapter('ok', false, {}, '1.0.107');
+  const next = await upgraded.instance.discover(target, {
+    grokHandshake: { lastPassedVersion: '1.0.106', lastPassedImage: true },
+  });
+  assert.equal(upgraded.count(), 1, 'a new version is probed again rather than trusting the old answer');
+  assert.equal(next.capabilities.imageInput, false);
+
+  const verified = adapter('ok', false, {}, '1.0.46');
+  assert.equal((await verified.instance.discover(target)).capabilities.imageInput, true);
+
+  // An answer from a handshake that did not finish, or a version that cannot be read, is not trusted.
+  const stalled = adapter('hang', false, imageReady, '1.0.106');
+  assert.equal((await stalled.instance.discover(target)).capabilities.imageInput, false);
+  const unreadable = adapter('ok', false, {}, 'unknown');
+  const unknown = await unreadable.instance.discover(target, { grokHandshake: { lastPassedImage: true } });
+  assert.equal(unknown.capabilities.imageInput, false);
 });

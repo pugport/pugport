@@ -898,7 +898,12 @@ export type ExecuteResult = {
   };
 };
 export type DiscoveryOptions = {
-  grokHandshake?: { lastPassedVersion?: string; lastPassedSteer?: boolean; afterStartupFailure?: boolean };
+  grokHandshake?: {
+    lastPassedVersion?: string;
+    lastPassedSteer?: boolean;
+    lastPassedImage?: boolean;
+    afterStartupFailure?: boolean;
+  };
   cursorVerifiedIdentity?: RuntimeSnapshot['cursorVerifiedIdentity'];
   cursorLastKnownQuota?: RuntimeSnapshot['quota'];
   /** Maximum age of a provider quota cache; zero requests a fresh observation. */

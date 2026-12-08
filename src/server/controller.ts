@@ -684,7 +684,7 @@ export class Controller extends EventEmitter {
   private discoveryFlights = new Map<string, Promise<RuntimeSnapshot>>();
   private grokHandshakes = new Map<
     string,
-    { fingerprint: string; attemptedAt: number; version?: string; steer?: boolean }
+    { fingerprint: string; attemptedAt: number; version?: string; steer?: boolean; image?: boolean }
   >();
   private discoveryStartedAt = new Map<string, number>();
   private startDiscoveryAt = new Map<string, number>();
@@ -2441,6 +2441,7 @@ export class Controller extends EventEmitter {
               grokHandshake: {
                 lastPassedVersion: previousHandshake?.version,
                 lastPassedSteer: previousHandshake?.steer,
+                lastPassedImage: previousHandshake?.image,
                 afterStartupFailure:
                   !!latestRun?.startupFailure &&
                   Date.parse(latestRun.endedAt ?? latestRun.startedAt) > (previousHandshake?.attemptedAt ?? 0),
@@ -2468,6 +2469,7 @@ export class Controller extends EventEmitter {
             attemptedAt: checkStartedAt,
             version: snapshot.grokHandshakeAttempt.passed ? snapshot.version : previousHandshake?.version,
             steer: snapshot.grokHandshakeAttempt.passed ? snapshot.capabilities.steer : previousHandshake?.steer,
+            image: snapshot.grokHandshakeAttempt.passed ? snapshot.capabilities.imageInput : previousHandshake?.image,
           });
         }
         delete snapshot.grokHandshakeAttempt;

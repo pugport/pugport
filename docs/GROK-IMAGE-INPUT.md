@@ -16,10 +16,24 @@ tool calls. No user image was used.
 
 The handshake identifies this version through
 `_meta.grokShell=true` and `_meta.agentVersion=1.0.46`, not `agentInfo`.
-The compatibility exception is exact-version only. Discovery advertises Grok image
-input for this verified version; execution independently checks the handshake.
-An explicit future `promptCapabilities.image=true` is accepted by the transport,
-but a new version must also be verified in discovery before routing images to it.
+The compatibility exception is exact-version only.
+
+On 2026-12-08, the installed Grok CLI **1.0.106** returned
+`promptCapabilities.image=true` and named the four colours of a synthetic
+four-quadrant image correctly, with the same setup and one model request to
+`grok-4.7`.
+
+Discovery uses what the CLI itself reports. The ACP handshake that discovery
+already runs once per new version (`initialize`, then `_x.ai/interject`) also
+records `promptCapabilities.image`. The answer is kept for that version and
+connection until the version changes, then the new version is probed again.
+1.0.46 keeps its exception. If the handshake did not finish, for example on a
+timeout, discovery falls back to the exact-version check. Execution still checks
+the handshake of its own session before it sends an image.
+
+Before this, discovery only advertised image input for 1.0.46. Later CLIs that
+report `image=true` were treated as unable to read images. With Grok pinned, a
+task with pictures then had another executor describe them first.
 
 Upstream reference:
 [Grok prompt parser at 2bdd1d6](https://github.com/xai-org/grok-build/blob/2bdd1d6a6369de0e8c68132ea4539e9abd9e14a8/crates/codegen/xai-grok-shell/src/session/prompt_parser.rs#L135)
