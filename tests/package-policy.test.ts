@@ -291,6 +291,15 @@ test('Mac packages leave out dependencies’ documentation, tests and sources; c
     assert.equal(packageIgnore(path, windows), false, path);
 });
 
+/**
+ * A package the Mac package leaves out whole, such as the other platforms’ native packages a Windows or Linux install
+ * has (@img/sharp-win32-x64, sherpa-onnx-win-x64): nothing of it ships, so the two checks below have nothing to check.
+ * `path` is the package folder, e.g. node_modules/@img/sharp-win32-x64.
+ */
+const droppedWholeOnMac = (path: string) => packageIgnore(path, mac);
+/** The package folder a shipped path belongs to: its last node_modules/<name> or node_modules/@scope/<name>. */
+const packageFolder = (path: string) => /^\/?(.*node_modules\/(?:@[^/]+\/)?[^/]+)/.exec(path)?.[1];
+
 test('no installed dependency’s entry point or licence is a file the Mac package leaves out', (t) => {
   const root = join(import.meta.dirname, '..');
   const lock = JSON.parse(readFileSync(join(root, 'package-lock.json'), 'utf8'));
@@ -307,7 +316,7 @@ test('no installed dependency’s entry point or licence is a file the Mac packa
   for (const [path, entry] of Object.entries(lock.packages) as [string, Record<string, unknown>][]) {
     if (!path || entry.dev || UI_BUNDLED_PACKAGES.some((name) => path === `node_modules/${name}`)) continue;
     const manifest = join(root, path, 'package.json');
-    if (!existsSync(manifest)) continue;
+    if (!existsSync(manifest) || droppedWholeOnMac(path)) continue;
     const pkg = JSON.parse(readFileSync(manifest, 'utf8'));
     const entries = [pkg.main, ...targets(pkg.bin), ...targets(pkg.exports)].filter(
       (target): target is string => typeof target === 'string' && !target.includes('*'),
@@ -358,10 +367,11 @@ test('no file the Mac package keeps imports a file it leaves out', (t) => {
           : [],
     );
   let imports = 0;
+  let otherPlatforms = 0;
   const missing: string[] = [];
   for (const [path, entry] of Object.entries(lock.packages) as [string, Record<string, unknown>][]) {
     if (!path || entry.dev || UI_BUNDLED_PACKAGES.some((name) => path === `node_modules/${name}`)) continue;
-    if (!existsSync(join(root, path, 'package.json'))) continue;
+    if (!existsSync(join(root, path, 'package.json')) || droppedWholeOnMac(path)) continue;
     for (const file of scripts(join(root, path))) {
       if (packageIgnore(shipped(file), mac)) continue;
       for (const [, , request] of readFileSync(file, 'utf8').matchAll(specifier)) {
@@ -369,6 +379,12 @@ test('no file the Mac package keeps imports a file it leaves out', (t) => {
         if (/\.d\.[cm]?ts$/.test(request)) continue;
         const target = resolveRelative(join(dirname(file), request.split('?')[0]));
         if (!target) continue;
+        // sherpa-onnx-node picks sherpa-onnx-<platform>-<arch> at run time; on a Mac only its own one ships.
+        const folder = packageFolder(shipped(target));
+        if (folder && droppedWholeOnMac(folder)) {
+          otherPlatforms += 1;
+          continue;
+        }
         imports += 1;
         if (packageIgnore(shipped(target), mac)) missing.push(`${shipped(file)} imports ${request}`);
       }
@@ -376,7 +392,7 @@ test('no file the Mac package keeps imports a file it leaves out', (t) => {
   }
   assert.deepEqual(missing, []);
   assert.ok(imports > 1000, `checked ${imports} relative imports`);
-  t.diagnostic(`${imports} relative imports`);
+  t.diagnostic(`${imports} relative imports; ${otherPlatforms} into other platforms’ packages`);
 });
 
 test(
