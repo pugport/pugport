@@ -402,12 +402,12 @@ async function hybridChat(t: TestContext, f: ReturnType<typeof fixture>) {
 }
 
 test('short names the local model recognised are masked in everything the cloud side is sent', async (t) => {
-  const names = ['Amy', 'Bob Lee', 'Tom', 'Li', 'Wu', '张伟'];
+  const names = ['Amy', 'Bob Lee', 'Tom', 'Li', 'Wu', '张伟', 'Margaret', 'Min'];
   const f = fixture(t, 'darwin', { names });
   const { conversation, prompts } = await hybridChat(t, f);
   const content =
-    'Email Amy and Bob Lee about the layoff of Tom; also ask Li, Wu and 张伟. Tomorrow, on Linux. Logs: Amy_test, user_Li. ' +
-    'Signed: AMY, cc amy and bob lee; li and LI are not Li.';
+    'Email Amy, Margaret and Bob Lee about the layoff of Tom; also ask Li, Wu, Min and 张伟. Tomorrow, on Linux. ' +
+    'Logs: Amy_test, user_Li. Signed: MARGARET, cc margaret and bob lee; Math.min(a) and MIN stay; li and LI are not Li.';
   const flow = await f.settled((await f.workspace.send(conversation.id, { ...message, content })).workflow.id);
   assert.equal(flow.status, 'completed', done(flow));
   const [sent] = prompts;
@@ -416,9 +416,13 @@ test('short names the local model recognised are masked in everything the cloud 
     assert.ok(!new RegExp(`(?<![A-Za-z0-9_])${name}(?![A-Za-z0-9_])`).test(sent), `${name} reached the cloud`);
   assert.match(sent, /Tomorrow, on Linux\./, 'whole words only: "Tom" in "Tomorrow" and "Li" in "Linux" stay');
   assert.match(sent, /Logs: Amy_test, user_Li\./, '"_" joins a word: identifiers are not names');
-  for (const form of ['AMY', 'amy', 'bob lee'])
+  for (const form of ['MARGARET', 'margaret', 'bob lee'])
     assert.ok(!new RegExp(`(?<![A-Za-z0-9_])${form}(?![A-Za-z0-9_])`).test(sent), `${form} reached the cloud`);
-  assert.match(sent, /; li and LI are not \[\[PERSON_\d+\]\]\./, 'a two-letter name only as written');
+  assert.match(
+    sent,
+    /; Math\.min\(a\) and MIN stay; li and LI are not \[\[PERSON_\d+\]\]\./,
+    'a short name only as written and in Title-case',
+  );
   assert.equal(
     f.controller.hybridSession({ conversationId: conversation.id }).vault.unmask(sent).includes(content),
     true,

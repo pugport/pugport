@@ -316,31 +316,32 @@ export function detectSensitive(text: string): PrivacyDetection[] {
 const classifierOnly: ReadonlySet<PrivacyCategory> = new Set(['person-name']);
 
 /**
- * Names that are also everyday words or code. Their all-lowercase form is left alone, or a chat with a "Will" in it
- * would mask every "will" and every Math.max sent on; as written, Title-case and in capitals they still count.
+ * Long names that are also everyday words or code ("white", "price", "major"): only as written and in Title-case.
+ * Shorter names never get the other forms, so this list holds words of five letters or more.
  */
 const everydayWords: ReadonlySet<string> = new Set(
   (
-    'max may art pat sue don ray joy guy kit dot rob bob sam val cal eve ivy rod van bud mat nat jay sky ' +
-    'will mark bill grace hope june april august frank rose jack dawn faith penny rich dean chase drew miles grant ' +
-    'lance summer iris lily amber ruby page mason hunter victor norm chip nick robin dale cliff reed lane dash olive ' +
-    'violet holly hazel sandy angel major sage river storm win gene carol hart buck cash ' +
-    'brown white green black young long king price stone wood bell hill case baker cooper'
+    'grace frank april august faith penny chase miles grant lance summer amber mason hunter victor robin cliff ' +
+    'olive violet holly hazel sandy angel major river storm carol brown white green black young price stone baker ' +
+    'cooper miller fisher turner porter walker carter parker sterling crystal forest berry cherry melody'
   ).split(' '),
 );
 
 /**
- * The forms of a remembered name that are masked in other text: as written, and for an ASCII name of three letters
- * or more also in Title-case, in capitals and in lowercase (unless that is an everyday word): "amy" in a path and
- * "AMY" in a heading are the same Amy. A two-letter name only as written: "li" and "AL" are too often words or code.
+ * The forms of a remembered name that are masked in other text. Every name as written; an ASCII name of three
+ * letters or more also in Title-case. A name of five letters or more, or of several words, also in lowercase and in
+ * capitals ("margaret" in a path, "AMY CHEN" in a heading), unless it is an everyday word. A shorter name is too often
+ * a word or code in other forms ("min", "bin", "song", "MAX(", "I WILL"), and a two-letter name only as written.
  * Each form gets its own placeholder, so restoring it gives back the text exactly as it was.
  */
 function nameForms(value: string): string[] {
-  if (/[^\x00-\x7f]/.test(value) || value.replace(/[^A-Za-z]/g, '').length < 3) return [value];
+  const letters = value.replace(/[^A-Za-z]/g, '').length;
+  if (/[^\x00-\x7f]/.test(value) || letters < 3) return [value];
   const lower = value.toLowerCase();
   const title = lower.replace(/(^|[\s'.-])([a-z])/g, (_, gap: string, letter: string) => gap + letter.toUpperCase());
-  const forms = new Set([value, title, value.toUpperCase()]);
-  if (!everydayWords.has(lower)) forms.add(lower);
+  const forms = new Set([value, title]);
+  if ((letters >= 5 || /[A-Za-z]\s+[A-Za-z]/.test(value)) && !everydayWords.has(lower))
+    forms.add(lower).add(value.toUpperCase());
   return [...forms];
 }
 
