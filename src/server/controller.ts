@@ -281,6 +281,7 @@ import {
   targetMayLog,
   type LocalModelPick,
 } from './platform/local-models.ts';
+import { localDocument, localFileContext, withLocalFiles } from './local-files.ts';
 import { hybridModeAvailable } from './platform/hybrid.ts';
 import { LocalServers, localServerAddress, type LocalServerStart, type SavedLocalServer } from './local-servers.ts';
 import { localServerLoading } from './platform/local-servers.ts';
@@ -1798,6 +1799,15 @@ export class Controller extends EventEmitter {
       return this.apiProviders();
     });
   }
+  /** read_document for a local card on macOS without PugPort's MarkItDown; undefined leaves the call as it was. */
+  localDocument(target: RuntimeTarget, path: string, signal?: AbortSignal) {
+    return localDocument(target, path, {
+      appRoot: this.root,
+      host: this.host,
+      converter: this.snapshots.find((item) => item.id === target.id)?.localConverter,
+      signal,
+    });
+  }
   async probeFreeSource(id: string) {
     if (this.closing) throw new Error('应用正在关闭。');
     const { target, preset } = this.apiTargetFor(id);
@@ -1834,7 +1844,10 @@ export class Controller extends EventEmitter {
     if (this.closing) return [];
     if (generation !== this.targetGeneration) return this.apiProviders();
     if (target.enabled && !result.error) syncFreeSourceConfig(target, result.models, this.host);
-    this.snapshots = [...this.snapshots.filter((s) => s.id !== id), this.freeHealth.apply(snapshot)];
+    this.snapshots = [
+      ...this.snapshots.filter((s) => s.id !== id),
+      this.freeHealth.apply(withLocalFiles(snapshot, target, this.host, this.root)),
+    ];
     this.broadcast();
     if (startFailure) throw startFailure;
     return this.apiProviders();
@@ -2605,7 +2618,10 @@ export class Controller extends EventEmitter {
     if (target.executionDisabledByUser) target.enabled = false;
     const tests = this.store.config<Record<string, StoredConnectionTest>>('connectionTests', {});
     snapshot.lastConnectionTest = matchingConnectionTest(tests[id], target);
-    this.snapshots = [...this.snapshots.filter((s) => s.id !== id), this.identityGuard(target, this.health(snapshot))];
+    this.snapshots = [
+      ...this.snapshots.filter((s) => s.id !== id),
+      this.identityGuard(target, this.health(withLocalFiles(snapshot, target, this.host, this.root))),
+    ];
     this.targetGeneration++;
     this.store.setConfig('targets', this.targets);
     this.saveCursorReferences(this.snapshots);
@@ -6428,6 +6444,24 @@ export class Controller extends EventEmitter {
           data: { source: 'pugport', kind: 'privacy-gate-pending' },
         });
         await this.hybridCloudPrompt(run, executionInput, emit, abort.signal);
+      }
+      // A local model on macOS reads the files dragged in as text read here; nothing is sent anywhere else.
+      if (executionInput.attachments?.some((file) => file.kind === 'file')) {
+        const local = await localFileContext(target, executionInput.attachments, {
+          appRoot: this.root,
+          host: this.host,
+          model: run.route.model,
+          omlxConverter: this.snapshots.find((item) => item.id === target.id)?.localConverter,
+          signal: abort.signal,
+        });
+        executionInput.prompt += local.prompt;
+        for (const file of local.problems)
+          emit({
+            at: now(),
+            type: 'status',
+            text: `${file.name}：${file.problem}`,
+            data: { source: 'pugport', kind: 'local-file' },
+          });
       }
       emit({
         at: now(),

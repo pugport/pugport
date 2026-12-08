@@ -20,8 +20,8 @@ const searchOutput = (operation: Promise<{ stdout: string }>): Promise<{ stdout:
     throw error;
   });
 const maxOutput = 60_000;
-const documentTypes = new Set(['.pdf', '.docx', '.doc', '.xlsx', '.xls', '.pptx', '.msg', '.epub']);
-const textTypes =
+export const documentTypes = new Set(['.pdf', '.docx', '.doc', '.xlsx', '.xls', '.pptx', '.msg', '.epub']);
+export const textTypes =
   /^\.(txt|md|markdown|csv|tsv|json|jsonl|xml|html?|ya?ml|toml|ini|log|py|[jt]sx?|css|java|go|rs|c|cc|cpp|h|cs|rb|php|sh|ps1|sql)$/i;
 
 export function ripgrep(): string | undefined {
