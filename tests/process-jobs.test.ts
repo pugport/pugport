@@ -13,6 +13,7 @@ import {
   releaseProcessJob,
   stopProcessJob,
   trackProcessJob,
+  useProcessJobs,
 } from '../src/server/platform/process-jobs.ts';
 import { creationWindow, withSpawnLock } from '../src/server/platform/spawn-lock.ts';
 import { spawn } from '../src/server/platform/test-process.ts';
@@ -61,8 +62,11 @@ test('every process creation records the window it happened in, here and on a la
 });
 
 test('without a job broker nothing changes: no job, and the caller keeps its own way of stopping', async () => {
-  assert.equal(await processJobsReady({ platform: 'darwin' }), false);
-  assert.equal(await processJobsReady({ platform: 'linux' }), false);
+  // Only the backend turns jobs on, and only on Windows.
+  assert.equal(await processJobsReady(), false);
+  useProcessJobs({ platform: 'darwin' });
+  useProcessJobs({ platform: 'linux' });
+  assert.equal(await processJobsReady(), false);
   const child = spawn(process.execPath, ['-e', ''], { stdio: 'ignore' });
   trackProcessJob(child, process.execPath);
   assert.equal(await stopProcessJob(child), false);
@@ -71,7 +75,8 @@ test('without a job broker nothing changes: no job, and the caller keeps its own
   // A broker that cannot load (here: Win32 is missing) is reported quickly, never waited for.
   if (process.platform !== 'win32') {
     const began = Date.now();
-    assert.equal(await processJobsReady({ platform: 'win32' }), false);
+    useProcessJobs({ platform: 'win32' });
+    assert.equal(await processJobsReady(), false);
     assert.ok(Date.now() - began < 5000);
   }
 });
@@ -101,6 +106,7 @@ test('the backend side talks to a broker, and shutdown waits for an idle broker 
     syncBuiltinESMExports();
     const jobs = await import(${url('../src/server/platform/process-jobs.ts')});
     const { spawn } = await import(${url('../src/server/platform/test-process.ts')});
+    jobs.useProcessJobs();
     const ready = await jobs.processJobsReady();
     const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
     jobs.trackProcessJob(child, process.execPath);
@@ -120,23 +126,20 @@ test('the packaged broker is built beside the bundles that start it, loads only 
   const outfile = (entry: string) =>
     new RegExp(`entryPoints: \\['${entry.replaceAll('/', '\\/')}'\\][\\s\\S]*?outfile: '([^']+)'`).exec(script)?.[1];
   assert.equal(outfile('src/server/platform/job-broker-entry.ts'), 'dist/server/job-broker.js');
-  // Found from the server bundle (the backend) and from the terminal command's bundle, both in the packaged app.
-  const dist = join(root, 'packaged', 'dist');
-  const packaged = new Set([join(dist, 'server', 'job-broker.js')]);
-  for (const bundle of [outfile('src/server/main.ts'), outfile('src/cli/pugport.ts')]) {
-    assert.ok(bundle?.startsWith('dist/'), String(bundle));
-    const module = pathToFileURL(join(root, 'packaged', bundle!)).href;
-    assert.equal(
-      brokerEntry(module, (file) => packaged.has(file)),
-      join(dist, 'server', 'job-broker.js'),
-      String(bundle),
-    );
-    assert.equal(
-      brokerEntry(module, () => false),
-      undefined,
-      `${bundle}: missing means no broker`,
-    );
-  }
+  // Found next to the server bundle, which starts it (main.ts), in the packaged app.
+  const server = outfile('src/server/main.ts');
+  assert.equal(server, 'dist/server/main.js');
+  const module = pathToFileURL(join(root, 'packaged', server!)).href;
+  const packaged = join(root, 'packaged', 'dist', 'server', 'job-broker.js');
+  assert.equal(
+    brokerEntry(module, (file) => file === packaged),
+    packaged,
+  );
+  assert.equal(
+    brokerEntry(module, () => false),
+    undefined,
+    'missing means no broker',
+  );
   assert.ok(existsSync(brokerEntry()!), 'the source entry, in a checkout');
   // Its bundle keeps packages external, like mxc-helper.js: only koffi (shipped with the app) and Node built-ins.
   const result = await build({
@@ -185,6 +188,8 @@ const windowsCase = (label: string, shim: boolean, leaderExits: boolean, thread 
       syncBuiltinESMExports();
       const { useLauncherThread, closeLauncherThread } = await import(${url('../src/server/platform/launcher-thread.ts')});
       if (${thread}) useLauncherThread({ platform: 'win32' });
+      // As main.ts does at backend start.
+      (await import(${url('../src/server/platform/process-jobs.ts')})).useProcessJobs();
       const { spawnTarget, terminateProcess, shutdownOwnedProcesses } = await import(${url('../src/server/adapters/process.ts')});
       const { fixtureExitClient, startFixtureExitWatcher } = await import(${url('./helpers/fixture-exit.ts')});
       const exits = await startFixtureExitWatcher();

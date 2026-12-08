@@ -7,7 +7,6 @@ import { fileURLToPath } from 'node:url';
 const execFileAsync = promisify(execFile);
 const processModuleUrl = new URL('../src/server/adapters/process.ts', import.meta.url).href;
 const fixtureExitUrl = new URL('./helpers/fixture-exit.ts', import.meta.url).href;
-const processJobsUrl = new URL('../src/server/platform/process-jobs.ts', import.meta.url).href;
 const root = fileURLToPath(new URL('..', import.meta.url));
 
 // Script lines for an isolated case: `args` start a Node process that runs until it is stopped, and `watched` reads the
@@ -220,8 +219,6 @@ test('Windows shutdown falls back to the owned child handle when taskkill fails'
     syncBuiltinESMExports();
     const { spawnTarget, shutdownOwnedProcesses } = await import(${JSON.stringify(processModuleUrl)});
     const { fixtureExitClient, startFixtureExitWatcher } = await import(${JSON.stringify(fixtureExitUrl)});
-    // The path of a CLI without a job (no job broker): on Windows the job would stop it before any taskkill.
-    (await import(${JSON.stringify(processJobsUrl)})).disableProcessJobs();
     const target = { id: 'mock', provider: 'codex', label: 'Mock', environment: 'native', enabled: true, command: process.execPath };
     const exits = await startFixtureExitWatcher();
     ${watchedChildSource}
@@ -334,8 +331,6 @@ test('shutdown rejects when best-effort termination leaves an owned child runnin
         : originalSpawn(command, args, options);
     syncBuiltinESMExports();
     const { spawnTarget, shutdownOwnedProcesses } = await import(${JSON.stringify(processModuleUrl)});
-    // Without a job, so the failed taskkill and the disabled handle leave the child running.
-    (await import(${JSON.stringify(processJobsUrl)})).disableProcessJobs();
     const target = { id: 'mock', provider: 'codex', label: 'Mock', environment: 'native', enabled: true, command: process.execPath };
     const child = await spawnTarget(target, ['-e', 'process.stdin.resume(); setInterval(() => {}, 1000)']);
     const originalKill = child.kill.bind(child);

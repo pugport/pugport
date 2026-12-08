@@ -22,22 +22,16 @@ const START_MS = 5000;
 const ANSWER_MS = 10_000;
 
 let broker: Promise<Broker | undefined> | undefined;
-let disabled = false;
 let nextId = 1;
 let nextSeq = 1;
 const jobs = new WeakMap<object, Job>();
 
-/**
- * The broker's entry: the source next to this module, or the bundle scripts/build.mjs writes to dist/server, beside
- * the server bundle (dist/server/main.js) and one folder over from the terminal command's (dist/cli/pugport.js).
- */
+/** The broker's entry: the source next to this module, or the bundle scripts/build.mjs writes beside the server's. */
 export function brokerEntry(moduleUrl = import.meta.url, exists: (file: string) => boolean = existsSync) {
-  if (moduleUrl.endsWith('.ts')) return fileURLToPath(new URL('./job-broker-entry.ts', moduleUrl));
-  for (const relative of ['./job-broker.js', '../server/job-broker.js']) {
-    const file = fileURLToPath(new URL(relative, moduleUrl));
-    if (exists(file)) return file;
-  }
-  return undefined;
+  const file = fileURLToPath(
+    new URL(moduleUrl.endsWith('.ts') ? './job-broker-entry.ts' : './job-broker.js', moduleUrl),
+  );
+  return exists(file) ? file : undefined;
 }
 
 function launch(): ChildProcess {
@@ -135,18 +129,17 @@ function ask(state: Broker, message: { op: 'assign' | 'stop' } & Record<string, 
 }
 
 /**
- * Starts the broker on Windows (once) and resolves when it can take jobs; false elsewhere or when it cannot start.
- * Awaited before a launch, so the first CLI does not run before its job can be made.
+ * The backend turns jobs on at start (main.ts), on Windows: the broker starts once. Other processes that launch CLIs
+ * (the native discovery helper, the terminal command) do not: what they start is already inside the job the backend
+ * made for them.
  */
-export function processJobsReady(host: Pick<Host, 'platform'> = currentHost()): Promise<boolean> {
-  if (host.platform !== 'win32' || disabled) return Promise.resolve(false);
-  broker ??= start();
-  return broker.then((state) => !!state && !state.lost);
+export function useProcessJobs(host: Pick<Host, 'platform'> = currentHost()): void {
+  if (host.platform === 'win32') broker ??= start();
 }
 
-/** Tests of the paths a process without a job takes (taskkill, the handle): no broker for this process. */
-export function disableProcessJobs(): void {
-  disabled = true;
+/** Whether the broker can take jobs: awaited before a launch, so the first CLI does not run before its job can be made. */
+export function processJobsReady(): Promise<boolean> {
+  return broker ? broker.then((state) => !!state && !state.lost) : Promise.resolve(false);
 }
 
 /**
@@ -156,7 +149,7 @@ export function disableProcessJobs(): void {
  */
 export function trackProcessJob(child: ChildProcess, command: string): void {
   const pending = broker;
-  if (!pending || disabled) return;
+  if (!pending) return;
   const id = nextId++;
   const assigned = new Promise<boolean>((resolve) => {
     const assign = async () => {

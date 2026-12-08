@@ -476,8 +476,6 @@ setInterval(() => {
     import { spawnTarget, shutdownOwnedProcesses } from ${JSON.stringify(processModule)};
     import { useLauncherThread, closeLauncherThread } from ${JSON.stringify(launcherModule)};
     useLauncherThread({ platform: 'win32' }, { workerEntry: pathToFileURL(${JSON.stringify(crashing)}).href });
-    // No job broker: its thread would be another thread the marker could crash, instead of the CLI's.
-    (await import(${JSON.stringify(new URL('../src/server/platform/process-jobs.ts', import.meta.url).href)})).disableProcessJobs();
     // Through a .cmd wrapper: stopping only the direct child (cmd.exe) would leave the CLI and its child running.
     const target = { id: 'mock', provider: 'codex', label: 'Mock', environment: 'native', enabled: true, command: ${JSON.stringify(join(directory, 'cli.cmd'))}, args: [] };
     const child = await spawnTarget(target, ['tree']);
