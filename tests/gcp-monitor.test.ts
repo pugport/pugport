@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -22,6 +22,7 @@ import {
   cloudCheckIntervalMs,
   parseProbe,
   probeScript,
+  monitorOnlyAliases,
   readRemoteServers,
   remoteCheckIntervalMs,
   remoteServerRoutes,
@@ -30,9 +31,13 @@ import {
   type SshTarget,
 } from '../src/server/remote-servers.ts';
 import { ServerEnrollments } from '../src/server/server-enrollments.ts';
-import type { Devices } from '../src/server/devices/service.ts';
+import { Devices } from '../src/server/devices/service.ts';
+import { SshTunnels } from '../src/server/devices/ssh-tunnel.ts';
+import { ManagedKeyFiles } from '../src/server/devices/managed-access.ts';
 import { gcpConsoleLinks, idleCountdown, type RemoteServersView } from '../src/shared/remote-servers.ts';
 import { RemoteServerCards } from '../src/ui/RemoteServers.tsx';
+import type { DeviceView } from '../src/shared/devices.ts';
+import { findNode, nextTurn, uiBundle, uiHarness } from './helpers/ui-harness.ts';
 import { fakeHost, fakeTree } from './helpers/fake-host.ts';
 import { removeTreeOptions } from './helpers/temp-dir.ts';
 
@@ -113,11 +118,8 @@ test('budgets, the newest budget alert and Lima VMs are parsed from gcloud and l
   assert.throws(() => parseBudgets('{}'));
 
   assert.deepEqual(parseSpend(spend), {
-    name: 'Test credit budget',
-    cost: 12.34,
-    currency: 'CAD',
-    budget: 405.5,
-    at: '2026-12-08T20:00:00.123Z',
+    rows: 1,
+    spend: { name: 'Test credit budget', cost: 12.34, currency: 'CAD', budget: 405.5, at: '2026-12-08T20:00:00.123Z' },
   });
   // Structured logs carry the same line in jsonPayload.message.
   assert.equal(
@@ -128,11 +130,23 @@ test('budgets, the newest budget alert and Lima VMs are parsed from gcloud and l
           jsonPayload: { message: 'Budget alert received: name=x cost=1.00 USD budget=10.00 USD' },
         },
       ]),
-    )?.cost,
+    ).spend?.cost,
     1,
   );
-  assert.equal(parseSpend('[]'), undefined);
-  assert.equal(parseSpend(JSON.stringify([{ timestamp: '2026-12-08T20:00:00Z', textPayload: 'hello' }])), undefined);
+  assert.deepEqual(parseSpend('[]'), { rows: 0 });
+  // The first row that reads as a notification counts; a line in another shape, or with two currencies, is skipped.
+  const line = (text: string, at = '2026-12-08T21:00:00Z') => ({ timestamp: at, textPayload: text });
+  assert.deepEqual(
+    parseSpend(
+      JSON.stringify([
+        line('Budget alert received: truncated'),
+        line('Budget alert received: name=x cost=9.00 USD budget=405.00 CAD'),
+        line('Budget alert received: name=x cost=7.50 CAD budget=405.00 CAD', '2026-12-08T20:30:00Z'),
+      ]),
+    ).spend,
+    { name: 'x', cost: 7.5, currency: 'CAD', budget: 405, at: '2026-12-08T20:30:00.000Z' },
+  );
+  assert.deepEqual(parseSpend(JSON.stringify([line('hello')])), { rows: 1 });
 
   const lima = [
     JSON.stringify({
@@ -174,7 +188,7 @@ test('gcloud gets each listed id as one --flag=value argument and only read comm
   ]);
   assert.equal(budgetsArgs(gcp.billingAccount)[3], '--billing-account=ABCDEF-012345-6789AB');
   assert.match(spendArgs(gcp)[2]!, /resource\.labels\.service_name="budget-guard"/);
-  assert.ok(spendArgs(gcp).includes('--limit=1'));
+  assert.ok(spendArgs(gcp).includes('--limit=5'));
 });
 
 test('the gcp block is checked like the rest of the list: names only, never an option, a path or a program', async () => {
@@ -328,6 +342,8 @@ test('status commands can show several lines; one line stays exactly as before',
 
 type Fakes = {
   power: () => Promise<string>;
+  budgets: () => Promise<string>;
+  log: () => Promise<string>;
   gcloudCalls: string[][];
   sshCalls: { alias: string; target?: SshTarget }[];
   reports: { state: string; detail?: string }[];
@@ -341,13 +357,20 @@ function monitorFixture(
   const file = join(directory, 'remote-servers.json');
   writeFileSync(file, JSON.stringify({ servers: [server] }));
   let clock = Date.parse('2026-12-08T20:00:00Z');
-  const fakes: Fakes = { power: async () => describe('RUNNING', address), gcloudCalls: [], sshCalls: [], reports: [] };
+  const fakes: Fakes = {
+    power: async () => describe('RUNNING', address),
+    budgets: async () => budgets,
+    log: async () => spend,
+    gcloudCalls: [],
+    sshCalls: [],
+    reports: [],
+  };
   const tools: CloudTools = {
     gcloud: async (args) => {
       fakes.gcloudCalls.push(args);
       if (args[2] === 'describe') return fakes.power();
-      if (args[2] === 'list') return budgets;
-      return spend;
+      if (args[2] === 'list') return fakes.budgets();
+      return fakes.log();
     },
   };
   const monitor = new RemoteServerMonitor(
@@ -508,6 +531,44 @@ test('without gcloud or this computer\u2019s own alias the VM is never reached, 
   }
 });
 
+test('the budget keeps its last good figures, dated, through failed reads and unreadable log lines', async () => {
+  const f = monitorFixture({ name: 'test-vm', gcp });
+  const budget = async () => (await f.monitor.view(true)).servers[0]!.cloud!.budget!;
+  try {
+    let shown = await budget();
+    assert.equal(shown.readAt, '2026-12-08T20:00:00.000Z');
+    assert.equal(shown.spend?.cost, 12.34);
+    // Log lines that do not read as a notification keep the last figure; the read itself succeeded.
+    f.advance(budgetCheckIntervalMs);
+    f.fakes.log = async () =>
+      JSON.stringify([{ timestamp: '2026-12-08T20:09:00Z', textPayload: 'Budget alert received: ?' }]);
+    shown = await budget();
+    assert.equal(shown.spend?.cost, 12.34);
+    assert.equal(shown.noSpend, undefined);
+    assert.equal(shown.readAt, '2026-12-08T20:10:00.000Z');
+    // A failed read keeps everything and the time of the last good read.
+    f.advance(budgetCheckIntervalMs);
+    f.fakes.budgets = async () => {
+      throw Object.assign(new Error('exit 1'), { stderr: 'PERMISSION_DENIED' });
+    };
+    shown = await budget();
+    assert.equal(shown.reason, 'gcloud 的账号没有读取权限。');
+    assert.equal(shown.readAt, '2026-12-08T20:10:00.000Z');
+    assert.equal(shown.budgets?.[0]?.amount, 405.5);
+    assert.equal(shown.spend?.cost, 12.34);
+    // An empty log means no notification yet.
+    f.advance(budgetCheckIntervalMs);
+    f.fakes.budgets = async () => budgets;
+    f.fakes.log = async () => '[]';
+    shown = await budget();
+    assert.equal(shown.spend, undefined);
+    assert.equal(shown.noSpend, true);
+    assert.equal(shown.readAt, '2026-12-08T20:30:00.000Z');
+  } finally {
+    f.close();
+  }
+});
+
 test('Lima VMs come with the list on a Mac with limactl, and not at all without it', async () => {
   const directory = mkdtempSync(join(tmpdir(), 'pugport-lima-'));
   const file = join(directory, 'remote-servers.json');
@@ -566,6 +627,154 @@ test('a Google Cloud VM is never connected: automatic enrollment skips it and a 
     await assert.rejects(jobs.start('test-vm'), /只做监控/);
   } finally {
     await jobs.close();
+    rmSync(directory, removeTreeOptions);
+  }
+});
+
+test('disconnecting a watched VM forgets the pairing here only: no revoke, no SSH uninstall, no opt-out', async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'pugport-gcp-disconnect-'));
+  const file = join(directory, 'remote-servers.json');
+  const list = JSON.stringify({ servers: [{ name: 'test-vm', ssh: 'test-vm', gcp }] });
+  writeFileSync(file, list);
+  const removed: string[] = [];
+  const device = {
+    id: 'node-1',
+    name: 'test-vm',
+    address: '127.0.0.1',
+    pairedAt: '',
+    tunnel: { ssh: 'test-vm', remotePort: 4318 },
+  };
+  const access = {
+    view: async () => ({ devices: removed.length ? [] : [device], slackHost: null }),
+    enrolledServerDevice: async () => (removed.length ? undefined : device.id),
+    serverReach: () => ({ ownSsh: true, account: false }),
+    remove: async (id: string) => {
+      removed.push(id);
+      return { devices: [], slackHost: null, note: 'unreachable' };
+    },
+  } as unknown as Devices;
+  const runs: string[] = [];
+  const jobs = new ServerEnrollments(
+    file,
+    access,
+    '/fake',
+    fakeHost('darwin', {
+      run: async (command, args) => {
+        runs.push([command, ...args].join(' '));
+        return { stdout: '', stderr: '' };
+      },
+    }),
+    undefined,
+    undefined,
+    { sshAvailable: () => true, delay: async () => {} },
+  );
+  try {
+    const result = await jobs.disconnect('test-vm', true);
+    assert.deepEqual(removed, ['node-1']);
+    assert.deepEqual(runs, []);
+    assert.match(result.note ?? '', /没有连这台 Google Cloud 云主机/);
+    assert.equal(readFileSync(file, 'utf8'), list);
+    // Nothing paired any more: nothing to do, still nothing run.
+    await jobs.disconnect('test-vm', false);
+    assert.deepEqual(runs, []);
+  } finally {
+    await jobs.close();
+    rmSync(directory, removeTreeOptions);
+  }
+});
+
+test('Devices opens no tunnel of any kind to a watched VM, closes one left open, and says why', async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'pugport-gcp-devices-'));
+  const stored = {
+    id: '00000000-0000-4000-8000-0000000000a1',
+    name: 'test-vm',
+    enrolledServer: 'test-vm',
+    address: '127.0.0.1',
+    token: Buffer.alloc(32, 7).toString('base64url'),
+    peerId: 'peer',
+    pairedAt: '2026-12-01T00:00:00Z',
+    tunnel: { ssh: 'test-vm', remotePort: 4318 },
+  };
+  writeFileSync(join(directory, 'devices.json'), JSON.stringify({ version: 1, devices: [stored] }));
+  const events: string[] = [];
+  let open = true;
+  const tunnels = new SshTunnels();
+  tunnels.isOpen = (name) => open && name === 'test-vm';
+  tunnels.ensure = async (route) => {
+    events.push(`ensure:${typeof route === 'string' ? route : route.name}`);
+    return 47001;
+  };
+  tunnels.close = async (name) => {
+    events.push(`close:${name}`);
+    open = false;
+  };
+  const devices = new Devices({
+    file: join(directory, 'devices.json'),
+    selfName: 'fixture',
+    tunnels,
+    sshAvailable: () => true,
+    monitorOnly: (alias) => alias === 'test-vm',
+    managedKeys: new ManagedKeyFiles(join(directory, 'server-access')),
+    ownSsh: {
+      config: async () => {
+        throw new Error('no ssh -G');
+      },
+      run: async () => {
+        throw new Error('no ssh');
+      },
+    },
+    fetch: (async () => {
+      events.push('fetch');
+      return Response.json({ ok: true });
+    }) as typeof fetch,
+  });
+  try {
+    const view = (await devices.view(true)).devices[0]!;
+    assert.deepEqual(events, ['close:test-vm']);
+    assert.equal(view.monitorOnly, true);
+    assert.equal(view.missingSsh, undefined);
+    assert.equal(view.accessUpgrade, undefined);
+    assert.match(view.reason ?? '', /只做监控/);
+    await devices.check(stored.id);
+    await assert.rejects(devices.ensureReachable(stored.id), /只做监控/);
+    const removed = await devices.remove(stored.id);
+    assert.equal(removed.devices.length, 0);
+    // Pairing it again is refused before any tunnel.
+    await assert.rejects(
+      devices.add({ address: '127.0.0.1', code: '123456', tunnel: { ssh: 'test-vm', remotePort: 4318 } }),
+      /只做监控/,
+    );
+    assert.ok(!events.some((event) => event.startsWith('ensure') || event === 'fetch'), events.join());
+  } finally {
+    await devices.close();
+    rmSync(directory, removeTreeOptions);
+  }
+});
+
+test('which aliases are watched comes from the list, and a half-saved list keeps the last answer', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'pugport-gcp-aliases-'));
+  const file = join(directory, 'remote-servers.json');
+  try {
+    const watched = monitorOnlyAliases(file);
+    assert.equal(watched('test-vm'), false);
+    writeFileSync(
+      file,
+      JSON.stringify({
+        servers: [
+          { name: 'test-vm', ssh: 'test-vm', gcp },
+          { name: 'box', ssh: 'box' },
+        ],
+      }),
+    );
+    assert.equal(watched('test-vm'), true);
+    assert.equal(watched('box'), false);
+    writeFileSync(file, '{"servers": [');
+    assert.equal(watched('test-vm'), true);
+    writeFileSync(file, JSON.stringify({ servers: [{ name: '' }] }));
+    assert.equal(watched('test-vm'), true);
+    rmSync(file);
+    assert.equal(watched('test-vm'), false);
+  } finally {
     rmSync(directory, removeTreeOptions);
   }
 });
@@ -635,10 +844,12 @@ test('only the desktop window can say where gcloud is; executors and bad locatio
   }
 });
 
-const cards = (view: RemoteServersView) =>
+const cards = (view: RemoteServersView, devices: DeviceView[] = []) =>
   renderToStaticMarkup(
     createElement(RemoteServerCards, {
       view,
+      devices,
+      onDisconnect() {},
       now: Date.parse('2026-12-08T20:05:00Z'),
       onOpen() {},
       notify() {},
@@ -653,8 +864,9 @@ test('a stopped VM reads as off, not offline; a running one shows its readings, 
   const reading = { ...parseProbe(probe), checkedAt: '2026-12-08T20:00:00Z', lastSeenAt: '2026-12-08T20:00:00Z' };
   const budget = {
     checkedAt: '2026-12-08T20:00:00Z',
+    readAt: '2026-12-08T20:00:00Z',
     budgets: parseBudgets(budgets),
-    spend: parseSpend(spend),
+    spend: parseSpend(spend).spend,
   };
   const base = { name: 'test-vm', ssh: 'test-vm', gcp, expiresOn: '2027-03-09' };
   const off = cards({
@@ -719,6 +931,103 @@ test('a stopped VM reads as off, not offline; a running one shows its readings, 
     /<p class="remote-server-countdown "><strong>约 18 分钟后自动关机<\/strong><span>已空闲 12 \/ 30 分钟<\/span>/,
   );
   assert.doesNotMatch(on, /上次读数|接入/);
+  assert.match(on, /读取于 /);
+
+  // gcloud stops answering after RUNNING: the readings are the last ones, dimmed and dated, without a countdown.
+  const failing = cards({
+    file: 'f',
+    servers: [
+      {
+        ...base,
+        live: { ...reading, online: true },
+        cloud: {
+          checkedAt: '2026-12-08T20:04:30Z',
+          readAt: '2026-12-08T20:04:00Z',
+          status: 'RUNNING',
+          ip: address,
+          reason: 'gcloud 读取超时',
+        },
+      },
+    ],
+  });
+  assert.match(failing, /上次读数/);
+  assert.match(failing, /<div class="remote-server-live" style="opacity:0.55">/);
+  assert.doesNotMatch(failing, /自动关机/);
+  assert.match(failing, /gcloud 读取超时/);
+
+  // A node paired before the entry got its gcp block: watch-only, with a way to let it go, never Connect.
+  const paired = cards(
+    { file: 'f', servers: [{ ...base, cloud: { checkedAt: '2026-12-08T20:04:00Z', status: 'TERMINATED' } }] },
+    [
+      {
+        id: 'node-1',
+        name: 'test-vm',
+        address: '127.0.0.1',
+        pairedAt: '',
+        tunnel: { ssh: 'test-vm', remotePort: 4318 },
+        monitorOnly: true,
+        online: false,
+      },
+    ],
+  );
+  assert.match(
+    paired,
+    /只做监控：这台云主机不作为节点使用，PugPort 不会连它。请断开节点。<\/p><button type="button" class="button secondary tiny">断开<\/button>/,
+  );
+  assert.doesNotMatch(paired, /接入/);
+});
+
+test('the @@@ menu never offers to connect a watched VM', async () => {
+  const code = await uiBundle('src/ui/Workspace.tsx');
+  const stamp = '2026-12-08T20:00:00Z';
+  const conversation = { id: 'a', projectId: 'project', title: 'a', createdAt: stamp, updatedAt: stamp };
+  const state = {
+    app: { name: 'Fixture', version: 'test', platform: 'darwin', dataDir: 'fixture' },
+    projects: [],
+    conversations: [conversation],
+    runs: [],
+    workflows: [],
+    conversationMessages: [],
+    targets: [],
+    runtimes: [],
+    approvals: [],
+    plugins: [],
+    settings: { toolApprovalMode: 'auto', executionPolicy: 'cli-first' },
+  };
+  const h = uiHarness(code);
+  const props = {
+    state,
+    conversation,
+    notify() {},
+    onConversation() {},
+    onAddProject() {},
+    onMemory() {},
+    onInspect() {},
+    api: async (path: string) => {
+      if (path === '/api/devices') return { devices: [] };
+      if (path.startsWith('/api/remote-servers'))
+        return {
+          file: 'f',
+          servers: [
+            { name: 'test-vm', ssh: 'test-vm', gcp },
+            { name: 'test-box', ssh: 'test-box' },
+          ],
+        };
+      return { messages: [] };
+    },
+  };
+  const render = () => h.render('ConversationWorkspace', props);
+  const input = () => findNode(render(), (n) => n.type === 'textarea' && n.props.id === 'conversation-input')!;
+  input().props.onChange({ target: { value: '@@@', selectionStart: 3 } });
+  await nextTurn();
+  render();
+  await nextTurn();
+  const menu = findNode(render(), (n) => n.type?.name === 'MentionMenu')!;
+  assert.equal(
+    JSON.stringify(menu.props.unconnectedServers.map((server: { name: string }) => server.name)),
+    '["test-box"]',
+  );
+  h.unmount();
 });
 
 test('Lima VMs are cards of their own; without them nothing is added', () => {

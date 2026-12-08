@@ -236,6 +236,7 @@ function CloudBudget({ budget }: { budget?: RemoteServerBudget }) {
         <small>{withNames('告警档位 {0}', [listed.thresholds.map((value) => `${value}%`).join(' · ')])}</small>
       )}
       {spend && <small>{withNames('通知时间 {0}', [dateLabel(spend.at)])}</small>}
+      {budget.readAt && <small>{withNames('读取于 {0}', [dateLabel(budget.readAt)])}</small>}
       {budget.reason && <small className="remote-server-reason">{budget.reason}</small>}
     </div>
   );
@@ -552,6 +553,8 @@ export function RemoteServerCard({
   const place = [server.provider, server.region].filter(Boolean).join(' · ');
   const gcp = server.gcp;
   const running = server.cloud?.status === 'RUNNING';
+  // Readings are fresh only while gcloud keeps saying it runs; after a failed read they are the last ones, dated.
+  const stale = !running || !!server.cloud?.reason;
   return (
     <article
       className={`quota-card compact-quota-card remote-server-card ${expiry.state}`}
@@ -567,6 +570,19 @@ export function RemoteServerCard({
       </div>
       <div className="quota-body">
         {gcp && <CloudPower cloud={server.cloud} />}
+        {gcp && device && (
+          <div className="remote-server-connection">
+            <p className="remote-server-reason">只做监控：这台云主机不作为节点使用，PugPort 不会连它。请断开节点。</p>
+            <button
+              type="button"
+              className="button secondary tiny"
+              disabled={disconnecting}
+              onClick={() => onDisconnect?.({ ...server, ssh: server.ssh! })}
+            >
+              断开
+            </button>
+          </div>
+        )}
         {server.ssh &&
           // A Google Cloud VM is only watched: connecting would start it and keep it on.
           !gcp &&
@@ -637,17 +653,17 @@ export function RemoteServerCard({
             {server.purpose}
           </p>
         )}
-        {gcp && !running && server.live?.lastSeenAt && (
+        {gcp && stale && server.live?.lastSeenAt && (
           <p className="remote-server-note">{withNames('上次读数 {0}', [dateLabel(server.live.lastSeenAt)])}</p>
         )}
-        {gcp && !running ? (
+        {gcp && stale ? (
           server.live && <LiveReadings live={{ ...server.live, online: false }} />
         ) : server.ssh ? (
           <LiveReadings live={server.live} />
         ) : (
           <p className="remote-server-reason">没有 SSH 别名，不读实时状态</p>
         )}
-        {gcp && running && server.live?.online && <IdleCountdown status={server.live.status} />}
+        {gcp && !stale && server.live?.online && <IdleCountdown status={server.live.status} />}
         {server.missingSsh && gcp && (
           <p className="remote-server-reason">
             {withNames('这台电脑没有 SSH 别名 {0}，只显示云端状态。', [server.missingSsh])}
@@ -663,7 +679,7 @@ export function RemoteServerCard({
         )}
         {device?.accessUpgrade && <AccessUpgrade upgrade={device.accessUpgrade} />}
         {device && <DeviceQuotaChips device={device} />}
-        {server.live && !server.live.online && server.live.reason && (!gcp || running) && (
+        {server.live && !server.live.online && server.live.reason && (!gcp || !stale) && (
           <p className="remote-server-reason">{server.live.reason}</p>
         )}
         {gcp && server.cloud?.reason && <p className="remote-server-reason">{server.cloud.reason}</p>}
@@ -1098,10 +1114,14 @@ export function RemoteServers({
             if (answer) void remove(server, purge);
           }}
         >
-          <label>
-            <input type="checkbox" checked={purge} onChange={(event) => setPurge(event.currentTarget.checked)} />{' '}
-            同时删除服务器上的 PugPort
-          </label>
+          {disconnect.gcp ? (
+            <p>只在这台电脑上断开，不会连这台 Google Cloud 云主机；节点留在上面。</p>
+          ) : (
+            <label>
+              <input type="checkbox" checked={purge} onChange={(event) => setPurge(event.currentTarget.checked)} />{' '}
+              同时删除服务器上的 PugPort
+            </label>
+          )}
         </ConfirmDialog>
       )}
     </>

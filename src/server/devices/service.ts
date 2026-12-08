@@ -103,6 +103,11 @@ export type DevicesOptions = {
   helperTimeoutMs?: number;
   tunnels?: SshTunnels;
   beforeSsh?: (alias: string) => Promise<void>;
+  /**
+   * A server alias that PugPort only watches (a Google Cloud VM in the remote server list): no tunnel of any kind is
+   * opened to it, since that would start the VM through the alias's ProxyCommand and keep it from powering off.
+   */
+  monitorOnly?: (alias: string) => boolean;
   /** Where the account's access keys become files for ssh; without it they are never used on this computer. */
   managedKeys?: ManagedKeyFiles;
   /** The owner's own SSH (`ssh -G`, a script on the server), for the one-time access upgrade. */
@@ -172,6 +177,7 @@ const noAccess = (device: StoredDevice) =>
     ? '这台电脑没有它的 SSH 配置，这台服务器也还没开通账号直连：在一台能 SSH 登录它的电脑上打开 PugPort，会自动开通。'
     : '这台电脑缺 SSH 配置，隧道连接用不了。';
 const managedName = (device: StoredDevice) => `access:${device.id}`;
+export const monitorOnlyReason = '只做监控：这台云主机不作为节点使用，PugPort 不会连它。请断开节点。';
 
 function executorLabel(device: StoredDevice, label: string): string {
   return device.tunnel ? label.replace(/\s*·\s*本机$/u, '') : label;
@@ -244,11 +250,15 @@ export class Devices {
     const access = readManagedAccess(device.access);
     return access?.nodePort === device.tunnel.remotePort ? access : undefined;
   }
+  private monitorOnly(device: StoredDevice): boolean {
+    return !!device.tunnel && this.options.monitorOnly?.(device.tunnel.ssh) === true;
+  }
   private hasOwnSsh(device: StoredDevice): boolean {
     return !!device.tunnel && this.options.sshAvailable?.(device.tunnel.ssh) !== false;
   }
   /** Which tunnel reaches the device here: the account's key first, else this computer's own SSH alias. */
   private tunnelName(device: StoredDevice): string | undefined {
+    if (this.monitorOnly(device)) return undefined;
     if (this.managedAccess(device)) return managedName(device);
     return this.hasOwnSsh(device) ? device.tunnel!.ssh : undefined;
   }
@@ -275,6 +285,7 @@ export class Devices {
     return this.devices().find((device) => device.id === id);
   }
   private async target(device: StoredDevice) {
+    if (this.monitorOnly(device)) throw new PeerUnreachable(monitorOnlyReason);
     if (this.useTunnel(device)) return { host: '127.0.0.1', port: await this.openTunnel(device) };
     if (device.tunnel && /^(127\.|localhost(?::|$)|\[?::1)/i.test(device.address))
       throw new PeerUnreachable(noAccess(device));
@@ -347,9 +358,16 @@ export class Devices {
   async view(refresh = false): Promise<DevicesView> {
     const data = await this.store.read();
     if (refresh) void this.pruneAccessFiles().catch(() => {});
+    // A tunnel opened before the server became watch-only would keep its VM awake.
+    for (const device of this.devices())
+      if (this.monitorOnly(device)) {
+        for (const name of [device.tunnel!.ssh, managedName(device)])
+          if (this.tunnels.isOpen(name)) void this.tunnels.close(name).catch(() => {});
+      }
     if (refresh)
       await Promise.all(
         this.devices().map((device) => {
+          if (this.monitorOnly(device)) return;
           const tunnel = this.tunnelName(device);
           if (tunnel && !this.tunnels.isOpen(tunnel)) return;
           const status = this.status.get(device.id);
@@ -377,8 +395,10 @@ export class Devices {
 
   private deviceView(device: StoredDevice): DeviceView {
     const tunnel = this.tunnelName(device);
-    const status =
-      tunnel && !this.tunnels.isOpen(tunnel)
+    const monitorOnly = this.monitorOnly(device);
+    const status = monitorOnly
+      ? { online: false, checkedAt: this.now(), reason: monitorOnlyReason }
+      : tunnel && !this.tunnels.isOpen(tunnel)
         ? { online: false, checkedAt: this.now(), reason: '未连接（发任务时会自动连）' }
         : this.status.get(device.id);
     const upgrade =
@@ -391,7 +411,8 @@ export class Devices {
       address: device.address,
       pairedAt: device.pairedAt,
       ...(device.tunnel ? { tunnel: device.tunnel } : {}),
-      ...(device.tunnel && !tunnel ? { missingSsh: device.tunnel.ssh } : {}),
+      ...(device.tunnel && !tunnel && !monitorOnly ? { missingSsh: device.tunnel.ssh } : {}),
+      ...(monitorOnly ? { monitorOnly: true as const } : {}),
       ...(tunnel ? { route: tunnel === device.tunnel?.ssh ? ('ssh' as const) : ('account' as const) } : {}),
       ...(upgrade && !this.managedAccess(device) ? { accessUpgrade: upgrade } : {}),
       ...(status ? { online: status.online, checkedAt: new Date(status.checkedAt).toISOString() } : {}),
@@ -545,6 +566,7 @@ export class Devices {
       if (problem) throw new Error(problem);
     }
     if (input.tunnel) {
+      if (this.options.monitorOnly?.(input.tunnel.ssh)) throw new Error(monitorOnlyReason);
       await this.options.beforeSsh?.(input.tunnel.ssh);
       address.port = await this.tunnels.ensure(input.tunnel.ssh, input.tunnel.remotePort);
     }
@@ -754,6 +776,7 @@ export class Devices {
       !!this.options.managedKeys &&
       !!this.options.ownSsh &&
       !this.managedAccess(device) &&
+      !this.monitorOnly(device) &&
       this.hasOwnSsh(device)
     );
   }

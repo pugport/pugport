@@ -1,6 +1,6 @@
 import { uncheckedSpawn as spawn } from './platform/test-process.ts';
 import { readFile } from 'node:fs/promises';
-import { statSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
 import type { Express, Request } from 'express';
 import type { InstaboxMonitor } from './instabox.ts';
@@ -99,6 +99,31 @@ export async function readRemoteServers(file: string): Promise<RemoteServersView
   if (parsed.success) return { servers: parsed.data.servers, file };
   const at = parsed.error.issues[0]?.path.join('.');
   return { servers: [], file, error: '远程服务器列表格式无效。', ...(at ? { errorAt: at } : {}) };
+}
+
+/**
+ * Whether an SSH alias belongs to a listed Google Cloud VM, which PugPort only watches: for Devices, which must never
+ * open a tunnel to it. Read synchronously and again only when the file changes; while the file is broken (half
+ * saved), the last good list stays.
+ */
+export function monitorOnlyAliases(file: string): (alias: string) => boolean {
+  let stamp: string | undefined;
+  let aliases = new Set<string>();
+  return (alias) => {
+    try {
+      const info = statSync(file);
+      const next = `${info.mtimeMs}:${info.size}`;
+      if (next !== stamp) {
+        stamp = next;
+        const parsed = fileSchema.safeParse(JSON.parse(readFileSync(file, 'utf8').replace(/^\uFEFF/, '')));
+        if (parsed.success)
+          aliases = new Set(parsed.data.servers.flatMap((server) => (server.gcp && server.ssh ? [server.ssh] : [])));
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') [stamp, aliases] = [undefined, new Set()];
+    }
+    return aliases.has(alias);
+  };
 }
 
 const quote = (value: string) => `'${value.replaceAll("'", `'\\''`)}'`;
@@ -486,13 +511,15 @@ export class RemoteServerMonitor {
       const budget: RemoteServerBudget = {
         checkedAt: at,
         ...(failed ? { reason: gcloudFailure(failed.reason) } : {}),
+        ...((failed ? previous?.readAt : at) ? { readAt: failed ? previous!.readAt : at } : {}),
       };
       const shownBudgets = budgets.status === 'fulfilled' ? budgets.value : previous?.budgets;
       if (shownBudgets) budget.budgets = shownBudgets;
-      if (spend.status === 'fulfilled') {
-        if (spend.value) budget.spend = spend.value;
-        else if (gcp.budgetLogService) budget.noSpend = true;
-      } else if (previous?.spend) budget.spend = previous.spend;
+      const read = spend.status === 'fulfilled' ? spend.value : undefined;
+      if (read?.spend) budget.spend = read.spend;
+      // An empty log means no notification yet; lines that do not read as one, or a failed read, keep the last figure.
+      else if (read?.rows === 0) budget.noSpend = true;
+      else if (previous?.spend) budget.spend = previous.spend;
       else if (previous?.noSpend) budget.noSpend = true;
       // Before the first power read the entry has no answer yet, only this attempt's time.
       this.cloud.set(id, { ...(this.cloud.get(id) ?? { checkedAt: at }), budget });

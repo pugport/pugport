@@ -44,7 +44,7 @@ Count without downloading: `HEAD` with `Prefer: count=exact` and read the total 
 | `project`             | A project, without its local path, MCP servers or approved commands.                 |
 | `memory`              | A memory entry.                                                                      |
 | `settings`            | Only the allowlisted keys in `syncSettingsKeys` (`src/shared/account-sync.ts`).      |
-| `remote-server`       | A rented server: `name`, `provider`, `region`, `spec`, `purpose`, `expiresOn`, `credit` (free text), `note`, `ssh` (an SSH config alias, not an address), `services`, `statusCommand`, `statusLines`, `gcp` (a Google Cloud VM's `project`, `zone`, `instance`, `billingAccount`, `budgetLogService`). |
+| `remote-server`       | A rented server: `name`, `provider`, `region`, `spec`, `purpose`, `expiresOn`, `credit` (free text), `note`, `ssh` (an SSH config alias, not an address), `services`, `statusCommand`. The `gcp` block and `statusLines` stay on each computer and are never uploaded. |
 | `server-node`         | A paired server node: `name`, `address`, `peerId`, `pairedAt`, `tunnel`, `hostname`, `platform`, `folders`. No `token` or `access`. |
 | `api-provider`        | An API card: `id`, `card` (provider, base URL, model, budget), `excluded`, `models`. No `key`. |
 
@@ -53,7 +53,7 @@ and `server-node.access`, are removed by the app before upload and kept in Vault
 that still has one (`SECRET_IN_BODY`). API base URLs cannot hold a user name, password or query string. Settings and
 projects sync only allowlisted fields.
 
-The rest is still private: chats, memories, a server's `statusCommand` and `gcp` ids and a node's `address`, `hostname` and
+The rest is still private: chats, memories, a server's `statusCommand` and a node's `address`, `hostname` and
 folders. Render every field as text, never as HTML.
 
 ### `devices`: the user's computers

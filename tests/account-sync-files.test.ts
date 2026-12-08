@@ -18,6 +18,8 @@ import { fakeHost } from './helpers/fake-host.ts';
 import { Devices } from '../src/server/devices/service.ts';
 import type { StoredDevice } from '../src/server/devices/store.ts';
 import { appDatabase } from './helpers/app-database.ts';
+import { filterSyncValue } from '../src/shared/account-sync.ts';
+import type { RemoteServer } from '../src/shared/remote-servers.ts';
 
 const config = { url: 'https://synthetic.invalid', publishableKey: 'sb_publishable_synthetic' };
 const paired = (name: string): StoredDevice => ({
@@ -33,7 +35,7 @@ function computer(
   t: TestContext,
   remote: MemorySyncRemote,
   entries: StoredDevice[] = [],
-  servers: { name: string; ssh?: string }[] = [],
+  servers: RemoteServer[] = [],
 ) {
   const dir = mkdtempSync(join(tmpdir(), 'sync-files-test-'));
   const file = join(dir, 'devices.json');
@@ -694,4 +696,54 @@ test('an account access key syncs beside the token: the next computer gets it, n
   await cycle(a, b);
   assert.equal(remote.secrets.has(JSON.stringify(['server-node', server.id])), false);
   assert.deepEqual(b.devices.store.current().devices, []);
+});
+
+test('a server\u2019s gcp block and statusLines stay on this computer: never uploaded, kept when a pull rewrites the list', async (t) => {
+  const remote = new MemorySyncRemote();
+  // Synthetic ids only.
+  const gcp = { project: 'example-project-123', zone: 'us-east1-b', instance: 'test-vm' };
+  const a = computer(t, remote, [], [{ name: 'vm', ssh: 'vm', credit: 'CA$100', gcp, statusLines: 12 }]);
+  const b = computer(t, remote);
+  await enable(a);
+  await enable(b);
+  await cycle(a, b);
+  // PugPort 0.1.5 accepts exactly these fields in a synced server; any other one stops its whole pull.
+  const accepted = new Set(['name', 'enrollmentDisabled', 'provider', 'region', 'spec', 'purpose', 'expiresOn']);
+  for (const field of ['credit', 'note', 'ssh', 'services', 'statusCommand']) accepted.add(field);
+  const uploaded = () => [...remote.records.values()].filter((record) => record.kind === 'remote-server');
+  assert.equal(uploaded().length, 1);
+  for (const record of uploaded())
+    assert.deepEqual(
+      Object.keys(record.body.value).filter((field) => !accepted.has(field)),
+      [],
+    );
+  assert.deepEqual(JSON.parse(readFileSync(b.serversFile, 'utf8')).servers, [
+    { name: 'vm', ssh: 'vm', credit: 'CA$100' },
+  ]);
+
+  // Another computer changes a shared field: the pull rewrites this computer's list and keeps its own fields.
+  writeFileSync(b.serversFile, JSON.stringify({ servers: [{ name: 'vm', ssh: 'vm', credit: 'CA$80' }] }));
+  await cycle(b, a);
+  assert.deepEqual(JSON.parse(readFileSync(a.serversFile, 'utf8')).servers, [
+    { name: 'vm', ssh: 'vm', credit: 'CA$80', gcp, statusLines: 12 },
+  ]);
+
+  // Changing only this computer's own fields uploads nothing and changes nothing elsewhere.
+  const newest = () => Math.max(...uploaded().map((record) => record.seq));
+  const before = newest();
+  writeFileSync(
+    a.serversFile,
+    JSON.stringify({
+      servers: [{ name: 'vm', ssh: 'vm', credit: 'CA$80', gcp: { ...gcp, instance: 'other-vm' }, statusLines: 3 }],
+    }),
+  );
+  await cycle(a, b);
+  assert.equal(newest(), before);
+  assert.deepEqual(JSON.parse(readFileSync(b.serversFile, 'utf8')).servers, [
+    { name: 'vm', ssh: 'vm', credit: 'CA$80' },
+  ]);
+  assert.equal(JSON.parse(readFileSync(a.serversFile, 'utf8')).servers[0].gcp.instance, 'other-vm');
+
+  // A record that still carries them (from a client without this rule) never brings them in, either way.
+  assert.deepEqual(filterSyncValue('remote-server', { name: 'vm', gcp, statusLines: 2 }), { name: 'vm' });
 });

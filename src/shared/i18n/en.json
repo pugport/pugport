@@ -10641,5 +10641,9 @@
   "远程服务器里的 Google Cloud 云主机用这台电脑上已登录的 gcloud 只读查询开关机状态和预算。这两项只存在这台电脑上，不随账号同步。": "PugPort reads the power state and budget of Google Cloud VMs in your remote servers with this computer's signed-in gcloud, read-only. These two settings stay on this computer and don't sync with your account.",
   "通知时间 {0}": "Alert received {0}",
   "配置目录": "Config folder",
-  "预算 {0}": "Budget {0}"
+  "预算 {0}": "Budget {0}",
+  "只做监控：这台云主机不作为节点使用，PugPort 不会连它。请断开节点。": "Monitor only: this VM isn't used as a node, and PugPort won't connect to it. Disconnect the node.",
+  "只在这台电脑上断开，不会连这台 Google Cloud 云主机；节点留在上面。": "Disconnects on this computer only. PugPort won't connect to this Google Cloud VM, so the node stays on it.",
+  "已在这台电脑上断开。PugPort 没有连这台 Google Cloud 云主机，节点还装在上面：等它开着时，可以在上面运行 pugport node uninstall。": "Disconnected on this computer. PugPort didn't connect to this Google Cloud VM, so the node is still installed on it. While it's running, you can run pugport node uninstall on it.",
+  "读取于 {0}": "Read {0}"
 }

@@ -55,7 +55,7 @@ export const spendArgs = (gcp: RemoteServerGcp & { budgetLogService: string }) =
   `resource.type="cloud_run_revision" AND resource.labels.service_name="${gcp.budgetLogService}" AND ` +
     `(textPayload:"${alertText}" OR jsonPayload.message:"${alertText}")`,
   `--project=${gcp.project}`,
-  '--limit=1',
+  '--limit=5',
   '--order=desc',
   '--freshness=30d',
   `${json}(timestamp,textPayload,jsonPayload.message)`,
@@ -120,26 +120,33 @@ const alertPattern =
   /Budget alert received: name=(.{0,100}?) cost=(\d{1,12}(?:\.\d{1,6})?) ([A-Z]{3}) budget=(\d{1,12}(?:\.\d{1,6})?) ([A-Z]{3})\b/;
 
 /**
- * The newest budget notification in `logging read`: gross spend so far and the budget it counts against, as the
- * log service wrote them. Undefined when the log has none yet.
+ * The newest budget notification in `logging read` (newest first): gross spend so far and the budget it counts
+ * against, from the first row that reads as one. `rows` says whether the log had any line at all, so a line in an
+ * unexpected format does not read as "no notification yet".
  */
-export function parseSpend(stdout: string): RemoteServerBudget['spend'] {
+export function parseSpend(stdout: string): { rows: number; spend?: NonNullable<RemoteServerBudget['spend']> } {
   const rows = JSON.parse(stdout) as unknown;
   if (!Array.isArray(rows)) throw Object.assign(new Error('unexpected log output'), { code: 'GCLOUD_OUTPUT' });
-  const row = rows[0] as { timestamp?: unknown; textPayload?: unknown; jsonPayload?: { message?: unknown } };
-  if (!row) return undefined;
-  const text = typeof row.textPayload === 'string' ? row.textPayload : row.jsonPayload?.message;
-  const match = typeof text === 'string' ? alertPattern.exec(text) : null;
-  const at = typeof row.timestamp === 'string' && Number.isFinite(Date.parse(row.timestamp)) ? row.timestamp : '';
-  if (!match || !at) return undefined;
-  const name = match[1]!.trim();
-  return {
-    ...(name ? { name } : {}),
-    cost: Number(match[2]),
-    currency: match[3]!,
-    budget: Number(match[4]),
-    at: new Date(Date.parse(at)).toISOString(),
-  };
+  for (const value of rows) {
+    const row = value as { timestamp?: unknown; textPayload?: unknown; jsonPayload?: { message?: unknown } } | null;
+    const text = typeof row?.textPayload === 'string' ? row.textPayload : row?.jsonPayload?.message;
+    const match = typeof text === 'string' ? alertPattern.exec(text) : null;
+    const at = typeof row?.timestamp === 'string' ? Date.parse(row.timestamp) : NaN;
+    // Spend and budget in different currencies would make the share meaningless.
+    if (!match || !Number.isFinite(at) || match[3] !== match[5]) continue;
+    const name = match[1]!.trim();
+    return {
+      rows: rows.length,
+      spend: {
+        ...(name ? { name } : {}),
+        cost: Number(match[2]),
+        currency: match[3]!,
+        budget: Number(match[4]),
+        at: new Date(at).toISOString(),
+      },
+    };
+  }
+  return { rows: rows.length };
 }
 
 /** `limactl list --json` prints one object per line (some versions print an array). */

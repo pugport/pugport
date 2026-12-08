@@ -23,6 +23,8 @@ export type DeviceView = {
   pairedAt: string;
   /** Neither the account's access key nor this computer's own SSH alias reaches it. */
   missingSsh?: string;
+  /** Its server is only watched (a Google Cloud VM): PugPort opens no tunnel to it. */
+  monitorOnly?: true;
   tunnel?: { ssh: string; remotePort: number };
   /** How this computer reaches a tunnelled device: the account's tunnel-only key, or its own SSH alias. */
   route?: 'account' | 'ssh';

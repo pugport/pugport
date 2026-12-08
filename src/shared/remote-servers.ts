@@ -62,6 +62,8 @@ export type RemoteServerCloud = {
 
 export type RemoteServerBudget = {
   checkedAt: string;
+  /** When both reads last succeeded; what is shown stays from then while a read fails. */
+  readAt?: string;
   reason?: string;
   /** The account's budgets as `gcloud billing budgets list` last read them. */
   budgets?: { name: string; amount?: number; currency?: string; thresholds: number[] }[];

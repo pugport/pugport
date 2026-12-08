@@ -169,7 +169,7 @@ import { MaintainerAudit } from './maintainer/audit.ts';
 import { FullSuiteRunner } from './maintainer/suite-runner.ts';
 import { maintainerRoutes } from './maintainer/routes.ts';
 import { deviceRoutes } from './devices/routes.ts';
-import { RemoteServerMonitor, remoteServerRoutes } from './remote-servers.ts';
+import { monitorOnlyAliases, RemoteServerMonitor, remoteServerRoutes } from './remote-servers.ts';
 import { cloudTools } from './cloud-monitor.ts';
 import { InstaboxMonitor } from './instabox.ts';
 import { InstaboxSsh } from './instabox-ssh.ts';
@@ -684,6 +684,7 @@ const devices: Devices | undefined =
         isSelf: (device) => localDeviceAccess.isSelf(device),
         sshAvailable: (alias) => localDeviceAccess.sshAvailable(alias),
         beforeSsh: (alias) => instaboxSsh.assertReachable(alias),
+        monitorOnly: monitorOnlyAliases(join(dataDir, 'remote-servers.json')),
         managedKeys: new ManagedKeyFiles(join(secretsDirectory(), 'server-access')),
         ownSsh: ownSsh(),
         reservedNames: () => [

@@ -2643,7 +2643,8 @@ export function ConversationWorkspace({
     if (mentionQuery?.tier !== 3 || conversation?.incognito) return [];
     const query = mentionQuery.query.toLowerCase();
     const servers: (RemoteServerView & { machine?: InstaboxMachineView; machineId?: string; note?: string })[] = [
-      ...(remoteView?.servers ?? []).filter((server) => server.ssh),
+      // A Google Cloud VM is only watched; connecting would start it and keep it on.
+      ...(remoteView?.servers ?? []).filter((server) => server.ssh && !server.gcp),
       ...(remoteView?.instabox?.machines ?? []).map((machine) => ({
         name: machine.name,
         ssh: machine.ssh,

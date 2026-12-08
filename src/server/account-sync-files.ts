@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
-import { stableJson, type SyncValue } from '../shared/account-sync.ts';
+import { localRemoteServerKeys, stableJson, type SyncValue } from '../shared/account-sync.ts';
+import type { RemoteServer } from '../shared/remote-servers.ts';
 import { DeviceStore, deviceSchema, type StoredDevice } from './devices/store.ts';
 import { readRemoteServers, serverSchema } from './remote-servers.ts';
 import { writePrivateConfig } from './private-config.ts';
@@ -11,6 +12,14 @@ type Entry = { kind: 'server-node' | 'remote-server' | 'api-provider'; id: strin
 type Manifest = { account: string; entries: Record<string, string>; serverNames?: string[] };
 const entryKey = (entry: Pick<Entry, 'kind' | 'id'>) => JSON.stringify([entry.kind, entry.id]);
 const hash = (value: unknown) => createHash('sha256').update(stableJson(value)).digest('hex');
+/** A list entry as it syncs: without the fields that stay on this computer (see localRemoteServerKeys). */
+const syncedServer = (server: RemoteServer): SyncValue => {
+  const value: SyncValue = { ...server };
+  for (const key of localRemoteServerKeys) delete value[key];
+  return value;
+};
+const localServerPart = (server: RemoteServer): SyncValue =>
+  Object.fromEntries(localRemoteServerKeys.filter((key) => server[key] !== undefined).map((key) => [key, server[key]]));
 const deviceEntry = (value: StoredDevice): Entry => {
   const id = value.nodeId ?? value.id;
   return { kind: 'server-node', id, value: { ...value, id } };
@@ -34,7 +43,7 @@ export class AccountSyncFiles {
       ...servers.servers.map((value): Entry => ({
         kind: 'remote-server',
         id: local.opaqueId('remote-server', value.name),
-        value,
+        value: syncedServer(value),
       })),
       ...((await this.api?.read()) ?? []).map((entry): Entry => ({ ...entry, kind: 'api-provider' })),
     ];
@@ -223,16 +232,24 @@ export class AccountSyncFiles {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw Error('SYNC_SERVER_FILE_INVALID');
     }
     let current: Entry[];
+    // This computer's own fields per entry, put back on whatever version of the entry the merge keeps.
+    const own = new Map<string, SyncValue>();
+    const written: RemoteServer[] = [];
     try {
       current = (text ? JSON.parse(text.replace(/^\uFEFF/, '')).servers : []).map((value: unknown): Entry => {
         const parsed = serverSchema.parse(value);
-        return { kind: 'remote-server', id: local.opaqueId('remote-server', parsed.name), value: parsed };
+        const id = local.opaqueId('remote-server', parsed.name);
+        own.set(id, localServerPart(parsed));
+        written.push(parsed);
+        return { kind: 'remote-server', id, value: syncedServer(parsed) };
       });
     } catch {
       throw Error('SYNC_SERVER_FILE_INVALID');
     }
-    const servers = merge('remote-server', current).map((entry) => serverSchema.parse(entry.value));
-    if (stableJson(current.map((entry) => entry.value)) !== stableJson(servers))
+    const servers = merge('remote-server', current).map((entry) =>
+      serverSchema.parse({ ...syncedServer(serverSchema.parse(entry.value)), ...own.get(entry.id) }),
+    );
+    if (stableJson(written) !== stableJson(servers))
       await writePrivateConfig(this.serversFile, JSON.stringify({ servers }, null, 2) + '\n', text);
   }
 }
