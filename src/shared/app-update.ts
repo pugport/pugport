@@ -2,7 +2,9 @@ import { GITHUB_REPO_URL } from './identity.ts';
 
 /**
  * Mac one-click update: the release feed and the key its manifests are signed with. The release scripts write the
- * same layout: `<root>/mac/<arch>/latest.json` plus `latest.json.sig`, a base64 Ed25519 signature of the exact bytes.
+ * same layout: `<root>/mac/<arch>/latest.json` plus its base64 Ed25519 signature over the exact bytes, both as
+ * `signatures/<sha256 of latest.json>.sig` (uploaded first, so a manifest never goes live without it) and as
+ * `latest.json.sig` for earlier versions of the app.
  */
 export const MAC_UPDATE_ROOT = 'https://download.pugport.com';
 export const MAC_UPDATE_PUBLIC_KEY = `-----BEGIN PUBLIC KEY-----
@@ -14,8 +16,12 @@ export const MAC_UPDATE_APP_NAME = 'PugPort.app';
 
 export type MacUpdateManifest = { version: string; url: string; sha256: string; size: number; releasedAt: string };
 
-/** Short reasons the update notice can show; the page owns the wording. */
-export type MacUpdateError = 'network' | 'manifest' | 'download' | 'checksum' | 'package' | 'install' | 'not-newer';
+/**
+ * Short reasons the update notice can show; the page owns the wording. `install` also stands for an installer that
+ * failed after the app quit: that version is then offered only as a download link.
+ */
+export type MacUpdateError =
+  'network' | 'manifest' | 'download' | 'checksum' | 'package' | 'install' | 'space' | 'not-newer';
 
 export type MacUpdateStatus = {
   /** False when one-click install is not possible here (not the packaged app, or its folder is read-only). */

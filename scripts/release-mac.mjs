@@ -158,14 +158,32 @@ export function checkRelease({ manifest, signature, archive, version, arch, publ
   return parsed;
 }
 
-/** Upload order matters: the manifest goes last so it never points at an archive that is not there yet. */
-export function uploadPlan({ arch, version, directory }) {
+/**
+ * Where the updater reads the signature of these exact manifest bytes (src/server/platform/mac-update.ts). Named after
+ * the manifest's hash, it can go up before the manifest, so the two always match.
+ */
+export const signatureFile = (manifest) => `signatures/${createHash('sha256').update(manifest).digest('hex')}.sig`;
+
+/**
+ * Upload order matters. The archive goes first, so no manifest points at a missing file. The signature named after
+ * the manifest's hash goes next, so the moment `latest.json` changes, the updater finds its signature: publishing is
+ * the single write of the manifest. `latest.json.sig`, which earlier versions of the app read, still goes just before
+ * the manifest; those versions can see a mismatched pair for the seconds in between and simply check again later.
+ */
+export function uploadPlan({ arch, version, directory, manifest }) {
   const archive = archiveName(version, arch);
+  const signature = { contentType: 'text/plain; charset=utf-8', cacheControl: 'no-cache', path: 'latest.json.sig' };
   return [
-    { file: archive, contentType: 'application/zip', cacheControl: 'public, max-age=31536000, immutable' },
-    { file: 'latest.json.sig', contentType: 'text/plain; charset=utf-8', cacheControl: 'no-cache' },
-    { file: 'latest.json', contentType: 'application/json', cacheControl: 'no-cache' },
-  ].map((entry) => ({ ...entry, path: join(directory, entry.file), key: objectKey(arch, entry.file) }));
+    {
+      role: 'archive',
+      file: archive,
+      contentType: 'application/zip',
+      cacheControl: 'public, max-age=31536000, immutable',
+    },
+    { role: 'signature', file: signatureFile(manifest), ...signature },
+    { role: 'legacy-signature', file: 'latest.json.sig', ...signature },
+    { role: 'manifest', file: 'latest.json', contentType: 'application/json', cacheControl: 'no-cache' },
+  ].map((entry) => ({ ...entry, path: join(directory, entry.path ?? entry.file), key: objectKey(arch, entry.file) }));
 }
 
 export function wranglerPutArgs(entry) {
@@ -194,12 +212,17 @@ export async function uploadRelease({ plan, version, arch, run, download, log = 
     log(`Uploading ${entry.key}`);
     await run(WRANGLER[0], wranglerPutArgs(entry));
   }
-  const [archiveEntry, signatureEntry, manifestEntry] = plan;
-  const manifest = (await download(publicUrl(arch, manifestEntry.file), { keep: true })).bytes;
-  const signature = (await download(publicUrl(arch, signatureEntry.file), { keep: true })).bytes;
-  const archive = await download(publicUrl(arch, archiveEntry.file), { keep: false });
-  if (!manifest?.equals(readFileSync(manifestEntry.path)))
+  const entry = (role) => plan.find((item) => item.role === role);
+  const read = async (role) => (await download(publicUrl(arch, entry(role).file), { keep: true })).bytes;
+  const manifest = await read('manifest');
+  const signature = await read('signature');
+  const legacy = await read('legacy-signature');
+  const archive = await download(publicUrl(arch, entry('archive').file), { keep: false });
+  if (!manifest?.equals(readFileSync(entry('manifest').path)))
     throw new Error('The public latest.json differs from the local one (stale cache or failed upload)');
+  if (entry('signature').key !== objectKey(arch, signatureFile(manifest)))
+    throw new Error('The signature was uploaded under a name that does not match the manifest');
+  if (!legacy?.equals(signature)) throw new Error('The public latest.json.sig differs from the signature copy');
   return checkRelease({ manifest, signature, archive, version, arch, publicKey });
 }
 
@@ -389,11 +412,11 @@ async function main() {
     }
     if (options.tag) sh('git', ['tag', '-a', `v${version}`, '-m', `PugPort ${version}`]);
 
-    // 8. Upload: archive, then signature, then manifest; read back from the public domain.
+    // 8. Upload: archive, then the signatures, then the manifest; read back from the public domain.
     if (options.upload) {
       if (archive.size > MAX_UPLOAD_BYTES) throw new Error('Archive is too large for a Wrangler upload.');
       const checked = await uploadRelease({
-        plan: uploadPlan({ arch, version, directory }),
+        plan: uploadPlan({ arch, version, directory, manifest }),
         version,
         arch,
         run: async (command, args) => sh(command, args),

@@ -40,8 +40,10 @@ and ad-hoc otherwise.
    anything is written.
 6. Writes `release/mac/<arch>/latest.json` (which contains the version, the archive URL, its sha256 and its size) and
    `latest.json.sig`, the Ed25519 detached signature over the exact `latest.json` bytes, and verifies both against the
-   release public key in `src/shared/app-update.ts`. A release uploads the archive, then the signature, then the
-   manifest, and publishes the manifest last.
+   release public key in `src/shared/app-update.ts`. A release uploads the archive, then the signature as
+   `signatures/<sha256 of latest.json>.sig`, then `latest.json.sig`, and publishes the manifest last. The app reads the
+   signature named after the manifest it just read, so the switch to a new release is the single write of
+   `latest.json`; `latest.json.sig` remains for app versions that read only that name.
 
 The signing key comes from `PUGPORT_UPDATE_SIGNING_KEY` or defaults to
 `~/.pugport-release/update-signing-key.pem`; it must be an Ed25519 private key that derives the public key the app
@@ -99,6 +101,14 @@ The installed app reads the release feed at `https://download.pugport.com` (`mac
 signature), verifies the Ed25519 signature over the manifest bytes, then downloads the archive and verifies its sha256,
 and installs only a strictly newer version. The user sees the offered update; installing makes the app quit normally
 (running work asks first) and swap the bundle before it restarts.
+
+A downloaded update that was not installed stays in `<data>/updates/staging` and is checked again with `codesign`
+at the next launch. The download needs about four times the archive size free, and the swap needs the new app's size
+free beside the current one; the app says so instead of quitting when there is not enough room. If the swap fails
+after the app quit, the installer reopens the current app and writes the version to `<data>/updates/install-failed`
+(details in `install.log`). The next launch then offers that version only as a download link; a newer release is
+offered as usual. A failed check is retried after 5 minutes, then 10, 20 and so on, never later than the normal
+interval.
 
 Apple Silicon is the supported Mac update path; no Intel desktop acceptance has been performed. See
 [platform status](PLATFORMS.md) for the current support scope.
