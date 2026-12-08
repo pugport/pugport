@@ -16,6 +16,9 @@ import {
 } from '../src/server/managed-worktrees.ts';
 import type { ManagedWorktree } from '../src/shared/managed-worktrees.ts';
 import { removeTreeOptions } from './helpers/temp-dir.ts';
+import { fixturePresence } from './helpers/presence.ts';
+import { processPresence } from '../src/server/platform/process-presence.ts';
+import { randomUUID } from 'node:crypto';
 
 const run = promisify(execFile);
 async function git(cwd: string, ...args: string[]) {
@@ -666,4 +669,32 @@ test('repository hooks and filters are never executed while snapshotting or mate
   const child = await f.prepare();
   assert.equal(child.state, 'ready');
   await assert.rejects(readFile(marker), /ENOENT/);
+});
+
+test('a workspace lock whose pid now names another process is recovered through its released presence', async (t) => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'pugport-managed-worktrees-')));
+  t.after(() => rm(root, removeTreeOptions));
+  const manager = new ManagedWorktrees(join(root, 'managed'));
+  const lock = join(root, 'managed', 'child', 'operation.lock');
+  const run = () => manager.withLaneLock('child', async () => readFile(lock, 'utf8'));
+  // The lock names this process's presence on Windows, on a second line older readers do not parse.
+  const [owner, presence] = (await run()).split('\n');
+  assert.match(owner!, new RegExp(`^${process.pid}:[0-9a-f-]{36}$`));
+  assert.equal(presence, processPresence());
+  // A crashed owner's lock whose id now answers: this test's own pid stands in for the unrelated process.
+  const crashed = fixturePresence(root);
+  await writeFile(lock, `${process.pid}:${randomUUID()}\n${crashed.file}`);
+  if (process.platform === 'win32') assert.match(await run(), new RegExp(`^${process.pid}:`));
+  else await assert.rejects(run(), /already running/); // ids are handed out in order: the pid check alone
+  // A holder that still runs, and a lock written before presence, keep their locks.
+  // Released before the test ends: removing a folder around a held file retries at every level and can take hours.
+  const live = process.platform === 'win32' ? fixturePresence(root, true) : crashed;
+  try {
+    for (const text of [`${process.pid}:${randomUUID()}\n${live.file}`, `${process.pid}:${randomUUID()}`]) {
+      await writeFile(lock, text);
+      await assert.rejects(run(), /already running/);
+    }
+  } finally {
+    live.release();
+  }
 });

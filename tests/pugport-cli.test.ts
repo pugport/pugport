@@ -1584,6 +1584,37 @@ test('wait exits silently when its parent dies before the next request', async (
   assert.equal(result.stdout + result.stderr, '');
 });
 
+test('wait treats its parent as gone once a background check finds another process under its id', async () => {
+  const { watchParent } = await import('../src/cli/wait.ts');
+  let clock = 0;
+  const checks: Array<(value: boolean | undefined) => void> = [];
+  const alive = watchParent(
+    () => new Promise((resolve) => checks.push(resolve)),
+    () => clock,
+    60_000,
+  );
+  assert.equal(alive(), true);
+  assert.equal(checks.length, 0, 'no start-time query in the first minute');
+  clock = 60_000;
+  assert.equal(alive(), true);
+  assert.equal(alive(), true);
+  assert.equal(checks.length, 1, 'one query at a time, in the background');
+  checks[0]!(false);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(alive(), true);
+  assert.equal(checks.length, 1, 'the next query waits another minute');
+  clock = 120_000;
+  alive();
+  checks[1]!(undefined);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(alive(), true, 'an unknown answer keeps waiting');
+  clock = 180_000;
+  alive();
+  checks[2]!(true);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(alive(), false);
+});
+
 test('wait JSON includes all task fields and marks old attention as seen', async () => {
   const result = await waitFixture(
     async (path) =>

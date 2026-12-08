@@ -1,6 +1,9 @@
 import {
+  closeSync,
+  constants,
   existsSync,
   mkdtempSync,
+  openSync,
   readFileSync,
   readlinkSync,
   readdirSync,
@@ -35,6 +38,11 @@ const testScripts = foundTests ?? resolve('tests');
 const checkout = foundTests && dirname(foundTests);
 let installed = false;
 let temporary;
+// Windows gives a freed process id to the next new process at once, so the root of a run also holds this file open with
+// no sharing (libuv's UV_FS_O_EXLOCK, as process-presence.ts does) until the run exits. Kept inline: this module stays
+// standalone.
+const OWNER = '.owner';
+let heldOwner;
 let swept = false;
 function underTest() {
   if (typeof process === 'undefined') return false;
@@ -68,7 +76,15 @@ function testDirectory() {
     }
     process.env.PUGPORT_TEST_DIRECTORY = temporary;
     const directory = temporary;
+    if (process.platform === 'win32')
+      try {
+        const { O_CREAT, O_EXCL, O_RDWR } = constants;
+        heldOwner = openSync(join(directory, OWNER), O_CREAT | O_EXCL | O_RDWR | 0x10000000);
+      } catch {}
     process.once('exit', () => {
+      try {
+        if (heldOwner !== undefined) closeSync(heldOwner);
+      } catch {}
       try {
         rmSync(directory, { recursive: true, force: true });
       } catch {
@@ -93,18 +109,26 @@ function cleanupTestDirectories() {
     try {
       if (dirname(canonical(directory)) !== canonical(tmpdir())) continue;
       if (Date.now() - statSync(directory).mtimeMs < (owner ? 2 : 24) * 60 * 60 * 1000) continue;
-      if (owner) {
-        try {
-          process.kill(Number(owner[1]), 0);
-          continue;
-        } catch (error) {
-          if (error.code !== 'ESRCH') continue;
-        }
-      }
+      if (owner && !ownerExited(Number(owner[1]), directory)) continue;
       rmSync(directory, { recursive: true, force: true });
     } catch {
       // Another test run or an open Windows handle can win this cleanup race.
     }
+  }
+}
+function ownerExited(pid, directory) {
+  try {
+    process.kill(pid, 0);
+  } catch (error) {
+    if (error.code === 'ESRCH') return true;
+  }
+  if (process.platform !== 'win32') return false;
+  // The id answers, but it may belong to a later process: the run's own file opens only after the run exited.
+  try {
+    closeSync(openSync(join(directory, OWNER), 'r'));
+    return true;
+  } catch {
+    return false;
   }
 }
 function canonical(file, seen = new Set()) {

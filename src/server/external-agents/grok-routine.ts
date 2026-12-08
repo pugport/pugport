@@ -164,7 +164,7 @@ PUGPORT_REPLY_JSON
 \n\`\`\`powershell
 $pugportPort=${port}
 try {
-  $pugportCandidate=(Get-Content -LiteralPath '${endpointFile.replace(/['‘’‚‛]/g, '$&$&')}' -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop).port
+  $pugportCandidate=(Get-Content -LiteralPath '${endpointFile.replace(/['‘’‚‛]/g, '$&$&')}' -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop).port
   if (($pugportCandidate -is [int] -or $pugportCandidate -is [long]) -and $pugportCandidate -ge 1 -and $pugportCandidate -le 65535) { $pugportPort=$pugportCandidate }
 } catch {}
 $b=[Text.Encoding]::UTF8.GetBytes((@{replyId='<replyId>';text=@'

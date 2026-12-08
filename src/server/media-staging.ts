@@ -5,6 +5,7 @@ import path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { pipeline } from 'node:stream/promises';
 import type { Readable, Writable } from 'node:stream';
+import { presenceReleased, processPresence } from './platform/process-presence.ts';
 import { trustedDirectory } from './platform/trusted-path.ts';
 
 const GIB = 1024 ** 3;
@@ -32,6 +33,8 @@ interface Marker {
   format: typeof FORMAT;
   token: string;
   ownerPid: number;
+  /** Windows: the owner's presence file, which shows a reused pid. */
+  ownerPresence?: string;
   cacheRoot: string;
   directory: string;
   dev: string;
@@ -505,12 +508,14 @@ export class LocalMediaStagingCache {
         ) {
           continue;
         }
-        try {
-          process.kill(marker.ownerPid, 0);
-          continue;
-        } catch (error) {
-          if ((error as NodeJS.ErrnoException).code !== 'ESRCH') continue;
-        }
+        // On Windows the id may already belong to another process; a released presence shows the owner exited.
+        if (!presenceReleased(marker.ownerPresence))
+          try {
+            process.kill(marker.ownerPid, 0);
+            continue;
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== 'ESRCH') continue;
+          }
         for (const file of marker.files) {
           if (!(await directoryMatches(directory, marker))) break;
           await removeOwned(directory, file);
@@ -560,6 +565,7 @@ export class LocalMediaStagingCache {
         format: FORMAT,
         token,
         ownerPid: process.pid,
+        ownerPresence: processPresence(),
         cacheRoot: root,
         directory: name,
         dev: String(stats.dev),

@@ -1,7 +1,9 @@
 import * as sessionEndpoint from '../src/server/platform/desktop-endpoint.ts';
 import assert from 'node:assert/strict';
-import { EventEmitter } from 'node:events';
-import { existsSync, readFileSync, rmSync, writeFileSync, statSync, mkdirSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { EventEmitter, once } from 'node:events';
+import { existsSync, readFileSync, rmSync, writeFileSync, statSync, mkdirSync, mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
@@ -20,6 +22,8 @@ import {
 import { appDirs } from '../src/server/platform/dirs.ts';
 import { fetchPortAllowed } from '../src/server/platform/loopback-port.ts';
 import { testDirectory } from '../src/server/platform/under-test.ts';
+import { processPresence } from '../src/server/platform/process-presence.ts';
+import { fixturePresence } from './helpers/presence.ts';
 import { electronModule } from './helpers/electron-harness.ts';
 import { listenForFetch } from './helpers/fetch-port.ts';
 import { nextTurn } from './helpers/ui-harness.ts';
@@ -190,8 +194,13 @@ test('discovery validates ports and owner liveness, contains no secrets and clea
   const first = publishDesktopPort(54321, file);
   assert.equal(readDesktopPort(file), 54321);
   const value = JSON.parse(readFileSync(file, 'utf8'));
-  assert.deepEqual(Object.keys(value).sort(), ['instance', 'pid', 'port']);
+  // On Windows the desktop's presence file shows a reused pid (process-presence.ts).
+  assert.deepEqual(
+    Object.keys(value).sort(),
+    process.platform === 'win32' ? ['instance', 'pid', 'port', 'presence'] : ['instance', 'pid', 'port'],
+  );
   assert.equal(value.pid, process.pid);
+  assert.equal(value.presence, processPresence());
   const second = publishDesktopPort(54322, file);
   first();
   assert.equal(readDesktopPort(file), 54322);
@@ -210,7 +219,62 @@ test('discovery validates ports and owner liveness, contains no secrets and clea
   }
   writeFileSync(file, '{');
   assert.equal(readDesktopPort(file), undefined);
+  // A desktop that crashed while its id now answers: this test's own pid stands in for the unrelated process.
+  const crashed = fixturePresence(testDirectory());
+  writeFileSync(file, JSON.stringify({ port: 54321, pid: process.pid, instance: 'fixture', presence: crashed.file }));
+  assert.equal(readDesktopPort(file), process.platform === 'win32' ? undefined : 54321);
+  rmSync(file);
 });
+
+test(
+  'Windows: endpoint and token files stay ASCII under a non-ASCII profile folder and read back',
+  { skip: process.platform !== 'win32' },
+  async (t) => {
+    // The publishing process's presence lands under this folder (its run folder), as under C:\\Users\\王.
+    const parent = mkdtempSync(join(tmpdir(), 'pugport-王-'));
+    t.after(() => rmSync(parent, removeTreeOptions));
+    const endpoint = join(parent, 'endpoint.json');
+    const token = join(parent, 'session.json');
+    const script = `
+      import { publishDesktopPort, publishSessionToken } from ${JSON.stringify(new URL('../src/server/platform/desktop-endpoint.ts', import.meta.url).href)};
+      publishDesktopPort(54327, ${JSON.stringify(endpoint)});
+      publishSessionToken('synthetic', 54327, ${JSON.stringify(token)});
+      console.log('ready');
+      process.stdin.resume();
+    `;
+    const child = spawn(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', script], {
+      env: { ...process.env, PUGPORT_TEST_DIRECTORY: parent },
+      stdio: ['pipe', 'pipe', 'inherit'],
+      windowsHide: true,
+    });
+    const exited = once(child, 'exit');
+    try {
+      await new Promise<void>((resolve, reject) => {
+        let output = '';
+        child.stdout.on('data', (chunk: Buffer) => {
+          output += chunk;
+          if (output.includes('ready')) resolve();
+        });
+        child.once('error', reject);
+        child.once('exit', () => reject(new Error('the publishing process exited early')));
+      });
+      for (const file of [endpoint, token]) {
+        const bytes = readFileSync(file);
+        assert.ok(
+          bytes.every((byte) => byte < 0x80),
+          `${file} is ASCII, which Windows PowerShell reads alike in every code page`,
+        );
+        assert.match(JSON.parse(bytes.toString('utf8')).presence, /[\\]pugport-王-[^\\]+[\\]child-/);
+      }
+      assert.equal(readDesktopPort(endpoint), 54327);
+      assert.equal(sessionEndpoint.readSessionToken(54327, token), 'synthetic');
+    } finally {
+      // Ended before the folder is removed: its presence file is held inside it.
+      child.kill();
+      await exited;
+    }
+  },
+);
 
 test('Windows discovery lives in the profile folder, which a packaged parent app cannot redirect, and the old place is kept', () => {
   const primary = desktopEndpointFile();
@@ -475,7 +539,13 @@ test('session files validate owner and port and clean up only their own content'
   const second = join(dir, 'second.json');
   const remove = sessionEndpoint.publishSessionToken('synthetic', 4317, first);
   const removeSecond = sessionEndpoint.publishSessionToken('other', 4319, second);
-  assert.deepEqual(JSON.parse(readFileSync(first, 'utf8')), { token: 'synthetic', pid: process.pid, port: 4317 });
+  const presence = processPresence();
+  assert.deepEqual(JSON.parse(readFileSync(first, 'utf8')), {
+    token: 'synthetic',
+    pid: process.pid,
+    port: 4317,
+    ...(presence ? { presence } : {}),
+  });
   if (process.platform !== 'win32') assert.equal(statSync(first).mode & 0o777, 0o600);
   assert.equal(sessionEndpoint.readSessionToken(4317, first), 'synthetic');
   assert.equal(sessionEndpoint.readSessionToken(4319, first), undefined);
@@ -488,6 +558,10 @@ test('session files validate owner and port and clean up only their own content'
     writeFileSync(first, content);
     assert.equal(sessionEndpoint.readSessionToken(4317, first), undefined);
   }
+  // The backend that wrote it crashed and its id now answers (this test's own pid stands in for the other process).
+  const crashed = fixturePresence(dir);
+  writeFileSync(first, JSON.stringify({ token: 'x', pid: process.pid, port: 4317, presence: crashed.file }));
+  assert.equal(sessionEndpoint.readSessionToken(4317, first), process.platform === 'win32' ? undefined : 'x');
   const temporary = `${first}.${process.pid}.tmp`;
   writeFileSync(temporary, 'leftover');
   sessionEndpoint.publishSessionToken('new', 4317, first);
