@@ -22,14 +22,33 @@ test(
     const directory = realpathSync.native(mkdtempSync(join(tmpdir(), 'local-turn-http-'))),
       dataDir = join(directory, '.data'),
       secrets = join(directory, 'synthetic-secrets');
-    const ollama: RuntimeTarget = {
-      ...apiTarget(directory, dataDir, apiPreset('ollama')!, 'api-ollama', 'Ollama'),
+    const ollama = (id: string, apiBaseUrl?: string): RuntimeTarget => ({
+      ...apiTarget(directory, dataDir, apiPreset('ollama')!, id, 'Ollama'),
+      ...(apiBaseUrl ? { apiBaseUrl } : {}),
       enabled: true,
-    };
+    });
     const store = new Store(dataDir);
-    store.setConfig('targets', [ollama]);
+    store.setConfig('targets', [
+      ollama('api-ollama'),
+      ollama('api-ollama-name', 'http://localhost:11434/v1'),
+      ollama('api-ollama-v6', 'http://[::1]:11434/v1'),
+      // A card synced from another computer, pointing at that computer.
+      ollama('api-ollama-lan', 'http://192.168.1.20:11434/v1'),
+    ]);
     store.close();
     mkdirSync(secrets, { recursive: true });
+    // Grok Bot set up through a routine, so a plain-words request selects it (nothing is sent in this test).
+    writeFileSync(
+      join(dataDir, 'external-agents.json'),
+      JSON.stringify({ version: 1, agents: { 'grok-bot': { enabled: true, added: true } } }),
+    );
+    writeFileSync(
+      join(secrets, 'grok-routine.json'),
+      JSON.stringify({
+        url: 'https://api2.cursor.sh/automations/webhook/synthetic-hook',
+        key: 'synthetic-routine-key',
+      }),
+    );
     writeFileSync(
       join(secrets, 'devices.json'),
       JSON.stringify({
@@ -111,26 +130,39 @@ await import(${JSON.stringify(pathToFileURL(join(sourceRoot, 'src/server/main.ts
       return { status: response.status, body: (await response.json()) as any };
     };
     const conversation = (await call('/api/conversations', { title: 'Local turn' })).body as { id: string };
-    const send = (content: string) =>
+    const send = (content: string, runtimeId = 'api-ollama') =>
       call(`/api/conversations/${conversation.id}/messages`, {
         content,
         mode: 'chat',
-        runtimeId: 'api-ollama',
+        runtimeId,
       });
     for (const [content, named] of [
       ['@@Muse 帮我总结这份合同。', 'Muse'],
       ['@@Grok Bot 帮我总结这份合同。', 'Grok Bot'],
       ['@@Studio-Box 跑一下测试。', 'Studio-Box'],
+      ['让 Grok Bot 总结这份合同。', 'Grok Bot'],
     ] as const) {
       const refused = await send(content);
       assert.equal(refused.status, 400, `${content}: ${JSON.stringify(refused.body)}`);
       assert.match(JSON.stringify(refused.body), new RegExp(`这一轮只用本机模型：消息里叫了“${named}”`), content);
     }
+    // An address on this computer, by name or IPv6, is local; one elsewhere is not.
+    for (const card of ['api-ollama-name', 'api-ollama-v6']) {
+      const refused = await send('/搜索 最新的合同模板', card);
+      assert.equal(refused.status, 400, card);
+      assert.match(JSON.stringify(refused.body), /这一轮只用本机模型，不能联网搜索/, card);
+    }
+    const lan = await send('/搜索 最新的合同模板', 'api-ollama-lan');
+    assert.doesNotMatch(JSON.stringify(lan.body), /这一轮只用本机模型/, 'a card at another address is online');
     const state = (await call('/api/state')).body as AppState;
     const messages = (state.conversationMessages ?? []).filter(
       (message: ConversationMessage) => message.conversationId === conversation.id,
     );
-    assert.deepEqual(messages, [], 'nothing was saved, handed over or queued');
+    assert.deepEqual(
+      messages.filter((message) => message.content !== '/搜索 最新的合同模板'),
+      [],
+      'nothing was saved, handed over or queued',
+    );
     assert.equal((state.workflows ?? []).filter((flow) => flow.conversationId === conversation.id).length, 0);
   },
 );

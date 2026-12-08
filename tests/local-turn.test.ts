@@ -515,6 +515,59 @@ test('a later online turn in the same chat is not given the local turns, and its
   }
 });
 
+test('a message once sent to a device, resent with a local pick, leaves the device, members and free relay behind', async (t) => {
+  const f = await fixture(t);
+  const resendInput = (
+    f.workspace as unknown as {
+      resendInput(message: ConversationMessage, workflow: Workflow, selection?: object): MessageInput;
+    }
+  ).resendInput.bind(f.workspace);
+  const message = { id: 'sent', conversationId: f.conversation.id, role: 'user', content: 'Again.', createdAt: '' };
+  const earlier = {
+    input: {
+      ...picked,
+      runtimeId: undefined,
+      allowExecutorFallback: true,
+      deviceId: 'box',
+      deviceFolder: '/srv/project',
+      deviceFiles: ['a.txt'],
+      explicitWrite: true,
+      participants: [{ kind: 'device', id: 'box', name: 'Box' }],
+      freeChain: true,
+    },
+  } as unknown as Workflow;
+  const local = resendInput(message as ConversationMessage, earlier, {
+    runtimeId: 'local',
+    model: 'pugport-omlx/qwen',
+    effort: '',
+  });
+  for (const field of ['deviceId', 'deviceFolder', 'deviceFiles', 'participants', 'freeChain'] as const)
+    assert.equal(local[field], undefined, field);
+  assert.equal(local.runtimeId, 'local');
+  const online = resendInput(message as ConversationMessage, earlier, { runtimeId: 'cloud', model: '', effort: '' });
+  assert.equal(online.deviceId, 'box', 'an online resend keeps what the earlier attempt called');
+  assert.equal(online.freeChain, true);
+});
+
+test('telling local turns apart reads each conversation’s tasks once, also for messages without a task id', async (t) => {
+  const f = await fixture(t);
+  t.mock.method(piAdapter, 'execute', async () => ({ output: 'LOCAL_ANSWER_SYNTHETIC' }));
+  const flow = await f.settled((await f.workspace.send(f.conversation.id, picked)).workflow.id);
+  const asked = f.workspace.store.get<ConversationMessage>('message', flow.userMessageId)!;
+  // A record written before user messages carried their task id.
+  const older = { ...asked, workflowId: undefined };
+  const reads: string[] = [];
+  const prepare = f.workspace.store.db.prepare.bind(f.workspace.store.db);
+  t.mock.method(f.workspace.store.db, 'prepare', (sql: string) => {
+    if (sql.includes("'$.localTurn') IS NOT NULL")) reads.push(sql);
+    return prepare(sql);
+  });
+  const messages = [older, ...f.workspace.store.messages(f.conversation.id)];
+  assert.ok(messages.length >= 3);
+  assert.deepEqual(f.workspace.cloudContext(undefined, messages), []);
+  assert.equal(reads.length, 1, 'one read for the conversation, whatever the number of messages');
+});
+
 test('Hybrid and group chats are not local turns: they choose their models themselves', async (t) => {
   const f = await fixture(t);
   const flow = (await f.workspace.send(f.conversation.id, picked)).workflow;

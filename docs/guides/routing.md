@@ -152,7 +152,8 @@ history copy executors read (`history.jsonl`, `handoff.md`), the project work lo
 queries all leave them out, and that run's record says how many turns were left out.
 
 A resend or an edit-and-resend follows the executor, model and effort the composer holds at that moment, so picking a
-local model and resending keeps the resent turn local.
+local model and resending keeps the resent turn local; a device, members or the free relay the earlier attempt used are
+then left behind.
 
 Every run of such a turn is marked, and PugPort refuses to start one on a card that is not local. Hybrid and group
 chats choose their models themselves and are unchanged.

@@ -335,7 +335,8 @@ export class ConversationActions {
     });
     // Turns kept on a local model stay on one: an unpicked side chat runs on that card, and a side chat the owner
     // put on another card gets the main chat without them.
-    const localCards = new Map(settled.map((row) => [row.id, this.workspace.messageLocalCard(row)]));
+    const local = this.workspace.localTurnLookup();
+    const localCards = new Map(settled.map((row) => [row.id, local({ ...row, conversationId: parentId })]));
     const selection = { ...input.selection };
     const recentLocal = settled
       .map((row) => localCards.get(row.id))

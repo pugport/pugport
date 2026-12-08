@@ -401,8 +401,6 @@ export function parseReviewVerdict(text: string):
  * before picks were strict carry `allowExecutorFallback: true`; their own selection still says what was picked.
  * A card that routing chose stays automatic: a resumed session's card, or the card a lead chose for its part.
  */
-/** Local turns a later online turn was given without, by task: said once in its first run's record. */
-const localTurnsLeftOut = new Map<string, number>();
 /** The composer's executor, model and effort when the owner resends; empty strings mean automatic. */
 export type ResendSelection = { runtimeId?: string; model?: string; effort?: string };
 export function userPicked(
@@ -670,33 +668,42 @@ export class Workspace {
     if (root.input.hybridRoute || root.input.workMode === 'hybrid' || root.input.group) return;
     return userPicked(root) ? this.controller.localCard(root.input.runtimeId, root.input.model) : undefined;
   }
-  /** The local model card a message's turn stayed on; an empty string when that card is gone. */
-  messageLocalCard(message: Pick<ConversationMessage, 'id' | 'workflowId'>): string | undefined {
-    const id =
-      message.workflowId ??
-      (this.store.db
-        .prepare(
-          "SELECT id FROM workspace_records WHERE kind='workflow' AND json_extract(value,'$.userMessageId')=? LIMIT 1",
-        )
-        .get(message.id)?.id as string | undefined);
-    const workflow = id ? this.store.get<Workflow>('workflow', id) : undefined;
-    const card = workflow && (this.localTurn(workflow)?.id ?? workflow.localTurn);
-    return card === undefined ? undefined : (this.controller.localCard(card)?.id ?? '');
-  }
-  private messageOnLocalTurn(message: Pick<ConversationMessage, 'id' | 'workflowId'>): boolean {
-    return this.messageLocalCard(message) !== undefined;
+  /**
+   * The local model card a message's turn stayed on (an empty string when that card is gone), from the marks tasks get
+   * when they are sent. Each conversation's marked tasks are read once per lookup, through the conversation index.
+   */
+  localTurnLookup() {
+    const marks = new Map<string, Map<string, string>>();
+    return (message: Pick<ConversationMessage, 'id' | 'workflowId' | 'conversationId'>): string | undefined => {
+      let cards = marks.get(message.conversationId);
+      if (!cards) {
+        cards = new Map();
+        for (const row of this.store.db
+          .prepare(
+            `SELECT id,json_extract(value,'$.userMessageId') AS asked,json_extract(value,'$.localTurn') AS card
+             FROM workspace_records WHERE kind='workflow' AND owner=? AND json_extract(value,'$.localTurn') IS NOT NULL`,
+          )
+          .all(message.conversationId) as { id: string; asked: string | null; card: string }[]) {
+          cards.set(row.id, row.card);
+          if (row.asked) cards.set(`asked:${row.asked}`, row.card);
+        }
+        marks.set(message.conversationId, cards);
+      }
+      const card = (message.workflowId && cards.get(message.workflowId)) || cards.get(`asked:${message.id}`);
+      return card === undefined ? undefined : (this.controller.localCard(card)?.id ?? '');
+    };
   }
   /**
    * The earlier messages a turn may carry. A turn kept on a local model sees them all; any other turn, or a service
    * outside the computer, gets none of a local turn's messages.
    */
-  cloudContext<T extends Pick<ConversationMessage, 'id' | 'workflowId'>>(
+  cloudContext<T extends Pick<ConversationMessage, 'id' | 'workflowId' | 'conversationId'>>(
     workflow: Workflow | undefined,
     messages: T[],
   ) {
-    return workflow && this.localTurn(workflow)
-      ? messages
-      : messages.filter((message) => !this.messageOnLocalTurn(message));
+    if (workflow && this.localTurn(workflow)) return messages;
+    const local = this.localTurnLookup();
+    return messages.filter((message) => local(message) === undefined);
   }
 
   private notRecorded(conversation: Conversation | undefined, project: Project | undefined): boolean {
@@ -1184,6 +1191,7 @@ export class Workspace {
     this.pinSummaryJob.request();
   }
   private pinSummaryCandidates(): PinSummaryCandidate[] {
+    const local = this.localTurnLookup();
     const rows = this.store.db
       .prepare(
         "SELECT value FROM workspace_records WHERE kind='conversation' AND json_extract(value,'$.pinnedMessages') IS NOT NULL",
@@ -1205,7 +1213,7 @@ export class Workspace {
         if (!message || message.id !== pin.messageId || message.conversationId !== conversation.id) continue;
         if (!message.content.trim()) continue;
         // Summaries come from a helper chat on automatic routing; a turn kept on a local model keeps its own text.
-        if (this.messageOnLocalTurn(message)) continue;
+        if (local(message) !== undefined) continue;
         const question =
           message.role === 'assistant'
             ? this.store
@@ -1307,7 +1315,14 @@ export class Workspace {
   private historySync = new GrokHistorySyncWorker();
   private active = new Map<
     string,
-    { abort: AbortController; done: Promise<void>; pendingStart: boolean; workflow: Workflow }
+    {
+      abort: AbortController;
+      done: Promise<void>;
+      pendingStart: boolean;
+      workflow: Workflow;
+      /** Local turns this online task was given without; said once in its first run's record. */
+      localTurnsLeftOut?: number;
+    }
   >();
   private closing = false;
   private closePromise?: Promise<void>;
@@ -3413,13 +3428,16 @@ ${report.text}`,
       model: selection.model || undefined,
       effort: selection.effort || undefined,
     };
+    // Resent on a local model, it stays here: a device, the members called and the free relay of the earlier
+    // attempt are not carried over.
+    const local = !!now && !!this.controller.localCard(now.runtimeId, now.model);
     return {
       content: resumedInput?.content ?? message.content,
       mode: workflow?.originalIntent?.mode ?? previous?.mode ?? 'auto',
       permissionMode: previous?.permissionMode ?? 'read-only',
       toolApprovalMode: previous?.toolApprovalMode,
       executionPolicy: previous?.executionPolicy ?? 'cli-first',
-      freeChain: previous?.freeChain,
+      freeChain: local ? undefined : previous?.freeChain,
       automaticExecutors: structuredClone(previous?.automaticExecutors),
       automaticExecutorSelection: now ? !now.runtimeId : previous?.automaticExecutorSelection,
       allowExecutorFallback: now
@@ -3439,10 +3457,14 @@ ${report.text}`,
       agentPresetId: previous?.agentPresetId,
       review: previous?.review,
       planFirst: workflow?.planReview === 'approved' ? undefined : previous?.planFirst,
-      deviceId: previous?.deviceId,
-      deviceFolder: previous?.deviceFolder,
-      ...(previous?.deviceId ? { explicitWrite: previous.explicitWrite, deviceFiles: previous.deviceFiles } : {}),
-      participants: structuredClone(previous?.participants),
+      ...(local
+        ? {}
+        : {
+            deviceId: previous?.deviceId,
+            deviceFolder: previous?.deviceFolder,
+            ...(previous?.deviceId ? { explicitWrite: previous.explicitWrite, deviceFiles: previous.deviceFiles } : {}),
+            participants: structuredClone(previous?.participants),
+          }),
       swarm: previous?.swarm,
       uiLocale: previous?.uiLocale,
       untrustedContent: previous?.untrustedContent,
@@ -8225,7 +8247,8 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
     const leftOut = new Set(
       all.filter((message) => !messages.includes(message)).map((message) => message.workflowId ?? message.id),
     ).size;
-    if (leftOut) localTurnsLeftOut.set(workflow.id, leftOut);
+    const entry = this.active?.get(workflow.id);
+    if (entry) entry.localTurnsLeftOut = leftOut || undefined;
     const history = messages
       .map((m) => `${m.role}: ${m.content.slice(-6000)}`)
       .join('\n\n')
@@ -9444,8 +9467,7 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
               this.publish(workflow);
             }
             if (mailbox) this.swarmMailboxPrompt(workflow.id, created.id);
-            const leftOut = localTurnsLeftOut.get(workflow.id);
-            localTurnsLeftOut.delete(workflow.id);
+            const leftOut = this.active?.get(workflow.id)?.localTurnsLeftOut;
             if (!local && leftOut && workflow.runIds.length === 0)
               this.controller.recordRunEvent(created.id, {
                 at: this.now(),
@@ -11833,11 +11855,12 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
         );
       this.assertRunning(signal);
       // History found for a turn that is not local leaves out what turns kept on a local model said.
+      const local = this.localTurnLookup();
       const onLocalTurn = this.localTurn(workflow)
         ? undefined
         : (hit: { messageId: string }) => {
             const found = this.store.get<ConversationMessage>('message', hit.messageId);
-            return !!found && this.messageOnLocalTurn(found);
+            return !!found && local(found) !== undefined;
           };
       retrieved = filterRetrievedMemory(this.store, workflow.conversationId, retrieved, onLocalTurn);
       const evidenceStarted = Date.now();
