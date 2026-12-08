@@ -711,6 +711,8 @@ test('in Hybrid a document stays on this computer: the cloud side gets its path,
     dataBase64: createWord([body]).toString('base64'),
   });
   const { path } = f.workspace.attachments.get(conversation.id, file.id);
+  // What the cloud side is told: the path, or a [[PATH_…]] token where the path names the user (see the picture test).
+  const told = (prompt: string) => /Path on the computer: ("(?:[^"\\]|\\.)*")/.exec(prompt)?.[1];
   const cloud: ExecuteContext[] = [];
   let answer = '';
   t.mock.method(claudeAdapter, 'execute', async (ctx: ExecuteContext) => {
@@ -718,7 +720,7 @@ test('in Hybrid a document stays on this computer: the cloud side gets its path,
     answer = text(
       await f.tool(ctx, 'tools/call', {
         name: 'ask_local',
-        arguments: { task: `Read the document at ${path} and summarise it.` },
+        arguments: { task: `Read the document at ${JSON.parse(told(ctx.input.prompt) ?? '""')} and summarise it.` },
       }),
     );
     return { output: answer };
@@ -738,8 +740,10 @@ test('in Hybrid a document stays on this computer: the cloud side gets its path,
   assert.deepEqual(f.others, []);
   const sent = cloud[0]!.input;
   assert.equal(sent.attachments, undefined);
-  // By its stored name: on Windows the path's backslashes are escaped in the prompt.
-  assert.ok(sent.prompt.includes(basename(path)), 'the cloud side is told where the document is');
+  const where = told(sent.prompt);
+  assert.ok(where, 'the cloud side is told where the document is');
+  const vault = f.controller.hybridSession({ conversationId: conversation.id }).vault;
+  assert.equal(JSON.parse(vault.unmask(where)), path, 'what it is told leads back to the document on this computer');
   assert.ok(!JSON.stringify(sent).includes('fee 1200'), 'the document text is not sent to the cloud side');
   assert.deepEqual(read, [body], 'the local model read the document on this computer');
   assert.match(answer, /fee 1200 a month/);
