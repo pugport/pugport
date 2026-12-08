@@ -7,7 +7,7 @@ import type { ChildProcess, ChildProcessWithoutNullStreams, SpawnOptions } from 
 import { guardLaunchArguments, routeLaunches, spawnSync, type LaunchRouter } from './test-process.ts';
 import { currentHost, type Host } from './host.ts';
 import { createLaunchRelay } from './launcher-relay.ts';
-import { createSpawnLock, releaseSpawnLockOf, useSpawnLock } from './spawn-lock.ts';
+import { createSpawnLock, recordCreationWindow, releaseSpawnLockOf, useSpawnLock } from './spawn-lock.ts';
 
 /**
  * Windows: creating a process holds the calling thread until CreateProcess returns. With real-time virus scanning that
@@ -71,7 +71,7 @@ export type HostMessage =
   | { op: 'disconnect'; id: number };
 export type Captured = string | Uint8Array;
 export type WorkerMessage =
-  | { ev: 'spawn'; id: number; pid: number }
+  | { ev: 'spawn'; id: number; pid: number; created?: readonly [number, number] }
   | { ev: 'error'; id: number; error: LaunchError; exitCode?: number | null; thrown?: boolean }
   | { ev: 'data'; id: number; stream: Output; chunk: Captured }
   | { ev: 'eof'; id: number; stream: Output }
@@ -318,6 +318,7 @@ export class ThreadChildProcess extends EventEmitter {
     switch (message.ev) {
       case 'spawn':
         this.pid = message.pid;
+        if (message.created) recordCreationWindow(this, message.created);
         this.#settle();
         this.emit('spawn');
         return;

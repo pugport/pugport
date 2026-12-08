@@ -33,7 +33,7 @@ test('installed SDK matches the reviewed private mapper version; upgrades requir
   const first = installedMxcSdkVersion();
   assert.equal(installedMxcSdkVersion(), first, 'Package metadata is cached once per helper module');
   assert.equal(await first, reviewedSdkVersion);
-  assert.equal(reviewedSdkVersion, '1.1.0');
+  assert.equal(reviewedSdkVersion, '1.2.0');
 });
 
 test('reviewed private SDK modules still exist', async () => {

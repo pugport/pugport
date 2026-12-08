@@ -3,6 +3,7 @@ export type QuitInspection = {
   queued: number;
   waitingApproval: number;
   scheduled: number;
+  routines?: number;
   incognito?: string[];
 };
 export type QuitState = QuitInspection | 'unknown';
@@ -10,15 +11,17 @@ export type QuitState = QuitInspection | 'unknown';
 export function isQuitInspection(value: unknown): value is QuitInspection {
   if (!value || typeof value !== 'object') return false;
   const record = value as Record<string, unknown>;
-  return ['active', 'queued', 'waitingApproval', 'scheduled'].every(
-    (key) => typeof record[key] === 'number' && Number.isSafeInteger(record[key]) && record[key] >= 0,
+  const count = (value: unknown) => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+  return (
+    ['active', 'queued', 'waitingApproval', 'scheduled'].every((key) => count(record[key])) &&
+    (record.routines === undefined || count(record.routines))
   );
 }
 
 export function needsQuitConfirmation(state: QuitState): boolean {
   return (
     state === 'unknown' ||
-    state.active + state.queued + state.waitingApproval + state.scheduled > 0 ||
+    state.active + state.queued + state.waitingApproval + state.scheduled + (state.routines ?? 0) > 0 ||
     !!state.incognito?.length
   );
 }
@@ -40,6 +43,7 @@ export function quitDescription(state: QuitState): string {
     state.waitingApproval ? `等待审批：${state.waitingApproval}` : '',
     state.queued ? `排队或等待资源：${state.queued}` : '',
     state.scheduled ? `未来预约：${state.scheduled}` : '',
+    state.routines ? `已开启的定时任务：${state.routines}` : '',
   ].filter(Boolean);
   return `${details.join('\n')}\n\n退出将停止当前执行。未开始的任务会保留，应用关闭期间不会运行；已开始的任务下次需检查结果后继续。`;
 }

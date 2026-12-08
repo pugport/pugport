@@ -1,10 +1,21 @@
 import { randomUUID } from 'node:crypto';
 import { isAbsolute } from 'node:path';
 import { z } from 'zod';
-import type { Routine, RoutineInput, RoutineSchedule } from '../shared/scheduled-tasks.ts';
+import {
+  DEFAULT_ROUTINE_LATE_HOURS,
+  ROUTINE_WAIT_HOURS,
+  type Routine,
+  type RoutineInput,
+  type RoutineRun,
+  type RoutineSchedule,
+} from '../shared/scheduled-tasks.ts';
+import { inboxText } from '../shared/inbox.ts';
 import type { Conversation, MessageInput, Project, Workflow } from '../shared/types.ts';
+import { fill } from './inbox.ts';
 import type { Workspace } from './workspace.ts';
 import { isUnstartedQueueItem } from './task-queue.ts';
+
+const hour = 3_600_000;
 
 const time = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/);
 const optionalText = z.string().trim().max(1000).optional();
@@ -23,6 +34,7 @@ export const routineSchema = z
     executor: optionalText,
     model: optionalText,
     effort: optionalText,
+    lateLimitHours: z.number().int().min(1).max(168).optional(),
   })
   .strict()
   .superRefine((value, ctx) => {
@@ -53,6 +65,23 @@ export function nextRunAt(schedule: RoutineSchedule, after: Date, anchor?: strin
   throw new Error('无法计算下次运行时间。');
 }
 
+/** The latest scheduled time at or before now, counting from a due time that was missed. */
+function latestSlot(schedule: RoutineSchedule, due: number, now: number): number {
+  if (schedule.type === 'interval') {
+    const period = schedule.hours * hour;
+    return due + Math.floor((now - due) / period) * period;
+  }
+  let slot = due;
+  // Every calendar schedule repeats within a week, so the last eight days hold the latest time.
+  for (
+    let next = Date.parse(nextRunAt(schedule, new Date(Math.max(due, now - 8 * 24 * hour))));
+    next <= now;
+    next = Date.parse(nextRunAt(schedule, new Date(next)))
+  )
+    slot = next;
+  return slot;
+}
+
 const active = new Set([
   'starting',
   'queued',
@@ -62,6 +91,27 @@ const active = new Set([
   'waiting-approval',
   'waiting-confirmation',
 ]);
+/** Waiting for a person or for the machine. Only some of these may be ended: see endable(). */
+const waiting = new Set(['queued', 'waiting-resource', 'waiting-approval', 'waiting-confirmation']);
+const forOwner = new Set(['waiting-approval', 'waiting-confirmation']);
+const waitReasons: Record<string, string> = {
+  queued: '一直没轮到它开始，已取消；下次按时运行。',
+  'waiting-resource': '一直等不到空闲的资源，已取消；下次按时运行。',
+  'waiting-approval': '一直没人批准，已取消；下次按时运行。',
+  'waiting-confirmation': '一直没人确认，已取消；下次按时运行。',
+};
+const outcomeTitles: Partial<Record<RoutineRun['status'], string>> = {
+  failed: inboxText.routineFailedTitle,
+  interrupted: inboxText.routineInterruptedTitle,
+  blocked: inboxText.routineBlockedTitle,
+};
+/** Inbox keys: a run's outcome, a run waiting for the owner, and skipped times. */
+const noticeKeys = (id: string) => ({ outcome: id, waiting: `${id}:waiting`, skipped: `${id}:skipped` });
+/** The run the routine is on. A skipped time started nothing. */
+function current(routine: Routine): RoutineRun | undefined {
+  for (let index = routine.history.length - 1; index >= 0; index--)
+    if (routine.history[index].status !== 'skipped') return routine.history[index];
+}
 type RoutineWorkspace = Pick<
   Workspace,
   'store' | 'controller' | 'createProject' | 'createConversation' | 'createGeneralConversation' | 'send' | 'cancel'
@@ -70,11 +120,14 @@ type RoutineWorkspace = Pick<
 export class ScheduledTasks {
   private launching = new Map<string, Promise<Routine>>();
   private cancelled = new Set<string>();
+  /** Stop asked during dispatch: unlike pause or delete, it also ends a run that already started. */
+  private stopped = new Set<string>();
   private timer?: ReturnType<typeof setInterval>;
   private closed = false;
   constructor(
     private workspace: RoutineWorkspace,
     private now = () => new Date(),
+    private zone = () => Intl.DateTimeFormat().resolvedOptions().timeZone,
   ) {}
 
   backgroundTick?: () => Promise<void>;
@@ -104,30 +157,96 @@ export class ScheduledTasks {
   }
   private refresh(routine: Routine) {
     if (this.launching.has(routine.id)) return routine;
-    let changed = false;
-    const run = routine.history.at(-1);
-    if (run && active.has(run.status)) {
-      const workflow = run.workflowId
-        ? this.workspace.store.get<Workflow>('workflow', run.workflowId)
-        : run.conversationId
-          ? this.workspace.store
-              .workflows(run.conversationId)
-              .filter((workflow) => workflow.createdAt >= run.at)
-              .sort((a, b) => a.createdAt.localeCompare(b.createdAt))[0]
-          : undefined;
-      if (workflow) {
-        const reason = workflow.error || workflow.scheduling?.reason;
-        if (run.status !== workflow.status || run.reason !== reason || run.workflowId !== workflow.id) {
-          Object.assign(run, { workflowId: workflow.id, status: workflow.status, reason });
-          changed = true;
-        }
-      } else {
-        run.status = 'interrupted';
-        changed = true;
-      }
-    }
-    if (changed) this.save(routine);
+    const run = current(routine);
+    if (!run || !active.has(run.status)) return routine;
+    const before = run.status;
+    const workflow = run.workflowId
+      ? this.workspace.store.get<Workflow>('workflow', run.workflowId)
+      : run.conversationId
+        ? this.workspace.store
+            .workflows(run.conversationId)
+            .filter((workflow) => workflow.createdAt >= run.at)
+            .sort((a, b) => a.createdAt.localeCompare(b.createdAt))[0]
+        : undefined;
+    if (workflow) {
+      const status = workflow.status;
+      // A wait begins on entering it from work, or on asking the owner; queued then waiting for resources is one wait.
+      const begins = status !== run.status && (!waiting.has(run.status) || forOwner.has(status));
+      const update: Partial<RoutineRun> = {
+        workflowId: workflow.id,
+        status,
+        reason: workflow.error || workflow.scheduling?.reason,
+        ...this.ranOn(workflow),
+        waitingSince: !waiting.has(status)
+          ? undefined
+          : begins || !run.waitingSince
+            ? this.now().toISOString()
+            : run.waitingSince,
+      };
+      if (Object.entries(update).every(([key, value]) => run[key as keyof RoutineRun] === value)) return routine;
+      Object.assign(run, update);
+    } else run.status = 'interrupted';
+    this.save(routine);
+    if (run.status !== before) this.report(routine, run);
     return routine;
+  }
+  /** What actually ran: the last step's executor and model, which failover may have changed. */
+  private ranOn(workflow: Workflow): Pick<RoutineRun, 'executor' | 'model'> {
+    for (const id of [...(workflow.runIds ?? [])].reverse()) {
+      const run = this.workspace.controller.run(id);
+      if (run?.stepId && run.route.runtimeId && !run.visualAssistant)
+        return { executor: run.route.runtimeId, model: run.route.model || undefined };
+    }
+    return {};
+  }
+  /** Inbox notices for a routine: its latest outcome, a run waiting for the owner, and skipped times. */
+  private report(routine: Routine, run: RoutineRun, timedOut = false) {
+    const inbox = this.workspace.controller.inbox;
+    const keys = noticeKeys(routine.id);
+    if (run.status === 'skipped') {
+      inbox.raise({
+        kind: 'routine',
+        key: keys.skipped,
+        severity: 'warning',
+        title: fill(inboxText.routineSkippedTitle, routine.name),
+        body: run.reason,
+        action: { kind: 'open-routines' },
+      });
+      return;
+    }
+    if (run.status === 'waiting-approval' || run.status === 'waiting-confirmation') {
+      inbox.raise({
+        kind: 'routine',
+        key: keys.waiting,
+        severity: 'action',
+        title: fill(inboxText.routineWaitingTitle, routine.name),
+        body: fill(inboxText.routineWaitingBody, String(ROUTINE_WAIT_HOURS)),
+        action: { kind: 'open-routines' },
+      });
+      return;
+    }
+    inbox.resolve('routine', keys.waiting);
+    // However the current run ended, its outcome supersedes the times skipped meanwhile.
+    if (!active.has(run.status)) inbox.resolve('routine', keys.skipped);
+    if (run.status === 'completed') return inbox.resolve('routine', keys.outcome);
+    const title = timedOut ? inboxText.routineTimedOutTitle : outcomeTitles[run.status];
+    if (!title) return;
+    inbox.raise({
+      kind: 'routine',
+      key: keys.outcome,
+      severity: 'warning',
+      title: fill(title, routine.name),
+      body:
+        [run.reason, run.status === 'interrupted' ? inboxText.routineInterruptedBody : undefined]
+          .filter(Boolean)
+          .join('\n\n') || undefined,
+      action: { kind: 'open-routines' },
+    });
+  }
+  /** Sets the next run from the schedule, in the time zone it is computed in. */
+  private plan(routine: Routine, after: Date, anchor?: string) {
+    routine.nextRunAt = nextRunAt(routine.schedule, after, anchor);
+    routine.timeZone = this.zone();
   }
   create(input: RoutineInput) {
     const value = routineSchema.parse(input);
@@ -138,6 +257,7 @@ export class ScheduledTasks {
       enabled: false,
       createdAt: now.toISOString(),
       nextRunAt: nextRunAt(value.schedule, now),
+      timeZone: this.zone(),
       history: [],
     });
   }
@@ -154,25 +274,45 @@ export class ScheduledTasks {
       executor: value.executor,
       model: value.model,
       effort: value.effort,
+      lateLimitHours: value.lateLimitHours,
       nextRunAt: changed ? nextRunAt(value.schedule, this.now()) : routine.nextRunAt,
+      timeZone: changed ? this.zone() : routine.timeZone,
     });
   }
   setEnabled(id: string, enabled: boolean) {
     const routine = this.get(id);
     // Time deliberately paused is not a missed run.
-    if (enabled && !routine.enabled) routine.nextRunAt = nextRunAt(routine.schedule, this.now());
+    if (enabled && !routine.enabled) this.plan(routine, this.now());
     routine.enabled = enabled;
     if (enabled) this.cancelled.delete(id);
     if (!enabled) this.cancelPending(routine);
     return this.save(routine);
   }
   remove(id: string) {
-    this.cancelPending(this.get(id));
+    const routine = this.get(id);
+    this.cancelPending(routine);
+    // With the routine gone nothing would end a wait for an approval nobody gives; a run that executes still finishes.
+    const run = current(routine);
+    if (run && forOwner.has(run.status))
+      try {
+        this.workspace.cancel(run.workflowId);
+      } catch {
+        /* It has moved on; it finishes like any started run. */
+      }
     this.workspace.store.db.prepare("DELETE FROM workspace_records WHERE kind='routine' AND id=?").run(id);
+    for (const key of Object.values(noticeKeys(id))) this.workspace.controller.inbox.resolve('routine', key);
+  }
+  /** Stops the routine's current run, started or not. The next run still starts on time. */
+  stop(id: string) {
+    const routine = this.get(id);
+    const run = current(routine);
+    if (this.launching.has(id)) this.stopped.add(id);
+    else if (run?.workflowId && active.has(run.status)) this.workspace.cancel(run.workflowId);
+    return this.get(id);
   }
   private cancelPending(routine: Routine) {
     if (this.launching.has(routine.id)) this.cancelled.add(routine.id);
-    const run = routine.history.at(-1);
+    const run = current(routine);
     const workflow = run?.workflowId ? this.workspace.store.get<Workflow>('workflow', run.workflowId) : undefined;
     if (workflow && isUnstartedQueueItem(workflow)) {
       this.workspace.cancel(workflow.id);
@@ -181,30 +321,92 @@ export class ScheduledTasks {
   }
   async tick() {
     if (this.closed) return;
+    // The digest runs beside the routines: a delivery that never returns must not hold them up.
+    const digest = Promise.resolve()
+      .then(() => this.backgroundTick?.())
+      .catch((error) => console.error('Scheduled digest:', error));
     try {
-      await this.backgroundTick?.();
-    } catch (error) {
-      console.error('Scheduled digest:', error);
-    }
-    for (const item of this.workspace.store.list<Routine>('routine', undefined, 10000)) {
-      if (this.closed) return;
-      const stored = this.workspace.store.get<Routine>('routine', item.id);
-      if (!stored) continue;
-      const routine = this.refresh(stored);
-      const now = this.now();
-      const period = routine.schedule.type === 'interval' ? routine.schedule.hours * 3600000 : 8 * 86400000;
-      if (Date.parse(routine.nextRunAt) - now.getTime() > period) {
-        routine.nextRunAt = nextRunAt(routine.schedule, now);
-        this.save(routine);
+      for (const item of this.workspace.store.list<Routine>('routine', undefined, 10000)) {
+        if (this.closed) return;
+        const stored = this.workspace.store.get<Routine>('routine', item.id);
+        if (stored) await this.due(this.refresh(stored));
       }
-      if (routine.enabled && Date.parse(routine.nextRunAt) <= this.now().getTime()) {
-        try {
-          await this.run(routine);
-        } catch {
-          /* Failure is retained in history; other routines still run. */
-        }
-      }
+    } finally {
+      await digest;
     }
+  }
+  private async due(routine: Routine) {
+    const now = this.now();
+    this.followZone(routine, now);
+    const period = routine.schedule.type === 'interval' ? routine.schedule.hours * hour : 8 * 24 * hour;
+    if (Date.parse(routine.nextRunAt) - now.getTime() > period) {
+      this.plan(routine, now);
+      this.save(routine);
+    }
+    const dueAt = Date.parse(routine.nextRunAt);
+    const isDue = routine.enabled && dueAt <= now.getTime();
+    const last = current(routine);
+    // Nobody is there to approve an unattended run: a waiting run ends when the next one is due, or after a while.
+    if (
+      last &&
+      waiting.has(last.status) &&
+      !this.launching.has(routine.id) &&
+      (isDue || now.getTime() - Date.parse(last.waitingSince ?? last.at) >= ROUTINE_WAIT_HOURS * hour) &&
+      this.endable(last)
+    )
+      this.endWait(routine, last);
+    if (!isDue || this.launching.has(routine.id)) return;
+    const slot = latestSlot(routine.schedule, dueAt, now.getTime());
+    const limit = routine.lateLimitHours ?? DEFAULT_ROUTINE_LATE_HOURS;
+    if (now.getTime() - slot > limit * hour)
+      return this.skip(routine, slot, `应用没在运行或电脑在睡眠，这次晚了超过 ${limit} 小时，已跳过；下次按时运行。`);
+    if (last && active.has(last.status)) return this.skip(routine, slot, '上一次运行还没结束，这次跳过。');
+    try {
+      await this.run(routine);
+    } catch {
+      /* Failure is retained in history; other routines still run. */
+    }
+  }
+  /** A calendar time follows the computer's time zone: a run planned in the old zone moves to the new one. */
+  private followZone(routine: Routine, now: Date) {
+    const zone = this.zone();
+    if (routine.timeZone === zone) return;
+    if (routine.timeZone && routine.schedule.type !== 'interval' && Date.parse(routine.nextRunAt) > now.getTime())
+      routine.nextRunAt = nextRunAt(routine.schedule, now);
+    routine.timeZone = zone;
+    this.save(routine);
+  }
+  /**
+   * A run that waits for the absent owner, or that has not started. A started run that waits to retry (a rate or
+   * resource limit) has work in progress and resumes by itself: it is left alone and the due time is skipped.
+   */
+  private endable(run: RoutineRun) {
+    if (forOwner.has(run.status)) return true;
+    const workflow = run.workflowId ? this.workspace.store.get<Workflow>('workflow', run.workflowId) : undefined;
+    return !!workflow && isUnstartedQueueItem(workflow);
+  }
+  /** Ends a run that is still waiting. One that cannot be cancelled stays, and later times are skipped. */
+  private endWait(routine: Routine, run: RoutineRun) {
+    try {
+      this.workspace.cancel(run.workflowId);
+    } catch {
+      return;
+    }
+    Object.assign(run, { status: 'cancelled', reason: waitReasons[run.status], waitingSince: undefined });
+    this.save(routine);
+    this.report(routine, run, true);
+  }
+  /** Records a scheduled time that did not run. Repeats of the same reason replace each other. */
+  private skip(routine: Routine, slot: number, reason: string) {
+    const run: RoutineRun = { at: new Date(slot).toISOString(), workflowId: '', status: 'skipped', reason };
+    const last = routine.history.at(-1);
+    this.plan(routine, this.now(), routine.nextRunAt);
+    routine.history = [
+      ...(last?.status === 'skipped' && last.reason === reason ? routine.history.slice(0, -1) : routine.history),
+      run,
+    ].slice(-50);
+    this.save(routine);
+    this.report(routine, run);
   }
   runNow(id: string): Promise<Routine> {
     if (this.closed) return Promise.reject(new Error('应用正在关闭。'));
@@ -212,13 +414,12 @@ export class ScheduledTasks {
   }
   private run(routine: Routine): Promise<Routine> {
     const id = routine.id;
-    const pending = this.launching.get(id);
-    if (pending) return Promise.reject(new Error('上一次运行还没结束'));
-    if (active.has(routine.history.at(-1)?.status ?? '')) return Promise.reject(new Error('上一次运行还没结束'));
+    if (this.launching.has(id) || active.has(current(routine)?.status ?? ''))
+      return Promise.reject(new Error('上一次运行还没结束'));
     // Reserve before the first await and before dispatch. Restart cannot replay the missed window.
     const now = this.now();
     routine.lastRunAt = now.toISOString();
-    routine.nextRunAt = nextRunAt(routine.schedule, now, routine.nextRunAt);
+    this.plan(routine, now, routine.nextRunAt);
     routine.history = [
       ...routine.history,
       { at: now.toISOString(), workflowId: '', status: 'starting' as const },
@@ -227,11 +428,13 @@ export class ScheduledTasks {
     const promise = this.launch(routine).finally(() => {
       this.launching.delete(id);
       this.cancelled.delete(id);
+      this.stopped.delete(id);
     });
     this.launching.set(id, promise);
     return promise;
   }
   private async launch(routine: Routine) {
+    const halted = () => this.cancelled.has(routine.id) || this.stopped.has(routine.id);
     const at = routine.lastRunAt!;
     const record = routine.history.at(-1)!;
     const persist = () => {
@@ -272,7 +475,7 @@ export class ScheduledTasks {
         return persist();
       }
       if (project?.removedAt) throw new Error('项目已从列表移除');
-      if (this.cancelled.has(routine.id)) {
+      if (halted()) {
         record.status = 'cancelled';
         return persist();
       }
@@ -280,8 +483,9 @@ export class ScheduledTasks {
         routine.lastConversationDate === day && routine.lastConversationId
           ? this.workspace.store.get<Conversation>('conversation', routine.lastConversationId)
           : undefined;
+      // A chat switched to another mode (Hybrid, group, …) would run the routine on that mode's terms.
       const conversation =
-        previous && !previous.deletedAt && previous.projectId === project?.id
+        previous && !previous.deletedAt && !previous.workMode && previous.projectId === project?.id
           ? previous
           : project
             ? this.workspace.createConversation(project.id, title)
@@ -291,7 +495,7 @@ export class ScheduledTasks {
       routine.lastConversationDate = day;
       record.conversationId = conversation.id;
       persist();
-      if (this.cancelled.has(routine.id)) {
+      if (halted()) {
         record.status = 'cancelled';
         return persist();
       }
@@ -304,17 +508,33 @@ export class ScheduledTasks {
         runtimeId: routine.executor || undefined,
         model: routine.model || undefined,
         effort: routine.effort || undefined,
+        routineId: routine.id,
         queue: true,
       };
       const { workflow } = await this.workspace.send(conversation.id, input, undefined, undefined, {
         unattended: true,
       });
-      Object.assign(record, { workflowId: workflow.id, status: workflow.status, reason: workflow.scheduling?.reason });
-      if (this.cancelled.has(routine.id)) this.cancelPending(routine);
+      Object.assign(record, {
+        workflowId: workflow.id,
+        status: workflow.status,
+        reason: workflow.scheduling?.reason,
+        ...(waiting.has(workflow.status) ? { waitingSince: this.now().toISOString() } : {}),
+      });
+      if (this.stopped.has(routine.id)) {
+        try {
+          this.workspace.cancel(workflow.id);
+          record.status = 'cancelled';
+        } catch {
+          /* It has ended already; the next refresh records how. */
+        }
+      } else if (this.cancelled.has(routine.id)) this.cancelPending(routine);
     } catch (error) {
       record.status = 'failed';
       record.reason = error instanceof Error ? error.message : '请求失败';
     }
-    return persist();
+    const saved = persist();
+    // A routine deleted meanwhile has no page to point to, and its notices were resolved with it.
+    if (record.status === 'failed' && this.workspace.store.get('routine', routine.id)) this.report(saved, record);
+    return saved;
   }
 }
