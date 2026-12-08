@@ -329,6 +329,19 @@ test('an executor picked for a waiting task keeps it: a failure there does not m
   assert.equal(f.workspace.searchAnswerSelection(f.conversation.id).allowExecutorFallback, true);
 });
 
+test('a saved search is answered with failover when the last task ran on a card that routing chose', async (t) => {
+  const f = await fixture(t);
+  // A continued automatic task carries the card it ran on, but routing chose it.
+  const sent = await f.workspace.send(f.conversation.id, {
+    ...base,
+    automaticExecutorSelection: true,
+    allowExecutorFallback: true,
+  });
+  await f.workspace.tickQueue();
+  await until(() => f.flow(sent.workflow.id).status === 'completed', 'task finished');
+  assert.equal(f.workspace.searchAnswerSelection(f.conversation.id).allowExecutorFallback, true);
+});
+
 test('resending a message saved before picks were strict keeps the executor it was sent to', async (t) => {
   const f = await fixture(t);
   f.behavior(async () => ({ output: 'Synthetic finished.' }));
@@ -340,4 +353,72 @@ test('resending a message saved before picks were strict keeps the executor it w
   const resent = f.flow(again.workflow.id);
   assert.equal(resent.input.runtimeId, 'selection-grok');
   assert.equal(resent.input.allowExecutorFallback, false);
+  await f.workspace.tickQueue();
+  await until(() => f.flow(again.workflow.id).status === 'completed', 'resend finished');
+  // A model picked on its own, without a card, was a pick as well.
+  const modelOnly = await f.workspace.send(f.conversation.id, {
+    ...base,
+    runtimeId: undefined,
+    provider: undefined,
+    allowExecutorFallback: true,
+  });
+  await f.workspace.tickQueue();
+  await until(() => f.flow(modelOnly.workflow.id).status === 'completed', 'model-only send finished');
+  const repeated = f.flow((await f.workspace.resendMessage(f.conversation.id, modelOnly.message.id)).workflow.id);
+  assert.equal(repeated.input.model, 'grok-4');
+  assert.equal(repeated.input.allowExecutorFallback, false);
+});
+
+test('a card picked while an automatic task runs holds from then on: its failure does not move the task', async (t) => {
+  const f = await fixture(t);
+  f.behavior(async (context) => {
+    if (f.calls.length > 1) {
+      if (context.target.provider === 'codex') throw new Error('runtime-network-error');
+      return { output: 'Must not take over.' };
+    }
+    context.emit({ at: new Date().toISOString(), type: 'text', text: 'Observed partial answer.' });
+    return new Promise((resolve) => {
+      context.signal.addEventListener(
+        'abort',
+        () => resolve({ output: 'Observed partial answer.', nativeSessionId: 'old-session' }),
+        { once: true },
+      );
+    });
+  });
+  const automatic = { runtimeId: undefined, provider: undefined, model: undefined, effort: undefined };
+  const sent = await f.workspace.send(f.conversation.id, { ...base, ...automatic, allowExecutorFallback: true });
+  await f.workspace.tickQueue();
+  await until(() => f.calls.length === 1, 'automatic executor started');
+  const picked = { runtimeId: 'selection-codex', provider: 'codex' as const, model: 'gpt-6-sol', effort: 'high' };
+  assert.equal((await f.workspace.selectExecutor(f.conversation.id, picked)).state, 'switching');
+  await until(() => !f.controller.active.size, 'automatic executor stopped');
+  await f.workspace.tickQueue();
+  await until(() => ['completed', 'blocked', 'failed'].includes(f.flow(sent.workflow.id).status), 'task settled');
+  assert.notEqual(f.flow(sent.workflow.id).status, 'completed');
+  const after = f.calls.slice(1);
+  assert.ok(after.length >= 1);
+  assert.ok(
+    after.every((call) => call.target.id === 'selection-codex' && call.route.model === 'gpt-6-sol'),
+    after.map((call) => call.target.id).join(),
+  );
+});
+
+test('continuing an automatic task right after it ends keeps its card while that card settles its quota', async (t) => {
+  const f = await fixture(t);
+  // The quota reading after the run is held, as on a slow machine, so the card is still settling that run.
+  let release = () => {};
+  const reading = new Promise<void>((resolve) => (release = resolve));
+  t.mock.method(f.controller, 'refresh', () => reading);
+  t.after(() => release());
+  f.behavior(async () => ({ output: 'Synthetic finished.', nativeSessionId: 'synthetic-session' }));
+  const automatic = { runtimeId: undefined, provider: undefined, model: undefined, effort: undefined };
+  const sent = await f.workspace.send(f.conversation.id, { ...base, ...automatic, allowExecutorFallback: true });
+  await f.workspace.tickQueue();
+  await until(() => f.flow(sent.workflow.id).status === 'completed', 'first turn finished');
+  const ranOn = f.calls[0]!.target.id;
+  assert.ok(f.controller['routeCapacity']().settlingPools.size > 0, 'the card is still settling');
+  const next = await f.workspace.continue(sent.workflow.id, 'Go on.');
+  assert.equal(next.workflow.input.runtimeId, ranOn);
+  assert.equal(next.workflow.replyRouting, 'auto');
+  release();
 });

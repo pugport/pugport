@@ -4,7 +4,13 @@
  */
 import { type PugPortClient } from './client.ts';
 import { pugFace } from './pug-logo.ts';
-import { askCallerContext, askRequest, localModelNotice, localModelTimeoutMs, localServerStarting } from './routing.ts';
+import {
+  askCallerContext,
+  askRequest,
+  localModelNotice,
+  localModelTimeoutMs,
+  withLocalServerStart,
+} from './routing.ts';
 import type { LocalModelPick } from '../server/platform/local-models.ts';
 import { probeCaller } from '../mcp/caller-probe.ts';
 import type { Theme } from './theme.ts';
@@ -116,11 +122,9 @@ export async function runAsk(
           callerContext,
         }),
       ];
-  const starting = command.local ? await localServerStarting(client) : undefined;
-  if (starting) show(starting);
   // No taskId: handed to a device or outside agent, or queued.
-  const created = await client
-    .post<{
+  const create = () =>
+    client.post<{
       taskId?: string;
       conversationId?: string;
       title?: string;
@@ -128,8 +132,8 @@ export async function runAsk(
       queued?: boolean;
       handedTo?: string;
       local?: LocalModelPick;
-    }>(url, body, { timeoutMs: command.local ? localModelTimeoutMs : 60_000 })
-    .finally(clear);
+    }>(url, body, { timeoutMs: command.local ? localModelTimeoutMs : 60_000 });
+  const created = await (command.local ? withLocalServerStart(client, show, create) : create()).finally(clear);
   const notice = created.local && localModelNotice(created.local);
   if (notice) stderr.write(`${notice}\n`);
   const conversationId = created.conversationId ?? command.resumeId;

@@ -5,6 +5,7 @@
  * rules the app gains later then apply to the terminal without changes here; a terminal rules option would also
  * be added here.
  */
+import { setTimeout as sleep } from 'node:timers/promises';
 import { inferCaller, type CallerContext, type CallerProbeInput } from '../shared/caller-signals.ts';
 import type { MessageInput } from '../shared/types.ts';
 import type { LocalModelPick } from '../server/platform/local-models.ts';
@@ -63,6 +64,36 @@ export const localModelTimeoutMs = 180_000;
 export async function localServerStarting(client: Pick<PugPortClient, 'get'>): Promise<string | undefined> {
   const status = await client.get<{ starting?: string }>('/api/external/local-model').catch(() => undefined);
   return status?.starting;
+}
+
+/**
+ * `--local`: sends `request`, which waits while PugPort starts the local model server, and shows PugPort's line about
+ * that start, then each new one while it waits (the server is up and loading its model).
+ */
+export async function withLocalServerStart<T>(
+  client: Pick<PugPortClient, 'get'>,
+  show: (line: string) => void,
+  request: () => Promise<T>,
+  everyMs = 2000,
+): Promise<T> {
+  let shown = await localServerStarting(client);
+  if (!shown) return request();
+  show(shown);
+  const done = new AbortController();
+  const pending = request();
+  void (async () => {
+    while (!done.signal.aborted) {
+      await sleep(everyMs, undefined, { signal: done.signal }).catch(() => undefined);
+      if (done.signal.aborted) return;
+      const line = await localServerStarting(client);
+      if (!done.signal.aborted && line && line !== shown) show((shown = line));
+    }
+  })();
+  try {
+    return await pending;
+  } finally {
+    done.abort();
+  }
 }
 
 /** `POST /api/external/tasks` for `pugport ask`; PugPort routes it like any other task from outside. */

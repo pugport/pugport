@@ -205,6 +205,12 @@ test('a Grok CLI that reports image input in its handshake can be sent images, a
   // An answer from a handshake that did not finish, or a version that cannot be read, is not trusted.
   const stalled = adapter('hang', false, imageReady, '1.0.106');
   assert.equal((await stalled.instance.discover(target)).capabilities.imageInput, false);
+  // A card whose last finished handshake answered keeps that answer through a handshake that did not finish.
+  const stalledUpgrade = adapter('hang', false, imageReady, '1.0.107');
+  const kept = await stalledUpgrade.instance.discover(target, {
+    grokHandshake: { lastPassedVersion: '1.0.106', lastPassedImage: true },
+  });
+  assert.equal(kept.capabilities.imageInput, true);
   const unreadable = adapter('ok', false, {}, 'unknown');
   const unknown = await unreadable.instance.discover(target, { grokHandshake: { lastPassedImage: true } });
   assert.equal(unknown.capabilities.imageInput, false);

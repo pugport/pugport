@@ -283,6 +283,7 @@ import {
 } from './platform/local-models.ts';
 import { hybridModeAvailable } from './platform/hybrid.ts';
 import { LocalServers, localServerAddress, type LocalServerStart, type SavedLocalServer } from './local-servers.ts';
+import { localServerLoading } from './platform/local-servers.ts';
 import {
   checkHybridRoute,
   hybridCardUnavailable,
@@ -530,7 +531,12 @@ type ControllerOptions = {
   memoryEvidenceJudge?: Pick<MemoryEvidenceJudge, 'assess'>;
   nativeLogin?: { pending?: typeof nativeAccountLoginPending; launch?: typeof launchAccountLogin; pollMs?: number };
   recycleAccountHome?: typeof moveToRecycleBin;
-  localServers?: { timeoutMs?: number; pollMs?: number; now?: () => number };
+  localServers?: {
+    timeoutMs?: number;
+    pollMs?: number;
+    now?: () => number;
+    loading?: (card: RuntimeTarget) => Promise<boolean>;
+  };
 };
 const providerSettings = ['designProvider', 'architectureProvider', 'routineProvider'] as const;
 type ConnectionTest = NonNullable<RuntimeSnapshot['lastConnectionTest']>;
@@ -851,6 +857,19 @@ export class Controller extends EventEmitter {
       .record(z.string(), cursorReferenceSchema)
       .safeParse(this.store.config('cursorQuotaReferences', {}));
     if (references.success) this.cursorReferences = references.data;
+    const handshakes = z
+      .record(
+        z.string(),
+        z.object({
+          fingerprint: z.string(),
+          attemptedAt: z.number(),
+          version: z.string().optional(),
+          steer: z.boolean().optional(),
+          image: z.boolean().optional(),
+        }),
+      )
+      .safeParse(this.store.config('grokHandshakes', {}));
+    if (handshakes.success) this.grokHandshakes = new Map(Object.entries(handshakes.data));
     this.autoResetCards = new AutoResetCards(
       this.store.config<Record<string, AutoResetRecord>>('autoResetCards', {}),
       () => this.store.setConfig('autoResetCards', this.autoResetCards.records),
@@ -925,6 +944,7 @@ export class Controller extends EventEmitter {
             this.host,
           )
         ).error,
+      loading: (card) => localServerLoading(card, this.host),
       settings: () => ({
         autoStart: this.settings.localServerAutoStart !== false,
         idleStopMinutes: this.settings.localServerIdleStopMinutes ?? localServerIdleStopDefault,
@@ -1827,10 +1847,11 @@ export class Controller extends EventEmitter {
     const key = preset.local ? undefined : readApiKey(card.id);
     let probe = await this.freeProbe(card, key, undefined, this.host);
     let started: LocalServerStart | undefined;
-    if (probe.error === 'runtime-network-error') {
+    // A start under way may answer already while it loads its model: that start is waited for too.
+    if (probe.error === 'runtime-network-error' || this.localServers.starting(card)) {
       started = await this.localServers.ensure(card);
       probe = await this.freeProbe(card, key, undefined, this.host);
-    }
+    } else if (!probe.error) await this.localServers.untilLoaded(card);
     if (probe.error) throw new Error(`本机模型服务 ${address} 没有正常回应，请检查 ${card.label} 后再试一次。`);
     const served = probe.models.map((item) => item.id);
     if (!served.length) throw new Error(`本机模型服务 ${address} 上还没有模型。`);
@@ -2472,6 +2493,7 @@ export class Controller extends EventEmitter {
             steer: snapshot.grokHandshakeAttempt.passed ? snapshot.capabilities.steer : previousHandshake?.steer,
             image: snapshot.grokHandshakeAttempt.passed ? snapshot.capabilities.imageInput : previousHandshake?.image,
           });
+          this.store.setConfig('grokHandshakes', Object.fromEntries(this.grokHandshakes));
         }
         delete snapshot.grokHandshakeAttempt;
         // The picker's Image and Video groups; text routing never reads them.
@@ -5360,6 +5382,7 @@ export class Controller extends EventEmitter {
       relayFromRunId: saved.id,
       relayReason: 'selection',
       automaticExecutorSelection: false,
+      allowExecutorFallback: !(selection.runtimeId || selection.provider || selection.model),
     };
   }
   private safeRelayRecord(input: RunInput, previous: RunRecord): RunRecord | undefined {
@@ -5942,7 +5965,8 @@ export class Controller extends EventEmitter {
     if (!hybrid && !userChoseCard(input)) return undefined;
     const waiter = input.workflowId ?? '';
     const snapshot = this.snapshots.find((item) => item.id === card.id);
-    if (snapshot?.status === 'ready' && snapshot.models.length) return () => this.localServers.claim(card, waiter);
+    if (snapshot?.status === 'ready' && snapshot.models.length && !this.localServers.starting(card))
+      return () => this.localServers.claim(card, waiter);
     const check = await this.localServers.check(card, waiter);
     if (check.state === 'ready') return check.claim;
     if (check.state === 'failed') {

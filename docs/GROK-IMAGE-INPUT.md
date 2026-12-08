@@ -25,11 +25,13 @@ four-quadrant image correctly, with the same setup and one model request to
 
 Discovery uses what the CLI itself reports. The ACP handshake that discovery
 already runs once per new version (`initialize`, then `_x.ai/interject`) also
-records `promptCapabilities.image`. The answer is kept for that version and
-connection until the version changes, then the new version is probed again.
-1.0.46 keeps its exception. If the handshake did not finish, for example on a
-timeout, discovery falls back to the exact-version check. Execution still checks
-the handshake of its own session before it sends an image.
+records `promptCapabilities.image`. The answer is saved for that version and
+connection, so it survives a restart, until the version changes; then the new
+version is probed again. 1.0.46 keeps its exception. If the handshake did not
+finish, for example on a timeout, discovery keeps the card's last answered
+handshake, and falls back to the exact-version check only when there is none.
+Execution still checks the handshake of its own session before it sends an
+image.
 
 Before this, discovery only advertised image input for 1.0.46. Later CLIs that
 report `image=true` were treated as unable to read images. With Grok pinned, a

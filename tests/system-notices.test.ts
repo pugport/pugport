@@ -3,6 +3,7 @@ import test from 'node:test';
 import type { ConversationMessage, RunRecord, Workflow } from '../src/shared/types.ts';
 import { failureNotice, noticeMessage, stoppedPlanOutput, systemNoticeText } from '../src/shared/system-notices.ts';
 import { createTranslator } from '../src/shared/i18n/index.ts';
+import { pinnedImageInputUnavailable } from '../src/shared/image-errors.ts';
 import englishCatalog from '../src/shared/i18n/en.json' with { type: 'json' };
 import traditionalCatalog from '../src/shared/i18n/zh-Hant.json' with { type: 'json' };
 import { uiBundle, uiHarness } from './helpers/ui-harness.ts';
@@ -149,6 +150,15 @@ test('failure notices explain known app classifications while preserving raw det
     ]).text,
     systemNoticeText.readOnly,
   );
+});
+
+test('a pin that cannot read images is named even after an earlier run of the task finished', () => {
+  const blocked = { ...task, status: 'blocked', error: `Synthetic card：${pinnedImageInputUnavailable}` } as Workflow;
+  assert.equal(failureNotice({ ...blocked, runIds: [] }, []).text, systemNoticeText.imageInputPinned);
+  const earlier = { ...run, status: 'completed', error: undefined } as RunRecord;
+  assert.equal(failureNotice(blocked, [earlier]).text, systemNoticeText.imageInputPinned);
+  // A run that failed for its own classified cause keeps that cause.
+  assert.equal(failureNotice(blocked, [{ ...run, errorCode: 'runtime-network-error' }]).text, systemNoticeText.network);
 });
 
 test('read-only context does not replace a known quota, login or connection failure cause', () => {
