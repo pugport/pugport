@@ -84,6 +84,28 @@ export class AccountSyncFiles {
   keepAccountItems(local: SyncStore) {
     local.workspace.deleteRecord('account-sync-files', 'manifest');
   }
+  /**
+   * Sign-out with "also clear": API cards that carry a key leave with their keys, and server nodes with their tokens
+   * and access keys. Keyless cards (local model servers) and remote server names hold no secret and stay.
+   */
+  async removeAccountItems(local: SyncStore): Promise<{ apiCards: number; nodes: number }> {
+    const entries = await this.read(local);
+    const leaving = entries.filter(
+      (entry) =>
+        entry.kind === 'server-node' ||
+        (entry.kind === 'api-provider' && typeof entry.value.key === 'string' && !!entry.value.key),
+    );
+    if (leaving.length)
+      await this.write(
+        local,
+        entries.filter((entry) => !leaving.includes(entry)),
+        entries,
+      );
+    return {
+      apiCards: leaving.filter((entry) => entry.kind === 'api-provider').length,
+      nodes: leaving.filter((entry) => entry.kind === 'server-node').length,
+    };
+  }
   async capture(local: SyncStore, account: string) {
     let entries = await this.read(local);
     const manifest = this.manifest(local);

@@ -1,18 +1,21 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { Cloud, CloudOff, RefreshCw, AlertCircle, CheckCircle2, Clock } from 'lucide-react';
-import type { AccountItems, AccountView } from '../shared/account-ui';
+import type { AccountCleared, AccountItems, AccountView } from '../shared/account-ui';
 import type { AppState } from '../shared/types';
 import type { Api, Notice } from './Workspace';
 import { SettingsGroup, SettingsRow } from './SettingsRow';
 import { CliConnectionAction } from './Executors';
 import { confirmDialog } from './confirm-dialog';
-import { currentLocale, withNames } from './i18n';
+import { currentLocale, translateInterfaceText, withNames } from './i18n';
 
 export type AccountAction = <T = AccountView>(name: string, body?: unknown) => Promise<T>;
 const dismissedKey = 'pugport-account-welcome-dismissed';
 const supportedProviders: Record<string, string> = { codex: 'Codex', claude: 'Claude', grok: 'Grok', cursor: 'Cursor' };
 const errors: Record<string, string> = {
   ACCOUNT_SESSION_CHANGED: '账号已更改，请重新确认。',
+  TASKS_RUNNING: '有任务正在运行。先停止它们，再退出并清除。',
+  NO_ACCOUNT_DATA_HERE: '这台电脑还没有和这个账号同步，没有可清除的账号数据。',
+  CLEAR_CONFIRMATION_REQUIRED: '清除前需要确认。',
   SESSION_EXPIRED: '登录已过期，请重新登录。',
   REFRESH_REJECTED: '登录已过期，请重新登录。',
   UPGRADE_FAILED: '云端数据升级没有完成，会自动重试。',
@@ -65,6 +68,47 @@ function heldTitle({ kind, title }: { kind: string; title?: string }) {
   if (kind === 'memory') return withNames('项目「{0}」的记忆', [title]);
   if (kind === 'project') return withNames('项目「{0}」', [title]);
   return withNames('文件夹「{0}」', [title]);
+}
+/** Exactly what "also clear this computer's account data" removes; the confirmation lists it before anything goes. */
+const clearedItems = [
+  '这个账号的对话和它们的附件（隐身对话不同步，会保留）',
+  '带 Key 的 API 卡片和它们的 Key',
+  '已登记的服务器节点：devices.json 里的令牌和访问凭据，以及 server-access 文件夹里的密钥文件',
+  '这个账号第一次同步前留下的本机备份',
+];
+const clearSteps: Record<string, string> = {
+  keys: 'API 卡片或服务器凭据',
+  sync: '同步记录',
+  backups: '同步前的备份',
+  chats: '对话',
+};
+function ClearedNotice({ cleared }: { cleared: AccountCleared }) {
+  return (
+    <div className="account-cleared" role="status" data-names>
+      <p>
+        {withNames('已从这台电脑清除这个账号的 {0} 个对话、{1} 张 API 卡片、{2} 台服务器节点和 {3} 个同步前的备份。', [
+          String(cleared.chats),
+          String(cleared.apiCards),
+          String(cleared.nodes),
+          String(cleared.backups),
+        ])}
+      </p>
+      {cleared.chatsLeft > 0 && (
+        <p>
+          {withNames('还有 {0} 个对话没有删除：它们在已移除的项目里、带自己的工作副本，或当时正在运行。', [
+            String(cleared.chatsLeft),
+          ])}
+        </p>
+      )}
+      {cleared.failed.length > 0 && (
+        <p className="inline-error">
+          {withNames('这些没能清除：{0}。可以重新登录这个账号，再退出并清除一次。', [
+            cleared.failed.map((step) => translateInterfaceText(clearSteps[step] ?? step)).join('、'),
+          ])}
+        </p>
+      )}
+    </div>
+  );
 }
 const expiredErrors = ['SESSION_EXPIRED', 'REFRESH_REJECTED'];
 /** Signed out because the sign-in expired, not by choice: sync has stopped until the owner signs in again. */
@@ -250,6 +294,7 @@ export function AccountSettings({
   const [error, setError] = useState('');
   const [merging, setMerging] = useState(false);
   const [keepItems, setKeepItems] = useState(false);
+  const [clearLocal, setClearLocal] = useState(false);
   const mounted = useRef(true);
   const generation = useRef(0);
   useEffect(() => {
@@ -262,6 +307,7 @@ export function AccountSettings({
   useEffect(() => {
     ++generation.current;
     setError('');
+    setClearLocal(false);
   }, [view?.auth.phase, view?.auth.email, view?.sessionId, view?.setup]);
   if (!view?.configured) return null;
   const perform = async (name: string, body?: unknown) => {
@@ -296,6 +342,23 @@ export function AccountSettings({
       current === generation.current
     )
       await perform('delete-cloud', { confirmed: true });
+  };
+  const signOut = async () => {
+    if (!clearLocal) return perform('sign-out');
+    const current = generation.current;
+    if (
+      (await confirmDialog({
+        title: '退出登录并清除本机账号数据？',
+        summary:
+          '下面这些会从这台电脑删除，不能撤销。云端副本不受影响：用这个账号再登录，对话、API 卡片和服务器节点会重新下载。',
+        points: clearedItems,
+        action: '退出并清除',
+        tone: 'danger',
+      })) &&
+      mounted.current &&
+      current === generation.current
+    )
+      await perform('sign-out', { clearLocalData: true, confirmed: true });
   };
   const leaving = view.merge?.accountChange ? leavingItems(view.merge.leaving) : [];
   const merge = async () => {
@@ -335,6 +398,7 @@ export function AccountSettings({
       )}
       {view.auth.memoryOnly && <p className="quiet-text">系统密钥库不可用。关闭应用后需要重新登录。</p>}
       <SettingsGroup>
+        {view.auth.phase === 'signed-out' && view.cleared && <ClearedNotice cleared={view.cleared} />}
         {view.auth.phase === 'signed-out' ? (
           <SettingsRow
             title="PugPort 账号"
@@ -348,8 +412,37 @@ export function AccountSettings({
             <SettingsRow
               title={<span translate="no">{view.auth.email}</span>}
               description="对话和偏好设置自动同步。"
-              control={button('sign-out', '退出登录')}
+              control={
+                <button
+                  type="button"
+                  className="button secondary"
+                  data-account-action="sign-out"
+                  disabled={busy}
+                  onClick={() => void signOut()}
+                >
+                  {clearLocal ? '退出并清除' : '退出登录'}
+                </button>
+              }
             />
+            {view.setup === 'ready' && (
+              <SettingsRow
+                title="同时清除本机账号数据"
+                description="隐私选项，默认关闭。退出登录时，从这台电脑删除这个账号的对话、带 Key 的 API 卡片、服务器节点的令牌和访问凭据，以及同步前的本机备份。适合交还或共用的电脑。退出登录不会撤销服务器上的隧道密钥：要让这台电脑再也连不上某台服务器，请在那台服务器上删除它的密钥。"
+                control={
+                  <span className="switch">
+                    <input
+                      type="checkbox"
+                      aria-label="同时清除本机账号数据"
+                      data-account-clear-local
+                      checked={clearLocal}
+                      disabled={busy}
+                      onChange={(event) => setClearLocal(event.target.checked)}
+                    />
+                    <span />
+                  </span>
+                }
+              />
+            )}
             <SettingsRow title="同步状态" status={<SyncStateText view={view} merging={merging} />} />
             <SettingsRow
               title="上次同步"

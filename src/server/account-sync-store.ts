@@ -448,6 +448,33 @@ export class SyncStore {
     }
     return row;
   }
+  /**
+   * Sign-out that clears this computer's account data: the computer forgets the account, so signing in again starts
+   * as on a new computer and nothing deleted here can reach the cloud as a deletion. Returns the backups taken before
+   * this account's first sync here (they hold the chats too) for the caller to delete.
+   */
+  forgetAccount(account: string): string[] {
+    if (!this.exists()) return [];
+    this.dispose();
+    this.migrate();
+    const backups = (
+      this.db.prepare('SELECT path FROM sync_backups WHERE account=?').all(account) as { path: string }[]
+    ).map((row) => row.path);
+    this.workspace.transaction(() => {
+      if (this.state()?.account === account)
+        this.db.exec(
+          "DELETE FROM sync_state; DELETE FROM workspace_records WHERE kind IN ('server-node','api-provider','remote-server'); DELETE FROM sync_outbox; DELETE FROM sync_base; DELETE FROM sync_alias; DELETE FROM sync_retained; DELETE FROM sync_human_markers;",
+        );
+      this.db.prepare('DELETE FROM sync_backups WHERE account=?').run(account);
+      this.db.prepare("DELETE FROM workspace_records WHERE kind='account-sync-cloud' AND id=?").run(account);
+      this.db
+        .prepare(
+          "DELETE FROM workspace_records WHERE kind='account-sync-files' AND id='manifest' AND json_extract(value,'$.account')=?",
+        )
+        .run(account);
+    });
+    return backups;
+  }
   /** Reset after confirmed cloud deletion or a changed cloud generation, never from an empty records pull. */
   resetAfterCloudDeletion() {
     if (!this.exists()) return;

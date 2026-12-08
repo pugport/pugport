@@ -260,6 +260,12 @@ const account = new AccountService({
     replaceSyncedSettings(controller.settings, settings);
     controller.broadcast();
   },
+  assertIdle: () => {
+    workspace.assertAppIdle();
+    if (controller.active.size) throw Error('TASKS_RUNNING');
+  },
+  clearChats: () => workspace.clearAccountChats(),
+  pruneAccessFiles: () => devices?.pruneAccessFiles() ?? Promise.resolve(),
 });
 controller.accountView = () => account.view();
 const reportSync = readSyncConfig();

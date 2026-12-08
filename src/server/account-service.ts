@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { unlink } from 'node:fs/promises';
 import { migrateLegacyCloud } from './account-sync-legacy.ts';
 import { hostname } from 'node:os';
 import { configuredSync, readSyncConfig, type SyncConfig, type SyncValue } from '../shared/account-sync.ts';
@@ -69,6 +70,12 @@ export type AccountServiceOptions = {
   applied?: (settings: SyncValue) => void;
   /** Folder for the local seal key; defaults to the API key folder. */
   secretsDirectory?: string;
+  /** Throws while a task runs: clearing this computer's account data waits for them. */
+  assertIdle?: () => void;
+  /** Removes this account's chats here; `left` counts those that stay (removed project, own worktree, busy). */
+  clearChats?: () => Promise<{ deleted: number; left: number }>;
+  /** Removes the access key folders of server nodes this computer no longer has. */
+  pruneAccessFiles?: () => Promise<void>;
 };
 /** How long a computer without the old key waits before checking whether the cloud was upgraded. */
 const upgradeCheckMs = 60000;
@@ -159,6 +166,83 @@ export class AccountService {
     if (action === 'sign-out') this.clear();
     this.send({ type: 'account-action', action });
     return this.view();
+  }
+  /**
+   * Sign-out. With clearLocalData (an explicit tick and a confirmation in Settings), this account's data also leaves
+   * this computer, and nothing else:
+   * - its chats and their copies (incognito chats never sync and stay);
+   * - API cards that carry a key, with the key, and server nodes with their tokens, access keys and key folders;
+   * - the sync state and the backups taken before its first sync here, so a later sign-in starts afresh and uploads
+   *   no deletion.
+   * Nothing here needs the network. Steps that fail are named in the view; the rest still run.
+   */
+  async signOut(options: { clearLocalData?: boolean } = {}) {
+    if (!options.clearLocalData) return this.action('sign-out');
+    if (!this.state.configured) throw Error('NOT_CONFIGURED');
+    const userId = this.session?.userId;
+    if (!userId) throw Error('SIGNED_OUT');
+    if (this.local.state()?.account !== userId) throw Error('NO_ACCOUNT_DATA_HERE');
+    try {
+      this.options.assertIdle?.();
+    } catch {
+      throw Error('TASKS_RUNNING');
+    }
+    this.clear();
+    this.send({ type: 'account-action', action: 'sign-out' });
+    const drained = this.draining;
+    const work = (async () => {
+      await drained;
+      const failed: string[] = [];
+      const step = async <T>(name: string, run: () => Promise<T> | T, fallback: T): Promise<T> => {
+        try {
+          return await run();
+        } catch {
+          failed.push(name);
+          return fallback;
+        }
+      };
+      const none = { apiCards: 0, nodes: 0 };
+      const items = await step(
+        'keys',
+        async () => (await this.options.files?.removeAccountItems(this.local)) ?? none,
+        none,
+      );
+      await step('keys', async () => await this.options.pruneAccessFiles?.(), undefined);
+      // Before any chat goes: from here on, signing in again cannot turn what is deleted here into cloud deletions.
+      const backups = await step('sync', () => this.local.forgetAccount(userId), [] as string[]);
+      let removedBackups = 0;
+      for (const path of backups)
+        await step(
+          'backups',
+          async () => {
+            await unlink(path).catch((error: NodeJS.ErrnoException) => {
+              if (error.code !== 'ENOENT') throw error;
+            });
+            removedBackups++;
+          },
+          undefined,
+        );
+      const chats = await step('chats', async () => (await this.options.clearChats?.()) ?? { deleted: 0, left: 0 }, {
+        deleted: 0,
+        left: 0,
+      });
+      this.state.cleared = {
+        chats: chats.deleted,
+        chatsLeft: chats.left,
+        apiCards: items.apiCards,
+        nodes: items.nodes,
+        backups: removedBackups,
+        failed: [...new Set(failed)],
+      };
+      this.changed();
+      return this.view();
+    })();
+    // A new sign-in waits until this computer has finished clearing.
+    this.draining = work.then(
+      () => undefined,
+      () => undefined,
+    );
+    return work;
   }
   private assertCurrent(epoch: number) {
     if (epoch !== this.epoch || !this.session) throw Error('SIGNED_OUT');
@@ -260,7 +344,10 @@ export class AccountService {
       this.legacyKey?.key.fill(0);
       this.legacyKey = undefined;
     }
+    // What a sign-out cleared stays on show until the next sign-in.
+    const cleared = clearKeys ? this.state.cleared : undefined;
     this.state = {
+      ...(cleared ? { cleared } : {}),
       configured: this.state.configured,
       auth: { phase: 'signed-out', memoryOnly: this.state.auth.memoryOnly },
       sync: 'off',

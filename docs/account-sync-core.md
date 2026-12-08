@@ -111,7 +111,24 @@ against the old base.
 
 Device metadata contains only Codex, Claude, Grok and Cursor provider names. It is refreshed every minute to update
 the other-device list and missing-login checklist. No CLI credentials enter sync. Sign-out stops scheduling and clears
-in-memory secrets; Electron removes the stored refresh token and uses local-scope logout. A sign-in that expired
+in-memory secrets; Electron removes the stored refresh token and uses local-scope logout.
+
+**Also clear this account's data on this computer** is a privacy option on sign-out, off by default: an explicit tick
+in Settings → Account, then a confirmation that lists what goes. It needs the current sign-in's id and
+`confirmed: true`, is refused while a task runs or when this computer never synced the account, and needs no network.
+It removes exactly:
+
+- the account's chats and their copies here, through the recycle-bin purge (incognito chats never sync and stay; chats
+  in a removed project, with their own worktree, or busy stay and are counted);
+- API cards that carry a key, with the key (keyless cards such as local model servers stay), and enrolled server nodes
+  from `devices.json` with their tokens and access keys, plus their `server-access/` key folders (personal pairs and
+  `remote-servers.json` stay);
+- the account's sync state (`sync_state`, base, outbox, aliases, retained rows, mirrors, the files manifest and the
+  cloud generation record) and the backups taken before its first sync here. This happens before any chat goes, so a
+  later sign-in starts as on a new computer and cannot upload these deletions; the cloud copies are untouched.
+
+Steps that fail are named on the signed-out page; the others still run. Signing out does not revoke tunnel keys on a
+server: remove the key there to stop this computer reaching it. A sign-in that expired
 (`SESSION_EXPIRED`, also after a restart) shows "Sync stopped: sign in again" in the main window.
 
 After UI confirmation, cloud deletion drains active sync writes, calls `delete_my_cloud_data()` (plain records, their
@@ -190,12 +207,13 @@ executing Git, includes or helpers; missing origins keep projects separate. A re
 lower case, without protocol, port, user or `.git`, and project names are not compared. Duplicates that older
 versions created fold into the lowest id once per session, before the first pull; two projects that both have a
 folder on this computer stay apart. A removed project takes no part, so it can neither remove the live one nor come
-back with it. Chat-scope projects and normalized folder names merge automatically. Purged conversations enter the
-receiving device's recycle bin. A recycled conversation comes back only for a message dated after the deletion that
-also reached the cloud after the conversation's current version, so a computer with a fast clock cannot undo a
-deletion. Messages and provenance remain recoverable; re-enabling sync does not upload retained
-purge data again. Local title history is stored as `sync-title-history`. Conflict notices use the existing
-`systemNotice` message structure and remain local.
+back with it. Once folded, an update to the folded id from a computer that still has it as its own project (two clones,
+or an older version) never changes whether the kept project is removed. Chat-scope projects and normalized folder
+names merge automatically. Purged conversations enter the receiving device's recycle bin. A recycled conversation
+comes back only for a message dated after the deletion that also reached the cloud after the conversation's current
+version, so a computer with a fast clock cannot undo a deletion. Messages and provenance remain recoverable;
+re-enabling sync does not upload retained purge data again. Local title history is stored as `sync-title-history`.
+Conflict notices use the existing `systemNotice` message structure and remain local.
 
 ## Verification boundary
 

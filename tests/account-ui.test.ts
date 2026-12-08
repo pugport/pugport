@@ -6,6 +6,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { AccountSettings, AccountWelcome, AccountSyncPill } from '../src/ui/AccountSettings.tsx';
 import type { AccountView } from '../src/shared/account-ui.ts';
 import type { AppState } from '../src/shared/types.ts';
+import { findNode, nextTurn, text, uiBundle, uiHarness } from './helpers/ui-harness.ts';
 
 const base: AccountView = {
   configured: true,
@@ -178,4 +179,69 @@ test('A merge into another account lists what leaves this computer and offers to
   assert.doesNotMatch(html, /服务器节点/);
   assert.match(html, /<input type="checkbox" data-account-keep-items="true"\/>保留它们，并同步到当前账号/);
   assert.doesNotMatch(merge({ apiCards: 0, servers: 0, nodes: 0 }), /保留它们/);
+});
+
+test('Signing out clears this computer only with the tick and a confirmation that lists what goes', async () => {
+  const h = uiHarness(await uiBundle('tests/helpers/account-settings-entry.ts'));
+  const requests: unknown[] = [];
+  const props = {
+    view: signed,
+    action: async (name: string, body?: unknown) => {
+      requests.push(JSON.parse(JSON.stringify({ name, body: body ?? {} })));
+      return {};
+    },
+    busy: false,
+    state,
+    api: noCall,
+    reload: noCall,
+    notify: noop,
+    onOpenAccounts: noop,
+  };
+  let tree = h.render('AccountSettings', props);
+  const tick = () => findNode(tree, (node) => node.type === 'input' && !!node.props['data-account-clear-local'])!;
+  const button = () =>
+    findNode(tree, (node) => node.type === 'button' && node.props['data-account-action'] === 'sign-out')!;
+  assert.equal(tick().props.checked, false);
+  assert.match(text(tree), /隐私选项，默认关闭/);
+  assert.match(text(tree), /退出登录不会撤销服务器上的隧道密钥/);
+  button().props.onClick();
+  await nextTurn();
+  assert.deepEqual(requests.splice(0), [{ name: 'sign-out', body: {} }]);
+  tick().props.onChange({ target: { checked: true } });
+  tree = h.render('AccountSettings', props);
+  assert.equal(text(button()), '退出并清除');
+  // Cancelling the confirmation sends nothing.
+  button().props.onClick();
+  await nextTurn();
+  let question = h.exports.confirmationStore.snapshot();
+  assert.equal(question.options.title, '退出登录并清除本机账号数据？');
+  assert.deepEqual(JSON.parse(JSON.stringify(question.options.points)), [
+    '这个账号的对话和它们的附件（隐身对话不同步，会保留）',
+    '带 Key 的 API 卡片和它们的 Key',
+    '已登记的服务器节点：devices.json 里的令牌和访问凭据，以及 server-access 文件夹里的密钥文件',
+    '这个账号第一次同步前留下的本机备份',
+  ]);
+  h.exports.confirmationStore.resolve(question.id, false);
+  await nextTurn();
+  assert.deepEqual(requests, []);
+  button().props.onClick();
+  await nextTurn();
+  question = h.exports.confirmationStore.snapshot();
+  h.exports.confirmationStore.resolve(question.id, true);
+  await nextTurn();
+  assert.deepEqual(requests, [{ name: 'sign-out', body: { clearLocalData: true, confirmed: true } }]);
+  h.unmount();
+  // Only a computer that synced the account offers it.
+  assert.doesNotMatch(render({ ...signed, setup: 'merge' }), /同时清除本机账号数据/);
+});
+
+test('After clearing, the signed-out page says what left this computer, what stayed and what failed', () => {
+  const html = render({
+    ...base,
+    cleared: { chats: 4, chatsLeft: 1, apiCards: 2, nodes: 1, backups: 1, failed: ['backups'] },
+  });
+  assert.match(html, /已从这台电脑清除这个账号的 4 个对话、2 张 API 卡片、1 台服务器节点和 1 个同步前的备份/);
+  assert.match(html, /还有 1 个对话没有删除/);
+  assert.match(html, /这些没能清除：同步前的备份/);
+  assert.doesNotMatch(render(base), /已从这台电脑清除/);
 });

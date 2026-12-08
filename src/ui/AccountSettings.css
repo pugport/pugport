@@ -151,3 +151,17 @@
     padding: 16px;
   }
 }
+.account-cleared {
+  margin: 0 0 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  font-size: 13px;
+  line-height: 1.6;
+}
+.account-cleared p {
+  margin: 0;
+}
+.account-cleared p + p {
+  margin-top: 6px;
+}
