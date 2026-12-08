@@ -3,9 +3,12 @@ import assert from 'node:assert/strict';
 import { execFileSync, type ChildProcess, type SpawnOptions } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import {
+  closeSync,
+  constants,
   linkSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readFileSync,
   readdirSync,
   realpathSync,
@@ -32,6 +35,7 @@ import type { RuntimeTarget } from '../src/shared/types.ts';
 import { closeLauncherThread, useLauncherThread } from '../src/server/platform/launcher-thread.ts';
 import { spawn } from '../src/server/platform/test-process.ts';
 import { removeTreeOptions } from './helpers/temp-dir.ts';
+import { EXCLUSIVE, fixturePresence } from './helpers/presence.ts';
 
 const base: RuntimeTarget = {
   id: 'grok-native',
@@ -521,6 +525,14 @@ test(
     assert.ok(script.includes('$state.nonce -ne $loginNonce'));
     assert.ok(script.includes('$state.pid = $PID'));
     assert.ok(script.includes('[System.IO.File]::Replace'));
+    // Terminal and helper each hold a presence file with no sharing until they exit; a failure leaves the pid check.
+    const holds = (source: string, variable: string, file: string) =>
+      source.includes(
+        `try { $global:${variable} = [System.IO.File]::Open('${join(target.accountHome!, file)}', 'OpenOrCreate', 'ReadWrite', 'None') } catch {}`,
+      );
+    const { nonce } = JSON.parse(readFileSync(join(target.accountHome!, '.comborunner-login.json'), 'utf8'));
+    assert.ok(holds(script, 'loginPresence', `.comborunner-login-${nonce}.presence`));
+    assert.ok(holds(helper, 'helperPresence', `.comborunner-login-${nonce}.helper.presence`));
     assert.ok(invocation!.args.join(' ').length < 30_000, 'the real helper must fit Windows command-line limits');
     const parseOnly =
       "$ErrorActionPreference = 'Stop'\n$sources = [Console]::In.ReadToEnd() | ConvertFrom-Json\nforeach ($source in $sources) { $tokens = $null; $parseErrors = $null; [void][System.Management.Automation.Language.Parser]::ParseInput($source, [ref]$tokens, [ref]$parseErrors); if ($parseErrors.Count) { throw 'Generated PowerShell syntax is invalid' } }";
@@ -740,6 +752,35 @@ test('login status survives reconstruction, follows actual process liveness and 
   );
   writeFileSync(file, '{malformed');
   assert.equal(nativeAccountLoginPending(target), true, 'an unreadable marker never authorizes execution');
+});
+
+test('a crashed login whose pids now name other processes is not in progress on Windows (presence files)', async (t) => {
+  const root = directory(t);
+  const target = await createNativeAccount(root, base, 'Account');
+  const home = target.accountHome!;
+  const file = join(home, '.comborunner-login.json');
+  const nonce = '33333333-3333-4333-8333-333333333333';
+  // Every pid answers: this test's own pid stands in for the unrelated processes that took the ids.
+  const state = { version: 1, nonce, phase: 'starting', ownerPid: process.pid, helperPid: process.pid, pid: 0 };
+  const write = (patch: Record<string, unknown>) => writeFileSync(file, JSON.stringify({ ...state, ...patch }));
+  // macOS and Linux hand out ids in order and keep the pid checks alone.
+  const windows = process.platform === 'win32';
+  write({ helperPid: 0, ownerPresence: fixturePresence(root).file });
+  assert.equal(nativeAccountLoginPending(target), !windows, 'the backend that started it has exited');
+  write({});
+  writeFileSync(join(home, `.comborunner-login-${nonce}.helper.presence`), '');
+  assert.equal(nativeAccountLoginPending(target), !windows, 'the helper exited before opening a terminal');
+  write({ phase: 'running', pid: process.pid });
+  const terminal = join(home, `.comborunner-login-${nonce}.presence`);
+  writeFileSync(terminal, '');
+  assert.equal(nativeAccountLoginPending(target), !windows, 'the terminal was force-closed');
+  if (!windows) return;
+  const held = openSync(terminal, constants.O_RDWR | EXCLUSIVE);
+  try {
+    assert.equal(nativeAccountLoginPending(target), true, 'a terminal that still holds its file is in progress');
+  } finally {
+    closeSync(held);
+  }
 });
 
 test(

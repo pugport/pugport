@@ -3,6 +3,7 @@ import { closeSync, mkdirSync, openSync, readFileSync, renameSync, statSync, unl
 import { dirname, join } from 'node:path';
 import { appDirs } from './dirs.ts';
 import { currentHost } from './host.ts';
+import { presenceReleased, processPresence } from './process-presence.ts';
 import { isolatedUserPath } from './under-test.ts';
 
 /**
@@ -27,7 +28,8 @@ function readEndpoint(file: string): number | undefined {
     if (!Number.isSafeInteger(value.port) || value.port < 1 || value.port > 65535) return undefined;
     if (!Number.isSafeInteger(value.pid) || value.pid < 1 || typeof value.instance !== 'string') return undefined;
     process.kill(value.pid, 0);
-    return value.port;
+    // On Windows the id may already belong to another process; a released presence shows the desktop exited.
+    return presenceReleased(value.presence) ? undefined : value.port;
   } catch {
     return undefined;
   }
@@ -45,7 +47,7 @@ export function readDesktopPort(file?: string): number | undefined {
 /** Publish only after the owned child's exact handshake; cleanup cannot erase another desktop's entry. */
 export function publishDesktopPort(port: number, file?: string): () => void {
   if (!Number.isSafeInteger(port) || port < 1 || port > 65535) throw new Error('Invalid desktop port');
-  const text = JSON.stringify({ port, pid: process.pid, instance: randomUUID() });
+  const text = JSON.stringify({ port, pid: process.pid, instance: randomUUID(), presence: processPresence() });
   const written: string[] = [];
   let failure: unknown;
   for (const target of file ? [file] : endpointFiles()) {
@@ -90,14 +92,14 @@ export function readForwardToken(file = forwardTokenFile(), port?: number): stri
       return undefined;
     if (port !== undefined && value.port !== port) return undefined;
     process.kill(value.pid, 0);
-    return value.token;
+    return presenceReleased(value.presence) ? undefined : value.token;
   } catch {
     return undefined;
   }
 }
 
 export function publishForwardToken(token: string, port: number, file = forwardTokenFile()): () => void {
-  const text = JSON.stringify({ token, pid: process.pid, port });
+  const text = JSON.stringify({ token, pid: process.pid, port, presence: processPresence() });
   const temporary = `${file}.${process.pid}.tmp`;
   let created = false;
   try {

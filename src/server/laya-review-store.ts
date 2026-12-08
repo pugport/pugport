@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { dirname, join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { LayaReviewRecord } from '../shared/laya.ts';
+import { presenceReleased, processPresence } from './platform/process-presence.ts';
 import { trustedDirectory } from './platform/trusted-path.ts';
 import { redactCredentials } from './sensitive-patterns.ts';
 
@@ -16,16 +17,24 @@ const maxEntries = 10_000;
 const lockWaitMs = 3000;
 const queues = new Map<string, Promise<unknown>>();
 const missing = (error: unknown) => (error as NodeJS.ErrnoException)?.code === 'ENOENT';
-type LockSnapshot = { directory: BigIntStats; file: BigIntStats; pid: number; token: string; name: string };
+type LockSnapshot = {
+  directory: BigIntStats;
+  file: BigIntStats;
+  pid: number;
+  token: string;
+  name: string;
+  presence?: unknown;
+};
 const sameIdentity = (a: BigIntStats, b: BigIntStats) =>
   a.ino === b.ino && (process.platform === 'win32' || a.dev === b.dev);
-const deadOwner = (pid: number) => {
+const deadOwner = (pid: number, presence: unknown) => {
   try {
     process.kill(pid, 0);
-    return false;
   } catch (error) {
-    return (error as NodeJS.ErrnoException).code === 'ESRCH';
+    if ((error as NodeJS.ErrnoException).code === 'ESRCH') return true;
   }
+  // The id answers, but on Windows it may already belong to another process.
+  return presenceReleased(presence);
 };
 async function lockJSON(path: string): Promise<{ file: BigIntStats; value: Record<string, unknown> } | undefined> {
   let handle;
@@ -240,7 +249,7 @@ export class LayaReviewStore {
       if (owner?.version !== 1 || owner.pid !== pid || owner.token !== match[2]) return null;
       const current = await lstat(path, { bigint: true });
       if (current.isSymbolicLink() || !sameIdentity(directory, current)) return null;
-      return { directory, file, pid, token: match[2]!, name: name! };
+      return { directory, file, pid, token: match[2]!, name: name!, presence: owner.presence };
     } catch (error) {
       if (missing(error)) return null;
       throw error;
@@ -261,7 +270,7 @@ export class LayaReviewStore {
       proof.value.birthtimeNs !== directory.birthtimeNs.toString()
     )
       return undefined;
-    return { stage, file: proof.file };
+    return { stage, file: proof.file, presence: proof.value.presence };
   }
 
   private async removeProof(owner: Pick<LockSnapshot, 'pid' | 'token' | 'directory'>) {
@@ -286,13 +295,9 @@ export class LayaReviewStore {
       if (!match || !uuid.test(match[2]!)) continue;
       const pid = Number(match[1]),
         token = match[2]!;
-      if (
-        !Number.isSafeInteger(pid) ||
-        pid <= 0 ||
-        !deadOwner(pid) ||
-        !(await this.ownershipProof(pid, token, directory))
-      )
-        continue;
+      if (!Number.isSafeInteger(pid) || pid <= 0) continue;
+      const proof = await this.ownershipProof(pid, token, directory);
+      if (!proof || !deadOwner(pid, proof.presence)) continue;
       try {
         await this.safeDirectory(this.directory);
         const current = await lstat(path, { bigint: true });
@@ -301,7 +306,7 @@ export class LayaReviewStore {
           !current.isDirectory() ||
           !sameIdentity(current, directory) ||
           current.birthtimeNs !== directory.birthtimeNs ||
-          !deadOwner(pid)
+          !deadOwner(pid, proof.presence)
         )
           return false;
         await rmdir(path);
@@ -317,7 +322,7 @@ export class LayaReviewStore {
 
   private async removeLock(path: string, owner: LockSnapshot, recover = false): Promise<boolean> {
     await this.safeDirectory(this.directory);
-    if (recover && !deadOwner(owner.pid)) return false;
+    if (recover && !deadOwner(owner.pid, owner.presence)) return false;
     try {
       const directory = await lstat(path, { bigint: true });
       if (directory.isSymbolicLink() || !directory.isDirectory() || !sameIdentity(directory, owner.directory))
@@ -325,7 +330,10 @@ export class LayaReviewStore {
       const filePath = join(path, owner.name);
       const file = await lstat(filePath, { bigint: true });
       if (file.isSymbolicLink() || !file.isFile() || file.nlink !== 1n || !sameIdentity(file, owner.file)) return false;
-      if (recover && (file.size !== owner.file.size || file.mtimeNs !== owner.file.mtimeNs || !deadOwner(owner.pid)))
+      if (
+        recover &&
+        (file.size !== owner.file.size || file.mtimeNs !== owner.file.mtimeNs || !deadOwner(owner.pid, owner.presence))
+      )
         return false;
       // This token's unique filename cannot name a later owner's marker. New published locks are always nonempty.
       await unlink(filePath);
@@ -346,6 +354,7 @@ export class LayaReviewStore {
     const lease = join(stage, 'lease');
     const path = join(this.directory, '.laya.lock');
     const name = `${process.pid}.${token}.json`;
+    const presence = processPresence();
     await mkdir(stage, { mode: 0o700 });
     await this.safeDirectory(stage);
     await mkdir(lease, { mode: 0o700 });
@@ -357,8 +366,8 @@ export class LayaReviewStore {
     try {
       const handle = await open(join(lease, name), 'wx', 0o600);
       try {
-        owner = { directory, file: await handle.stat({ bigint: true }), pid: process.pid, token, name };
-        await handle.writeFile(JSON.stringify({ version: 1, pid: process.pid, token }));
+        owner = { directory, file: await handle.stat({ bigint: true }), pid: process.pid, token, name, presence };
+        await handle.writeFile(JSON.stringify({ version: 1, pid: process.pid, token, presence }));
         await handle.sync();
         owner.file = await handle.stat({ bigint: true });
       } finally {
@@ -371,6 +380,7 @@ export class LayaReviewStore {
             version: 1,
             pid: process.pid,
             token,
+            presence,
             ino: directory.ino.toString(),
             dev: directory.dev.toString(),
             birthtimeNs: directory.birthtimeNs.toString(),
@@ -402,7 +412,7 @@ export class LayaReviewStore {
             )
               throw error;
           }
-        } else if (existing && deadOwner(existing.pid)) {
+        } else if (existing && deadOwner(existing.pid, existing.presence)) {
           await this.removeLock(path, existing, true);
           continue;
         }

@@ -3,9 +3,12 @@ import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
 import {
+  closeSync,
+  constants,
   copyFileSync,
   existsSync,
   mkdirSync,
+  openSync,
   realpathSync,
   rmSync,
   symlinkSync,
@@ -41,6 +44,7 @@ import { desktopLaunchPlan, ensureBackend } from '../src/cli/launch.ts';
 import { createRequire } from 'node:module';
 import { listenForFetch } from './helpers/fetch-port.ts';
 import { removeTreeOptions } from './helpers/temp-dir.ts';
+import { EXCLUSIVE } from './helpers/presence.ts';
 
 test('test entry detection exports a child flag without changing NODE_TEST_CONTEXT', () => {
   const context = process.env.NODE_TEST_CONTEXT;
@@ -407,9 +411,17 @@ test('stale roots with dead owners are removed; live owners and recent roots sur
   const stale = join(tmpdir(), `pugport-test-${dead}-stale-${process.pid}`);
   const recent = join(tmpdir(), `pugport-test-${dead}-recent-${process.pid}`);
   const live = join(tmpdir(), `pugport-test-${process.pid}-live`);
-  for (const dir of [stale, recent, live]) mkdirSync(dir, { recursive: true });
+  // On Windows a run's root holds `.owner` open with no sharing until the run exits: released, the id that still
+  // answers went to another process. Here this test's own pid stands in for that process.
+  const reused = join(tmpdir(), `pugport-test-${process.pid}-reused`);
+  const holding = join(tmpdir(), `pugport-test-${process.pid}-holding`);
+  const roots = [stale, recent, live, reused, holding];
+  for (const dir of roots) mkdirSync(dir, { recursive: true });
+  for (const dir of [reused, holding]) writeFileSync(join(dir, '.owner'), '');
+  const held =
+    process.platform === 'win32' ? openSync(join(holding, '.owner'), constants.O_RDWR | EXCLUSIVE) : undefined;
   const old = new Date(Date.now() - 3 * 60 * 60 * 1000);
-  for (const dir of [stale, live]) utimesSync(dir, old, old);
+  for (const dir of [stale, live, reused, holding]) utimesSync(dir, old, old);
   try {
     const env = { ...process.env };
     delete env.PUGPORT_TEST_DIRECTORY;
@@ -422,8 +434,11 @@ test('stale roots with dead owners are removed; live owners and recent roots sur
     assert.equal(existsSync(stale), false);
     assert.equal(existsSync(recent), true);
     assert.equal(existsSync(live), true);
+    assert.equal(existsSync(reused), process.platform !== 'win32');
+    assert.equal(existsSync(holding), true);
   } finally {
-    for (const dir of [stale, recent, live]) rmSync(dir, removeTreeOptions);
+    if (held !== undefined) closeSync(held);
+    for (const dir of roots) rmSync(dir, removeTreeOptions);
   }
 });
 

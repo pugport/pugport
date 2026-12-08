@@ -2,6 +2,7 @@ import { nativeCliProviders, providerSpec } from '../shared/provider-registry.ts
 import { assertTestProcess, isolatedUserPath, underTest, testPath } from './platform/under-test.ts';
 import { spawn, type ChildProcess, type SpawnOptions } from './platform/test-process.ts';
 import { launchSettled } from './platform/launcher-thread.ts';
+import { presenceHeld, presenceReleased, processPresence } from './platform/process-presence.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import {
   closeSync,
@@ -9,6 +10,7 @@ import {
   fstatSync,
   lstatSync,
   openSync,
+  readdirSync,
   readSync,
   realpathSync,
   unlinkSync,
@@ -374,6 +376,8 @@ type LoginState = {
   nonce: string;
   phase: 'starting' | 'running' | 'finished';
   ownerPid: number;
+  /** Windows: the backend's presence file (see process-presence.ts). */
+  ownerPresence?: string;
   helperPid: number;
   pid: number;
 };
@@ -382,6 +386,11 @@ const activeLoginLaunches = new Set<string>();
 const loginStatePath = (home: string) => join(home, '.comborunner-login.json');
 const loginPidPath = (home: string, nonce: string) => join(home, `.comborunner-login-${nonce}.pid`);
 const loginHelperPidPath = (home: string, nonce: string) => join(home, `.comborunner-login-${nonce}.helper.pid`);
+// Windows reuses a freed pid at once. The login terminal and its helper each hold one of these open with no sharing
+// until they exit, so a released file shows a crashed login even when its pid now names another process.
+const loginPresencePath = (home: string, nonce: string) => join(home, `.comborunner-login-${nonce}.presence`);
+const loginHelperPresencePath = (home: string, nonce: string) =>
+  join(home, `.comborunner-login-${nonce}.helper.presence`);
 const validPid = (pid: unknown): pid is number => Number.isSafeInteger(pid) && Number(pid) > 0;
 
 function processAlive(pid: number): boolean {
@@ -450,6 +459,8 @@ function readLoginState(home: string): LoginState | typeof INVALID_MARKER | unde
 }
 
 function terminalAlive(home: string, state: LoginState): boolean {
+  const held = presenceHeld(loginPresencePath(home, state.nonce));
+  if (held !== undefined) return held;
   if (state.pid) return processAlive(state.pid);
   const marker = readMarker(loginPidPath(home, state.nonce), 32);
   if (marker === INVALID_MARKER) return true;
@@ -459,6 +470,8 @@ function terminalAlive(home: string, state: LoginState): boolean {
 }
 
 function helperAlive(home: string, state: LoginState): boolean | undefined {
+  const held = presenceHeld(loginHelperPresencePath(home, state.nonce));
+  if (held !== undefined) return held;
   const marker = readMarker(loginHelperPidPath(home, state.nonce), 32);
   if (marker === INVALID_MARKER) return true;
   if (marker === undefined) return state.helperPid ? processAlive(state.helperPid) : undefined;
@@ -483,7 +496,10 @@ export function nativeAccountLoginPending(target: RuntimeTarget, paths?: Map<str
   if (state === INVALID_MARKER) return true;
   if (state.phase === 'finished') return false;
   if (activeLoginLaunches.has(state.nonce) || terminalAlive(home, state)) return true;
-  return state.phase === 'starting' && (helperAlive(home, state) ?? processAlive(state.ownerPid));
+  return (
+    state.phase === 'starting' &&
+    (helperAlive(home, state) ?? (!presenceReleased(state.ownerPresence) && processAlive(state.ownerPid)))
+  );
 }
 
 function removeLoginState(home: string, nonce: string): void {
@@ -501,6 +517,10 @@ function removeLoginState(home: string, nonce: string): void {
   try {
     unlinkSync(join(home, `.comborunner-login-${nonce}.command`));
   } catch {}
+  for (const file of [loginPresencePath(home, nonce), loginHelperPresencePath(home, nonce)])
+    try {
+      unlinkSync(file);
+    } catch {}
 }
 
 async function launchMacAccountLogin(
@@ -634,8 +654,25 @@ export async function launchAccountLogin(
   if (nativeAccountLoginPending(target)) throw new Error('此账号的登录仍在进行，请完成或关闭原登录窗口。');
   const previous = readLoginState(home);
   if (previous && previous !== INVALID_MARKER) removeLoginState(home, previous.nonce);
+  // Presence files of earlier login windows that stayed open after their login ended; a held one refuses deletion.
+  if (process.platform === 'win32')
+    try {
+      for (const name of readdirSync(home))
+        if (/^\.comborunner-login-[0-9a-f-]{36}(?:\.helper)?\.presence$/.test(name))
+          try {
+            unlinkSync(join(home, name));
+          } catch {}
+    } catch {}
   const nonce = randomUUID();
-  const state: LoginState = { version: 1, nonce, phase: 'starting', ownerPid: process.pid, helperPid: 0, pid: 0 };
+  const state: LoginState = {
+    version: 1,
+    nonce,
+    phase: 'starting',
+    ownerPid: process.pid,
+    ownerPresence: processPresence(),
+    helperPid: 0,
+    pid: 0,
+  };
   try {
     writeFileSync(loginStatePath(home), JSON.stringify(state), { flag: 'wx', mode: 0o600 });
   } catch {
@@ -646,8 +683,12 @@ export async function launchAccountLogin(
   if (process.platform === 'darwin') return launchMacAccountLogin(target, command, home, nonce, launcher);
   const quote = (value: string) => `'${value.replace(/'/g, "''")}'`;
   const argv = [command, ...isolatedArguments(target, home), ...loginArguments(target.provider)];
+  // Global, so the handle lives as long as the -NoExit window; a failure only leaves the pid check.
+  const holdPresence = (variable: string, file: string) =>
+    `try { $global:${variable} = [System.IO.File]::Open(${quote(file)}, 'OpenOrCreate', 'ReadWrite', 'None') } catch {}`;
   const script = [
     "$ErrorActionPreference = 'Stop'",
+    holdPresence('loginPresence', loginPresencePath(home, nonce)),
     `$loginStatePath = ${quote(loginStatePath(home))}`,
     `$loginNonce = ${quote(nonce)}`,
     'function Set-LoginPhase([string]$phase) {',
@@ -682,7 +723,7 @@ export async function launchAccountLogin(
   // Start-Process allocates the interactive console and its own standard streams. A
   // detached Node child with stdio:'ignore' would inherit NUL handles and appear blank.
   // Omit -UseNewEnvironment so the new console inherits this profile's isolated env.
-  const helper = `$ErrorActionPreference = 'Stop'\n$opened = Start-Process -FilePath ${quote(terminal)} -ArgumentList @(${interactiveArgs.map(quote).join(', ')}) -WorkingDirectory ${quote(home)} -WindowStyle Normal -ErrorAction Stop -PassThru\n[System.IO.File]::WriteAllText(${quote(loginPidPath(home, nonce))}, $opened.Id.ToString(), (New-Object System.Text.UTF8Encoding($false)))\n`;
+  const helper = `$ErrorActionPreference = 'Stop'\n${holdPresence('helperPresence', loginHelperPresencePath(home, nonce))}\n$opened = Start-Process -FilePath ${quote(terminal)} -ArgumentList @(${interactiveArgs.map(quote).join(', ')}) -WorkingDirectory ${quote(home)} -WindowStyle Normal -ErrorAction Stop -PassThru\n[System.IO.File]::WriteAllText(${quote(loginPidPath(home, nonce))}, $opened.Id.ToString(), (New-Object System.Text.UTF8Encoding($false)))\n`;
   return new Promise((resolveOpen, reject) => {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const failed = () => {

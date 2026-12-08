@@ -615,6 +615,47 @@ test('recovers a crash during lock release using the independent directory ident
   assert.ok(!(await readdir(store.directory)).some((name) => name === '.laya.lock' || name.startsWith('.laya-lock-')));
 });
 
+/** Windows gives a freed id to the next process at once: from here on, `pid` answers as if it still ran. */
+function reusePid(t: TestContext, pid: number) {
+  const kill = process.kill;
+  t.mock.method(process, 'kill', ((target: number, signal?: string | number) =>
+    target === pid && signal === 0 ? true : kill.call(process, target, signal)) as typeof process.kill);
+}
+
+test('recovers a crashed owner whose pid now names another process (Windows presence)', async (t) => {
+  const { directory, store } = await fixture(t);
+  const crashed = childStore(directory, record(), true);
+  let pid: number | undefined;
+  try {
+    pid = (await crashed.ready).pid;
+  } finally {
+    await crashed.stop();
+  }
+  const lock = join(store.directory, '.laya.lock');
+  const [name] = await readdir(lock);
+  const owner = JSON.parse(await readFile(join(lock, name!), 'utf8'));
+  assert.equal(typeof owner.presence, process.platform === 'win32' ? 'string' : 'undefined');
+  reusePid(t, pid!);
+  // macOS and Linux hand out ids in order and keep the pid check alone.
+  if (process.platform === 'win32') assert.ok(await store.capture(record()));
+  else await assert.rejects(store.capture(record()), /busy/);
+});
+
+test('recovers a crash during lock release when the pid now names another process (Windows presence)', async (t) => {
+  const { directory, store } = await fixture(t);
+  const releasing = childStore(directory, record(), 'release-gap');
+  let pid: number | undefined;
+  try {
+    pid = (await releasing.ready).pid;
+  } finally {
+    await releasing.stop();
+  }
+  assert.deepEqual(await readdir(join(store.directory, '.laya.lock')), []);
+  reusePid(t, pid!);
+  if (process.platform === 'win32') assert.ok(await store.capture(record()));
+  else await assert.rejects(store.capture(record()), /busy/);
+});
+
 test('an empty lock directory without an ownership proof remains unknown', async (t) => {
   const { store } = await fixture(t);
   await mkdir(store.directory);

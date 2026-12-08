@@ -17,6 +17,7 @@ import {
 } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path';
+import { presenceReleased, processPresence } from './platform/process-presence.ts';
 import { execFile } from './platform/test-process.ts';
 import { trustedDirectory } from './platform/trusted-path.ts';
 import { normalizeScope, withinScope } from '../shared/scope.ts';
@@ -764,7 +765,9 @@ export class ManagedWorktrees {
         const home = await this.owned(id);
         const path = join(home, 'operation.lock');
         const recoveryPath = join(home, 'recovery.lock');
-        const token = `${process.pid}:${randomUUID()}`;
+        // A second line names this process's presence file on Windows; older readers parse only the pid.
+        const presence = processPresence();
+        const token = `${process.pid}:${randomUUID()}${presence ? `\n${presence}` : ''}`;
         let lock;
         let recoveryLock;
         if (await readOptional(recoveryPath))
@@ -774,15 +777,18 @@ export class ManagedWorktrees {
         } catch (error) {
           if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
           const old = (await readOptional(path))?.toString();
-          const pid = Number(old?.split(':')[0]);
+          const [owner = '', oldPresence] = old?.split('\n') ?? [];
+          const pid = Number(owner.split(':')[0]);
           if (!Number.isSafeInteger(pid) || pid <= 0)
             throw new Error('Invalid workspace operation lock; retained for recovery.');
-          try {
-            process.kill(pid, 0);
-            throw new Error('Workspace operation is already running.');
-          } catch (probe) {
-            if ((probe as NodeJS.ErrnoException).code !== 'ESRCH') throw probe;
-          }
+          // On Windows the id may already belong to another process; a released presence shows the owner exited.
+          if (!presenceReleased(oldPresence))
+            try {
+              process.kill(pid, 0);
+              throw new Error('Workspace operation is already running.');
+            } catch (probe) {
+              if ((probe as NodeJS.ErrnoException).code !== 'ESRCH') throw probe;
+            }
           // Serialize stale-lock reclamation so a second process cannot unlink the first process's new lock.
           recoveryLock = await open(recoveryPath, 'wx');
           await recoveryLock.writeFile(token);

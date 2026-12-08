@@ -10,6 +10,8 @@ import {
 } from '../src/server/media-staging.ts';
 import { MediaWorkQueue } from '../src/server/media-work-queue.ts';
 import { removeTreeOptions } from './helpers/temp-dir.ts';
+import { fixturePresence } from './helpers/presence.ts';
+import { processPresence } from '../src/server/platform/process-presence.ts';
 
 const availableSpace = async () => 100 * 1024 * 1024;
 const signal = () => new AbortController().signal;
@@ -711,6 +713,23 @@ test('stale cleanup preserves a live owner and invalid foreign markers but remov
   await LocalMediaStagingCache.cleanupStale(f.cacheRoot);
   assert.equal(await exists(owned.directory), false);
   assert.equal(await readFile(join(foreign, 'user-file.txt'), 'utf8'), 'foreign cache content');
+  await f.assertSourcesUntouched();
+});
+
+test('stale cleanup removes a namespace whose owner pid now names another process (Windows presence)', async (t) => {
+  const f = await fixture(t);
+  const [a, b] = f.paths;
+  const cache = f.make();
+  cache.plan([a!, b!, a!, b!]);
+  await cache.withPair([a!, b!], signal(), async () => {});
+  const owned = await namespace(f.cacheRoot);
+  assert.equal(owned.metadata.ownerPresence, processPresence());
+  // The owner crashed and its id now answers: this test's own pid stands in for the unrelated process.
+  const crashed = fixturePresence(f.root);
+  await writeFile(owned.marker, JSON.stringify({ ...owned.metadata, ownerPresence: crashed.file }));
+  await LocalMediaStagingCache.cleanupStale(f.cacheRoot);
+  // macOS and Linux hand out ids in order and keep the pid check alone.
+  assert.equal(await exists(owned.directory), process.platform !== 'win32');
   await f.assertSourcesUntouched();
 });
 

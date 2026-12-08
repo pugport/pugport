@@ -1,4 +1,5 @@
 import { setTimeout as delay } from 'node:timers/promises';
+import { processReplacement, processStartedAt } from '../server/platform/process-presence.ts';
 import { progressText, type Output } from './ask.ts';
 import { BackendError, BackendUnavailable, type PugPortClient } from './client.ts';
 
@@ -11,6 +12,42 @@ const need = (status: string) =>
     : attention.has(status) || status === 'blocked' || status === 'interrupted'
       ? 'attention'
       : null;
+
+/**
+ * Whether the process that started this one still runs. On Windows `process.ppid` keeps the id of an exited parent,
+ * which can go to a new process at once; a start-time check (PowerShell, in the background) at most once a minute
+ * catches that. The 2 s margin covers a wall-clock step between this process's start and its first check.
+ */
+export function watchParent(
+  replaced: () => Promise<boolean | undefined> = processReplacement(process.ppid, processStartedAt + 2000),
+  now: () => number = Date.now,
+  every = 60_000,
+): () => boolean {
+  let gone = false;
+  let checking = false;
+  let checked = now();
+  return () => {
+    try {
+      process.kill(process.ppid, 0);
+    } catch {
+      return false;
+    }
+    if (gone) return false;
+    if (!checking && now() - checked >= every) {
+      checking = true;
+      void replaced()
+        .then((value) => {
+          gone ||= value === true;
+        })
+        .catch(() => {})
+        .finally(() => {
+          checking = false;
+          checked = now();
+        });
+    }
+    return true;
+  };
+}
 
 export async function runWait(
   client: Pick<PugPortClient, 'get'>,
@@ -28,16 +65,7 @@ export async function runWait(
   const sleep = io.sleep ?? ((ms, signal) => delay(ms, undefined, { signal }));
   const stdout = io.stdout ?? process.stdout;
   const stderr = io.stderr ?? process.stderr;
-  const parentAlive =
-    io.parentAlive ??
-    (() => {
-      try {
-        process.kill(process.ppid, 0);
-        return true;
-      } catch {
-        return false;
-      }
-    });
+  const parentAlive = io.parentAlive ?? watchParent();
   const started = now();
   const deadline = started + args.timeoutMs;
   const tasks = args.taskIds.map((taskId) => ({
