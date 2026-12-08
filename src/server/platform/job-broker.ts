@@ -83,23 +83,37 @@ export function createJobBroker(api: JobApi, sleep = (ms: number) => new Promise
       if (!api.assign(job, leader)) return { ok: false, reason: 'assign' };
       members.set(request.pid, { handle: leader, created });
       // The CLI ran for a moment before the assignment: children it started meanwhile are not in the job yet.
+      const refused = new Set<number>();
       for (let round = 0; round < ADOPT_ROUNDS; round++) {
-        let adopted = false;
+        // Opened first, then checked: between a snapshot and an open, a child may exit and its id go to another
+        // program. Once a handle is held the id cannot change owner, so a snapshot taken after opening tells whose
+        // child the opened process really is.
+        const candidates = new Map<number, Handle>();
         for (const entry of api.processes()) {
-          const parent = members.get(entry.parent);
-          if (!parent || members.has(entry.pid)) continue;
+          if (!members.has(entry.parent) || members.has(entry.pid) || refused.has(entry.pid)) continue;
           const child = api.openProcess(entry.pid);
-          if (child === undefined) continue;
+          if (child !== undefined) candidates.set(entry.pid, child);
+          else refused.add(entry.pid);
+        }
+        if (!candidates.size) break;
+        const parents = new Map(api.processes().map((entry) => [entry.pid, entry.parent]));
+        for (const [pid, child] of candidates) {
+          // Members' handles are held too, so a parent id here still names that member.
+          const parent = members.get(parents.get(pid) ?? 0);
           const born = api.creationTime(child);
           // Started after its parent: really its child, not an older process that happens to name that id as parent.
-          if (born === undefined || born < parent.created || !(api.inJob(child, job) || api.assign(job, child))) {
+          if (
+            !parent ||
+            born === undefined ||
+            born < parent.created ||
+            !(api.inJob(child, job) || api.assign(job, child))
+          ) {
             api.close(child);
+            refused.add(pid);
             continue;
           }
-          members.set(entry.pid, { handle: child, created: born });
-          adopted = true;
+          members.set(pid, { handle: child, created: born });
         }
-        if (!adopted) break;
       }
       jobs.set(request.id, job);
       job = undefined;

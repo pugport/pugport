@@ -11,7 +11,10 @@ const T0 = 1_000_000;
  * A Windows in memory: processes with an id, a parent, a creation time and an executable; jobs that processes join.
  * `exitAfterPolls` makes terminated processes go away only after that many accounting queries, as they do on Windows.
  */
-function windows(processes: Record<number, Partial<Fake>>, options: { exitAfterPolls?: number } = {}) {
+function windows(
+  processes: Record<number, Partial<Fake>>,
+  options: { exitAfterPolls?: number; reuseOnOpen?: Record<number, Partial<Fake>> } = {},
+) {
   const table = new Map<number, Fake>();
   for (const [pid, value] of Object.entries(processes))
     table.set(Number(pid), { parent: BACKEND, created: T0, image: 'C:\\Tools\\cli.exe', alive: true, ...value });
@@ -19,6 +22,12 @@ function windows(processes: Record<number, Partial<Fake>>, options: { exitAfterP
   const open = new Set<object>();
   const api: JobApi = {
     openProcess(pid) {
+      // The process listed under this id exits, and Windows gives the id to another program just before the open.
+      const reuse = options.reuseOnOpen?.[pid];
+      if (reuse) {
+        delete options.reuseOnOpen![pid];
+        table.set(pid, { parent: BACKEND, created: T0, image: 'C:\\Tools\\cli.exe', alive: true, ...reuse });
+      }
       if (!table.get(pid)?.alive) return undefined;
       const handle = { pid };
       open.add(handle);
@@ -116,6 +125,16 @@ test('children the CLI started before the assignment are adopted, never an older
   });
   assert.deepEqual(createJobBroker(machine.api).assign(request()), { ok: true });
   assert.deepEqual([...machine.jobs[0]!.members].sort(), [LEADER, 300, 301]);
+  assert.equal(machine.open.size, 1);
+});
+
+test('a child id that changes owner between the snapshot and the open is never adopted', () => {
+  const machine = windows(
+    { [LEADER]: {}, 300: { parent: LEADER, created: T0 + 3 } },
+    { reuseOnOpen: { 300: { parent: 999, created: T0 + 50, image: 'C:\\Program Files\\Other\\other.exe' } } },
+  );
+  assert.deepEqual(createJobBroker(machine.api).assign(request()), { ok: true });
+  assert.deepEqual([...machine.jobs[0]!.members], [LEADER], 'the program that took the id stays out of the job');
   assert.equal(machine.open.size, 1);
 });
 

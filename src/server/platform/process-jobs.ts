@@ -1,4 +1,5 @@
 import type { ChildProcess } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { currentHost, type Host } from './host.ts';
 import type { AssignRequest } from './job-broker.ts';
@@ -26,10 +27,24 @@ let nextId = 1;
 let nextSeq = 1;
 const jobs = new WeakMap<object, Job>();
 
+/**
+ * The broker's entry: the source next to this module, or the bundle scripts/build.mjs writes to dist/server, beside
+ * the server bundle (dist/server/main.js) and one folder over from the terminal command's (dist/cli/pugport.js).
+ */
+export function brokerEntry(moduleUrl = import.meta.url, exists: (file: string) => boolean = existsSync) {
+  if (moduleUrl.endsWith('.ts')) return fileURLToPath(new URL('./job-broker-entry.ts', moduleUrl));
+  for (const relative of ['./job-broker.js', '../server/job-broker.js']) {
+    const file = fileURLToPath(new URL(relative, moduleUrl));
+    if (exists(file)) return file;
+  }
+  return undefined;
+}
+
 function launch(): ChildProcess {
   const source = import.meta.url.endsWith('.ts');
-  const entry = new URL(source ? './job-broker-entry.ts' : './job-broker.js', import.meta.url);
-  return fork(fileURLToPath(entry), [], {
+  const entry = brokerEntry();
+  if (!entry) throw new Error('job-broker.js not found next to the server bundle');
+  return fork(entry, [], {
     execPath: process.execPath,
     execArgv: source ? ['--import', 'tsx'] : [],
     env: { ...process.env, ...(process.versions.electron ? { ELECTRON_RUN_AS_NODE: '1' } : {}) },
@@ -51,24 +66,33 @@ function hold(child: ChildProcess, held: boolean) {
   }
 }
 
+/** One line, once: without the broker every CLI is stopped the previous way, which should not go unnoticed. */
+const unavailable = (reason: string) =>
+  console.warn(`Windows job broker unavailable (${reason.slice(0, 300)}); CLI helpers are stopped the previous way.`);
+
 async function start(): Promise<Broker | undefined> {
   let child: ChildProcess;
   try {
     child = launch();
-  } catch {
+  } catch (error) {
+    unavailable(error instanceof Error ? error.message : String(error));
     return undefined;
   }
-  const started = await new Promise<boolean>((resolve) => {
-    const timer = setTimeout(() => resolve(false), START_MS);
-    const done = (value: boolean) => {
+  const failure = await new Promise<string | undefined>((resolve) => {
+    const timer = setTimeout(() => resolve(`not ready within ${START_MS} ms`), START_MS);
+    const done = (reason: string | undefined) => {
       clearTimeout(timer);
-      resolve(value);
+      resolve(reason);
     };
-    child.once('message', (message) => done((message as { ready?: unknown })?.ready === true));
-    child.once('exit', () => done(false));
-    child.once('error', () => done(false));
+    child.once('message', (message) => {
+      const { ready, reason } = (message ?? {}) as { ready?: unknown; reason?: unknown };
+      done(ready === true ? undefined : String(reason ?? 'not ready'));
+    });
+    child.once('exit', (code, signal) => done(`exited (${signal ?? code})`));
+    child.once('error', (error) => done(error.message));
   });
-  if (!started) {
+  if (failure) {
+    unavailable(failure);
     try {
       child.kill();
     } catch {}

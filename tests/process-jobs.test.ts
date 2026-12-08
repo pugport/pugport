@@ -1,10 +1,14 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { once } from 'node:events';
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
+import { build } from 'esbuild';
 import {
+  brokerEntry,
   processJobsReady,
   releaseProcessJob,
   stopProcessJob,
@@ -111,10 +115,55 @@ test('the backend side talks to a broker, and shutdown waits for an idle broker 
   assert.deepEqual(result, { ready: true, stopped: true });
 });
 
+test('the packaged broker is built beside the bundles that start it, loads only koffi, and is not left out', async () => {
+  const script = readFileSync(join(root, 'scripts/build.mjs'), 'utf8');
+  const outfile = (entry: string) =>
+    new RegExp(`entryPoints: \\['${entry.replaceAll('/', '\\/')}'\\][\\s\\S]*?outfile: '([^']+)'`).exec(script)?.[1];
+  assert.equal(outfile('src/server/platform/job-broker-entry.ts'), 'dist/server/job-broker.js');
+  // Found from the server bundle (the backend) and from the terminal command's bundle, both in the packaged app.
+  const dist = join(root, 'packaged', 'dist');
+  const packaged = new Set([join(dist, 'server', 'job-broker.js')]);
+  for (const bundle of [outfile('src/server/main.ts'), outfile('src/cli/pugport.ts')]) {
+    assert.ok(bundle?.startsWith('dist/'), String(bundle));
+    const module = pathToFileURL(join(root, 'packaged', bundle!)).href;
+    assert.equal(
+      brokerEntry(module, (file) => packaged.has(file)),
+      join(dist, 'server', 'job-broker.js'),
+      String(bundle),
+    );
+    assert.equal(
+      brokerEntry(module, () => false),
+      undefined,
+      `${bundle}: missing means no broker`,
+    );
+  }
+  assert.ok(existsSync(brokerEntry()!), 'the source entry, in a checkout');
+  // Its bundle keeps packages external, like mxc-helper.js: only koffi (shipped with the app) and Node built-ins.
+  const result = await build({
+    entryPoints: [join(root, 'src/server/platform/job-broker-entry.ts')],
+    bundle: true,
+    platform: 'node',
+    format: 'esm',
+    packages: 'external',
+    target: 'node24',
+    write: false,
+    metafile: true,
+  });
+  const imports = Object.values(result.metafile.outputs).flatMap((output) => output.imports.map((entry) => entry.path));
+  assert.deepEqual([...new Set(imports.filter((path) => !path.startsWith('node:')))], ['koffi']);
+  const manifest = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+  assert.equal(manifest.dependencies.koffi, '3.3.3', 'a direct dependency, so the package keeps it');
+  // electron-builder packages all of dist unless a files list leaves it out.
+  const builder = readFileSync(join(root, 'electron-builder.yml'), 'utf8');
+  assert.ok(!/^files:/m.test(builder) || /dist\/(\*\*|server)/.test(builder), 'dist/server is packaged');
+});
+
 // Windows: a real CLI leader and a helper it starts with the leader's standard output and error. The helper keeps
 // running after the leader exits, so only the job can reach it. A fixture exit watcher, not a process id, shows that
 // it ended (tests/helpers/fixture-exit.ts), and taskkill must never run.
-const windowsCase = (label: string, shim: boolean, leaderExits: boolean) =>
+// With `thread`, as in the backend: the broker and the CLI are created on launcher threads (main.ts turns them on
+// first). That case uses a leader that already exited: only the job can reach its helper, whichever thread stops it.
+const windowsCase = (label: string, shim: boolean, leaderExits: boolean, thread = false) =>
   test(
     `Windows stop ends ${label} through the CLI's job, without taskkill`,
     { skip: process.platform !== 'win32' && 'Windows job objects', timeout: 90_000 },
@@ -134,6 +183,8 @@ const windowsCase = (label: string, shim: boolean, leaderExits: boolean) =>
         return original(command, args, options);
       };
       syncBuiltinESMExports();
+      const { useLauncherThread, closeLauncherThread } = await import(${url('../src/server/platform/launcher-thread.ts')});
+      if (${thread}) useLauncherThread({ platform: 'win32' });
       const { spawnTarget, terminateProcess, shutdownOwnedProcesses } = await import(${url('../src/server/adapters/process.ts')});
       const { fixtureExitClient, startFixtureExitWatcher } = await import(${url('./helpers/fixture-exit.ts')});
       const exits = await startFixtureExitWatcher();
@@ -171,6 +222,7 @@ const windowsCase = (label: string, shim: boolean, leaderExits: boolean) =>
         await exits.assertEnded([helper]);
         assert.deepEqual(treeKills, []);
         await shutdownOwnedProcesses();
+        await closeLauncherThread();
         process.stdout.write(JSON.stringify({ ended: true, treeKills: treeKills.length }));
       } finally {
         if (helper) await exits.assertEnded([helper]).catch(() => { try { process.kill(helper.pid, 'SIGKILL'); } catch {} });
@@ -185,3 +237,4 @@ const windowsCase = (label: string, shim: boolean, leaderExits: boolean) =>
 windowsCase('the helper of a CLI that already exited', false, true);
 windowsCase('a running CLI and its helper', false, false);
 windowsCase('the helper of a .cmd shim whose CLI already exited', true, true);
+windowsCase('on launcher threads, as in the backend, the helper of a .cmd shim whose CLI exited', true, true, true);
