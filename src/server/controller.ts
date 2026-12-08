@@ -282,6 +282,7 @@ import {
 } from './platform/local-models.ts';
 import { hybridModeAvailable } from './platform/hybrid.ts';
 import { LocalServers, localServerAddress, type LocalServerStart, type SavedLocalServer } from './local-servers.ts';
+import { localServerLoading } from './platform/local-servers.ts';
 import {
   checkHybridRoute,
   hybridCardUnavailable,
@@ -529,7 +530,12 @@ type ControllerOptions = {
   memoryEvidenceJudge?: Pick<MemoryEvidenceJudge, 'assess'>;
   nativeLogin?: { pending?: typeof nativeAccountLoginPending; launch?: typeof launchAccountLogin; pollMs?: number };
   recycleAccountHome?: typeof moveToRecycleBin;
-  localServers?: { timeoutMs?: number; pollMs?: number; now?: () => number };
+  localServers?: {
+    timeoutMs?: number;
+    pollMs?: number;
+    now?: () => number;
+    loading?: (card: RuntimeTarget) => Promise<boolean>;
+  };
 };
 const providerSettings = ['designProvider', 'architectureProvider', 'routineProvider'] as const;
 type ConnectionTest = NonNullable<RuntimeSnapshot['lastConnectionTest']>;
@@ -924,6 +930,7 @@ export class Controller extends EventEmitter {
             this.host,
           )
         ).error,
+      loading: (card) => localServerLoading(card, this.host),
       settings: () => ({
         autoStart: this.settings.localServerAutoStart !== false,
         idleStopMinutes: this.settings.localServerIdleStopMinutes ?? localServerIdleStopDefault,
@@ -1826,10 +1833,11 @@ export class Controller extends EventEmitter {
     const key = preset.local ? undefined : readApiKey(card.id);
     let probe = await this.freeProbe(card, key, undefined, this.host);
     let started: LocalServerStart | undefined;
-    if (probe.error === 'runtime-network-error') {
+    // A start under way may answer already while it loads its model: that start is waited for too.
+    if (probe.error === 'runtime-network-error' || this.localServers.starting(card)) {
       started = await this.localServers.ensure(card);
       probe = await this.freeProbe(card, key, undefined, this.host);
-    }
+    } else if (!probe.error) await this.localServers.untilLoaded(card);
     if (probe.error) throw new Error(`本机模型服务 ${address} 没有正常回应，请检查 ${card.label} 后再试一次。`);
     const served = probe.models.map((item) => item.id);
     if (!served.length) throw new Error(`本机模型服务 ${address} 上还没有模型。`);
@@ -5947,7 +5955,8 @@ export class Controller extends EventEmitter {
     if (!chosen) return undefined;
     const waiter = input.workflowId ?? '';
     const snapshot = this.snapshots.find((item) => item.id === card.id);
-    if (snapshot?.status === 'ready' && snapshot.models.length) return () => this.localServers.claim(card, waiter);
+    if (snapshot?.status === 'ready' && snapshot.models.length && !this.localServers.starting(card))
+      return () => this.localServers.claim(card, waiter);
     const check = await this.localServers.check(card, waiter);
     if (check.state === 'ready') return check.claim;
     if (check.state === 'failed') {

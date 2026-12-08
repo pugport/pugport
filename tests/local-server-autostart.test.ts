@@ -25,7 +25,7 @@ import { Store } from '../src/server/store.ts';
 import { Workspace } from '../src/server/workspace.ts';
 import { ExternalTasks, externalTaskRoutes } from '../src/server/external-tasks.ts';
 import type { Host, RunOptions } from '../src/server/platform/host.ts';
-import { localServerLauncher, localServerName } from '../src/server/platform/local-servers.ts';
+import { localServerLauncher, localServerLoading, localServerName } from '../src/server/platform/local-servers.ts';
 import { fakeHost, fakeTree, type FakeRun } from './helpers/fake-host.ts';
 import { listenForFetch } from './helpers/fetch-port.ts';
 import { idleMachineReading } from './helpers/machine-reading.ts';
@@ -125,6 +125,8 @@ function servers(
     stopHangs?: boolean;
     saved?: { value: Record<string, SavedLocalServer> };
     state?: { up: boolean; launched: boolean; polls: number; clock: number };
+    /** Whether the server that answers is still loading its model (oMLX's /health), read after it answers. */
+    loading?: (state: { clock: number }) => Promise<boolean>;
   } = {},
 ) {
   const calls: { command: string[]; options?: RunOptions }[] = [];
@@ -152,6 +154,7 @@ function servers(
       if (state.launched && !state.up && ++state.polls >= (options.upAfter ?? 2)) state.up = true;
       return state.up;
     },
+    ...(options.loading ? { loading: () => options.loading!(state) } : {}),
     settings: () => ({ autoStart: options.autoStart ?? true, idleStopMinutes: options.idle ?? 30 }),
     stopped: (value) => stopped.push(value),
     saved: { load: () => structuredClone(saved.value), save: (value) => (saved.value = structuredClone(value)) },
@@ -275,6 +278,161 @@ test('a task waits while the server starts, records the start in its first run o
   // The next explicit use tries again.
   assert.equal((await g.local.check(omlx, 'task-a')).state, 'starting');
   assert.equal(g.calls.length, 2);
+});
+
+const loadingLine = 'oMLX 已启动，正在加载模型…';
+
+test('a started oMLX is ready once it has loaded its model, not when it first answers; until then it says so', async (t) => {
+  // oMLX 0.8.5 lists its models within seconds, then loads its pinned model (about 58 GB) for 10–60 s.
+  let loaded = false;
+  t.after(() => (loaded = true));
+  let reads = 0;
+  let loadingSeen!: () => void;
+  const seen = new Promise<void>((resolve) => (loadingSeen = resolve));
+  const f = servers({
+    upAfter: 1,
+    loading: async () => {
+      // The second read: the first one's answer has been taken in.
+      if (++reads === 2) loadingSeen();
+      return !loaded;
+    },
+  });
+  const ready = f.local.ensure(omlx);
+  await seen;
+  assert.equal(f.state.up, true, 'it answers already');
+  assert.equal(f.local.starting(omlx), true);
+  assert.deepEqual(await f.local.check(omlx, 'task'), { state: 'starting', text: loadingLine });
+  assert.deepEqual(await f.local.preview(omlx), { answering: false, starting: loadingLine });
+  assert.deepEqual(f.local.view(omlx), { starting: loadingLine });
+  // Another --local meanwhile waits for the same start; nothing more is run.
+  const second = f.local.ensure(omlx);
+  loaded = true;
+  const [record, again] = await Promise.all([ready, second]);
+  assert.equal(record?.launcher, 'Homebrew');
+  assert.deepEqual(again, record);
+  assert.equal(f.local.starting(omlx), false);
+  const task = await f.local.check(omlx, 'task');
+  assert.deepEqual(task.state === 'ready' ? task.claim() : undefined, record, 'the waiting task records the start');
+  assert.deepEqual(f.ran(), ['services run omlx']);
+  assert.ok(reads >= 2);
+
+  // Scaled down: a load of 35 s counts in the start's seconds.
+  let left = 35;
+  const timed = servers({
+    upAfter: 1,
+    loading: async (state) => {
+      state.clock += 1000;
+      return --left > 0;
+    },
+  });
+  assert.equal((await timed.local.ensure(omlx))?.seconds, 36);
+});
+
+test('a model that does not finish loading within two minutes is an error; the server PugPort started is still stopped', async () => {
+  let stuck = true;
+  const never = servers({
+    upAfter: 1,
+    idle: 30,
+    loading: async (state) => {
+      state.clock += 1000;
+      return stuck;
+    },
+  });
+  const error = '已用 Homebrew 启动 oMLX，但 120 秒内模型没有加载完。请打开 oMLX 看看是否出错，再试一次。';
+  await assert.rejects(never.local.ensure(omlx), { message: error });
+  assert.deepEqual(never.local.view(omlx), {
+    launcher: 'Homebrew',
+    startedByPugPort: { idleStopMinutes: 30 },
+    failed: error,
+  });
+  assert.equal(never.local.starting(omlx), false);
+  assert.deepEqual(Object.keys(never.saved.value), [address], 'kept for a restarted PugPort too');
+  stuck = false;
+  never.state.clock += 31 * 60_000;
+  await never.local.sweep(new Set());
+  assert.deepEqual(never.ran(), ['services run omlx', 'services info omlx --json', 'services stop omlx']);
+
+  // Homebrew says it was already running (the user's, still loading): waited for, never PugPort's to stop.
+  const theirs = servers({
+    upAfter: 1,
+    output: 'Service `omlx` already running, use `brew services restart omlx` to restart.\n',
+    loading: async (state) => {
+      state.clock += 1000;
+      return true;
+    },
+  });
+  await assert.rejects(theirs.local.ensure(omlx), { message: error });
+  assert.deepEqual(theirs.saved.value, {});
+  assert.equal(theirs.local.view(omlx)?.startedByPugPort, undefined);
+});
+
+test('a server that answers but is still loading, not started by this PugPort, is waited for and never claimed', async (t) => {
+  let loaded = false;
+  t.after(() => (loaded = true));
+  let reads = 0;
+  const f = servers({
+    answering: true,
+    loading: async () => {
+      reads++;
+      return !loaded;
+    },
+  });
+  assert.deepEqual(await f.local.preview(omlx), { answering: false, starting: loadingLine });
+  const waited = f.local.untilLoaded(omlx);
+  while (reads < 3) await new Promise((resolve) => setTimeout(resolve, 1));
+  loaded = true;
+  await waited;
+  assert.deepEqual(await f.local.preview(omlx), { answering: true });
+  assert.deepEqual(f.calls, []);
+  assert.deepEqual(f.saved.value, {});
+
+  const never = servers({
+    answering: true,
+    loading: async (state) => {
+      state.clock += 1000;
+      return true;
+    },
+  });
+  await assert.rejects(never.local.untilLoaded(omlx), {
+    message: 'oMLX 在 120 秒内没有加载完模型。请打开 oMLX 看看是否出错，再试一次。',
+  });
+  assert.deepEqual(never.calls, []);
+  // Ollama and LM Studio load a model on its first request: nothing to wait for.
+  await servers({ answering: true }).local.untilLoaded(card('ollama'));
+});
+
+test('only oMLX’s own /health saying "loading" counts as loading; other servers and other systems are never asked', async () => {
+  const asked: string[] = [];
+  const answer =
+    (status: number, body?: unknown, error?: Error): typeof fetch =>
+    async (url) => {
+      asked.push(String(url));
+      if (error) throw error;
+      return new Response(body === undefined ? 'not json' : JSON.stringify(body), { status });
+    };
+  const loading = (fetchImpl: typeof fetch, target = omlx, host = mac()) => localServerLoading(target, host, fetchImpl);
+  assert.equal(await loading(answer(503, { status: 'loading' })), true);
+  assert.deepEqual(asked, ['http://127.0.0.1:8000/health']);
+  assert.equal(await loading(answer(200, { status: 'healthy' })), false);
+  assert.equal(await loading(answer(503, { detail: 'Server not initialized' })), false);
+  assert.equal(await loading(answer(503)), false);
+  assert.equal(await loading(answer(404, { detail: 'Not Found' })), false, 'an oMLX without /health');
+  const timeout = Object.assign(new Error('The operation was aborted due to timeout'), { name: 'TimeoutError' });
+  assert.equal(await loading(answer(0, undefined, timeout)), true, 'too busy to answer: still loading');
+  assert.equal(await loading(answer(0, undefined, new TypeError('fetch failed'))), false);
+  asked.length = 0;
+  assert.equal(
+    await loading(answer(503, { status: 'loading' }), card('omlx', 'http://127.0.0.1:9100/v1')),
+    true,
+    'its own address',
+  );
+  assert.deepEqual(asked, ['http://127.0.0.1:9100/health']);
+  asked.length = 0;
+  for (const other of [card('ollama'), card('lmstudio'), card('custom', 'http://127.0.0.1:9000/v1')])
+    assert.equal(await loading(answer(503, { status: 'loading' }), other), false);
+  for (const platform of ['win32', 'linux'] as const)
+    assert.equal(await loading(answer(503, { status: 'loading' }), omlx, fakeHost(platform)), false);
+  assert.deepEqual(asked, []);
 });
 
 const minute = 60_000;
@@ -417,8 +575,11 @@ test('a restarted PugPort keeps stopping the server the last one started, and tr
 const served = (...ids: string[]): FreeProbe => ({ models: ids.map((id) => ({ id, name: id })) });
 const down: FreeProbe = { models: [], error: 'runtime-network-error' };
 
-/** A controller on a fake Mac: its programs are recorded and the server answers once one of them started it. */
-function controllerFixture(t: TestContext, host: (run: FakeRun) => Host) {
+/**
+ * A controller on a fake Mac: its programs are recorded and the server answers once one of them started it. With
+ * `server`, PugPort reads a real server over HTTP (see fakeOmlx) instead of the fake model list and loading check.
+ */
+function controllerFixture(t: TestContext, host: (run: FakeRun) => Host, options: { server?: true } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'pugport-local-server-'));
   t.mock.method(process, 'emitWarning', () => {});
   const previous = process.env.COMBORUNNER_SECRETS_DIR;
@@ -433,10 +594,14 @@ function controllerFixture(t: TestContext, host: (run: FakeRun) => Host) {
   const made: Controller[] = [];
   const make = () => {
     const created = new Controller(dir, join(dir, 'data'), {
-      freeProbe: async () => (state.up ? served('qwen') : down),
+      ...(options.server ? {} : { freeProbe: async () => (state.up ? served('qwen') : down) }),
       host: machine,
       readAccountIdentity: () => undefined,
-      localServers: { pollMs: 1, now: () => state.clock },
+      localServers: {
+        pollMs: 1,
+        now: () => state.clock,
+        ...(options.server ? {} : { loading: async () => false }),
+      },
     });
     made.push(created);
     return created;
@@ -489,6 +654,122 @@ test('--local starts a stopped server before it picks the card, and says so; a m
     assert.deepEqual(await other.controller.localModelStatus(), { answering: false });
     assert.deepEqual(other.commands, []);
   }
+});
+
+/**
+ * A fake oMLX 0.8.5 on a loopback port, closed until Homebrew starts it (`state.up`). Like the real one it lists its
+ * model at once, then loads its pinned model in the background (10–60 s for 58 GB), answering /health with 503
+ * "loading" until `loaded`. Each /health read moves PugPort's clock on by `step` ms.
+ */
+async function fakeOmlx(t: TestContext, state: { up: boolean; clock: number }) {
+  let loadingSeen!: () => void;
+  const omlx = {
+    loaded: false,
+    step: 0,
+    address: '',
+    seen: new Promise<void>((resolve) => (loadingSeen = resolve)),
+  };
+  const server = await listenForFetch((req, res) => {
+    if (!state.up) return void req.socket.destroy();
+    const reply = (status: number, body: unknown) => {
+      res.writeHead(status, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(body));
+    };
+    if (req.url === '/v1/models') return reply(200, { object: 'list', data: [{ id: 'qwen', object: 'model' }] });
+    if (req.url !== '/health') return reply(404, { detail: 'Not Found' });
+    state.clock += omlx.step;
+    if (omlx.loaded) return reply(200, { status: 'healthy' });
+    loadingSeen();
+    reply(503, { status: 'loading' });
+  });
+  t.after(() => {
+    omlx.loaded = true;
+    server.closeAllConnections();
+    server.close();
+  });
+  omlx.address = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`;
+  return omlx;
+}
+
+/** PugPort's external routes over HTTP, for the controller alone (--local needs nothing else). */
+async function localModelRoute(t: TestContext, controller: Controller, dir: string) {
+  const app = express();
+  app.use(express.json());
+  externalTaskRoutes(app, new ExternalTasks({ controller } as unknown as Workspace), { root: dir, port: 4317 });
+  app.use((error: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+    res.status(400).json({ error: (error as Error).message });
+  });
+  const server = await listenForFetch(app);
+  t.after(() => {
+    server.closeAllConnections();
+    server.close();
+  });
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/external/local-model`;
+  return {
+    read: async () => (await fetch(base)).json(),
+    post: () => fetch(base, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }),
+  };
+}
+
+test('HTTP: after a cold start, --local answers once oMLX has loaded its pinned model, and says it is loading', async (t) => {
+  // 2026-12-06: the chat opened as soon as oMLX listed its model; its first message started Pi 14 s into a 64 s load
+  // of 58 GB on a 96 GB Mac, and Pi missed its 10 s startup answer (runtime-timeout).
+  const f = controllerFixture(t, (run) => mac(homebrewOmlx, run), { server: true });
+  const omlx = await fakeOmlx(t, f.state);
+  f.controller.targets = [{ ...card('omlx', omlx.address), agentDir: join(f.dir, 'agent') }];
+  const route = await localModelRoute(t, f.controller, f.dir);
+
+  assert.deepEqual(await route.read(), { answering: false, starting });
+  const answer = route.post();
+  const first = await Promise.race([omlx.seen.then(() => 'loading'), answer.then(() => 'answered')]);
+  assert.equal(first, 'loading', 'PugPort called oMLX ready while it was still loading its model');
+  const settled = await Promise.race([
+    answer.then(() => 'answered'),
+    new Promise((resolve) => setTimeout(resolve, 200, 'waiting')),
+  ]);
+  assert.equal(settled, 'waiting', 'still loading: --local waits');
+  assert.equal(f.state.up, true, 'it lists its model meanwhile');
+  assert.deepEqual(await route.read(), { answering: false, starting: loadingLine });
+  omlx.loaded = true;
+  const response = await answer;
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), {
+    runtimeId: 'api-omlx',
+    label: 'oMLX',
+    model: 'pugport-omlx/qwen',
+    started: { server: 'oMLX', launcher: 'Homebrew', seconds: 0 },
+  });
+  assert.deepEqual(await route.read(), { answering: true });
+  assert.deepEqual(f.commands, [[brew, 'services', 'run', 'omlx']]);
+
+  // A model that never finishes loading: after two minutes (one per /health read here) --local fails with the reason.
+  const g = controllerFixture(t, (run) => mac(homebrewOmlx, run), { server: true });
+  const stuck = await fakeOmlx(t, g.state);
+  stuck.step = 1000;
+  g.controller.targets = [{ ...card('omlx', stuck.address), agentDir: join(g.dir, 'agent') }];
+  const failing = await localModelRoute(t, g.controller, g.dir);
+  const refused = await failing.post();
+  assert.equal(refused.status, 400);
+  assert.deepEqual(await refused.json(), {
+    error: '已用 Homebrew 启动 oMLX，但 120 秒内模型没有加载完。请打开 oMLX 看看是否出错，再试一次。',
+  });
+
+  // Started by the user a moment ago and still loading: --local waits for it too, and starts nothing.
+  const h = controllerFixture(t, (run) => mac(homebrewOmlx, run), { server: true });
+  const theirs = await fakeOmlx(t, h.state);
+  h.state.up = true;
+  h.controller.targets = [{ ...card('omlx', theirs.address), agentDir: join(h.dir, 'agent') }];
+  const own = await localModelRoute(t, h.controller, h.dir);
+  assert.deepEqual(await own.read(), { answering: false, starting: loadingLine });
+  const waiting = own.post();
+  const early = await Promise.race([
+    waiting.then(() => 'answered'),
+    new Promise((resolve) => setTimeout(resolve, 200, 'waiting')),
+  ]);
+  assert.equal(early, 'waiting');
+  theirs.loaded = true;
+  assert.deepEqual(await (await waiting).json(), { runtimeId: 'api-omlx', label: 'oMLX', model: 'pugport-omlx/qwen' });
+  assert.deepEqual(h.commands, []);
 });
 
 test('quitting PugPort stops the server it started; one kept running is still stopped by the next PugPort', async (t) => {
@@ -557,14 +838,15 @@ async function chatFixture(t: TestContext, entries: Tree = homebrewOmlx) {
   const directory = realpathSync.native(mkdtempSync(join(tmpdir(), 'pugport-local-server-chat-')));
   const oldMemory = process.env.COMBORUNNER_MEMORY_DIR;
   process.env.COMBORUNNER_MEMORY_DIR = join(directory, 'memory');
-  const state = { up: false, clock: Date.now() };
+  // `loading`: the server answers but is still loading its model, as oMLX's /health says.
+  const state = { up: false, clock: Date.now(), loading: false };
   const commands: string[][] = [];
   const host = mac(entries, fakeBrew(state, commands));
   const controller = new Controller(directory, join(directory, 'data'), {
     host,
     freeProbe: async () => (state.up ? served('qwen') : down),
     readAccountIdentity: () => undefined,
-    localServers: { pollMs: 1, now: () => state.clock },
+    localServers: { pollMs: 1, now: () => state.clock, loading: async () => state.up && state.loading },
   });
   clearInterval(controller.timer);
   controller.settings.taskJudgment = 'local';
@@ -724,6 +1006,35 @@ test('a desktop chat pinned to the oMLX card waits while PugPort starts its serv
   f.state.clock += 2 * minute;
   await f.controller.localServers.sweep(new Set());
   assert.deepEqual(f.commands.at(-1), [brew, 'services', 'stop', 'omlx']);
+});
+
+test('a desktop chat pinned to oMLX runs only once the server PugPort started has loaded its model', async (t) => {
+  const f = await chatFixture(t);
+  f.state.loading = true;
+  t.after(() => (f.state.loading = false));
+  const ran: string[] = [];
+  t.mock.method(piAdapter, 'execute', async () => {
+    ran.push(f.state.loading ? 'while loading' : 'after loading');
+    return { output: 'Local answer.' };
+  });
+  const sent = await f.workspace.send(f.conversation.id, {
+    ...message,
+    runtimeId: 'local',
+    model: 'pugport-omlx/qwen',
+    allowExecutorFallback: true,
+  });
+  const settled = f.settled(sent.workflow.id);
+  // The card reads ready meanwhile (its server lists its model); the task still waits for the load.
+  const deadline = Date.now() + 15_000;
+  while (!f.waits.includes(loadingLine) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 10));
+  assert.equal(f.state.up, true);
+  assert.deepEqual(ran, []);
+  f.state.loading = false;
+  const flow = await settled;
+  assert.equal(flow.status, 'completed', flow.error ?? flow.status);
+  assert.deepEqual(ran, ['after loading']);
+  assert.deepEqual(f.waits, [starting, loadingLine]);
+  assert.equal(startRecords(f, flow).length, 1);
 });
 
 test('the chat error names the install step; a card routing picked by itself is never started', async (t) => {
