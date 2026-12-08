@@ -624,6 +624,11 @@ export type Settings = {
   localModelsShown?: LocalModelChoice[];
   /** The local model listed first, and the one `pugport --local` runs on. */
   defaultLocalModel?: LocalModelChoice;
+  /**
+   * A turn on a local model also goes without the tools that reach other machines: external MCP servers,
+   * connectors, GitHub, remote servers and installed extensions (absent = they stay available).
+   */
+  localTurnOfflineTools?: boolean;
   preferCli: boolean;
   preferNative?: boolean;
   designProvider: Provider;

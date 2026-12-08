@@ -210,7 +210,9 @@ import {
   type ApiBudgetInput,
   type WorkspaceLookupFailure,
   apiCreditGone,
+  isLoopbackUrl,
 } from '../shared/api-providers.ts';
+import { ollamaCloudModel } from '../shared/local-models.ts';
 import {
   apiBudgetConcurrency,
   apiBudgetPolicy,
@@ -816,6 +818,7 @@ export class Controller extends EventEmitter {
       reportTaskOutcome?: boolean;
       deferredTools?: boolean;
       localOnly?: boolean;
+      offline?: boolean;
       webSearch?: boolean;
       searchAbort?: AbortController;
       abort: AbortController;
@@ -1528,6 +1531,7 @@ export class Controller extends EventEmitter {
             ? {
                 tier: preset.tier,
                 local: freeSourceLocal(target, this.host),
+                onThisComputer: !!this.localCard(target.id),
                 mayLog: targetMayLog(target, this.host),
                 baseUrl: target.apiBaseUrl ?? preset.endpoint?.baseUrl,
                 detected: (snapshot?.models.length ?? 0) > 0,
@@ -1894,10 +1898,15 @@ export class Controller extends EventEmitter {
       ...(started ? { started: { server: started.server, launcher: started.launcher, seconds: started.seconds } } : {}),
     };
   }
-  /** The card when it is a local model card on this computer: oMLX, Ollama, LM Studio, or a loopback address on macOS. */
-  localCard(runtimeId: string | undefined): RuntimeTarget | undefined {
+  /**
+   * The card when it is a local model card served on this computer: oMLX, Ollama, LM Studio, or on macOS a custom
+   * loopback address. A synced card pointing at another machine is not, nor is a model Ollama sends to ollama.com.
+   */
+  localCard(runtimeId: string | undefined, model?: string): RuntimeTarget | undefined {
     const target = runtimeId ? this.targets.find((item) => item.id === runtimeId) : undefined;
-    return target && freeSourceLocal(target, this.host) ? target : undefined;
+    if (!target || !freeSourceLocal(target, this.host)) return;
+    if (!isLoopbackUrl(target.apiBaseUrl ?? apiPreset(target.apiProvider)?.endpoint?.baseUrl)) return;
+    return target.apiProvider === 'ollama' && ollamaCloudModel(model) ? undefined : target;
   }
   async localModelStatus(): Promise<{ answering: boolean; starting?: string }> {
     if (!localModelSources(this.host)) return { answering: false };
@@ -3681,6 +3690,7 @@ export class Controller extends EventEmitter {
         reportTaskOutcome?: boolean;
         deferredTools?: boolean;
         localOnly?: boolean;
+        offline?: boolean;
         webSearch?: boolean;
         webSearchSignal?: AbortSignal;
         signal: AbortSignal;
@@ -3713,6 +3723,7 @@ export class Controller extends EventEmitter {
           ...(grant.reportTaskOutcome ? { reportTaskOutcome: true } : {}),
           ...(grant.deferredTools ? { deferredTools: true } : {}),
           ...(grant.localOnly ? { localOnly: true } : {}),
+          ...(grant.offline ? { offline: true } : {}),
           ...(grant.webSearch && grant.searchAbort ? { webSearch: true } : {}),
           webSearchSignal: grant.searchAbort?.signal,
           signal: AbortSignal.any([active.abort.signal, grant.abort.signal]),
@@ -3959,6 +3970,8 @@ export class Controller extends EventEmitter {
     const child = !side && !!input.agentChild && this.settings.agentBridge !== false && !input.prohibitCommands;
     const token = randomBytes(24).toString('hex');
     const write = input.permissionMode === 'workspace-write';
+    // The owner may keep a local turn away from tools that reach other machines too (Settings › Local models).
+    const offline = !!input.localOnly && this.settings.localTurnOfflineTools === true;
     this.bridgeTokens.set(token, {
       runId: run.id,
       delegate,
@@ -3968,9 +3981,10 @@ export class Controller extends EventEmitter {
       ...(input.backgroundTrigger ? { background: true } : {}),
       ...(input.prohibitCommands ? { prohibitCommands: true } : {}),
       ...(input.localOnly ? { localOnly: true } : {}),
+      ...(offline ? { offline: true } : {}),
       reportTaskOutcome: !!input.reportTaskOutcome,
       // A Hybrid side reaches no external MCP, GitHub or connector tool: neither side's allow-list has them.
-      deferredTools: !side,
+      deferredTools: !side && !offline,
       // A turn PugPort leaves unnarrowed never fetches web pages through PugPort: its sandbox is fixed for the turn.
       // Search goes through a cloud API, so a turn kept on a local model gets none.
       webSearch:
@@ -3988,8 +4002,8 @@ export class Controller extends EventEmitter {
     // The proxy checks the real tool's permissions and approval on the host.
     const extraTools = [
       ...(input.reportTaskOutcome ? ['report_outcome'] : []),
-      ...(side ? [] : extensions.toolNames(write, input.skills, [])),
-      ...(side ? [] : deferredBridgeToolNames.filter((name) => write || name !== 'call_tool')),
+      ...(side || offline ? [] : extensions.toolNames(write, input.skills, [])),
+      ...(side || offline ? [] : deferredBridgeToolNames.filter((name) => write || name !== 'call_tool')),
       ...(this.bridgeTokens.get(token)?.webSearch ? ['web_search', 'web_fetch'] : []),
       ...(side === 'cloud' ? ['ask_local'] : []),
     ]
@@ -5825,7 +5839,7 @@ export class Controller extends EventEmitter {
     // Keep this attempt's identity, process arguments and error attribution fixed.
     const target = { ...selectedTarget, args: selectedTarget.args ? [...selectedTarget.args] : undefined };
     this.assertHybridStart(effective, target);
-    if (effective.localOnly && !freeSourceLocal(target, this.host))
+    if (effective.localOnly && !this.localCard(target.id, decision.model))
       throw new RouteUnavailableError('unavailable', [`这一轮只用本机模型，没有交给 ${target.label}。`]);
     if (effective.hybrid?.role === 'cloud') effective.attachments = undefined;
     protectTextOnly(target);

@@ -1,5 +1,5 @@
 import { localServerIdleStopDefault, type LocalServerView } from '../shared/api-providers';
-import { localModelValue, readLocalModelValue, sameLocalModel } from '../shared/local-models';
+import { localModelValue, ollamaCloudModel, readLocalModelValue, sameLocalModel } from '../shared/local-models';
 import type { AppState, LocalModelChoice, Settings } from '../shared/types';
 import { shownName, withNames } from './i18n';
 import type { Api, Notice } from './Workspace';
@@ -111,7 +111,7 @@ export function LocalModelSettings({
   reload: () => Promise<void>;
   notify: (notice: Notice) => void;
 }) {
-  const cards = (state.apiProviders ?? []).filter((provider) => provider.local);
+  const cards = (state.apiProviders ?? []).filter((provider) => provider.onThisComputer);
   const shown = state.settings.localModelsShown ?? [];
   const chosen = state.settings.defaultLocalModel;
   const modelLabel = ({ runtimeId, model }: LocalModelChoice) =>
@@ -145,8 +145,27 @@ export function LocalModelSettings({
         <h2>本地模型</h2>
       </div>
       <p className="quiet-text">
-        打开的模型会出现在对话框的执行器列表里，单独成一组“本地模型”。只选本地模型时，整轮都在本机完成：不会用到线上模型，也不联网搜索。
+        打开的模型会出现在对话框的执行器列表里，单独成一组“本地模型”。只选本地模型时，这一轮的模型全部在本机：不用线上模型，也不联网搜索。
       </p>
+      <label className="setting-row">
+        <span className="setting-label">
+          本机轮也关掉联网工具
+          <small>
+            默认关闭：只选本地模型时，MCP、连接器、GitHub、远程服务器和自己装的扩展工具仍可用，它们会连到别的机器。打开后，这一轮只用留在本机的工具。
+          </small>
+        </span>
+        <span className="switch">
+          <input
+            type="checkbox"
+            data-local-offline-tools
+            checked={state.settings.localTurnOfflineTools === true}
+            onChange={(event) =>
+              void save(() => saveSettings(api, state.settings, { localTurnOfflineTools: event.target.checked }))
+            }
+          />
+          <span />
+        </span>
+      </label>
       {!cards.length && (
         <p className="quiet-text" role="status">
           {state.app?.localModelSources
@@ -156,13 +175,18 @@ export function LocalModelSettings({
       )}
       {cards.map((card) => {
         const runtime = state.runtimes.find((item) => item.id === card.targetId);
-        const models = runtime?.models ?? [];
+        // Ollama's cloud models run on ollama.com: they are not offered as local models.
+        const cloud = (runtime?.models ?? []).filter((item) => card.preset === 'ollama' && ollamaCloudModel(item.id));
+        const models = (runtime?.models ?? []).filter((item) => !cloud.includes(item));
         return (
           <div className="local-model-card" key={card.targetId} data-local-card={card.targetId}>
             <div className="setting-row">
               <span className="setting-label">
                 <strong translate="no">{shownName(card.label)}</strong>
                 <small>{models.length ? `${models.length} 个模型` : '没有在运行，暂时列不出它的模型'}</small>
+                {!!cloud.length && (
+                  <small>{`另有 ${cloud.length} 个 Ollama 云端模型，在 ollama.com 上运行，不列在这里。`}</small>
+                )}
                 {card.localServer && <LocalServerNote view={card.localServer} down={runtime?.installed === false} />}
               </span>
             </div>
@@ -210,7 +234,11 @@ export function LocalModelSettings({
               </option>
             ))}
           </select>
-          <small>对话框里排在本地模型一组的最前面；pugport --local 也用它。</small>
+          <small>
+            {state.app?.localModelSources
+              ? '对话框里排在本地模型一组的最前面；pugport --local 也用它。'
+              : '对话框里排在本地模型一组的最前面。'}
+          </small>
         </label>
       )}
     </section>

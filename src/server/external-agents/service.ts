@@ -439,6 +439,32 @@ export class ExternalAgents {
    * A message that calls an external agent (picked from the @@ list, or typed out in full for one that is ready)
    * is answered by that agent. Returns undefined for every other message, which goes to the router as usual.
    */
+  /** The agent this message hands itself to, by its id, by @@name or in plain words; nothing is sent here. */
+  calledAgent(
+    input: Pick<MessageInput, 'content' | 'intentText' | 'deviceId' | 'permissionOrigin' | 'untrustedContent'> & {
+      externalAgentId?: string;
+      participants?: readonly unknown[];
+    },
+    allowNaturalLanguage = false,
+  ) {
+    const natural =
+      allowNaturalLanguage &&
+      !input.externalAgentId &&
+      !input.deviceId &&
+      !input.participants?.length &&
+      !input.permissionOrigin &&
+      !input.untrustedContent &&
+      externalInvocation(
+        input.intentText ?? input.content,
+        externalAgentIds.map((id) => ({ id, name: externalAgentCatalog[id].name })),
+      );
+    if (input.externalAgentId !== undefined)
+      return isExternalAgentId(input.externalAgentId) ? input.externalAgentId : undefined;
+    if (input.content.includes('@@')) return externalMention(input.content, this.list())?.id;
+    if (natural)
+      return this.list().find((agent) => agent.id === natural.id && agent.enabled && agent.available && agent.added)
+        ?.id;
+  }
   intercept(conversationId: string, input: MessageInput & { externalAgentId?: string }, allowNaturalLanguage = false) {
     const natural =
       allowNaturalLanguage &&

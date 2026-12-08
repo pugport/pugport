@@ -1,5 +1,14 @@
 import type { LocalModelChoice, Settings } from './types.ts';
 
+/**
+ * An Ollama cloud model (`gemma4:cloud`, older `gpt-oss:120b-cloud`): the Ollama on this computer lists it but sends
+ * the request to ollama.com, so it is not a local model.
+ */
+export function ollamaCloudModel(model: string | undefined): boolean {
+  const name = model?.split('/').at(-1) ?? '';
+  return /(?:^|-)cloud$/i.test(name.includes(':') ? name.slice(name.lastIndexOf(':') + 1) : name);
+}
+
 /** A composer choice that picks one local model: its card and the model together. */
 export const localModelPrefix = 'local-model:';
 export const localModelValue = ({ runtimeId, model }: LocalModelChoice) =>

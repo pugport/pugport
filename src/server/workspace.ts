@@ -401,6 +401,10 @@ export function parseReviewVerdict(text: string):
  * before picks were strict carry `allowExecutorFallback: true`; their own selection still says what was picked.
  * A card that routing chose stays automatic: a resumed session's card, or the card a lead chose for its part.
  */
+/** Local turns a later online turn was given without, by task: said once in its first run's record. */
+const localTurnsLeftOut = new Map<string, number>();
+/** The composer's executor, model and effort when the owner resends; empty strings mean automatic. */
+export type ResendSelection = { runtimeId?: string; model?: string; effort?: string };
 export function userPicked(
   workflow: Pick<Workflow, 'input' | 'ownSelection' | 'replyRouting' | 'delegation'>,
 ): boolean {
@@ -663,7 +667,7 @@ export class Workspace {
       root = parent;
     }
     if (root.input.hybridRoute || root.input.workMode === 'hybrid' || root.input.group) return;
-    return userPicked(root) ? this.controller.localCard(root.input.runtimeId) : undefined;
+    return userPicked(root) ? this.controller.localCard(root.input.runtimeId, root.input.model) : undefined;
   }
   /** The local model card a message's turn stayed on; an empty string when that card is gone. */
   messageLocalCard(message: Pick<ConversationMessage, 'id' | 'workflowId'>): string | undefined {
@@ -681,6 +685,19 @@ export class Workspace {
   private messageOnLocalTurn(message: Pick<ConversationMessage, 'id' | 'workflowId'>): boolean {
     return this.messageLocalCard(message) !== undefined;
   }
+  /**
+   * The earlier messages a turn may carry. A turn kept on a local model sees them all; any other turn, or a service
+   * outside the computer, gets none of a local turn's messages.
+   */
+  cloudContext<T extends Pick<ConversationMessage, 'id' | 'workflowId'>>(
+    workflow: Workflow | undefined,
+    messages: T[],
+  ) {
+    return workflow && this.localTurn(workflow)
+      ? messages
+      : messages.filter((message) => !this.messageOnLocalTurn(message));
+  }
+
   private notRecorded(conversation: Conversation | undefined, project: Project | undefined): boolean {
     const currentProject = project && (this.store.get<Project>('project', project.id) ?? project);
     return !!(
@@ -713,7 +730,7 @@ export class Workspace {
       return;
     const state = workflowLayaState(
       message,
-      this.store.contextMessages(workflow.conversationId, message.id),
+      this.cloudContext(workflow, this.store.contextMessages(workflow.conversationId, message.id)),
       this.controller.targets,
       true,
     );
@@ -798,7 +815,7 @@ export class Workspace {
     if (!message || message.role !== 'user') return;
     const state = workflowLayaState(
       message,
-      this.store.contextMessages(workflow.conversationId, message.id),
+      this.cloudContext(workflow, this.store.contextMessages(workflow.conversationId, message.id)),
       this.controller.targets,
       this.controller.settings.laya?.mode !== 'local' && this.controller.settings.laya?.mode !== 'rules',
     );
@@ -888,7 +905,7 @@ export class Workspace {
       quoted_reference: (message.quotes ?? []).map((quote) => quote.text).join('\n\n'),
       recent_context: workflowLayaState(
         message,
-        this.store.contextMessages(workflow.conversationId, message.id),
+        this.cloudContext(workflow, this.store.contextMessages(workflow.conversationId, message.id)),
         this.controller.targets,
       ).recent_context,
       attachments: (message.attachments ?? []).map((file) => ({ kind: file.kind, name: file.name })),
@@ -3382,9 +3399,19 @@ ${report.text}`,
     if (message.externalRequest) throw new Error('外部代理消息不能编辑或重新发送。');
     return { message, workflow };
   }
-  private resendInput(message: ConversationMessage, workflow?: Workflow): MessageInput {
+  /**
+   * A resend runs again as the owner sends it now: with `selection`, the executor, model and effort in the composer
+   * at that moment (a pick holds strictly, as in the composer); without it, what the earlier attempt used.
+   */
+  private resendInput(message: ConversationMessage, workflow?: Workflow, selection?: ResendSelection): MessageInput {
     const previous = workflow?.input;
     const resumedInput = resumedMessage(message).resumed ? previous : undefined;
+    const now = selection && {
+      runtimeId: selection.runtimeId || undefined,
+      provider: undefined,
+      model: selection.model || undefined,
+      effort: selection.effort || undefined,
+    };
     return {
       content: resumedInput?.content ?? message.content,
       mode: workflow?.originalIntent?.mode ?? previous?.mode ?? 'auto',
@@ -3393,14 +3420,20 @@ ${report.text}`,
       executionPolicy: previous?.executionPolicy ?? 'cli-first',
       freeChain: previous?.freeChain,
       automaticExecutors: structuredClone(previous?.automaticExecutors),
-      automaticExecutorSelection: previous?.automaticExecutorSelection,
-      allowExecutorFallback: workflow && userPicked(workflow) ? false : previous?.allowExecutorFallback,
+      automaticExecutorSelection: now ? !now.runtimeId : previous?.automaticExecutorSelection,
+      allowExecutorFallback: now
+        ? !(now.runtimeId || now.model)
+        : workflow && userPicked(workflow)
+          ? false
+          : previous?.allowExecutorFallback,
       allowUnknownQuota: previous?.allowUnknownQuota,
       autoEscalate: previous?.autoEscalate,
-      runtimeId: previous?.runtimeId,
-      provider: previous?.provider,
-      model: previous?.model,
-      effort: previous?.effort,
+      ...(now ?? {
+        runtimeId: previous?.runtimeId,
+        provider: previous?.provider,
+        model: previous?.model,
+        effort: previous?.effort,
+      }),
       agentPresetId: previous?.agentPresetId,
       review: previous?.review,
       planFirst: workflow?.planReview === 'approved' ? undefined : previous?.planFirst,
@@ -3418,7 +3451,7 @@ ${report.text}`,
       queue: true,
     };
   }
-  async editAndResend(conversationId: string, messageId: string, content: string) {
+  async editAndResend(conversationId: string, messageId: string, content: string, selection?: ResendSelection) {
     const { message, workflow } = this.sentUserMessage(conversationId, messageId);
     const text = content.trim();
     if (!text || text.length > 50_000) throw new Error('消息不能为空或超过 50000 字符。');
@@ -3430,7 +3463,7 @@ ${report.text}`,
     const messages = this.store.allMessages(conversationId);
     const index = messages.findIndex((item) => item.id === messageId);
     const conversation = this.forkConversation(conversationId, messages[index - 1]?.id ?? null);
-    const input = this.resendInput(message, workflow);
+    const input = this.resendInput(message, workflow, selection);
     input.content = text;
     input.quotes = structuredClone(message.quotes);
     const copied = this.store.allMessages(conversation.id);
@@ -3474,9 +3507,9 @@ ${report.text}`,
       throw new Error('任务正在运行，请结束后重新发送。');
     return { message, workflow };
   }
-  async resendMessage(conversationId: string, messageId: string) {
+  async resendMessage(conversationId: string, messageId: string, selection?: ResendSelection) {
     const { message, workflow } = this.resendTarget(conversationId, messageId);
-    return this.send(conversationId, this.resendInput(message, workflow), undefined, undefined, {
+    return this.send(conversationId, this.resendInput(message, workflow, selection), undefined, undefined, {
       existingUserMessageId: message.id,
       rerun: true,
     });
@@ -6852,7 +6885,7 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
         const message = steering.message;
         const state = workflowLayaState(
           message,
-          this.store.contextMessages(conversationId, message.id),
+          this.cloudContext(workflow, this.store.contextMessages(conversationId, message.id)),
           this.controller.targets,
           this.controller.settings.laya?.mode !== 'local' && this.controller.settings.laya?.mode !== 'rules',
         );
@@ -7328,6 +7361,9 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
         delegation,
         pendingSteer,
       };
+      // Marked when it is saved, so memory distillation and folder sorting leave it out even if it never runs.
+      const local = this.localTurn(workflow);
+      if (local) workflow.localTurn = local.id;
       workflow.priorTaskRouting = this.priorTaskRouting(workflow, project);
       if (input.mode === 'build')
         workflow.planning = options.resumePlan?.length
@@ -8178,7 +8214,12 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
   private contextImpl(workflow: Workflow, handedOver = false) {
     if (workflow.delegation?.review?.factCheck) return { stable: '', history: '', unfinished: '' };
     // Later queued prompts are separate tasks; completed replies to earlier prompts remain useful context.
-    const messages = this.store.contextMessages(workflow.conversationId, workflow.userMessageId);
+    const all = this.store.contextMessages(workflow.conversationId, workflow.userMessageId);
+    const messages = this.cloudContext(workflow, all);
+    const leftOut = new Set(
+      all.filter((message) => !messages.includes(message)).map((message) => message.workflowId ?? message.id),
+    ).size;
+    if (leftOut) localTurnsLeftOut.set(workflow.id, leftOut);
     const history = messages
       .map((m) => `${m.role}: ${m.content.slice(-6000)}`)
       .join('\n\n')
@@ -8314,7 +8355,10 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
       )
       .get(runId, workflow.conversationId) as { anchor: number } | undefined;
     if (!origin) return '';
-    const recent = this.store.contextMessages(workflow.conversationId, workflow.userMessageId);
+    const recent = this.cloudContext(
+      workflow,
+      this.store.contextMessages(workflow.conversationId, workflow.userMessageId),
+    );
     const lookup = this.store.db.prepare(
       "SELECT rowid FROM workspace_records WHERE kind='message' AND id=? AND owner=?",
     );
@@ -9394,11 +9438,22 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
               this.publish(workflow);
             }
             if (mailbox) this.swarmMailboxPrompt(workflow.id, created.id);
+            const leftOut = localTurnsLeftOut.get(workflow.id);
+            localTurnsLeftOut.delete(workflow.id);
+            if (!local && leftOut && workflow.runIds.length === 0)
+              this.controller.recordRunEvent(created.id, {
+                at: this.now(),
+                type: 'status',
+                text: `前面在本机的 ${leftOut} 轮没有发给线上模型。`,
+                data: { source: 'pugport', localTurnsLeftOut: leftOut },
+              });
             if (local && !workflow.delegation && workflow.runIds.length === 0)
               this.controller.recordRunEvent(created.id, {
                 at: this.now(),
                 type: 'status',
-                text: `这一轮只用本机模型 ${local.label}：不联网搜索，复核和子任务也在本机完成；线上路由、记忆整理和其他执行器都不会用到。`,
+                text: this.controller.settings.localTurnOfflineTools
+                  ? `这一轮只用本机模型 ${local.label}：不联网搜索，复核和子任务也在本机完成；线上路由、记忆整理、其他执行器和联网工具都不会用到。`
+                  : `这一轮只用本机模型 ${local.label}：不联网搜索，复核和子任务也在本机完成；线上路由、记忆整理和其他执行器都不会用到。MCP、连接器和 GitHub 这类联网工具仍可用。`,
                 data: { source: 'pugport', localTurn: true },
               });
             if (toolEvidence?.runs.length)
@@ -9822,7 +9877,12 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
     const textOnlyPrompt =
       !dependencies && (this.controller.settings.routeGoal === 'save' || workflow.input.freeChain)
         ? freeTextOnlyPrompt(
-            workflow.delegation ? [] : this.store.contextMessages(workflow.conversationId, workflow.userMessageId),
+            workflow.delegation
+              ? []
+              : this.cloudContext(
+                  workflow,
+                  this.store.contextMessages(workflow.conversationId, workflow.userMessageId),
+                ),
             workflow.delegation
               ? (workflow.input.intentText ?? current?.content ?? '')
               : current?.webSearch
@@ -9905,7 +9965,10 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
           )));
     const history = [
       ...quoted,
-      ...this.store.contextMessages(workflow.conversationId, workflow.userMessageId).reverse(),
+      ...this.cloudContext(
+        workflow,
+        this.store.contextMessages(workflow.conversationId, workflow.userMessageId),
+      ).reverse(),
     ];
     let bytes = attachments.reduce((sum, file) => sum + file.size, 0);
     const omittedImages = new Set<string>();
@@ -11763,13 +11826,25 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
           contextBudget,
         );
       this.assertRunning(signal);
-      retrieved = filterRetrievedMemory(this.store, workflow.conversationId, retrieved);
+      // History found for a turn that is not local leaves out what turns kept on a local model said.
+      const onLocalTurn = this.localTurn(workflow)
+        ? undefined
+        : (hit: { messageId: string }) => {
+            const found = this.store.get<ConversationMessage>('message', hit.messageId);
+            return !!found && this.messageOnLocalTurn(found);
+          };
+      retrieved = filterRetrievedMemory(this.store, workflow.conversationId, retrieved, onLocalTurn);
       const evidenceStarted = Date.now();
       const candidates = memoryEvidenceExcerpts(retrieved);
       let assessment = retrieved.evidence ?? assessLocalMemoryEvidence(workflow.input.content, candidates);
       if (selfContained) assessment = { ...assessment, reason: 'self-contained-chat' };
       this.assertRunning(signal);
-      retrieved = filterRetrievedMemory(this.store, workflow.conversationId, { ...retrieved, evidence: assessment });
+      retrieved = filterRetrievedMemory(
+        this.store,
+        workflow.conversationId,
+        { ...retrieved, evidence: assessment },
+        onLocalTurn,
+      );
       if (!memoryDisabled)
         workflow.memoryRetrieval = {
           status: retrieved.error ? 'error' : retrieved.context ? 'found' : 'empty',
@@ -11786,7 +11861,7 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
       const video = factCheck ? '' : await this.readVideos(workflow, signal);
       this.assertRunning(signal);
       const context = this.context(workflow, !!note);
-      retrieved = filterRetrievedMemory(this.store, workflow.conversationId, retrieved);
+      retrieved = filterRetrievedMemory(this.store, workflow.conversationId, retrieved, onLocalTurn);
       let plannerDecline: RunRecord | undefined;
       let plannerDeclineReason: string | undefined;
       if (workflow.input.mode === 'build') {

@@ -249,7 +249,13 @@ import {
   type SystemNotice,
 } from '../shared/system-notices';
 import { SteeringProgress } from './SteeringProgress';
-import { localModelValue, readLocalModelValue, sameLocalModel, shownLocalModels } from '../shared/local-models';
+import {
+  localModelValue,
+  ollamaCloudModel,
+  readLocalModelValue,
+  sameLocalModel,
+  shownLocalModels,
+} from '../shared/local-models';
 import { renderMarkdown } from './markdown';
 import { ReplyPaths, useProjectPaths, type ReplyPathOpener } from './ReplyPaths';
 import { ChipSelect } from './ChipSelect';
@@ -550,11 +556,16 @@ export function WorkspaceExecutionFields({
   const textModels = splitOlderModels(choice.models);
   const localCards = new Set(
     (state.apiProviders ?? [])
-      .filter((provider) => provider.local)
+      .filter((provider) => provider.onThisComputer)
       .map((provider) => provider.targetId)
       .filter((id) => choice.targets.some((target) => target.id === id)),
   );
-  const localModels = shownLocalModels(state.settings, localCards);
+  // Ollama lists its cloud models too; they run on ollama.com, so they are no local choice.
+  const cloudModel = (runtimeId: string, id: string) =>
+    state.targets.find((target) => target.id === runtimeId)?.apiProvider === 'ollama' && ollamaCloudModel(id);
+  const localModels = shownLocalModels(state.settings, localCards).filter(
+    (item) => !cloudModel(item.runtimeId, item.model),
+  );
   const pickedLocalModel = localModels.find((item) => sameLocalModel(item, { runtimeId: selection, model }));
   const groupOf = (target: RuntimeTarget) => (localCards.has(target.id) ? 'local' : executorGroup(target.provider));
   return (
@@ -682,9 +693,11 @@ export function WorkspaceExecutionFields({
         </ChipSelect>
       )}
       {children}
-      {localCards.has(selection) && (
+      {localCards.has(selection) && !cloudModel(selection, model) && (
         <p className="composer-menu-hint local-turn-hint" data-local-turn>
-          这一轮全部在本机运行：不会用到线上模型，也不联网搜索。
+          {state.settings?.localTurnOfflineTools
+            ? '这一轮的模型全部在本机：不用线上模型、不联网搜索，联网工具也已关掉。'
+            : '这一轮的模型全部在本机：不用线上模型、不联网搜索；MCP、连接器和 GitHub 这类联网工具仍可用。'}
         </p>
       )}
     </>

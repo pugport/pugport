@@ -228,6 +228,8 @@ type Caller = {
   deferredTools?: boolean;
   /** The turn stays on a local model: no tool here may hand work to another model or a cloud service. */
   localOnly?: boolean;
+  /** A local turn whose owner also turned off the tools that reach other machines. */
+  offline?: boolean;
   webSearch?: boolean;
   webSearchSignal?: AbortSignal;
   signal: AbortSignal;
@@ -1138,6 +1140,19 @@ export const agentBridgeToolNames = [
   ...modsAuthorTools,
 ].map((tool) => tool.name);
 const judgeNames = ['run_judge', 'judge_result', 'cancel_judge'];
+/** Built-in tools that reach another machine: remote servers and GitHub publishing. */
+const remoteTools = [
+  'list_remote_queries',
+  'run_remote_query',
+  'run_remote_job',
+  'remote_job_status',
+  'cancel_remote_job',
+  'push_branch',
+  'open_branch_pull_request',
+  'merge_branch_pull_request',
+];
+/** What an offline local turn keeps: PugPort's own tools that stay on this computer. */
+const offlineTool = (name: string) => builtInTools.has(name) && !remoteTools.includes(name);
 /** Tools that start work on other models: a judge CLI, or new tasks routed automatically. */
 const offLocalTurn = [
   ...judgeNames,
@@ -1952,6 +1967,7 @@ export class AgentBridge {
               : await this.externalTools(caller)),
           ]).flatMap((tool) => {
             if (!this.hybridAllows(caller, tool.name)) return [];
+            if (caller.offline && !offlineTool(tool.name)) return [];
             if (!lead) return [tool];
             if (navigatorHiddenTools.has(tool.name)) return [];
             if (tool.name !== 'delegate' && tool.name !== 'delegate_many') return [tool];
@@ -2102,6 +2118,10 @@ export class AgentBridge {
         let releaseMutation: (() => void) | undefined;
         try {
           signal?.throwIfAborted();
+          if (caller.offline && !offlineTool(requestedName))
+            throw new Error(
+              `这一轮只用本机模型，联网工具也已关掉，不能用 ${requestedName}。要用的话，到设置 › 本地模型里打开。`,
+            );
           if (caller.localOnly && offLocalTurn.includes(requestedName))
             throw new Error(
               `这一轮只用本机模型，不能用 ${requestedName}：它会把任务交给别的模型。需要的话，用 delegate 交给同一个本地模型。`,

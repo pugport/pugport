@@ -19,7 +19,10 @@ import { ConversationActions } from '../src/server/conversation-actions.ts';
 import { Controller } from '../src/server/controller.ts';
 import { extensions } from '../src/server/extensions.ts';
 import { distillationInput } from '../src/server/memory-distillation.ts';
+import { exportConversationMemory } from '../src/server/local-memory.ts';
+import { readFileSync } from 'node:fs';
 import { localTurnRefusal } from '../src/server/local-turn.ts';
+import { ExternalAgents } from '../src/server/external-agents/service.ts';
 import { Workspace } from '../src/server/workspace.ts';
 import { fakeHost } from './helpers/fake-host.ts';
 import { idleMachineReading } from './helpers/machine-reading.ts';
@@ -299,6 +302,35 @@ test('the local model hands parts only to itself, and never gets tools that star
   assert.deepEqual(f.cloudCalls, []);
 });
 
+test('tools that reach other machines stay available to a local turn unless the owner turns them off', async (t) => {
+  const f = await fixture(t);
+  t.mock.method(extensions, 'bridgeTools', () => [
+    { name: 'installed_mcp_tool', description: 'Synthetic installed tool.', inputSchema: { type: 'object' } },
+  ]);
+  const seen: { tools: string[]; remote?: any }[] = [];
+  t.mock.method(piAdapter, 'execute', async (ctx: ExecuteContext) => {
+    const tools = ((await f.tool(ctx, 'tools/list')).tools as { name: string }[]).map((tool) => tool.name);
+    const remote = await f.tool(ctx, 'tools/call', { name: 'run_remote_query', arguments: {} });
+    seen.push({ tools, remote });
+    return { output: 'Done.' };
+  });
+  for (const offline of [false, true]) {
+    f.controller.settings.localTurnOfflineTools = offline;
+    const flow = await f.settled((await f.workspace.send(f.conversation.id, picked)).workflow.id);
+    assert.equal(flow.status, 'completed', flow.error ?? flow.status);
+    const notes = flow.runIds.flatMap((id) =>
+      (f.controller.store.run(id)?.events ?? []).filter((event) => event.data?.localTurn),
+    );
+    assert.match(notes[0]!.text ?? '', offline ? /联网工具都不会用到/ : /联网工具仍可用/);
+  }
+  assert.ok(seen[0]!.tools.includes('installed_mcp_tool'), 'off by default: installed tools stay');
+  assert.ok(seen[0]!.tools.includes('read_document'));
+  assert.ok(!seen[1]!.tools.includes('installed_mcp_tool'));
+  assert.ok(seen[1]!.tools.includes('read_document'), 'tools that stay on this computer remain');
+  assert.match(JSON.stringify(seen[1]!.remote), /联网工具也已关掉，不能用 run_remote_query/);
+  assert.deepEqual(f.cloudCalls, []);
+});
+
 test('a side chat opened after a local turn stays on that card; one put on a cloud card leaves the local turn out', async (t) => {
   const f = await fixture(t);
   t.mock.method(piAdapter, 'execute', async () => ({ output: 'LOCAL_ONLY_SYNTHETIC answer.' }));
@@ -341,6 +373,146 @@ test('memory distillation leaves a local turn out', async (t) => {
     run: (id) => f.controller.store.run(id),
   });
   assert.doesNotMatch(text, /Summarise the README/);
+});
+
+test('a local turn is marked as soon as it is sent: queued or cancelled, it never reaches distillation', async (t) => {
+  const f = await fixture(t);
+  const queued = (await f.workspace.send(f.conversation.id, { ...picked, content: 'QUEUED_LOCAL_SYNTHETIC' })).workflow;
+  assert.equal(queued.status, 'queued');
+  assert.equal(f.workspace.store.get<Workflow>('workflow', queued.id)!.localTurn, 'local');
+  const cancelled = (await f.workspace.send(f.conversation.id, { ...picked, content: 'CANCELLED_LOCAL_SYNTHETIC' }))
+    .workflow;
+  f.workspace.cancel(cancelled.id);
+  assert.equal(f.workspace.store.get<Workflow>('workflow', cancelled.id)!.localTurn, 'local');
+  const text = distillationInput(f.workspace.store.get<typeof f.project>('project', f.project.id)!, {
+    store: f.workspace.store,
+    run: (id) => f.controller.store.run(id),
+  });
+  assert.doesNotMatch(text, /QUEUED_LOCAL_SYNTHETIC|CANCELLED_LOCAL_SYNTHETIC/);
+  for (const id of [queued.id, cancelled.id]) f.workspace.cancel(id);
+});
+
+test('only a card served on this computer counts: not a synced address elsewhere, nor an Ollama cloud model', async (t) => {
+  const f = await fixture(t);
+  const ollama: RuntimeTarget = {
+    ...local,
+    id: 'ollama',
+    label: 'Ollama',
+    apiProvider: 'ollama',
+    apiBaseUrl: undefined,
+  };
+  const lan: RuntimeTarget = { ...ollama, id: 'lan', apiBaseUrl: 'http://192.168.1.20:11434/v1' };
+  f.controller.targets = [...f.controller.targets, ollama, lan];
+  f.controller.snapshots = [
+    ...f.controller.snapshots,
+    {
+      ...snapshot(local),
+      id: 'ollama',
+      label: 'Ollama',
+      apiProvider: 'ollama',
+      models: ['pugport-ollama/llama3', 'pugport-ollama/gemma4:cloud'].map((id) => ({ id, label: id, efforts: [] })),
+    },
+  ];
+  assert.equal(f.controller.localCard('lan'), undefined);
+  assert.equal(f.controller.localCard('ollama')?.id, 'ollama');
+  assert.equal(f.controller.localCard('ollama', 'pugport-ollama/llama3')?.id, 'ollama');
+  for (const model of ['pugport-ollama/gemma4:cloud', 'pugport-ollama/gpt-oss:120b-cloud'])
+    assert.equal(f.controller.localCard('ollama', model), undefined, model);
+  const online = (
+    await f.workspace.send(f.conversation.id, { ...picked, runtimeId: 'ollama', model: 'pugport-ollama/gemma4:cloud' })
+  ).workflow;
+  assert.equal(f.workspace.localTurn(online), undefined, 'picking an Ollama cloud model is an online turn');
+  f.workspace.cancel(online.id);
+  await assert.rejects(
+    f.controller.start({
+      prompt: 'Synthetic part.',
+      kind: 'routine',
+      projectPath: f.folder,
+      permissionMode: 'read-only',
+      runtimeId: 'ollama',
+      model: 'pugport-ollama/gemma4:cloud',
+      localOnly: true,
+    }),
+    /这一轮只用本机模型，没有交给 Ollama。/,
+  );
+});
+
+test('a resend follows the composer as it is now: an online turn resent with a local pick stays local', async (t) => {
+  const f = await fixture(t);
+  const resend = async (selection?: { runtimeId: string; model: string; effort: string }) => {
+    const flow = (await f.workspace.resendMessage(f.conversation.id, first.userMessageId, selection)).workflow;
+    f.workspace.cancel(flow.id);
+    await f.settled(flow.id);
+    return flow;
+  };
+  const first = (
+    await f.workspace.send(f.conversation.id, {
+      ...picked,
+      content: 'Resend me.',
+      runtimeId: 'cloud',
+      model: undefined,
+    })
+  ).workflow;
+  f.workspace.cancel(first.id);
+  await f.settled(first.id);
+  assert.equal(f.workspace.localTurn(first), undefined);
+  const local = await resend({ runtimeId: 'local', model: 'pugport-omlx/qwen', effort: '' });
+  assert.equal(local.input.runtimeId, 'local');
+  assert.equal(local.input.allowExecutorFallback, false);
+  assert.equal(local.localTurn, 'local');
+  const unchanged = await resend();
+  assert.equal(unchanged.input.runtimeId, 'local', 'without the composer’s choice, the last attempt’s holds');
+  const automatic = await resend({ runtimeId: '', model: '', effort: '' });
+  assert.equal(automatic.input.runtimeId, undefined);
+  assert.equal(automatic.input.automaticExecutorSelection, true);
+  assert.equal(automatic.localTurn, undefined);
+  assert.deepEqual(f.cloudCalls, []);
+});
+
+test('a later online turn in the same chat is not given the local turns, and its record says how many it left out', async (t) => {
+  const f = await fixture(t);
+  t.mock.method(piAdapter, 'execute', async () => ({ output: 'LOCAL_ANSWER_SYNTHETIC' }));
+  const local = await f.settled(
+    (await f.workspace.send(f.conversation.id, { ...picked, content: 'LOCAL_QUESTION_SYNTHETIC' })).workflow.id,
+  );
+  assert.equal(local.status, 'completed');
+  const prompts: string[] = [];
+  t.mock.method(claudeAdapter, 'execute', async (ctx: ExecuteContext) => {
+    prompts.push(ctx.input.prompt);
+    return { output: 'Online answer.' };
+  });
+  const online = await f.settled(
+    (
+      await f.workspace.send(f.conversation.id, {
+        ...picked,
+        content: 'An online question.',
+        runtimeId: 'cloud',
+        model: undefined,
+      })
+    ).workflow.id,
+  );
+  assert.equal(online.status, 'completed', online.error ?? online.status);
+  assert.equal(prompts.length, 1);
+  assert.match(prompts[0]!, /An online question\./);
+  assert.doesNotMatch(prompts[0]!, /LOCAL_QUESTION_SYNTHETIC|LOCAL_ANSWER_SYNTHETIC/);
+  const notes = online.runIds.flatMap((id) =>
+    (f.controller.store.run(id)?.events ?? []).filter((event) => event.data?.localTurnsLeftOut),
+  );
+  assert.deepEqual(
+    notes.map((event) => event.text),
+    ['前面在本机的 1 轮没有发给线上模型。'],
+  );
+  const exported = exportConversationMemory(
+    f.workspace.store,
+    f.workspace.store.get<typeof f.project>('project', f.project.id)!,
+    f.conversation.id,
+    f.controller.dataDir,
+  );
+  for (const path of [exported.historyPath, join(exported.directory, 'handoff.md')]) {
+    const text = readFileSync(path, 'utf8');
+    assert.doesNotMatch(text, /LOCAL_QUESTION_SYNTHETIC|LOCAL_ANSWER_SYNTHETIC/, path);
+    assert.match(text, /An online question/, path);
+  }
 });
 
 test('Hybrid and group chats are not local turns: they choose their models themselves', async (t) => {
@@ -402,4 +574,25 @@ test('a message on a local card that asks for a search or an outside agent is re
   assert.equal(localTurnRefusal({ ...base, runtimeId: 'cloud' }, { ...context, searchRequested: true }), undefined);
   assert.equal(localTurnRefusal(base, { ...context, workMode: 'group', searchRequested: true }), undefined);
   assert.equal(localTurnRefusal(base, { ...context, workMode: 'hybrid', searchRequested: true }), undefined);
+});
+
+test('an outside agent named in plain words is recognised without anything being sent to it', () => {
+  const agents = Object.assign(Object.create(ExternalAgents.prototype) as ExternalAgents, {
+    list: () => [{ id: 'muse', name: 'Muse', enabled: true, available: true, added: true }],
+  });
+  assert.equal(agents.calledAgent({ content: '用 Muse 总结这份合同。' }, true), 'muse');
+  assert.equal(agents.calledAgent({ content: '@@Muse 总结这份合同。' }), 'muse');
+  assert.equal(
+    agents.calledAgent({ content: '用 Muse 总结这份合同。' }, false),
+    undefined,
+    'plain words only from the owner',
+  );
+  assert.equal(agents.calledAgent({ content: '总结这份合同。' }, true), undefined);
+  assert.match(
+    localTurnRefusal(
+      { allowExecutorFallback: false, runtimeId: 'local' },
+      { searchRequested: false, namedAgent: 'Muse', localCard: (id) => id === 'local' },
+    )!,
+    /消息里叫了“Muse”/,
+  );
 });
