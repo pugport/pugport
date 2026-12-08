@@ -107,6 +107,21 @@ export function parseArgs(argv) {
 }
 
 export const archiveName = (version, arch) => `PugPort-${version}-mac-${arch}.zip`;
+/**
+ * `ditto` arguments for the release archive. The bundle's only extended attribute is macOS's own provenance tag, and
+ * the signature lives in the bundle's files, so attributes, resource forks and ACLs stay out: each would add an
+ * AppleDouble `._` entry for every file. Symbolic links and permissions are kept.
+ */
+export const archiveArgs = (app, archive) => [
+  '-c',
+  '-k',
+  '--norsrc',
+  '--noextattr',
+  '--noacl',
+  '--keepParent',
+  app,
+  archive,
+];
 export const objectKey = (arch, file) => `mac/${arch}/${file}`;
 export const publicUrl = (arch, file) => `${DOWNLOAD_ROOT}/${objectKey(arch, file)}`;
 
@@ -342,7 +357,7 @@ async function main() {
     const archivePath = join(directory, archiveName(version, arch));
     for (const file of [archivePath, join(directory, 'latest.json'), join(directory, 'latest.json.sig')])
       rmSync(file, { force: true });
-    sh('ditto', ['-c', '-k', '--keepParent', app, archivePath]);
+    sh('ditto', archiveArgs(app, archivePath));
     await verifyArchive(archivePath, signing);
     const archive = { sha256: await sha256File(archivePath), size: statSync(archivePath).size };
 

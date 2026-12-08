@@ -1,5 +1,14 @@
 import { execFileSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync } from 'node:fs';
+import {
+  copyFileSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  symlinkSync,
+} from 'node:fs';
 import { basename, dirname, join, relative, resolve } from 'node:path';
 
 /** Native Mac builds use the host architecture; the established Windows target stays x64. */
@@ -63,6 +72,24 @@ export const UI_BUNDLED_PACKAGES = [
 /** TypeScript that only the omitted source maps point at; package exports select it only under a custom condition. */
 const TYPESCRIPT_SOURCE_DIRECTORIES = ['openai/src', '@anthropic-ai/sdk/src', 'zod/src'];
 const licenseOrManifest = /^(?:package\.json|(?:licen[cs]e|copying|copyright|notice)(?:[._-][^/]*)?)$/i;
+/** Pi ships whole, typings, README, docs and examples included: agents read it when they write a Pi extension. */
+const piPackage = /^node_modules\/(?:.+\/)?@earendil-works\//;
+
+/**
+ * What a dependency carries for its developers: Markdown, test and documentation folders, C/C++ sources and build
+ * files, and TypeScript sources. No package entry point or require reaches them; licence texts stay whatever their
+ * extension. A package itself named test or docs is not a folder inside one.
+ */
+function developmentFile(path) {
+  const name = path.slice(path.lastIndexOf('/') + 1);
+  if (licenseOrManifest.test(name)) return false;
+  return (
+    /\.(?:md|markdown)$/i.test(name) ||
+    /(?<!(?:^|\/)node_modules(?:\/@[^/]+)?)\/(?:tests?|__tests__|docs?)(?:\/|$)/i.test(path) ||
+    /\.(?:c|cc|cpp|h|hpp|gyp|gypi)$/i.test(name) ||
+    (/\.(?:[cm]?ts|tsx)$/i.test(name) && !/\.d\.[cm]?ts$/i.test(name))
+  );
+}
 
 /**
  * Mac only: Windows keeps its established package layout (docs/MAC-PORT.md section 8).
@@ -71,8 +98,7 @@ const licenseOrManifest = /^(?:package\.json|(?:licen[cs]e|copying|copyright|not
 function macOmits(path, ui) {
   if (/^(?:dist|node_modules)\/.*\.map$/i.test(path)) return true;
   if (path.startsWith('node_modules/')) {
-    // Pi's own typings stay: agents read the Pi package when they write extensions for it.
-    if (/\.d\.[cm]?ts$/i.test(path) && !/^node_modules\/(?:.+\/)?@earendil-works\//.test(path)) return true;
+    if (!piPackage.test(path) && (/\.d\.[cm]?ts$/i.test(path) || developmentFile(path))) return true;
     if (TYPESCRIPT_SOURCE_DIRECTORIES.some((directory) => path.startsWith(`node_modules/${directory}/`))) return true;
     const bundled = UI_BUNDLED_PACKAGES.find((name) => path.startsWith(`node_modules/${name}/`));
     // The licence stays because the compiled interface still contains the package.
@@ -154,6 +180,37 @@ export function missingMacLinks(app, inspect = machOLinks) {
   };
   visit(app);
   return missing;
+}
+
+/** Chromium's own strings ship whole in the interface's languages (src/shared/i18n): English and both Chineses. */
+export const MAC_CHROMIUM_LOCALES = ['en', 'zh_CN', 'zh_TW'];
+
+/**
+ * Mac only. The app bundle's empty .lproj folders decide Chromium's locale, and with it navigator.languages and so
+ * PugPort's interface language; they stay. Chromium's own strings (form validation and the like) come from Electron
+ * Framework's <locale>.lproj/locale.pak, and a missing pak leaves them blank rather than English, so every other
+ * locale's pak becomes a link to the English one. The gendered variants are empty overlays and stay as they are.
+ */
+export function linkMacChromiumLocales(bundle, keep = MAC_CHROMIUM_LOCALES) {
+  const resources = join(bundle, 'Contents', 'Frameworks', 'Electron Framework.framework', 'Resources');
+  for (const locale of keep)
+    if (!lstatSync(join(resources, `${locale}.lproj`, 'locale.pak'), { throwIfNoEntry: false })?.isFile())
+      throw new Error(`Electron Framework has no ${locale} strings to keep`);
+  let linked = 0;
+  let bytes = 0;
+  for (const entry of readdirSync(resources, { withFileTypes: true })) {
+    const locale = /^(.+)\.lproj$/.exec(entry.name)?.[1];
+    if (!entry.isDirectory() || !locale || keep.includes(locale) || /_(?:FEMININE|MASCULINE|NEUTER)$/.test(locale))
+      continue;
+    const pak = join(resources, entry.name, 'locale.pak');
+    const stat = lstatSync(pak, { throwIfNoEntry: false });
+    if (!stat?.isFile()) continue;
+    rmSync(pak);
+    symlinkSync('../en.lproj/locale.pak', pak);
+    linked += 1;
+    bytes += stat.size;
+  }
+  return { linked, bytes };
 }
 
 /** Shipping is opt-in: scratch diagnostics, profiles and source never enter the desktop archive. */

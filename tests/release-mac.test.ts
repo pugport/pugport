@@ -1,13 +1,24 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { execFileSync } from 'node:child_process';
 import { createHash, generateKeyPairSync } from 'node:crypto';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readlinkSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   BUCKET,
   ENTITLEMENTS,
   WRANGLER,
+  archiveArgs,
   archiveName,
   bumpInventoryVersion,
   checkRelease,
@@ -274,4 +285,33 @@ test('notarytool waits for a verdict, but not forever', () => {
   assert.ok(args.includes('--wait'));
   assert.equal(args[args.indexOf('--timeout') + 1], '45m');
   assert.equal(args[args.indexOf('--output-format') + 1], 'json');
+});
+
+test('the release archive keeps the bundle and its links but no AppleDouble entry per file', (t) => {
+  const args = archiveArgs('/r/PugPort.app', '/r/PugPort.zip');
+  assert.deepEqual(args.slice(0, 2), ['-c', '-k']);
+  for (const flag of ['--norsrc', '--noextattr', '--noacl', '--keepParent']) assert.ok(args.includes(flag), flag);
+  assert.deepEqual(args.slice(-2), ['/r/PugPort.app', '/r/PugPort.zip']);
+  if (process.platform !== 'darwin') return;
+
+  const root = mkdtempSync(join(tmpdir(), 'pugport-archive-'));
+  t.after(() => rmSync(root, removeTreeOptions));
+  const app = join(root, 'PugPort.app');
+  mkdirSync(join(app, 'Contents', 'MacOS'), { recursive: true });
+  writeFileSync(join(app, 'Contents', 'MacOS', 'PugPort'), '#!/bin/sh\n', { mode: 0o755 });
+  writeFileSync(join(app, 'Contents', 'Info.plist'), '<plist/>');
+  symlinkSync('MacOS/PugPort', join(app, 'Contents', 'Link'));
+  execFileSync('/usr/bin/xattr', ['-w', 'com.example.tag', 'x', join(app, 'Contents', 'Info.plist')]);
+  const archive = join(root, 'PugPort.zip');
+  execFileSync('/usr/bin/ditto', archiveArgs(app, archive));
+  const entries = execFileSync('/usr/bin/zipinfo', ['-1', archive], { encoding: 'utf8' }).trim().split('\n');
+  assert.ok(entries.includes('PugPort.app/Contents/Info.plist'));
+  assert.deepEqual(
+    entries.filter((entry) => entry.includes('._') || entry.startsWith('__MACOSX')),
+    [],
+  );
+  const unpacked = join(root, 'unpacked');
+  execFileSync('/usr/bin/ditto', ['-x', '-k', archive, unpacked]);
+  assert.equal(readlinkSync(join(unpacked, 'PugPort.app', 'Contents', 'Link')), 'MacOS/PugPort');
+  assert.equal(statSync(join(unpacked, 'PugPort.app', 'Contents', 'MacOS', 'PugPort')).mode & 0o111, 0o111);
 });
