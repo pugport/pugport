@@ -219,12 +219,14 @@ export class SyncStore {
         if (stableJson(payload) !== stableJson(this.basePayload(row.kind, row.id)))
           this.enqueue(row.kind, row.id, payload);
       }
+      // A project merged into another is gone here but not deleted: an older version elsewhere may still use it.
       for (const row of this.db
         .prepare(
           `SELECT b.kind,b.id,b.payload FROM sync_base b
         LEFT JOIN workspace_records r ON r.kind=b.kind AND r.id=b.id
         WHERE b.kind<>'settings' AND r.id IS NULL AND COALESCE(json_extract(b.payload,'$.deleted'),0)=0
-        AND (b.kind<>'human-message' OR NOT EXISTS(SELECT 1 FROM sync_human_markers m WHERE m.id=b.id))`,
+        AND (b.kind<>'human-message' OR NOT EXISTS(SELECT 1 FROM sync_human_markers m WHERE m.id=b.id))
+        AND (b.kind<>'project' OR NOT EXISTS(SELECT 1 FROM sync_alias a WHERE a.kind=b.kind AND a.id=b.id))`,
         )
         .all() as {
         kind: string;
@@ -395,7 +397,8 @@ export class SyncStore {
     if (!this.exists()) return [];
     const result: LocalChange[] = [];
     for (const raw of this.db
-      .prepare('SELECT *,changed_at AS changedAt FROM sync_outbox ORDER BY generation')
+      // Deletions first: they are small and free cloud space for everything queued behind them.
+      .prepare('SELECT *,changed_at AS changedAt FROM sync_outbox ORDER BY deleted DESC, generation')
       .iterate()) {
       const row = this.cleanPending(raw as unknown as PendingRow);
       if (row && include(row)) result.push(row);
@@ -535,6 +538,15 @@ export class SyncStore {
     return row
       ? { ...this.readPayload(kind, row.payload as string), seq: row.seq as number, deviceId: row.device_id as string }
       : undefined;
+  }
+  baseSeq(kind: string, id: string): number | undefined {
+    return this.db.prepare('SELECT seq FROM sync_base WHERE kind=? AND id=?').get(kind, id)?.seq as number | undefined;
+  }
+  /** Queued changes other than deletions. */
+  waitingUploads(): number {
+    return this.exists()
+      ? (this.db.prepare('SELECT COUNT(*) AS n FROM sync_outbox WHERE deleted=0').get()!.n as number)
+      : 0;
   }
   /** The cloud has no row for this base; the next push uploads the queued change as new. */
   dropBase(kind: string, id: string) {

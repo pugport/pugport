@@ -125,3 +125,57 @@ test('Account secondary controls use theme surfaces and the settings group spaci
   assert.match(controls, /color: var\(--text\)/);
   assert.match(css, /\.account-settings > \.settings-group\s*{[^}]*margin-bottom: 0/);
 });
+
+test('Sync status says why it stopped, and lists what the cloud is not taking with the chat it belongs to', () => {
+  assert.match(render({ ...signed, sync: 'error: TIMEOUT' }), /网络太慢，正在分成更小的批次重试/);
+  assert.match(render({ ...signed, sync: 'error: HTTP_503' }), /云端服务暂时不可用，会自动重试/);
+  assert.match(render({ ...signed, sync: 'error: SOMETHING_NEW' }), /同步出错（SOMETHING_NEW）/);
+  assert.doesNotMatch(render({ ...signed, sync: 'idle' }), /没有同步的内容/);
+  const html = render({
+    ...signed,
+    sync: 'idle',
+    held: [
+      { code: 'RECORD_TOO_LARGE', kind: 'message', title: 'Synthetic long chat' },
+      { code: 'SECRET_LIMIT', kind: 'api-provider' },
+    ],
+    cloudFull: 7,
+  });
+  assert.match(html, /没有同步的内容/);
+  assert.match(html, /对话「Synthetic long chat」里的一条消息/);
+  assert.match(html, /超过 512 KiB，云端放不下/);
+  assert.match(html, /一张 API 卡片/);
+  assert.match(html, /云端保存的密钥已达上限/);
+  assert.match(html, /7 项改动等待上传/);
+  const pill = (view: AccountView) => renderToStaticMarkup(createElement(AccountSyncPill, { view, onOpen: noop }));
+  assert.match(pill({ ...signed, sync: 'idle', cloudFull: 3 }), /部分内容未同步/);
+  assert.match(pill({ ...signed, sync: 'error: TIMEOUT' }), /网络太慢/);
+});
+
+test('An expired sign-in shows that sync stopped in the main window; signing out on purpose shows nothing', () => {
+  const pill = (auth: AccountView['auth']) =>
+    renderToStaticMarkup(createElement(AccountSyncPill, { view: { ...base, auth }, onOpen: noop }));
+  assert.match(pill({ phase: 'signed-out', error: 'SESSION_EXPIRED' }), /同步已停：请重新登录/);
+  assert.equal(pill({ phase: 'signed-out' }), '');
+  assert.equal(pill({ phase: 'signed-out', error: 'AUTH_TIMEOUT' }), '');
+});
+
+test('A merge into another account lists what leaves this computer and offers to keep it', () => {
+  const merge = (leaving?: { apiCards: number; servers: number; nodes: number }) =>
+    render({
+      ...signed,
+      setup: 'merge',
+      merge: {
+        local: { chats: 1, folders: 0, projects: 0, memories: 0 },
+        cloud: { chats: 0, folders: 0, projects: 0, memories: 0 },
+        accountChange: true,
+        leaving,
+      },
+    });
+  const html = merge({ apiCards: 2, servers: 1, nodes: 0 });
+  assert.match(html, /合并后会从这台电脑移除/);
+  assert.match(html, /2 张 API 卡片和它们的密钥/);
+  assert.match(html, /1 个远程服务器/);
+  assert.doesNotMatch(html, /服务器节点/);
+  assert.match(html, /<input type="checkbox" data-account-keep-items="true"\/>保留它们，并同步到当前账号/);
+  assert.doesNotMatch(merge({ apiCards: 0, servers: 0, nodes: 0 }), /保留它们/);
+});

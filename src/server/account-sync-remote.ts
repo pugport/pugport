@@ -105,6 +105,9 @@ export function deviceMetadata(device: SyncDevice): SyncDevice {
     ...(device.app_version ? { app_version: device.app_version.slice(0, 64) } : {}),
   };
 }
+/** Running out of time, also while the body downloads, is a slow link rather than a missing one: sync then sends less. */
+const transportError = (error: unknown) =>
+  new SyncRemoteError((error as Error | undefined)?.name === 'TimeoutError' ? 'TIMEOUT' : 'OFFLINE');
 /** The callback is evaluated for every request. Refresh-token ownership stays in Electron. */
 export class PostgrestSyncRemote implements SyncRemote {
   constructor(
@@ -139,8 +142,8 @@ export class PostgrestSyncRemote implements SyncRemote {
         },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       });
-    } catch {
-      throw new SyncRemoteError('OFFLINE');
+    } catch (error) {
+      throw transportError(error);
     }
     if (!response.ok) {
       if (path === 'rpc/push_sync_records' && response.status === 400) {
@@ -157,7 +160,12 @@ export class PostgrestSyncRemote implements SyncRemote {
       if (!Number.isSafeInteger(count) || count < 0) throw new SyncRemoteError('INVALID_RESPONSE');
       return count;
     }
-    const text = await response.text();
+    let text: string;
+    try {
+      text = await response.text();
+    } catch (error) {
+      throw transportError(error);
+    }
     return text ? JSON.parse(text) : undefined;
   }
   async account(): Promise<SyncAccount> {
