@@ -184,9 +184,11 @@ test('A merge into another account lists what leaves this computer and offers to
 test('Signing out clears this computer only with the tick and a confirmation that lists what goes', async () => {
   const h = uiHarness(await uiBundle('tests/helpers/account-settings-entry.ts'));
   const requests: unknown[] = [];
+  let preview = { unuploaded: 0, files: 2, imported: 1 };
   const props = {
     view: signed,
     action: async (name: string, body?: unknown) => {
+      if (name === 'clear-preview') return preview;
       requests.push(JSON.parse(JSON.stringify({ name, body: body ?? {} })));
       return {};
     },
@@ -201,8 +203,20 @@ test('Signing out clears this computer only with the tick and a confirmation tha
   const tick = () => findNode(tree, (node) => node.type === 'input' && !!node.props['data-account-clear-local'])!;
   const button = () =>
     findNode(tree, (node) => node.type === 'button' && node.props['data-account-action'] === 'sign-out')!;
+  const answer = async (yes: boolean) => {
+    await nextTurn();
+    const question = h.exports.confirmationStore.snapshot();
+    h.exports.confirmationStore.resolve(question.id, yes);
+    await nextTurn();
+    return JSON.parse(JSON.stringify(question.options));
+  };
   assert.equal(tick().props.checked, false);
   assert.match(text(tree), /隐私选项，默认关闭/);
+  assert.match(
+    text(tree),
+    /项目、文件夹、项目记忆、个人指令、remote-servers\.json 里的服务器名和没有 Key 的卡片会保留/,
+  );
+  assert.match(text(tree), /「Slack 由哪台运行」「GitHub 维护由哪台运行」选的是被删除的节点时也会清空/);
   assert.match(text(tree), /退出登录不会撤销服务器上的隧道密钥/);
   button().props.onClick();
   await nextTurn();
@@ -210,26 +224,36 @@ test('Signing out clears this computer only with the tick and a confirmation tha
   tick().props.onChange({ target: { checked: true } });
   tree = h.render('AccountSettings', props);
   assert.equal(text(button()), '退出并清除');
-  // Cancelling the confirmation sends nothing.
+  // Cancelling the confirmation sends nothing. It says what never comes back, with counts.
   button().props.onClick();
-  await nextTurn();
-  let question = h.exports.confirmationStore.snapshot();
-  assert.equal(question.options.title, '退出登录并清除本机账号数据？');
-  assert.deepEqual(JSON.parse(JSON.stringify(question.options.points)), [
+  const first = await answer(false);
+  assert.equal(first.title, '退出登录并清除本机账号数据？');
+  assert.match(first.summary, /附件和生成的图片的文件、导入的历史不同步，删除后找不回/);
+  assert.deepEqual(first.points, [
     '这个账号的对话和它们的附件（隐身对话不同步，会保留）',
     '带 Key 的 API 卡片和它们的 Key',
-    '已登记的服务器节点：devices.json 里的令牌和访问凭据，以及 server-access 文件夹里的密钥文件',
+    '已登记的服务器节点：devices.json 里的令牌和访问凭据，以及 server-access 文件夹里的密钥文件（「Slack 由哪台运行」「GitHub 维护由哪台运行」选的是它们时也会清空）',
     '这个账号第一次同步前留下的本机备份',
+    '其中 2 个附件和生成的图片会彻底删除',
+    '其中 1 条导入的历史会彻底删除',
   ]);
-  h.exports.confirmationStore.resolve(question.id, false);
-  await nextTurn();
   assert.deepEqual(requests, []);
   button().props.onClick();
-  await nextTurn();
-  question = h.exports.confirmationStore.snapshot();
-  h.exports.confirmationStore.resolve(question.id, true);
-  await nextTurn();
-  assert.deepEqual(requests, [{ name: 'sign-out', body: { clearLocalData: true, confirmed: true } }]);
+  await answer(true);
+  assert.deepEqual(requests.splice(0), [{ name: 'sign-out', body: { clearLocalData: true, confirmed: true } }]);
+  // With changes the cloud does not have, a second, explicit confirmation names how many are lost.
+  preview = { unuploaded: 3, files: 0, imported: 0 };
+  button().props.onClick();
+  await answer(true);
+  const second = await answer(false);
+  assert.equal(second.action, '仍然清除，3 条未上传的会丢失');
+  assert.deepEqual(requests, []);
+  button().props.onClick();
+  await answer(true);
+  await answer(true);
+  assert.deepEqual(requests, [
+    { name: 'sign-out', body: { clearLocalData: true, confirmed: true, acceptUnuploaded: 3 } },
+  ]);
   h.unmount();
   // Only a computer that synced the account offers it.
   assert.doesNotMatch(render({ ...signed, setup: 'merge' }), /同时清除本机账号数据/);
@@ -244,4 +268,11 @@ test('After clearing, the signed-out page says what left this computer, what sta
   assert.match(html, /还有 1 个对话没有删除/);
   assert.match(html, /这些没能清除：同步前的备份/);
   assert.doesNotMatch(render(base), /已从这台电脑清除/);
+  const notStarted = render({
+    ...base,
+    cleared: { chats: 0, chatsLeft: 0, apiCards: 0, nodes: 0, backups: 0, failed: ['sync'] },
+  });
+  assert.match(notStarted, /清除没有开始/);
+  assert.match(notStarted, /什么都没有删除/);
+  assert.doesNotMatch(notStarted, /已从这台电脑清除/);
 });

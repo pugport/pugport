@@ -116,19 +116,29 @@ in-memory secrets; Electron removes the stored refresh token and uses local-scop
 **Also clear this account's data on this computer** is a privacy option on sign-out, off by default: an explicit tick
 in Settings → Account, then a confirmation that lists what goes. It needs the current sign-in's id and
 `confirmed: true`, is refused while a task runs or when this computer never synced the account, and needs no network.
-It removes exactly:
 
-- the account's chats and their copies here, through the recycle-bin purge (incognito chats never sync and stay; chats
-  in a removed project, with their own worktree, or busy stay and are counted);
-- API cards that carry a key, with the key (keyless cards such as local model servers stay), and enrolled server nodes
-  from `devices.json` with their tokens and access keys, plus their `server-access/` key folders (personal pairs and
-  `remote-servers.json` stay);
-- the account's sync state (`sync_state`, base, outbox, aliases, retained rows, mirrors, the files manifest and the
-  cloud generation record) and the backups taken before its first sync here. This happens before any chat goes, so a
-  later sign-in starts as on a new computer and cannot upload these deletions; the cloud copies are untouched.
+Before the confirmation, `clear-preview` counts what would be lost for good: changes to chats, API cards or server
+nodes still in the outbox (made offline, refused as too large, waiting while the cloud is full), attachment and
+generated image files (bytes never sync) and imported history (never syncs). The dialog names the last two; any
+unuploaded change needs a second confirmation ("clear anyway, N not uploaded will be lost"), and the server refuses
+(`UNUPLOADED_CHANGES`) unless `acceptUnuploaded` covers the current count.
 
-Steps that fail are named on the signed-out page; the others still run. Signing out does not revoke tunnel keys on a
-server: remove the key there to stop this computer reaching it. A sign-in that expired
+The order is what keeps the cloud safe:
+
+1. In one transaction, the computer forgets the account (`sync_state`, base, outbox, aliases, retained rows, mirrors,
+   the files manifest and the cloud generation record) and writes an `account-clear` marker listing the pre-sync
+   backups. If this fails, nothing is deleted and the next sign-in simply resumes.
+2. Then: API cards that carry a key, with the key (keyless cards such as local model servers stay); enrolled server
+   nodes from `devices.json` with their tokens and access keys, their `server-access/` key folders, and Slack or GitHub
+   hosting that pointed at them (personal pairs and `remote-servers.json` stay); the backups; the account's chats and
+   their copies through the recycle-bin purge (incognito chats never sync and stay; chats in a removed project, with
+   their own worktree, or busy stay and are counted).
+3. The marker goes. A quit before that is finished at the next launch, before any sign-in can prepare sync.
+
+So a later sign-in starts as on a new computer and cannot upload these deletions; the cloud copies are untouched.
+Projects, folders, project memory, personal instructions and remote server names stay. Steps of 2 that fail are
+named on the signed-out page; what they left merges back on the next sign-in. Signing out does not revoke tunnel keys
+on a server: remove the key there to stop this computer reaching it. A sign-in that expired
 (`SESSION_EXPIRED`, also after a restart) shows "Sync stopped: sign in again" in the main window.
 
 After UI confirmation, cloud deletion drains active sync writes, calls `delete_my_cloud_data()` (plain records, their

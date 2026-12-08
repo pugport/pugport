@@ -43,6 +43,8 @@ export type AccountView = {
   error?: string;
 };
 export type AccountItems = { apiCards: number; servers: number; nodes: number };
+/** What clearing would lose for good: changes not in the cloud yet, files on chats and imported history. */
+export type AccountClearPreview = { unuploaded: number; files: number; imported: number };
 export type AccountCleared = {
   chats: number;
   chatsLeft: number;

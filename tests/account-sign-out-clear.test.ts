@@ -13,6 +13,7 @@ import { AccountSyncFiles } from '../src/server/account-sync-files.ts';
 import { AccountSyncApi, type ApiSyncRecord } from '../src/server/account-sync-api.ts';
 import type { SyncEngine } from '../src/server/account-sync.ts';
 import { DeviceStore } from '../src/server/devices/store.ts';
+import { SyncStore } from '../src/server/account-sync-store.ts';
 import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 const config = { url: 'https://synthetic.invalid', publishableKey: 'sb_publishable_test' };
@@ -73,39 +74,48 @@ function fixture(t: TestContext) {
     },
   );
   const state = { busy: false, pruned: 0, syncedWhenChatsWent: undefined as boolean | undefined };
-  const service = new AccountService({
-    workspace,
-    directory: dir,
-    secretsDirectory: join(dir, 'secrets'),
-    config,
-    desktop: true,
-    remote: () => remote,
-    files: new AccountSyncFiles(new DeviceStore(devicesFile), serversFile, () => {}, api),
-    assertIdle: () => {
-      if (state.busy) throw Error('有任务正在运行');
-    },
-    clearChats: async () => {
-      state.syncedWhenChatsWent = !!db.prepare("SELECT 1 FROM sqlite_master WHERE name='sync_state'").get()
-        ? !!db.prepare('SELECT 1 FROM sync_state').get()
-        : false;
-      const ids = workspace
-        .list<{ id: string; incognito?: boolean }>('conversation', undefined, Number.MAX_SAFE_INTEGER)
-        .filter((item) => !item.incognito)
-        .map((item) => item.id);
-      for (const id of ids) workspace.deleteRecord('conversation', id);
-      return { deleted: ids.length, left: 0 };
-    },
-    pruneAccessFiles: async () => {
-      state.pruned++;
-    },
-  });
+  // A launch: a new service on the same database, files and cloud.
+  const launch = () =>
+    new AccountService({
+      workspace,
+      directory: dir,
+      secretsDirectory: join(dir, 'secrets'),
+      config,
+      desktop: true,
+      remote: () => remote,
+      files: new AccountSyncFiles(new DeviceStore(devicesFile), serversFile, () => {}, api),
+      assertIdle: () => {
+        if (state.busy) throw Error('有任务正在运行');
+      },
+      clearChats: async () => {
+        state.syncedWhenChatsWent = !!db.prepare("SELECT 1 FROM sqlite_master WHERE name='sync_state'").get()
+          ? !!db.prepare('SELECT 1 FROM sync_state').get()
+          : false;
+        const ids = workspace
+          .list<{ id: string; incognito?: boolean }>('conversation', undefined, Number.MAX_SAFE_INTEGER)
+          .filter((item) => !item.incognito)
+          .map((item) => item.id);
+        for (const id of ids) workspace.deleteRecord('conversation', id);
+        return { deleted: ids.length, left: 0 };
+      },
+      pruneAccessFiles: async () => {
+        state.pruned++;
+      },
+    });
+  const f = { service: launch() };
   t.after(async () => {
-    await service.close();
+    await f.service.close();
     db.close();
     rmSync(dir, removeTreeOptions);
   });
-  const signIn = async () => {
-    await service.handleMainMessage({
+  /** Quits without finishing anything in flight, and starts again. */
+  const relaunch = async () => {
+    await f.service.close();
+    f.service = launch();
+    return f.service;
+  };
+  const session = () =>
+    f.service.handleMainMessage({
       type: 'account-session',
       session: {
         userId: 'user',
@@ -114,17 +124,39 @@ function fixture(t: TestContext) {
         expiresAt: Date.now() + 3600000,
       },
     });
-    if (service.view().setup === 'merge') await service.merge(true, false);
-    assert.equal(service.view().setup, 'ready');
+  const signIn = async () => {
+    await session();
+    if (f.service.view().setup === 'merge') await f.service.merge(true, false);
+    assert.equal(f.service.view().setup, 'ready');
   };
   const sync = async () => {
-    await (service as unknown as { engine: SyncEngine }).engine.syncNow();
-    assert.equal(service.view().sync, 'idle');
+    await (f.service as unknown as { engine: SyncEngine }).engine.syncNow();
+    assert.equal(f.service.view().sync, 'idle');
   };
   const nodes = () =>
     (JSON.parse(readFileSync(devicesFile, 'utf8')).devices as { id: string }[]).map((d) => d.id).sort();
   const backups = () => readdirSync(dir).filter((name) => name.startsWith('before-account-sync-'));
-  return { service, workspace, db, remote, state, cards, keys, serversFile, servers, nodes, backups, signIn, sync };
+  const cloudChat = (id: string) => remote.records.get(JSON.stringify(['conversation', id]));
+  return {
+    get service() {
+      return f.service;
+    },
+    relaunch,
+    session,
+    workspace,
+    db,
+    remote,
+    state,
+    cards,
+    keys,
+    serversFile,
+    servers,
+    nodes,
+    backups,
+    signIn,
+    sync,
+    cloudChat,
+  };
 }
 
 test('signing out without the tick leaves every chat, card, node, key file and the sync state here', async (t) => {
@@ -251,8 +283,106 @@ test('the sign-out route clears only with this sign-in’s id and an explicit co
   });
   assert.equal((await post({ sessionId, clearLocalData: false })).status, 400);
   assert.deepEqual(calls, []);
+  assert.equal((await post({ sessionId, clearLocalData: true, confirmed: true, acceptUnuploaded: -1 })).status, 400);
+  assert.deepEqual(calls, []);
   await post({ sessionId });
   await post({ sessionId, clearLocalData: true, confirmed: true });
-  assert.deepEqual(calls, [{}, { clearLocalData: true }]);
+  await post({ sessionId, clearLocalData: true, confirmed: true, acceptUnuploaded: 2 });
+  assert.deepEqual(calls, [{}, { clearLocalData: true }, { clearLocalData: true, acceptUnuploaded: 2 }]);
   assert.ok(existsSync(f.serversFile));
+});
+
+test('when forgetting the account fails, nothing is deleted and the next sign-in deletes nothing in the cloud', async (t) => {
+  const f = fixture(t);
+  await f.signIn();
+  f.workspace.save('conversation', 'chat', '', { id: 'chat', title: 'Synthetic chat' });
+  await f.sync();
+  t.mock.method(
+    SyncStore.prototype,
+    'forgetAccount',
+    () => {
+      throw Error('disk full');
+    },
+    { times: 1 },
+  );
+  const view = await f.service.signOut({ clearLocalData: true });
+  assert.equal(view.auth.phase, 'signed-out');
+  assert.deepEqual(view.cleared, { chats: 0, chatsLeft: 0, apiCards: 0, nodes: 0, backups: 0, failed: ['sync'] });
+  assert.ok(f.workspace.get('conversation', 'chat'));
+  assert.equal(f.keys.get('api-paid'), 'sk-synthetic-paid');
+  assert.deepEqual(f.nodes(), [enrolled.id, personal.id]);
+  assert.equal(f.backups().length, 1);
+  assert.equal(f.workspace.get('account-clear', 'pending'), undefined);
+  await f.signIn();
+  await f.sync();
+  await f.sync();
+  assert.equal(f.cloudChat('chat')?.deleted, false);
+  assert.ok(f.workspace.get('conversation', 'chat'));
+  assert.equal(f.keys.get('api-paid'), 'sk-synthetic-paid');
+});
+
+test('a quit right after the account was forgotten is finished at the next launch, before its sign-in syncs', async (t) => {
+  const f = fixture(t);
+  await f.signIn();
+  f.workspace.save('conversation', 'chat', '', { id: 'chat', title: 'Synthetic chat' });
+  await f.sync();
+  // The state a quit leaves after step one: signed out, the account forgotten, the marker written, nothing deleted.
+  await f.service.signOut();
+  (f.service as unknown as { local: SyncStore }).local.forgetAccount('user');
+  const marker = f.workspace.get<{ backups: string[] }>('account-clear', 'pending')!;
+  assert.equal(marker.backups.length, 1);
+  await f.relaunch();
+  assert.ok(f.workspace.get('conversation', 'chat'));
+  // The stored sign-in arrives at launch: the clearing finishes first, so its sync sees no deletion to upload.
+  await f.session();
+  if (f.service.view().setup === 'merge') await f.service.merge(true, false);
+  assert.equal(f.workspace.get('account-clear', 'pending'), undefined);
+  assert.equal(f.workspace.get('conversation', 'chat'), undefined);
+  assert.equal(f.keys.has('api-paid'), false);
+  assert.deepEqual(f.nodes(), [personal.id]);
+  // The old backup is gone; this sign-in, as on a new computer, takes a fresh one.
+  assert.equal(existsSync(marker.backups[0]!), false);
+  await f.sync();
+  await f.sync();
+  assert.equal(f.cloudChat('chat')?.deleted, false);
+  assert.ok(f.workspace.get('conversation', 'chat'), 'the chat comes back from the cloud');
+});
+
+test('changes the cloud does not have yet are refused until the owner accepts losing that many', async (t) => {
+  const f = fixture(t);
+  await f.signIn();
+  f.workspace.save('conversation', 'chat', '', { id: 'chat', title: 'Synthetic chat' });
+  await f.sync();
+  // Attachment bytes and imported history never sync; the preview counts them.
+  f.workspace.save('message', 'with-file', 'chat', {
+    id: 'with-file',
+    conversationId: 'chat',
+    role: 'user',
+    content: 'see file',
+    createdAt: '2026-01-02',
+    attachments: [{ id: 'a1', name: 'a.png', mimeType: 'image/png', size: 3, kind: 'image' }],
+  });
+  f.workspace.save('message', 'imported', 'chat', {
+    id: 'imported',
+    conversationId: 'chat',
+    role: 'user',
+    content: 'from Claude',
+    createdAt: '2026-01-01',
+    importedFrom: { source: 'claude', fingerprint: 'f', conversationId: 'x', timestampKind: 'source' },
+  });
+  await f.sync();
+  // Offline: a new chat stays queued.
+  f.remote.push = async () => {
+    throw new Error('OFFLINE');
+  };
+  f.workspace.save('conversation', 'late', '', { id: 'late', title: 'Written offline' });
+  await (f.service as unknown as { engine: SyncEngine }).engine.syncNow();
+  assert.deepEqual(f.service.clearPreview(), { unuploaded: 1, files: 1, imported: 1 });
+  await assert.rejects(f.service.signOut({ clearLocalData: true }), /UNUPLOADED_CHANGES/);
+  assert.equal(f.service.view().auth.phase, 'signed-in');
+  assert.ok(f.workspace.get('conversation', 'late'));
+  assert.equal(f.keys.get('api-paid'), 'sk-synthetic-paid');
+  const view = await f.service.signOut({ clearLocalData: true, acceptUnuploaded: 1 });
+  assert.equal(view.cleared?.chats, 2);
+  assert.equal(f.workspace.get('conversation', 'late'), undefined);
 });

@@ -712,6 +712,8 @@ if (devices) {
       new AccountSyncApi(controller),
     ),
   );
+  // A sign-out that clears this computer's account data and was cut short finishes now, before any sign-in.
+  void account.resumeClearing();
   workspace.remote = devices;
   controller.deviceNames = () => devices.directory().map((device) => device.name);
 }

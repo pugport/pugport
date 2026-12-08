@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { Cloud, CloudOff, RefreshCw, AlertCircle, CheckCircle2, Clock } from 'lucide-react';
-import type { AccountCleared, AccountItems, AccountView } from '../shared/account-ui';
+import type { AccountCleared, AccountClearPreview, AccountItems, AccountView } from '../shared/account-ui';
 import type { AppState } from '../shared/types';
 import type { Api, Notice } from './Workspace';
 import { SettingsGroup, SettingsRow } from './SettingsRow';
@@ -16,6 +16,7 @@ const errors: Record<string, string> = {
   TASKS_RUNNING: '有任务正在运行。先停止它们，再退出并清除。',
   NO_ACCOUNT_DATA_HERE: '这台电脑还没有和这个账号同步，没有可清除的账号数据。',
   CLEAR_CONFIRMATION_REQUIRED: '清除前需要确认。',
+  UNUPLOADED_CHANGES: '刚才又有改动没上传。请再点一次「退出并清除」，看看现在会丢失多少。',
   SESSION_EXPIRED: '登录已过期，请重新登录。',
   REFRESH_REJECTED: '登录已过期，请重新登录。',
   UPGRADE_FAILED: '云端数据升级没有完成，会自动重试。',
@@ -73,7 +74,7 @@ function heldTitle({ kind, title }: { kind: string; title?: string }) {
 const clearedItems = [
   '这个账号的对话和它们的附件（隐身对话不同步，会保留）',
   '带 Key 的 API 卡片和它们的 Key',
-  '已登记的服务器节点：devices.json 里的令牌和访问凭据，以及 server-access 文件夹里的密钥文件',
+  '已登记的服务器节点：devices.json 里的令牌和访问凭据，以及 server-access 文件夹里的密钥文件（「Slack 由哪台运行」「GitHub 维护由哪台运行」选的是它们时也会清空）',
   '这个账号第一次同步前留下的本机备份',
 ];
 const clearSteps: Record<string, string> = {
@@ -83,6 +84,12 @@ const clearSteps: Record<string, string> = {
   chats: '对话',
 };
 function ClearedNotice({ cleared }: { cleared: AccountCleared }) {
+  if (cleared.failed.includes('sync'))
+    return (
+      <div className="account-cleared" role="status">
+        <p className="inline-error">清除没有开始：没能让这台电脑忘掉这个账号的同步记录，所以什么都没有删除。</p>
+      </div>
+    );
   return (
     <div className="account-cleared" role="status" data-names>
       <p>
@@ -346,19 +353,49 @@ export function AccountSettings({
   const signOut = async () => {
     if (!clearLocal) return perform('sign-out');
     const current = generation.current;
+    setError('');
+    let preview: AccountClearPreview;
+    try {
+      preview = await action<AccountClearPreview>('clear-preview');
+    } catch (failure) {
+      if (mounted.current) setError(errorText(failure instanceof Error ? failure.message : ''));
+      return;
+    }
+    const live = () => mounted.current && current === generation.current;
+    if (!live()) return;
+    const gone = [
+      preview.files ? withNames('其中 {0} 个附件和生成的图片会彻底删除', [String(preview.files)]) : '',
+      preview.imported ? withNames('其中 {0} 条导入的历史会彻底删除', [String(preview.imported)]) : '',
+    ].filter(Boolean);
     if (
-      (await confirmDialog({
+      !(await confirmDialog({
         title: '退出登录并清除本机账号数据？',
         summary:
-          '下面这些会从这台电脑删除，不能撤销。云端副本不受影响：用这个账号再登录，对话、API 卡片和服务器节点会重新下载。',
-        points: clearedItems,
+          '下面这些会从这台电脑删除，不能撤销。云端已有的对话、API 卡片和服务器节点，用这个账号再登录会重新下载；附件和生成的图片的文件、导入的历史不同步，删除后找不回。',
+        points: [...clearedItems, ...gone],
         action: '退出并清除',
         tone: 'danger',
-      })) &&
-      mounted.current &&
-      current === generation.current
+      })) ||
+      !live()
     )
-      await perform('sign-out', { clearLocalData: true, confirmed: true });
+      return;
+    if (
+      preview.unuploaded > 0 &&
+      (!(await confirmDialog({
+        title: withNames('还有 {0} 条改动没有上传', [String(preview.unuploaded)]),
+        summary:
+          '这些对话、API 卡片或服务器节点的改动还没到云端：离线时做的、太大被拒的，或云端已满时排队的。清除后找不回。可以先等同步完成再退出。',
+        action: withNames('仍然清除，{0} 条未上传的会丢失', [String(preview.unuploaded)]),
+        tone: 'danger',
+      })) ||
+        !live())
+    )
+      return;
+    await perform('sign-out', {
+      clearLocalData: true,
+      confirmed: true,
+      ...(preview.unuploaded ? { acceptUnuploaded: preview.unuploaded } : {}),
+    });
   };
   const leaving = view.merge?.accountChange ? leavingItems(view.merge.leaving) : [];
   const merge = async () => {
@@ -427,7 +464,7 @@ export function AccountSettings({
             {view.setup === 'ready' && (
               <SettingsRow
                 title="同时清除本机账号数据"
-                description="隐私选项，默认关闭。退出登录时，从这台电脑删除这个账号的对话、带 Key 的 API 卡片、服务器节点的令牌和访问凭据，以及同步前的本机备份。适合交还或共用的电脑。退出登录不会撤销服务器上的隧道密钥：要让这台电脑再也连不上某台服务器，请在那台服务器上删除它的密钥。"
+                description="隐私选项，默认关闭。退出登录时，从这台电脑删除这个账号的对话、带 Key 的 API 卡片、服务器节点的令牌和访问凭据，以及同步前的本机备份；「Slack 由哪台运行」「GitHub 维护由哪台运行」选的是被删除的节点时也会清空。项目、文件夹、项目记忆、个人指令、remote-servers.json 里的服务器名和没有 Key 的卡片会保留。适合交还或共用的电脑。退出登录不会撤销服务器上的隧道密钥：要让这台电脑再也连不上某台服务器，请在那台服务器上删除它的密钥。"
                 control={
                   <span className="switch">
                     <input

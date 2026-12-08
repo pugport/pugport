@@ -85,26 +85,27 @@ export class AccountSyncFiles {
     local.workspace.deleteRecord('account-sync-files', 'manifest');
   }
   /**
-   * Sign-out with "also clear": API cards that carry a key leave with their keys, and server nodes with their tokens
-   * and access keys. Keyless cards (local model servers) and remote server names hold no secret and stay.
+   * Sign-out with "also clear", after the account is forgotten: API cards that carry a key leave with their keys, and
+   * enrolled server nodes with their tokens and access keys; Slack or GitHub hosting that pointed at a removed node is
+   * cleared. Keyless cards (local model servers), personal pairs and remote server names stay. Needs no sync state.
    */
-  async removeAccountItems(local: SyncStore): Promise<{ apiCards: number; nodes: number }> {
-    const entries = await this.read(local);
-    const leaving = entries.filter(
-      (entry) =>
-        entry.kind === 'server-node' ||
-        (entry.kind === 'api-provider' && typeof entry.value.key === 'string' && !!entry.value.key),
-    );
+  async removeAccountItems(): Promise<{ apiCards: number; nodes: number }> {
+    const cards = (await this.api?.read()) ?? [];
+    const leaving = cards.filter((card) => typeof card.value.key === 'string' && !!card.value.key);
     if (leaving.length)
-      await this.write(
-        local,
-        entries.filter((entry) => !leaving.includes(entry)),
-        entries,
+      await this.api!.write(
+        cards.filter((card) => !leaving.includes(card)),
+        cards,
       );
-    return {
-      apiCards: leaving.filter((entry) => entry.kind === 'api-provider').length,
-      nodes: leaving.filter((entry) => entry.kind === 'server-node').length,
-    };
+    let nodes = 0;
+    await this.devices.update((data) => {
+      nodes = data.devices.filter((device) => device.enrolledServer).length;
+      data.devices = data.devices.filter((device) => !device.enrolledServer);
+      if (data.slackHost && !data.devices.some((d) => d.id === data.slackHost)) delete data.slackHost;
+      if (data.githubHost && data.githubHost !== 'self' && !data.devices.some((d) => d.id === data.githubHost))
+        delete data.githubHost;
+    });
+    return { apiCards: leaving.length, nodes };
   }
   async capture(local: SyncStore, account: string) {
     let entries = await this.read(local);
