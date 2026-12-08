@@ -27,9 +27,20 @@ export type AccountView = {
   devices: AccountDevice[];
   missingProviders: string[];
   setup: 'none' | 'loading' | 'upgrading' | 'waiting-upgrade' | 'merge' | 'ready';
-  merge?: { local: AccountCounts; cloud: AccountCounts; accountChange: boolean };
+  merge?: {
+    local: AccountCounts;
+    cloud: AccountCounts;
+    accountChange: boolean;
+    /** API cards, remote servers and server nodes of the previous account that the merge takes off this computer. */
+    leaving?: AccountItems;
+  };
+  /** Queued changes the cloud refused for good; each goes again once it changes here. */
+  held?: { code: string; kind: string; title?: string }[];
+  /** Changes waiting because the cloud is full. */
+  cloudFull?: number;
   error?: string;
 };
+export type AccountItems = { apiCards: number; servers: number; nodes: number };
 export type AccountSession = { userId: string; email: string; accessToken: string; expiresAt: number };
 /** These messages travel only on the existing Node parent/child IPC channel. */
 export type AccountMainMessage =
