@@ -70,6 +70,15 @@ function hold(child: ChildProcess, held: boolean) {
 const unavailable = (reason: string) =>
   console.warn(`Windows job broker unavailable (${reason.slice(0, 300)}); CLI helpers are stopped the previous way.`);
 
+/** One line per kind of refusal or failure, so a broker that never takes a CLI does not stay unnoticed either. */
+const reported = new Set<string>();
+const notTaken = (what: string, reason = 'unknown') => {
+  const key = `${what}:${reason}`;
+  if (reported.has(key)) return;
+  reported.add(key);
+  console.warn(`Windows job broker ${what} (${reason.slice(0, 300)}); that CLI is stopped the previous way.`);
+};
+
 async function start(): Promise<Broker | undefined> {
   let child: ChildProcess;
   try {
@@ -165,7 +174,9 @@ export function trackProcessJob(child: ChildProcess, command: string): void {
       if (!state || !created || child.pid === undefined || child.exitCode !== null || child.signalCode !== null)
         return resolve(false);
       const request: Omit<AssignRequest, 'id'> = { pid: child.pid, parent: process.pid, created, command };
-      resolve((await ask(state, { op: 'assign', id, ...request })).ok);
+      const reply = await ask(state, { op: 'assign', id, ...request });
+      if (!reply.ok) notTaken('did not take a CLI', reply.reason);
+      resolve(reply.ok);
     };
     if (child.pid !== undefined) void assign();
     else {
@@ -186,7 +197,9 @@ export async function stopProcessJob(child: ChildProcess, timeoutMs = 3000): Pro
   if (!job || !(await job.assigned)) return false;
   const state = await broker;
   if (!state) return false;
-  return (await ask(state, { op: 'stop', id: job.id, timeoutMs })).ok;
+  const reply = await ask(state, { op: 'stop', id: job.id, timeoutMs });
+  if (!reply.ok) notTaken('did not end a job in time', reply.reason);
+  return reply.ok;
 }
 
 /** The task is over (its process closed): the job's handle is closed and nothing is stopped by that. */

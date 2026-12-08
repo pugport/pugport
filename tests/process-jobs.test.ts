@@ -17,6 +17,7 @@ import {
 } from '../src/server/platform/process-jobs.ts';
 import { creationWindow, withSpawnLock } from '../src/server/platform/spawn-lock.ts';
 import { spawn } from '../src/server/platform/test-process.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 const execFileAsync = promisify(execFile);
 const root = fileURLToPath(new URL('..', import.meta.url));
@@ -87,7 +88,7 @@ test('the backend side talks to a broker, and shutdown waits for an idle broker 
   const { tmpdir } = await import('node:os');
   const { join } = await import('node:path');
   const directory = mkdtempSync(join(tmpdir(), 'job-broker-stand-in-'));
-  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  t.after(() => rmSync(directory, removeTreeOptions));
   const standIn = join(directory, 'broker.cjs');
   writeFileSync(
     standIn,
