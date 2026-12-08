@@ -261,9 +261,12 @@ test('Windows: a real presence file stays held while its process runs and is rel
   await exiting.exited;
   assert.equal(presenceHeld(gone), undefined);
 
+  // Released before the test ends: removing a folder around a held file retries at every level and can take hours.
   const fixture = fixturePresence(root, true);
-  t.after(fixture.release);
-  assert.equal(presenceReleased(fixture.file), false);
-  fixture.release();
+  try {
+    assert.equal(presenceReleased(fixture.file), false);
+  } finally {
+    fixture.release();
+  }
   assert.equal(presenceReleased(fixture.file), true);
 });

@@ -687,10 +687,14 @@ test('a workspace lock whose pid now names another process is recovered through 
   if (process.platform === 'win32') assert.match(await run(), new RegExp(`^${process.pid}:`));
   else await assert.rejects(run(), /already running/); // ids are handed out in order: the pid check alone
   // A holder that still runs, and a lock written before presence, keep their locks.
+  // Released before the test ends: removing a folder around a held file retries at every level and can take hours.
   const live = process.platform === 'win32' ? fixturePresence(root, true) : crashed;
-  t.after(live.release);
-  for (const text of [`${process.pid}:${randomUUID()}\n${live.file}`, `${process.pid}:${randomUUID()}`]) {
-    await writeFile(lock, text);
-    await assert.rejects(run(), /already running/);
+  try {
+    for (const text of [`${process.pid}:${randomUUID()}\n${live.file}`, `${process.pid}:${randomUUID()}`]) {
+      await writeFile(lock, text);
+      await assert.rejects(run(), /already running/);
+    }
+  } finally {
+    live.release();
   }
 });
