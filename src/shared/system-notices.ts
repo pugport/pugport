@@ -1,5 +1,6 @@
 import type { ConversationMessage, RunRecord, Workflow } from './types';
 import { safeToolEventText } from './tool-event-data';
+import { pinnedImageInputUnavailable } from './image-errors';
 
 /**
  * `stop` says where a task stopped and, kept apart as the executor's own words, why it says it stopped; the
@@ -42,6 +43,7 @@ export const systemNoticeText = {
   model: '服务商不允许这个账号使用所选模型，请换一个模型后重试。',
   noImageExecutor: '没有已连接的执行器能生成图片。连接 Codex（订阅自带图片生成），或添加 OpenAI API Key 后再试。',
   imagePinned: '你固定的执行器不能生成图片。改成自动选择，或固定一个 Codex 账号后再试。',
+  imageInputPinned: '你固定的执行器不能读取图片，没有让别的执行器代看。换一个能看图的执行器，或改成自动选择后再发。',
   imageFailed: '能生成图片的执行器都没有做出图片，请查看详情后重试。',
   videoUnsupported: '这个执行器暂不支持视频生成。换一个文字或图片模型后再试。',
 } as const;
@@ -204,7 +206,9 @@ export function failureNotice(
       ? (resetTime ? systemNoticeText.quotaReset.replace('{1}', resetTime) : systemNoticeText.quota).replace('{0}', cli)
       : code === 'runtime-protocol-incompatible'
         ? systemNoticeText.protocol.replace('{0}', cli)
-        : failureByCode[code ?? ''];
+        : !latest && workflow.error?.includes(pinnedImageInputUnavailable)
+          ? systemNoticeText.imageInputPinned
+          : failureByCode[code ?? ''];
   const moderation =
     /^Pi(?: · [^:]+)?: Provider finish_reason: (content_filter|sensitive)$/.exec(latest?.errorDetail ?? '')?.[1] ??
     (latest?.apiProvider === 'zai-cn' &&

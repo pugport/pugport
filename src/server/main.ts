@@ -69,7 +69,7 @@ import { isLocale, type Locale } from '../shared/i18n/index.ts';
 import { agentPresetLimits, draftAgentPreset, listAgentPresets, validateAgentPreset } from '../shared/agent-presets.ts';
 import { randomUUID } from 'node:crypto';
 import { Controller, removedDshMessage } from './controller.ts';
-import { Workspace } from './workspace.ts';
+import { Workspace, userPicked } from './workspace.ts';
 import { ScheduledTasks } from './scheduled-tasks.ts';
 import { scheduledTaskRoutes } from './scheduled-task-routes.ts';
 import { inboxRoutes, rollbackCliRoute } from './inbox-routes.ts';
@@ -1598,7 +1598,7 @@ const messageSchema = z
     model: z.string().max(300).optional(),
     effort: z.string().max(40).optional(),
     autoEscalate: z.boolean().default(true),
-    allowExecutorFallback: z.boolean().default(true),
+    allowExecutorFallback: z.boolean().optional(),
     verificationCommand: z.string().max(4000).optional(),
     schedule: taskScheduleSchema.optional(),
     externalAgentId: z.enum(externalAgentIds).optional(),
@@ -1948,6 +1948,12 @@ async function routeTypedMessage(
   permissionOrigin?: MessageInput['permissionOrigin'],
 ) {
   let { externalAgentId, deviceId, participants, ...parsed } = messageSchema.parse(body);
+  // An executor picked in the composer keeps the whole task: no other executor, model or effort takes over, and what
+  // it cannot do stops with the reason. Automatic choices, group members and the free chain may still move on.
+  parsed.allowExecutorFallback ??=
+    !!parsed.freeChain ||
+    workspace.requireConversation(conversationId).workMode === 'group' ||
+    !(parsed.runtimeId || parsed.provider || parsed.model);
   const boundAgentId =
     incomingUserMessage && !permissionOrigin
       ? workspace.requireConversation(conversationId).defaultExternalAgentId
@@ -2278,9 +2284,13 @@ app.post('/api/workflows/:id/continue', async (req, res) => {
     })
     .strict()
     .parse(req.body);
+  const old = workspace.store.get<Workflow>('workflow', req.params.id);
   res.status(201).json(
     await workspace.continue(req.params.id, content, {
       ...overrides,
+      ...(overrides.runtimeId || overrides.provider || (old && userPicked(old))
+        ? { allowExecutorFallback: false }
+        : {}),
       ...(overrides.permissionMode === 'workspace-write' ? { permissionReauthorized: true } : {}),
     }),
   );

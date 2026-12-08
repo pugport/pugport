@@ -707,6 +707,55 @@ test('the last step waits for a web reply the coordinator did not wait for; revi
   assert.ok(!f.workspace.store.workflows(conversation.id).some((item) => item.delegation?.role === 'reviewer'));
 });
 
+test('the executor picked in the composer writes the combined answer, and no other one does it in its place', async (t) => {
+  const f = fixture(t);
+  const folder = join(f.directory, 'repo');
+  mkdirSync(folder);
+  const conversation = f.workspace.createConversation((await f.workspace.createProject(folder)).id);
+  const message = {
+    content: '@代码审查 看 parser，@Muse 起一句口号',
+    called: [
+      { kind: 'role' as const, id: 'code-review' },
+      { kind: 'external' as const, id: 'muse' },
+    ],
+    tasks: [
+      { agent: '代码审查', task: '看 parser' },
+      { agent: 'Muse', task: '起一句口号' },
+    ],
+    answer: '协调者的答复',
+    extra: { runtimeId: 'claude-b', model: 'claude-model', effort: 'low', allowExecutorFallback: false },
+  };
+  const picked = await coordinate(f, conversation.id, message);
+  assert.equal(picked.done.status, 'completed');
+  assert.deepEqual(picked.final.combinedFrom, ['Muse']);
+  assert.deepEqual(
+    f.calls
+      .filter((ctx) => ctx.input.untrustedContent)
+      .map((ctx) => [ctx.target.id, ctx.route.model, ctx.route.effort]),
+    [['claude-b', 'claude-model', 'low']],
+  );
+  // The pick is the lead's: a part the lead hands out is routed on its own and keeps failover.
+  const review = f.workspace.store
+    .workflows(conversation.id)
+    .find((item) => item.delegation?.parentId === picked.done.id && item.delegation?.agent?.label === '代码审查')!;
+  assert.equal(review.input.allowExecutorFallback, true);
+  assert.equal(review.input.runtimeId, undefined);
+
+  // The picked card cannot run tool-less: the other card that can is not used instead.
+  const before = f.calls.length;
+  f.controller.snapshots = f.controller.snapshots.map((item) =>
+    item.id === 'claude-b' ? { ...item, capabilities: { ...item.capabilities, toolless: false } } : item,
+  );
+  const unable = await coordinate(f, conversation.id, message);
+  assert.equal(unable.done.status, 'completed');
+  assert.equal(unable.final.combinedFrom, undefined);
+  assert.equal(
+    unable.final.content,
+    '协调者的答复\n\n（没能把 Muse 的回复合进这条答复：你固定的执行器现在不能不带工具合并这些回复，没有改用别的执行器。Muse 写的内容请看它自己的回复。）',
+  );
+  assert.ok(!f.calls.slice(before).some((ctx) => ctx.input.untrustedContent), 'nothing else combined it');
+});
+
 test('when the last step cannot run, the coordinator’s answer stays the reply and one line says why', async (t) => {
   const f = fixture(t);
   const folder = join(f.directory, 'repo');

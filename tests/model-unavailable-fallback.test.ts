@@ -67,6 +67,41 @@ for (const later of ['completes', 'refused-again', 'lightweight', 'provider-pin'
     assert.equal(other.mock.callCount(), 0);
   });
 
+test('a model the user picked is not swapped for the card default: the task stops and says why', async (t) => {
+  const f = fixture(t);
+  withTwoModels(f);
+  const calls: ExecuteContext[] = [];
+  t.mock.method(codexAdapter, 'execute', async (ctx: ExecuteContext) => {
+    calls.push(ctx);
+    throw new Error('runtime-model-unavailable');
+  });
+  t.mock.method(claudeAdapter, 'execute', async () => {
+    throw new Error('must not switch executor');
+  });
+  const project = await f.workspace.createProject(f.directory);
+  const conversation = f.workspace.createConversation(project.id);
+  const sent = await f.workspace.send(conversation.id, {
+    ...input,
+    runtimeId: 'mock',
+    model: 'mock-fast',
+    effort: 'high',
+    allowExecutorFallback: false,
+  });
+  const final = await finished(f.workspace, sent.workflow.id);
+  assert.deepEqual(
+    calls.map((ctx) => [ctx.target.id, ctx.route.model, ctx.route.effort]),
+    [['mock', 'mock-fast', 'high']],
+  );
+  assert.equal(final.status, 'blocked');
+  assert.equal(f.controller.store.run(final.runIds.at(-1)!)!.errorCode, 'runtime-model-unavailable');
+  const saved = f.workspace.store.get<Workflow>('workflow', final.id)!;
+  assert.deepEqual([saved.input.model, saved.input.effort], ['mock-fast', 'high']);
+  assert.equal(
+    f.workspace.store.messages(conversation.id).filter((message) => message.systemNotice?.text === notice).length,
+    0,
+  );
+});
+
 for (const reason of ['already-default', 'no-default', 'partial-output', 'tool', 'approval'] as const)
   test(`a refused model is not retried: ${reason}`, async (t) => {
     const f = fixture(t);

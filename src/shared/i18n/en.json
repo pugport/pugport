@@ -9927,6 +9927,8 @@
   "{0} 次交接（单数）": "{0} handoff",
   "{0} 用 {1} 生成了一张图片": "{0} made an image with {1}",
   "你固定的执行器不能生成图片。改成自动选择，或固定一个 Codex 账号后再试。": "The executor you pinned can't make images. Switch to automatic, or pin a Codex account, and try again.",
+  "你固定的执行器不能读取图片，没有让别的执行器代看。换一个能看图的执行器，或改成自动选择后再发。": "The executor you pinned can't read images, and no other executor was asked to look at them for it. Pick an executor that can read images, or switch to automatic, and send again.",
+  "你固定的执行器现在不能不带工具合并这些回复，没有改用别的执行器": "The executor you pinned can't combine these replies without tools right now, and no other executor was used instead",
   "修改图片": "Edit image",
   "图片已保存为对话附件": "Image saved to the conversation's attachments",
   "已按要求修改图片。": "Image edited as requested.",

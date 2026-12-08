@@ -24,6 +24,7 @@ import {
   parseCursorModel,
 } from '../shared/model-family.ts';
 import { supportsImageInput } from '../shared/image-input.ts';
+import { pinnedImageInputUnavailable } from '../shared/image-errors.ts';
 import { checkedSubscriptionCli } from '../shared/runtime-readiness.ts';
 import {
   automaticEffort,
@@ -850,6 +851,7 @@ function routeMessagePreference(
     if (
       !(error instanceof RouteUnavailableError) ||
       !(input.runtimeIdFromMessage || input.runtimeIdFromMode) ||
+      input.allowExecutorFallback === false ||
       !input.runtimeId
     )
       throw error;
@@ -1736,9 +1738,7 @@ function routeOnce(
     if (images && !supportsImageInput(s)) {
       // route() strips the pin notice again when an allowed fallback replaces the executor.
       reject(
-        input.runtimeId || input.provider
-          ? '当前执行器的图片输入通道不可用。不会自动替换已指定的执行器。'
-          : '当前执行器的图片输入通道不可用。',
+        input.runtimeId || input.provider ? pinnedImageInputUnavailable : '当前执行器的图片输入通道不可用。',
         'unavailable',
         undefined,
         true,
