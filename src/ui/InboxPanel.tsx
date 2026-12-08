@@ -24,6 +24,7 @@ const actionLabels: Record<InboxAction['kind'], string> = {
   'github-run-suite': '跑全量测试',
   'open-project-rules': '查看项目规则',
   'open-bank-settings': '银行连接',
+  'open-routines': '查看定时任务',
 };
 
 function relativeTime(at: string) {
@@ -325,7 +326,7 @@ export function InboxButton({
   api: Api;
   reload: () => Promise<unknown>;
   notify: (notice: Notice) => void;
-  openPage: (page: 'resources' | 'integrations') => unknown;
+  openPage: (page: 'resources' | 'integrations' | 'routines') => unknown;
   onModDetails?: (modId?: string) => unknown;
   onRun: (id: string) => unknown;
   onWorkflow?: (id: string) => unknown;
@@ -428,6 +429,9 @@ export function InboxButton({
           break;
         case 'refresh':
           await api('/api/refresh', {});
+          break;
+        case 'open-routines':
+          await openPage('routines');
           break;
         case 'open-bank-settings': {
           // Older notices only carry the connection ID in their stable key.

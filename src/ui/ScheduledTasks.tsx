@@ -1,7 +1,13 @@
 import { currentLocale } from './i18n';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { CalendarClock, MoreHorizontal, Plus, X } from 'lucide-react';
-import type { Routine, RoutineInput, RoutineSchedule } from '../shared/scheduled-tasks';
+import {
+  DEFAULT_ROUTINE_LATE_HOURS,
+  type Routine,
+  type RoutineInput,
+  type RoutineRun,
+  type RoutineSchedule,
+} from '../shared/scheduled-tasks';
 import type { AppState, Conversation } from '../shared/types';
 import type { Api, Notice } from './Workspace';
 import { confirmDialog } from './confirm-dialog';
@@ -26,7 +32,20 @@ const statusLabels = {
   failed: '失败',
   cancelled: '已取消',
   interrupted: '已中断',
+  skipped: '已跳过',
 };
+const unfinished = new Set<RoutineRun['status']>([
+  'starting',
+  'queued',
+  'waiting-resource',
+  'waiting-confirmation',
+  'planning',
+  'running',
+  'waiting-approval',
+]);
+/** A run that has not finished yet; a skipped time started nothing. */
+const running = (routine: Routine) =>
+  unfinished.has([...routine.history].reverse().find((run) => run.status !== 'skipped')?.status ?? 'completed');
 const displayDate = (value: string) =>
   new Date(value).toLocaleString(currentLocale(), {
     month: 'short',
@@ -75,7 +94,7 @@ export function ScheduledTasks({ api, state, notify, onConversation }: Props) {
       <header className="management-heading">
         <div>
           <h1>定时任务</h1>
-          <p className="muted">按本地时间自动运行并使用额度；错过的周期只补跑一次。</p>
+          <p className="muted">按本地时间自动运行并使用额度；错过的时间只补跑一次，晚太久就跳过。</p>
         </div>
         <button className="button primary" onClick={() => setEditor('new')}>
           <Plus size={16} />
@@ -124,6 +143,14 @@ export function ScheduledTasks({ api, state, notify, onConversation }: Props) {
                   >
                     立即运行
                   </button>
+                  {running(routine) && (
+                    <button
+                      disabled={!!busy}
+                      onClick={() => void action(routine.id, () => api(`/api/scheduled-tasks/${routine.id}/stop`, {}))}
+                    >
+                      停止运行
+                    </button>
+                  )}
                   <button onClick={() => setEditor(routine)}>编辑</button>
                   <button
                     className="danger"
@@ -132,7 +159,9 @@ export function ScheduledTasks({ api, state, notify, onConversation }: Props) {
                       if (
                         await confirmDialog({
                           title: '删除这个定时任务？',
-                          summary: '已有对话会保留。',
+                          summary: running(routine)
+                            ? '这次运行还没结束：已经在执行的会继续跑完，还没开始或在等批准的会一起取消；要停下，先点「停止运行」。已有对话会保留。'
+                            : '已有对话会保留。',
                           action: '删除',
                           tone: 'danger',
                         })
@@ -170,6 +199,13 @@ export function ScheduledTasks({ api, state, notify, onConversation }: Props) {
                     <div>
                       <time dateTime={run.at}>{displayDate(run.at)}</time>
                       <span className={`routine-status ${run.status}`}>{statusLabels[run.status]}</span>
+                      {run.executor && (
+                        <span className="muted" translate="no">
+                          {[state.runtimes.find((item) => item.id === run.executor)?.label ?? run.executor, run.model]
+                            .filter(Boolean)
+                            .join(' · ')}
+                        </span>
+                      )}
                       {run.conversationId && (
                         <a
                           href={`#conversation=${run.conversationId}`}
@@ -239,6 +275,7 @@ export function RoutineDialog({
           executor: routine.executor,
           model: routine.model,
           effort: routine.effort,
+          lateLimitHours: routine.lateLimitHours,
         }
       : { name: '', prompt: '', schedule: { type: 'daily', time: '09:00' }, permissionMode: 'read-only' },
   );
@@ -364,6 +401,20 @@ export function RoutineDialog({
               </label>
             )}
           </div>
+          <label className="field">
+            <span>{`晚了超过几小时就跳过（默认 ${DEFAULT_ROUTINE_LATE_HOURS}）`}</span>
+            <input
+              type="number"
+              min={1}
+              max={168}
+              step={1}
+              value={input.lateLimitHours ?? ''}
+              placeholder={String(DEFAULT_ROUTINE_LATE_HOURS)}
+              onChange={(event) =>
+                field('lateLimitHours', event.target.value ? Math.round(Number(event.target.value)) : undefined)
+              }
+            />
+          </label>
           <label className="field">
             <span>权限</span>
             <select

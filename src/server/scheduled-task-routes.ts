@@ -16,4 +16,5 @@ export function scheduledTaskRoutes(app: Express, tasks: ScheduledTasks) {
     res.json({ ok: true });
   });
   app.post('/api/scheduled-tasks/:id/run', async (req, res) => res.json(await tasks.runNow(req.params.id)));
+  app.post('/api/scheduled-tasks/:id/stop', (req, res) => res.json(tasks.stop(req.params.id)));
 }
