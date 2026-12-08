@@ -10155,7 +10155,6 @@
   "--port <端口>": "--port <port>",
   "--timeout <时长>": "--timeout <time>",
   "-r, --resume <对话ID>": "-r, --resume <chatId>",
-  "/new 新对话 · /status 额度 · /model 固定或全自动 · /open 桌面应用 · /help 帮助 · /quit 退出": "/new new chat · /status usage left · /model fixed or automatic · /open desktop app · /help help · /quit quit",
   "@ 叫角色或执行器，@@ 叫设备或 Bot · Esc 取消回复 · Ctrl+C 连按两次退出": "@ calls a role or executor, @@ a device or bot · Esc cancels the reply · Ctrl+C twice quits",
   "@名字：叫一个角色或执行器来回答这一条（Tab 或方向键选择）；叫好几位时写清谁做什么，PugPort 会替你分工。": "@name: call a role or executor to answer this message (pick with Tab or the arrow keys); when you call several, say who does what and PugPort splits the work for you.",
   "Esc：取消正在进行的回复 · Ctrl+C：清空输入，连按两次退出 · Ctrl+D：退出": "Esc: cancel the running reply · Ctrl+C: clear the input, press twice to quit · Ctrl+D: quit",
@@ -10525,5 +10524,10 @@
   "这次不会自动重跑。可以打开对话接着做，或在定时任务页点「立即运行」。": "It won't be rerun automatically. Open the chat to continue it, or click “Run now” on the Scheduled tasks page.",
   "晚了超过几小时就跳过（默认": "Skip if late by more than this many hours (default",
   "晚了超过几小时就跳过（默认 {0}）": "Skip if late by more than this many hours (default {0})",
-  "这次运行还没结束：已经在执行的会继续跑完，还没开始或在等批准的会一起取消；要停下，先点「停止运行」。已有对话会保留。": "A run hasn't finished. If it is already executing, it finishes; if it hasn't started or is waiting for approval, it's cancelled with the task. To stop it, click “Stop run” first. Existing chats are kept."
+  "这次运行还没结束：已经在执行的会继续跑完，还没开始或在等批准的会一起取消；要停下，先点「停止运行」。已有对话会保留。": "A run hasn't finished. If it is already executing, it finishes; if it hasn't started or is waiting for approval, it's cancelled with the task. To stop it, click “Stop run” first. Existing chats are kept.",
+  "--file <路径>": "--file <path>",
+  "仅 macOS：去掉一个待发的附件，例如 /remove 2；/remove all 全部去掉": "macOS only: remove a file waiting to be sent, e.g. /remove 2; /remove all removes them all",
+  "仅 macOS，只用于 ask：附上一个文件，可以写多次；和桌面应用里拖入文件一样": "macOS only, ask only: attach a file; repeat for more. Same as dropping a file into the desktop app",
+  "仅 macOS：把文件拖进来（或粘贴它的路径）就会附上，回车前可以用 /remove 去掉；和桌面应用里拖入文件一样。": "macOS only: drag a file in (or paste its path) to attach it; remove it with /remove before pressing Enter. Same as dropping a file into the desktop app.",
+  "/new 新对话 · /status 额度 · /model 固定或全自动 · /remove 去掉附件 · /open 桌面应用 · /help 帮助 · /quit 退出": "/new new chat · /status usage left · /model fixed or automatic · /remove drop an attachment · /open desktop app · /help help · /quit quit"
 }

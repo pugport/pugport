@@ -3,6 +3,7 @@
  * is going (on stderr), print the answer (on stdout) and exit; non-zero when it did not finish.
  */
 import { type PugPortClient } from './client.ts';
+import { askFiles, attachmentLine, terminalFiles, uploadFiles } from './attachments.ts';
 import { pugFace } from './pug-logo.ts';
 import {
   askCallerContext,
@@ -12,6 +13,7 @@ import {
   withLocalServerStart,
 } from './routing.ts';
 import type { LocalModelPick } from '../server/platform/local-models.ts';
+import type { Host } from '../server/platform/host.ts';
 import { probeCaller } from '../mcp/caller-probe.ts';
 import type { Theme } from './theme.ts';
 
@@ -73,6 +75,7 @@ export async function runAsk(
     local?: boolean;
     json?: boolean;
     resumeId?: string;
+    files?: string[];
   },
   deps: {
     client: PugPortClient;
@@ -84,6 +87,8 @@ export async function runAsk(
     signal?: AbortSignal;
     waitSeconds?: number;
     probe?: typeof probeCaller;
+    /** --file is macOS only; tests set it. */
+    host?: Host;
   },
 ): Promise<number> {
   const { client, theme, stderr, stdout } = deps;
@@ -98,30 +103,74 @@ export async function runAsk(
   const clear = () => {
     if (live && shown) stderr.write('\r\x1b[2K');
   };
+  // Only files the user named, each an existing file; checked before anything is created.
+  let files;
+  if (command.files?.length && !terminalFiles(deps.host)) {
+    stderr.write('--file 目前只在 macOS 上可用。\n');
+    return 2;
+  }
+  try {
+    files = command.files?.length ? askFiles(command.files, deps.cwd) : [];
+  } catch (error) {
+    stderr.write(`${(error as Error).message}\n`);
+    return 2;
+  }
   const callerContext = command.write ? await askCallerContext(deps.cwd, deps.probe ?? probeCaller) : undefined;
-  const [url, body] = command.resumeId
+  // Named files go up first, into this folder's conversation, as a drop into the desktop composer does; the task is
+  // then that conversation's next message, so a local card reads them on this computer.
+  const attached = files.length
+    ? await (async () => {
+        const conversationId =
+          command.resumeId ??
+          (
+            await client.post<{ id: string }>('/api/conversations', {
+              projectId: (await client.post<{ id: string }>('/api/projects', { path: deps.cwd })).id,
+              title: command.task.replace(/\s+/g, ' ').trim().slice(0, 60),
+            })
+          ).id;
+        show(`正在上传 ${files.length} 个文件`);
+        const attachmentIds = await uploadFiles(client, conversationId, files, deps.signal);
+        clear();
+        stderr.write(`${attachmentLine(files)}\n`);
+        return { conversationId, attachmentIds };
+      })()
+    : undefined;
+  const [url, body] = attached
     ? [
-        `/api/external/conversations/${encodeURIComponent(command.resumeId)}/messages`,
+        `/api/external/conversations/${encodeURIComponent(attached.conversationId)}/messages`,
         {
           message: command.task,
           write: command.write,
           ...(callerContext ? { callerContext } : {}),
           ...(command.agent ? { executors: [command.agent] } : {}),
           ...(command.model ? { model: command.model } : {}),
+          ...(command.local ? { local: true } : {}),
+          attachmentIds: attached.attachmentIds,
         },
       ]
-    : [
-        '/api/external/tasks',
-        askRequest({
-          task: command.task,
-          projectPath: deps.cwd,
-          write: command.write,
-          agent: command.agent,
-          model: command.model,
-          local: command.local,
-          callerContext,
-        }),
-      ];
+    : command.resumeId
+      ? [
+          `/api/external/conversations/${encodeURIComponent(command.resumeId)}/messages`,
+          {
+            message: command.task,
+            write: command.write,
+            ...(callerContext ? { callerContext } : {}),
+            ...(command.agent ? { executors: [command.agent] } : {}),
+            ...(command.model ? { model: command.model } : {}),
+          },
+        ]
+      : [
+          '/api/external/tasks',
+          askRequest({
+            task: command.task,
+            projectPath: deps.cwd,
+            write: command.write,
+            agent: command.agent,
+            model: command.model,
+            local: command.local,
+            callerContext,
+          }),
+        ];
   // No taskId: handed to a device or outside agent, or queued.
   const create = () =>
     client.post<{

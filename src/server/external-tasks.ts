@@ -150,6 +150,10 @@ export const followSchema = z
     callerContext: callerContextSchema.optional(),
     executors: executorNames,
     exclude: executorNames,
+    /** Files the caller uploaded to this conversation first (`pugport ask --file`). */
+    attachmentIds: z.array(z.string().uuid()).max(8).optional(),
+    /** `pugport ask --local --file`: only this Mac's local model card, as `local` in a new task. */
+    local: z.literal(true).optional(),
   })
   .strict();
 /** What typing a message in a conversation does in the app (main.ts): external agents, devices, then the router. */
@@ -933,6 +937,10 @@ export class ExternalTasks {
   ) {
     const conversation = this.conversationOf(conversationId);
     if (!conversation) return undefined;
+    if (input.local && [input.executors, input.exclude, input.effort].some((value) => value !== undefined))
+      throw new Error('A local task names at most its model.');
+    const local = input.local ? await this.workspace.controller.useLocalModel(input.model) : undefined;
+    if (local) input = { ...input, model: undefined };
     // Refused rather than quietly run without tools: the caller would otherwise believe files were changed.
     if (input.write && this.untrusted(conversation))
       throw new Error(
@@ -1028,10 +1036,15 @@ export class ExternalTasks {
       explicitWrite: write,
       expectsFileChanges: write,
       permissionOrigin: { ...ceiling.origin, mode: write ? 'workspace-write' : 'read-only' },
+      ...(input.attachmentIds?.length ? { attachmentIds: input.attachmentIds } : {}),
+      ...(local
+        ? { runtimeId: local.runtimeId, model: local.model, allowExecutorFallback: false, autoEscalate: false }
+        : {}),
     })) as Sent;
     const workflow = sent.workflow;
     return {
       conversationId,
+      ...(local ? { local } : {}),
       ...(sent.message ? { messageId: sent.message.id } : {}),
       ...(workflow
         ? {

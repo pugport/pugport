@@ -438,6 +438,16 @@ app.use(
     res.status(error.type === 'entity.too.large' ? 413 : 400).json({ error: 'Invalid JSON body' });
   },
 );
+const { callerKind, ownerLevelCaller, refuseExecutors } = callerGuards((socket) =>
+  executorCaller({
+    remotePort: socket.remotePort,
+    localPort: socket.localPort,
+    remoteAddress: socket.remoteAddress,
+    owns: isOwnedProcess,
+  }),
+);
+// The terminal chat uploads the files its user names; PugPort's own executors cannot add files to a conversation.
+app.post('/api/conversations/:id/attachments', refuseExecutors);
 attachmentUploadRoute(app, workspace.attachments);
 // Only the budget route accepts JSON null to remove a local budget policy.
 app.use('/api/api-providers/:id/budget', express.json({ limit: '16kb', strict: false }));
@@ -477,14 +487,6 @@ inboxRoutes(app, controller.inbox);
 problemReportRoutes(app, problemReports);
 rollbackCliRoute(app, controller);
 appUpdateRoutes(app, controller.appUpdateCheck);
-const { callerKind, ownerLevelCaller, refuseExecutors } = callerGuards((socket) =>
-  executorCaller({
-    remotePort: socket.remotePort,
-    localPort: socket.localPort,
-    remoteAddress: socket.remoteAddress,
-    owns: isOwnedProcess,
-  }),
-);
 // File-token writes that act as the owner: executors and callers that cannot be identified are refused.
 app.use('/api/conversations/:id/work', refuseExecutors);
 app.delete('/api/conversations/:id', refuseExecutors);

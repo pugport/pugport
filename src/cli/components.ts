@@ -221,7 +221,10 @@ export class PugEditor extends Editor {
   onEscape?: () => boolean;
   onCtrlC?: () => void;
   onCtrlD?: () => void;
+  /** Backspace on an empty editor; true when it was used (the chat removes the last file waiting to be sent). */
+  onEmptyBackspace?: () => boolean;
   override handleInput(data: string) {
+    if (matchesKey(data, 'backspace') && this.getText().length === 0 && this.onEmptyBackspace?.()) return;
     if (matchesKey(data, 'ctrl+c')) {
       this.onCtrlC?.();
       return;
