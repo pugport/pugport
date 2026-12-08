@@ -36,7 +36,8 @@ import { chatHelp, slashCommandsIn } from './help.ts';
 import {
   attachmentLine,
   attachmentProblem,
-  namedFiles,
+  droppedFile,
+  pastedPaths,
   terminalFiles,
   uploadFiles,
   type PendingFile,
@@ -112,7 +113,6 @@ export class TerminalChat {
   private readonly messages = new Map<string, ConversationMessage>();
   /** Files dragged in (or pasted as paths) that go with the next message; shown above the editor until then. */
   private pending: PendingFile[] = [];
-  private takingFiles = false;
   private pendingState?: string;
   private stateTimer?: ReturnType<typeof setTimeout>;
   private lastParse = 0;
@@ -148,7 +148,7 @@ export class TerminalChat {
       ),
     );
     this.editor.onSubmit = (text) => void this.submit(text);
-    if (terminalFiles(deps.host)) this.editor.onChange = (text) => this.takeDraggedFiles(text);
+    if (terminalFiles(deps.host)) this.editor.onPaste = (text) => this.takeDroppedFiles(text);
     this.editor.onEmptyBackspace = () => {
       if (!this.pending.length) return false;
       this.removePending(String(this.pending.length));
@@ -509,14 +509,7 @@ export class TerminalChat {
       await this.command(command[1]!.toLowerCase(), command[2]?.trim());
       return;
     }
-    // A path still in the message (pasted without the space a drag adds) is attached now, and the rest goes back
-    // to the editor: the user sees what goes before the next Enter sends it.
-    const named = terminalFiles(this.deps.host) ? namedFiles(typed, this.options.cwd) : { text: typed, files: [] };
-    if (named.files.length) {
-      this.editor.setText(named.text);
-      this.attach(named.files);
-      return;
-    }
+    // Typed text is sent as typed: a path in it is words, never a file (only a drop or paste of paths attaches).
     const text = typed;
     const files = this.pending;
     this.pending = [];
@@ -566,20 +559,23 @@ export class TerminalChat {
   }
 
   /**
-   * A file dragged in arrives as its path followed by a space. It leaves the editor at once and waits above it, so
-   * the user sees what will go and can remove it before sending.
+   * A drop or paste that is nothing but paths: the existing files among them wait above the editor, so the user sees
+   * what will go and can remove one before sending; anything else in it goes into the editor as text, as pasted.
+   * Typed characters never come here.
    */
-  private takeDraggedFiles(text: string) {
-    if (this.takingFiles) return;
-    const named = namedFiles(text, this.options.cwd, { complete: true });
-    if (!named.files.length) return;
-    this.takingFiles = true;
-    try {
-      this.editor.setText(named.text);
-    } finally {
-      this.takingFiles = false;
-    }
-    this.attach(named.files);
+  private takeDroppedFiles(text: string): boolean {
+    const paths = pastedPaths(text);
+    if (!paths) return false;
+    void (async () => {
+      const found = await Promise.all(paths.map((path) => droppedFile(path.value, path.typed, this.options.cwd)));
+      const files = found.filter((file): file is PendingFile => !!file);
+      const rest = paths.filter((_, index) => !found[index]).map((path) => path.typed);
+      if (!files.length) this.editor.insertTextAtCursor(text);
+      else if (rest.length) this.editor.insertTextAtCursor(`${rest.join(' ')} `);
+      if (files.length) this.attach(files);
+      this.render();
+    })();
+    return true;
   }
 
   private attach(files: readonly PendingFile[]) {
@@ -588,7 +584,7 @@ export class TerminalChat {
     if (problem) return this.note(`没有附上：${problem}`, 'error');
     this.pending = next;
     this.note(
-      `${attachmentLine(next)}\n和下一条消息一起发出。去掉：空行时按退格去掉最后一个，或 /remove 2、/remove all。`,
+      `${attachmentLine(next)}\n和下一条消息一起发出。去掉（路径放回输入框当文字）：空行时按退格去掉最后一个，或 /remove 2、/remove all。要把路径当文字发，用反引号括起来再粘贴。`,
     );
   }
 
@@ -597,8 +593,9 @@ export class TerminalChat {
     if (!this.pending.length) return this.note('没有待发的附件。');
     if (!which) return this.note(`${attachmentLine(this.pending)}\n用 /remove 2 去掉第 2 个，/remove all 全部去掉。`);
     if (which === 'all') {
+      this.giveBack(this.pending);
       this.pending = [];
-      return this.note('附件都去掉了。');
+      return this.note('附件都去掉了，路径放回了输入框。');
     }
     const index = /^\d+$/.test(which)
       ? Number(which) - 1
@@ -606,11 +603,18 @@ export class TerminalChat {
     const removed = this.pending[index];
     if (!removed) return this.note(`没有这个附件：${which}`, 'warning');
     this.pending = this.pending.filter((_, at) => at !== index);
+    this.giveBack([removed]);
     this.note(
       this.pending.length
-        ? `去掉了 ${removed.name}。${attachmentLine(this.pending)}`
-        : `去掉了 ${removed.name}，没有待发的附件了。`,
+        ? `去掉了 ${removed.name}，路径放回了输入框。${attachmentLine(this.pending)}`
+        : `去掉了 ${removed.name}，路径放回了输入框；没有待发的附件了。`,
     );
+  }
+
+  /** A removed file's path goes back into the editor as it was dropped, as text the user can keep or delete. */
+  private giveBack(files: readonly PendingFile[]) {
+    const typed = files.map((file) => file.typed ?? file.path).join(' ');
+    if (typed) this.editor.insertTextAtCursor(`${typed} `);
   }
 
   private async command(name: string, argument?: string) {

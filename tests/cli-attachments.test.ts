@@ -1,20 +1,28 @@
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, truncateSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import express from 'express';
 import { parseArgs } from '../src/cli/args.ts';
 import { runAsk } from '../src/cli/ask.ts';
-import { askFiles, attachmentLine, attachmentProblem, namedFiles } from '../src/cli/attachments.ts';
+import {
+  askFiles,
+  attachmentLine,
+  attachmentProblem,
+  droppedFile,
+  pastedPaths,
+  uploadFiles,
+  type Shrink,
+} from '../src/cli/attachments.ts';
 import type { PugPortClient } from '../src/cli/client.ts';
 import { Theme } from '../src/cli/theme.ts';
 import { attachmentUploadRoute } from '../src/server/attachment-routes.ts';
 import type { Attachments } from '../src/server/attachments.ts';
 import { callerGuards } from '../src/server/caller-identity.ts';
 import { Controller } from '../src/server/controller.ts';
-import { ExternalTasks } from '../src/server/external-tasks.ts';
+import { CallerUnknown, ExecutorRefused, ExternalTasks } from '../src/server/external-tasks.ts';
 import { localApiGuard, ownerApiGuard } from '../src/server/local-api-guard.ts';
 import { Workspace } from '../src/server/workspace.ts';
 import { listenForFetch } from './helpers/fetch-port.ts';
@@ -49,39 +57,41 @@ const captured = () => {
 // What Terminal and iTerm2 type for a dragged file is a POSIX path; the chat takes files on macOS only.
 const posix = { skip: process.platform === 'win32' && 'terminal paths are POSIX paths' };
 
-test(
-  'dragged paths: escaped spaces, quotes, file:// and ~/ name files; folders, missing paths and words stay text',
-  posix,
-  (t) => {
-    const dir = folder(t);
-    const escaped = `${dir}/${screenshot}`.replace(/([ '])/g, '\\$1');
-    const both = namedFiles(`${escaped} '${dir}/plan.pdf' what is in these?`, '/elsewhere');
-    assert.deepEqual(
-      both.files.map((file) => file.name),
-      [screenshot, 'plan.pdf'],
-    );
-    assert.equal(both.text, 'what is in these?');
-    assert.equal(both.files[0]!.path, join(dir, screenshot));
-    assert.equal(both.files[0]!.size, 'synthetic picture'.length);
+test('a drop is a paste of paths alone; typed paths, commands and backticked paths stay text', posix, async (t) => {
+  const dir = folder(t);
+  const escaped = `${dir}/${screenshot}`.replace(/([ '])/g, '\\$1');
+  // What Terminal and iTerm2 type for one or two dropped files: escaped, quoted, or a file:// URL.
+  assert.deepEqual(pastedPaths(`${escaped} '${dir}/plan.pdf' `), [
+    { value: `${dir}/${screenshot}`, typed: escaped },
+    { value: `${dir}/plan.pdf`, typed: `'${dir}/plan.pdf'` },
+  ]);
+  assert.deepEqual(
+    pastedPaths(pathToFileURL(join(dir, 'plan.pdf')).href)?.map((path) => path.value),
+    [pathToFileURL(join(dir, 'plan.pdf')).href],
+  );
+  // Anything else in the paste makes it text: a command, a sentence, a path in backticks.
+  for (const text of [
+    'cat /etc/hosts | grep x',
+    'what perms for ~/.ssh/config ?',
+    'fix ./package.json please',
+    '`/etc/hosts`',
+    'a/b',
+  ])
+    assert.equal(pastedPaths(text), undefined, text);
 
-    assert.deepEqual(
-      namedFiles(`"${dir}/it's notes.txt" ${pathToFileURL(join(dir, 'plan.pdf')).href} ~/plan.pdf ./plan.pdf`, dir, {
-        home: dir,
-      }).files.map((file) => file.name),
-      ["it's notes.txt", 'plan.pdf'],
-      'one file named four ways is attached once',
-    );
-    // Never a folder or anything inside it, nor a path that names nothing, nor a word with a slash.
-    const kept = `look at ${dir}/docs and /nonexistent/x.png, /help or a/b`;
-    assert.deepEqual(namedFiles(kept, dir), { text: kept, files: [] });
-
-    // While typing, only a path followed by a space counts: the terminal adds one after a dragged path.
-    const typing = `${dir}/plan.pdf`;
-    assert.deepEqual(namedFiles(typing, dir, { complete: true }).files, []);
-    const dragged = namedFiles(`compare ${dir}/plan.pdf with`, dir, { complete: true });
-    assert.deepEqual([dragged.text, dragged.files.map((file) => file.name)], ['compare with', ['plan.pdf']]);
-  },
-);
+  const file = await droppedFile(`${dir}/${screenshot}`, escaped, '/elsewhere');
+  assert.deepEqual(file, {
+    path: join(dir, screenshot),
+    name: screenshot,
+    size: 'synthetic picture'.length,
+    typed: escaped,
+  });
+  assert.equal((await droppedFile('~/plan.pdf', '~/plan.pdf', '/elsewhere', { home: dir }))?.name, 'plan.pdf');
+  assert.equal((await droppedFile('./plan.pdf', './plan.pdf', dir))?.name, 'plan.pdf');
+  // Never a folder or anything inside it, nor a path that names nothing.
+  assert.equal(await droppedFile(`${dir}/docs`, `${dir}/docs`, dir), undefined);
+  assert.equal(await droppedFile('/nonexistent/x.png', '/nonexistent/x.png', dir), undefined);
+});
 
 test('the attached line numbers several files; limits are the desktop limits', () => {
   const file = (name: string, size = 10) => ({ path: `/x/${name}`, name, size });
@@ -112,7 +122,7 @@ test('ask --file: repeatable, only for ask; each must be a file, never a folder'
 });
 
 function askClient() {
-  const calls: { kind: 'post' | 'upload'; url: string; body?: any; name?: string; bytes?: string }[] = [];
+  const calls: { kind: 'post' | 'upload' | 'delete'; url: string; body?: any; name?: string; bytes?: string }[] = [];
   const client = {
     post: async (url: string, body: any) => {
       calls.push({ kind: 'post', url, body });
@@ -126,6 +136,10 @@ function askClient() {
     },
     get: async (url: string) =>
       url.includes('/result?') ? { status: 'completed', result: 'A green square.' } : { status: 'completed' },
+    delete: async (url: string) => {
+      calls.push({ kind: 'delete', url });
+      return { ok: true };
+    },
   } as unknown as PugPortClient;
   return { client, calls };
 }
@@ -165,6 +179,29 @@ test('pugport ask --file uploads the files into this folder conversation, then s
   const local = askClient();
   await runAsk({ task: 'look', write: false, local: true, files: ['plan.pdf'] }, { ...deps, client: local.client });
   assert.deepEqual(local.calls.at(-1)!.body, { message: 'look', write: false, local: true, attachmentIds: ['a-1'] });
+
+  // An upload that fails leaves no empty conversation behind; a resumed one is kept.
+  const failing = askClient();
+  (failing.client as unknown as { upload: () => Promise<never> }).upload = async () => {
+    throw new Error('synthetic upload failure');
+  };
+  await assert.rejects(
+    runAsk({ task: 'x', write: false, files: ['plan.pdf'] }, { ...deps, client: failing.client }),
+    /synthetic upload failure/,
+  );
+  assert.deepEqual(failing.calls.at(-1), { kind: 'delete', url: '/api/conversations/c1' });
+  const kept = askClient();
+  (kept.client as unknown as { upload: () => Promise<never> }).upload = async () => {
+    throw new Error('synthetic upload failure');
+  };
+  await assert.rejects(
+    runAsk({ task: 'x', write: false, resumeId: 'c7', files: ['plan.pdf'] }, { ...deps, client: kept.client }),
+    /synthetic upload failure/,
+  );
+  assert.equal(
+    kept.calls.some((call) => call.kind === 'delete'),
+    false,
+  );
 
   // A folder or a missing file: exit 2 before anything is created or sent.
   const none = askClient();
@@ -226,6 +263,66 @@ test('a follow-up message carries its uploaded files and, with local, this Mac l
     tasks.follow(conversation.id, { message: 'x', local: true, executors: ['Codex'] }, send),
     /A local task names at most its model/,
   );
+  // A read-only follow carrying files, or picking this Mac's card, is checked like a write: an executor PugPort runs
+  // cannot resend a conversation's files, and an unidentified caller is asked to try again.
+  const before = sent.length;
+  for (const fields of [{ attachmentIds: ids }, { local: true as const }]) {
+    await assert.rejects(
+      tasks.follow(conversation.id, { message: 'x', ...fields, fromExecutor: async () => 'executor' }, send),
+      ExecutorRefused,
+    );
+    await assert.rejects(
+      tasks.follow(conversation.id, { message: 'x', ...fields, fromExecutor: async () => 'unknown' }, send),
+      CallerUnknown,
+    );
+  }
+  assert.equal(sent.length, before, 'nothing was sent');
+  await tasks.follow(conversation.id, { message: 'plain', fromExecutor: async () => 'executor' }, send);
+  assert.equal(sent.length, before + 1, 'a plain read-only follow is as before');
+});
+
+test('a large picture also gets the smaller copy the desktop makes; sizes are checked again when it goes', async (t) => {
+  const dir = folder(t);
+  const big = join(dir, 'screen.png');
+  // A PNG header and 4 MB: over the 3.5 MB at which the desktop window adds a smaller copy.
+  writeFileSync(
+    big,
+    Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(4 * 1024 * 1024, 7)]),
+  );
+  const uploads: { name: string; size: number; original?: string }[] = [];
+  const client = {
+    upload: async (_id: string, name: string, bytes: Uint8Array, options: { original?: string } = {}) => {
+      uploads.push({ name, size: bytes.length, ...(options.original ? { original: options.original } : {}) });
+      return { id: options.original ? 'fitted' : 'a1', kind: name.endsWith('.png') ? 'image' : 'file' };
+    },
+  } as unknown as PugPortClient;
+  const shrunk: { longEdge: number }[] = [];
+  const shrink: Shrink = async (_from, to, longEdge) => {
+    shrunk.push({ longEdge });
+    writeFileSync(to, Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3]));
+  };
+  const file = { path: big, name: 'screen.png', size: 1 };
+  assert.deepEqual(await uploadFiles(client, 'c1', [file], undefined, shrink), ['a1']);
+  assert.deepEqual(uploads, [
+    { name: 'screen.png', size: 4 * 1024 * 1024 + 8 },
+    { name: 'fitted.jpg', size: 7, original: 'a1' },
+  ]);
+  assert.deepEqual(shrunk, [{ longEdge: 2048 }]);
+  // A small picture or a document gets none.
+  uploads.length = 0;
+  writeFileSync(join(dir, 'small.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47, 1]));
+  await uploadFiles(client, 'c1', [{ path: join(dir, 'small.png'), name: 'small.png', size: 1 }], undefined, shrink);
+  assert.equal(uploads.length, 1);
+  // A file that grew past the limit after it was named is refused before it is read.
+  const grown = join(dir, 'grown.mov');
+  writeFileSync(grown, 'x');
+  truncateSync(grown, 51 * 1024 * 1024);
+  uploads.length = 0;
+  await assert.rejects(
+    uploadFiles(client, 'c1', [{ path: grown, name: 'grown.mov', size: 1 }]),
+    /grown\.mov 超过 50 MB/,
+  );
+  assert.deepEqual(uploads, []);
 });
 
 test('the terminal may upload files with its session token; PugPort executors may not', async (t) => {

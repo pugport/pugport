@@ -3,7 +3,7 @@
  * is going (on stderr), print the answer (on stdout) and exit; non-zero when it did not finish.
  */
 import { type PugPortClient } from './client.ts';
-import { askFiles, attachmentLine, terminalFiles, uploadFiles } from './attachments.ts';
+import { askFiles, attachmentLine, terminalFiles, uploadFiles, type Shrink } from './attachments.ts';
 import { pugFace } from './pug-logo.ts';
 import {
   askCallerContext,
@@ -89,6 +89,8 @@ export async function runAsk(
     probe?: typeof probeCaller;
     /** --file is macOS only; tests set it. */
     host?: Host;
+    /** How a large picture gets its smaller copy; tests pass a fake. */
+    shrink?: Shrink;
   },
 ): Promise<number> {
   const { client, theme, stderr, stdout } = deps;
@@ -129,8 +131,17 @@ export async function runAsk(
             })
           ).id;
         show(`正在上传 ${files.length} 个文件`);
-        const attachmentIds = await uploadFiles(client, conversationId, files, deps.signal);
-        clear();
+        let attachmentIds: string[];
+        try {
+          attachmentIds = await uploadFiles(client, conversationId, files, deps.signal, deps.shrink);
+        } catch (error) {
+          // A conversation made for this task alone is not left behind empty (it can be restored, like any deletion).
+          if (!command.resumeId)
+            await client.delete(`/api/conversations/${encodeURIComponent(conversationId)}`).catch(() => undefined);
+          throw error;
+        } finally {
+          clear();
+        }
         stderr.write(`${attachmentLine(files)}\n`);
         return { conversationId, attachmentIds };
       })()

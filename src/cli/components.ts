@@ -223,7 +223,31 @@ export class PugEditor extends Editor {
   onCtrlD?: () => void;
   /** Backspace on an empty editor; true when it was used (the chat removes the last file waiting to be sent). */
   onEmptyBackspace?: () => boolean;
+  /**
+   * One paste or drop, whole, before the editor inserts it: bracketed paste, or printable text that arrives in one
+   * burst as a drop does in a terminal without bracketed paste. True when the chat took it.
+   */
+  onPaste?: (text: string) => boolean;
+  private pasted?: string;
   override handleInput(data: string) {
+    if (this.onPaste && (this.pasted !== undefined || data.includes('\x1b[200~'))) {
+      if (this.pasted === undefined) {
+        const start = data.indexOf('\x1b[200~');
+        if (start > 0) this.handleInput(data.slice(0, start));
+        this.pasted = '';
+        data = data.slice(start + 6);
+      }
+      this.pasted += data;
+      const end = this.pasted.indexOf('\x1b[201~');
+      if (end === -1) return;
+      const text = this.pasted.slice(0, end);
+      const rest = this.pasted.slice(end + 6);
+      this.pasted = undefined;
+      if (!text || !this.onPaste(text)) super.handleInput(`\x1b[200~${text}\x1b[201~`);
+      if (rest) this.handleInput(rest);
+      return;
+    }
+    if (this.onPaste && data.length > 1 && !/[\x00-\x1f\x7f]/.test(data) && this.onPaste(data)) return;
     if (matchesKey(data, 'backspace') && this.getText().length === 0 && this.onEmptyBackspace?.()) return;
     if (matchesKey(data, 'ctrl+c')) {
       this.onCtrlC?.();

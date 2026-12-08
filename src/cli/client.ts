@@ -81,13 +81,23 @@ export class PugPortClient {
   delete<T>(path: string, options: RequestOptions = {}) {
     return this.request<T>('DELETE', path, undefined, options);
   }
-  /** One file the user named, uploaded to a conversation as a drop into the desktop composer is. */
-  upload<T>(conversationId: string, name: string, bytes: Uint8Array, options: RequestOptions = {}) {
-    return this.request<T>('POST', `/api/conversations/${encodeURIComponent(conversationId)}/attachments`, bytes, {
-      timeoutMs: 120_000,
-      ...options,
-      headers: { 'x-attachment-name': encodeURIComponent(name) },
-    });
+  /**
+   * One file the user named, uploaded to a conversation as a drop into the desktop composer is; with `original`, the
+   * smaller copy of that picture, as the composer uploads it too.
+   */
+  upload<T>(
+    conversationId: string,
+    name: string,
+    bytes: Uint8Array,
+    options: RequestOptions & { original?: string } = {},
+  ) {
+    const { original, ...rest } = options;
+    return this.request<T>(
+      'POST',
+      `/api/conversations/${encodeURIComponent(conversationId)}/attachments${original ? `?original=${encodeURIComponent(original)}` : ''}`,
+      bytes,
+      { timeoutMs: 120_000, ...rest, headers: { 'x-attachment-name': encodeURIComponent(name) } },
+    );
   }
 
   /**

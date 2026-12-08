@@ -472,21 +472,21 @@ test(
     const type = (text: string) => {
       for (const key of text) terminal.type(key);
     };
-    // Terminal types a dragged path with its spaces escaped and one space after it.
-    const drag = (name: string) => type(`${dir}/${name.replace(/ /g, '\\ ')} `);
-    drag('shot one.png');
+    const escaped = (name: string) => `${dir}/${name.replace(/ /g, '\\ ')}`;
+    // A path typed key by key is words: it is never attached.
+    type(`cat ${dir}/plan.pdf | head`);
+    await new Promise((done) => setTimeout(done, 100));
+    assert.doesNotMatch(terminal.screen, /附件：/);
+    for (let index = 0; index < `cat ${dir}/plan.pdf | head`.length; index++) terminal.type('\x7f');
+    // A drop arrives as one paste (bracketed), or in a terminal without bracketed paste as one burst.
+    terminal.type(`\x1b[200~${escaped('shot one.png')} \x1b[201~`);
     await until(() => terminal.screen.includes('附件：shot one.png'), 'the first file');
-    drag('plan.pdf');
+    terminal.type(`${dir}/plan.pdf `);
     await until(() => terminal.screen.includes('附件：1. shot one.png、2. plan.pdf'), 'both files');
-    type('/remove 2');
-    terminal.type('\x1b'); // close the completion list
-    terminal.type('\r');
-    await until(() => terminal.screen.includes('去掉了 plan.pdf'), 'the /remove note');
-    drag('plan.pdf');
-    await until(() => terminal.screen.split('附件：1. shot one.png、2. plan.pdf').length > 2, 'plan.pdf again');
-    terminal.type('\x7f'); // Backspace on the empty editor drops the last file
-    await until(() => terminal.screen.split('去掉了 plan.pdf').length > 2, 'the Backspace removal');
-    type('what is in it');
+    // Backspace on the empty editor gives the last file's path back to the editor, as text.
+    terminal.type('\x7f');
+    await until(() => terminal.screen.includes('去掉了 plan.pdf，路径放回了输入框'), 'the Backspace removal');
+    type(' stays text; what is in the picture?');
     terminal.type('\r');
     await until(() => terminal.screen.includes('Final hello from Claude.'), 'the answer');
 
@@ -497,9 +497,52 @@ test(
     assert.deepEqual(backend.posts[0]!.body, { path: dir });
     assert.deepEqual(backend.uploads, [{ name: 'shot one.png', bytes: 'synthetic picture', token: backend.token }]);
     const message = backend.posts[3]!.body;
-    assert.equal(message.content, 'what is in it', 'the paths are not part of the message');
+    assert.match(message.content, /\/plan\.pdf +stays text; what is in the picture\?$/, 'the given-back path is text');
     assert.deepEqual(message.attachmentIds, ['att-1']);
-    assert.match(terminal.screen, /what is in it\s+附件：shot one\.png/);
+    assert.match(terminal.screen, /what is in the picture\?\s+附件：shot one\.png/);
+    terminal.type('\x03');
+    assert.equal(await finished, 0);
+  },
+);
+
+test(
+  'terminal chat: /remove gives a dropped file back to the editor as its path',
+  { skip: process.platform === 'win32' && 'terminal paths are POSIX paths' },
+  async (t) => {
+    const dir = realpathSync.native(mkdtempSync(join(tmpdir(), 'pugport-tui-files-')));
+    t.after(() => rmSync(dir, removeTreeOptions));
+    writeFileSync(join(dir, 'plan.pdf'), '%PDF-1.4 synthetic');
+    const backend = await fakeChatBackend(t);
+    const terminal = new FakeTerminal(140, 40);
+    const chat = new TerminalChat(
+      { cwd: dir, write: false, resume: false },
+      {
+        client: new PugPortClient(backend.port),
+        theme: new Theme(false),
+        openDesktop: () => true,
+        terminal,
+        renderer: (term): TUI => new TuiMainScreen(term),
+        host: fakeHost('darwin'),
+      },
+    );
+    t.after(() => chat.quit());
+    const finished = chat.run();
+    await until(() => terminal.screen.includes('额度 Claude 60%'), 'the quota from the first state');
+    terminal.type(`\x1b[200~'${dir}/plan.pdf'\x1b[201~`);
+    await until(() => terminal.screen.includes('附件：plan.pdf'), 'the file');
+    for (const key of '/remove 1') terminal.type(key);
+    terminal.type('\x1b');
+    terminal.type('\r');
+    await until(() => terminal.screen.includes('去掉了 plan.pdf，路径放回了输入框；没有待发的附件了。'), 'the note');
+    // The path is back as it was dropped, quotes and all, as text.
+    for (const key of ' please') terminal.type(key);
+    terminal.type('\r');
+    await until(() => backend.posts.some((post) => post.url === '/api/conversations/c1/messages'), 'the message');
+    const message = backend.posts.find((post) => post.url === '/api/conversations/c1/messages')!.body;
+    assert.match(message.content, new RegExp(`^'${dir.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/plan\\.pdf' +please$`));
+    assert.equal(message.attachmentIds, undefined);
+    assert.deepEqual(backend.uploads, []);
+    await until(() => terminal.screen.includes('Final hello from Claude.'), 'the answer');
     terminal.type('\x03');
     assert.equal(await finished, 0);
   },

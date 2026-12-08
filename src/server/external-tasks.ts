@@ -939,6 +939,9 @@ export class ExternalTasks {
     if (!conversation) return undefined;
     if (input.local && [input.executors, input.exclude, input.effort].some((value) => value !== undefined))
       throw new Error('A local task names at most its model.');
+    // Files on the message, or this Mac's local card, are the owner's to use, as a write is: checked before the card
+    // is chosen or turned on.
+    if (input.attachmentIds?.length || input.local) await writeCaller(input);
     const local = input.local ? await this.workspace.controller.useLocalModel(input.model) : undefined;
     if (local) input = { ...input, model: undefined };
     // Refused rather than quietly run without tools: the caller would otherwise believe files were changed.

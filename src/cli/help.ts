@@ -30,7 +30,9 @@ export function chatHelp(locale: Locale) {
     t('在下面输入问题，回车发送；Shift+Enter 或 Alt+Enter 换行。'),
     t('默认每条消息都由 PugPort 按剩余额度自动挑选账号回答；用 /model 可以固定执行器和模型。'),
     t('@名字：叫一个角色或执行器来回答这一条（Tab 或方向键选择）；叫好几位时写清谁做什么，PugPort 会替你分工。'),
-    t('仅 macOS：把文件拖进来（或粘贴它的路径）就会附上，回车前可以用 /remove 去掉；和桌面应用里拖入文件一样。'),
+    t(
+      '仅 macOS：把文件拖进来（或只粘贴它的路径）就会附上；/remove 或空行时按退格把它变回文字。手打的路径和反引号里的路径都当文字发。',
+    ),
     ...slashCommandsIn(locale).map((command) => `/${command.name}  ${command.description}`),
     t('Esc：取消正在进行的回复 · Ctrl+C：清空输入，连按两次退出 · Ctrl+D：退出'),
   ].join('\n');
