@@ -306,7 +306,7 @@ import {
   type HybridRun,
 } from '../shared/hybrid.ts';
 import { normalizePrivacyPolicy } from '../shared/privacy-gate.ts';
-import type { GateResult } from './privacy-gate.ts';
+import { classifierDeadlineMs, type GateResult } from './privacy-gate.ts';
 import {
   prepareVerificationLaunch,
   refusedWriteNote,
@@ -342,6 +342,11 @@ const defaults = (root: string): Settings => ({
 });
 const now = () => new Date().toISOString();
 const reasoningLimitChars = 200_000;
+/** The local model's reading time for one Hybrid turn's text; what it did not get to stops the turn, not the gate. */
+const hybridTurnClassifyMs = 180_000;
+/** One read of a long Hybrid text, well under the classifier's own limit; parts overlap so no name is cut in two. */
+const hybridReadChars = 80_000;
+const hybridReadOverlap = 1_000;
 const activeQuotaRefreshMs = 15_000;
 /** A queued retry may rediscover the same runtime at most this often; an explicit user refresh stays immediate. */
 const startDiscoveryIntervalMs = 30_000;
@@ -3830,8 +3835,10 @@ export class Controller extends EventEmitter {
     };
   }
   /**
-   * What the cloud side is sent: the user's own words are read by the local model first (names and addresses no
-   * pattern finds), then the whole prompt is masked with everything this chat has learned.
+   * What the cloud side is sent: the user's own words and the chat's recent text are read by the local model first
+   * (names and addresses no pattern finds), then the whole prompt is masked with everything this chat has learned.
+   * Text the local model could not read stops the turn instead of going out with the rules alone; what it did read
+   * stays read, so sending again continues from there.
    */
   private async hybridCloudPrompt(
     run: RunRecord,
@@ -3843,21 +3850,33 @@ export class Controller extends EventEmitter {
     const session = this.hybridSession(hybrid);
     const policy = normalizePrivacyPolicy(this.settings.privacyPolicy);
     const classify = this.hybridClassify({ ...hybrid, local: hybrid.local });
-    let classifier: GateSummary['classifier'] = classify ? 'ok' : 'failed';
-    const deadline = Date.now() + 45_000;
+    const unchecked = (classifier: GateSummary['classifier']) => {
+      this.recordGate(run, { direction: 'prompt', findings: [], classifier }, emit);
+      return new Error('hybrid-privacy-unchecked');
+    };
+    if (!classify) throw unchecked('failed');
+    const turnEnds = Date.now() + hybridTurnClassifyMs;
     const texts = [...new Set([input.userInput ?? '', ...(hybrid.localTexts ?? [])].filter((text) => text.trim()))];
-    for (const text of texts) {
-      const key = createHash('sha256').update(text).digest('hex');
-      if (!classify || session.classified.has(key)) continue;
-      const left = deadline - Date.now();
-      if (left <= 0) {
-        classifier = 'timeout';
-        break;
+    // A very long text is read in overlapping parts, each remembered on its own: none is too long to read, and a
+    // turn that runs out of time leaves the parts it read for the next try.
+    const parts = texts.flatMap((text) => {
+      const pieces: string[] = [];
+      for (let start = 0; ; start += hybridReadChars - hybridReadOverlap) {
+        pieces.push(text.slice(start, start + hybridReadChars));
+        if (start + hybridReadChars >= text.length) return pieces;
       }
+    });
+    for (const text of parts) {
+      // Read again under a stricter policy: names let through before were never put in the vault.
+      const key = createHash('sha256').update(JSON.stringify(policy)).update('\n').update(text).digest('hex');
+      if (session.classified.has(key)) continue;
+      const left = Math.min(classifierDeadlineMs(text.length), turnEnds - Date.now());
+      if (left <= 0) throw unchecked('timeout');
       const read = await hybridGate(text, 'prompt', { session, policy, classify, signal, deadlineMs: left });
-      if (read.summary.classifier === 'ok') session.classified.add(key);
-      else if (classifier === 'ok') classifier = read.summary.classifier;
+      if (read.summary.classifier !== 'ok') throw unchecked(read.summary.classifier);
+      session.classified.add(key);
     }
+    const classifier: GateSummary['classifier'] = 'ok';
     const gate = async (text: string) => (await hybridGate(text, 'prompt', { session, policy, signal })).text;
     const gated = await hybridGate(input.prompt, 'prompt', { session, policy, signal });
     input.prompt = gated.text;
@@ -5959,11 +5978,8 @@ export class Controller extends EventEmitter {
       return () => this.localServers.claim(card, waiter);
     const check = await this.localServers.check(card, waiter);
     if (check.state === 'ready') return check.claim;
-    if (check.state === 'failed') {
-      // The cloud side does not run on the local card; its local reads report the card unavailable as before.
-      if (hybrid?.role === 'cloud') return undefined;
-      throw new Error(check.text);
-    }
+    // The cloud side stops too: without the local model, nothing it is sent could be checked for names.
+    if (check.state === 'failed') throw new Error(check.text);
     const wait = new RouteUnavailableError('refresh', [check.text], new Date(this.clock() + 2000).toISOString());
     wait.localServerStart = true;
     throw wait;
@@ -7185,16 +7201,17 @@ export class Controller extends EventEmitter {
         if (!identity || identity !== entry.run.route.accountFingerprint)
           throw new Error('账号身份已变化，无法补充当前任务。');
       }
-      // Mid-turn words for the cloud side of a Hybrid turn cross the same gate as its prompt.
+      // Mid-turn words for the cloud side of a Hybrid turn cross the same gate as its prompt. Words the local model
+      // could not read are not delivered: they wait for the next turn, which reads them before anything is sent.
       if (entry.run.hybrid?.role === 'cloud') {
-        prompt = (
-          await this.hybridCross(entry.run, prompt, 'message', {
-            classify: true,
-            deadlineMs: 30_000,
-            signal: entry.abort.signal,
-            record: (event) => entry.record?.(event),
-          })
-        ).text;
+        const crossed = await this.hybridCross(entry.run, prompt, 'message', {
+          classify: true,
+          deadlineMs: classifierDeadlineMs(prompt.length),
+          signal: entry.abort.signal,
+          record: (event) => entry.record?.(event),
+        });
+        if (crossed.summary.classifier !== 'ok') return false;
+        prompt = crossed.text;
         if (sender?.replyInstruction)
           sender = {
             ...sender,

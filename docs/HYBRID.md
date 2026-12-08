@@ -18,7 +18,7 @@ The chip then shows the pair, for example _Hybrid · Claude · Local + oMLX_. Th
 - **Not offered as the cloud model:** Codex, Cursor, Grok, Antigravity and other CLIs, because they read local files themselves; free sources that may log what they receive; local models. The picker lists each with the reason.
 - **Local model:** a card for a model server on this Mac that is turned on.
 
-Hybrid never picks a card for you and never replaces one. If the cloud card can't take a turn, the turn stops and says so. If the local card is off or doesn't answer, the cloud model is told the local model is unavailable and reports that; the work isn't sent anywhere else.
+Hybrid never picks a card for you and never replaces one. If the cloud card can't take a turn, the turn stops and says so. The local model checks what goes to the cloud, so if its server can't be started, the turn stops before anything is sent. If the local card stops answering during a turn, the cloud model is told the local model is unavailable and reports that; the work isn't sent anywhere else.
 
 ## What happens in a turn
 
@@ -28,7 +28,18 @@ Hybrid never picks a card for you and never replaces one. If the cloud card can'
 4. **The local answer is checked before it goes back.** The full answer stays on the Mac, in the chat's sub-task. The cloud model gets the masked version.
 5. **You read real values.** PugPort puts the values back into the cloud model's answer as it streams.
 
-Under the answer, one line shows which card ran where and what the gate did, with counts only: _Hybrid · Cloud Claude · Local · Local oMLX · Privacy gate: Mask Names ×2 · Card numbers ×1_. If the local model couldn't finish recognizing names in time, the line says that only rule-based masking was applied.
+Under the answer, one line shows which card ran where and what the gate did, with counts only: _Hybrid · Cloud Claude · Local · Local oMLX · Privacy gate: Mask Names ×2 · Card numbers ×1_.
+
+### When the local model can't check in time
+
+Text the local model hasn't read isn't sent with rule-based masking alone. It isn't sent at all:
+
+- **Your message and the chat's recent text.** The turn stops with a notice. Send the message again once the local model is running. Text it already checked isn't read again, so the next try continues where this one stopped.
+- **A message you type while the cloud model works.** It isn't added to the running turn. It's sent as the next turn, which checks it first.
+- **The local model's answer to `ask_local`.** The cloud model is told the answer was held back and asks again with the task's id. The local model doesn't redo the work; only the check runs again.
+- **A notice for the cloud model**, such as a sub-task report. It waits for a later tool result.
+
+The local model gets more time for longer text, about 10 seconds for every 4,000 characters, and up to three minutes for one turn.
 
 ## What the cloud model can and can't do
 
@@ -54,6 +65,7 @@ The local model gets the project folder, PugPort's file readers and nothing that
 
 - **Ask each time** applies to the local model's answers. A card in the chat lists the details, shortened, and waits one minute. No answer means they're masked. A detail of that kind in a message you type is masked without asking.
 - A value you allowed stays allowed for that chat. A value that was masked once stays masked for that chat.
+- After you make a setting stricter, the local model reads the chat's recent text again, so details it let through before are masked from the next turn on.
 - Loosening a setting needs your confirmation in the desktop window, like other safety settings. The settings stay on this Mac.
 
 ## What never leaves the Mac
@@ -67,8 +79,9 @@ The local model gets the project folder, PugPort's file readers and nothing that
 ## What does leave, and the limits
 
 - **The cloud model sees masked text and the local model's masked answers.** Budgets, dates, job descriptions and anything else that isn't a listed kind of detail go through as written.
-- **Detection is heuristic.** Rules catch well-formed numbers and addresses. Names and postal addresses depend on the local model, which can miss some or run out of time. Once a name is masked, each part of it is masked too, but a name nobody marked passes. Check anything important yourself, and prefer asking for facts over asking for whole documents.
-- **What the local model reads.** Before each turn it reads the recent turns of the chat (your messages and the answers, including turns from before Hybrid was on) and its own earlier answers, once each, within 45 seconds. Project notes, web pages and other tool results get rule-based masking plus everything the chat has already learned.
+- **Detection is heuristic.** Rules catch well-formed numbers and addresses. Names and postal addresses depend on the local model, which can miss some. A name it marks is masked wherever it appears as a whole word, short ones such as _Amy_ or _Li_ included. Once a full name is masked, each part of it of four letters or more is masked too, but a short part on its own (_Li_ from _Li Wei_) and a name nobody marked pass. Check anything important yourself, and prefer asking for facts over asking for whole documents.
+- **What the local model reads.** Before each turn it reads the recent turns of the chat (your messages and the answers, including turns from before Hybrid was on, however long), its own earlier answers, the reports of its sub-tasks and the names of attached files, once each. A very long text is read in parts, and a part it has read isn't read again, so text too long for one turn's time limit takes another try or two. Project notes, web pages and other tool results get rule-based masking plus everything the chat has already learned.
+- **Switching to Hybrid mid-task.** A task that started in another mode keeps running as it started, but a message you type after the switch isn't added to it; it runs as a new Hybrid task. A task from another mode, Normal included, can't be continued in a Hybrid chat; send a new message instead.
 - **The local model's answer is trusted to be about your files.** The gate masks details in it; it doesn't judge whether the rest should be shared.
 - **Web search.** Queries the cloud model writes go to the search provider. Tokens in a query stay tokens. A search you start yourself with `/search` sends your words as typed.
 - **Claude Code's own account-level behavior** is outside PugPort: its sign-in, its telemetry, and the user-level instructions and managed policies the CLI loads by itself.

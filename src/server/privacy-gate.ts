@@ -309,6 +309,12 @@ export function detectSensitive(text: string): PrivacyDetection[] {
   ];
 }
 
+/**
+ * Names come only from the local model (or are parts of a name it found), so a short one is a name, not a stray
+ * match. A short "address" ("NY") is left to the floor: masking that word everywhere would cost more than it hides.
+ */
+const classifierOnly: ReadonlySet<PrivacyCategory> = new Set(['person-name']);
+
 const actionRank: Record<PrivacyAction, number> = { mask: 2, ask: 1, allow: 0 };
 const categoryRank = (category: PrivacyCategory) => privacyCategories.indexOf(category);
 
@@ -392,9 +398,10 @@ export async function gateText(text: string, options: GateOptions): Promise<Gate
       : 30_000;
   const detections: Array<PrivacyDetection & { action?: 'mask' }> = detectSensitive(text);
   // Once masked in this conversation, a value stays masked where nothing detects it again. Short Latin values
-  // are skipped: one stray match ("token: x") would otherwise mask that word for the rest of the chat.
+  // from the rules are skipped: one stray match ("token: x") would otherwise mask that word for the rest of the
+  // chat. Names come only from the local model, which read them as such: "Amy" and "Li" stay masked as whole words.
   for (const { category, value } of vault.known())
-    if (value.length >= 4 || (value.length >= 2 && /[^\x00-\x7f]/.test(value)))
+    if (value.length >= 4 || (value.length >= 2 && (/[^\x00-\x7f]/.test(value) || classifierOnly.has(category))))
       for (const span of occurrences(text, value)) detections.push({ ...span, category, action: 'mask' });
   let classifier: ClassifierStatus = 'skipped';
   if (classify) {
@@ -495,11 +502,24 @@ export class PrivacyClassifierError extends Error {
   override name = 'PrivacyClassifierError';
 }
 
+/** Characters the local classifier reads per request. */
+export const classifierChunkChars = 4000;
+
+/**
+ * Time the local classifier gets for a text: grows with the requests it takes, so a long text is not cut off by a
+ * budget meant for one message. Generous on purpose: text it has not finished reading is not sent at all.
+ */
+export function classifierDeadlineMs(chars: number): number {
+  return 20_000 + 10_000 * Math.max(1, Math.ceil(chars / classifierChunkChars));
+}
+
 export type LocalClassifierOptions = {
   baseUrl: string;
   model: string;
   apiKey?: string;
   fetch?: typeof fetch;
+  /** Requests in flight at once for one text; local servers answer them together or one after another. */
+  concurrency?: number;
   chunkChars?: number;
   /** Longer text fails rather than being partly checked. */
   maxChunks?: number;
@@ -626,49 +646,68 @@ export function localClassifier(options: LocalClassifierOptions): PrivacyClassif
   if (!options.model) throw new PrivacyClassifierError('The local classifier needs a model.');
   const endpoint = `${url.href.replace(/\/+$/, '')}/chat/completions`;
   const request = options.fetch ?? fetch;
-  const chunkChars = Math.max(500, options.chunkChars ?? 4000);
+  const chunkChars = Math.max(500, options.chunkChars ?? classifierChunkChars);
   const maxChunks = Math.max(1, options.maxChunks ?? 40);
+  const concurrency = Math.max(1, Math.floor(options.concurrency ?? 3));
   const headers: Record<string, string> = { 'content-type': 'application/json' };
   if (options.apiKey) headers.authorization = `Bearer ${options.apiKey}`;
+
+  const read = async (chunk: string, signal: AbortSignal) => {
+    const response = await request(endpoint, {
+      method: 'POST',
+      headers,
+      signal,
+      // A loopback server must not be able to bounce the text to another host.
+      redirect: 'error',
+      body: JSON.stringify({
+        model: options.model,
+        messages: [
+          { role: 'system', content: instructions },
+          { role: 'user', content: chunk },
+        ],
+        temperature: 0,
+        max_tokens: options.maxTokens ?? 2048,
+        stream: false,
+        chat_template_kwargs: { enable_thinking: false },
+      }),
+    });
+    if (!response.ok) throw new PrivacyClassifierError(`The local classifier answered HTTP ${response.status}.`);
+    const body = (await response.json()) as { choices?: Array<{ message?: { content?: unknown } }> };
+    const content = body.choices?.[0]?.message?.content;
+    if (typeof content !== 'string') throw new PrivacyClassifierError('The local classifier returned no answer.');
+    return parseClassifierItems(content).slice(0, 500);
+  };
 
   return async (text, signal) => {
     const parts = chunks(text, chunkChars);
     if (parts.length > maxChunks) throw new PrivacyClassifierError('The text is too long for the local classifier.');
-    const seen = new Map<string, PrivacyCategory>();
-    for (const part of parts) {
-      signal.throwIfAborted();
-      const chunk = text.slice(part.start, part.end);
-      const response = await request(endpoint, {
-        method: 'POST',
-        headers,
-        signal,
-        // A loopback server must not be able to bounce the text to another host.
-        redirect: 'error',
-        body: JSON.stringify({
-          model: options.model,
-          messages: [
-            { role: 'system', content: instructions },
-            { role: 'user', content: chunk },
-          ],
-          temperature: 0,
-          max_tokens: options.maxTokens ?? 2048,
-          stream: false,
-          chat_template_kwargs: { enable_thinking: false },
-        }),
-      });
-      if (!response.ok) throw new PrivacyClassifierError(`The local classifier answered HTTP ${response.status}.`);
-      const body = (await response.json()) as { choices?: Array<{ message?: { content?: unknown } }> };
-      const content = body.choices?.[0]?.message?.content;
-      if (typeof content !== 'string') throw new PrivacyClassifierError('The local classifier returned no answer.');
-      for (const item of parseClassifierItems(content).slice(0, 500)) {
-        const alias = item.category
-          .trim()
-          .toLowerCase()
-          .replace(/[\s_]+/g, '-');
-        const category = Object.hasOwn(categoryAliases, alias) ? categoryAliases[alias] : undefined;
-        const value = item.text.trim();
-        if (category && value.length >= 2 && !seen.has(value)) seen.set(value, category);
+    // A few parts at a time. One that fails stops the others: the whole text is read, or none of it counts.
+    const stop = new AbortController();
+    const linked = AbortSignal.any([signal, stop.signal]);
+    const answers: Array<Array<{ category: string; text: string }>> = [];
+    let next = 0;
+    const worker = async () => {
+      while (next < parts.length) {
+        const index = next++;
+        linked.throwIfAborted();
+        answers[index] = await read(text.slice(parts[index]!.start, parts[index]!.end), linked);
       }
+    };
+    try {
+      await Promise.all(Array.from({ length: Math.min(concurrency, parts.length) }, worker));
+    } catch (error) {
+      stop.abort(error);
+      throw error;
+    }
+    const seen = new Map<string, PrivacyCategory>();
+    for (const item of answers.flat()) {
+      const alias = item.category
+        .trim()
+        .toLowerCase()
+        .replace(/[\s_]+/g, '-');
+      const category = Object.hasOwn(categoryAliases, alias) ? categoryAliases[alias] : undefined;
+      const value = item.text.trim();
+      if (category && value.length >= 2 && !seen.has(value)) seen.set(value, category);
     }
     return [...seen].flatMap(([value, category]) => occurrences(text, value).map((span) => ({ ...span, category })));
   };

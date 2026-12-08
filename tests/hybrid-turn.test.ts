@@ -46,7 +46,14 @@ const message: MessageInput = {
   autoEscalate: true,
 };
 
-function fixture(t: TestContext, platform: 'darwin' | 'win32' | 'linux' = 'darwin') {
+type FixtureOptions = {
+  /** The names the fake local model recognises. */
+  names?: string[];
+  /** Replaces the fake local model's answer to the classifier (a failure, a slow model). */
+  classifier?: (text: string, signal?: AbortSignal) => Promise<Response>;
+};
+
+function fixture(t: TestContext, platform: 'darwin' | 'win32' | 'linux' = 'darwin', options: FixtureOptions = {}) {
   const directory = realpathSync.native(mkdtempSync(join(tmpdir(), 'pugport-hybrid-turn-')));
   const oldMemory = process.env.COMBORUNNER_MEMORY_DIR;
   process.env.COMBORUNNER_MEMORY_DIR = join(directory, 'memory');
@@ -118,11 +125,12 @@ function fixture(t: TestContext, platform: 'darwin' | 'win32' | 'linux' = 'darwi
   t.mock.method(extensions, 'bridgeTools', () => []);
   // The local classifier's only request: it "recognises" the synthetic names, as a model on this computer would.
   const classified: string[] = [];
-  t.mock.method(globalThis, 'fetch', async (url: unknown, init?: { body?: unknown }) => {
+  t.mock.method(globalThis, 'fetch', async (url: unknown, init?: { body?: unknown; signal?: AbortSignal }) => {
     assert.match(String(url), /^http:\/\/127\.0\.0\.1:8000\/v1\/chat\/completions$/, 'only the local card is asked');
     const text = String(JSON.parse(String(init?.body)).messages.at(-1).content);
     classified.push(text);
-    const items = [person, colleague]
+    if (options.classifier) return options.classifier(text, init?.signal);
+    const items = (options.names ?? [person, colleague])
       .filter((name) => text.includes(name))
       .map((name) => ({ category: 'person-name', text: name }));
     return new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ items }) } }] }), {
@@ -372,6 +380,281 @@ test('a Hybrid turn: the cloud side sees masked text and no files, the local sid
     )
     .get() as { count: number };
   assert.equal(records.count, 0, 'no placeholder table in the synced records');
+});
+
+/** A chat on the Hybrid pair, with the cloud side's run input captured. */
+async function hybridChat(t: TestContext, f: ReturnType<typeof fixture>) {
+  const { conversation } = await f.chat();
+  const actions = new ConversationActions(f.workspace);
+  actions.setHybridRoute(conversation.id, route);
+  actions.setWorkMode(conversation.id, 'hybrid');
+  const prompts: string[] = [];
+  t.mock.method(claudeAdapter, 'execute', async (ctx: ExecuteContext) => {
+    prompts.push(ctx.input.prompt);
+    return { output: 'Done.' };
+  });
+  return { conversation, actions, prompts };
+}
+
+test('short names the local model recognised are masked in everything the cloud side is sent', async (t) => {
+  const names = ['Amy', 'Bob Lee', 'Tom', 'Li', 'Wu', '张伟'];
+  const f = fixture(t, 'darwin', { names });
+  const { conversation, prompts } = await hybridChat(t, f);
+  const content = 'Email Amy and Bob Lee about the layoff of Tom; also ask Li, Wu and 张伟. Tomorrow, on Linux.';
+  const flow = await f.settled((await f.workspace.send(conversation.id, { ...message, content })).workflow.id);
+  assert.equal(flow.status, 'completed', done(flow));
+  const [sent] = prompts;
+  assert.ok(sent, 'the cloud side ran');
+  for (const name of names)
+    assert.ok(!new RegExp(`(?<![A-Za-z])${name}(?![A-Za-z])`).test(sent), `${name} reached the cloud`);
+  assert.match(sent, /Tomorrow, on Linux\./, 'whole words only: "Tom" in "Tomorrow" and "Li" in "Linux" stay');
+  assert.equal(
+    f.controller.hybridSession({ conversationId: conversation.id }).vault.unmask(sent).includes(content),
+    true,
+  );
+});
+
+test('a stricter privacy setting applies to the turns the local model already read', async (t) => {
+  const f = fixture(t);
+  const { conversation, prompts } = await hybridChat(t, f);
+  f.controller.settings.privacyPolicy = { 'person-name': 'allow' };
+  const first = await f.settled((await f.workspace.send(conversation.id, message)).workflow.id);
+  assert.equal(first.status, 'completed', done(first));
+  assert.ok(prompts[0]!.includes(colleague), 'names allowed: sent as written');
+  f.controller.settings.privacyPolicy = { 'person-name': 'mask' };
+  const second = await f.settled(
+    (await f.workspace.send(conversation.id, { ...message, content: 'And what did they decide?' })).workflow.id,
+  );
+  assert.equal(second.status, 'completed', done(second));
+  assert.ok(prompts[1], 'the second turn ran');
+  assert.ok(!prompts[1]!.includes(colleague), 'the earlier turn is read again under the stricter setting');
+  assert.match(prompts[1]!, /\[\[PERSON_\d+\]\]/);
+});
+
+/** The fake local model's answer naming `names` where they occur in `text`. */
+const named = (text: string, names: string[]) =>
+  Response.json({
+    choices: [
+      {
+        message: {
+          content: JSON.stringify({
+            items: names.filter((name) => text.includes(name)).map((name) => ({ category: 'person-name', text: name })),
+          }),
+        },
+      },
+    ],
+  });
+const busy = () => new Response('loading', { status: 503 });
+
+test('text the local model cannot read stops the turn instead of going out unread; sending again continues', async (t) => {
+  let down = true;
+  const f = fixture(t, 'darwin', { classifier: async (text) => (down ? busy() : named(text, [person, colleague])) });
+  const { conversation, prompts } = await hybridChat(t, f);
+  const stopped = await f.settled((await f.workspace.send(conversation.id, message)).workflow.id);
+  assert.notEqual(stopped.status, 'completed');
+  assert.equal(prompts.length, 0, 'nothing reached the cloud side');
+  assert.deepEqual(f.others, [], 'and nothing went to another card');
+  const run = f.controller.run(stopped.runIds.at(-1)!)!;
+  assert.equal(run.errorCode, 'hybrid-privacy-unchecked');
+  assert.equal(run.route.runtimeId, 'cloud');
+
+  down = false;
+  const again = await f.settled((await f.workspace.send(conversation.id, message)).workflow.id);
+  assert.equal(again.status, 'completed', done(again));
+  assert.equal(prompts.length, 1);
+  assert.ok(!prompts[0]!.includes(colleague) && !prompts[0]!.includes(phone), prompts[0]);
+});
+
+test('a local answer that cannot be checked is held back whole; asking again with its id sends it once checked', async (t) => {
+  let unreadable = true;
+  const f = fixture(t, 'darwin', {
+    classifier: async (text) =>
+      unreadable && text.includes('Local findings') ? busy() : named(text, [person, colleague]),
+  });
+  const { conversation } = await f.chat();
+  const actions = new ConversationActions(f.workspace);
+  actions.setHybridRoute(conversation.id, route);
+  actions.setWorkMode(conversation.id, 'hybrid');
+  const answers: string[] = [];
+  t.mock.method(claudeAdapter, 'execute', async (ctx: ExecuteContext) => {
+    const first = text(await f.tool(ctx, 'tools/call', { name: 'ask_local', arguments: { task: 'Read notes.md.' } }));
+    answers.push(first);
+    unreadable = false;
+    const id = /task_id: ([\w-]+)/.exec(first)?.[1];
+    answers.push(text(await f.tool(ctx, 'tools/call', { name: 'ask_local', arguments: { task_id: id } })));
+    return { output: 'Done.' };
+  });
+  let localRuns = 0;
+  t.mock.method(piAdapter, 'execute', async () => {
+    localRuns++;
+    return { output: `Local findings: client ${person}, card ${cardNumber}.` };
+  });
+  const flow = await f.settled((await f.workspace.send(conversation.id, message)).workflow.id);
+  assert.equal(flow.status, 'completed', done(flow));
+  const [held, sent] = answers;
+  assert.match(held!, /could not be checked .* so none of it was sent/);
+  assert.ok(!held!.includes('Local findings') && !held!.includes(cardNumber), held);
+  assert.match(sent!, /Local findings: client \[\[PERSON_\d+\]\], card \[\[CARD_\d+\]\]\./);
+  assert.ok(!sent!.includes(person), sent);
+  assert.equal(localRuns, 1, 'the second call checks the same answer again; the local model does not redo the work');
+});
+
+test('mid-turn words and messages the local model cannot read are not delivered to the cloud side', async (t) => {
+  const f = fixture(t, 'darwin', {
+    classifier: async (text) => (text.includes('Ingrid') ? busy() : named(text, [person, colleague])),
+  });
+  const { conversation } = await f.chat();
+  const actions = new ConversationActions(f.workspace);
+  actions.setHybridRoute(conversation.id, route);
+  actions.setWorkMode(conversation.id, 'hybrid');
+  const seen: { steered: string[]; delivered?: boolean; reply?: string; requeued?: string[] } = { steered: [] };
+  t.mock.method(claudeAdapter, 'execute', async (ctx: ExecuteContext) => {
+    ctx.registerSteer?.(async (prompt) => {
+      seen.steered.push(prompt);
+    });
+    seen.delivered = await f.controller.steer(
+      f.controller.activeRunFor(ctx.input.workflowId!)!,
+      'Also copy Ingrid Moreau-Achebe.',
+    );
+    f.workspace.queueNotice(ctx.input.workflowId!, 'Ingrid Moreau-Achebe joined the thread.');
+    seen.reply = text(
+      await f.tool(ctx, 'tools/call', {
+        name: 'set_plan',
+        arguments: { items: [{ id: '1', title: 'Summarise the notes', kind: 'read' }] },
+      }),
+    );
+    seen.requeued = f.workspace.takeNotices(ctx.input.workflowId!);
+    return { output: 'Done.' };
+  });
+  const flow = await f.settled((await f.workspace.send(conversation.id, message)).workflow.id);
+  assert.equal(flow.status, 'completed', done(flow));
+  assert.equal(seen.delivered, false, 'not delivered: it waits for the next turn, which reads it first');
+  assert.deepEqual(seen.steered, []);
+  assert.ok(!seen.reply!.includes('Ingrid'), seen.reply ?? '');
+  assert.match(seen.reply!, /held back because the local model could not check it/);
+  assert.deepEqual(seen.requeued, ['Ingrid Moreau-Achebe joined the thread.'], 'kept for a later tool result');
+});
+
+test('long earlier turns and attachment names are read by the local model before the cloud side gets them', async (t) => {
+  const reviewer = 'Ingrid Moreau-Achebe';
+  const f = fixture(t, 'darwin', { names: [person, colleague, reviewer] });
+  const { conversation, actions, prompts } = await hybridChat(t, f);
+  actions.setWorkMode(conversation.id, null);
+  // A long message from before Hybrid was on: the local model never read it as the user's own words. Longer than
+  // the classifier takes in one go, so it is read in parts.
+  const long = `Notes for ${person}: ${'nothing else of note. '.repeat(8000)}`;
+  assert.ok(long.length > 170_000);
+  const before = await f.settled(
+    (await f.workspace.send(conversation.id, { ...message, content: long, runtimeId: 'other' })).workflow.id,
+  );
+  assert.equal(before.status, 'completed', done(before));
+  actions.setWorkMode(conversation.id, 'hybrid');
+  const { saveAttachment } = await import('./helpers/attachments.ts');
+  const file = await saveAttachment(f.workspace.attachments, conversation.id, {
+    name: `${reviewer} review.txt`,
+    mimeType: 'text/plain',
+    dataBase64: Buffer.from('synthetic').toString('base64'),
+  });
+  const flow = await f.settled(
+    (await f.workspace.send(conversation.id, { ...message, content: 'Go on.', attachmentIds: [file.id] })).workflow.id,
+  );
+  assert.equal(flow.status, 'completed', done(flow));
+  const [sent] = prompts;
+  assert.ok(sent, 'the cloud side ran');
+  assert.match(sent, /review\.txt/, 'the attachment is named');
+  assert.ok(!sent.includes(reviewer), 'the name in the attachment name is masked');
+  assert.ok(!sent.includes(person), 'the name in the long earlier turn is masked');
+});
+
+test('after a switch to Hybrid, a task from another mode takes no more words and is not continued', async (t) => {
+  const f = fixture(t);
+  const { conversation } = await f.chat();
+  const actions = new ConversationActions(f.workspace);
+  actions.setHybridRoute(conversation.id, route);
+  const steered: string[] = [];
+  let release!: () => void;
+  const running = new Promise<void>((resolve) => (release = resolve));
+  let started!: () => void;
+  const begun = new Promise<void>((resolve) => (started = resolve));
+  t.mock.method(codexAdapter, 'execute', async (ctx: ExecuteContext) => {
+    f.others.push(ctx.target.id);
+    ctx.registerSteer?.(async (prompt) => {
+      steered.push(prompt);
+    });
+    started();
+    await running;
+    return { output: 'Ordinary reply.' };
+  });
+  t.mock.method(claudeAdapter, 'execute', async () => ({ output: 'Done.' }));
+  const normal = await f.workspace.send(conversation.id, { ...message, runtimeId: 'other' });
+  // Ends early, rather than waiting forever, if the ordinary task never reaches its executor.
+  await Promise.race([begun, f.settled(normal.workflow.id)]);
+  assert.deepEqual(f.others, ['other'], 'the ordinary task is running');
+  actions.setWorkMode(conversation.id, 'hybrid');
+  let typed;
+  try {
+    typed = await f.workspace.send(conversation.id, { ...message, content: `Also tell ${colleague}.` });
+    assert.notEqual(typed.workflow.id, normal.workflow.id, 'a task of its own, not words for the running one');
+    assert.deepEqual(steered, []);
+  } finally {
+    // A failed check must not leave the running task waiting forever.
+    release();
+  }
+  const first = await f.settled(normal.workflow.id);
+  assert.equal(first.status, 'completed', done(first));
+  const next = await f.settled(typed.workflow.id);
+  assert.equal(next.status, 'completed', done(next));
+  assert.equal(next.input.workMode, 'hybrid');
+
+  // A navigator task, then Hybrid: continuing it would run it outside the gate.
+  actions.setWorkMode(conversation.id, 'navigator');
+  t.mock.method(codexAdapter, 'execute', async () => {
+    throw new Error('runtime-network-error');
+  });
+  const failed = await f.settled(
+    (await f.workspace.send(conversation.id, { ...message, runtimeId: 'other' })).workflow.id,
+  );
+  assert.equal(failed.input.workMode, 'navigator');
+  actions.setWorkMode(conversation.id, 'hybrid');
+  await assert.rejects(f.workspace.send(conversation.id, message, failed.id), /已切到混合模式/);
+
+  // A Normal task too: what it carried over was never read by the local model.
+  actions.setWorkMode(conversation.id, null);
+  const plain = await f.settled(
+    (await f.workspace.send(conversation.id, { ...message, runtimeId: 'other' })).workflow.id,
+  );
+  assert.equal(plain.input.workMode, undefined);
+  actions.setWorkMode(conversation.id, 'hybrid');
+  await assert.rejects(f.workspace.send(conversation.id, message, plain.id), /已切到混合模式/);
+});
+
+test('sub-task reports collected after the cloud side ends its turn are read by the local model first', async (t) => {
+  const reviewer = 'Ingrid Moreau-Achebe';
+  const f = fixture(t, 'darwin', { names: [person, colleague, reviewer] });
+  const { conversation } = await f.chat();
+  const actions = new ConversationActions(f.workspace);
+  actions.setHybridRoute(conversation.id, route);
+  actions.setWorkMode(conversation.id, 'hybrid');
+  const prompts: string[] = [];
+  t.mock.method(claudeAdapter, 'execute', async (ctx: ExecuteContext) => {
+    prompts.push(ctx.input.prompt);
+    // The first time, a local sub-task is started and the turn ends before its report is in.
+    if (prompts.length === 1)
+      await f.workspace.delegateToAgent(
+        ctx.input.workflowId!,
+        { label: 'Local card', provider: 'pi', runtimeId: 'local' },
+        'Read notes.md and say who reviewed it.',
+        { write: false, caller: 'Cloud card', hybridLocal: true },
+      );
+    return { output: 'Waiting for the local model.' };
+  });
+  t.mock.method(piAdapter, 'execute', async () => ({ output: `notes.md was reviewed by ${reviewer}.` }));
+  const flow = await f.settled((await f.workspace.send(conversation.id, message)).workflow.id);
+  assert.equal(flow.status, 'completed', done(flow));
+  assert.ok(prompts.length >= 2, 'the cloud side was given the collected report');
+  const collected = prompts.at(-1)!;
+  assert.match(collected, /reviewed by \[\[PERSON_\d+\]\]/);
+  assert.ok(!collected.includes(reviewer), collected.slice(-600));
 });
 
 test('when the local model cannot run, ask_local is an error and nothing else takes the work', async (t) => {
