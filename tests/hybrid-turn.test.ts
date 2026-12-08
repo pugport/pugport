@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { existsSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join, sep } from 'node:path';
@@ -51,6 +52,7 @@ type FixtureOptions = {
   names?: string[];
   /** Replaces the fake local model's answer to the classifier (a failure, a slow model). */
   classifier?: (text: string, signal?: AbortSignal) => Promise<Response>;
+  controller?: ConstructorParameters<typeof Controller>[2];
 };
 
 function fixture(t: TestContext, platform: 'darwin' | 'win32' | 'linux' = 'darwin', options: FixtureOptions = {}) {
@@ -60,6 +62,7 @@ function fixture(t: TestContext, platform: 'darwin' | 'win32' | 'linux' = 'darwi
   const controller = new Controller(directory, join(directory, 'data'), {
     host: fakeHost(platform),
     readAccountIdentity: () => undefined,
+    ...options.controller,
   });
   clearInterval(controller.timer);
   controller.settings.taskJudgment = 'local';
@@ -126,6 +129,8 @@ function fixture(t: TestContext, platform: 'darwin' | 'win32' | 'linux' = 'darwi
   // The local classifier's only request: it "recognises" the synthetic names, as a model on this computer would.
   const classified: string[] = [];
   t.mock.method(globalThis, 'fetch', async (url: unknown, init?: { body?: unknown; signal?: AbortSignal }) => {
+    // Whether oMLX is still loading its model, asked before a turn starts on the card.
+    if (String(url) === 'http://127.0.0.1:8000/health') return Response.json({ status: 'healthy' });
     assert.match(String(url), /^http:\/\/127\.0\.0\.1:8000\/v1\/chat\/completions$/, 'only the local card is asked');
     const text = String(JSON.parse(String(init?.body)).messages.at(-1).content);
     classified.push(text);
@@ -401,7 +406,8 @@ test('short names the local model recognised are masked in everything the cloud 
   const f = fixture(t, 'darwin', { names });
   const { conversation, prompts } = await hybridChat(t, f);
   const content =
-    'Email Amy and Bob Lee about the layoff of Tom; also ask Li, Wu and 张伟. Tomorrow, on Linux. Logs: Amy_test, user_Li.';
+    'Email Amy and Bob Lee about the layoff of Tom; also ask Li, Wu and 张伟. Tomorrow, on Linux. Logs: Amy_test, user_Li. ' +
+    'Signed: AMY, cc amy and bob lee; li and LI are not Li.';
   const flow = await f.settled((await f.workspace.send(conversation.id, { ...message, content })).workflow.id);
   assert.equal(flow.status, 'completed', done(flow));
   const [sent] = prompts;
@@ -410,6 +416,9 @@ test('short names the local model recognised are masked in everything the cloud 
     assert.ok(!new RegExp(`(?<![A-Za-z0-9_])${name}(?![A-Za-z0-9_])`).test(sent), `${name} reached the cloud`);
   assert.match(sent, /Tomorrow, on Linux\./, 'whole words only: "Tom" in "Tomorrow" and "Li" in "Linux" stay');
   assert.match(sent, /Logs: Amy_test, user_Li\./, '"_" joins a word: identifiers are not names');
+  for (const form of ['AMY', 'amy', 'bob lee'])
+    assert.ok(!new RegExp(`(?<![A-Za-z0-9_])${form}(?![A-Za-z0-9_])`).test(sent), `${form} reached the cloud`);
+  assert.match(sent, /; li and LI are not \[\[PERSON_\d+\]\]\./, 'a two-letter name only as written');
   assert.equal(
     f.controller.hybridSession({ conversationId: conversation.id }).vault.unmask(sent).includes(content),
     true,
@@ -467,6 +476,41 @@ test('text the local model cannot read stops the turn instead of going out unrea
   assert.ok(!prompts[0]!.includes(colleague) && !prompts[0]!.includes(phone), prompts[0]);
 });
 
+test('the first request after the local model sat idle gets time to load it; one right after does not', async (t) => {
+  // Ollama and LM Studio load a model on its first request, and any of them may unload an idle one.
+  const clock = { now: 1_000_000 };
+  let loaded = false;
+  const f = fixture(t, 'darwin', {
+    controller: { hybridReadMs: () => 500, localServers: { timeoutMs: 10_000, now: () => clock.now } },
+    classifier: async (text, signal) => {
+      if (!loaded) {
+        await sleep(1500, undefined, { signal });
+        loaded = true;
+      }
+      return named(text, [person, colleague]);
+    },
+  });
+  const { conversation, prompts } = await hybridChat(t, f);
+  const first = await f.settled((await f.workspace.send(conversation.id, message)).workflow.id);
+  assert.equal(first.status, 'completed', done(first));
+  assert.ok(!prompts[0]!.includes(colleague), prompts[0]);
+
+  // It answered a moment ago: a request this slow now is a stuck model, and stops the turn as before.
+  loaded = false;
+  const ask = { ...message, content: `What did ${colleague} decide?` };
+  const stuck = await f.settled((await f.workspace.send(conversation.id, ask)).workflow.id);
+  assert.notEqual(stuck.status, 'completed');
+  assert.equal(f.controller.run(stuck.runIds.at(-1)!)!.errorCode, 'hybrid-privacy-unchecked');
+  assert.equal(prompts.length, 1);
+
+  // Five quiet minutes later the model may have been unloaded: loading it again is waited for.
+  clock.now += 5 * 60_000;
+  const later = await f.settled((await f.workspace.send(conversation.id, ask)).workflow.id);
+  assert.equal(later.status, 'completed', done(later));
+  assert.equal(prompts.length, 2);
+  assert.ok(!prompts[1]!.includes(colleague), prompts[1]);
+});
+
 test('a local answer that cannot be checked is held back whole; asking again with its id sends it once checked', async (t) => {
   let unreadable = true;
   const f = fixture(t, 'darwin', {
@@ -509,7 +553,9 @@ test('mid-turn words and messages the local model cannot read are not delivered 
   const actions = new ConversationActions(f.workspace);
   actions.setHybridRoute(conversation.id, route);
   actions.setWorkMode(conversation.id, 'hybrid');
-  const seen: { steered: string[]; delivered?: boolean; reply?: string; requeued?: string[] } = { steered: [] };
+  const seen: { steered: string[]; delivered?: boolean; reply?: string; later?: string; requeued?: string[] } = {
+    steered: [],
+  };
   t.mock.method(claudeAdapter, 'execute', async (ctx: ExecuteContext) => {
     ctx.registerSteer?.(async (prompt) => {
       seen.steered.push(prompt);
@@ -519,12 +565,17 @@ test('mid-turn words and messages the local model cannot read are not delivered 
       'Also copy Ingrid Moreau-Achebe.',
     );
     f.workspace.queueNotice(ctx.input.workflowId!, 'Ingrid Moreau-Achebe joined the thread.');
-    seen.reply = text(
-      await f.tool(ctx, 'tools/call', {
-        name: 'set_plan',
-        arguments: { items: [{ id: '1', title: 'Summarise the notes', kind: 'read' }] },
-      }),
-    );
+    const plan = async () =>
+      text(
+        await f.tool(ctx, 'tools/call', {
+          name: 'set_plan',
+          arguments: { items: [{ id: '1', title: 'Summarise the notes', kind: 'read' }] },
+        }),
+      );
+    seen.reply = await plan();
+    // Still unreadable at the next tool result, with one more: they wait on, and it is not said again this turn.
+    f.workspace.queueNotice(ctx.input.workflowId!, 'Ingrid Moreau-Achebe left a comment.');
+    seen.later = await plan();
     seen.requeued = f.workspace.takeNotices(ctx.input.workflowId!);
     return { output: 'Done.' };
   });
@@ -533,8 +584,13 @@ test('mid-turn words and messages the local model cannot read are not delivered 
   assert.equal(seen.delivered, false, 'not delivered: it waits for the next turn, which reads it first');
   assert.deepEqual(seen.steered, []);
   assert.ok(!seen.reply!.includes('Ingrid'), seen.reply ?? '');
-  assert.match(seen.reply!, /held back because the local model could not check it/);
-  assert.deepEqual(seen.requeued, ['Ingrid Moreau-Achebe joined the thread.'], 'kept for a later tool result');
+  assert.equal(seen.reply!.match(/held back because the local model could not check it/g)?.length, 1);
+  assert.ok(!seen.later!.includes('Ingrid') && !seen.later!.includes('held back'), seen.later ?? '');
+  assert.deepEqual(
+    seen.requeued,
+    ['Ingrid Moreau-Achebe joined the thread.', 'Ingrid Moreau-Achebe left a comment.'],
+    'kept for a later tool result',
+  );
 });
 
 test('long earlier turns and attachment names are read by the local model before the cloud side gets them', async (t) => {

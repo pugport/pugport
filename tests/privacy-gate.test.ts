@@ -238,6 +238,27 @@ test('a value masked once stays masked later in the conversation, even without t
   assert.equal(later.classifier, 'skipped');
 });
 
+test('a remembered name is masked in its other capitals, but not a two-letter one or an everyday word', async () => {
+  const vault = new PrivacyVault();
+  const names = ['Amy', 'Will', 'Max', 'Li'];
+  const first = await gateText('Ask Amy, Will, Max and Li.', {
+    vault,
+    classify: classifierFor(names.map((name) => ['person-name', name])),
+  });
+  assert.equal(first.text, 'Ask [[PERSON_1]], [[PERSON_2]], [[PERSON_3]] and [[PERSON_4]].');
+  // Text the local model does not read (project notes, web results): only the rules and the vault apply.
+  const notes = 'AMY signed off; ping @amy. Amy_test stays. Will said it will rain; MAX = Math.max(a, b); LI li <li>.';
+  const later = await gateText(notes, { vault });
+  assert.equal(
+    later.text,
+    '[[PERSON_5]] signed off; ping @[[PERSON_6]]. Amy_test stays. [[PERSON_2]] said it will rain; [[PERSON_7]] = Math.max(a, b); LI li <li>.',
+  );
+  assert.equal(vault.unmask(later.text), notes, 'each form comes back exactly as written');
+  // Other scripts are matched as written.
+  await gateText('Ask 张伟.', { vault, classify: classifierFor([['person-name', '张伟']]) });
+  assert.equal((await gateText('张伟 and 张伟伟', { vault })).text, '[[PERSON_8]] and [[PERSON_8]]伟');
+});
+
 test('strict categories cannot be stored or passed as anything but mask', async () => {
   assert.deepEqual(normalizePrivacyPolicy(undefined), defaultPrivacyPolicy);
   for (const category of ['credential', 'payment-card', 'government-id'])

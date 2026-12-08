@@ -1231,6 +1231,8 @@ const declaredToolSchemas = (() => {
 })();
 
 export class AgentBridge {
+  /** Hybrid runs already told that a message for them was held back: told once per turn, however often it waits. */
+  private heldBack = new Set<string>();
   private mediaManager?: MediaAnalysisManager;
   private mediaClosing = false;
   private mediaUpdates = new Map<string, number>();
@@ -2020,14 +2022,24 @@ export class AgentBridge {
             const { structuredContent: _dropped, ...rest } = result;
             result = { ...rest, content };
             // A message the local model could not read waits for a later tool result instead of going out unread.
-            notices = await Promise.all(
+            const crossed = await Promise.all(
               notices.map(async (notice) => {
-                const crossed = await cross(notice, true);
-                if (crossed.summary.classifier === 'ok') return crossed.text;
+                const read = await cross(notice, true);
+                if (read.summary.classifier === 'ok') return read.text;
                 if (caller.run.workflowId) this.workspace.queueNotice(caller.run.workflowId, notice);
-                return 'A message for you was held back because the local model could not check it for private details in time; it will be delivered later.';
+                return undefined;
               }),
             );
+            notices = crossed.filter((notice): notice is string => notice !== undefined);
+            // Once all are read again, a later outage is told again.
+            if (crossed.length && notices.length === crossed.length) this.heldBack.delete(caller.run.id);
+            else if (notices.length < crossed.length && !this.heldBack.has(caller.run.id)) {
+              this.heldBack.add(caller.run.id);
+              if (this.heldBack.size > 1000) this.heldBack.delete(this.heldBack.values().next().value!);
+              notices.push(
+                'A message for you was held back because the local model could not check it for private details in time; it will be delivered later.',
+              );
+            }
           }
           recordTool(result.structuredContent?.status ?? (result.isError ? 'failed' : 'completed'), {
             result: safeToolEventValue(result),
