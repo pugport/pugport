@@ -648,12 +648,17 @@ test('in Hybrid a picture stays on this computer: the cloud side gets only its p
     dataBase64: pixels,
   });
   const { path } = f.workspace.attachments.get(conversation.id, picture.id);
+  // The cloud side is told where the picture is, as a JSON string: the path itself, or, when the path names the user
+  // (/Users/…, C:\Users\…), a [[PATH_…]] token this computer turns back into the path. It copies that, as told.
+  const told = (prompt: string) => /Path on the computer: ("(?:[^"\\]|\\.)*")/.exec(prompt)?.[1];
   const cloud: ExecuteContext[] = [];
   t.mock.method(claudeAdapter, 'execute', async (ctx: ExecuteContext) => {
     cloud.push(ctx);
     const asked = await f.tool(ctx, 'tools/call', {
       name: 'ask_local',
-      arguments: { task: `Look at the picture at ${path} and say what it shows.` },
+      arguments: {
+        task: `Look at the picture at ${JSON.parse(told(ctx.input.prompt) ?? '""')} and say what it shows.`,
+      },
     });
     return { output: text(asked) };
   });
@@ -672,13 +677,19 @@ test('in Hybrid a picture stays on this computer: the cloud side gets only its p
   assert.equal(flow.visualRunIds, undefined, 'nobody described the picture');
   const sent = cloud[0]!.input;
   assert.equal(sent.attachments, undefined, 'no pixels for the cloud side');
-  // By its stored name: on Windows the path's backslashes are escaped in the prompt.
-  assert.ok(sent.prompt.includes(basename(path)), 'the cloud side is told where the picture is');
+  const where = told(sent.prompt);
+  assert.ok(where, 'the cloud side is told where the picture is');
+  const vault = f.controller.hybridSession({ conversationId: conversation.id }).vault;
+  assert.equal(JSON.parse(vault.unmask(where)), path, 'what it is told leads back to the picture on this computer');
   assert.ok(!JSON.stringify(sent).includes(pixels));
   assert.equal(local.length, 1);
   const child = local[0]!;
   assert.equal(child.target.id, 'local');
-  assert.ok(child.input.prompt.includes(path));
+  // The local model gets the real path back, as the prompt quoted it (escaped where JSON escapes it, on Windows).
+  assert.ok(
+    child.input.prompt.includes(path) || child.input.prompt.includes(JSON.stringify(path).slice(1, -1)),
+    child.input.prompt,
+  );
   // With its read tool the local model opens the file; Pi sends it the pixels when its catalog reads images.
   assert.equal(child.input.permissionMode, 'read-only');
   assert.notEqual(child.input.textOnly, true);
