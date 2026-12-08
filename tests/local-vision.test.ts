@@ -172,6 +172,35 @@ test('Ollama and LM Studio say per model whether it reads pictures; no answer me
   }
 });
 
+test('Ollama: each model is asked on its own short budget, a few at a time; one that hangs costs only itself', async () => {
+  const names = Array.from({ length: 20 }, (_, index) => `synthetic-${index}:1b`);
+  let open = 0;
+  let most = 0;
+  const fetchImpl = (async (url: unknown, init?: RequestInit) => {
+    if (String(url).endsWith('/api/tags')) return Response.json({ models: names.map((name) => ({ name })) });
+    const { model } = JSON.parse(String(init?.body));
+    open++;
+    most = Math.max(most, open);
+    try {
+      // synthetic-3 never answers: only its own deadline ends the wait.
+      if (model === 'synthetic-3:1b')
+        await new Promise((_, fail) => init?.signal?.addEventListener('abort', () => fail(init.signal!.reason)));
+      await new Promise((done) => setTimeout(done, 5));
+      return Response.json({ capabilities: Number(model.split(/[-:]/)[1]) % 5 === 0 ? ['vision'] : ['completion'] });
+    } finally {
+      open--;
+    }
+  }) as typeof fetch;
+  const started = Date.now();
+  const probe = await probeFreeSource(card('ollama'), undefined, fetchImpl, mac);
+  assert.ok(Date.now() - started < 4000, 'one silent model does not hold up the rest');
+  assert.ok(most <= 8, `at most 8 at a time, saw ${most}`);
+  assert.deepEqual(
+    probe.models.filter((model) => model.imageInput).map((model) => model.id),
+    ['synthetic-0:1b', 'synthetic-5:1b', 'synthetic-10:1b', 'synthetic-15:1b'],
+  );
+});
+
 test('Pi sends a picture to a local vision model as an image_url part, and none to a text model', async (t) => {
   const root = mkdtempSync(join(testDirectory(), 'local-vision-'));
   t.after(() => rmSync(root, removeTreeOptions));
@@ -372,6 +401,19 @@ test('a picture sent to a pinned local vision model reaches it; a pinned text-on
   assert.equal(read.status, 'completed', read.error ?? '');
   assert.deepEqual(local, [{ target: 'local-vision', images: [{ type: 'image', data: png, mimeType: 'image/png' }] }]);
   assert.equal(read.visualRunIds, undefined);
+
+  // The vision card's own text model, pinned: the user's pick stands and the notice says so, naming the model.
+  const textModel = await f.settled((await ask('local-vision', 'pugport-omlx/synthetic-text')).workflow.id);
+  assert.equal(textModel.status, 'blocked');
+  const pinnedModel = f.workspace
+    .conversation(conversation.id)
+    .messages.find((item) => item.id === textModel.finalMessageId);
+  assert.equal(pinnedModel?.content, systemNoticeText.imageInputPinned);
+  assert.match(
+    pinnedModel?.systemNotice?.details ?? '',
+    /模型 synthetic-text 不能读取图片。不会自动换成别的模型或执行器。/,
+  );
+  assert.equal(local.length, 1, 'the text model was not run');
 
   const stopped = await f.settled((await ask('local-text', 'pugport-ollama/synthetic-llama:8b')).workflow.id);
   assert.equal(stopped.status, 'blocked');

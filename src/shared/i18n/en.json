@@ -10504,5 +10504,7 @@
   "10 分钟": "10 minutes",
   "{0} · 能看图": "{0} · Reads images",
   "· 能看图": "· Reads images",
-  "这台电脑上的模型服务说它能看图：拖入的图片直接交给它，不离开这台电脑。": "The model server on this computer says this model reads images: pictures you drag in go straight to it and never leave this computer."
+  "这台电脑上的模型服务说它能看图：拖入的图片直接交给它，不离开这台电脑。": "The model server on this computer says this model reads images: pictures you drag in go straight to it and never leave this computer.",
+  "不能读取图片。不会自动换成别的模型或执行器。": "cannot read images. It is not replaced with another model or executor automatically.",
+  "模型 {0} {1}": "Model {0} {1}"
 }

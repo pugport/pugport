@@ -242,6 +242,8 @@ async function statusLimits(
  * The models Ollama or LM Studio say read images. Their model lists carry no such field, so each has its own call;
  * a model the server says nothing about, or a call that fails, stays text-only.
  */
+const visionBudget = { callMs: 1500, totalMs: 6000, concurrent: 8 };
+
 async function serverVision(
   preset: string,
   base: string,
@@ -250,27 +252,35 @@ async function serverVision(
   fetchImpl: typeof fetch,
 ): Promise<string[]> {
   const root = base.replace(/\/v1$/, '');
-  const signal = AbortSignal.timeout(1500);
+  // Each call has its own short budget, so one slow answer costs only itself.
   const read = async (path: string, init: RequestInit = {}) => {
-    const response = await fetchImpl(`${root}${path}`, { headers, signal, redirect: 'error', ...init });
+    const response = await fetchImpl(`${root}${path}`, {
+      headers,
+      signal: AbortSignal.timeout(visionBudget.callMs),
+      redirect: 'error',
+      ...init,
+    });
     return response.ok ? response.json() : undefined;
   };
   try {
     if (preset === 'ollama') {
-      // https://github.com/ollama/ollama/blob/main/docs/api.md#show-model-information
-      const shown = await Promise.all(
-        models.slice(0, 64).map(({ id }) =>
-          read('/api/show', {
+      // https://github.com/ollama/ollama/blob/main/docs/api.md#show-model-information, a few at a time; a model not
+      // asked before the deadline stays text-only until the next probe.
+      const queue = models.slice(0, 64).map(({ id }) => id);
+      const deadline = Date.now() + visionBudget.totalMs;
+      const found: string[] = [];
+      const ask = async () => {
+        for (let id = queue.shift(); id !== undefined && Date.now() < deadline; id = queue.shift()) {
+          const body = await read('/api/show', {
             method: 'POST',
             headers: { ...headers, 'Content-Type': 'application/json' },
             body: JSON.stringify({ model: id }),
-          }).then(
-            (body) => (Array.isArray(body?.capabilities) && body.capabilities.includes('vision') ? id : ''),
-            () => '',
-          ),
-        ),
-      );
-      return shown.filter(Boolean);
+          }).catch(() => undefined);
+          if (Array.isArray(body?.capabilities) && body.capabilities.includes('vision')) found.push(id);
+        }
+      };
+      await Promise.all(Array.from({ length: visionBudget.concurrent }, ask));
+      return found;
     }
     if (preset === 'lmstudio') {
       // https://lmstudio.ai/docs/developer/rest/list, then the older https://lmstudio.ai/docs/developer/rest/endpoints
