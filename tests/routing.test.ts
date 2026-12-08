@@ -6,6 +6,7 @@ import { providerSpecs, type ProviderSpec } from '../src/shared/provider-registr
 import { TASK_JUDGMENT_CONTRACT_VERSION, type TaskJudgment } from '../src/shared/task-judgment.ts';
 import { estimateTaskMinutes, quotaPoolKey, route, RouteUnavailableError } from '../src/server/routing.ts';
 import type { QuotaWindow, RunInput, RuntimeSnapshot, Settings } from '../src/shared/types.ts';
+import { pinnedImageInputUnavailable } from '../src/shared/image-errors.ts';
 
 const timestamp = Date.parse('2026-09-26T12:00:00.000Z');
 const iso = (offset = 0) => new Date(timestamp + offset).toISOString();
@@ -1460,6 +1461,17 @@ const apiCard = (id: string, models: RuntimeSnapshot['models'], imageInput: bool
     models,
     capabilities: { execute: true, resume: true, cancel: true, approvals: false, imageInput },
   });
+
+test('a model picked without a card is refused as a pin when no card offering it reads pictures', () => {
+  const blind = snapshot({
+    capabilities: { execute: true, resume: true, cancel: true, approvals: true, imageInput: false },
+  });
+  const pick: RunInput = { ...input, model: 'gpt-6-sol', allowExecutorFallback: false, attachments: [picture] };
+  assert.throws(
+    () => route(pick, [blind], settings, new Set(), timestamp),
+    (error) => error instanceof RouteUnavailableError && error.message.includes(pinnedImageInputUnavailable),
+  );
+});
 
 test('a plan step that prefers API cards moves to a CLI when no API card reads its picture', () => {
   const deepseek = apiCard(

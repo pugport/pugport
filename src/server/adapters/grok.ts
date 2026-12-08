@@ -260,6 +260,8 @@ export function createGrokAdapter(overrides: Partial<Dependencies> = {}): Adapte
             snapshot.capabilities.imageInput = supported.image || grokKnownImageVersion(snapshot.version);
           } catch (error) {
             if (!(error instanceof Error) || error.message !== 'runtime-timeout') throw error;
+            // A handshake that did not answer keeps what this card's last answered handshake said.
+            if (snapshot.version) snapshot.capabilities.imageInput ||= options?.grokHandshake?.lastPassedImage === true;
           }
         }
         if (snapshot.status === 'ready' && !apiKey) {

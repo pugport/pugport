@@ -329,6 +329,19 @@ test('an executor picked for a waiting task keeps it: a failure there does not m
   assert.equal(f.workspace.searchAnswerSelection(f.conversation.id).allowExecutorFallback, true);
 });
 
+test('a saved search is answered with failover when the last task ran on a card that routing chose', async (t) => {
+  const f = await fixture(t);
+  // A continued automatic task carries the card it ran on, but routing chose it.
+  const sent = await f.workspace.send(f.conversation.id, {
+    ...base,
+    automaticExecutorSelection: true,
+    allowExecutorFallback: true,
+  });
+  await f.workspace.tickQueue();
+  await until(() => f.flow(sent.workflow.id).status === 'completed', 'task finished');
+  assert.equal(f.workspace.searchAnswerSelection(f.conversation.id).allowExecutorFallback, true);
+});
+
 test('resending a message saved before picks were strict keeps the executor it was sent to', async (t) => {
   const f = await fixture(t);
   f.behavior(async () => ({ output: 'Synthetic finished.' }));
@@ -340,4 +353,38 @@ test('resending a message saved before picks were strict keeps the executor it w
   const resent = f.flow(again.workflow.id);
   assert.equal(resent.input.runtimeId, 'selection-grok');
   assert.equal(resent.input.allowExecutorFallback, false);
+});
+
+test('a card picked while an automatic task runs holds from then on: its failure does not move the task', async (t) => {
+  const f = await fixture(t);
+  f.behavior(async (context) => {
+    if (f.calls.length > 1) {
+      if (context.target.provider === 'codex') throw new Error('runtime-network-error');
+      return { output: 'Must not take over.' };
+    }
+    context.emit({ at: new Date().toISOString(), type: 'text', text: 'Observed partial answer.' });
+    return new Promise((resolve) => {
+      context.signal.addEventListener(
+        'abort',
+        () => resolve({ output: 'Observed partial answer.', nativeSessionId: 'old-session' }),
+        { once: true },
+      );
+    });
+  });
+  const automatic = { runtimeId: undefined, provider: undefined, model: undefined, effort: undefined };
+  const sent = await f.workspace.send(f.conversation.id, { ...base, ...automatic, allowExecutorFallback: true });
+  await f.workspace.tickQueue();
+  await until(() => f.calls.length === 1, 'automatic executor started');
+  const picked = { runtimeId: 'selection-codex', provider: 'codex' as const, model: 'gpt-6-sol', effort: 'high' };
+  assert.equal((await f.workspace.selectExecutor(f.conversation.id, picked)).state, 'switching');
+  await until(() => !f.controller.active.size, 'automatic executor stopped');
+  await f.workspace.tickQueue();
+  await until(() => ['completed', 'blocked', 'failed'].includes(f.flow(sent.workflow.id).status), 'task settled');
+  assert.notEqual(f.flow(sent.workflow.id).status, 'completed');
+  const after = f.calls.slice(1);
+  assert.ok(after.length >= 1);
+  assert.ok(
+    after.every((call) => call.target.id === 'selection-codex' && call.route.model === 'gpt-6-sol'),
+    after.map((call) => call.target.id).join(),
+  );
 });

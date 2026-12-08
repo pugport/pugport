@@ -188,6 +188,20 @@ test('adult material, a turned-off setting, a model Cursor lacks or an exhausted
   waits(input(), [grok('grok-native', 'Grok · 本机', 95)]);
 });
 
+test('a card or service the user picked waits for its own quota instead of moving to Cursor', () => {
+  const low = [grok('grok-native', 'Grok · 本机', 95), cursor];
+  for (const pick of [
+    { provider: undefined, runtimeId: 'grok-native' },
+    { provider: 'grok' as const },
+    { provider: undefined, runtimeId: 'grok-native', model: 'grok-4.7' },
+  ])
+    assert.throws(
+      () => run(input({ ...pick, allowExecutorFallback: false }), low),
+      (error) => error instanceof RouteUnavailableError && error.kind === 'quota',
+    );
+  assert.equal(run(input({ provider: undefined, runtimeId: 'grok-native' }), low).runtimeId, 'cursor-native');
+});
+
 test('parameterized Cursor catalogs expose real efforts and retain saved fast and thinking pins', () => {
   const models = [
     { id: 'auto', efforts: [] },
