@@ -72,6 +72,45 @@ test('without a job broker nothing changes: no job, and the caller keeps its own
   }
 });
 
+test('the backend side talks to a broker, and shutdown waits for an idle broker to leave', async (t) => {
+  // A stand-in broker (the real one needs Win32): it accepts every job and records what it was asked.
+  const { mkdtempSync, rmSync, writeFileSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const directory = mkdtempSync(join(tmpdir(), 'job-broker-stand-in-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const standIn = join(directory, 'broker.cjs');
+  writeFileSync(
+    standIn,
+    `process.send({ ready: true });
+     const asked = [];
+     process.on('message', (m) => { asked.push(m.op); if (m.seq) process.send({ seq: m.seq, ok: true }); });
+     process.once('disconnect', () => process.exit(0));`,
+  );
+  const result = await isolated(`
+    import childProcess from 'node:child_process';
+    import { once } from 'node:events';
+    import { syncBuiltinESMExports } from 'node:module';
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+    const fork = childProcess.fork;
+    childProcess.fork = (_entry, _args, options) => fork(${JSON.stringify(standIn)}, [], { ...options, execArgv: [] });
+    syncBuiltinESMExports();
+    const jobs = await import(${url('../src/server/platform/process-jobs.ts')});
+    const { spawn } = await import(${url('../src/server/platform/test-process.ts')});
+    const ready = await jobs.processJobsReady();
+    const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+    jobs.trackProcessJob(child, process.execPath);
+    const stopped = await jobs.stopProcessJob(child);
+    child.kill();
+    await once(child, 'exit');
+    jobs.releaseProcessJob(child);
+    // An idle broker is unreferenced: without holding it here the process would end with this await unsettled.
+    await jobs.closeProcessJobs();
+    process.stdout.write(JSON.stringify({ ready, stopped }));
+  `);
+  assert.deepEqual(result, { ready: true, stopped: true });
+});
+
 // Windows: a real CLI leader and a helper it starts with the leader's standard output and error. The helper keeps
 // running after the leader exits, so only the job can reach it. A fixture exit watcher, not a process id, shows that
 // it ended (tests/helpers/fixture-exit.ts), and taskkill must never run.

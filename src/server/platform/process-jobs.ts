@@ -184,9 +184,17 @@ export function releaseProcessJob(child: ChildProcess): void {
 export async function closeProcessJobs(): Promise<void> {
   const state = await broker;
   if (!state || state.lost) return;
+  // Held until it leaves: an idle broker is unreferenced, and nothing else may keep a shutting-down process alive.
+  hold(state.child, true);
   const exited = new Promise<void>((resolve) => state.child.once('exit', () => resolve()));
   try {
     state.child.disconnect();
   } catch {}
-  await Promise.race([exited, new Promise((resolve) => setTimeout(resolve, 2000).unref())]);
+  let timer: NodeJS.Timeout | undefined;
+  await Promise.race([exited, new Promise((resolve) => (timer = setTimeout(resolve, 2000)))]);
+  clearTimeout(timer);
+  if (!state.lost)
+    try {
+      state.child.kill();
+    } catch {}
 }
