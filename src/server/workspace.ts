@@ -400,13 +400,17 @@ export function parseReviewVerdict(text: string):
  * before picks were strict carry `allowExecutorFallback: true`; their own selection still says what was picked.
  * A card that routing chose stays automatic: a resumed session's card, or the card a lead chose for its part.
  */
-export function userPicked(workflow: Pick<Workflow, 'input' | 'ownSelection' | 'replyRouting'>): boolean {
+export function userPicked(
+  workflow: Pick<Workflow, 'input' | 'ownSelection' | 'replyRouting' | 'delegation'>,
+): boolean {
   const { input } = workflow;
   if (input.hybridRoute || input.runtimeIdFromMode || workflow.replyRouting === 'auto') return false;
   if (!(input.runtimeId || input.provider || input.model)) return false;
   if (input.allowExecutorFallback === false) return true;
-  if (input.automaticExecutorSelection === true) return false;
   const own = workflow.ownSelection;
+  // A model picked alone left card selection automatic; a card on an automatic task was routing's choice.
+  if (input.automaticExecutorSelection === true && (workflow.delegation || own?.runtimeId || own?.provider))
+    return false;
   return !isExternalPermissionOrigin(input.permissionOrigin) && !!(own?.runtimeId || own?.provider || own?.model);
 }
 /** A selection made while the task runs replaces its route: a pick holds like one made in the composer. */
@@ -7789,6 +7793,8 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
       previousRun?.route.model.startsWith('magpie/') ||
       this.controller.targets.some((target) => target.id === previousRuntimeId && target.gateway === 'magpie');
     if (retiredGateway && !overrides.runtimeId && !overrides.provider) throw new Error(removedMagpieMessage);
+    // A review retry of an automatic task names the card it raises; that is the host's choice, not the user's.
+    const hostRouted = !!options.automatic && automaticallyRouted(old) && !userPicked(old);
     // Choosing a replacement executor starts a fresh route. Do not carry the retired gateway's
     // provider, model, effort or API-only constraint into the newly selected CLI/API executor.
     const selection: Partial<MessageInput> = retiredGateway
@@ -7839,9 +7845,10 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
                     : ('read-only' as const),
               }
             : {}),
-        automaticExecutorSelection: ['runtimeId', 'provider'].some((key) => Object.hasOwn(overrides, key))
-          ? !(overrides.runtimeId || overrides.provider)
-          : old.input.automaticExecutorSelection,
+        automaticExecutorSelection:
+          !hostRouted && ['runtimeId', 'provider'].some((key) => Object.hasOwn(overrides, key))
+            ? !(overrides.runtimeId || overrides.provider)
+            : old.input.automaticExecutorSelection,
         permissionReauthorized: false,
         explicitWrite,
         intentText: explicitWrite
@@ -7865,11 +7872,12 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
         continuation: request,
         resumePlan: continuedPlan,
         // Reusing a native session is internal routing, not a new manual selection by the user.
-        replyRouting: ['runtimeId', 'provider', 'model'].some((key) => Object.hasOwn(overrides, key))
-          ? undefined
-          : automaticallyRouted(old)
-            ? 'auto'
-            : 'manual',
+        replyRouting:
+          !hostRouted && ['runtimeId', 'provider', 'model'].some((key) => Object.hasOwn(overrides, key))
+            ? undefined
+            : automaticallyRouted(old)
+              ? 'auto'
+              : 'manual',
       },
     );
     if (!options.automatic) this.answerUserQuestions(old.conversationId, created.message.id);

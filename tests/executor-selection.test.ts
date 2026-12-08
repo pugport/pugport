@@ -353,6 +353,20 @@ test('resending a message saved before picks were strict keeps the executor it w
   const resent = f.flow(again.workflow.id);
   assert.equal(resent.input.runtimeId, 'selection-grok');
   assert.equal(resent.input.allowExecutorFallback, false);
+  await f.workspace.tickQueue();
+  await until(() => f.flow(again.workflow.id).status === 'completed', 'resend finished');
+  // A model picked on its own, without a card, was a pick as well.
+  const modelOnly = await f.workspace.send(f.conversation.id, {
+    ...base,
+    runtimeId: undefined,
+    provider: undefined,
+    allowExecutorFallback: true,
+  });
+  await f.workspace.tickQueue();
+  await until(() => f.flow(modelOnly.workflow.id).status === 'completed', 'model-only send finished');
+  const repeated = f.flow((await f.workspace.resendMessage(f.conversation.id, modelOnly.message.id)).workflow.id);
+  assert.equal(repeated.input.model, 'grok-4');
+  assert.equal(repeated.input.allowExecutorFallback, false);
 });
 
 test('a card picked while an automatic task runs holds from then on: its failure does not move the task', async (t) => {

@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { basename, join, resolve, sep } from 'node:path';
 import { Controller } from '../src/server/controller.ts';
 import { desktopPermissionChange } from '../src/server/permission-change.ts';
-import { Workspace, parseReviewVerdict } from '../src/server/workspace.ts';
+import { Workspace, parseReviewVerdict, userPicked } from '../src/server/workspace.ts';
 import { codexAdapter } from '../src/server/adapters/codex.ts';
 import { claudeAdapter } from '../src/server/adapters/claude.ts';
 import type { ExecuteContext, MessageInput, RuntimeSnapshot, RuntimeTarget, Workflow } from '../src/shared/types.ts';
@@ -316,6 +316,34 @@ test('a stronger verdict keeps the executor, model and effort the user picked', 
       ['test-model', 'medium'],
     ],
   );
+});
+
+test('two stronger verdicts on an automatic task keep raising the effort, and the retries stay automatic', async (t) => {
+  const f = fixture(t, [verdict('stronger', 'Wrong approach'), verdict('stronger', 'Still wrong'), verdict('pass')]);
+  const levels = ['low', 'medium', 'high', 'xhigh'];
+  f.controller.snapshots = f.controller.snapshots.map((snapshot) =>
+    snapshot.provider === 'codex'
+      ? { ...snapshot, models: [{ id: 'test-model', label: 'Test model', efforts: levels }] }
+      : snapshot,
+  );
+  const [first, second, third] = tasks(await start(f));
+  assert.deepEqual(
+    [first!.review?.verdict, second!.review?.verdict, third!.review?.status],
+    ['stronger', 'stronger', 'passed'],
+  );
+  const efforts = f.calls
+    .filter(
+      (ctx) => ctx.target.provider === 'codex' && ctx.input.stepId && ctx.input.permissionMode === 'workspace-write',
+    )
+    .map((ctx) => levels.indexOf(ctx.route.effort!));
+  assert.equal(efforts.length, 3);
+  assert.deepEqual(efforts, [efforts[0]!, efforts[0]! + 1, efforts[0]! + 2]);
+  for (const retry of [second!, third!]) {
+    assert.equal(retry.replyRouting, 'auto');
+    assert.equal(retry.input.automaticExecutorSelection, true);
+    assert.notEqual(retry.input.allowExecutorFallback, false);
+    assert.equal(userPicked(retry), false);
+  }
 });
 
 test('a stronger verdict still raises the effort on a card that routing chose, not the user', async (t) => {
