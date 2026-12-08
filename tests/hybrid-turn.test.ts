@@ -400,14 +400,16 @@ test('short names the local model recognised are masked in everything the cloud 
   const names = ['Amy', 'Bob Lee', 'Tom', 'Li', 'Wu', '张伟'];
   const f = fixture(t, 'darwin', { names });
   const { conversation, prompts } = await hybridChat(t, f);
-  const content = 'Email Amy and Bob Lee about the layoff of Tom; also ask Li, Wu and 张伟. Tomorrow, on Linux.';
+  const content =
+    'Email Amy and Bob Lee about the layoff of Tom; also ask Li, Wu and 张伟. Tomorrow, on Linux. Logs: Amy_test, user_Li.';
   const flow = await f.settled((await f.workspace.send(conversation.id, { ...message, content })).workflow.id);
   assert.equal(flow.status, 'completed', done(flow));
   const [sent] = prompts;
   assert.ok(sent, 'the cloud side ran');
   for (const name of names)
-    assert.ok(!new RegExp(`(?<![A-Za-z])${name}(?![A-Za-z])`).test(sent), `${name} reached the cloud`);
+    assert.ok(!new RegExp(`(?<![A-Za-z0-9_])${name}(?![A-Za-z0-9_])`).test(sent), `${name} reached the cloud`);
   assert.match(sent, /Tomorrow, on Linux\./, 'whole words only: "Tom" in "Tomorrow" and "Li" in "Linux" stay');
+  assert.match(sent, /Logs: Amy_test, user_Li\./, '"_" joins a word: identifiers are not names');
   assert.equal(
     f.controller.hybridSession({ conversationId: conversation.id }).vault.unmask(sent).includes(content),
     true,
@@ -618,14 +620,24 @@ test('after a switch to Hybrid, a task from another mode takes no more words and
   actions.setWorkMode(conversation.id, 'hybrid');
   await assert.rejects(f.workspace.send(conversation.id, message, failed.id), /已切到混合模式/);
 
-  // A Normal task too: what it carried over was never read by the local model.
+  // A Normal task too: what it carried over was never read by the local model. Pinned, so it fails rather than
+  // moving to another card, and is what a typed "继续" would pick up.
   actions.setWorkMode(conversation.id, null);
   const plain = await f.settled(
-    (await f.workspace.send(conversation.id, { ...message, runtimeId: 'other' })).workflow.id,
+    (await f.workspace.send(conversation.id, { ...message, runtimeId: 'other', allowExecutorFallback: false })).workflow
+      .id,
   );
   assert.equal(plain.input.workMode, undefined);
+  assert.ok(['failed', 'blocked', 'interrupted'].includes(plain.status), plain.status);
   actions.setWorkMode(conversation.id, 'hybrid');
   await assert.rejects(f.workspace.send(conversation.id, message, plain.id), /已切到混合模式/);
+  // Typing "继续" there starts a new Hybrid task instead of an error.
+  const typedContinue = await f.workspace.send(conversation.id, { ...message, content: '继续' });
+  assert.notEqual(typedContinue.workflow.id, plain.id);
+  const resumed = await f.settled(typedContinue.workflow.id);
+  assert.equal(resumed.status, 'completed', done(resumed));
+  assert.equal(resumed.input.workMode, 'hybrid');
+  assert.equal(resumed.parentWorkflowId, undefined, 'a task of its own, not a continuation of the Normal one');
 });
 
 test('sub-task reports collected after the cloud side ends its turn are read by the local model first', async (t) => {

@@ -616,7 +616,8 @@ function chunks(text: string, size: number): TextSpan[] {
   return parts;
 }
 
-const alnum = /[A-Za-z0-9]/;
+/** A word character for whole-word matching: "_" counts, so "Amy_test" and "user_li" hold no name "Amy" or "li". */
+const alnum = /[A-Za-z0-9_]/;
 
 function occurrences(text: string, needle: string): TextSpan[] {
   const found: TextSpan[] = [];

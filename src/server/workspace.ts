@@ -7620,6 +7620,8 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
         !(previous.status === 'cancelled' && previous.stopped))
     )
       return undefined;
+    // A Hybrid chat does not continue a task begun in another mode (see sendNow): "继续" there is a new Hybrid task.
+    if (conversation.workMode === 'hybrid' && previous.input.workMode !== 'hybrid') return undefined;
     return previous;
   }
   async rerunWithApproval(id: string, uiLocale?: Locale) {
