@@ -4,6 +4,10 @@ export type RoutineSchedule =
   | { type: 'daily' | 'weekdays'; time: string }
   | { type: 'weekly'; time: string; weekday: number }
   | { type: 'interval'; hours: number };
+/** A run more than this many hours past its time is skipped, not caught up, unless the routine sets its own limit. */
+export const DEFAULT_ROUTINE_LATE_HOURS = 6;
+/** A run that nobody approves or that waits for the machine is cancelled after this long, or when the next run is due. */
+export const ROUTINE_WAIT_HOURS = 12;
 export type RoutineInput = {
   name: string;
   prompt: string;
@@ -13,13 +17,18 @@ export type RoutineInput = {
   executor?: string;
   model?: string;
   effort?: string;
+  /** Hours late after which a missed run is skipped; absent = DEFAULT_ROUTINE_LATE_HOURS. */
+  lateLimitHours?: number;
 };
 export type RoutineRun = {
   at: string;
   workflowId: string;
   conversationId?: string;
-  status: Workflow['status'] | 'starting';
+  status: Workflow['status'] | 'starting' | 'skipped';
   reason?: string;
+  /** The executor and model that actually ran, which failover may have changed from the routine's own. */
+  executor?: string;
+  model?: string;
 };
 export type Routine = RoutineInput & {
   id: string;
@@ -30,5 +39,7 @@ export type Routine = RoutineInput & {
   lastConversationId?: string;
   lastConversationDate?: string;
   nextRunAt: string;
+  /** The time zone nextRunAt was computed in; a calendar time is recomputed when the zone changes. */
+  timeZone?: string;
   history: RoutineRun[];
 };

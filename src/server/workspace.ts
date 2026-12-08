@@ -404,7 +404,8 @@ export function userPicked(
   workflow: Pick<Workflow, 'input' | 'ownSelection' | 'replyRouting' | 'delegation'>,
 ): boolean {
   const { input } = workflow;
-  if (input.hybridRoute || input.runtimeIdFromMode || workflow.replyRouting === 'auto') return false;
+  // A routine's executor is set in the routine, not picked for this task: like the run itself, it may fail over.
+  if (input.hybridRoute || input.runtimeIdFromMode || input.routineId || workflow.replyRouting === 'auto') return false;
   if (!(input.runtimeId || input.provider || input.model)) return false;
   if (input.allowExecutorFallback === false) return true;
   const own = workflow.ownSelection;
@@ -3361,6 +3362,7 @@ ${report.text}`,
       provider: previous?.provider,
       model: previous?.model,
       effort: previous?.effort,
+      routineId: previous?.routineId,
       agentPresetId: previous?.agentPresetId,
       review: previous?.review,
       planFirst: workflow?.planReview === 'approved' ? undefined : previous?.planFirst,
@@ -7855,6 +7857,10 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
         ...selection,
         ...overrides,
         ...(overrides.runtimeId || overrides.provider ? { runtimeIdFromMode: undefined } : {}),
+        // An executor or model the user picks on Continue is theirs, no longer the routine's preference.
+        ...(!hostRouted && (overrides.runtimeId || overrides.provider || overrides.model)
+          ? { routineId: undefined }
+          : {}),
         ...(reauthorized
           ? { permissionMode: 'workspace-write' as const }
           : old.input.permissionMode === 'read-only'

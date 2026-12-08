@@ -5,6 +5,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { Store } from '../src/server/store.ts';
 import { WorkspaceStore } from '../src/server/workspace-store.ts';
 import { ScheduledTasks, nextRunAt, routineSchema } from '../src/server/scheduled-tasks.ts';
+import { userPicked } from '../src/server/workspace.ts';
 import type { Routine, RoutineInput } from '../src/shared/scheduled-tasks.ts';
 import type { Conversation, MessageInput, Project, Workflow } from '../src/shared/types.ts';
 import type { Workspace } from '../src/server/workspace.ts';
@@ -12,12 +13,16 @@ import { fixture as realFixture } from './helpers/session-workspace.ts';
 import express from 'express';
 import { scheduledTaskRoutes } from '../src/server/scheduled-task-routes.ts';
 import { listenForFetch } from './helpers/fetch-port.ts';
+import { Inbox } from '../src/server/inbox.ts';
+import type { RunRecord } from '../src/shared/types.ts';
 
 const input: RoutineInput = {
   name: 'Daily review',
   prompt: 'Summarize the synthetic project.',
   schedule: { type: 'daily', time: '09:00' },
   permissionMode: 'read-only',
+  // Tests about other behaviour may be weeks late; the late limit has its own tests.
+  lateLimitHours: 168,
 };
 // Synthetic project folders that are absolute on the machine running the test.
 const source = process.platform === 'win32' ? 'C:/source' : '/source';
@@ -37,9 +42,15 @@ function fixture(t: TestContext) {
     return value;
   };
   const durableStore = Object.assign(Object.create(Store.prototype) as Store, { db });
+  const inbox = new Inbox(
+    db,
+    () => {},
+    () => now.getTime(),
+  );
+  const runs = new Map<string, RunRecord>();
   const workspace = {
     store,
-    controller: { store: durableStore },
+    controller: { store: durableStore, inbox, run: (id: string) => runs.get(id) },
     createProject: async (path: string) => {
       projects.push(path);
       const project = { id: 'project', path } as Project;
@@ -82,6 +93,8 @@ function fixture(t: TestContext) {
   return {
     tasks,
     workspace,
+    inbox,
+    runs,
     sent,
     projects,
     conversations,
@@ -242,13 +255,13 @@ test('queued, running and awaiting-confirmation instances never overlap; history
   await f.tasks.runNow(routine.id);
   for (const status of ['queued', 'running', 'waiting-resource', 'waiting-confirmation', 'waiting-approval'] as const) {
     f.finish('workflow-1', status);
-    f.time('2026-03-01T20:00Z');
     await f.tasks.tick();
     await assert.rejects(f.tasks.runNow(routine.id), /上一次运行还没结束/);
     assert.equal(f.sent.length, 1);
     assert.equal(f.tasks.get(routine.id).history[0].status, status);
   }
   f.finish('workflow-1');
+  f.time('2026-03-01T20:00Z');
   await f.tasks.tick();
   assert.equal(f.sent.length, 2);
   await f.tasks.tick();
@@ -621,4 +634,467 @@ test('scheduled and manual routine runs skip route confirmation while ordinary s
   assert.equal(scheduled.machineLoadChoice, 'wait');
   const normal = await workspace.send(scheduled.conversationId, { ...scheduled.input, queue: true });
   assert.equal(normal.workflow.requiresConfirmation, true);
+});
+
+/** A local wall time, so the tests mean the same in every time zone. */
+const local = (...parts: [number, number, number, number, number?]) => new Date(...parts).toISOString();
+/** The default late limit, which the shared input above lifts for unrelated tests. */
+const onTime: RoutineInput = { ...input, lateLimitHours: undefined };
+
+test('a run that nobody approves is cancelled when the next run is due, with history and inbox notices', async (t) => {
+  const f = fixture(t);
+  f.time(local(2026, 0, 5, 12));
+  const routine = f.tasks.create(onTime);
+  f.tasks.setEnabled(routine.id, true);
+  f.time(local(2026, 0, 6, 9, 5));
+  await f.tasks.tick();
+  assert.equal(f.sent.length, 1);
+  f.finish('workflow-1', 'waiting-approval');
+  await f.tasks.tick();
+  const waiting = f.inbox.list().find((notice) => notice.key === `${routine.id}:waiting`);
+  assert.equal(waiting?.kind, 'routine');
+  assert.equal(waiting?.severity, 'action');
+  assert.equal(waiting?.title, '定时任务「Daily review」在等你批准');
+  assert.deepEqual(waiting?.action, { kind: 'open-routines' });
+  // An executor sweep does not mistake a routine's notice for a removed executor's.
+  f.inbox.reconcile([], []);
+  assert.ok(f.inbox.list().some((notice) => notice.key === `${routine.id}:waiting`));
+
+  f.time(local(2026, 0, 7, 9, 1));
+  await f.tasks.tick();
+  const [first, second] = f.tasks.get(routine.id).history;
+  assert.equal(first.status, 'cancelled');
+  assert.equal(first.reason, '一直没人批准，已取消；下次按时运行。');
+  assert.equal(f.workspace.store.get<Workflow>('workflow', 'workflow-1')?.status, 'cancelled');
+  assert.equal(second.workflowId, 'workflow-2');
+  assert.equal(f.sent.length, 2);
+  const notices = f.inbox.list();
+  assert.equal(
+    notices.some((notice) => notice.key === `${routine.id}:waiting`),
+    false,
+  );
+  const outcome = notices.find((notice) => notice.key === routine.id);
+  assert.equal(outcome?.title, '定时任务「Daily review」等得太久，已取消');
+  assert.equal(outcome?.body, '一直没人批准，已取消；下次按时运行。');
+});
+
+test('a run still waiting for the machine is cancelled after the wait limit, before the next run is due', async (t) => {
+  const f = fixture(t);
+  f.time(local(2026, 0, 5, 12));
+  const routine = f.tasks.create({ ...onTime, schedule: { type: 'weekly', weekday: 1, time: '09:00' } });
+  await f.tasks.runNow(routine.id);
+  f.finish('workflow-1', 'waiting-resource');
+  f.time(local(2026, 0, 5, 23, 59));
+  await f.tasks.tick();
+  assert.equal(f.tasks.get(routine.id).history[0].status, 'waiting-resource');
+  assert.equal(f.inbox.list().length, 0);
+  f.time(local(2026, 0, 6, 0, 0));
+  await f.tasks.tick();
+  const [run] = f.tasks.get(routine.id).history;
+  assert.equal(run.status, 'cancelled');
+  assert.equal(run.reason, '一直等不到空闲的资源，已取消；下次按时运行。');
+  assert.equal(f.workspace.store.get<Workflow>('workflow', 'workflow-1')?.status, 'cancelled');
+  assert.equal(f.sent.length, 1);
+});
+
+test('a due time while the last run still works is skipped once in history and in the inbox', async (t) => {
+  const f = fixture(t);
+  f.time(local(2026, 0, 5, 12));
+  const routine = f.tasks.create({ ...onTime, schedule: { type: 'interval', hours: 1 } });
+  f.tasks.setEnabled(routine.id, true);
+  f.time(local(2026, 0, 5, 13, 1));
+  await f.tasks.tick();
+  f.finish('workflow-1', 'running');
+  for (const hour of [14, 15]) {
+    f.time(local(2026, 0, 5, hour, 1));
+    await f.tasks.tick();
+  }
+  assert.equal(f.sent.length, 1);
+  let history = f.tasks.get(routine.id).history;
+  assert.deepEqual(
+    history.map((run) => run.status),
+    ['running', 'skipped'],
+  );
+  assert.equal(history[1].at, local(2026, 0, 5, 15));
+  assert.equal(history[1].reason, '上一次运行还没结束，这次跳过。');
+  const skipped = f.inbox.list().find((notice) => notice.key === `${routine.id}:skipped`);
+  assert.equal(skipped?.title, '定时任务「Daily review」跳过了一次运行');
+  assert.equal(skipped?.count, 2);
+  // The skipped time never became the current run: the running one still finishes and clears the notice.
+  f.finish('workflow-1');
+  f.time(local(2026, 0, 5, 15, 2));
+  await f.tasks.tick();
+  history = f.tasks.get(routine.id).history;
+  assert.equal(history[0].status, 'completed');
+  assert.equal(
+    f.inbox.list().some((notice) => notice.key === `${routine.id}:skipped`),
+    false,
+  );
+  f.time(local(2026, 0, 5, 16, 1));
+  await f.tasks.tick();
+  assert.equal(f.sent.length, 2);
+});
+
+test('a missed time more than the late limit behind is skipped; the latest missed time within it still runs', async (t) => {
+  const f = fixture(t);
+  const schedule = { type: 'daily', time: '03:00' } as const;
+  f.time(local(2026, 0, 5, 12));
+  const routine = f.tasks.create({ ...onTime, schedule });
+  f.tasks.setEnabled(routine.id, true);
+  // The app opens at 2 p.m.: the 03:00 run is eleven hours late.
+  f.time(local(2026, 0, 6, 14));
+  await f.tasks.tick();
+  assert.equal(f.sent.length, 0);
+  let current = f.tasks.get(routine.id);
+  assert.equal(current.history[0].status, 'skipped');
+  assert.equal(current.history[0].at, local(2026, 0, 6, 3));
+  assert.equal(current.history[0].reason, '应用没在运行或电脑在睡眠，这次晚了超过 6 小时，已跳过；下次按时运行。');
+  assert.equal(current.nextRunAt, local(2026, 0, 7, 3));
+  assert.equal(f.inbox.list()[0].title, '定时任务「Daily review」跳过了一次运行');
+  // Closed over several days, opened at 05:00: today's 03:00 is two hours late and runs, once.
+  f.time(local(2026, 0, 12, 5));
+  await f.tasks.tick();
+  assert.equal(f.sent.length, 1);
+  current = f.tasks.get(routine.id);
+  assert.equal(current.nextRunAt, local(2026, 0, 13, 3));
+  // A routine's own limit.
+  f.finish('workflow-1');
+  f.tasks.update(routine.id, { ...onTime, schedule, lateLimitHours: 12 });
+  f.time(local(2026, 0, 13, 14));
+  await f.tasks.tick();
+  assert.equal(f.sent.length, 2);
+  assert.equal(routineSchema.safeParse({ ...input, lateLimitHours: 0 }).success, false);
+  assert.equal(routineSchema.safeParse({ ...input, lateLimitHours: 169 }).success, false);
+});
+
+test('failed, blocked and interrupted runs reach the inbox; a later completed run clears it', async (t) => {
+  const f = fixture(t);
+  const blocked = f.tasks.create({ ...input, name: 'Blocked routine' });
+  const first = await f.tasks.runNow(blocked.id);
+  const id = first.history[0].workflowId;
+  const workflow = f.workspace.store.get<Workflow>('workflow', id)!;
+  f.workspace.store.save('workflow', id, workflow.conversationId, {
+    ...workflow,
+    status: 'blocked',
+    error: 'Synthetic blocker.',
+  });
+  f.tasks.list();
+  let notice = f.inbox.list().find((item) => item.key === blocked.id);
+  assert.equal(notice?.title, '定时任务「Blocked routine」受阻');
+  assert.equal(notice?.body, 'Synthetic blocker.');
+  assert.equal(notice?.severity, 'warning');
+  const next = await f.tasks.runNow(blocked.id);
+  f.finish(next.history[1].workflowId);
+  f.tasks.list();
+  assert.equal(
+    f.inbox.list().some((item) => item.key === blocked.id),
+    false,
+  );
+
+  // A routine whose project was removed fails every time; now it says so.
+  const removed = f.tasks.create({ ...input, name: 'Removed project', projectPath: source });
+  f.finish((await f.tasks.runNow(removed.id)).history[0].workflowId);
+  const projectId = f.tasks.get(removed.id).projectId!;
+  f.workspace.store.db.prepare("DELETE FROM workspace_records WHERE kind='project' AND id=?").run(projectId);
+  await f.tasks.runNow(removed.id);
+  notice = f.inbox.list().find((item) => item.key === removed.id);
+  assert.equal(notice?.title, '定时任务「Removed project」运行失败');
+  assert.match(notice?.body ?? '', /重新选择项目/);
+  f.tasks.remove(removed.id);
+  assert.equal(
+    f.inbox.list().some((item) => item.key === removed.id),
+    false,
+  );
+
+  // Deleted while its launch was still under way, then the launch failed: no notice for a routine that is gone.
+  const deleted = f.tasks.create({ ...input, name: 'Deleted routine', projectPath: otherSource });
+  let reject!: (error: Error) => void;
+  f.workspace.createProject = () => new Promise<Project>((_resolve, fail) => (reject = fail));
+  const launch = f.tasks.runNow(deleted.id);
+  f.tasks.remove(deleted.id);
+  reject(new Error('Synthetic folder error.'));
+  await launch;
+  assert.equal(
+    f.inbox.list().some((item) => item.key.startsWith(deleted.id)),
+    false,
+  );
+});
+
+test('a restart during a run, or during dispatch, is reported once and never replayed', async (t) => {
+  const f = fixture(t);
+  const running = f.tasks.create({ ...input, name: 'Interrupted routine' });
+  const id = (await f.tasks.runNow(running.id)).history[0].workflowId;
+  const workflow = f.workspace.store.get<Workflow>('workflow', id)!;
+  // What WorkspaceStore recovery writes on the next start.
+  f.workspace.store.save('workflow', id, workflow.conversationId, {
+    ...workflow,
+    status: 'interrupted',
+    error: '应用重启，工作流已暂停；继续会先检查已有结果，不自动重放。',
+  });
+  const dispatching = f.tasks.create({ ...input, name: 'Dispatching routine' });
+  f.workspace.store.save('routine', dispatching.id, dispatching.id, {
+    ...f.tasks.get(dispatching.id),
+    history: [{ at: '2026-01-05T12:00:00.000Z', workflowId: '', status: 'starting' }],
+  });
+  const restarted = f.restart();
+  await restarted.tick();
+  await restarted.tick();
+  assert.equal(restarted.get(running.id).history[0].status, 'interrupted');
+  assert.equal(restarted.get(dispatching.id).history[0].status, 'interrupted');
+  const notice = f.inbox.list().find((item) => item.key === running.id);
+  assert.equal(notice?.title, '定时任务「Interrupted routine」的运行被中断');
+  assert.equal(
+    notice?.body,
+    '应用重启，工作流已暂停；继续会先检查已有结果，不自动重放。\n\n这次不会自动重跑。可以打开对话接着做，或在定时任务页点「立即运行」。',
+  );
+  assert.equal(notice?.count, 1);
+  assert.ok(f.inbox.list().some((item) => item.key === dispatching.id));
+  assert.equal(f.sent.length, 1);
+  await restarted.close();
+});
+
+test('a digest delivery that never returns does not hold up due routines', async (t) => {
+  const f = fixture(t);
+  const routine = f.tasks.create(input);
+  f.tasks.setEnabled(routine.id, true);
+  f.tasks.backgroundTick = () => new Promise<void>(() => {});
+  f.time('2026-03-01T20:00Z');
+  void f.tasks.tick();
+  for (let i = 0; i < 200 && !f.sent.length; i++) await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(f.sent.length, 1);
+});
+
+test('history records the executor and model that actually ran', async (t) => {
+  const f = fixture(t);
+  const routine = f.tasks.create({ ...input, executor: 'claude', model: 'synthetic-model' });
+  const id = (await f.tasks.runNow(routine.id)).history[0].workflowId;
+  const workflow = f.workspace.store.get<Workflow>('workflow', id)!;
+  f.runs.set('run-1', {
+    id: 'run-1',
+    stepId: 'step',
+    route: { runtimeId: 'codex', model: 'other-model' },
+  } as RunRecord);
+  f.runs.set('run-2', { id: 'run-2', route: { runtimeId: 'judge', model: 'judge-model' } } as RunRecord);
+  f.workspace.store.save('workflow', id, workflow.conversationId, {
+    ...workflow,
+    status: 'completed',
+    runIds: ['run-1', 'run-2'],
+  });
+  const [run] = f.tasks.get(routine.id).history;
+  assert.deepEqual([run.status, run.executor, run.model], ['completed', 'codex', 'other-model']);
+});
+
+test('a routine executor is a preference that may fail over everywhere; a composer pick stays strict', async (t) => {
+  const { workspace, directory } = realFixture(t);
+  const tasks = new ScheduledTasks(workspace, () => new Date('2026-01-05T12:00Z'));
+  t.after(() => tasks.close());
+  const routine = tasks.create({ ...input, projectPath: directory, executor: 'mock' });
+  const run = await tasks.runNow(routine.id);
+  const workflow = workspace.store.get<Workflow>('workflow', run.history[0].workflowId)!;
+  assert.equal(workflow.input.routineId, routine.id);
+  assert.notEqual(workflow.input.allowExecutorFallback, false);
+  assert.equal(userPicked(workflow), false);
+  const picked = await workspace.send(workflow.conversationId, {
+    content: 'Synthetic follow-up.',
+    mode: 'chat',
+    permissionMode: 'read-only',
+    executionPolicy: 'cli-first',
+    runtimeId: 'mock',
+    queue: true,
+  });
+  assert.equal(userPicked(picked.workflow), true);
+});
+
+test('a same-day conversation switched to another mode is not reused', async (t) => {
+  const f = fixture(t);
+  const routine = f.tasks.create(input);
+  f.finish((await f.tasks.runNow(routine.id)).history[0].workflowId);
+  const [first] = f.conversations;
+  f.workspace.store.save('conversation', first.id, first.projectId, { ...first, workMode: 'hybrid' });
+  const second = await f.tasks.runNow(routine.id);
+  assert.equal(f.conversations.length, 2);
+  assert.equal(second.history[1].conversationId, f.conversations[1].id);
+  assert.equal(f.conversations[1].title, first.title);
+});
+
+test('stopping a routine ends its current run, started or not, over HTTP too', async (t) => {
+  const f = fixture(t);
+  const routine = f.tasks.create(input);
+  f.tasks.setEnabled(routine.id, true);
+  await f.tasks.runNow(routine.id);
+  f.finish('workflow-1', 'running');
+  const cancel = t.mock.method(f.workspace, 'cancel');
+  const app = express();
+  app.use(express.json());
+  scheduledTaskRoutes(app, f.tasks);
+  const server = await listenForFetch(app);
+  t.after(
+    () =>
+      new Promise<void>((done) => {
+        server.close(() => done());
+        server.closeAllConnections();
+      }),
+  );
+  const { port } = server.address() as { port: number };
+  const response = await fetch(`http://127.0.0.1:${port}/api/scheduled-tasks/${routine.id}/stop`, { method: 'POST' });
+  assert.equal(response.status, 200);
+  assert.equal(((await response.json()) as Routine).history[0].status, 'cancelled');
+  assert.deepEqual(
+    cancel.mock.calls.map((call) => call.arguments[0]),
+    ['workflow-1'],
+  );
+  // Nothing left to stop; the schedule stays on.
+  const after = f.tasks.stop(routine.id);
+  assert.equal(cancel.mock.calls.length, 1);
+  assert.equal(after.enabled, true);
+});
+
+test('a calendar time follows a time zone change; an interval keeps elapsed hours', async (t) => {
+  const previous = process.env.TZ;
+  process.env.TZ = 'America/New_York';
+  t.after(() => {
+    if (previous === undefined) delete process.env.TZ;
+    else process.env.TZ = previous;
+  });
+  const f = fixture(t);
+  f.time('2026-01-05T12:00Z');
+  const daily = f.tasks.create(input);
+  const interval = f.tasks.create({ ...input, schedule: { type: 'interval', hours: 4 } });
+  assert.equal(daily.nextRunAt, '2026-01-05T14:00:00.000Z');
+  assert.equal(daily.timeZone, 'America/New_York');
+  process.env.TZ = 'Asia/Tokyo';
+  await f.tasks.tick();
+  const moved = f.tasks.get(daily.id);
+  assert.equal(moved.nextRunAt, '2026-01-06T00:00:00.000Z');
+  assert.equal(moved.timeZone, 'Asia/Tokyo');
+  assert.equal(f.tasks.get(interval.id).nextRunAt, '2026-01-05T16:00:00.000Z');
+  assert.equal(f.sent.length, 0);
+});
+
+test('a run interrupted by a restart and then late keeps both notices', async (t) => {
+  const f = fixture(t);
+  f.time(local(2026, 0, 5, 12));
+  const routine = f.tasks.create(onTime);
+  f.tasks.setEnabled(routine.id, true);
+  f.time(local(2026, 0, 6, 9, 1));
+  await f.tasks.tick();
+  const workflow = f.workspace.store.get<Workflow>('workflow', 'workflow-1')!;
+  f.workspace.store.save('workflow', workflow.id, workflow.conversationId, { ...workflow, status: 'interrupted' });
+  // Reopened the next afternoon: the 09:00 time is eight hours late.
+  f.time(local(2026, 0, 7, 17));
+  await f.restart().tick();
+  assert.deepEqual(
+    f.tasks.get(routine.id).history.map((run) => run.status),
+    ['interrupted', 'skipped'],
+  );
+  assert.deepEqual(
+    f.inbox
+      .list()
+      .map((notice) => notice.title)
+      .sort(),
+    ['定时任务「Daily review」的运行被中断', '定时任务「Daily review」跳过了一次运行'],
+  );
+});
+
+test('stop during dispatch cancels the run even when it has already started', async (t) => {
+  const f = fixture(t);
+  const routine = f.tasks.create(input);
+  const send = f.workspace.send;
+  let release: (() => void) | undefined;
+  f.workspace.send = async (...args: Parameters<typeof send>) => {
+    await new Promise<void>((resolve) => (release = resolve));
+    const sent = await send(...args);
+    const started = { ...sent.workflow, status: 'running' as const };
+    f.workspace.store.save('workflow', started.id, started.conversationId, started);
+    return { ...sent, workflow: started };
+  };
+  const cancel = t.mock.method(f.workspace, 'cancel');
+  const launch = f.tasks.runNow(routine.id);
+  for (let i = 0; i < 50 && !release; i++) await new Promise((resolve) => setImmediate(resolve));
+  f.tasks.stop(routine.id);
+  release!();
+  release = undefined;
+  const [run] = (await launch).history;
+  assert.equal(run.status, 'cancelled');
+  assert.deepEqual(
+    cancel.mock.calls.map((call) => call.arguments[0]),
+    ['workflow-1'],
+  );
+  // Pausing during dispatch still lets a started run finish.
+  const paused = f.tasks.create(input);
+  f.tasks.setEnabled(paused.id, true);
+  const second = f.tasks.runNow(paused.id);
+  for (let i = 0; i < 50 && !release; i++) await new Promise((resolve) => setImmediate(resolve));
+  f.tasks.setEnabled(paused.id, false);
+  release!();
+  assert.equal((await second).history[0].status, 'running');
+  assert.equal(cancel.mock.calls.length, 1);
+});
+
+test('a waiting run that cannot be cancelled keeps its approval notice; the due time is skipped', async (t) => {
+  const f = fixture(t);
+  f.time(local(2026, 0, 5, 12));
+  const routine = f.tasks.create(onTime);
+  f.tasks.setEnabled(routine.id, true);
+  f.time(local(2026, 0, 6, 9, 1));
+  await f.tasks.tick();
+  f.finish('workflow-1', 'waiting-approval');
+  await f.tasks.tick();
+  t.mock.method(f.workspace, 'cancel', () => {
+    throw new Error('Synthetic refusal.');
+  });
+  f.time(local(2026, 0, 7, 9, 1));
+  await f.tasks.tick();
+  assert.deepEqual(
+    f.tasks.get(routine.id).history.map((run) => run.status),
+    ['waiting-approval', 'skipped'],
+  );
+  assert.deepEqual(
+    f.inbox
+      .list()
+      .map((notice) => notice.key)
+      .sort(),
+    [`${routine.id}:skipped`, `${routine.id}:waiting`],
+  );
+  assert.equal(f.sent.length, 1);
+});
+
+test('a stopped run clears the skip notice it caused', async (t) => {
+  const f = fixture(t);
+  f.time(local(2026, 0, 5, 12));
+  const routine = f.tasks.create({ ...onTime, schedule: { type: 'interval', hours: 1 } });
+  f.tasks.setEnabled(routine.id, true);
+  f.time(local(2026, 0, 5, 13, 1));
+  await f.tasks.tick();
+  f.finish('workflow-1', 'running');
+  f.time(local(2026, 0, 5, 14, 1));
+  await f.tasks.tick();
+  assert.equal(f.inbox.list().length, 1);
+  f.tasks.stop(routine.id);
+  assert.equal(f.tasks.get(routine.id).history[0].status, 'cancelled');
+  assert.equal(f.inbox.list().length, 0);
+});
+
+test("Resend keeps a routine executor a preference; an executor picked on Continue is the user's", async (t) => {
+  const { workspace, directory } = realFixture(t);
+  const tasks = new ScheduledTasks(workspace, () => new Date('2026-01-05T12:00Z'));
+  t.after(() => tasks.close());
+  const routine = tasks.create({ ...input, projectPath: directory, executor: 'mock' });
+  const first = workspace.store.get<Workflow>('workflow', (await tasks.runNow(routine.id)).history[0].workflowId)!;
+  const failed = (workflow: Workflow) =>
+    workspace.store.save('workflow', workflow.id, workflow.conversationId, { ...workflow, status: 'failed' });
+  failed(first);
+  const resent = await workspace.resendMessage(first.conversationId, first.userMessageId);
+  assert.equal(resent.workflow.input.routineId, routine.id);
+  assert.equal(userPicked(resent.workflow), false);
+  failed(resent.workflow);
+  const continued = await workspace.continue(resent.workflow.id);
+  assert.equal(userPicked(continued.workflow), false);
+  failed(continued.workflow);
+  const picked = await workspace.continue(continued.workflow.id, undefined, {
+    runtimeId: 'other',
+    allowExecutorFallback: false,
+  });
+  assert.equal(picked.workflow.input.routineId, undefined);
+  assert.equal(userPicked(picked.workflow), true);
 });
