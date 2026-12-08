@@ -228,5 +228,31 @@ await import(${JSON.stringify(pathToFileURL(join(sourceRoot, 'src/server/main.ts
     });
     assert.equal((await settled(continued.workflow.id)).status, 'blocked');
     assert.equal(turns().length, 3);
+
+    // Continuing an automatic task goes on where it ran without making that card a pick, however often it continues.
+    const routed = await send({ content: 'A synthetic summary that routing places.' });
+    assert.equal((await settled(routed.workflow.id)).status, 'completed');
+    const ranOn = turns().at(-1)!.card;
+    const onward = await request<{ workflow: Workflow }>(`/api/workflows/${routed.workflow.id}/continue`, {
+      content: 'Add one more synthetic point.',
+    });
+    const first = await settled(onward.workflow.id);
+    assert.equal(first.status, 'completed');
+    assert.equal(first.input.runtimeId, ranOn);
+    assert.equal(turns().at(-1)!.card, ranOn);
+    const again = await request<{ workflow: Workflow }>(`/api/workflows/${onward.workflow.id}/continue`, {
+      content: 'And another synthetic point.',
+    });
+    const second = await settled(again.workflow.id);
+    assert.equal(second.status, 'completed');
+    assert.equal(second.input.allowExecutorFallback, true);
+    const resent = await request<{ workflow: Workflow }>(
+      `/api/conversations/${conversation.id}/messages/${second.userMessageId}/resend`,
+      {},
+    );
+    const third = await settled(resent.workflow.id);
+    assert.equal(third.status, 'completed');
+    assert.equal(third.input.allowExecutorFallback, true);
+    assert.equal(third.input.automaticExecutorSelection, true);
   },
 );

@@ -856,6 +856,19 @@ export class Controller extends EventEmitter {
       .record(z.string(), cursorReferenceSchema)
       .safeParse(this.store.config('cursorQuotaReferences', {}));
     if (references.success) this.cursorReferences = references.data;
+    const handshakes = z
+      .record(
+        z.string(),
+        z.object({
+          fingerprint: z.string(),
+          attemptedAt: z.number(),
+          version: z.string().optional(),
+          steer: z.boolean().optional(),
+          image: z.boolean().optional(),
+        }),
+      )
+      .safeParse(this.store.config('grokHandshakes', {}));
+    if (handshakes.success) this.grokHandshakes = new Map(Object.entries(handshakes.data));
     this.autoResetCards = new AutoResetCards(
       this.store.config<Record<string, AutoResetRecord>>('autoResetCards', {}),
       () => this.store.setConfig('autoResetCards', this.autoResetCards.records),
@@ -2479,6 +2492,7 @@ export class Controller extends EventEmitter {
             steer: snapshot.grokHandshakeAttempt.passed ? snapshot.capabilities.steer : previousHandshake?.steer,
             image: snapshot.grokHandshakeAttempt.passed ? snapshot.capabilities.imageInput : previousHandshake?.image,
           });
+          this.store.setConfig('grokHandshakes', Object.fromEntries(this.grokHandshakes));
         }
         delete snapshot.grokHandshakeAttempt;
         // The picker's Image and Video groups; text routing never reads them.
@@ -5367,6 +5381,7 @@ export class Controller extends EventEmitter {
       relayFromRunId: saved.id,
       relayReason: 'selection',
       automaticExecutorSelection: false,
+      allowExecutorFallback: !(selection.runtimeId || selection.provider || selection.model),
     };
   }
   private safeRelayRecord(input: RunInput, previous: RunRecord): RunRecord | undefined {

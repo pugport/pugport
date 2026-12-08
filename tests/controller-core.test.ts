@@ -414,6 +414,18 @@ test('Grok discovery remembers the handshake and only retries a newer startup fa
   assert.equal(calls[2]?.lastPassedImage, true);
   assert.equal(third.capabilities.steer, false);
   assert.equal(third.capabilities.imageInput, true);
+
+  // The answer outlives a restart: the same version is not probed again and still reads images.
+  const restarted = new Controller(f.directory, f.dataDir, { now: f.now });
+  clearInterval(restarted.timer);
+  try {
+    const fourth = await restarted['discoverTarget'](restarted.targets.find((item) => item.id === target.id)!);
+    assert.equal(calls[3]?.lastPassedVersion, '1.0.67');
+    assert.equal(calls[3]?.lastPassedImage, true);
+    assert.equal(fourth.capabilities.imageInput, true);
+  } finally {
+    await restarted.close();
+  }
 });
 
 test('controller prepares sandbox only for execute, passes it to the adapter, then reads learning results', async (t) => {

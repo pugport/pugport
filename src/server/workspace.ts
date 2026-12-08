@@ -395,19 +395,41 @@ export function parseReviewVerdict(text: string):
     return undefined;
   }
 }
-/** Unfinished steps of an interrupted multi-step plan; finished steps are not repeated. */
 /**
  * The task runs on what the user picked (composer, executor menu or Continue), not on what routing chose. Tasks saved
  * before picks were strict carry `allowExecutorFallback: true`; their own selection still says what was picked.
+ * A card that routing chose stays automatic: a resumed session's card, or the card a lead chose for its part.
  */
-export function userPicked(workflow: Pick<Workflow, 'input' | 'ownSelection'>): boolean {
+export function userPicked(
+  workflow: Pick<Workflow, 'input' | 'ownSelection' | 'replyRouting' | 'delegation'>,
+): boolean {
   const { input } = workflow;
-  if (input.hybridRoute || input.runtimeIdFromMode) return false;
+  if (input.hybridRoute || input.runtimeIdFromMode || workflow.replyRouting === 'auto') return false;
   if (!(input.runtimeId || input.provider || input.model)) return false;
   if (input.allowExecutorFallback === false) return true;
   const own = workflow.ownSelection;
+  // A model picked alone left card selection automatic; a card on an automatic task was routing's choice.
+  if (input.automaticExecutorSelection === true && (workflow.delegation || own?.runtimeId || own?.provider))
+    return false;
   return !isExternalPermissionOrigin(input.permissionOrigin) && !!(own?.runtimeId || own?.provider || own?.model);
 }
+/** A selection made while the task runs replaces its route: a pick holds like one made in the composer. */
+function selectedRoute(
+  input: RunInput,
+  selection: Pick<MessageInput, 'runtimeId' | 'provider' | 'model' | 'effort'>,
+): Partial<RunInput> {
+  return {
+    runtimeId: selection.runtimeId,
+    provider: selection.provider,
+    model: selection.model,
+    effort: selection.effort,
+    automaticExecutorSelection: !(selection.runtimeId || selection.provider),
+    allowExecutorFallback: !input.hybrid && !(selection.runtimeId || selection.provider || selection.model),
+    confirmedRoute: undefined,
+    resumeRunId: undefined,
+  };
+}
+/** Unfinished steps of an interrupted multi-step plan; finished steps are not repeated. */
 function resumePlan(old: Workflow): WorkflowStep[] | undefined {
   if (old.input.mode !== 'build' || !old.plan.length) return undefined;
   const known = new Set<string>();
@@ -3038,14 +3060,16 @@ ${report.text}`,
       .reverse()
       .find((workflow) => !workflow.deletedAt && !workflow.delegation);
     const previous = latest?.input;
-    const selection = this.executorSelections.get(conversationId) ?? latest?.ownSelection;
+    const chosen = this.executorSelections.get(conversationId);
+    const selection = chosen ?? latest?.ownSelection;
+    const picked = chosen ? !!(chosen.runtimeId || chosen.provider || chosen.model) : !!latest && userPicked(latest);
     return {
       ...selection,
       executionPolicy: previous?.executionPolicy ?? 'cli-first',
       automaticExecutors: previous?.automaticExecutors,
       excludeProviders: previous?.excludeProviders,
       allowUnknownQuota: previous?.allowUnknownQuota,
-      allowExecutorFallback: !(selection?.runtimeId || selection?.provider || selection?.model),
+      allowExecutorFallback: !picked,
       uiLocale: previous?.uiLocale,
     };
   }
@@ -3329,6 +3353,7 @@ ${report.text}`,
       executionPolicy: previous?.executionPolicy ?? 'cli-first',
       freeChain: previous?.freeChain,
       automaticExecutors: structuredClone(previous?.automaticExecutors),
+      automaticExecutorSelection: previous?.automaticExecutorSelection,
       allowExecutorFallback: workflow && userPicked(workflow) ? false : previous?.allowExecutorFallback,
       allowUnknownQuota: previous?.allowUnknownQuota,
       autoEscalate: previous?.autoEscalate,
@@ -7768,6 +7793,8 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
       previousRun?.route.model.startsWith('magpie/') ||
       this.controller.targets.some((target) => target.id === previousRuntimeId && target.gateway === 'magpie');
     if (retiredGateway && !overrides.runtimeId && !overrides.provider) throw new Error(removedMagpieMessage);
+    // A review retry of an automatic task names the card it raises; that is the host's choice, not the user's.
+    const hostRouted = !!options.automatic && automaticallyRouted(old) && !userPicked(old);
     // Choosing a replacement executor starts a fresh route. Do not carry the retired gateway's
     // provider, model, effort or API-only constraint into the newly selected CLI/API executor.
     const selection: Partial<MessageInput> = retiredGateway
@@ -7818,9 +7845,10 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
                     : ('read-only' as const),
               }
             : {}),
-        automaticExecutorSelection: ['runtimeId', 'provider'].some((key) => Object.hasOwn(overrides, key))
-          ? !(overrides.runtimeId || overrides.provider)
-          : old.input.automaticExecutorSelection,
+        automaticExecutorSelection:
+          !hostRouted && ['runtimeId', 'provider'].some((key) => Object.hasOwn(overrides, key))
+            ? !(overrides.runtimeId || overrides.provider)
+            : old.input.automaticExecutorSelection,
         permissionReauthorized: false,
         explicitWrite,
         intentText: explicitWrite
@@ -7844,11 +7872,12 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
         continuation: request,
         resumePlan: continuedPlan,
         // Reusing a native session is internal routing, not a new manual selection by the user.
-        replyRouting: ['runtimeId', 'provider', 'model'].some((key) => Object.hasOwn(overrides, key))
-          ? undefined
-          : automaticallyRouted(old)
-            ? 'auto'
-            : 'manual',
+        replyRouting:
+          !hostRouted && ['runtimeId', 'provider', 'model'].some((key) => Object.hasOwn(overrides, key))
+            ? undefined
+            : automaticallyRouted(old)
+              ? 'auto'
+              : 'manual',
       },
     );
     if (!options.automatic) this.answerUserQuestions(old.conversationId, created.message.id);
@@ -7942,10 +7971,13 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
           old.input.automaticExecutors ??
           this.store.get<Conversation>('conversation', old.conversationId)?.routing?.automaticExecutors,
         automaticExecutorSelection: old.input.automaticExecutorSelection ?? automaticallyRouted(old),
+        continuationRunId: last.id,
+        continuationContext: { tokens: last.context?.tokens, endedAt: last.endedAt },
       });
       return { provider: undefined, ...pinned };
-    } catch {
-      return {};
+    } catch (error) {
+      // The card is still settling the run that just ended: it stays the pick, and the task waits a moment for it.
+      return error instanceof RouteUnavailableError && error.sessionWait ? { provider: undefined, ...pinned } : {};
     }
   }
   private findWorkflowSuccessor(old: Workflow): Workflow | undefined {
@@ -8704,19 +8736,8 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
     failed?: RunRecord,
   ): Promise<{ input: RunInput; failure?: RunRecord }> {
     const pendingSelection = workflow.selectionSwitch;
-    if (pendingSelection?.state === 'switching' && !pendingSelection.fromRunId) {
-      input = {
-        ...withContinuationSuffix(input),
-        ...pendingSelection.selection,
-        automaticExecutorSelection: !(pendingSelection.selection.runtimeId || pendingSelection.selection.provider),
-        runtimeId: pendingSelection.selection.runtimeId,
-        provider: pendingSelection.selection.provider,
-        model: pendingSelection.selection.model,
-        effort: pendingSelection.selection.effort,
-        confirmedRoute: undefined,
-        resumeRunId: undefined,
-      };
-    }
+    if (pendingSelection?.state === 'switching' && !pendingSelection.fromRunId)
+      input = { ...withContinuationSuffix(input), ...selectedRoute(input, pendingSelection.selection) };
     const images = (input.attachments ?? []).filter((file) => file.kind === 'image');
     const fixed = !!(input.runtimeId || input.provider || input.confirmedRoute);
     if (input.visualAssistant || input.allowExecutorFallback !== true || !images.length) return { input };
@@ -9199,16 +9220,7 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
       const selected = workflow.selectionSwitch;
       if (selected && selectionApplies()) {
         if (selectionAt !== selected.requestedAt) this.refreshWaits.delete(workflow.id);
-        input = {
-          ...input,
-          ...selected.selection,
-          runtimeId: selected.selection.runtimeId,
-          provider: selected.selection.provider,
-          model: selected.selection.model,
-          effort: selected.selection.effort,
-          confirmedRoute: undefined,
-          resumeRunId: undefined,
-        };
+        input = { ...input, ...selectedRoute(input, selected.selection) };
         selectionAt = selected.requestedAt;
       }
       if (!input.visualAssistant && this.handoff.recheckDue(workflow, input)) {

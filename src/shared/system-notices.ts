@@ -206,7 +206,7 @@ export function failureNotice(
       ? (resetTime ? systemNoticeText.quotaReset.replace('{1}', resetTime) : systemNoticeText.quota).replace('{0}', cli)
       : code === 'runtime-protocol-incompatible'
         ? systemNoticeText.protocol.replace('{0}', cli)
-        : !latest && workflow.error?.includes(pinnedImageInputUnavailable)
+        : !code && workflow.error?.includes(pinnedImageInputUnavailable)
           ? systemNoticeText.imageInputPinned
           : failureByCode[code ?? ''];
   const moderation =

@@ -1386,7 +1386,7 @@ function cursorFallback(
   now: number,
 ): { input: RunInput; note: string; selectionReasons: string[] } | undefined {
   if (
-    (input.model && input.allowExecutorFallback === false && input.relayReason !== 'technical') ||
+    (input.allowExecutorFallback === false && input.relayReason !== 'technical') ||
     settings.cursorFallback === false ||
     input.relayReason === 'content' ||
     input.confirmedRoute ||
@@ -1738,7 +1738,9 @@ function routeOnce(
     if (images && !supportsImageInput(s)) {
       // route() strips the pin notice again when an allowed fallback replaces the executor.
       reject(
-        input.runtimeId || input.provider ? pinnedImageInputUnavailable : '当前执行器的图片输入通道不可用。',
+        input.runtimeId || input.provider || input.model
+          ? pinnedImageInputUnavailable
+          : '当前执行器的图片输入通道不可用。',
         'unavailable',
         undefined,
         true,
