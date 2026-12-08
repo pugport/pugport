@@ -2,7 +2,7 @@ import { nativeCliProviders, providerSpec } from '../shared/provider-registry.ts
 import { assertTestProcess, isolatedUserPath, underTest, testPath } from './platform/under-test.ts';
 import { spawn, type ChildProcess, type SpawnOptions } from './platform/test-process.ts';
 import { launchSettled } from './platform/launcher-thread.ts';
-import { presenceHeld, presenceReleased, processPresence } from './platform/process-presence.ts';
+import { presenceHeld, presenceReleased, processPresence, sweepReleased } from './platform/process-presence.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import {
   closeSync,
@@ -10,7 +10,6 @@ import {
   fstatSync,
   lstatSync,
   openSync,
-  readdirSync,
   readSync,
   realpathSync,
   unlinkSync,
@@ -654,15 +653,8 @@ export async function launchAccountLogin(
   if (nativeAccountLoginPending(target)) throw new Error('此账号的登录仍在进行，请完成或关闭原登录窗口。');
   const previous = readLoginState(home);
   if (previous && previous !== INVALID_MARKER) removeLoginState(home, previous.nonce);
-  // Presence files of earlier login windows that stayed open after their login ended; a held one refuses deletion.
-  if (process.platform === 'win32')
-    try {
-      for (const name of readdirSync(home))
-        if (/^\.comborunner-login-[0-9a-f-]{36}(?:\.helper)?\.presence$/.test(name))
-          try {
-            unlinkSync(join(home, name));
-          } catch {}
-    } catch {}
+  // Presence files of earlier login windows that stayed open after their login ended.
+  sweepReleased(home, /^\.comborunner-login-[0-9a-f-]{36}(?:\.helper)?\.presence$/);
   const nonce = randomUUID();
   const state: LoginState = {
     version: 1,

@@ -42,12 +42,7 @@ function createPresence(host: Host): string | undefined {
   try {
     const directory = directoryOf(host);
     fs.mkdirSync(directory, { recursive: true });
-    // Files of exited processes are free; a held one refuses deletion.
-    for (const name of fs.readdirSync(directory))
-      if (NAME.test(name))
-        try {
-          fs.unlinkSync(path.join(directory, name));
-        } catch {}
+    sweepReleased(directory, NAME, host);
     const file = path.join(directory, `pugport-${randomUUID()}.presence`);
     // Records that keep it have small size limits (the Task Router lock file holds 1 KiB).
     if (!validPresence(file, host) || Buffer.byteLength(JSON.stringify(file)) > 400) return undefined;
@@ -70,6 +65,19 @@ function createPresence(host: Host): string | undefined {
     fs.unlinkSync(file);
   } catch {}
   return undefined;
+}
+
+/** Windows: deletes the files in `directory` whose names match that no process holds any more. */
+export function sweepReleased(directory: string, match: RegExp, host: Host = currentHost()): void {
+  // Elsewhere a held file could be deleted too.
+  if (host.platform !== 'win32') return;
+  try {
+    for (const name of host.fs.readdirSync(directory))
+      if (match.test(name))
+        try {
+          host.fs.unlinkSync(host.path.join(directory, name)); // A held one refuses deletion.
+        } catch {}
+  } catch {}
 }
 
 /** A path this module could have made: `.pugport\presence\pugport-<uuid>.presence`, never a share or device path. */

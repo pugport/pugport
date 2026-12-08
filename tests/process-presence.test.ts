@@ -11,6 +11,7 @@ import {
   presenceReleased,
   processPresence,
   processReplacement,
+  sweepReleased,
 } from '../src/server/platform/process-presence.ts';
 import { EXCLUSIVE, fixturePresence } from './helpers/presence.ts';
 import { removeTreeOptions } from './helpers/temp-dir.ts';
@@ -78,7 +79,13 @@ function windowsHost(ignoresSharing = false) {
 }
 
 test('presence is Windows only: elsewhere nothing is written and a record shows nothing', () => {
-  const host = { ...windowsHost().host, platform: 'darwin', path: path.posix } as Host;
+  const machine = windowsHost();
+  const host = { ...machine.host, platform: 'darwin', path: path.posix } as Host;
+  // On POSIX a held file can be deleted too, so nothing is swept.
+  machine.directories.add('/home/a');
+  machine.files.set('/home/a/x.presence', {});
+  sweepReleased('/home/a', /\.presence$/, host);
+  assert.equal(machine.files.has('/home/a/x.presence'), true);
   assert.equal(processPresence(host), undefined);
   assert.equal(presenceHeld('/tmp/x', host), undefined);
   assert.equal(
@@ -190,35 +197,47 @@ test('Windows: a real presence file stays held while its process runs and is rel
 
   const root = await mkdtemp(join(tmpdir(), 'presence-'));
   t.after(() => rm(root, removeTreeOptions));
-  const script = `
-    import { processPresence } from ${JSON.stringify(new URL('../src/server/platform/process-presence.ts', import.meta.url).href)};
-    console.log(JSON.stringify({ presence: processPresence() }));
-    setInterval(() => {}, 1000);
-  `;
-  const child = spawn(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', script], {
-    windowsHide: true,
-    stdio: ['ignore', 'pipe', 'inherit'],
-  });
-  const exited = new Promise((resolve) => child.once('exit', resolve));
-  t.after(() => {
-    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
-  });
-  const presence = await new Promise<string>((resolve, reject) => {
-    let output = '';
-    child.stdout.on('data', (chunk: Buffer) => {
-      output += chunk;
-      if (output.includes('\n')) resolve(JSON.parse(output.slice(0, output.indexOf('\n'))).presence);
+  /** A child process that reports its presence, then waits to be killed or, with `exit`, exits on its own. */
+  const child = (exit: boolean) => {
+    const script = `
+      import { processPresence } from ${JSON.stringify(new URL('../src/server/platform/process-presence.ts', import.meta.url).href)};
+      console.log(JSON.stringify({ presence: processPresence() }));
+      ${exit ? 'process.exitCode = 0;' : 'setInterval(() => {}, 1000);'}
+    `;
+    const spawned = spawn(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', script], {
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'inherit'],
     });
-    child.once('error', reject);
-  });
+    const exited = new Promise((resolve) => spawned.once('exit', resolve));
+    t.after(() => {
+      if (spawned.exitCode === null && spawned.signalCode === null) spawned.kill('SIGKILL');
+    });
+    const presence = new Promise<string>((resolve, reject) => {
+      let output = '';
+      spawned.stdout.on('data', (chunk: Buffer) => {
+        output += chunk;
+        if (output.includes('\n')) resolve(JSON.parse(output.slice(0, output.indexOf('\n'))).presence);
+      });
+      spawned.once('error', reject);
+    });
+    return { spawned, exited, presence };
+  };
+  const crashing = child(false);
+  const presence = await crashing.presence;
   assert.ok(presence);
   assert.equal(presenceHeld(presence), true);
   assert.equal(presenceReleased(presence), false);
   // A crash: no exit handlers run, so the file stays where records name it.
-  child.kill('SIGKILL');
-  await exited;
+  crashing.spawned.kill('SIGKILL');
+  await crashing.exited;
   assert.equal(presenceHeld(presence), false);
   assert.equal(presenceReleased(presence), true);
+  // A normal exit releases and deletes it before other exit handlers, so the run's temporary folder can be removed.
+  const exiting = child(true);
+  const gone = await exiting.presence;
+  assert.ok(gone);
+  await exiting.exited;
+  assert.equal(presenceHeld(gone), undefined);
 
   const fixture = fixturePresence(root, true);
   t.after(fixture.release);
