@@ -346,16 +346,22 @@ test('two stronger verdicts on an automatic task keep raising the effort, and th
   }
 });
 
-test('a stronger verdict still raises the effort on a card that routing chose, not the user', async (t) => {
-  const f = fixture(t, [verdict('stronger', 'Wrong approach'), verdict('pass')]);
+test('stronger verdicts keep raising the effort on a card that routing chose, not the user', async (t) => {
+  const f = fixture(t, [verdict('stronger', 'Wrong approach'), verdict('stronger', 'Still wrong'), verdict('pass')]);
   const project = await f.workspace.createProject(f.directory);
   const conversation = f.workspace.createConversation(project.id);
-  // A continued automatic task, or a part the lead handed out, carries the card it runs on as automatic.
+  // A resent continuation of an automatic task, or a part the lead handed out, carries the card it runs on as
+  // automatic, though it is saved with manual reply routing.
   const routed = { runtimeId: 'codex', effort: 'low', automaticExecutorSelection: true, allowExecutorFallback: true };
   await f.workspace.send(conversation.id, { ...input, ...routed });
-  const [first, retry] = tasks(await settle(f.workspace, conversation.id));
-  assert.equal(first!.review?.verdict, 'stronger');
-  assert.equal(retry!.input.effort, 'medium');
+  const [first, second, third] = tasks(await settle(f.workspace, conversation.id));
+  assert.equal(first!.replyRouting, 'manual');
+  assert.deepEqual(
+    [first!.review?.verdict, second!.review?.verdict, third!.review?.status],
+    ['stronger', 'stronger', 'passed'],
+  );
+  assert.deepEqual([second!.input.effort, third!.input.effort], ['medium', 'high']);
+  for (const retry of [second!, third!]) assert.equal(userPicked(retry), false);
 });
 
 test('a stronger verdict at the top effort retries on the picked executor instead of another platform', async (t) => {

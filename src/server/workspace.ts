@@ -7794,7 +7794,7 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
       this.controller.targets.some((target) => target.id === previousRuntimeId && target.gateway === 'magpie');
     if (retiredGateway && !overrides.runtimeId && !overrides.provider) throw new Error(removedMagpieMessage);
     // A review retry of an automatic task names the card it raises; that is the host's choice, not the user's.
-    const hostRouted = !!options.automatic && automaticallyRouted(old) && !userPicked(old);
+    const hostRouted = !!options.automatic && !userPicked(old);
     // Choosing a replacement executor starts a fresh route. Do not carry the retired gateway's
     // provider, model, effort or API-only constraint into the newly selected CLI/API executor.
     const selection: Partial<MessageInput> = retiredGateway
