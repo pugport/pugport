@@ -4,6 +4,7 @@ import type { AppState, LocalModelChoice, Settings } from '../shared/types';
 import { shownName, withNames } from './i18n';
 import type { Api, Notice } from './Workspace';
 import { saveSettings } from './settings-permissions';
+import { readsImagesTitle } from './model-options';
 
 export function LocalServerNote({ view, down }: { view: LocalServerView; down: boolean }) {
   if (view.starting) return <small role="status">{view.starting}</small>;
@@ -194,8 +195,13 @@ export function LocalModelSettings({
               const choice = { runtimeId: card.targetId, model: model.id };
               return (
                 <label className="setting-row local-model-row" key={model.id}>
-                  <span className="setting-label" translate="no">
-                    {model.label}
+                  <span className="setting-label">
+                    <span translate="no">{model.label}</span>
+                    {runtime?.local === true && model.imageInput === true && (
+                      <small data-reads-images title={readsImagesTitle}>
+                        能看图
+                      </small>
+                    )}
                   </span>
                   <span className="switch">
                     <input

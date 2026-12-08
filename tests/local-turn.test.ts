@@ -22,11 +22,13 @@ import { distillationInput } from '../src/server/memory-distillation.ts';
 import { exportConversationMemory } from '../src/server/local-memory.ts';
 import { readFileSync } from 'node:fs';
 import { localTurnRefusal } from '../src/server/local-turn.ts';
+import { systemNoticeText } from '../src/shared/system-notices.ts';
 import { ExternalAgents } from '../src/server/external-agents/service.ts';
 import { Workspace } from '../src/server/workspace.ts';
 import { fakeHost } from './helpers/fake-host.ts';
 import { idleMachineReading } from './helpers/machine-reading.ts';
 import { removeTreeOptions } from './helpers/temp-dir.ts';
+import { saveAttachment } from './helpers/attachments.ts';
 
 /*
  * A turn the owner gives a local model card stays on this computer. Every cloud executor here fails the test when it
@@ -183,6 +185,38 @@ test('the main run stays on the picked local card, says so in its record, and is
   assert.match(notes[0]!.text ?? '', /这一轮只用本机模型 oMLX：不联网搜索/);
   await new Promise((resolve) => setTimeout(resolve, 200));
   assert.deepEqual(outside, []);
+});
+
+test('a picture on a local turn is not described by a cloud card, even where the task may fail over', async (t) => {
+  const f = await fixture(t);
+  const sighted = snapshot(cloud);
+  f.controller.snapshots = [
+    { ...sighted, capabilities: { ...sighted.capabilities, imageInput: true } },
+    snapshot(local),
+  ];
+  t.mock.method(piAdapter, 'execute', async () => ({ output: 'Local answer.' }));
+  const picture = await saveAttachment(f.workspace.attachments, f.conversation.id, {
+    name: 'square.png',
+    mimeType: 'image/png',
+    dataBase64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+  });
+  // A task saved before picks were strict, or a part the lead handed on, keeps failover on the local card.
+  const flow = await f.settled(
+    (
+      await f.workspace.send(f.conversation.id, {
+        ...picked,
+        content: 'What is in the picture?',
+        allowExecutorFallback: true,
+        attachmentIds: [picture.id],
+      })
+    ).workflow.id,
+  );
+  assert.equal(flow.localTurn, 'local');
+  assert.equal(flow.visualRunIds, undefined, 'no describer run was started');
+  assert.doesNotMatch(`${flow.scheduling?.reason ?? ''} ${flow.error ?? ''}`, /Cloud card/);
+  const notice = f.workspace.store.messages(f.conversation.id).find((item) => item.id === flow.finalMessageId);
+  assert.equal(notice?.content, systemNoticeText.imageInputPinned, 'the pinned-card notice, as for any pinned card');
+  assert.deepEqual(f.cloudCalls, []);
 });
 
 test('a failure on the local card ends the turn with its reason instead of moving it to a cloud card', async (t) => {

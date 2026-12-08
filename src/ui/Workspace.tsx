@@ -618,15 +618,25 @@ export function WorkspaceExecutionFields({
           return targets.length ? (
             <optgroup key={group} label={executorGroupLabels[group]} data-group={group}>
               {group === 'local' &&
-                localModels.map((item) => (
-                  <option key={localModelValue(item)} value={localModelValue(item)} data-local-model>
-                    {`${targets.find((target) => target.id === item.runtimeId)?.label} · ${
-                      state.runtimes
-                        .find((runtime) => runtime.id === item.runtimeId)
-                        ?.models.find((m) => m.id === item.model)?.label ?? item.model
-                    }`}
-                  </option>
-                ))}
+                localModels.map((item) => {
+                  const listed = state.runtimes
+                    .find((entry) => entry.id === item.runtimeId)
+                    ?.models.find((entry) => entry.id === item.model);
+                  const reads = listed?.imageInput === true;
+                  return (
+                    <option
+                      key={localModelValue(item)}
+                      value={localModelValue(item)}
+                      data-local-model
+                      data-reads-images={reads || undefined}
+                      title={reads ? readsImagesTitle : undefined}
+                    >
+                      {`${targets.find((target) => target.id === item.runtimeId)?.label} · ${listed?.label ?? item.model}${
+                        reads ? ' · 能看图' : ''
+                      }`}
+                    </option>
+                  );
+                })}
               {targets.map((target) => (
                 <option key={target.id} value={target.id}>
                   {target.label}

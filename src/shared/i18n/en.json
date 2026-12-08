@@ -10596,6 +10596,7 @@
   "这一轮只用本机模型，没有交给 {0}。": "This turn uses local models only and was not given to {0}.",
   "这一轮只用本机模型：@ 线上执行器、外部智能体、设备或免费接力会把它交给别处。要用它们，请先在执行器里换成线上模型。": "This turn uses local models only: an @ online executor, outside agent, device or free relay would send it elsewhere. To use them, switch the executor to an online model first.",
   "默认本地模型": "Default local model",
+  "能看图": "Reads images",
   "”，它会把内容交给别处。要用它，请先在执行器里换成线上模型；只想让本地模型读这段话，去掉 @ 或改写这句。": "”, which would send it elsewhere. To use it, switch the executor to an online model first; to have the local model just read this text, remove the @ or reword the line.",
   "个 Ollama 云端模型，在 ollama.com 上运行，不列在这里。": "Ollama cloud models run on ollama.com and are not listed here.",
   "前面在本机的": "The",

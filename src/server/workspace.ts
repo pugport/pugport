@@ -8918,7 +8918,9 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
       input = { ...withContinuationSuffix(input), ...selectedRoute(input, pendingSelection.selection) };
     const images = (input.attachments ?? []).filter((file) => file.kind === 'image');
     const fixed = !!(input.runtimeId || input.provider || input.confirmedRoute);
-    if (input.visualAssistant || input.allowExecutorFallback !== true || !images.length) return { input };
+    // A local turn's pictures go to its own model or nowhere: no other card describes them.
+    if (input.visualAssistant || input.allowExecutorFallback !== true || !images.length || this.localTurn(workflow))
+      return { input };
     if (!fixed) return failed ? { input } : this.describeForBlindRoute(workflow, step, input, images, signal);
     const cacheKey = visualAnalysisKey(workflow, input);
     if (workflow.visualAnalysis?.key === cacheKey) return { input: withVisualAnalysis(input, workflow.visualAnalysis) };
@@ -9459,7 +9461,8 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
           workflowId: workflow.id,
           stepId: step?.id,
           bypassMachineLoad,
-          ...(local ? { localOnly: true } : {}),
+          // Routing may not move a local turn to another card, e.g. one that reads its pictures.
+          ...(local ? { localOnly: true, allowExecutorFallback: false } : {}),
         };
         run = await this.controller.start(
           startInput,

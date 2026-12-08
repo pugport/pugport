@@ -230,6 +230,55 @@ test('Settings lists the local cards and their models; turning one on shows it i
   assert.doesNotMatch(text(none), /oMLX/);
 });
 
+test('a local model whose own server says it reads images is marked in the local group and in Settings, and only there', () => {
+  const seeing = {
+    ...state,
+    runtimes: state.runtimes.map((item) =>
+      item.id === 'omlx'
+        ? {
+            ...item,
+            local: true,
+            models: item.models.map((model) => (model.id === qwen.model ? { ...model, imageInput: true } : model)),
+          }
+        : item,
+    ),
+  };
+  const options = all(
+    uiHarness(workspaceCode).render('WorkspaceExecutionFields', {
+      state: seeing,
+      policy: 'cli-first',
+      selection: '',
+      model: '',
+      onSelection() {},
+      onModel() {},
+    }),
+    (node) => node.type === 'option' && node.props['data-local-model'] !== undefined,
+  );
+  assert.deepEqual(
+    options.map((option) => [text(option), !!option.props['data-reads-images']]),
+    [
+      ['oMLX · gemma', false],
+      ['oMLX · qwen · 能看图', true],
+    ],
+  );
+  const settings = (runtimes: typeof seeing.runtimes) =>
+    all(
+      uiHarness(settingsCode).render('LocalModelSettings', {
+        state: { ...seeing, runtimes, apiProviders: [state.apiProviders[1]], app: { localModelSources: true } },
+        api: async () => ({}),
+        reload: async () => {},
+        notify() {},
+      }),
+      (node) => node.props['data-reads-images'] !== undefined,
+    ).map(text);
+  assert.deepEqual(settings(seeing.runtimes), ['能看图']);
+  // The server's word counts only for a card on this computer.
+  assert.deepEqual(
+    settings(seeing.runtimes.map((item) => (item.id === 'omlx' ? { ...item, local: false } : item))),
+    [],
+  );
+});
+
 test('resending a message sends the composer’s current choice for that chat, and nothing when it never chose', async () => {
   const code = await uiBundle('src/ui/MessageBranchActions.tsx');
   for (const saved of [JSON.stringify({ runtimeId: 'omlx', model: qwen.model, effort: '', mode: 'auto' }), undefined]) {
