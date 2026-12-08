@@ -1,9 +1,11 @@
 import { randomUUID } from 'node:crypto';
+import { unlink } from 'node:fs/promises';
 import { migrateLegacyCloud } from './account-sync-legacy.ts';
 import { hostname } from 'node:os';
 import { configuredSync, readSyncConfig, type SyncConfig, type SyncValue } from '../shared/account-sync.ts';
 import type {
   AccountBackendMessage,
+  AccountClearPreview,
   AccountCounts,
   AccountMainMessage,
   AccountSession,
@@ -69,6 +71,12 @@ export type AccountServiceOptions = {
   applied?: (settings: SyncValue) => void;
   /** Folder for the local seal key; defaults to the API key folder. */
   secretsDirectory?: string;
+  /** Throws while a task runs: clearing this computer's account data waits for them. */
+  assertIdle?: () => void;
+  /** Removes this account's chats here; `left` counts those that stay (removed project, own worktree, busy). */
+  clearChats?: () => Promise<{ deleted: number; left: number }>;
+  /** Removes the access key folders of server nodes this computer no longer has. */
+  pruneAccessFiles?: () => Promise<void>;
 };
 /** How long a computer without the old key waits before checking whether the cloud was upgraded. */
 const upgradeCheckMs = 60000;
@@ -160,6 +168,134 @@ export class AccountService {
     this.send({ type: 'account-action', action });
     return this.view();
   }
+  /**
+   * What clearing would lose for good, shown before the owner confirms: changes the cloud does not have yet, files on
+   * chats (attachment and generated image bytes never sync) and imported history (never syncs).
+   */
+  clearPreview(): AccountClearPreview {
+    this.clearable();
+    const count = (sql: string) => (this.options.workspace.db.prepare(sql).get() as { n: number }).n;
+    const synced = `FROM workspace_records m JOIN workspace_records c ON c.kind='conversation' AND c.id=m.owner
+      WHERE m.kind='message' AND COALESCE(json_extract(c.value,'$.incognito'),0)=0`;
+    return {
+      unuploaded: this.local.unuploaded(),
+      files: count(
+        `SELECT COALESCE(SUM(COALESCE(json_array_length(json_extract(m.value,'$.attachments')),0) + COALESCE(json_array_length(json_extract(m.value,'$.generatedImages')),0)),0) AS n ${synced}`,
+      ),
+      imported: count(`SELECT COUNT(*) AS n ${synced} AND json_extract(m.value,'$.importedFrom') IS NOT NULL`),
+    };
+  }
+  private clearable(): string {
+    if (!this.state.configured) throw Error('NOT_CONFIGURED');
+    const userId = this.session?.userId;
+    if (!userId) throw Error('SIGNED_OUT');
+    if (this.local.state()?.account !== userId) throw Error('NO_ACCOUNT_DATA_HERE');
+    return userId;
+  }
+  /**
+   * Sign-out. With clearLocalData (an explicit tick and a confirmation in Settings), this account's data also leaves
+   * this computer, and nothing else. First, in one transaction, the computer forgets the account (sync baseline,
+   * queue, mirrors, manifest) and records what is still to delete; if that fails, nothing is deleted. Only then go:
+   * - API cards that carry a key, with the key, and server nodes with their tokens, access keys and key folders;
+   * - the backups taken before the account's first sync here;
+   * - its chats and their copies (incognito chats never sync and stay).
+   * A later sign-in therefore starts afresh and uploads no deletion. Changes the cloud does not have yet are refused
+   * unless the owner accepted losing that many. Nothing here needs the network.
+   */
+  async signOut(options: { clearLocalData?: boolean; acceptUnuploaded?: number } = {}) {
+    if (!options.clearLocalData) return this.action('sign-out');
+    const userId = this.clearable();
+    const unuploaded = this.local.unuploaded();
+    if (unuploaded > (options.acceptUnuploaded ?? 0)) throw Error('UNUPLOADED_CHANGES');
+    try {
+      this.options.assertIdle?.();
+    } catch {
+      throw Error('TASKS_RUNNING');
+    }
+    this.clear();
+    this.send({ type: 'account-action', action: 'sign-out' });
+    const drained = this.draining;
+    const work = (async () => {
+      await drained;
+      try {
+        this.local.forgetAccount(userId);
+      } catch {
+        // Nothing was deleted: the sync state is as it was, so signing in again simply resumes.
+        this.state.cleared = { chats: 0, chatsLeft: 0, apiCards: 0, nodes: 0, backups: 0, failed: ['sync'] };
+        this.changed();
+        return this.view();
+      }
+      return this.finishClearing();
+    })();
+    // A new sign-in waits until this computer has finished clearing.
+    this.draining = work.then(
+      () => undefined,
+      () => undefined,
+    );
+    return work;
+  }
+  /**
+   * A clearing that a quit interrupted after the account was forgotten: finish it at launch, before any sign-in can
+   * prepare sync, so nothing here is deleted while a new sync baseline exists.
+   */
+  resumeClearing(): Promise<void> {
+    if (!this.resuming && !this.session && this.local.clearing()) {
+      const before = this.draining;
+      this.resuming = before
+        .then(() => this.finishClearing())
+        .then(
+          () => undefined,
+          () => undefined,
+        );
+      this.draining = this.resuming;
+    }
+    return this.resuming ?? Promise.resolve();
+  }
+  private resuming?: Promise<void>;
+  private async finishClearing() {
+    const marker = this.local.clearing();
+    if (!marker) return this.view();
+    const failed: string[] = [];
+    const step = async <T>(name: string, run: () => Promise<T> | T, fallback: T): Promise<T> => {
+      try {
+        return await run();
+      } catch {
+        failed.push(name);
+        return fallback;
+      }
+    };
+    const none = { apiCards: 0, nodes: 0 };
+    const items = await step('keys', async () => (await this.options.files?.removeAccountItems()) ?? none, none);
+    await step('keys', async () => await this.options.pruneAccessFiles?.(), undefined);
+    let backups = 0;
+    for (const path of marker.backups)
+      await step(
+        'backups',
+        async () => {
+          await unlink(path).catch((error: NodeJS.ErrnoException) => {
+            if (error.code !== 'ENOENT') throw error;
+          });
+          backups++;
+        },
+        undefined,
+      );
+    const chats = await step('chats', async () => (await this.options.clearChats?.()) ?? { deleted: 0, left: 0 }, {
+      deleted: 0,
+      left: 0,
+    });
+    // One attempt: what failed stays on this computer and merges back on the next sign-in, which uploads no deletion.
+    this.local.finishClearing();
+    this.state.cleared = {
+      chats: chats.deleted,
+      chatsLeft: chats.left,
+      apiCards: items.apiCards,
+      nodes: items.nodes,
+      backups,
+      failed: [...new Set(failed)],
+    };
+    this.changed();
+    return this.view();
+  }
   private assertCurrent(epoch: number) {
     if (epoch !== this.epoch || !this.session) throw Error('SIGNED_OUT');
   }
@@ -220,6 +356,8 @@ export class AccountService {
       this.session = { ...next };
       return;
     }
+    // An interrupted clearing finishes before this sign-in can prepare sync (clear keeps waiting on it).
+    void this.resumeClearing();
     this.clear(false);
     const epoch = this.epoch;
     this.session = { ...next };
@@ -260,7 +398,10 @@ export class AccountService {
       this.legacyKey?.key.fill(0);
       this.legacyKey = undefined;
     }
+    // What a sign-out cleared stays on show until the next sign-in.
+    const cleared = clearKeys ? this.state.cleared : undefined;
     this.state = {
+      ...(cleared ? { cleared } : {}),
       configured: this.state.configured,
       auth: { phase: 'signed-out', memoryOnly: this.state.auth.memoryOnly },
       sync: 'off',

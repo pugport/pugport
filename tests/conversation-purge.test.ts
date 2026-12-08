@@ -768,3 +768,27 @@ test('postcommit quiesce failure publishes state and retains its receipt for ret
   await f.purger.empty(f.purger.history().token);
   assert.equal(f.store.get('conversation-purge', chat.id), undefined);
 });
+
+test('purgeAll removes every selected chat with its side chats, live or recycled, and keeps the rest', async (t) => {
+  const f = fixture(t);
+  const live = (patch: Partial<Conversation> = {}, projectId?: string) =>
+    f.chat({ deletedAt: undefined, deletedByUser: undefined, ...patch }, projectId);
+  const open = live(),
+    recycled = f.chat(),
+    removedWith = f.chat({ removedWithProject: f.project.id }),
+    side = live({ sideChat: { parentConversationId: open.id } as Conversation['sideChat'] }),
+    incognito = live({ incognito: true }),
+    lane = live({ lane: { parentConversationId: randomUUID(), sourceWorkflowId: randomUUID(), workspaceId: 'w' } }),
+    busy = live();
+  const gone: Project = { ...f.project, id: randomUUID(), path: join(f.root, 'other'), removedAt: '2026-01-01' };
+  mkdirSync(gone.path);
+  f.store.save('project', gone.id, gone.id, gone);
+  const inRemovedProject = live({}, gone.id);
+  f.busy(busy.id);
+  const outcome = await f.purger.purgeAll((conversation) => !conversation.incognito);
+  assert.deepEqual(outcome, { deleted: 3, skipped: 1, kept: 1, unsafe: 0 });
+  for (const removed of [open, side, recycled, removedWith])
+    assert.equal(f.store.get('conversation', removed.id), undefined);
+  for (const kept of [incognito, lane, busy, inRemovedProject]) assert.ok(f.store.get('conversation', kept.id));
+  assert.deepEqual(f.routing.flat().sort(), [open.id, side.id, recycled.id, removedWith.id].sort());
+});

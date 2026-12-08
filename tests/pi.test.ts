@@ -1747,6 +1747,93 @@ test('Pi sends attached pictures to the model as RPC image content', async () =>
   }
 });
 
+test('a local vision model is asked again before pictures go: one it now serves as text gets none', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'pugport-pi-local-image-'));
+  try {
+    const bytes = await sharp({ create: { width: 8, height: 8, channels: 3, background: '#2a7f62' } })
+      .png()
+      .toBuffer();
+    const path = join(directory, 'shape.png');
+    await writeFile(path, bytes);
+    const local = {
+      ...target,
+      gateway: 'api' as const,
+      apiProvider: 'omlx',
+      apiBaseUrl: 'http://127.0.0.1:8000/v1',
+      agentDir: join(directory, 'agent'),
+    };
+    const run = async (servedAsVision: boolean, host = fakeHost('darwin')) => {
+      const probes: string[] = [];
+      const { child, requests } = fixture((packet, send) => {
+        if (packet.type === 'get_available_models') {
+          send({
+            id: packet.id,
+            type: 'response',
+            success: true,
+            data: { models: [{ provider: 'pugport-omlx', id: 'synthetic-vision', input: ['text', 'image'] }] },
+          });
+          return true;
+        }
+        if (packet.type !== 'prompt') return;
+        send({ id: packet.id, type: 'response', success: true });
+        send({ type: 'message_end', message: { role: 'assistant', content: [], stopReason: 'stop' } });
+        send({ type: 'agent_settled' });
+        return true;
+      });
+      const adapter = createPiAdapter({
+        spawn: async () => child,
+        terminate: async () => {},
+        version: async () => '0.87.1',
+        host,
+        key: () => undefined,
+        // oMLX lists the model as "llm" after its vision load failed and it fell back to text.
+        probe: async (probed) => {
+          probes.push(probed.id);
+          return {
+            models: [
+              { id: 'synthetic-vision', name: 'synthetic-vision', ...(servedAsVision ? { imageInput: true } : {}) },
+            ],
+          };
+        },
+      });
+      const outcome = await adapter
+        .execute(
+          context({
+            target: local,
+            route: {
+              ...context().route,
+              runtimeId: local.id,
+              model: 'pugport-omlx/synthetic-vision',
+              effort: undefined,
+            },
+            input: {
+              ...context().input,
+              prompt: 'What is in the picture?',
+              attachments: [
+                { id: 'image-1', kind: 'image', name: 'shape.png', mimeType: 'image/png', size: bytes.length, path },
+              ],
+            },
+          }),
+        )
+        .then(
+          () => 'sent',
+          (error: Error) => error.message,
+        );
+      return { outcome, probes, prompt: requests.find((packet) => packet.type === 'prompt') };
+    };
+    const vision = await run(true);
+    assert.deepEqual([vision.outcome, vision.probes], ['sent', [target.id]]);
+    assert.equal((vision.prompt?.images as unknown[]).length, 1);
+    const fellBack = await run(false);
+    assert.equal(fellBack.outcome, 'runtime-image-input-unavailable');
+    assert.equal(fellBack.prompt, undefined, 'no pixels went to a model now served as text');
+    // Off macOS a local card takes no pictures to begin with, so nothing is asked again.
+    assert.deepEqual((await run(true, fakeHost('win32'))).probes, []);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 for (const handoff of [true, false]) {
   test(`Pi denied commands signal once and handoff=${handoff}`, async () => {
     let calls = 0;
