@@ -6379,7 +6379,9 @@ export const ConversationHistory = memo(function ConversationHistory({
                   <p className={`group-turn-status${ended ? ' ended' : ''}`} translate="no">
                     {ended
                       ? withNames('{0} 没有完成：{1}', [name, workflow.error ?? ''])
-                      : withNames('{0} 正在回答…', [name])}
+                      : workflow.status === 'waiting-resource' && workflow.scheduling?.reason
+                        ? withNames('{0} 还没开始回答：{1}', [name, translateInterfaceText(workflow.scheduling.reason)])
+                        : withNames('{0} 正在回答…', [name])}
                   </p>
                 )}
                 {!workflow.deletedAt && !historical && (

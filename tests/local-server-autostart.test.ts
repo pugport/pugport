@@ -23,6 +23,8 @@ import {
 } from '../src/server/local-servers.ts';
 import { Store } from '../src/server/store.ts';
 import { Workspace } from '../src/server/workspace.ts';
+import { checkedGroupChat } from '../src/server/group-chat.ts';
+import { listAgentPresets } from '../src/shared/agent-presets.ts';
 import { ExternalTasks, externalTaskRoutes } from '../src/server/external-tasks.ts';
 import type { Host, RunOptions } from '../src/server/platform/host.ts';
 import { localServerLauncher, localServerName } from '../src/server/platform/local-servers.ts';
@@ -747,6 +749,68 @@ test('the chat error names the install step; a card routing picked by itself is 
   const automatic = await g.settled((await g.workspace.send(g.conversation.id, message)).workflow.id);
   assert.equal(automatic.status, 'completed', automatic.error ?? automatic.status);
   assert.deepEqual(g.commands, [], 'no card was chosen by the user, so no server is started');
+});
+
+test('a local model card in a group starts its stopped server for its own turn and is never answered for', async (t) => {
+  const ran: string[] = [];
+  for (const adapter of [piAdapter, claudeAdapter])
+    t.mock.method(adapter, 'execute', async (ctx: ExecuteContext) => {
+      ran.push(ctx.target.id);
+      return { output: `${ctx.target.id} answer.` };
+    });
+  for (const installed of [true, false]) {
+    ran.length = 0;
+    const f = await chatFixture(t, installed ? homebrewOmlx : {});
+    f.workspace.groupPollMs = 5;
+    const actions = new ConversationActions(f.workspace);
+    actions.setWorkMode(f.conversation.id, 'group');
+    actions.setGroupChat(
+      f.conversation.id,
+      checkedGroupChat(
+        {
+          members: [
+            { kind: 'executor', id: 'local' },
+            { kind: 'executor', id: 'cloud' },
+          ],
+          replyMode: { kind: 'all' },
+        },
+        { presets: listAgentPresets([]), targets: f.controller.targets },
+      ),
+    );
+    const root = (await f.workspace.send(f.conversation.id, message)).workflow;
+    const turns = () =>
+      f.workspace.store
+        .conversationWorkflows(f.conversation.id)
+        .filter((item) => item.delegation?.parentId === root.id);
+    const memberWaits = new Set<string>();
+    let flow = root;
+    for (let i = 0; i < 1500 && !['completed', 'blocked', 'failed', 'cancelled'].includes(flow.status); i++) {
+      await f.workspace.tickQueue();
+      for (const turn of turns())
+        if (turn.status === 'waiting-resource' && turn.scheduling?.reason) memberWaits.add(turn.scheduling.reason);
+      flow = f.workspace.store.get<Workflow>('workflow', root.id)!;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    const local = turns().find((turn) => turn.delegation?.groupTurn?.member === 'executor:local')!;
+    if (installed) {
+      assert.equal(local.status, 'completed', local.error ?? local.status);
+      assert.deepEqual(f.commands, [[brew, 'services', 'run', 'omlx']]);
+      assert.deepEqual(
+        startRecords(f, local).map((event) => event.text),
+        ['PugPort 用 Homebrew 启动了 oMLX，0 秒后可用。'],
+      );
+      assert.ok(
+        [...memberWaits].every((reason) => reason === starting),
+        [...memberWaits].join(),
+      );
+      assert.deepEqual(ran.sort(), ['cloud', 'local']);
+    } else {
+      assert.equal(local.status, 'blocked');
+      assert.equal(local.error, omlxMissing);
+      assert.deepEqual(f.commands, []);
+      assert.deepEqual(ran, ['cloud'], 'the cloud card answered only its own turn');
+    }
+  }
 });
 
 test('a Hybrid turn starts its local card’s stopped server before either side runs, once', async (t) => {

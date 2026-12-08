@@ -144,6 +144,7 @@ import {
   RouteUnavailableError,
   providerTermsAllow,
   supportsToolless,
+  userChoseCard,
   withoutStepTransport,
   type RouteCapacity,
 } from './routing.ts';
@@ -5929,22 +5930,16 @@ export class Controller extends EventEmitter {
     return run;
   }
   /**
-   * A task the user pinned to a local model card on this Mac (`--local`, a chosen card, either side of a Hybrid
-   * turn) starts the card's server when it does not answer. The task waits while it starts and fails with the
-   * reason when it cannot; a card routing picked by itself is never started.
+   * A task the user pinned to a local model card on this Mac (`--local`, a chosen card, a card called with @ or put
+   * in a group, either side of a Hybrid turn) starts the card's server when it does not answer. The task waits while
+   * it starts and fails with the reason when it cannot; a card routing or a lead picked by itself is never started.
    */
   private async localServerGate(input: RunInput, runtimeId: string | undefined) {
     const hybrid = input.hybrid;
     const id = hybrid?.role === 'cloud' ? hybrid.local?.runtimeId : runtimeId;
     const card = id ? this.targets.find((target) => target.id === id) : undefined;
     if (!card?.enabled || !localModelCard(card, this.host)) return undefined;
-    const chosen =
-      !!hybrid ||
-      (input.automaticExecutorSelection !== true &&
-        input.routeRule?.derived !== true &&
-        input.agentChild !== true &&
-        (!input.relayReason || input.relayReason === 'selection'));
-    if (!chosen) return undefined;
+    if (!hybrid && !userChoseCard(input)) return undefined;
     const waiter = input.workflowId ?? '';
     const snapshot = this.snapshots.find((item) => item.id === card.id);
     if (snapshot?.status === 'ready' && snapshot.models.length) return () => this.localServers.claim(card, waiter);

@@ -10370,6 +10370,7 @@
   "混合模式的对话不记入记忆；先切回普通模式。": "A Hybrid chat isn't kept in memory. Switch back to Normal first.",
   "混合模式：Claude 报告的工具超出了云端模型允许的范围，已停止执行。": "Hybrid: Claude reported tools beyond what the cloud model may have, so the run was stopped.",
   "{0} 正在回答…": "{0} is answering…",
+  "{0} 还没开始回答：{1}": "{0} hasn't started answering yet: {1}",
   "{0} 没有完成：{1}": "{0} didn't finish: {1}",
   "{0} 请 {1} 接着做": "{0} asked {1} to take it from here",
   "{0} 请 {1} 接着做。": "{0} asked {1} to take it from here.",

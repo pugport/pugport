@@ -54,6 +54,8 @@ export type GroupHost = {
   workflow(id: string): Workflow | undefined;
   /** A finished member's reply, without PugPort's heading. */
   reply(workflow: Workflow): string;
+  /** Who said a finished reply, as the group's record names it; the member's name when this is left out. */
+  speaker?(member: GroupMember, workflow: Workflow): string;
   /** What the group said before this message, oldest first. */
   earlier(): GroupLine[];
   cancel(id: string): void;
@@ -123,7 +125,7 @@ export async function runGroupPost(
         if (workflow?.status !== 'completed') continue;
         const reply = host.reply(workflow);
         if (!reply.trim()) continue;
-        replies.push({ speaker: turn.member.name, text: reply });
+        replies.push({ speaker: host.speaker?.(turn.member, workflow) ?? turn.member.name, text: reply });
         for (const next of groupHandoffs(reply, members, groupMemberKey(turn.member))) {
           if (handoffs >= groupHandoffLimit) {
             skipped += 1;

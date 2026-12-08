@@ -7,6 +7,10 @@ export type GroupLine = { speaker: string; text: string };
 const clip = (text: string, limit: number) =>
   text.length > limit ? `${text.slice(0, limit).trimEnd()}\n（后面还有 ${text.length - limit} 字，没有附上）` : text;
 
+/** A speaker in the group history: a reply another card wrote in a member's turn names that card. */
+export const groupSpeakerName = (name: string, answeredBy?: string) =>
+  answeredBy ? `${name}（由 ${answeredBy} 代答）` : name;
+
 /** The group history as one quoted block, newest kept under the limit; empty when nothing was said. */
 export function groupHistory(lines: readonly GroupLine[], limit = groupHistoryLimit): string {
   const blocks = lines
