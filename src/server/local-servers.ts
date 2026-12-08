@@ -13,6 +13,8 @@ import {
 
 /** A large local model (Qwen4-35B, about 58 GB) takes 15–60 s to load; twice the slow end before giving up. */
 export const localServerStartMs = 120_000;
+/** Ollama unloads a model after 5 minutes without requests by default; LM Studio and oMLX by their own settings. */
+const warmMs = 5 * 60_000;
 const claimMs = 10 * 60_000;
 /** How long quitting PugPort may wait for the servers it started to stop. */
 export const localServerCloseMs = 5_000;
@@ -45,7 +47,8 @@ type Plan = { launcher: LocalServerLauncher } | { problem: string; install?: Loc
 
 type Attempt = {
   card: RuntimeTarget;
-  launcher: LocalServerLauncher;
+  /** Absent: a server PugPort did not start, waited for while it loads its model (see awaitLoad). */
+  launcher?: LocalServerLauncher;
   started: number;
   done: Promise<void>;
   settled?: true;
@@ -63,8 +66,8 @@ type Attempt = {
 type Options = {
   host: Host;
   answers: (card: RuntimeTarget) => Promise<boolean>;
-  /** Still loading the model it loads at startup (see localServerLoading); absent: ready once it answers. */
-  loading?: (card: RuntimeTarget) => Promise<boolean>;
+  /** Still loading the model it loads at startup, or 'busy' (see localServerLoading); absent: ready once it answers. */
+  loading?: (card: RuntimeTarget) => Promise<boolean | 'busy'>;
   settings: () => { autoStart: boolean; idleStopMinutes: number };
   changed?: () => void;
   stopped?: (address: string) => void;
@@ -100,6 +103,8 @@ function failure(error: unknown): string {
 export class LocalServers {
   private readonly attempts = new Map<string, Attempt>();
   private readonly owned = new Map<string, Owned>();
+  /** When each server last answered a request to its model. */
+  private readonly heard = new Map<string, number>();
   private sweeping = false;
   private closed = false;
   private readonly now: () => number;
@@ -133,7 +138,8 @@ export class LocalServers {
     const servers: Record<string, SavedLocalServer> = {};
     // A start still under way is saved too, so a PugPort that quits or crashes meanwhile still stops what it started.
     for (const [address, attempt] of this.attempts)
-      if (!attempt.settled) servers[address] = entry(attempt.card, attempt.launcher, attempt.started);
+      if (!attempt.settled && attempt.launcher)
+        servers[address] = entry(attempt.card, attempt.launcher, attempt.started);
     for (const [address, owned] of this.owned) servers[address] = entry(owned.card, owned.launcher, owned.used);
     this.options.saved.save(servers);
   }
@@ -167,7 +173,7 @@ export class LocalServers {
   }
 
   private startingText(attempt: Pick<Attempt, 'card' | 'launcher' | 'loading'>) {
-    return attempt.loading
+    return attempt.loading || !attempt.launcher
       ? `${this.serverLabel(attempt.card)} 已启动，正在加载模型…`
       : `正在用 ${attempt.launcher.label} 启动 ${this.serverLabel(attempt.card)}，最多等 ${Math.round(this.timeoutMs / 1000)} 秒…`;
   }
@@ -176,7 +182,7 @@ export class LocalServers {
     const attempt = { card, launcher, started: this.now(), waiters: new Set<string>() } as Attempt;
     const address = localServerAddress(card);
     this.attempts.set(address, attempt);
-    attempt.done = this.start(attempt)
+    attempt.done = this.start(attempt, launcher)
       .then(
         (record) => {
           if (attempt.theirs) return;
@@ -197,8 +203,8 @@ export class LocalServers {
     return attempt;
   }
 
-  private async start(attempt: Attempt): Promise<LocalServerStart> {
-    const { card, launcher, started } = attempt;
+  private async start(attempt: Attempt, launcher: LocalServerLauncher): Promise<LocalServerStart> {
+    const { card, started } = attempt;
     const { host, answers } = this.options;
     const server = this.serverLabel(card);
     const address = localServerAddress(card);
@@ -226,14 +232,19 @@ export class LocalServers {
       this.persist();
     }
     // A task started while the server loads its model shares the Mac with that load and can time out; it waits.
-    const loaded = await this.whileLoading(card, started, () => {
+    const last = await this.whileLoading(card, started, !attempt.theirs, () => {
       if (attempt.loading) return;
       attempt.loading = true;
       this.options.changed?.();
     });
-    if (!loaded)
+    const seconds = Math.round(this.timeoutMs / 1000);
+    if (last === 'loading')
       throw new Error(
-        `已用 ${launcher.label} 启动 ${server}，但 ${Math.round(this.timeoutMs / 1000)} 秒内模型没有加载完。请打开 ${server} 看看是否出错，再试一次。`,
+        `已用 ${launcher.label} 启动 ${server}，但 ${seconds} 秒内模型没有加载完。请打开 ${server} 看看是否出错，再试一次。`,
+      );
+    if (last === 'busy')
+      throw new Error(
+        `已用 ${launcher.label} 启动 ${server}，但 ${seconds} 秒后它的状态检查仍没有回应，不知道模型是否加载完。请打开 ${server} 看看是否出错，再试一次。`,
       );
     const ready = this.now();
     return {
@@ -247,14 +258,19 @@ export class LocalServers {
     };
   }
 
-  /** Waits while the server loads the model it loads at startup; false when `since` plus the start's wait passed first. */
-  private async whileLoading(card: RuntimeTarget, since: number, onLoading?: () => void) {
-    while (await this.options.loading?.(card)) {
+  /**
+   * Waits while the server loads the model it loads at startup: undefined once loaded, else what it last said when
+   * `since` plus a start's wait passed. A /health that does not answer within seconds counts as loading only in a
+   * start of PugPort's own, which has not seen the model loaded yet; any other server is busy answering, and ready.
+   */
+  private async whileLoading(card: RuntimeTarget, since: number, ownStart: boolean, onLoading?: () => void) {
+    for (;;) {
+      const state = await this.options.loading?.(card);
+      if (!state || (state === 'busy' && !ownStart)) return undefined;
       onLoading?.();
-      if (this.now() - since >= this.timeoutMs) return false;
+      if (this.now() - since >= this.timeoutMs) return state === 'busy' ? 'busy' : 'loading';
       await sleep(this.options.pollMs ?? 1000);
     }
-    return true;
   }
 
   /**
@@ -262,11 +278,42 @@ export class LocalServers {
    * may still be loading its model: waited for the same way, and an error when the load outlasts a start's wait.
    */
   async untilLoaded(card: RuntimeTarget) {
-    if (await this.whileLoading(card, this.now())) return;
+    if (!(await this.whileLoading(card, this.now(), false))) return;
     const server = this.serverLabel(card);
     throw new Error(
       `${server} 在 ${Math.round(this.timeoutMs / 1000)} 秒内没有加载完模型。请打开 ${server} 看看是否出错，再试一次。`,
     );
+  }
+
+  /** Tasks wait for a server PugPort did not start while it loads its model, as for a start; it never becomes PugPort's. */
+  private awaitLoad(card: RuntimeTarget): Attempt {
+    const attempt = { card, started: this.now(), theirs: true, loading: true, waiters: new Set<string>() } as Attempt;
+    this.attempts.set(localServerAddress(card), attempt);
+    attempt.done = this.untilLoaded(card)
+      .catch((error: unknown) => {
+        attempt.error = error instanceof Error ? error.message : String(error);
+      })
+      .finally(() => {
+        attempt.settled = true;
+        this.options.changed?.();
+      });
+    this.options.changed?.();
+    return attempt;
+  }
+
+  /** A request to the card's model just got its answer: the model is loaded, for now. */
+  answered(card: Pick<RuntimeTarget, 'apiProvider' | 'apiBaseUrl'>) {
+    this.heard.set(localServerAddress(card), this.now());
+  }
+
+  /**
+   * Extra time the next request to the card's model may take. A model that has not answered for a while may have
+   * been unloaded (Ollama and LM Studio also load one only on its first request): that request loads it first, which
+   * gets as long as a start; none once it answered within the last few minutes.
+   */
+  loadAllowanceMs(card: Pick<RuntimeTarget, 'apiProvider' | 'apiBaseUrl'>) {
+    const last = this.heard.get(localServerAddress(card));
+    return last !== undefined && this.now() - last < warmMs ? 0 : this.timeoutMs;
   }
 
   private running(card: RuntimeTarget) {
@@ -291,8 +338,9 @@ export class LocalServers {
   /**
    * For a task about to run on the card: ready, starting (the task waits and asks again) or failed with the reason.
    * `waiter` names the task, so a start it waited for is recorded in its first run and a failure reaches it.
+   * `answering`: the card answered its last refresh, so only whether its model is still loading is asked.
    */
-  async check(card: RuntimeTarget, waiter = ''): Promise<LocalServerCheck> {
+  async check(card: RuntimeTarget, waiter = '', answering = false): Promise<LocalServerCheck> {
     const address = localServerAddress(card);
     const previous = this.attempts.get(address);
     if (previous && !previous.settled) {
@@ -300,7 +348,13 @@ export class LocalServers {
       return { state: 'starting', text: this.startingText(previous) };
     }
     if (previous?.error && previous.waiters.delete(waiter)) return { state: 'failed', text: previous.error };
-    if (await this.options.answers(card)) {
+    if (answering || (await this.options.answers(card))) {
+      // One the user started may still be loading the model it loads at startup; only its own "loading" counts.
+      if ((await this.options.loading?.(card)) === true) {
+        const attempt = this.awaitLoad(card);
+        attempt.waiters.add(waiter);
+        return { state: 'starting', text: this.startingText(attempt) };
+      }
       this.touch(card);
       return { state: 'ready', claim: () => this.claim(card, waiter) };
     }
@@ -337,7 +391,7 @@ export class LocalServers {
     const attempt = this.running(card);
     if (attempt) return { answering: false, starting: this.startingText(attempt) };
     if (await this.options.answers(card))
-      return (await this.options.loading?.(card))
+      return (await this.options.loading?.(card)) === true
         ? { answering: false, starting: `${this.serverLabel(card)} 已启动，正在加载模型…` }
         : { answering: true };
     const plan = this.plan(card);

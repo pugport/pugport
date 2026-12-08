@@ -540,8 +540,10 @@ type ControllerOptions = {
     timeoutMs?: number;
     pollMs?: number;
     now?: () => number;
-    loading?: (card: RuntimeTarget) => Promise<boolean>;
+    loading?: (card: RuntimeTarget) => Promise<boolean | 'busy'>;
   };
+  /** Time the local model gets to read a text of this length in a Hybrid turn; tests pass a short one. */
+  hybridReadMs?: (chars: number) => number;
 };
 const providerSettings = ['designProvider', 'architectureProvider', 'routineProvider'] as const;
 type ConnectionTest = NonNullable<RuntimeSnapshot['lastConnectionTest']>;
@@ -710,6 +712,7 @@ export class Controller extends EventEmitter {
   readonly appUpdateCheck: AppUpdateCheck;
   private readonly updating = new Set<string>();
   private readonly freeProbe: typeof probeFreeSource;
+  private readonly hybridReadMs: (chars: number) => number;
   private readonly host: Host;
   readonly localServers: LocalServers;
   private localDetection?: Promise<void>;
@@ -937,6 +940,7 @@ export class Controller extends EventEmitter {
       void this.diagnosis.check();
     });
     this.freeProbe = options.freeProbe ?? probeFreeSource;
+    this.hybridReadMs = options.hybridReadMs ?? classifierDeadlineMs;
     this.host = options.host ?? currentHost();
     this.localServers = new LocalServers({
       host: this.host,
@@ -3870,7 +3874,10 @@ export class Controller extends EventEmitter {
       return new Error('hybrid-privacy-unchecked');
     };
     if (!classify) throw unchecked('failed');
-    const turnEnds = Date.now() + hybridTurnClassifyMs;
+    // The first request may find the local model unloaded and load it first: it gets that time on top.
+    const local = this.targets.find((target) => target.id === hybrid.local?.runtimeId);
+    let allowance = local ? this.localServers.loadAllowanceMs(local) : 0;
+    const turnEnds = Date.now() + hybridTurnClassifyMs + allowance;
     const texts = [...new Set([input.userInput ?? '', ...(hybrid.localTexts ?? [])].filter((text) => text.trim()))];
     // A very long text is read in overlapping parts, each remembered on its own: none is too long to read, and a
     // turn that runs out of time leaves the parts it read for the next try.
@@ -3885,10 +3892,12 @@ export class Controller extends EventEmitter {
       // Read again under a stricter policy: names let through before were never put in the vault.
       const key = createHash('sha256').update(JSON.stringify(policy)).update('\n').update(text).digest('hex');
       if (session.classified.has(key)) continue;
-      const left = Math.min(classifierDeadlineMs(text.length), turnEnds - Date.now());
+      const left = Math.min(this.hybridReadMs(text.length) + allowance, turnEnds - Date.now());
       if (left <= 0) throw unchecked('timeout');
       const read = await hybridGate(text, 'prompt', { session, policy, classify, signal, deadlineMs: left });
       if (read.summary.classifier !== 'ok') throw unchecked(read.summary.classifier);
+      allowance = 0;
+      if (local) this.localServers.answered(local);
       session.classified.add(key);
     }
     const classifier: GateSummary['classifier'] = 'ok';
@@ -5984,9 +5993,9 @@ export class Controller extends EventEmitter {
     if (!hybrid && !userChoseCard(input)) return undefined;
     const waiter = input.workflowId ?? '';
     const snapshot = this.snapshots.find((item) => item.id === card.id);
-    if (snapshot?.status === 'ready' && snapshot.models.length && !this.localServers.starting(card))
-      return () => this.localServers.claim(card, waiter);
-    const check = await this.localServers.check(card, waiter);
+    // A card that reads ready answers; a server the user started may still be loading its model, which is asked.
+    const answering = snapshot?.status === 'ready' && !!snapshot.models.length && !this.localServers.starting(card);
+    const check = await this.localServers.check(card, waiter, answering);
     if (check.state === 'ready') return check.claim;
     // The cloud side stops too: without the local model, nothing it is sent could be checked for names.
     if (check.state === 'failed') throw new Error(check.text);

@@ -13,6 +13,8 @@ export function usesNativeWindowsUpdater(env = process.env, platform = process.p
 export const APP_UPDATE_INTERVAL = 6 * 60 * 60_000;
 /** A Mac reads one small file from PugPort's own feed per check, so it checks hourly instead. */
 export const MAC_APP_UPDATE_INTERVAL = 60 * 60_000;
+/** A failed check tries again after 5 minutes, then 10, 20 … never more often, nor later than the normal interval. */
+export const APP_UPDATE_RETRY = 5 * 60_000;
 const releases = `${GITHUB_REPO_URL}/releases/`;
 const failed: AppUpdateCheckResult = { status: 'error' };
 
@@ -30,7 +32,10 @@ export class AppUpdateCheck {
   private manual?: Promise<AppUpdateCheckResult>;
   private abort?: AbortController;
   private closed = false;
+  /** A check has succeeded since launch. */
   private checked = false;
+  private failures = 0;
+  private retryAt = 0;
   constructor(
     private readonly host: { db: DatabaseSync; enabled(): boolean; changed(): void },
     private readonly deps: {
@@ -55,6 +60,7 @@ export class AppUpdateCheck {
   tick(): Promise<void> | undefined {
     if (usesNativeWindowsUpdater() || !this.host.enabled() || this.running || this.closed) return;
     const now = (this.deps.now ?? Date.now)();
+    if (now < this.retryAt) return;
     const previous = this.host.db.prepare('SELECT lastCheck FROM app_update_check WHERE id=1').get() as
       { lastCheck: number } | undefined;
     const mac = this.checksHourly();
@@ -64,7 +70,7 @@ export class AppUpdateCheck {
     if (previous && !launch && now - previous.lastCheck < interval) return;
     return this.start(false).then(() => undefined);
   }
-  /** Ignores the throttle and the automatic-check setting, but still records the time so the next tick waits. */
+  /** Ignores the throttle and the automatic-check setting; a success still resets the automatic schedule. */
   checkNow(): Promise<AppUpdateCheckResult> {
     return (this.manual ??= (async () => {
       await this.running;
@@ -79,19 +85,39 @@ export class AppUpdateCheck {
       : macUpdateFeed({ packaged: process.env.COMBORUNNER_PACKAGED === '1', env: process.env });
   }
   private start(manual: boolean) {
+    const started = (this.deps.now ?? Date.now)();
+    const abort = (this.abort = new AbortController());
+    const running = this.check(abort, manual)
+      .then((result) => {
+        this.settle(result, started);
+        return result;
+      })
+      .finally(() => {
+        this.running = undefined;
+        this.abort = undefined;
+      });
+    this.running = running;
+    return running;
+  }
+  /**
+   * Only an answer from the server counts as a check: it is recorded so the next one waits the full interval. A failed
+   * check (offline, a feed being uploaded) is retried sooner instead of waiting that long.
+   */
+  private settle(result: AppUpdateCheckResult, started: number) {
+    if (this.closed) return;
+    if (result.status === 'error') {
+      const interval = this.checksHourly() ? MAC_APP_UPDATE_INTERVAL : APP_UPDATE_INTERVAL;
+      this.retryAt = started + Math.min(interval, APP_UPDATE_RETRY * 2 ** this.failures++);
+      return;
+    }
     this.checked = true;
+    this.failures = 0;
+    this.retryAt = 0;
     this.host.db
       .prepare(
         'INSERT INTO app_update_check(id,lastCheck) VALUES(1,?) ON CONFLICT(id) DO UPDATE SET lastCheck=excluded.lastCheck',
       )
-      .run((this.deps.now ?? Date.now)());
-    const abort = (this.abort = new AbortController());
-    const running = this.check(abort, manual).finally(() => {
-      this.running = undefined;
-      this.abort = undefined;
-    });
-    this.running = running;
-    return running;
+      .run(started);
   }
   private publish(update: AppUpdate | undefined, manual: boolean) {
     if (!update && !this.update) return;

@@ -2,6 +2,10 @@
 
 Closing the PugPort window hides the app to the system tray so running tasks, queued messages and scheduled routines keep working in the background.
 
+## Scheduled tasks
+
+Scheduled tasks (**Tasks** → **Scheduled**) run only while PugPort is running, so quitting asks first when any are turned on. A missed time runs once when PugPort next runs, unless that time is more than the task's late limit behind (6 hours unless the task sets its own); then it is skipped. Nobody is there to approve an unattended run: one that waits for approval, confirmation or free resources is cancelled when the next run is due, or after 12 hours. A time that comes while the previous run is still working is skipped. Failed, blocked, interrupted and skipped runs, and runs waiting for your approval, appear in the **Inbox**. **Stop run** in a task's menu ends its current run; pausing or deleting a task lets a started run finish. Each run records the executor and model that actually ran it. A daily or weekly time follows the computer's time zone.
+
 ## System tray popup and menu
 
 Left-click the tray icon to see CPU, GPU and memory usage, account usage limits, **Refresh usage** and **Open main window**. On macOS, clicking the menu bar icon opens the native menu.

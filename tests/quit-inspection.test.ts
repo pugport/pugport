@@ -4,7 +4,13 @@ import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { inspectQuitWork } from '../src/server/quit-inspection.ts';
 import type { BackgroundTask, Workflow, RunRecord } from '../src/shared/types.ts';
-import { DesktopQuitController, needsQuitConfirmation } from '../src/electron/lifecycle.ts';
+import {
+  DesktopQuitController,
+  isQuitInspection,
+  needsQuitConfirmation,
+  quitDescription,
+  scriptedQuitReason,
+} from '../src/electron/lifecycle.ts';
 
 test('backend quit inspection passes the controller background tasks as its fifth argument', () => {
   const main = readFileSync(new URL('../src/server/main.ts', import.meta.url), 'utf8');
@@ -153,3 +159,24 @@ for (const kind of ['media-analysis', 'image-search'] as const) {
     }
   });
 }
+
+test('quit inspection counts enabled routines, which do not run while the app is closed', () => {
+  const db = new DatabaseSync(':memory:');
+  try {
+    db.exec('CREATE TABLE workspace_records(kind TEXT,value TEXT); CREATE TABLE runs(value TEXT)');
+    const insert = db.prepare('INSERT INTO workspace_records VALUES(?,?)');
+    insert.run('routine', JSON.stringify({ id: 'paused', enabled: false }));
+    assert.equal(inspectQuitWork(db).routines, undefined);
+    insert.run('routine', JSON.stringify({ id: 'daily', enabled: true }));
+    const state = inspectQuitWork(db);
+    assert.deepEqual(state, { active: 0, queued: 0, waitingApproval: 0, scheduled: 0, routines: 1 });
+    assert.equal(isQuitInspection(state), true);
+    assert.equal(isQuitInspection({ ...state, routines: -1 }), false);
+    assert.equal(needsQuitConfirmation(state), true);
+    assert.match(quitDescription(state), /^已开启的定时任务：1\n/);
+    // A scripted quit is not held back by routines, as it is not by future reservations.
+    assert.equal(scriptedQuitReason(state), undefined);
+  } finally {
+    db.close();
+  }
+});

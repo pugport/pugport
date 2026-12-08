@@ -22,6 +22,7 @@ import {
   archiveName,
   bumpInventoryVersion,
   checkRelease,
+  checkUploadSigning,
   entitlementsFor,
   gatekeeperAccepts,
   loadSigningKey,
@@ -31,11 +32,13 @@ import {
   notarySubmitArgs,
   parseArgs,
   signManifest,
+  signatureFile,
   uploadPlan,
   uploadRelease,
   verifyManifestSignature,
 } from '../scripts/release-mac.mjs';
 import { removeTreeOptions } from './helpers/temp-dir.ts';
+import { fetchMacManifest } from '../src/server/platform/mac-update.ts';
 
 // A throwaway key pair; the real signing key never enters tests.
 const keys = generateKeyPairSync('ed25519');
@@ -112,17 +115,19 @@ function fakeRelease() {
   const directory = '/release/mac/arm64';
   const manifest = manifestBytes({ version: '1.2.3', arch: 'arm64', ...archive, releasedAt });
   const signature = Buffer.from(signManifest(manifest, keys.privateKey));
-  const plan = uploadPlan({ arch: 'arm64', version: '1.2.3', directory });
+  const plan = uploadPlan({ arch: 'arm64', version: '1.2.3', directory, manifest });
   return { manifest, signature, plan };
 }
 
-test('upload puts the archive, then the signature, then the manifest, with the right headers', async () => {
+test('upload puts the archive, then the signatures, then the manifest, with the right headers', async () => {
   const directory = mkdtempSync(join(tmpdir(), 'pugport-release-upload-'));
   try {
     const manifest = manifestBytes({ version: '1.2.3', arch: 'arm64', ...archive, releasedAt });
     const signature = Buffer.from(signManifest(manifest, keys.privateKey));
     writeFileSync(join(directory, 'latest.json'), manifest);
-    const plan = uploadPlan({ arch: 'arm64', version: '1.2.3', directory });
+    const plan = uploadPlan({ arch: 'arm64', version: '1.2.3', directory, manifest });
+    const named = `signatures/${createHash('sha256').update(manifest).digest('hex')}.sig`;
+    assert.equal(signatureFile(manifest), named);
     const calls: string[][] = [];
     const fetched: string[] = [];
     const remote: Record<string, Buffer> = {};
@@ -146,26 +151,29 @@ test('upload puts the archive, then the signature, then the manifest, with the r
       },
     });
     assert.equal(result.version, '1.2.3');
+    const header = (args: string[], name: string) => args[args.indexOf(name) + 1];
     assert.deepEqual(
       calls.map((args) => args[args.indexOf('put') + 1]),
       [
         'pugport-downloads/mac/arm64/PugPort-1.2.3-mac-arm64.zip',
+        `pugport-downloads/mac/arm64/${named}`,
         'pugport-downloads/mac/arm64/latest.json.sig',
         'pugport-downloads/mac/arm64/latest.json',
       ],
     );
+    assert.equal(header(calls[1], '--file'), join(directory, 'latest.json.sig'), 'both copies are the same file');
     for (const args of calls) {
       assert.deepEqual(args.slice(0, 2), ['-y', 'wrangler@4.162.0']);
       assert.ok(args.includes('--remote'));
     }
-    const header = (args: string[], name: string) => args[args.indexOf(name) + 1];
     assert.equal(header(calls[0], '--content-type'), 'application/zip');
     assert.match(header(calls[0], '--cache-control'), /max-age=31536000/);
     assert.equal(header(calls[1], '--cache-control'), 'no-cache');
-    assert.equal(header(calls[2], '--content-type'), 'application/json');
     assert.equal(header(calls[2], '--cache-control'), 'no-cache');
+    assert.equal(header(calls[3], '--content-type'), 'application/json');
+    assert.equal(header(calls[3], '--cache-control'), 'no-cache');
     assert.ok(fetched.every((url) => url.startsWith('https://download.pugport.com/mac/arm64/')));
-    assert.equal(fetched.length, 3);
+    assert.equal(fetched.length, 4);
   } finally {
     rmSync(directory, removeTreeOptions);
   }
@@ -197,7 +205,7 @@ test('the public read-back must match: a corrupted archive or stale manifest fai
   try {
     const { manifest, signature } = fakeRelease();
     writeFileSync(join(directory, 'latest.json'), manifest);
-    const plan = uploadPlan({ arch: 'arm64', version: '1.2.3', directory });
+    const plan = uploadPlan({ arch: 'arm64', version: '1.2.3', directory, manifest });
     const serve = (overrides: Record<string, Buffer>) => async (url: string) => {
       const name = url.split('/').pop()!;
       const bytes =
@@ -211,6 +219,13 @@ test('the public read-back must match: a corrupted archive or stale manifest fai
     );
     const stale = manifestBytes({ version: '1.2.2', arch: 'arm64', ...archive, releasedAt });
     await assert.rejects(uploadRelease({ ...base, download: serve({ 'latest.json': stale }) }), /differs/);
+    const other = Buffer.from(signManifest(stale, keys.privateKey));
+    await assert.rejects(
+      uploadRelease({ ...base, download: serve({ 'latest.json.sig': other }) }),
+      /latest\.json\.sig differs/,
+    );
+    const planned = uploadPlan({ arch: 'arm64', version: '1.2.3', directory, manifest: stale });
+    await assert.rejects(uploadRelease({ ...base, plan: planned, download: serve({}) }), /does not match the manifest/);
   } finally {
     rmSync(directory, removeTreeOptions);
   }
@@ -314,4 +329,49 @@ test('the release archive keeps the bundle and its links but no AppleDouble entr
   execFileSync('/usr/bin/ditto', ['-x', '-k', archive, unpacked]);
   assert.equal(readlinkSync(join(unpacked, 'PugPort.app', 'Contents', 'Link')), 'MacOS/PugPort');
   assert.equal(statSync(join(unpacked, 'PugPort.app', 'Contents', 'MacOS', 'PugPort')).mode & 0o111, 0o111);
+});
+
+test('the updater reads what the upload plan publishes, and a release mid-upload still verifies', async () => {
+  const { manifest, signature, plan } = fakeRelease();
+  // The release before this one, published the same way.
+  const previous = manifestBytes({ version: '1.2.2', arch: 'arm64', ...archive, releasedAt });
+  const previousSignature = Buffer.from(signManifest(previous, keys.privateKey));
+  const remote: Record<string, Buffer> = {
+    'mac/arm64/latest.json': previous,
+    'mac/arm64/latest.json.sig': previousSignature,
+    [`mac/arm64/${signatureFile(previous)}`]: previousSignature,
+  };
+  const read = async (currentVersion: string) => {
+    const seen: string[] = [];
+    const result = await fetchMacManifest(
+      { root: 'https://download.pugport.com', arch: 'arm64' },
+      {
+        currentVersion,
+        publicKey,
+        fetch: async (input) => {
+          const key = new URL(String(input)).pathname.slice(1);
+          seen.push(key);
+          return remote[key] ? new Response(new Uint8Array(remote[key])) : new Response('', { status: 404 });
+        },
+      },
+    );
+    return { version: result.version, seen };
+  };
+  assert.equal((await read('1.2.1')).version, '1.2.2');
+  for (const entry of plan) {
+    remote[entry.key] = entry.role === 'archive' ? zipBytes : entry.role === 'manifest' ? manifest : signature;
+    // After every single upload the feed verifies: the old manifest with its signature, or the new one with its own.
+    const { version, seen } = await read('1.2.1');
+    assert.equal(version, entry.role === 'manifest' ? '1.2.3' : '1.2.2', `after ${entry.file}`);
+    if (entry.role === 'manifest')
+      assert.deepEqual(seen, ['mac/arm64/latest.json', `mac/arm64/${signatureFile(manifest)}`]);
+  }
+});
+
+test('only a Developer ID build can be uploaded, because the app installs nothing else', () => {
+  const options = parseArgs(['--upload']);
+  assert.throws(() => checkUploadSigning(options, macSigning({})), /Developer ID/);
+  checkUploadSigning(options, { mode: 'developer-id' });
+  checkUploadSigning(parseArgs([]), macSigning({}));
+  checkUploadSigning(parseArgs(['--rehearsal']), macSigning({}));
 });

@@ -315,6 +315,36 @@ export function detectSensitive(text: string): PrivacyDetection[] {
  */
 const classifierOnly: ReadonlySet<PrivacyCategory> = new Set(['person-name']);
 
+/**
+ * Long names that are also everyday words or code ("white", "price", "major"): only as written and in Title-case.
+ * Shorter names never get the other forms, so this list holds words of five letters or more.
+ */
+const everydayWords: ReadonlySet<string> = new Set(
+  (
+    'grace frank april august faith penny chase miles grant lance summer amber mason hunter victor robin cliff ' +
+    'olive violet holly hazel sandy angel major river storm carol brown white green black young price stone baker ' +
+    'cooper miller fisher turner porter walker carter parker sterling crystal forest berry cherry melody'
+  ).split(' '),
+);
+
+/**
+ * The forms of a remembered name that are masked in other text. Every name as written; an ASCII name of three
+ * letters or more also in Title-case. A name of five letters or more, or of several words, also in lowercase and in
+ * capitals ("margaret" in a path, "AMY CHEN" in a heading), unless it is an everyday word. A shorter name is too often
+ * a word or code in other forms ("min", "bin", "song", "MAX(", "I WILL"), and a two-letter name only as written.
+ * Each form gets its own placeholder, so restoring it gives back the text exactly as it was.
+ */
+function nameForms(value: string): string[] {
+  const letters = value.replace(/[^A-Za-z]/g, '').length;
+  if (/[^\x00-\x7f]/.test(value) || letters < 3) return [value];
+  const lower = value.toLowerCase();
+  const title = lower.replace(/(^|[\s'.-])([a-z])/g, (_, gap: string, letter: string) => gap + letter.toUpperCase());
+  const forms = new Set([value, title]);
+  if ((letters >= 5 || /[A-Za-z]\s+[A-Za-z]/.test(value)) && !everydayWords.has(lower))
+    forms.add(lower).add(value.toUpperCase());
+  return [...forms];
+}
+
 const actionRank: Record<PrivacyAction, number> = { mask: 2, ask: 1, allow: 0 };
 const categoryRank = (category: PrivacyCategory) => privacyCategories.indexOf(category);
 
@@ -402,7 +432,8 @@ export async function gateText(text: string, options: GateOptions): Promise<Gate
   // chat. Names come only from the local model, which read them as such: "Amy" and "Li" stay masked as whole words.
   for (const { category, value } of vault.known())
     if (value.length >= 4 || (value.length >= 2 && (/[^\x00-\x7f]/.test(value) || classifierOnly.has(category))))
-      for (const span of occurrences(text, value)) detections.push({ ...span, category, action: 'mask' });
+      for (const form of category === 'person-name' ? nameForms(value) : [value])
+        for (const span of occurrences(text, form)) detections.push({ ...span, category, action: 'mask' });
   let classifier: ClassifierStatus = 'skipped';
   if (classify) {
     if (!text.trim()) classifier = 'ok';

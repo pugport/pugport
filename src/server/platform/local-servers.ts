@@ -102,12 +102,14 @@ export function localServerLauncher(
  * then loads a pinned model in the background (tens of GB, 10–60 s); its /health answers 503 "loading" until then.
  * A task started meanwhile shares the Mac with that load. Ollama and LM Studio load a model on its first request,
  * and an oMLX without this /health keeps its port closed until loaded: neither reports loading here.
+ * 'busy': its /health did not answer within seconds, which a server loading its model and one busy answering
+ * requests look the same as; the caller decides which it is.
  */
 export async function localServerLoading(
   card: Card,
   host: Host = currentHost(),
   fetchImpl: typeof fetch = fetch,
-): Promise<boolean> {
+): Promise<boolean | 'busy'> {
   if (localServerName(card, host) !== 'omlx') return false;
   const base = card.apiBaseUrl ?? apiPreset(card.apiProvider)?.endpoint?.baseUrl;
   if (!base) return false;
@@ -120,8 +122,7 @@ export async function localServerLoading(
     const body = (await response.json().catch(() => undefined)) as { status?: unknown } | undefined;
     return body?.status === 'loading';
   } catch (error) {
-    // Its port answers, but not within seconds: still busy loading.
-    return (error as Error)?.name === 'TimeoutError';
+    return (error as Error)?.name === 'TimeoutError' ? 'busy' : false;
   }
 }
 

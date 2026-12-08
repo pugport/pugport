@@ -1,7 +1,7 @@
 {
   "name": "pugport",
   "productName": "PugPort",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "private": true,
   "type": "module",
   "main": "dist/electron/main.cjs",
@@ -56,6 +56,7 @@
     "electron-updater": "6.8.11",
     "express": "5.2.1",
     "jsonc-parser": "3.3.1",
+    "koffi": "3.3.3",
     "lucide-react": "1.50.0",
     "minisearch": "7.2.0",
     "node-pty": "1.1.0",

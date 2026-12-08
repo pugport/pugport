@@ -128,7 +128,7 @@ function servers(
     saved?: { value: Record<string, SavedLocalServer> };
     state?: { up: boolean; launched: boolean; polls: number; clock: number };
     /** Whether the server that answers is still loading its model (oMLX's /health), read after it answers. */
-    loading?: (state: { clock: number }) => Promise<boolean>;
+    loading?: (state: { clock: number }) => Promise<boolean | 'busy'>;
   } = {},
 ) {
   const calls: { command: string[]; options?: RunOptions }[] = [];
@@ -403,6 +403,72 @@ test('a server that answers but is still loading, not started by this PugPort, i
   await servers({ answering: true }).local.untilLoaded(card('ollama'));
 });
 
+test('a task on a server the user started waits while it loads its model, which never becomes PugPort’s', async (t) => {
+  let loaded = false;
+  t.after(() => (loaded = true));
+  const f = servers({ answering: true, loading: async () => !loaded });
+  // The card reads ready (its server lists its models); only oMLX's own "loading" holds the task.
+  assert.deepEqual(await f.local.check(omlx, 'task', true), { state: 'starting', text: loadingLine });
+  assert.equal(f.local.starting(omlx), true);
+  assert.deepEqual(f.local.view(omlx), { starting: loadingLine });
+  assert.deepEqual(await f.local.check(omlx, 'other', true), { state: 'starting', text: loadingLine });
+  loaded = true;
+  while (f.local.starting(omlx)) await new Promise((resolve) => setTimeout(resolve, 1));
+  const ready = await f.local.check(omlx, 'task', true);
+  assert.equal(ready.state, 'ready');
+  assert.equal(ready.state === 'ready' ? ready.claim() : 'not ready', undefined, 'PugPort started nothing to record');
+  assert.deepEqual(f.calls, []);
+  assert.deepEqual(f.saved.value, {});
+  assert.equal(f.local.view(omlx)?.startedByPugPort, undefined);
+
+  // A load that outlasts a start's wait fails the task that waited for it, with the reason.
+  const never = servers({
+    answering: true,
+    loading: async (state) => {
+      state.clock += 1000;
+      return true;
+    },
+  });
+  assert.equal((await never.local.check(omlx, 'task', true)).state, 'starting');
+  while (never.local.starting(omlx)) await new Promise((resolve) => setTimeout(resolve, 1));
+  assert.deepEqual(await never.local.check(omlx, 'task', true), {
+    state: 'failed',
+    text: 'oMLX 在 120 秒内没有加载完模型。请打开 oMLX 看看是否出错，再试一次。',
+  });
+  assert.deepEqual(never.calls, []);
+  assert.deepEqual(never.saved.value, {});
+});
+
+test('a status check that does not answer in time is a busy server, not a loading one, unless PugPort just started it', async () => {
+  const slow = async (state: { clock: number }) => {
+    state.clock += 1000;
+    return 'busy' as const;
+  };
+  // The user's oMLX, loaded and busy answering: not waited for.
+  const theirs = servers({ answering: true, loading: slow });
+  await theirs.local.untilLoaded(omlx);
+  assert.equal((await theirs.local.check(omlx, 'task', true)).state, 'ready');
+  assert.equal(theirs.state.clock, 1_002_000, 'asked once each');
+  // Homebrew says it is already running: the user's, so busy is ready too.
+  const running = servers({
+    upAfter: 1,
+    output: 'Service `omlx` already running, use `brew services restart omlx` to restart.\n',
+    loading: slow,
+  });
+  assert.equal(await running.local.ensure(omlx), undefined);
+  // A start of PugPort's own, never seen loaded: it says the status check did not answer, not that the model did not load.
+  const own = servers({ upAfter: 1, loading: slow });
+  await assert.rejects(own.local.ensure(omlx), {
+    message:
+      '已用 Homebrew 启动 oMLX，但 120 秒后它的状态检查仍没有回应，不知道模型是否加载完。请打开 oMLX 看看是否出错，再试一次。',
+  });
+  // Loading, then busy for a moment, then loaded: one start.
+  const states: Array<boolean | 'busy'> = [true, 'busy', true, false];
+  const mixed = servers({ upAfter: 1, loading: async () => states.shift() ?? false });
+  assert.equal((await mixed.local.ensure(omlx))?.launcher, 'Homebrew');
+  assert.deepEqual(states, []);
+});
+
 test('only oMLX’s own /health saying "loading" counts as loading; other servers and other systems are never asked', async () => {
   const asked: string[] = [];
   const answer =
@@ -420,7 +486,7 @@ test('only oMLX’s own /health saying "loading" counts as loading; other server
   assert.equal(await loading(answer(503)), false);
   assert.equal(await loading(answer(404, { detail: 'Not Found' })), false, 'an oMLX without /health');
   const timeout = Object.assign(new Error('The operation was aborted due to timeout'), { name: 'TimeoutError' });
-  assert.equal(await loading(answer(0, undefined, timeout)), true, 'too busy to answer: still loading');
+  assert.equal(await loading(answer(0, undefined, timeout)), 'busy', 'no answer within seconds: loading or busy');
   assert.equal(await loading(answer(0, undefined, new TypeError('fetch failed'))), false);
   asked.length = 0;
   assert.equal(
@@ -1037,6 +1103,38 @@ test('a desktop chat pinned to oMLX runs only once the server PugPort started ha
   assert.deepEqual(ran, ['after loading']);
   assert.deepEqual(f.waits, [starting, loadingLine]);
   assert.equal(startRecords(f, flow).length, 1);
+});
+
+test('a desktop chat pinned to an oMLX the user started waits while it loads its model, and starts nothing', async (t) => {
+  const f = await chatFixture(t);
+  f.state.up = true;
+  f.state.loading = true;
+  t.after(() => (f.state.loading = false));
+  await f.controller.refresh();
+  assert.equal(f.controller.snapshots.find((item) => item.id === 'local')?.status, 'ready', 'it lists its models');
+  const ran: string[] = [];
+  t.mock.method(piAdapter, 'execute', async () => {
+    ran.push(f.state.loading ? 'while loading' : 'after loading');
+    return { output: 'Local answer.' };
+  });
+  const sent = await f.workspace.send(f.conversation.id, {
+    ...message,
+    runtimeId: 'local',
+    model: 'pugport-omlx/qwen',
+    allowExecutorFallback: true,
+  });
+  const settled = f.settled(sent.workflow.id);
+  const deadline = Date.now() + 15_000;
+  while (!f.waits.includes(loadingLine) && !ran.length && Date.now() < deadline)
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.deepEqual(ran, [], 'not run while the model loads');
+  f.state.loading = false;
+  const flow = await settled;
+  assert.equal(flow.status, 'completed', flow.error ?? flow.status);
+  assert.deepEqual(ran, ['after loading']);
+  assert.deepEqual(f.waits, [loadingLine]);
+  assert.deepEqual(f.commands, []);
+  assert.deepEqual(startRecords(f, flow), []);
 });
 
 test('the chat error names the install step; a card routing picked by itself is never started', async (t) => {

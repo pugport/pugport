@@ -23,9 +23,17 @@ export type ReleaseOptions = {
   rehearsal: boolean;
 };
 export type ArchiveDigest = { sha256: string; size: number };
-export type UploadEntry = { file: string; path: string; key: string; contentType: string; cacheControl: string };
+export type UploadEntry = {
+  role: 'archive' | 'signature' | 'legacy-signature' | 'manifest';
+  file: string;
+  path: string;
+  key: string;
+  contentType: string;
+  cacheControl: string;
+};
 export type Manifest = { version: string; url: string; sha256: string; size: number; releasedAt: string };
 export function parseArgs(argv: string[]): ReleaseOptions;
+export function checkUploadSigning(options: ReleaseOptions, signing: { mode: string }): void;
 export function archiveName(version: string, arch: string): string;
 export function archiveArgs(app: string, archive: string): string[];
 export function objectKey(arch: string, file: string): string;
@@ -47,7 +55,14 @@ export function checkRelease(input: {
   arch: string;
   publicKey?: string;
 }): Manifest;
-export function uploadPlan(input: { arch: string; version: string; directory: string }): UploadEntry[];
+/** `signatures/<sha256 of the manifest>.sig`, where the updater reads the signature of these exact bytes. */
+export function signatureFile(manifest: Buffer): string;
+export function uploadPlan(input: {
+  arch: string;
+  version: string;
+  directory: string;
+  manifest: Buffer;
+}): UploadEntry[];
 export function wranglerPutArgs(entry: UploadEntry): string[];
 export function uploadRelease(input: {
   plan: UploadEntry[];
