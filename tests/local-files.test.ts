@@ -339,17 +339,30 @@ test('a large spreadsheet is read up to the budget and says how much; one too la
   const read = await localFileText(f.file('big.xlsx', big), { appRoot, mac: null, limit: 60_000 });
   assert.ok(read.text!.startsWith('## Sheet1\n0\t1\t2\t3\n4\t5\t6\t7\n'), read.text!.slice(0, 40));
   assert.equal(read.truncated, true);
-  assert.match(read.note!, /^表格很长，只读了前 \d+ 行；在「扩展」里装「读取本机办公文档」组件可以读完整。$/);
+  assert.match(read.note!, /^表格很长，只读了前 \d+ 行。$/);
   const local = { ...card('omlx', f.directory), id: 'local' };
   const context = await localFileContext(local, [f.file('copy.xlsx', big)], { appRoot, host: mac, mac: null });
-  assert.match(context.prompt, /（copy\.xlsx：表格很长，只读了前 \d+ 行；/);
+  assert.match(context.prompt, /（copy\.xlsx：表格很长，只读了前 \d+ 行。）/);
   // A sheet that inflates past 128 MB is stopped while inflating, and said to be too large.
   const bomb = spreadsheet(Buffer.alloc(130 * 1024 * 1024, 0x20));
   assert.ok(bomb.length < 1024 * 1024, 'it compresses to under 1 MB');
   const refused = await localFileText(f.file('bomb.xlsx', bomb), { appRoot, mac: null, limit: 60_000 });
   assert.equal(
     refused.problem,
-    '表格太大，PugPort 自带的读取器读不了；在「扩展」里装「读取本机办公文档」组件可以读完整。',
+    '表格太大，PugPort 自带的读取器读不了；在「扩展」里装「读取本机办公文档」组件后可以读它的开头部分。',
+  );
+  // A budget smaller than the first row says so, rather than calling the sheet empty or scanned.
+  const tight = await localFileText(f.file('tight.xlsx', big), { appRoot, mac: null, limit: 3 });
+  assert.equal(tight.problem, '这一轮能放进本机模型的文字已经用完，连它的第一部分都放不下，没有放它。');
+  // A password-protected .xlsx (an encrypted compound file, not a zip) is named as such.
+  const locked = Buffer.concat([Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]), Buffer.alloc(512, 1)]);
+  assert.equal(
+    (await localFileText(f.file('salary.xlsx', locked), { appRoot, mac: null, limit: 60_000 })).problem,
+    '这个表格有密码保护，读不出文字；先在 Office 里去掉密码再拖进来。',
+  );
+  assert.match(
+    (await localFileText(f.file('memo.docx', locked), { appRoot, mac: null, limit: 60_000 })).problem!,
+    /^这个文档有密码保护/,
   );
   // The same guards and wording for Word and PowerPoint.
   assert.throws(

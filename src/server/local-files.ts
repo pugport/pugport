@@ -129,6 +129,9 @@ export function officeText(path: string, extension: string, limit: number, signa
   });
 }
 
+/** The first bytes of an OLE compound file: what Office writes when a .docx, .pptx or .xlsx has a password. */
+const compoundFile = Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]);
+
 const officeKinds: Record<string, { whole: string; unit: string }> = {
   '.docx': { whole: '文档', unit: '段' },
   '.pptx': { whole: '演示文稿', unit: '页幻灯片' },
@@ -215,19 +218,21 @@ export async function localFileText(file: RunAttachment, options: LocalFileOptio
     try {
       if (builtIn.has(extension)) {
         const kind = officeKinds[extension]!;
+        // A password-protected Word, PowerPoint or Excel file is an encrypted compound file, not a zip package.
+        if ((await head(path, 8)).equals(compoundFile))
+          return problem(`这个${kind.whole}有密码保护，读不出文字；先在 Office 里去掉密码再拖进来。`);
         const office = await officeText(path, extension, options.limit, options.signal);
         if (!office.ok)
           return problem(
             office.tooLarge
-              ? `${kind.whole}太大，PugPort 自带的读取器读不了；在「扩展」里装「读取本机办公文档」组件可以读完整。`
+              ? `${kind.whole}太大，PugPort 自带的读取器读不了；在「扩展」里装「读取本机办公文档」组件后可以读它的开头部分。`
               : '这台电脑读不出它的文字，文件可能已损坏。',
           );
+        if (office.truncated && !office.text.trim())
+          return problem('这一轮能放进本机模型的文字已经用完，连它的第一部分都放不下，没有放它。');
         const read = cut(office.text, office.truncated);
         return read.text !== undefined && office.truncated
-          ? {
-              ...read,
-              note: `${kind.whole}很长，只读了前 ${office.read} ${kind.unit}；在「扩展」里装「读取本机办公文档」组件可以读完整。`,
-            }
+          ? { ...read, note: `${kind.whole}很长，只读了前 ${office.read} ${kind.unit}。` }
           : read;
       }
       if (extension === '.pdf' && options.mac) {
