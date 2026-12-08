@@ -1,6 +1,5 @@
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -16,6 +15,7 @@ import {
 import { createDataKey } from '../src/server/account-sync-crypto.ts';
 import { projectRepoKey } from '../src/server/account-sync-project.ts';
 import { removeTreeOptions } from './helpers/temp-dir.ts';
+import { appDatabase } from './helpers/app-database.ts';
 
 const config = { url: 'https://synthetic.invalid', publishableKey: 'sb_publishable_synthetic' };
 const chat = (id = 'c', extra: Record<string, unknown> = {}) => ({
@@ -35,7 +35,7 @@ const message = (id: string, content: string, createdAt = '2026-01-02', conversa
 });
 function device(t: TestContext, remote: MemorySyncRemote, id: string) {
   const dir = mkdtempSync(join(tmpdir(), 'pugport-sync-resilience-'));
-  const db = new DatabaseSync(join(dir, 'studio.sqlite'));
+  const db = appDatabase(join(dir, 'studio.sqlite'));
   const workspace = new WorkspaceStore(db, { recoverInterrupted: false });
   const local = new SyncStore(workspace, dir);
   const engine = new SyncEngine({ local, remote, deviceId: id, config, sealKey: createDataKey() });

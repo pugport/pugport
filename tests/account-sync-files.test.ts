@@ -1,7 +1,6 @@
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { DatabaseSync } from 'node:sqlite';
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -18,6 +17,7 @@ import { ServerEnrollments } from '../src/server/server-enrollments.ts';
 import { fakeHost } from './helpers/fake-host.ts';
 import { Devices } from '../src/server/devices/service.ts';
 import type { StoredDevice } from '../src/server/devices/store.ts';
+import { appDatabase } from './helpers/app-database.ts';
 
 const config = { url: 'https://synthetic.invalid', publishableKey: 'sb_publishable_synthetic' };
 const paired = (name: string): StoredDevice => ({
@@ -50,7 +50,7 @@ function computer(
       return new Response(JSON.stringify({ ok: true }));
     }) as typeof fetch,
   });
-  const db = new DatabaseSync(join(dir, 'studio.sqlite'));
+  const db = appDatabase(join(dir, 'studio.sqlite'));
   const workspace = new WorkspaceStore(db, { recoverInterrupted: false });
   const local = new SyncStore(workspace, dir);
   const files = new AccountSyncFiles(devices.store, serversFile);
