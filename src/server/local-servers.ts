@@ -54,6 +54,8 @@ type Attempt = {
   /** The launcher found it already running (still loading): the user's, never PugPort's to stop. */
   theirs?: true;
   claimed?: true;
+  /** It answers and is loading the model it loads at startup; the start ends when that is done. */
+  loading?: true;
   /** Tasks that waited for this start: each records it once, or reads why it failed. */
   waiters: Set<string>;
 };
@@ -61,6 +63,8 @@ type Attempt = {
 type Options = {
   host: Host;
   answers: (card: RuntimeTarget) => Promise<boolean>;
+  /** Still loading the model it loads at startup (see localServerLoading); absent: ready once it answers. */
+  loading?: (card: RuntimeTarget) => Promise<boolean>;
   settings: () => { autoStart: boolean; idleStopMinutes: number };
   changed?: () => void;
   stopped?: (address: string) => void;
@@ -162,8 +166,10 @@ export class LocalServers {
     return { launcher };
   }
 
-  private startingText(attempt: Pick<Attempt, 'card' | 'launcher'>) {
-    return `正在用 ${attempt.launcher.label} 启动 ${this.serverLabel(attempt.card)}，最多等 ${Math.round(this.timeoutMs / 1000)} 秒…`;
+  private startingText(attempt: Pick<Attempt, 'card' | 'launcher' | 'loading'>) {
+    return attempt.loading
+      ? `${this.serverLabel(attempt.card)} 已启动，正在加载模型…`
+      : `正在用 ${attempt.launcher.label} 启动 ${this.serverLabel(attempt.card)}，最多等 ${Math.round(this.timeoutMs / 1000)} 秒…`;
   }
 
   private begin(card: RuntimeTarget, launcher: LocalServerLauncher): Attempt {
@@ -214,6 +220,21 @@ export class LocalServers {
         );
       await sleep(this.options.pollMs ?? 1000);
     }
+    // Answering, it is PugPort's to stop from here on, even if its model then does not load in time.
+    if (!attempt.theirs) {
+      this.owned.set(address, { card, launcher, used: this.now() });
+      this.persist();
+    }
+    // A task started while the server loads its model shares the Mac with that load and can time out; it waits.
+    const loaded = await this.whileLoading(card, started, () => {
+      if (attempt.loading) return;
+      attempt.loading = true;
+      this.options.changed?.();
+    });
+    if (!loaded)
+      throw new Error(
+        `已用 ${launcher.label} 启动 ${server}，但 ${Math.round(this.timeoutMs / 1000)} 秒内模型没有加载完。请打开 ${server} 看看是否出错，再试一次。`,
+      );
     const ready = this.now();
     return {
       server,
@@ -226,9 +247,36 @@ export class LocalServers {
     };
   }
 
+  /** Waits while the server loads the model it loads at startup; false when `since` plus the start's wait passed first. */
+  private async whileLoading(card: RuntimeTarget, since: number, onLoading?: () => void) {
+    while (await this.options.loading?.(card)) {
+      onLoading?.();
+      if (this.now() - since >= this.timeoutMs) return false;
+      await sleep(this.options.pollMs ?? 1000);
+    }
+    return true;
+  }
+
+  /**
+   * A server that answers but was not started by this PugPort (the user's, or one a PugPort since restarted started)
+   * may still be loading its model: waited for the same way, and an error when the load outlasts a start's wait.
+   */
+  async untilLoaded(card: RuntimeTarget) {
+    if (await this.whileLoading(card, this.now())) return;
+    const server = this.serverLabel(card);
+    throw new Error(
+      `${server} 在 ${Math.round(this.timeoutMs / 1000)} 秒内没有加载完模型。请打开 ${server} 看看是否出错，再试一次。`,
+    );
+  }
+
   private running(card: RuntimeTarget) {
     const attempt = this.attempts.get(localServerAddress(card));
     return attempt && !attempt.settled ? attempt : undefined;
+  }
+
+  /** A start under way, its model loading included: the server may answer already, but is not ready for a task. */
+  starting(card: RuntimeTarget) {
+    return !!this.running(card);
   }
 
   /** The start `waiter` waited for, or one no task has recorded yet, once; for the audit of the run that follows. */
@@ -288,7 +336,10 @@ export class LocalServers {
   async preview(card: RuntimeTarget): Promise<{ answering: boolean; starting?: string }> {
     const attempt = this.running(card);
     if (attempt) return { answering: false, starting: this.startingText(attempt) };
-    if (await this.options.answers(card)) return { answering: true };
+    if (await this.options.answers(card))
+      return (await this.options.loading?.(card))
+        ? { answering: false, starting: `${this.serverLabel(card)} 已启动，正在加载模型…` }
+        : { answering: true };
     const plan = this.plan(card);
     return 'launcher' in plan
       ? { answering: false, starting: this.startingText({ card, launcher: plan.launcher }) }

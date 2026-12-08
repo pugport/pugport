@@ -25,7 +25,14 @@ import { desktopLaunchPlan, ensureBackend, openFile } from '../src/cli/launch.ts
 import { fakeHost } from './helpers/fake-host.ts';
 import { mentionItems, PugAutocomplete, rankMentions } from '../src/cli/mentions.ts';
 import { namedIn, calledFields } from '../src/shared/participants.ts';
-import { askRequest, localModelNotice, localPick, messageRouting, pinnedRouting } from '../src/cli/routing.ts';
+import {
+  askRequest,
+  localModelNotice,
+  localPick,
+  messageRouting,
+  pinnedRouting,
+  withLocalServerStart,
+} from '../src/cli/routing.ts';
 
 test('writable ask recognizes AI ancestors and uses terminal for empty probes', async () => {
   const { askCallerContext } = await import('../src/cli/routing.ts');
@@ -316,6 +323,57 @@ test('pugport ask --local: a stopped local server is started with a status line;
   assert.equal(failed.stderr.trim(), missing);
   assert.equal(failed.stdout, '');
   assert.deepEqual(asked(), ['GET /api/external/local-model', 'POST /api/external/tasks']);
+});
+
+test('--local shows the start line, then the model-loading line while PugPort waits; nothing once it answers', async () => {
+  const lines = ['正在用 Homebrew 启动 oMLX，最多等 120 秒…', 'oMLX 已启动，正在加载模型…'];
+  let reads = 0;
+  const client = { get: async () => ({ answering: false, starting: lines[Math.min(reads++, 1)] }) };
+  const shown: string[] = [];
+  let finish!: (value: string) => void;
+  const picked = withLocalServerStart(
+    client as unknown as PugPortClient,
+    (line) => shown.push(line),
+    () => new Promise<string>((resolve) => (finish = resolve)),
+    5,
+  );
+  const deadline = Date.now() + 5000;
+  while (shown.length < 2 && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 5));
+  finish('pick');
+  assert.equal(await picked, 'pick');
+  const after = reads;
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.equal(reads, after, 'no more reads once the request answered');
+  assert.deepEqual(shown, lines, 'each line once');
+
+  // Already answering: no line and no reads while the request runs; a failed request is the error.
+  let asked = 0;
+  const answering = {
+    get: async () => {
+      asked++;
+      return { answering: true };
+    },
+  } as unknown as PugPortClient;
+  assert.equal(
+    await withLocalServerStart(
+      answering,
+      (line) => shown.push(line),
+      async () => 'pick',
+      5,
+    ),
+    'pick',
+  );
+  await assert.rejects(
+    withLocalServerStart(
+      client as unknown as PugPortClient,
+      () => {},
+      () => Promise.reject(new Error('已用 Homebrew 启动 oMLX，但 120 秒内模型没有加载完。')),
+      5,
+    ),
+    /模型没有加载完/,
+  );
+  assert.equal(asked, 1);
+  assert.deepEqual(shown, lines);
 });
 
 test('scriptable arguments', () => {

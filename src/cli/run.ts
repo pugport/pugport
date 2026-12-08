@@ -16,7 +16,7 @@ import { runNodeAdd } from '../server/node-enroll.ts';
 import { quotaReport, type QuotaView } from './quota.ts';
 import { createTheme } from './theme.ts';
 import type { LocalModelPick } from '../server/platform/local-models.ts';
-import { localModelTimeoutMs, localServerStarting } from './routing.ts';
+import { localModelTimeoutMs, withLocalServerStart } from './routing.ts';
 
 function openDesktop() {
   const plan = desktopLaunchPlan(appRoot());
@@ -169,14 +169,16 @@ export async function run(
     err('pugport 对话需要在终端窗口里运行。在脚本里请用 pugport ask "<任务>"。\n');
     return 2;
   }
-  if (command.local) {
-    const starting = await localServerStarting(client);
-    if (starting) err(`${starting}\n`);
-  }
+  // The chat opens once the local model server answers and has loaded its model, so its first message runs there.
   const local = command.local
-    ? await client.post<LocalModelPick>('/api/external/local-model', command.model ? { model: command.model } : {}, {
-        timeoutMs: localModelTimeoutMs,
-      })
+    ? await withLocalServerStart(
+        client,
+        (line) => err(`${line}\n`),
+        () =>
+          client.post<LocalModelPick>('/api/external/local-model', command.model ? { model: command.model } : {}, {
+            timeoutMs: localModelTimeoutMs,
+          }),
+      )
     : undefined;
   return new TerminalChat(
     { cwd: process.cwd(), write: command.write, resume: command.continueLast, ...(local ? { local } : {}) },

@@ -98,6 +98,34 @@ export function localServerLauncher(
 }
 
 /**
+ * Whether the server is still loading the model it loads at startup. oMLX opens its port and lists its models first,
+ * then loads a pinned model in the background (tens of GB, 10–60 s); its /health answers 503 "loading" until then.
+ * A task started meanwhile shares the Mac with that load. Ollama and LM Studio load a model on its first request,
+ * and an oMLX without this /health keeps its port closed until loaded: neither reports loading here.
+ */
+export async function localServerLoading(
+  card: Card,
+  host: Host = currentHost(),
+  fetchImpl: typeof fetch = fetch,
+): Promise<boolean> {
+  if (localServerName(card, host) !== 'omlx') return false;
+  const base = card.apiBaseUrl ?? apiPreset(card.apiProvider)?.endpoint?.baseUrl;
+  if (!base) return false;
+  try {
+    const response = await fetchImpl(`${base.replace(/\/v1\/?$/, '')}/health`, {
+      signal: AbortSignal.timeout(5000),
+      redirect: 'error',
+    });
+    if (response.status !== 503) return false;
+    const body = (await response.json().catch(() => undefined)) as { status?: unknown } | undefined;
+    return body?.status === 'loading';
+  } catch (error) {
+    // Its port answers, but not within seconds: still busy loading.
+    return (error as Error)?.name === 'TimeoutError';
+  }
+}
+
+/**
  * Only `brew services start` registers a service to start at login; PugPort uses `run`. A registered service is the
  * user's, even one PugPort once started, and is never stopped by PugPort.
  */
