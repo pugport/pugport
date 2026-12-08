@@ -21,8 +21,14 @@ export function accountRoutes(app: Express, account: AccountService) {
   for (const action of ['sign-in', 'cancel', 'sign-out'] as const) post(action, () => account.action(action));
   post('merge', (req) => {
     account.assertSession(req.body?.sessionId);
-    const body = z.object({ confirmed: z.literal(true), allowAccountChange: z.boolean().optional() }).parse(req.body);
-    return account.merge(body.confirmed, body.allowAccountChange === true);
+    const body = z
+      .object({
+        confirmed: z.literal(true),
+        allowAccountChange: z.boolean().optional(),
+        keepAccountItems: z.boolean().optional(),
+      })
+      .parse(req.body);
+    return account.merge(body.confirmed, body.allowAccountChange === true, body.keepAccountItems === true);
   });
   post('delete-cloud', (req) => {
     account.assertSession(req.body?.sessionId);
