@@ -625,66 +625,99 @@ test('sign-out cleans expired backups after engine drain and close waits cleanup
   cleanup.mock.restore();
 });
 
-test('switching accounts names the cards, servers and nodes that leave this computer, and can keep them', async (t) => {
-  for (const keep of [false, true]) {
-    const f = fixture(t);
-    const serversFile = join(f.dir, 'remote-servers.json');
-    const devicesFile = join(f.dir, 'devices.json');
-    writeFileSync(serversFile, JSON.stringify({ servers: [{ name: 'synthetic-box', ssh: 'synthetic-box' }] }));
-    const node = {
-      id: '00000000-0000-4000-8000-000000000001',
-      name: 'synthetic-node',
-      enrolledServer: 'synthetic-node',
-      address: '100.100.1.1',
-      token: Buffer.alloc(32, 7).toString('base64url'),
-      peerId: '00000000-0000-4000-8000-000000000002',
-      pairedAt: '2026-11-01T00:00:00Z',
-    };
-    writeFileSync(devicesFile, JSON.stringify({ version: 1, devices: [node] }));
-    const files = () => new AccountSyncFiles(new DeviceStore(devicesFile), serversFile);
-    f.service.setSyncFiles(files());
-    await f.session();
-    await f.service.merge(true, false);
-    await (f.service as unknown as { engine: SyncEngine }).engine.syncNow();
-    assert.equal(f.service.view().sync, 'idle');
-    await f.service.handleMainMessage({ type: 'account-clear' });
-    const remote = new MemorySyncRemote(undefined, 'other');
-    const second = new AccountService({
-      workspace: f.workspace,
-      directory: f.dir,
-      secretsDirectory: f.secrets,
-      config,
-      desktop: true,
-      remote: () => remote,
-      files: files(),
-    });
-    await second.handleMainMessage({
-      type: 'account-session',
-      session: {
-        userId: 'other',
-        email: 'other@example.invalid',
-        accessToken: 'other',
-        expiresAt: Date.now() + 3600000,
-      },
-    });
-    assert.equal(second.view().setup, 'merge');
-    assert.deepEqual(second.view().merge?.leaving, { apiCards: 0, servers: 1, nodes: 1 });
-    await second.merge(true, true, keep);
+/** A computer synced with one account, now signed in to another: the merge section is open. */
+async function switchedAccount(t: TestContext) {
+  const f = fixture(t);
+  const serversFile = join(f.dir, 'remote-servers.json');
+  const devicesFile = join(f.dir, 'devices.json');
+  writeFileSync(serversFile, JSON.stringify({ servers: [{ name: 'synthetic-box', ssh: 'synthetic-box' }] }));
+  const node = {
+    id: '00000000-0000-4000-8000-000000000001',
+    name: 'synthetic-node',
+    enrolledServer: 'synthetic-node',
+    address: '100.100.1.1',
+    token: Buffer.alloc(32, 7).toString('base64url'),
+    peerId: '00000000-0000-4000-8000-000000000002',
+    pairedAt: '2026-11-01T00:00:00Z',
+  };
+  writeFileSync(devicesFile, JSON.stringify({ version: 1, devices: [node] }));
+  const files = () => new AccountSyncFiles(new DeviceStore(devicesFile), serversFile);
+  f.service.setSyncFiles(files());
+  await f.session();
+  await f.service.merge(true, false);
+  await (f.service as unknown as { engine: SyncEngine }).engine.syncNow();
+  assert.equal(f.service.view().sync, 'idle');
+  await f.service.handleMainMessage({ type: 'account-clear' });
+  const remote = new MemorySyncRemote(undefined, 'other');
+  const second = new AccountService({
+    workspace: f.workspace,
+    directory: f.dir,
+    secretsDirectory: f.secrets,
+    config,
+    desktop: true,
+    remote: () => remote,
+    files: files(),
+  });
+  await second.handleMainMessage({
+    type: 'account-session',
+    session: {
+      userId: 'other',
+      email: 'other@example.invalid',
+      accessToken: 'other',
+      expiresAt: Date.now() + 3600000,
+    },
+  });
+  assert.equal(second.view().setup, 'merge');
+  assert.deepEqual(second.view().merge?.leaving, { apiCards: 0, servers: 1, nodes: 1 });
+  const kept = () => ({
+    servers: (JSON.parse(readFileSync(serversFile, 'utf8')).servers as { name: string }[]).map((s) => s.name),
+    nodes: (JSON.parse(readFileSync(devicesFile, 'utf8')).devices as { name: string }[]).map((d) => d.name),
+    uploaded: [...remote.records.values()].map((record) => record.kind).sort(),
+  });
+  const synced = async () => {
     await (second as unknown as { engine: SyncEngine }).engine.syncNow();
     assert.equal(second.view().sync, 'idle');
-    const servers = JSON.parse(readFileSync(serversFile, 'utf8')).servers as { name: string }[];
-    const devices = JSON.parse(readFileSync(devicesFile, 'utf8')).devices as { name: string }[];
+  };
+  return { second, kept, synced };
+}
+
+test('switching accounts names the cards, servers and nodes that leave this computer, and can keep them', async (t) => {
+  for (const keep of [false, true]) {
+    const { second, kept, synced } = await switchedAccount(t);
+    await second.merge(true, true, keep);
+    await synced();
     assert.deepEqual(
-      servers.map((server) => server.name),
-      keep ? ['synthetic-box'] : [],
+      kept(),
+      keep
+        ? { servers: ['synthetic-box'], nodes: ['synthetic-node'], uploaded: ['remote-server', 'server-node'] }
+        : { servers: [], nodes: [], uploaded: [] },
     );
-    assert.deepEqual(
-      devices.map((device) => device.name),
-      keep ? ['synthetic-node'] : [],
+    await second.close();
+  }
+});
+
+test('a switch that fails to start still knows the previous account’s items, so a retry without keeping them removes them', async (t) => {
+  for (const retryKeeps of [false, true]) {
+    const { second, kept, synced } = await switchedAccount(t);
+    // The backup taken before the switch fails, so the new account never becomes active.
+    const activate = t.mock.method(
+      SyncStore.prototype,
+      'activate',
+      async () => {
+        throw Error('BACKUP_FAILED');
+      },
+      { times: 1 },
     );
+    await assert.rejects(second.merge(true, true, true), { message: 'BACKUP_FAILED' });
+    assert.equal(activate.mock.callCount(), 1);
+    assert.equal(second.view().setup, 'merge');
+    await second.merge(true, true, retryKeeps);
+    await synced();
     assert.deepEqual(
-      [...remote.records.values()].map((record) => record.kind).sort(),
-      keep ? ['remote-server', 'server-node'] : [],
+      kept(),
+      retryKeeps
+        ? { servers: ['synthetic-box'], nodes: ['synthetic-node'], uploaded: ['remote-server', 'server-node'] }
+        : { servers: [], nodes: [], uploaded: [] },
     );
     await second.close();
   }

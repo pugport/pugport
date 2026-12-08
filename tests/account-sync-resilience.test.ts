@@ -366,27 +366,148 @@ test('after the cloud was reset, a computer that rejoins keeps the newer cloud f
 });
 
 test('an upload whose answer was lost and a later edit leave one message, not a copy', async (t) => {
-  const remote = new MemorySyncRemote(),
-    a = device(t, remote, 'a');
+  // The next push or the next pull, whichever comes first, finds the version whose answer was lost.
+  for (const pullFirst of [false, true]) {
+    const remote = new MemorySyncRemote(),
+      a = device(t, remote, 'a');
+    a.workspace.save('conversation', 'c', 'p', chat());
+    await enable(a);
+    await a.engine.syncNow();
+    const push = remote.push.bind(remote);
+    remote.push = async (generation, changes) => {
+      await push(generation, changes);
+      remote.push = push;
+      throw new SyncRemoteError('TIMEOUT');
+    };
+    a.workspace.save('message', 'm', 'c', message('m', 'first'));
+    await a.engine.syncNow();
+    assert.equal(cloud(remote, 'message', 'm')!.body.value.content, 'first');
+    a.workspace.save('message', 'm', 'c', message('m', 'edited'));
+    if (pullFirst) await a.engine.syncNow(false);
+    await a.engine.syncNow();
+    await a.engine.syncNow();
+    assert.deepEqual(
+      a.workspace.messages('c').map((m) => [m.id, m.content]),
+      [['m', 'edited']],
+    );
+    assert.equal(cloud(remote, 'message', 'm')!.body.value.content, 'edited');
+    assert.equal([...remote.records.values()].filter((r) => r.kind === 'message').length, 1);
+  }
+});
+
+test('a computer set up from a copy of another one’s data folder merges that computer’s changes', async (t) => {
+  // Both copies hold the same device id. The copy meets the other's version on a pull, or as the answer to its push.
+  for (const pullFirst of [true, false]) {
+    const remote = new MemorySyncRemote(),
+      first = device(t, remote, 'a'),
+      copy = device(t, remote, 'a');
+    first.workspace.save('conversation', 'c', 'p', chat());
+    await enable(first);
+    await first.engine.syncNow();
+    await enable(copy);
+    await converge(first, copy);
+    copy.workspace.save('conversation', 'c', 'p', chat('c', { title: 'Renamed on the copy' }));
+    first.workspace.save('conversation', 'c', 'p', chat('c', { pinned: true }));
+    await first.engine.syncNow();
+    await copy.engine.syncNow(!pullFirst);
+    await converge(copy, first);
+    for (const value of [
+      first.workspace.get<{ title: string; pinned?: boolean }>('conversation', 'c')!,
+      copy.workspace.get<{ title: string; pinned?: boolean }>('conversation', 'c')!,
+      cloud(remote, 'conversation', 'c')!.body.value as { title: string; pinned?: boolean },
+    ]) {
+      assert.equal(value.title, 'Renamed on the copy');
+      assert.equal(value.pinned, true);
+    }
+  }
+});
+
+test('a project the owner removed never folds into the live one, whichever id is lower', async (t) => {
+  const url = 'https://github.com/synthetic/repo';
+  const real = (d: Device, id: string) => {
+    const path = join(d.dir, 'repo');
+    mkdirSync(join(path, '.git'), { recursive: true });
+    writeFileSync(join(path, '.git', 'config'), `[remote "origin"]\n url = ${url}\n`);
+    d.workspace.save('project', id, id, { id, name: 'Repo', gitRemote: url, path });
+    d.workspace.save('conversation', `chat-${id}`, id, { ...chat(`chat-${id}`), projectId: id });
+  };
+  const live = (d: Device, id: string) => {
+    const project = d.workspace.get<{ removedAt?: string }>('project', id)!;
+    assert.equal(project.removedAt, undefined);
+    assert.equal(d.workspace.get<{ deletedAt?: string }>('conversation', `chat-${id}`)!.deletedAt, undefined);
+    assert.equal(d.workspace.get<{ projectId: string }>('conversation', `chat-${id}`)!.projectId, id);
+  };
+  for (const [ghost, kept] of [
+    ['p1', 'p2'],
+    ['p2', 'p1'],
+  ]) {
+    // On one computer: an older version left a "folder missing" copy, which the owner removed.
+    const remote = new MemorySyncRemote(),
+      a = device(t, remote, 'a');
+    real(a, kept);
+    // The copy another computer uploaded: no folder here.
+    a.workspace.save('project', ghost, ghost, { id: ghost, name: 'Repo', gitRemote: url });
+    a.workspace.save('conversation', `chat-${ghost}`, ghost, { ...chat(`chat-${ghost}`), projectId: ghost });
+    a.workspace.removeProject(ghost);
+    await enable(a);
+    await a.engine.syncNow();
+    live(a, kept);
+    assert.ok(a.workspace.get<{ removedAt?: string }>('project', ghost)!.removedAt);
+    assert.equal(cloud(remote, 'project', kept)!.body.value.removedAt, undefined);
+
+    // From another computer: the project removed there arrives at a computer whose own copy is live.
+    const shared = new MemorySyncRemote(),
+      b = device(t, shared, 'b'),
+      c = device(t, shared, 'c');
+    real(b, ghost);
+    await enable(b);
+    await b.engine.syncNow();
+    b.workspace.removeProject(ghost);
+    await b.engine.syncNow();
+    real(c, kept);
+    await enable(c);
+    await converge(c, b);
+    live(c, kept);
+    for (const d of [b, c]) {
+      assert.ok(d.workspace.get<{ removedAt?: string }>('project', ghost)!.removedAt);
+      assert.ok(d.workspace.get<{ deletedAt?: string }>('conversation', `chat-${ghost}`)!.deletedAt);
+      assert.equal(d.workspace.get<{ removedAt?: string }>('project', kept)!.removedAt, undefined);
+    }
+    assert.equal(cloud(shared, 'project', kept)!.body.value.removedAt, undefined);
+  }
+});
+
+test('after a dead VPN or a sleep, uploads and downloads grow back to full size once requests go through', async (t) => {
+  const remote = new SlowRemote(),
+    a = device(t, remote, 'a'),
+    b = device(t, remote, 'b');
   a.workspace.save('conversation', 'c', 'p', chat());
   await enable(a);
   await a.engine.syncNow();
-  const push = remote.push.bind(remote);
-  remote.push = async (generation, changes) => {
-    await push(generation, changes);
-    remote.push = push;
-    throw new SyncRemoteError('TIMEOUT');
-  };
-  a.workspace.save('message', 'm', 'c', message('m', 'first'));
-  await a.engine.syncNow();
-  assert.equal(cloud(remote, 'message', 'm')!.body.value.content, 'first');
-  a.workspace.save('message', 'm', 'c', message('m', 'edited'));
-  await a.engine.syncNow();
-  await a.engine.syncNow();
-  assert.deepEqual(
-    a.workspace.messages('c').map((m) => [m.id, m.content]),
-    [['m', 'edited']],
-  );
-  assert.equal(cloud(remote, 'message', 'm')!.body.value.content, 'edited');
-  assert.equal([...remote.records.values()].filter((r) => r.kind === 'message').length, 1);
+  await enable(b);
+  await converge(a, b);
+  // Every request runs out of time, whatever its size, as behind a captive portal.
+  remote.pushBytes = remote.pullBytes = -1;
+  for (let i = 0; i < 40; i++) a.workspace.save('message', `m-${i}`, 'c', message(`m-${i}`, 'x'.repeat(20000)));
+  for (let i = 0; i < 10; i++) {
+    await a.engine.syncNow();
+    await a.engine.syncNow(false);
+  }
+  assert.equal(remote.pullLimits.at(-1), 1);
+  remote.pushBytes = remote.pullBytes = Infinity;
+  const pushed = remote.pushSizes.length;
+  for (let round = 0; round < 40 && a.local.pending().length; round++) await a.engine.syncNow();
+  assert.equal(a.local.pending().length, 0);
+  assert.ok(Math.max(...remote.pushSizes.slice(pushed)) > 100_000, `${remote.pushSizes.slice(pushed)}`);
+  // Idle polls are enough for downloads to grow back; the next backlog comes in full pages again.
+  for (let i = 0; i < 40; i++) await a.engine.syncNow(false);
+  for (let i = 0; i < 300; i++) b.workspace.save('message', `n-${i}`, 'c', message(`n-${i}`, 'short'));
+  for (let round = 0; round < 10 && b.local.pending().length; round++) await b.engine.syncNow();
+  const pulled = remote.pullLimits.length;
+  const received = () =>
+    a.workspace.list<{ id: string }>('message', 'c', Number.MAX_SAFE_INTEGER).filter((m) => m.id.startsWith('n-'))
+      .length;
+  for (let round = 0; round < 40 && received() < 300; round++) await a.engine.syncNow(false);
+  assert.equal(received(), 300);
+  assert.ok(remote.pullLimits.slice(pulled).includes(200), `${remote.pullLimits.slice(pulled)}`);
 });

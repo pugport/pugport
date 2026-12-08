@@ -46,6 +46,8 @@ const maxPushBytes = 1024 * 1024;
 const minPushBytes = 16 * 1024;
 const maxPullBytes = 2 * 1024 * 1024;
 const maxPullRows = 200;
+/** Requests in a row that must succeed before a batch a timeout halved may double again. */
+const regrowAfter = 4;
 const recordKey = (kind: string, id: string) => JSON.stringify([kind, id]);
 const hasFolder = (project?: SyncValue) =>
   typeof project?.path === 'string' && !!project.path && !project.folderMissing;
@@ -88,11 +90,15 @@ export class SyncEngine {
   private active = true;
   private firstPullComplete = false;
   private refused = new Map<string, { change: LocalChange; code: string }>();
+  /** Digests of bodies this computer sent and got no answer for, by record. A copied data folder shares the device id. */
+  private unanswered = new Map<string, Set<string>>();
   /** While the cloud is full only deletions go up, until one frees space or this time passes. */
   private cloudFullUntil = 0;
   private pushBytes = maxPushBytes;
   private pullRows = maxPullRows;
   private pullCeiling = maxPullRows;
+  private pushStreak = 0;
+  private pullStreak = 0;
   private readonly config: SyncConfig;
   private get local() {
     return this.options.local;
@@ -146,9 +152,11 @@ export class SyncEngine {
       this.nextAttempt = 0;
       this.nextPull = 0;
       this.refused.clear();
+      this.unanswered.clear();
       this.cloudFullUntil = 0;
       this.pushBytes = maxPushBytes;
       this.pullRows = this.pullCeiling = maxPullRows;
+      this.pushStreak = this.pullStreak = 0;
       this.quietUntil = Date.now() + 3000;
       this.setStatus('idle');
       this.timer = setInterval(() => this.tick(), 250);
@@ -278,6 +286,10 @@ export class SyncEngine {
             device_id: this.options.deviceId,
           }));
           if (changes.length) {
+            for (const change of changes) {
+              const key = recordKey(change.kind, change.id);
+              this.unanswered.set(key, (this.unanswered.get(key) ?? new Set()).add(digest(change.body)));
+            }
             let results;
             try {
               results = await this.remote.push(this.session!.generation, changes);
@@ -287,11 +299,15 @@ export class SyncEngine {
                 this.deferredKinds.set(kind, Date.now() + 300000);
                 continue;
               }
-              if (this.code(error) === 'TIMEOUT')
+              if (this.code(error) === 'TIMEOUT') {
                 this.pushBytes = Math.max(minPushBytes, Math.floor(this.pushBytes / 2));
+                this.pushStreak = 0;
+              }
               throw error;
             }
             if (!this.current(epoch)) return;
+            // A timeout also comes from a dead VPN or a sleeping computer: once requests go through again, grow back.
+            if (++this.pushStreak % regrowAfter === 0) this.pushBytes = Math.min(maxPushBytes, this.pushBytes * 2);
             if (results.length !== batch.length) throw Error('INVALID_RESPONSE');
             // Only the generation check reports a real cloud reset.
             if (results.some((result) => result.status === 'error' && result.code === 'CLOUD_DATA_RESET'))
@@ -330,6 +346,7 @@ export class SyncEngine {
                 this.local.dropBase(sent.kind, sent.id);
               }
             }
+            for (const sent of batch) this.unanswered.delete(recordKey(sent.kind, sent.id));
             uploadFailure ??= failure;
           }
         }
@@ -442,11 +459,14 @@ export class SyncEngine {
       try {
         records = await this.remote.pull(this.local.cursor, limit);
       } catch (error) {
-        if (this.current(epoch) && this.code(error) === 'TIMEOUT')
+        if (this.current(epoch) && this.code(error) === 'TIMEOUT') {
           this.pullRows = this.pullCeiling = Math.max(1, Math.floor(limit / 2));
+          this.pullStreak = 0;
+        }
         throw error;
       }
       if (!this.current(epoch)) return;
+      if (++this.pullStreak % regrowAfter === 0) this.pullCeiling = Math.min(maxPullRows, this.pullCeiling * 2);
       if (!Array.isArray(records) || records.length > limit) throw Error('INVALID_RESPONSE');
       // Validate the complete page before applying any part of it.
       let seq = this.local.cursor;
@@ -503,9 +523,15 @@ export class SyncEngine {
       return;
     const base = this.local.base(record.kind, record.id);
     if (base && base.seq >= record.seq) return;
-    const queued = record.device_id === this.options.deviceId && this.local.pendingOne(record.kind, record.id);
+    // This computer sent exactly that version and lost the answer; its queued change is newer and goes up on top of it.
+    // Another computer with the same device id (a copied data folder) has not sent that body, so it is merged.
+    const key = recordKey(record.kind, record.id);
+    const queued =
+      record.device_id === this.options.deviceId &&
+      this.unanswered.get(key)?.has(digest(payload)) &&
+      this.local.pendingOne(record.kind, record.id);
     if (queued) {
-      // This computer wrote that version and lost the answer; its queued change is newer and goes up on top of it.
+      this.unanswered.delete(key);
       this.local.suppress(() => {
         this.local.setBase(record.kind, record.id, record.seq, payload, record.device_id);
         const { observedSeq: _, ...sent } = payload;
@@ -734,7 +760,10 @@ export class SyncEngine {
             : (row.scope === 'chat' && payload.value.scope === 'chat') ||
               (!!repository &&
                 projectRepoKey(row.gitRemote) === repository &&
-                !(hasFolder(raw) && hasFolder(incoming)))),
+                !(hasFolder(raw) && hasFolder(incoming)) &&
+                // A project the owner removed is not a duplicate: folding it would remove the live one or bring it back.
+                !raw.removedAt &&
+                !payload.value.removedAt)),
       )?.row;
     const known = this.local.alias(kind, id);
     if (!match && known === id) return id;
@@ -804,7 +833,8 @@ export class SyncEngine {
     const groups = new Map<string, { id: string; folder: boolean }[]>();
     for (const raw of this.local.workspace.list<SyncValue>('project', undefined, Number.MAX_SAFE_INTEGER)) {
       const repository = projectRepoKey(this.local.filtered('project', raw).gitRemote);
-      if (!repository || typeof raw.id !== 'string') continue;
+      // Removed projects stay as they are, so a removed copy can neither remove the live one nor come back with it.
+      if (!repository || typeof raw.id !== 'string' || raw.removedAt) continue;
       groups.set(repository, [...(groups.get(repository) ?? []), { id: raw.id, folder: hasFolder(raw) }]);
     }
     let merged = false;

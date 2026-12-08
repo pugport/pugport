@@ -417,12 +417,11 @@ export class AccountService {
       if (!confirmed) throw Error('MERGE_CONFIRMATION_REQUIRED');
       if (this.state.setup !== 'merge' || !this.state.merge) throw Error('MERGE_NOT_READY');
       if (this.state.merge.accountChange && !allowAccountChange) throw Error('ACCOUNT_CHANGE_REQUIRES_CONSENT');
-      if (this.state.merge.accountChange && keepAccountItems) this.options.files?.keepAccountItems(this.local);
-      await this.enable(epoch, allowAccountChange);
+      await this.enable(epoch, allowAccountChange, this.state.merge.accountChange && keepAccountItems);
       return this.view();
     });
   }
-  private async enable(epoch: number, allowAccountChange: boolean) {
+  private async enable(epoch: number, allowAccountChange: boolean, keepAccountItems = false) {
     this.assertCurrent(epoch);
     const workspace = this.options.workspace;
     this.deviceId ??= workspace.get<{ id: string }>('account-device', 'local')?.id ?? randomUUID();
@@ -476,6 +475,9 @@ export class AccountService {
     await engine.enable({ userId: this.session!.userId, generation, allowAccountChange });
     this.assertCurrent(epoch);
     if (engine.status.startsWith('error')) throw Error(engine.status.slice(7));
+    // Only once the new account is active: if it fails to start, the previous account's items stay recognisable, so a
+    // retry without "keep" still removes them. No await before this, so the engine's first round sees the choice.
+    if (keepAccountItems) this.options.files?.keepAccountItems(this.local);
     workspace.save('account-sync-cloud', this.session!.userId, '', { generation });
     engine.setActive(this.active);
     this.state.setup = 'ready';

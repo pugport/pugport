@@ -50,6 +50,8 @@ signed-in session.
   servers and server nodes (with their access credentials) that the previous account brought to this computer
   (`merge.leaving`): the merge removes them from this computer rather than carrying them into the next account,
   unless the owner ticks "keep them", which sends `keepAccountItems: true` and uploads them to the new account.
+  That choice takes effect only once the new account is active, so a switch that fails to start (for example
+  because the backup failed) still recognises them, and a retry without "keep them" still removes them.
 - After a successful enable, the workspace record `account-sync-cloud` stores `{ generation }` for this user.
 
 Every push carries the generation, and the server checks it under the same account lock as cloud deletion.
@@ -169,15 +171,17 @@ seconds (five minutes when inactive). `setActive(true)` requests a foreground pu
 flush and contains errors. Retry delays double from one second to five minutes. Deletions upload before other
 changes. A push carries at most 100 records and about 1 MiB; a pull page at most 200 records and about 2 MiB, sized
 from the records it just received. A request that runs out of time (`TIMEOUT`, reported apart from `OFFLINE`) halves
-the next push or page, down to one record, for the rest of the session.
+the next push or page, down to one record. A dead VPN, a captive portal or a sleeping computer also times out, so after
+four requests in a row go through, the limit doubles again, up to the default.
 
 A record the server refuses for good (`RECORD_TOO_LARGE`, `SECRET_IN_BODY`, `INVALID_SECRET`, `SECRET_LIMIT`) stays
 queued but waits until it changes on this computer (`SECRET_LIMIT` also after a deletion reaches the cloud); it does not fail the cycle or slow the next pulls. While the
 cloud answers `QUOTA_EXCEEDED`, only deletions go up, until one is accepted or pulled, or 30 minutes pass.
 `problems()` reports both, and Settings → Account names the chat each held record belongs to and the reason. A
 cloud version written by this computer whose answer was lost becomes the base of the newer queued change instead of
-being merged against it. `stop()` cancels scheduling and clears the engine's in-memory seal key; it keeps local data
-and the queue.
+being merged against it. Only a body this computer sent in this session counts: a computer set up from a copy of
+another's data folder has the same device id, and its changes are still merged. `stop()` cancels scheduling and
+clears the engine's in-memory seal key; it keeps local data and the queue.
 
 Only the shared settings allowlist syncs. Without a common base (a first sync, or after the cloud was reset) the
 cloud's value wins for every field both sides have, and fields only this computer has are kept. Projects preserve
@@ -185,10 +189,11 @@ local paths/trust/MCP choices on download. Git matching reads the literal origin
 executing Git, includes or helpers; missing origins keep projects separate. A repository is its host and path in
 lower case, without protocol, port, user or `.git`, and project names are not compared. Duplicates that older
 versions created fold into the lowest id once per session, before the first pull; two projects that both have a
-folder on this computer stay apart. Chat-scope projects and normalized folder names merge automatically. Purged
-conversations enter the receiving device's recycle bin. A recycled conversation comes back only for a message dated
-after the deletion that also reached the cloud after the conversation's current version, so a computer with a fast
-clock cannot undo a deletion. Messages and provenance remain recoverable; re-enabling sync does not upload retained
+folder on this computer stay apart. A removed project takes no part, so it can neither remove the live one nor come
+back with it. Chat-scope projects and normalized folder names merge automatically. Purged conversations enter the
+receiving device's recycle bin. A recycled conversation comes back only for a message dated after the deletion that
+also reached the cloud after the conversation's current version, so a computer with a fast clock cannot undo a
+deletion. Messages and provenance remain recoverable; re-enabling sync does not upload retained
 purge data again. Local title history is stored as `sync-title-history`. Conflict notices use the existing
 `systemNotice` message structure and remain local.
 
