@@ -22,6 +22,7 @@ import { findNode, nextTurn, uiBundle, uiHarness } from './helpers/ui-harness.ts
 import { listenForFetch } from './helpers/fetch-port.ts';
 import { fakeHost } from './helpers/fake-host.ts';
 import { removeTreeOptions } from './helpers/temp-dir.ts';
+import { terminalTyped } from './helpers/terminal-typed.ts';
 
 const plain = new Theme(false);
 const colored = new Theme(true, 'dark', 'truecolor');
@@ -472,7 +473,7 @@ test(
     const type = (text: string) => {
       for (const key of text) terminal.type(key);
     };
-    const escaped = (name: string) => `${dir}/${name.replace(/ /g, '\\ ')}`;
+    const escaped = (name: string) => terminalTyped(`${dir}/${name}`);
     // A path typed key by key is words: it is never attached.
     type(`cat ${dir}/plan.pdf | head`);
     await new Promise((done) => setTimeout(done, 100));

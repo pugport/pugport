@@ -28,6 +28,7 @@ import { Workspace } from '../src/server/workspace.ts';
 import { listenForFetch } from './helpers/fetch-port.ts';
 import { fakeHost } from './helpers/fake-host.ts';
 import { removeTreeOptions } from './helpers/temp-dir.ts';
+import { terminalTyped } from './helpers/terminal-typed.ts';
 
 /* Files the user drags into the terminal, or names with `ask --file`, go up as the desktop composer's drops do. */
 
@@ -59,7 +60,7 @@ const posix = { skip: process.platform === 'win32' && 'terminal paths are POSIX 
 
 test('a drop is a paste of paths alone; typed paths, commands and backticked paths stay text', posix, async (t) => {
   const dir = folder(t);
-  const escaped = `${dir}/${screenshot}`.replace(/([ '])/g, '\\$1');
+  const escaped = terminalTyped(`${dir}/${screenshot}`);
   // What Terminal and iTerm2 type for one or two dropped files: escaped, quoted, or a file:// URL.
   assert.deepEqual(pastedPaths(`${escaped} '${dir}/plan.pdf' `), [
     { value: `${dir}/${screenshot}`, typed: escaped },
@@ -69,6 +70,12 @@ test('a drop is a paste of paths alone; typed paths, commands and backticked pat
     pastedPaths(pathToFileURL(join(dir, 'plan.pdf')).href)?.map((path) => path.value),
     [pathToFileURL(join(dir, 'plan.pdf')).href],
   );
+  // A backslash or shell character in a file name, as Terminal escapes it, reads back exactly.
+  const oddName = 'odd\\name (1) $x.txt';
+  writeFileSync(join(dir, oddName), 'synthetic');
+  const odd = terminalTyped(`${dir}/${oddName}`);
+  assert.deepEqual(pastedPaths(odd), [{ value: `${dir}/${oddName}`, typed: odd }]);
+  assert.equal((await droppedFile(`${dir}/${oddName}`, odd, dir))?.name, oddName);
   // Anything else in the paste makes it text: a command, a sentence, a path in backticks.
   for (const text of [
     'cat /etc/hosts | grep x',
