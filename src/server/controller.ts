@@ -1805,6 +1805,7 @@ export class Controller extends EventEmitter {
       appRoot: this.root,
       host: this.host,
       converter: this.snapshots.find((item) => item.id === target.id)?.localConverter,
+      apiKey: readApiKey(target.id),
       signal,
     });
   }
@@ -6447,11 +6448,21 @@ export class Controller extends EventEmitter {
       }
       // A local model on macOS reads the files dragged in as text read here; nothing is sent anywhere else.
       if (executionInput.attachments?.some((file) => file.kind === 'file')) {
+        // Converting a long PDF can take a while; say what is happening meanwhile.
+        if (target.provider === 'pi' && localModelCard(target, this.host))
+          emit({
+            at: now(),
+            type: 'status',
+            text: '正在本机读取文件…',
+            data: { source: 'pugport', kind: 'local-file-reading' },
+          });
         const local = await localFileContext(target, executionInput.attachments, {
           appRoot: this.root,
           host: this.host,
           model: run.route.model,
           omlxConverter: this.snapshots.find((item) => item.id === target.id)?.localConverter,
+          apiKey: readApiKey(target.id),
+          promptChars: executionInput.prompt.length,
           signal: abort.signal,
         });
         executionInput.prompt += local.prompt;

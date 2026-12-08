@@ -10557,5 +10557,19 @@
   "这次不会自动重跑。可以打开对话接着做，或在定时任务页点「立即运行」。": "It won't be rerun automatically. Open the chat to continue it, or click “Run now” on the Scheduled tasks page.",
   "晚了超过几小时就跳过（默认": "Skip if late by more than this many hours (default",
   "晚了超过几小时就跳过（默认 {0}）": "Skip if late by more than this many hours (default {0})",
-  "这次运行还没结束：已经在执行的会继续跑完，还没开始或在等批准的会一起取消；要停下，先点「停止运行」。已有对话会保留。": "A run hasn't finished. If it is already executing, it finishes; if it hasn't started or is waiting for approval, it's cancelled with the task. To stop it, click “Stop run” first. Existing chats are kept."
+  "这次运行还没结束：已经在执行的会继续跑完，还没开始或在等批准的会一起取消；要停下，先点「停止运行」。已有对话会保留。": "A run hasn't finished. If it is already executing, it finishes; if it hasn't started or is waiting for approval, it's cancelled with the task. To stop it, click “Stop run” first. Existing chats are kept.",
+  "MB，不在这台电脑上读它。": "MB, so it is not read on this computer.",
+  "oMLX 拒绝了这次转换：这张卡上保存的 API 密钥不对或没有填。": "oMLX refused the conversion: the API key saved on this card is wrong or missing.",
+  "它像是文字，但用的编码这台电脑认不出（试过 UTF-8、UTF-16 和 GB18030）。": "It looks like text, but in an encoding this computer does not recognise (tried UTF-8, UTF-16 and GB18030).",
+  "它是扫描件或图片，没有文字层，读不出文字。": "It is a scan or a picture with no text layer, so no text can be read.",
+  "是空文件。": "It is empty.",
+  "本机模型读不了这种文件（{0}）：它不是文字，也不是能在这台电脑上转成文字的文档（PDF、Word、Excel、PowerPoint、RTF）；不能读视频和音频。": "The local model cannot read this kind of file ({0}): it is not text, nor a document this computer can turn into text (PDF, Word, Excel, PowerPoint, RTF). Video and audio are not supported.",
+  "正在本机读取文件…": "Reading files on this computer…",
+  "超过 oMLX 转换文件的大小上限（默认 25 MB，可在 oMLX 的设置里改）。": "Over the size oMLX converts (25 MB by default; change it in oMLX settings).",
+  "超过 {0} MB，不在这台电脑上读它。": "Over {0} MB, so it is not read on this computer.",
+  "这个 PDF 是扫描件或图片，没有文字层，读不出文字。": "This PDF is a scan or pictures with no text layer, so no text can be read.",
+  "这个 PDF 有密码保护，读不出文字。": "This PDF is password-protected, so no text can be read.",
+  "这个文件已经不在了。": "This file is no longer there.",
+  "这台电脑读不出它的文字，文件可能已损坏。": "This computer could not read its text; the file may be damaged.",
+  "）：它不是文字，也不是能在这台电脑上转成文字的文档（PDF、Word、Excel、PowerPoint、RTF）；不能读视频和音频。": "): it is not text, nor a document this computer can turn into text (PDF, Word, Excel, PowerPoint, RTF). Video and audio are not supported."
 }

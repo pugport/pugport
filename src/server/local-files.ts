@@ -1,17 +1,22 @@
 import { readFileSync } from 'node:fs';
-import { readFile, stat } from 'node:fs/promises';
+import { open, readFile, stat } from 'node:fs/promises';
 import { basename, dirname, extname, join } from 'node:path';
 import { apiLimitDefaults, apiPreset } from '../shared/api-providers.ts';
+import { attachmentLimits } from '../shared/attachments.ts';
 import type { RunAttachment, RuntimeSnapshot, RuntimeTarget } from '../shared/types.ts';
-import { officePackageLimit, readPresentation, readWord } from './connectors-office-xml.ts';
-import { documentTypes, markitdown, readDocument, textTypes } from './local-tools.ts';
+import { quotedText } from './attachments.ts';
+import { officePackageLimit, readPresentation, readWord, readWorkbook } from './connectors-office-xml.ts';
+import { documentTypes, markitdown, readDocument } from './local-tools.ts';
 import type { Host } from './platform/host.ts';
 import { localModelCard } from './platform/local-models.ts';
+import { macDocuments, type MacDocuments } from './platform/mac-documents.ts';
 
 /*
  * A local model on macOS gets the files dragged in as text read on this computer, so it needs no tool call and
- * nothing goes anywhere else. Documents are converted by PugPort's MarkItDown component when it is installed, else
- * Word and PowerPoint by PugPort's built-in reader, else by oMLX's own MarkItDown when that server offers it.
+ * nothing goes anywhere else. With nothing installed, macOS itself reads PDF (PDFKit) and RTF, .doc and .odt
+ * (textutil), and PugPort's own reader takes Word, PowerPoint and Excel. PugPort's MarkItDown component, and oMLX's
+ * MarkItDown when the user exposes it, are better converters and are used first when present. Any other file is read
+ * as text when its bytes are text, whatever its name.
  */
 
 /** What oMLX 0.8.5's MarkItDown converts (omlx/api/markitdown.py); it answers only when the user exposed it. */
@@ -20,26 +25,30 @@ const omlxConverted: Record<string, string> = {
   '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
   '.pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
 };
-const builtIn = new Set(['.docx', '.pptx']);
-export const localFileBudget = { max: 200_000, perFile: 60_000 } as const;
+const builtIn = new Set(['.docx', '.pptx', '.xlsx']);
+/** Word processor files macOS's textutil reads. */
+const wordProcessor = new Set(['.rtf', '.doc', '.odt']);
+export const localFileBudget = { max: 200_000, perFile: 60_000, pdfPages: 300 } as const;
 
 export type LocalFile = { name: string; path: string; text?: string; truncated?: boolean; problem?: string };
 
+type Converted = { text: string } | { problem: string } | undefined;
+
 /** oMLX's MarkItDown, the model it lists as "markitdown" once the user exposes it; undefined when it does not answer. */
 async function omlxMarkdown(
-  baseUrl: string,
-  model: string,
+  omlx: NonNullable<LocalFileOptions['omlx']>,
   file: Pick<RunAttachment, 'name' | 'path'>,
   signal?: AbortSignal,
-) {
+): Promise<Converted> {
   const mime = omlxConverted[extname(file.name).toLowerCase()];
   if (!mime) return undefined;
   const data = await readFile(file.path);
-  const response = await fetch(`${baseUrl}/chat/completions`, {
+  const response = await fetch(`${omlx.baseUrl}/chat/completions`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    // The card's own key, as its classifier and Pi send it, when the server asks for one.
+    headers: { 'Content-Type': 'application/json', ...(omlx.apiKey ? { Authorization: `Bearer ${omlx.apiKey}` } : {}) },
     body: JSON.stringify({
-      model,
+      model: omlx.model,
       stream: false,
       messages: [
         {
@@ -56,30 +65,79 @@ async function omlxMarkdown(
     signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(120_000)]) : AbortSignal.timeout(120_000),
     redirect: 'error',
   }).catch(() => undefined);
-  if (!response?.ok) return undefined;
-  const text = (await response.json().catch(() => undefined))?.choices?.[0]?.message?.content;
-  return typeof text === 'string' ? text : undefined;
+  if (!response || response.status === 404) return undefined;
+  if (response.ok) {
+    const text = (await response.json().catch(() => undefined))?.choices?.[0]?.message?.content;
+    return typeof text === 'string' ? { text } : undefined;
+  }
+  const detail = String((await response.json().catch(() => undefined))?.detail ?? '');
+  if (response.status === 401 || response.status === 403)
+    return { problem: 'oMLX 拒绝了这次转换：这张卡上保存的 API 密钥不对或没有填。' };
+  if (response.status === 413 || /too large|exceed|maximum/i.test(detail))
+    return { problem: '超过 oMLX 转换文件的大小上限（默认 25 MB，可在 oMLX 的设置里改）。' };
+  if (/no extractable text|scanned|image-only/i.test(detail))
+    return { problem: '它是扫描件或图片，没有文字层，读不出文字。' };
+  return undefined;
 }
 
-/** Word and PowerPoint through PugPort's own reader: body, table and slide text, nothing else. */
-async function builtInText(path: string, extension: string, size: number) {
-  if (size > officePackageLimit) return undefined;
+/** Word, PowerPoint and Excel through PugPort's own reader: body, table, slide and cell text, nothing else. */
+async function builtInText(path: string, extension: string, limit: number) {
   const bytes = await readFile(path);
   if (extension === '.docx')
     return readWord(bytes)
       .paragraphs.map((paragraph) => paragraph.text)
       .join('\n');
+  if (extension === '.xlsx')
+    return readWorkbook(bytes, limit)
+      .sheets.map((sheet) => `## ${sheet.name}\n${sheet.rows.join('\n')}`)
+      .join('\n\n');
   return readPresentation(bytes)
     .slides.map((slide) => `## ${slide.index + 1}\n${slide.text}`)
     .join('\n\n');
 }
 
+/**
+ * Bytes as text, or undefined: UTF-8, UTF-16 with its byte order mark, then GB18030 (which covers GBK and GB2312).
+ * A NUL byte without a UTF-16 mark means the file is not text. `more` says the bytes stop inside the file.
+ */
+export function decodedText(bytes: Uint8Array, more = false): string | undefined {
+  const decode = (encoding: string, from = 0) =>
+    new TextDecoder(encoding, { fatal: true, ignoreBOM: true }).decode(bytes.subarray(from), { stream: more });
+  if (bytes[0] === 0xff && bytes[1] === 0xfe) return decode('utf-16le', 2);
+  if (bytes[0] === 0xfe && bytes[1] === 0xff) return decode('utf-16be', 2);
+  if (bytes.subarray(0, 65_536).includes(0)) return undefined;
+  for (const [encoding, from] of [
+    ['utf-8', bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf ? 3 : 0],
+    ['gb18030', 0],
+  ] as const)
+    try {
+      return decode(encoding, from);
+    } catch {
+      /* The next encoding may read it. */
+    }
+  return undefined;
+}
+
+/** The first `count` bytes of a file, without reading the rest. */
+async function head(path: string, count: number) {
+  const file = await open(path, 'r');
+  try {
+    const bytes = Buffer.alloc(count);
+    const { bytesRead } = await file.read(bytes, 0, count, 0);
+    return bytes.subarray(0, bytesRead);
+  } finally {
+    await file.close();
+  }
+}
+
 export type LocalFileOptions = {
   appRoot: string;
-  /** The card's oMLX address and the MarkItDown model its server lists, when it lists one. */
-  omlx?: { baseUrl: string; model: string };
+  /** The card's oMLX address, the MarkItDown model its server lists and the card's key, when it lists one. */
+  omlx?: { baseUrl: string; model: string; apiKey?: string };
   /** The card is oMLX, whose MarkItDown the user may expose. */
   omlxCard?: boolean;
+  /** macOS's own PDF and word processor readers. */
+  mac?: MacDocuments | null;
   limit: number;
   signal?: AbortSignal;
 };
@@ -88,49 +146,72 @@ export type LocalFileOptions = {
 export async function localFileText(file: RunAttachment, options: LocalFileOptions): Promise<LocalFile> {
   const { name, path } = file;
   const extension = extname(name).toLowerCase();
-  const cut = (text: string): LocalFile => {
+  const problem = (why: string): LocalFile => ({ name, path, problem: why });
+  const cut = (text: string, more = false): LocalFile => {
     const trimmed = text.trim();
-    if (!trimmed) return { name, path, problem: '里面没有能提取的文字（可能是扫描件或图片）。' };
-    return trimmed.length > options.limit
+    if (!trimmed) return problem('里面没有能提取的文字（可能是扫描件或图片）。');
+    return trimmed.length > options.limit || more
       ? { name, path, text: trimmed.slice(0, options.limit), truncated: true }
       : { name, path, text: trimmed };
   };
+  let size: number;
   try {
-    const { size } = await stat(path);
-    if (documentTypes.has(extension)) {
-      if (markitdown(options.appRoot)) return cut(await readDocument({ path }, dirname(path), options.appRoot));
-      // Word and PowerPoint need no server; a larger one, or a PDF, goes to oMLX's converter when it is offered.
-      const own = builtIn.has(extension) ? await builtInText(path, extension, size) : undefined;
-      if (own !== undefined) return cut(own);
-      const converted =
-        options.omlx && (await omlxMarkdown(options.omlx.baseUrl, options.omlx.model, file, options.signal));
-      if (converted) return cut(converted);
-      if (builtIn.has(extension))
-        return {
-          name,
-          path,
-          problem: `超过 ${officePackageLimit / 1024 / 1024} MB，PugPort 自带的读取器不读这么大的文件。`,
-        };
-      return {
-        name,
-        path,
-        problem: `要在这台电脑上读 ${extension.slice(1).toUpperCase()}，先在「扩展」里装「读取本机办公文档」组件${options.omlxCard ? '，或在 oMLX 的设置里打开 MarkItDown 模型' : ''}。`,
-      };
-    }
-    if (textTypes.test(extension) || file.text !== undefined) {
-      const bytes = await readFile(path);
-      const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
-      if (text.includes('\0')) throw new Error('binary');
-      return cut(text);
-    }
+    size = (await stat(path)).size;
   } catch {
-    return { name, path, problem: '这台电脑读不出它的文字。' };
+    return problem('这个文件已经不在了。');
   }
-  return {
-    name,
-    path,
-    problem: `本机模型读不了这种文件（${extension || '没有扩展名'}）：能读文字、代码、Word、PowerPoint、PDF 等文档，不能读视频和音频。`,
-  };
+  // Checked before anything is read: a read_document path can name any file.
+  if (size > attachmentLimits.fileBytes)
+    return problem(`超过 ${attachmentLimits.fileBytes / 1024 / 1024} MB，不在这台电脑上读它。`);
+  if (!size) return problem('是空文件。');
+  if (documentTypes.has(extension) || wordProcessor.has(extension)) {
+    try {
+      if (markitdown(options.appRoot) && documentTypes.has(extension))
+        return cut(await readDocument({ path }, dirname(path), options.appRoot));
+    } catch {
+      /* The other readers below may still take it. */
+    }
+    const server = options.omlx ? await omlxMarkdown(options.omlx, file, options.signal) : undefined;
+    if (server && 'text' in server) return cut(server.text);
+    try {
+      if (builtIn.has(extension)) {
+        if (size > officePackageLimit)
+          return problem(`超过 ${officePackageLimit / 1024 / 1024} MB，PugPort 自带的读取器不读这么大的文件。`);
+        return cut(await builtInText(path, extension, options.limit + 1));
+      }
+      if (extension === '.pdf' && options.mac) {
+        const pdf = await options.mac.pdf(
+          path,
+          { pages: localFileBudget.pdfPages, chars: options.limit + 1 },
+          options.signal,
+        );
+        if (pdf.locked) return problem('这个 PDF 有密码保护，读不出文字。');
+        if (!pdf.text.replace(/^## \d+$/gm, '').trim())
+          return problem('这个 PDF 是扫描件或图片，没有文字层，读不出文字。');
+        return cut(pdf.text, pdf.read < pdf.pages);
+      }
+      if (wordProcessor.has(extension) && options.mac) return cut(await options.mac.text(path, options.signal));
+    } catch {
+      return problem(server && 'problem' in server ? server.problem : '这台电脑读不出它的文字，文件可能已损坏。');
+    }
+    if (server && 'problem' in server) return problem(server.problem);
+    return problem(
+      `要在这台电脑上读 ${extension.slice(1).toUpperCase()}，先在「扩展」里装「读取本机办公文档」组件${options.omlxCard ? '，或在 oMLX 的设置里打开 MarkItDown 模型' : ''}。`,
+    );
+  }
+  // Any other file is text when its bytes are: code, data, logs and files with no extension alike.
+  try {
+    const bytes = await head(path, Math.min(size, options.limit * 4 + 4));
+    const text = decodedText(bytes, bytes.length < size);
+    if (text !== undefined) return cut(text, bytes.length < size);
+    if (!bytes.subarray(0, 65_536).includes(0))
+      return problem('它像是文字，但用的编码这台电脑认不出（试过 UTF-8、UTF-16 和 GB18030）。');
+  } catch {
+    return problem('这台电脑读不出它的文字。');
+  }
+  return problem(
+    `本机模型读不了这种文件（${extension || '没有扩展名'}）：它不是文字，也不是能在这台电脑上转成文字的文档（PDF、Word、Excel、PowerPoint、RTF）；不能读视频和音频。`,
+  );
 }
 
 /** The context window Pi was given for this model, from the card's models.json; the fixed default otherwise. */
@@ -149,14 +230,29 @@ export function localContextWindow(target: RuntimeTarget, model: string | undefi
   return apiLimitDefaults.contextWindow;
 }
 
+export type LocalFileContextOptions = {
+  appRoot: string;
+  host: Host;
+  model?: string;
+  omlxConverter?: string;
+  /** The card's stored key, sent to its oMLX converter as its classifier sends it. */
+  apiKey?: string;
+  /** How long the prompt already is: the conversation counts against the window too. */
+  promptChars?: number;
+  /** macOS's own readers; null for none (tests), absent for this computer's. */
+  mac?: MacDocuments | null;
+  signal?: AbortSignal;
+};
+
 /**
  * The files of one run on a local card on macOS, read here and added to its prompt. A file already shown whole in the
- * attachment preview is not repeated. Half the model's context window at most, counted as one token per character.
+ * attachment preview is not repeated. Counted as one token per character, which a Chinese text can reach: the files
+ * take at most half the model's context window, and the prompt with them at most four fifths of it.
  */
 export async function localFileContext(
   target: RuntimeTarget,
   files: readonly RunAttachment[],
-  options: { appRoot: string; host: Host; model?: string; omlxConverter?: string; signal?: AbortSignal },
+  options: LocalFileContextOptions,
 ): Promise<{ prompt: string; problems: LocalFile[] }> {
   const wanted = files.filter(
     (file) =>
@@ -165,8 +261,17 @@ export async function localFileContext(
   if (!wanted.length || target.provider !== 'pi' || !localModelCard(target, options.host))
     return { prompt: '', problems: [] };
   const baseUrl = target.apiBaseUrl ?? apiPreset(target.apiProvider)?.endpoint?.baseUrl;
-  const omlx = options.omlxConverter && baseUrl ? { baseUrl, model: options.omlxConverter } : undefined;
-  let left = Math.min(localFileBudget.max, Math.floor(localContextWindow(target, options.model) / 2));
+  const omlx =
+    options.omlxConverter && baseUrl
+      ? { baseUrl, model: options.omlxConverter, ...(options.apiKey ? { apiKey: options.apiKey } : {}) }
+      : undefined;
+  const mac = options.mac === undefined ? macDocuments(options.host) : options.mac;
+  const window = localContextWindow(target, options.model);
+  let left = Math.min(
+    localFileBudget.max,
+    Math.floor(window / 2),
+    Math.floor(window * 0.8) - (options.promptChars ?? 0),
+  );
   const read: LocalFile[] = [];
   for (const file of wanted) {
     const result =
@@ -175,6 +280,7 @@ export async function localFileContext(
             appRoot: options.appRoot,
             omlx,
             omlxCard: target.apiProvider === 'omlx',
+            mac,
             limit: Math.min(left, localFileBudget.perFile),
             signal: options.signal,
           })
@@ -190,43 +296,52 @@ export async function localFileContext(
         texts
           .map(
             (file) =>
-              `<attachment-content name=${JSON.stringify(file.name)}>\n${file.text}\n</attachment-content>${file.truncated ? `\n（${file.name} 只放了前 ${file.text!.length} 字；其余用 read 工具按 ${JSON.stringify(file.path)} 读。）` : ''}`,
+              `<attachment-content name=${JSON.stringify(file.name)}>\n${quotedText(file.text!)}\n</attachment-content>${file.truncated ? `\n（${file.name} 只放了前 ${file.text!.length} 字；其余用 read 工具按 ${JSON.stringify(file.path)} 读。）` : ''}`,
           )
           .join('\n\n')
       : '') + problems.map((file) => `\n${file.name}：${file.problem}没有它的内容，不要假装读过。`).join('');
   return { prompt, problems };
 }
 
-/** A local card on macOS: whether PDF and Excel files can be read here, besides text, code, Word and PowerPoint. */
+/** A local card on macOS: whether PDF and Excel files are read here too, which macOS itself or the component does. */
 export function withLocalFiles(
   snapshot: RuntimeSnapshot,
   target: RuntimeTarget,
   host: Host,
   appRoot: string,
+  mac: MacDocuments | null | undefined = macDocuments(host),
 ): RuntimeSnapshot {
   if (
     target.provider !== 'pi' ||
     !localModelCard(target, host) ||
     snapshot.capabilities.documentInput ||
-    !markitdown(appRoot)
+    !(mac || markitdown(appRoot))
   )
     return snapshot;
   return { ...snapshot, capabilities: { ...snapshot.capabilities, documentInput: true } };
 }
 
 /**
- * read_document for a local card on macOS when PugPort's MarkItDown is not installed: oMLX's converter or the built-in
- * Word and PowerPoint reader. Undefined leaves the call to read_document as it always was.
+ * read_document for a local card on macOS when PugPort's MarkItDown is not installed: oMLX's converter, macOS's own
+ * readers or the built-in Word, PowerPoint and Excel reader. Undefined leaves the call to read_document as it was.
  */
 export async function localDocument(
   target: RuntimeTarget,
   path: string,
-  options: { appRoot: string; host: Host; converter?: string; signal?: AbortSignal },
+  options: {
+    appRoot: string;
+    host: Host;
+    converter?: string;
+    apiKey?: string;
+    mac?: MacDocuments | null;
+    signal?: AbortSignal;
+  },
 ): Promise<string | undefined> {
+  const extension = extname(path).toLowerCase();
   if (
     target.provider !== 'pi' ||
     !localModelCard(target, options.host) ||
-    !documentTypes.has(extname(path).toLowerCase()) ||
+    !(documentTypes.has(extension) || wordProcessor.has(extension)) ||
     markitdown(options.appRoot)
   )
     return undefined;
@@ -235,8 +350,12 @@ export async function localDocument(
     { id: '', name: basename(path), path, mimeType: '', size: 0, kind: 'file' },
     {
       appRoot: options.appRoot,
-      omlx: options.converter && baseUrl ? { baseUrl, model: options.converter } : undefined,
+      omlx:
+        options.converter && baseUrl
+          ? { baseUrl, model: options.converter, ...(options.apiKey ? { apiKey: options.apiKey } : {}) }
+          : undefined,
       omlxCard: target.apiProvider === 'omlx',
+      mac: options.mac === undefined ? macDocuments(options.host) : options.mac,
       limit: localFileBudget.perFile,
       signal: options.signal,
     },

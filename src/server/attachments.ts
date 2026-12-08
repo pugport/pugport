@@ -382,6 +382,9 @@ export class Attachments {
   }
 }
 
+/** A file's text cannot open or close the block it is quoted in. */
+export const quotedText = (text: string) => text.replace(/<(\/?)(attachment-content)/gi, '&lt;$1$2');
+
 export function attachmentContext(files: RunAttachment[]): string {
   if (!files.length) return '';
   return (
@@ -389,7 +392,7 @@ export function attachmentContext(files: RunAttachment[]): string {
     files
       .map(
         (file) =>
-          `文件名：${JSON.stringify(file.name)}\n本地托管原件：${JSON.stringify(file.path)}\n${file.text === undefined ? (file.kind === 'image' ? '能看图的执行器同时收到了图片内容；收不到时不要假装看过，可按上面的路径用本地工具处理（例如 find_similar_images 找图）。' : '这是原始文档，尚未提取文本；使用适合该格式的读取工具，无法读取时明确说明。') : `文本预览：\n<attachment-content>\n${file.text}\n</attachment-content>`}`,
+          `文件名：${JSON.stringify(file.name)}\n本地托管原件：${JSON.stringify(file.path)}\n${file.text === undefined ? (file.kind === 'image' ? '能看图的执行器同时收到了图片内容；收不到时不要假装看过，可按上面的路径用本地工具处理（例如 find_similar_images 找图）。' : '这是原始文档，尚未提取文本；使用适合该格式的读取工具，无法读取时明确说明。') : `文本预览：\n<attachment-content>\n${quotedText(file.text)}\n</attachment-content>`}`,
       )
       .join('\n\n')
   );
