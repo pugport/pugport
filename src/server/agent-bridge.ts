@@ -2,7 +2,7 @@ import { reportTaskOutcome } from './task-outcome.ts';
 import { bridgeTiming } from '../shared/provider-registry.ts';
 import { isHybridCloudTool, isHybridLocalTool } from '../shared/hybrid.ts';
 import { privacyCategoryLabels } from '../shared/privacy-gate.ts';
-import type { GateResult } from './privacy-gate.ts';
+import { classifierDeadlineMs, type GateResult } from './privacy-gate.ts';
 import { inboxText } from '../shared/inbox.ts';
 import { fill } from './inbox.ts';
 import {
@@ -2004,22 +2004,30 @@ export class AgentBridge {
         ) => {
           // Whatever a tool returns to the cloud side of a Hybrid turn crosses the privacy gate, errors included.
           if (caller.run.hybrid?.role === 'cloud') {
+            // Notices get a short read: this reply may already be near its tool call's limit (ask_local), and a
+            // notice not read in time just waits.
             const cross = async (text: string, classify: boolean) =>
-              (
-                await this.controller.hybridCross(caller.run, text, 'tool-result', {
-                  quiet: true,
-                  ...(classify ? { classify: true, deadlineMs: 30_000 } : {}),
-                })
-              ).text;
+              await this.controller.hybridCross(caller.run, text, 'tool-result', {
+                quiet: true,
+                ...(classify ? { classify: true, deadlineMs: 10_000 } : {}),
+              });
             const content: unknown[] = [];
             for (const item of result.content) {
               const text = (item as { type?: unknown; text?: unknown } | null)?.text;
               if ((item as { type?: unknown } | null)?.type === 'text' && typeof text === 'string')
-                content.push({ type: 'text', text: await cross(text, false) });
+                content.push({ type: 'text', text: (await cross(text, false)).text });
             }
             const { structuredContent: _dropped, ...rest } = result;
             result = { ...rest, content };
-            notices = await Promise.all(notices.map((notice) => cross(notice, true)));
+            // A message the local model could not read waits for a later tool result instead of going out unread.
+            notices = await Promise.all(
+              notices.map(async (notice) => {
+                const crossed = await cross(notice, true);
+                if (crossed.summary.classifier === 'ok') return crossed.text;
+                if (caller.run.workflowId) this.workspace.queueNotice(caller.run.workflowId, notice);
+                return 'A message for you was held back because the local model could not check it for private details in time; it will be delivered later.';
+              }),
+            );
           }
           recordTool(result.structuredContent?.status ?? (result.isError ? 'failed' : 'completed'), {
             result: safeToolEventValue(result),
@@ -3364,6 +3372,7 @@ export class AgentBridge {
    * A local card that cannot run is an error for the cloud side to report, never a reason to use another card.
    */
   private async askLocal(caller: Caller, args: Record<string, unknown>, signal = caller.signal): Promise<string> {
+    const began = Date.now();
     const parentId = caller.run.workflowId;
     const parent = parentId ? this.workspace.store.get<Workflow>('workflow', parentId) : undefined;
     const route = parent?.input.hybridRoute;
@@ -3429,12 +3438,18 @@ export class AgentBridge {
     const answer = final?.content.trim() ?? '';
     if (child.status !== 'completed' || !answer) throw unavailable(child.status);
     const limitChars = 60_000;
-    const gated = await this.controller.hybridCross(caller.run, answer.slice(0, limitChars), 'local-result', {
+    const shown = answer.slice(0, limitChars);
+    // What is left of this tool call, less a minute for the user's answer about values left to them.
+    const left = limit * 1000 - (Date.now() - began) - 65_000;
+    const gated = await this.controller.hybridCross(caller.run, shown, 'local-result', {
       classify: true,
-      deadlineMs: 45_000,
+      deadlineMs: Math.max(15_000, Math.min(classifierDeadlineMs(shown.length), left)),
       signal,
       ask: (result) => this.askGate(caller, result, signal),
     });
+    // An answer the local model could not check is held back whole; the next call with the id checks it again.
+    if (gated.summary.classifier !== 'ok')
+      return `The local model finished (task_id: ${id}), but its answer could not be checked for private details on this computer in time, so none of it was sent. Call ask_local again with only this task_id to check it again. If that fails too, ask the local model for a shorter, narrower answer, or tell the user.`;
     return `The local model finished (task_id: ${id}). Its answer passed the privacy gate; [[...]] tokens stand for values kept on the computer.${answer.length > limitChars ? ' The answer was cut at 60,000 characters; ask for a narrower report if you need the rest.' : ''}\n\n${gated.text}`;
   }
 

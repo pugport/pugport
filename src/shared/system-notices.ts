@@ -17,6 +17,8 @@ export const systemNoticeText = {
   readOnly: '本轮按只读执行，未授予写入权限；可授权写入后重跑。',
   permission: '权限或沙箱限制阻止了本轮操作，请检查权限后继续。',
   privacy: '这个免费来源可能记录内容，只能发纯文字；附件或写文件请换执行器',
+  hybridUnchecked:
+    '隐私关卡：本机模型没能及时检查完要发给云端模型的内容，这一轮没有发出。请确认本机模型在运行，再发送一次；已检查过的部分不会重来。',
   retired: '此执行器已停止支持，请在连接页选择其他执行器。',
   cancelled: '本轮已停止，可继续未完成的工作。',
   interrupted: '本轮执行中断，可继续未完成的工作。',
@@ -51,6 +53,7 @@ export const systemNoticeText = {
 const failureByCode: Record<string, string> = {
   'provider-retired': systemNoticeText.retired,
   'privacy-text-only': systemNoticeText.privacy,
+  'hybrid-privacy-unchecked': systemNoticeText.hybridUnchecked,
   'runtime-permission-or-sandbox-error': systemNoticeText.permission,
   'runtime-task-unverified': systemNoticeText.unverified,
   'runtime-task-incomplete': systemNoticeText.incomplete,
@@ -100,6 +103,7 @@ const failureCodeLabel: Record<string, string> = {
   'provider-retired': '此执行器已停止支持',
   'wsl-runtime-retired': '此执行器已停止支持',
   'privacy-text-only': '这个免费来源只能发纯文字',
+  'hybrid-privacy-unchecked': '本机模型没能检查完要发出的内容',
   'native-session-unavailable': '原生会话不可用',
   'native-session-identity-changed': '原生会话的账号已变化',
   'native-session-identity-unverified': '无法确认原生会话的账号',

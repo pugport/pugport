@@ -1086,6 +1086,28 @@ test('a Hybrid turn starts its local card’s stopped server before either side 
   assert.equal(startRecords(f, flow).length, 1);
 });
 
+test('a Hybrid turn whose local server cannot start stops before the cloud side runs', async (t) => {
+  // Nothing installed: without the local model nothing the cloud side is sent could be checked for names.
+  const f = await chatFixture(t, {});
+  const actions = new ConversationActions(f.workspace);
+  actions.setHybridRoute(f.conversation.id, {
+    cloud: { runtimeId: 'cloud', model: 'cloud-model' },
+    local: { runtimeId: 'local', model: 'pugport-omlx/qwen' },
+  });
+  actions.setWorkMode(f.conversation.id, 'hybrid');
+  const ran: string[] = [];
+  for (const adapter of [claudeAdapter, piAdapter])
+    t.mock.method(adapter, 'execute', async (ctx: ExecuteContext) => {
+      ran.push(ctx.target.id);
+      return { output: 'unused' };
+    });
+  const flow = await f.settled((await f.workspace.send(f.conversation.id, message)).workflow.id);
+  assert.notEqual(flow.status, 'completed');
+  assert.equal(flow.error, omlxMissing);
+  assert.deepEqual(ran, [], 'the cloud side did not run');
+  assert.deepEqual(f.commands, []);
+});
+
 test('HTTP: --local reads whether PugPort will start the server, then starts it; executors are refused', async (t) => {
   for (const installed of [true, false]) {
     const f = await chatFixture(t, installed ? homebrewOmlx : {});

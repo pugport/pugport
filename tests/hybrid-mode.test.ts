@@ -438,7 +438,7 @@ test('gate summaries carry counts and the recognition outcome, never values', ()
   };
   assert.equal(
     gateSummaryLine(summary),
-    '隐私关卡：遮住 人名 ×2、银行卡号 ×1；放行 邮箱地址 ×1；本机识别超时，这次只按规则遮挡',
+    '隐私关卡：遮住 人名 ×2、银行卡号 ×1；放行 邮箱地址 ×1；本机识别超时，这段内容没有发给云端模型',
   );
   assert.equal(gateSummaryLine({ findings: [], classifier: 'ok' }), '隐私关卡：没有需要遮住的内容');
   const merged = mergeGateSummary(

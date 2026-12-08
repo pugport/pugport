@@ -142,7 +142,7 @@ app.whenReady().then(async()=>{let win;try{
  await evaluate('(()=>{const s=document.querySelectorAll(".privacy-gate-row select")[2];s.value="ask";s.dispatchEvent(new Event("change",{bubbles:true}));})()');await ready('window.fixture.policies.length===1');
  assert.deepEqual(await evaluate('window.fixture.policies[0]'),{'person-name':'ask',email:'allow',phone:'ask'});
  await evaluate('window.fixture.scene("transcript")');await ready('!!document.querySelector(".hybrid-line")');
- assert.equal(await evaluate('document.querySelector(".hybrid-line").textContent.split(" ").filter(Boolean).join(" ")'),'Hybrid · Cloud Claude · Local · Local oMLXPrivacy gate: Mask Names ×2 · Card numbers ×1 · Allow Email addresses ×1 · local recognition timed out; only rule-based masking applied');
+ assert.equal(await evaluate('document.querySelector(".hybrid-line").textContent.split(" ").filter(Boolean).join(" ")'),'Hybrid · Cloud Claude · Local · Local oMLXPrivacy gate: Mask Names ×2 · Card numbers ×1 · Allow Email addresses ×1 · local recognition timed out; this text was not sent to the cloud model');
  const notes=await evaluate('[...document.querySelectorAll(".conversation-trace-note")].map(e=>e.textContent)');
  assert.match(notes[0],/^Hybrid · cloud model: has no tool that reads or changes local files/);assert.match(notes[1],/^Hybrid · local model: works on files on this computer/);
  await both('transcript','.conversation-thread');

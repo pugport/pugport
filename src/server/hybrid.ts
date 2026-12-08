@@ -248,7 +248,10 @@ export async function hybridGate(
   if (result.asks.length) {
     const open = result.asks.filter((ask) => !session.allowed.has(ask.text));
     let answer: 'mask' | 'allow' = 'mask';
-    if (open.length && options.ask) answer = await options.ask({ ...result, asks: open }).catch(() => 'mask' as const);
+    // Text the local model could not read is not sent at all: nothing to ask the user about.
+    const unread = !!options.classify && result.classifier !== 'ok';
+    if (open.length && options.ask && !unread)
+      answer = await options.ask({ ...result, asks: open }).catch(() => 'mask' as const);
     if (answer === 'allow') for (const ask of open) session.allowed.add(ask.text);
     result = applyAskDecisions(
       result,

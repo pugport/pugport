@@ -77,8 +77,8 @@ export type GateSummary = {
 };
 
 export const gateClassifierNotes: Partial<Record<GateClassifierStatus, string>> = {
-  failed: '本机识别没有成功，这次只按规则遮挡',
-  timeout: '本机识别超时，这次只按规则遮挡',
+  failed: '本机识别没有成功，这段内容没有发给云端模型',
+  timeout: '本机识别超时，这段内容没有发给云端模型',
 };
 
 /** One line for a run's record, e.g. 「隐私关卡：遮住 人名 ×2、银行卡号 ×1」. The interface builds its own from the counts. */
