@@ -637,3 +637,122 @@ test('switching straight between Group chat, Navigator and Hybrid leaves the old
   f.actions.setWorkMode(chat.id, null);
   assert.equal(collaboration(), before);
 });
+
+test('an executor in the group answers as itself: when its card cannot run, its turn says why and no other card answers', async (t) => {
+  const f = fixture(t);
+  const folder = join(f.directory, 'repo');
+  mkdirSync(folder);
+  const project = await f.workspace.createProject(folder);
+  const conversation = f.workspace.createConversation(project.id);
+  f.actions.setWorkMode(conversation.id, 'group');
+  f.actions.setGroupChat(
+    conversation.id,
+    checkedGroupChat(
+      {
+        members: [
+          { kind: 'executor', id: 'claude-a' },
+          { kind: 'executor', id: 'claude-b' },
+        ],
+        replyMode: { kind: 'all' },
+      },
+      { presets: listAgentPresets([]), targets: f.controller.targets },
+    ),
+  );
+  f.behavior.run = (ctx, member) => `${member} 在 ${ctx.target.id} 上回答。`;
+  const [a, b] = f.controller.targets as [RuntimeTarget, RuntimeTarget];
+  const spent: RuntimeSnapshot = {
+    ...snapshot(b),
+    quota: {
+      status: 'known',
+      source: 'fixture',
+      observedAt: new Date().toISOString(),
+      windows: [
+        { id: 'week', label: 'week', usedPercent: 100, resetsAt: new Date(Date.now() + 3 * 3_600_000).toISOString() },
+      ],
+    },
+  };
+  const gone: RuntimeSnapshot = { ...snapshot(b), installed: false, status: 'missing', models: [] };
+  for (const [state, cause] of [
+    [spent, /^Claude B：.*剩余额度不足/],
+    [gone, /^Claude B：当前不可执行/],
+  ] as const) {
+    f.controller.snapshots = [snapshot(a), state];
+    const before = f.runs.length;
+    const sent = await f.workspace.send(conversation.id, {
+      content: '大家说说看',
+      mode: 'auto',
+      permissionMode: 'workspace-write',
+      executionPolicy: 'cli-first',
+    });
+    const root = await finish(f.workspace, sent.workflow.id);
+    const children = f.workspace.store
+      .conversationWorkflows(conversation.id)
+      .filter((item) => item.delegation?.parentId === root.id);
+    const memberB = children.find((child) => child.delegation?.groupTurn?.member === 'executor:claude-b')!;
+    assert.notEqual(memberB.status, 'completed', 'another card must not answer for Claude B');
+    assert.match(memberB.error ?? '', cause);
+    const ran = f.runs.slice(before);
+    assert.deepEqual(
+      ran.map((ctx) => ctx.target.id),
+      ['claude-a'],
+      'only Claude answered, on its own card',
+    );
+    const final = f.workspace.store.get<ConversationMessage>('message', root.finalMessageId!)!;
+    assert.equal(final.systemNotice?.text, '群聊：收到 1 个回复，1 个没有完成。');
+    assert.match(final.systemNotice?.details ?? '', /^Claude B：/m);
+  }
+});
+
+test('the group record names who wrote a reply: another card that answered in a member’s turn is named', async (t) => {
+  const f = fixture(t);
+  const folder = join(f.directory, 'repo');
+  mkdirSync(folder);
+  const project = await f.workspace.createProject(folder);
+  const conversation = f.workspace.createConversation(project.id);
+  f.actions.setWorkMode(conversation.id, 'group');
+  f.actions.setGroupChat(
+    conversation.id,
+    checkedGroupChat(
+      {
+        members: [
+          { kind: 'executor', id: 'claude-a' },
+          { kind: 'executor', id: 'claude-b' },
+        ],
+        replyMode: { kind: 'all' },
+      },
+      { presets: listAgentPresets([]), targets: f.controller.targets },
+    ),
+  );
+  f.behavior.run = (_ctx, member) => (member === 'executor:claude-b' ? 'B_FIRST' : 'A_FIRST');
+  const message = { mode: 'auto', permissionMode: 'workspace-write', executionPolicy: 'cli-first' } as const;
+  const first = await finish(
+    f.workspace,
+    (await f.workspace.send(conversation.id, { ...message, content: '第一条' })).workflow.id,
+  );
+  assert.equal(first.status, 'completed');
+  // Claude B's reply came from Claude's card, as a provider's policy refusal hands a turn on and records it.
+  const turnB = f.workspace.store
+    .conversationWorkflows(conversation.id)
+    .find(
+      (item) => item.delegation?.parentId === first.id && item.delegation.groupTurn?.member === 'executor:claude-b',
+    )!;
+  const reply = f.workspace.store.get<ConversationMessage>('message', turnB.finalMessageId!)!;
+  assert.equal(reply.replyIdentity?.runs[0]?.runtimeId, 'claude-b');
+  reply.replyIdentity = {
+    ...reply.replyIdentity!,
+    runs: reply.replyIdentity!.runs.map((run) => ({ ...run, runtimeId: 'claude-a', accountLabel: 'Claude · 本机' })),
+  };
+  f.workspace.store.save('message', reply.id, reply.conversationId, reply);
+  const prompts: string[] = [];
+  f.behavior.run = (ctx) => {
+    prompts.push(ctx.input.prompt);
+    return 'ok';
+  };
+  await finish(f.workspace, (await f.workspace.send(conversation.id, { ...message, content: '第二条' })).workflow.id);
+  assert.ok(prompts.length > 0);
+  for (const prompt of prompts) {
+    assert.match(prompt, /【Claude B（由 Claude · 本机 代答）】\nB_FIRST/);
+    assert.doesNotMatch(prompt, /【Claude B】\nB_FIRST/);
+    assert.match(prompt, /【Claude】\nA_FIRST/);
+  }
+});

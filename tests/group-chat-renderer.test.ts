@@ -43,14 +43,14 @@ const input={content:'Make the parser errors clearer',mode:'auto',permissionMode
 const task=(id,extra)=>({id,conversationId:'c',projectId:'p',userMessageId:'u-'+id,status:'completed',phase:'summarize',plan:[],runIds:[],createdAt:stamp,updatedAt:stamp,input,originalIntent:{},continuation:{originalRequest:'',supplements:[]},...extra});
 const root=task('root',{finalMessageId:'notice'});
 const member=(id,key,label,at,from)=>task(id,{createdAt:later(at),input:{...input,group:undefined},delegation:{parentId:'root',role:'scout',requestId:id,agent:{label,...(key.startsWith('role')?{presetId:'code-review'}:{runtimeId:'codex-b',provider:'codex'})},groupTurn:{member:key,...(from?{from}:{})}},finalMessageId:'a-'+id});
-const workflows=[root,member('w1','role:code-review','代码审查',1),member('w2','executor:codex-b','Codex B',2),member('w3','role:code-review','代码审查',3,'executor:codex-b'),{...member('w4','executor:codex-b','Codex B',4,'role:code-review'),status:'running',finalMessageId:undefined}];
+const workflows=[root,member('w1','role:code-review','代码审查',1),member('w2','executor:codex-b','Codex B',2),member('w3','role:code-review','代码审查',3,'executor:codex-b'),{...member('w4','executor:codex-b','Codex B',4,'role:code-review'),status:'running',finalMessageId:undefined},{...member('w5','role:code-review','代码审查',5),status:'waiting-resource',finalMessageId:undefined,scheduling:{reason:'正在用 Homebrew 启动 oMLX，最多等 120 秒…'}}];
 workflows[1].agentPreset=builtinAgentPresets.find(p=>p.id==='code-review');workflows[3].agentPreset=workflows[1].agentPreset;
 const said=(id,role,content,workflowId,at,extra)=>({id,conversationId:'c',role,content,workflowId,createdAt:later(at),...extra});
 const messages=[said('u-root','user','Make the parser errors clearer','root',0),
  said('u-w1','user','(task)','w1',1),said('a-w1','assistant','The messages name the token but not the line. I would add the line and column.','w1',5),
  said('u-w2','user','(task)','w2',2),said('a-w2','assistant','Drafted a new error format with line and column. @代码审查 please check the edge cases.','w2',8),
  said('u-w3','user','(task)','w3',9),said('a-w3','assistant','Edge cases look fine; an empty file still needs a message. @Codex B can you add it?','w3',12),
- said('u-w4','user','(task)','w4',13),
+ said('u-w4','user','(task)','w4',13),said('u-w5','user','(task)','w5',14),
  said('notice','assistant','群聊：收到 3 个回复。','root',12,{systemNotice:{text:'群聊：收到 3 个回复。'},replyIdentity:{kind:'system',automatic:true,runs:[]}})];
 const state={runs:[],workflows,targets,runtimes:[],settings:{}};
 function Composer({open,draft=''}){const label=groupMembersLabel(group);const audience=groupDraftAudience(group,[],draft);
@@ -112,10 +112,10 @@ app.whenReady().then(async()=>{let win;try{
  await evaluate('document.querySelector(".group-reply-mode label:nth-of-type(2) input").click()');await frame();
  await evaluate('document.querySelector(".group-members-actions .button").click()');await frame();
  assert.deepEqual(await evaluate('window.fixture.saved'),[{members:[{kind:'role',id:'code-review'},{kind:'executor',id:'codex-b'}],replyMode:{kind:'mentioned'}}]);
- await evaluate('window.fixture.scene("turns")');await ready('document.querySelectorAll(".group-turn").length===4');
+ await evaluate('window.fixture.scene("turns")');await ready('document.querySelectorAll(".group-turn").length===5');
  const turns=await evaluate('[...document.querySelectorAll(".group-turn")].map(e=>e.querySelector(".group-handoff-line")?.textContent??"")');
- assert.deepEqual(turns,['','','Codex B asked Code review to take it from here','Code review asked Codex B to take it from here']);
- assert.equal(await evaluate('document.querySelector(".group-turn-status").textContent'),'Codex B is answering…');
+ assert.deepEqual(turns,['','','Codex B asked Code review to take it from here','Code review asked Codex B to take it from here','']);
+ assert.deepEqual(await evaluate('[...document.querySelectorAll(".group-turn-status")].map(e=>e.textContent)'),['Codex B is answering…',"Code review hasn't started answering yet: Starting oMLX with Homebrew, waiting up to 120 s…"]);
  const cards=await evaluate('[...document.querySelectorAll(".group-turn .participant-card")].map(e=>e.textContent)');
  assert.equal(cards.length,3);assert.ok(cards.every(t=>t.includes('Group chat member')),cards.join(' | '));
  assert.ok(!cards.some(t=>t.includes('Subtask')),'no sub-task heading on a member reply');

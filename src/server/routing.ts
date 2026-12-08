@@ -1493,6 +1493,16 @@ function cursorFallback(
   };
 }
 
+/** The user chose this run's card: in the composer, by calling it with @, or by putting it in a group. */
+export function userChoseCard(input: RunInput): boolean {
+  return (
+    input.automaticExecutorSelection !== true &&
+    input.routeRule?.derived !== true &&
+    (!input.relayReason || input.relayReason === 'selection') &&
+    (input.agentChild !== true || input.allowExecutorFallback === false)
+  );
+}
+
 export function freeTierAllowed(
   input: RunInput,
   snapshot: RuntimeSnapshot,
@@ -1504,11 +1514,7 @@ export function freeTierAllowed(
     input.freeChain === true ||
     // The local side of a Hybrid turn is a sub-task on a free card by design; only that one card is let through.
     (input.hybrid?.role === 'local' && input.hybrid.runtimeId === snapshot.id && input.runtimeId === snapshot.id) ||
-    (input.runtimeId === snapshot.id &&
-      input.automaticExecutorSelection !== true &&
-      input.routeRule?.derived !== true &&
-      (!input.relayReason || input.relayReason === 'selection') &&
-      input.agentChild !== true) ||
+    (input.runtimeId === snapshot.id && userChoseCard(input)) ||
     (task?.goal === 'save' &&
       (input.freeRelayCount ?? 0) < 2 &&
       !task.complex &&

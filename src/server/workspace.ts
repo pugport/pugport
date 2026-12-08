@@ -124,7 +124,7 @@ import type { AgentChoice } from './agent-names.ts';
 import { externalAgentCatalog, isThirdPartyExchange, type ExternalAgentId } from '../shared/external-agents.ts';
 import { participantsNote } from './participants.ts';
 import { groupOutcomeNotice, runGroupPost } from './group-chat.ts';
-import type { GroupLine } from './group-chat-prompt.ts';
+import { groupSpeakerName, type GroupLine } from './group-chat-prompt.ts';
 import { groupAudience, groupMemberKey, type GroupMember } from '../shared/group-chat.ts';
 import {
   routedDelegation,
@@ -4435,9 +4435,9 @@ ${(report || '尚无最终结果，请先检查实际项目状态。').slice(-12
     const input: MessageInput = {
       ...parent.input,
       // The saved Navigator route belongs to the lead, and so does a pick the user made for it. A card the user called
-      // in this message is their pick too; group members and cards the lead chose keep failover.
+      // in this message, or put in the group, is their pick too; cards the lead chose keep failover.
       runtimeIdFromMode: undefined,
-      allowExecutorFallback: !userPinned || !!options.groupTurn,
+      allowExecutorFallback: !userPinned,
       childWorkspaceMode: options.workspaceMode ?? parent.input.childWorkspaceMode,
       deviceId: device,
       automaticExecutorSelection: !userPinned,
@@ -7814,7 +7814,7 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
       this.controller.targets.some((target) => target.id === previousRuntimeId && target.gateway === 'magpie');
     if (retiredGateway && !overrides.runtimeId && !overrides.provider) throw new Error(removedMagpieMessage);
     // A review retry of an automatic task names the card it raises; that is the host's choice, not the user's.
-    const hostRouted = !!options.automatic && automaticallyRouted(old) && !userPicked(old);
+    const hostRouted = !!options.automatic && !userPicked(old);
     // Choosing a replacement executor starts a fresh route. Do not carry the retired gateway's
     // provider, model, effort or API-only constraint into the newly selected CLI/API executor.
     const selection: Partial<MessageInput> = retiredGateway
@@ -9354,7 +9354,12 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
           this.propose(workflow, this.requireProject(workflow.projectId));
           throw new QueueDeferred();
         }
-        if (error instanceof RouteUnavailableError && error.kind !== 'unavailable') {
+        // A group member out of quota says so in the group instead of holding the whole message until it resets.
+        if (
+          error instanceof RouteUnavailableError &&
+          error.kind !== 'unavailable' &&
+          !(error.kind === 'quota' && workflow.delegation?.groupTurn)
+        ) {
           await this.waitForResource(
             workflow,
             step,
@@ -11080,6 +11085,7 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
             ).workflow.id,
           workflow: (id) => this.store.get<Workflow>('workflow', id),
           reply: (child) => this.groupReply(child),
+          speaker: (member, child) => this.groupSpeaker(member, child),
           earlier: () => this.groupEarlier(workflow),
           cancel: (id) => this.cancel(id),
           pause: (wait) => delay(this.groupPollMs, undefined, { signal: wait }),
@@ -11161,6 +11167,22 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
     const heading = child.delegation ? delegationHeading(child.delegation) : '';
     return (heading && final.content.startsWith(heading) ? final.content.slice(heading.length) : final.content).trim();
   }
+  /** A member's name in the group's record; a reply another card wrote in an executor's turn says whose it is. */
+  private groupSpeaker(member: GroupMember | undefined, child: Workflow): string {
+    const name = member?.name ?? child.delegation?.agent?.label ?? '成员';
+    if (member?.kind !== 'executor') return name;
+    const final = child.finalMessageId
+      ? this.store.get<ConversationMessage>('message', child.finalMessageId)
+      : undefined;
+    const other = final?.replyIdentity?.runs.find((run) => run.runtimeId !== member.id);
+    return groupSpeakerName(
+      name,
+      other &&
+        (this.controller.targets.find((target) => target.id === other.runtimeId)?.label ??
+          other.accountLabel ??
+          other.runtimeId),
+    );
+  }
   /** What the group said before this message: the last few group messages and their members' replies. */
   private groupEarlier(root: Workflow): GroupLine[] {
     const all = this.store.conversationWorkflows(root.conversationId);
@@ -11174,11 +11196,10 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
         .filter((child) => child.delegation?.parentId === post.id && child.delegation.groupTurn && !child.deletedAt)
         .sort((a, b) => a.updatedAt.localeCompare(b.updatedAt))
         .map((child) => ({
-          speaker:
-            post.input.group!.members.find((member) => groupMemberKey(member) === child.delegation!.groupTurn!.member)
-              ?.name ??
-            child.delegation!.agent?.label ??
-            '成员',
+          speaker: this.groupSpeaker(
+            post.input.group!.members.find((member) => groupMemberKey(member) === child.delegation!.groupTurn!.member),
+            child,
+          ),
           text: child.status === 'completed' ? this.groupReply(child) : '',
         }));
       return [{ speaker: '用户', text: said?.content ?? post.input.content }, ...replies];
