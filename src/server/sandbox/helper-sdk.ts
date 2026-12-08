@@ -14,8 +14,12 @@ import {
  * prepareContainerRequest, emits the 1.0.0 wire contract and drops fallback (only Linux network handling
  * changed), and bindings/streaming.js still exports spawnBindingSandboxProcess(wire, experimental). A real
  * learning run with captureDenials records denials without crashing, but writes the report next to the
- * requested outputPath as denials.<id>.json; readLearningReport reads that name. */
-export const reviewedSdkVersion = '1.1.0';
+ * requested outputPath as denials.<id>.json; readLearningReport reads that name.
+ * 1.2.0, compared with 1.1.0 from the npm archives only, not yet run on Windows: v1/container.js is byte-identical,
+ * and bindings/streaming.js keeps spawnBindingSandboxProcess(wire, experimental); its waits move to the native
+ * *_with_error calls shipped in the same package, and errors gain a `details` field that helperError drops.
+ * The opt-in PUGPORT_MXC_SMOKE runs (learning report names included) still need a real Windows machine. */
+export const reviewedSdkVersion = '1.2.0';
 let sdkVersion: Promise<string> | undefined;
 
 /** Package metadata only; the backend receives this value through the helper probe. */

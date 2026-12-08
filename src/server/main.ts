@@ -151,6 +151,7 @@ import { handleWebAgentReply } from './external-agents/web-bridge-client.ts';
 import { externalAgentIds, externalMention } from '../shared/external-agents.ts';
 import { webQuotaLines } from '../shared/quota-summary.ts';
 import { serverLockHeld, serverLockText } from './platform/server-lock.ts';
+import { useProcessJobs } from './platform/process-jobs.ts';
 import { listenLoopback } from './platform/loopback-port.ts';
 import { defaultDataDir, desktopWork, nodeDataProblem, nodeLocalPort, serverRole } from './node/role.ts';
 import { DeviceNode, nodeLocalRoutes, peerHost, peerPort } from './node/device-node.ts';
@@ -242,6 +243,8 @@ eventLoopLag.start();
 // holds the calling thread, and on the HTTP thread that stalls every request. The thread applies the same process
 // guards, because it shares this environment.
 useNativeDiscoveryThread();
+// Windows: the job broker that keeps each CLI's processes together (process-jobs.ts), ready before the first task.
+useProcessJobs();
 const controller = new Controller(root, dataDir);
 void mxcRuntime.probe().then(() => controller.broadcast());
 const workspace = new Workspace(controller, { purgeAllIncognito: process.env.PUGPORT_PURGE_INCOGNITO === '1' });

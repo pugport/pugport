@@ -119,7 +119,7 @@ test('a Mac feed entry keeps the one-click notice when the Windows updater chann
 });
 
 const notes = (version: string) => `https://github.com/pugport/pugport/releases/tag/v${version}`;
-function macDesktop(initial: { installable: boolean; phase: string; version?: string }) {
+function macDesktop(initial: { installable: boolean; phase: string; version?: string; error?: string }) {
   const fake = {
     actions: [] as string[],
     push: (_status: unknown) => {},
@@ -322,4 +322,81 @@ test('Windows: the menu check asks the native updater, reveals a closed notice a
   assert.equal(text(downloading), '正在下载…');
   assert.equal(downloading.props.disabled, true);
   harness.unmount();
+});
+
+test('a Mac failure shows even for a closed version, closes with its own button, and a new attempt shows again', async () => {
+  const mac = macDesktop({ installable: true, phase: 'idle' });
+  const storage = new Map<string, string>([['pugport-dismissed-app-update', '0.0.41']]);
+  const harness = uiHarness(await uiBundle('src/ui/AppUpdateNotice.tsx'), {
+    window: { comboRunnerDesktop: mac.bridge },
+    localStorage: {
+      getItem: (key: string) => storage.get(key) ?? null,
+      setItem: (key: string, value: string) => storage.set(key, value),
+    },
+  });
+  const update = { version: '0.0.41', url: 'https://download.pugport.com/mac/arm64/x.zip', mac: true as const };
+  harness.render('AppUpdateNotice', { update });
+  await nextTurn();
+  assert.equal(harness.render('AppUpdateNotice', { update }), null, 'closed earlier');
+  // Started again from the sidebar: the download, then its failure, show.
+  mac.push({ installable: true, phase: 'downloading', version: '0.0.41', received: 1, total: 2 });
+  assert.match(text(harness.render('AppUpdateNotice', { update })), /正在下载 PugPort 0.0.41/);
+  mac.push({ installable: true, phase: 'error', version: '0.0.41', error: 'space' });
+  let tree = harness.render('AppUpdateNotice', { update });
+  assert.match(text(tree), /升级失败：磁盘空间不足，请清理后重试。/);
+  assert.ok(findNode(tree, (n) => n.type === 'button' && text(n) === '重试'));
+  findNode(tree, (n) => n.props.className === 'icon-button')!.props.onClick();
+  assert.equal(harness.render('AppUpdateNotice', { update }), null, 'the close button closes a failure');
+  mac.push({ installable: true, phase: 'downloading', version: '0.0.41', received: 1, total: 2 });
+  assert.ok(harness.render('AppUpdateNotice', { update }));
+  mac.push({ installable: true, phase: 'error', version: '0.0.41', error: 'network' });
+  tree = harness.render('AppUpdateNotice', { update });
+  assert.match(text(tree), /无法连接更新服务器/, 'the next failure shows again');
+  harness.unmount();
+});
+
+test('a failed install offers the download link and a retry, and a newer release one-click again', async () => {
+  const mac = macDesktop({ installable: true, phase: 'error', version: '0.0.41', error: 'install' });
+  const harness = uiHarness(await uiBundle('src/ui/AppUpdateNotice.tsx'), {
+    window: { comboRunnerDesktop: mac.bridge },
+    localStorage: { getItem: () => null, setItem: () => {} },
+  });
+  const failed = { version: '0.0.41', url: 'https://download.pugport.com/mac/arm64/a.zip', mac: true as const };
+  harness.render('AppUpdateNotice', { update: failed });
+  await nextTurn();
+  let tree = harness.render('AppUpdateNotice', { update: failed });
+  assert.match(text(tree), /升级失败：无法替换当前应用，请手动下载。/);
+  assert.equal(findNode(tree, (n) => n.type === 'a' && text(n) === '下载新版本')?.props.href, failed.url);
+  assert.equal(
+    findNode(tree, (n) => n.type === 'button' && text(n) === '升级'),
+    undefined,
+  );
+  // The user may try once more; that is the only way the same version is fetched again.
+  findNode(tree, (n) => n.type === 'button' && text(n) === '重试')!.props.onClick();
+  assert.deepEqual(mac.actions, ['download']);
+  mac.actions.length = 0;
+  let pill = harness.render('AppUpdatePill', { update: failed });
+  assert.equal(pill.type, 'a');
+  assert.equal(pill.props.href, failed.url);
+  const newer = { version: '0.0.42', url: 'https://download.pugport.com/mac/arm64/b.zip', mac: true as const };
+  tree = harness.render('AppUpdateNotice', { update: newer });
+  assert.match(text(tree), /PugPort 0.0.42 已可用/);
+  findNode(tree, (n) => n.type === 'button' && text(n) === '升级')!.props.onClick();
+  assert.deepEqual(mac.actions, ['download']);
+  pill = harness.render('AppUpdatePill', { update: newer });
+  assert.equal(pill.type, 'button');
+  harness.unmount();
+  // Where the app cannot be replaced in place at all, only the link is offered.
+  const fixed = macDesktop({ installable: false, phase: 'error', error: 'install' });
+  const other = uiHarness(await uiBundle('src/ui/AppUpdateNotice.tsx'), {
+    window: { comboRunnerDesktop: fixed.bridge },
+    localStorage: { getItem: () => null, setItem: () => {} },
+  });
+  other.render('AppUpdateNotice', { update: failed });
+  await nextTurn();
+  assert.equal(
+    findNode(other.render('AppUpdateNotice', { update: failed }), (n) => n.type === 'button' && text(n) === '重试'),
+    undefined,
+  );
+  other.unmount();
 });

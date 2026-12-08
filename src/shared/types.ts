@@ -1338,6 +1338,8 @@ export type MessageInput = {
   prohibitCommands?: boolean;
   /** Host-only trigger provenance; never accepted by the public message schema. */
   backgroundTrigger?: { kind: 'schedule' | 'peer' | 'lane-answer'; id: string };
+  /** Host-only: the routine that sent this message. Its configured executor is a preference that may fail over. */
+  routineId?: string;
   childWorkspaceMode?: 'snapshot' | 'branch';
   /** Trusted internal search follow-up; never accepted from the public message schema. */
   searchAlreadyPerformed?: boolean;

@@ -12,7 +12,8 @@ export type InboxKind =
   | 'rule-added'
   | 'network'
   | 'api-budget'
-  | 'bank-connection';
+  | 'bank-connection'
+  | 'routine';
 export type InboxSeverity = 'info' | 'warning' | 'action';
 export type InboxAction =
   | { kind: 'sign-in' | 'replace-key' | 'update-cli' | 'rollback-cli' | 'open-usage'; runtimeId: string }
@@ -20,7 +21,8 @@ export type InboxAction =
   | { kind: 'refresh' }
   | { kind: 'open-bank-settings'; connectionId?: string; modId?: string }
   | { kind: 'open-project-rules'; projectId: string }
-  | { kind: 'github-merge' | 'github-run-suite'; cardId: string };
+  | { kind: 'github-merge' | 'github-run-suite'; cardId: string }
+  | { kind: 'open-routines' };
 export type InboxNotice = {
   externalDigest?: ExternalDigest;
   externalRequest?: {
@@ -93,6 +95,14 @@ export const inboxText = {
   diagnosisProposalLabel: 'AI 的改法建议（未验证）：',
   budgetTitle: '{0} 的 API 配置已过期',
   budgetBody: '请更新这张卡的有效期后继续使用。',
+  routineFailedTitle: '定时任务「{0}」运行失败',
+  routineInterruptedTitle: '定时任务「{0}」的运行被中断',
+  routineBlockedTitle: '定时任务「{0}」受阻',
+  routineSkippedTitle: '定时任务「{0}」跳过了一次运行',
+  routineTimedOutTitle: '定时任务「{0}」等得太久，已取消',
+  routineWaitingTitle: '定时任务「{0}」在等你批准',
+  routineInterruptedBody: '这次不会自动重跑。可以打开对话接着做，或在定时任务页点「立即运行」。',
+  routineWaitingBody: '批准前它不会继续；{0} 小时内没人处理，或到了下次运行时间，就会自动取消。',
 } as const;
 
 export function openNotices(notices: readonly InboxNotice[]) {
