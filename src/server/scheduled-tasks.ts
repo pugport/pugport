@@ -91,8 +91,9 @@ const active = new Set([
   'waiting-approval',
   'waiting-confirmation',
 ]);
-/** Not doing anything yet: waiting for a person or for the machine, so ending it loses no work. */
+/** Waiting for a person or for the machine. Only some of these may be ended: see endable(). */
 const waiting = new Set(['queued', 'waiting-resource', 'waiting-approval', 'waiting-confirmation']);
+const forOwner = new Set(['waiting-approval', 'waiting-confirmation']);
 const waitReasons: Record<string, string> = {
   queued: '一直没轮到它开始，已取消；下次按时运行。',
   'waiting-resource': '一直等不到空闲的资源，已取消；下次按时运行。',
@@ -168,11 +169,19 @@ export class ScheduledTasks {
             .sort((a, b) => a.createdAt.localeCompare(b.createdAt))[0]
         : undefined;
     if (workflow) {
+      const status = workflow.status;
+      // A wait begins on entering it from work, or on asking the owner; queued then waiting for resources is one wait.
+      const begins = status !== run.status && (!waiting.has(run.status) || forOwner.has(status));
       const update: Partial<RoutineRun> = {
         workflowId: workflow.id,
-        status: workflow.status,
+        status,
         reason: workflow.error || workflow.scheduling?.reason,
         ...this.ranOn(workflow),
+        waitingSince: !waiting.has(status)
+          ? undefined
+          : begins || !run.waitingSince
+            ? this.now().toISOString()
+            : run.waitingSince,
       };
       if (Object.entries(update).every(([key, value]) => run[key as keyof RoutineRun] === value)) return routine;
       Object.assign(run, update);
@@ -280,7 +289,16 @@ export class ScheduledTasks {
     return this.save(routine);
   }
   remove(id: string) {
-    this.cancelPending(this.get(id));
+    const routine = this.get(id);
+    this.cancelPending(routine);
+    // With the routine gone nothing would end a wait for an approval nobody gives; a run that executes still finishes.
+    const run = current(routine);
+    if (run && forOwner.has(run.status))
+      try {
+        this.workspace.cancel(run.workflowId);
+      } catch {
+        /* It has moved on; it finishes like any started run. */
+      }
     this.workspace.store.db.prepare("DELETE FROM workspace_records WHERE kind='routine' AND id=?").run(id);
     for (const key of Object.values(noticeKeys(id))) this.workspace.controller.inbox.resolve('routine', key);
   }
@@ -333,7 +351,8 @@ export class ScheduledTasks {
       last &&
       waiting.has(last.status) &&
       !this.launching.has(routine.id) &&
-      (isDue || now.getTime() - Date.parse(last.at) >= ROUTINE_WAIT_HOURS * hour)
+      (isDue || now.getTime() - Date.parse(last.waitingSince ?? last.at) >= ROUTINE_WAIT_HOURS * hour) &&
+      this.endable(last)
     )
       this.endWait(routine, last);
     if (!isDue || this.launching.has(routine.id)) return;
@@ -357,6 +376,15 @@ export class ScheduledTasks {
     routine.timeZone = zone;
     this.save(routine);
   }
+  /**
+   * A run that waits for the absent owner, or that has not started. A started run that waits to retry (a rate or
+   * resource limit) has work in progress and resumes by itself: it is left alone and the due time is skipped.
+   */
+  private endable(run: RoutineRun) {
+    if (forOwner.has(run.status)) return true;
+    const workflow = run.workflowId ? this.workspace.store.get<Workflow>('workflow', run.workflowId) : undefined;
+    return !!workflow && isUnstartedQueueItem(workflow);
+  }
   /** Ends a run that is still waiting. One that cannot be cancelled stays, and later times are skipped. */
   private endWait(routine: Routine, run: RoutineRun) {
     try {
@@ -364,7 +392,7 @@ export class ScheduledTasks {
     } catch {
       return;
     }
-    Object.assign(run, { status: 'cancelled', reason: waitReasons[run.status] });
+    Object.assign(run, { status: 'cancelled', reason: waitReasons[run.status], waitingSince: undefined });
     this.save(routine);
     this.report(routine, run, true);
   }
@@ -486,7 +514,12 @@ export class ScheduledTasks {
       const { workflow } = await this.workspace.send(conversation.id, input, undefined, undefined, {
         unattended: true,
       });
-      Object.assign(record, { workflowId: workflow.id, status: workflow.status, reason: workflow.scheduling?.reason });
+      Object.assign(record, {
+        workflowId: workflow.id,
+        status: workflow.status,
+        reason: workflow.scheduling?.reason,
+        ...(waiting.has(workflow.status) ? { waitingSince: this.now().toISOString() } : {}),
+      });
       if (this.stopped.has(routine.id)) {
         try {
           this.workspace.cancel(workflow.id);

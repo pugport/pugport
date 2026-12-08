@@ -29,6 +29,8 @@ export type RoutineRun = {
   /** The executor and model that actually ran, which failover may have changed from the routine's own. */
   executor?: string;
   model?: string;
+  /** When the run began its current wait; the wait limit counts from here, not from the start. */
+  waitingSince?: string;
 };
 export type Routine = RoutineInput & {
   id: string;

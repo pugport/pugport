@@ -10522,7 +10522,7 @@
   "按本地时间自动运行并使用额度；错过的时间只补跑一次，晚太久就跳过。": "Runs automatically in local time and uses your usage limits. A missed run catches up once; one that is too late is skipped.",
   "查看定时任务": "View scheduled tasks",
   "这次不会自动重跑。可以打开对话接着做，或在定时任务页点「立即运行」。": "It won't be rerun automatically. Open the chat to continue it, or click “Run now” on the Scheduled tasks page.",
-  "这次运行还没结束，删除后它会继续跑完；要停下，先点「停止运行」。已有对话会保留。": "A run hasn't finished. Deleting the task lets it finish; to stop it, click “Stop run” first. Existing chats are kept.",
   "晚了超过几小时就跳过（默认": "Skip if late by more than this many hours (default",
-  "晚了超过几小时就跳过（默认 {0}）": "Skip if late by more than this many hours (default {0})"
+  "晚了超过几小时就跳过（默认 {0}）": "Skip if late by more than this many hours (default {0})",
+  "这次运行还没结束：已经在执行的会继续跑完，还没开始或在等批准的会一起取消；要停下，先点「停止运行」。已有对话会保留。": "A run hasn't finished. If it is already executing, it finishes; if it hasn't started or is waiting for approval, it's cancelled with the task. To stop it, click “Stop run” first. Existing chats are kept."
 }

@@ -160,7 +160,7 @@ export function ScheduledTasks({ api, state, notify, onConversation }: Props) {
                         await confirmDialog({
                           title: '删除这个定时任务？',
                           summary: running(routine)
-                            ? '这次运行还没结束，删除后它会继续跑完；要停下，先点「停止运行」。已有对话会保留。'
+                            ? '这次运行还没结束：已经在执行的会继续跑完，还没开始或在等批准的会一起取消；要停下，先点「停止运行」。已有对话会保留。'
                             : '已有对话会保留。',
                           action: '删除',
                           tone: 'danger',

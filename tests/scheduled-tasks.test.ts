@@ -1098,3 +1098,79 @@ test("Resend keeps a routine executor a preference; an executor picked on Contin
   assert.equal(picked.workflow.input.routineId, undefined);
   assert.equal(userPicked(picked.workflow), true);
 });
+
+test('a started run that waits in place to retry a limit is never cancelled; its due times are skipped', async (t) => {
+  const f = fixture(t);
+  f.time(local(2026, 0, 5, 12));
+  const routine = f.tasks.create({ ...onTime, schedule: { type: 'interval', hours: 1 } });
+  f.tasks.setEnabled(routine.id, true);
+  f.time(local(2026, 0, 5, 13, 1));
+  await f.tasks.tick();
+  f.finish('workflow-1', 'running');
+  await f.tasks.tick();
+  // Forty minutes in, it hits a rate limit and waits in place to retry, with its work so far.
+  const workflow = f.workspace.store.get<Workflow>('workflow', 'workflow-1')!;
+  f.workspace.store.save('workflow', workflow.id, workflow.conversationId, {
+    ...workflow,
+    status: 'waiting-resource',
+    runIds: ['run-1'],
+  });
+  f.time(local(2026, 0, 5, 13, 41));
+  await f.tasks.tick();
+  const cancel = t.mock.method(f.workspace, 'cancel');
+  // The next hour, and more than the wait limit later.
+  for (const at of [local(2026, 0, 5, 14, 1), local(2026, 0, 6, 2, 1)]) {
+    f.time(at);
+    await f.tasks.tick();
+  }
+  assert.equal(cancel.mock.calls.length, 0);
+  assert.equal(f.workspace.store.get<Workflow>('workflow', 'workflow-1')?.status, 'waiting-resource');
+  const history = f.tasks.get(routine.id).history;
+  assert.deepEqual(
+    history.map((run) => run.status),
+    ['waiting-resource', 'skipped'],
+  );
+  assert.equal(history[1].reason, '上一次运行还没结束，这次跳过。');
+  assert.equal(f.sent.length, 1);
+});
+
+test('the wait limit counts from when the wait began, not from the start of the run', async (t) => {
+  const f = fixture(t);
+  f.time(local(2026, 0, 5, 12));
+  const routine = f.tasks.create({ ...onTime, schedule: { type: 'weekly', weekday: 1, time: '09:00' } });
+  await f.tasks.runNow(routine.id);
+  f.finish('workflow-1', 'running');
+  f.time(local(2026, 0, 5, 12, 1));
+  await f.tasks.tick();
+  f.finish('workflow-1', 'waiting-approval');
+  f.time(local(2026, 0, 5, 23));
+  await f.tasks.tick();
+  // Twelve hours after the start, one hour into the wait.
+  f.time(local(2026, 0, 6, 0, 1));
+  await f.tasks.tick();
+  assert.equal(f.tasks.get(routine.id).history[0].status, 'waiting-approval');
+  f.time(local(2026, 0, 6, 11));
+  await f.tasks.tick();
+  const [run] = f.tasks.get(routine.id).history;
+  assert.equal(run.status, 'cancelled');
+  assert.equal(run.reason, '一直没人批准，已取消；下次按时运行。');
+});
+
+test('deleting a routine ends a run waiting for approval; a run with work in progress still finishes', async (t) => {
+  const f = fixture(t);
+  const asking = f.tasks.create(input);
+  const asked = (await f.tasks.runNow(asking.id)).history[0].workflowId;
+  f.finish(asked, 'waiting-approval');
+  f.tasks.remove(asking.id);
+  assert.equal(f.workspace.store.get<Workflow>('workflow', asked)?.status, 'cancelled');
+  const retrying = f.tasks.create(input);
+  const started = (await f.tasks.runNow(retrying.id)).history[0].workflowId;
+  const workflow = f.workspace.store.get<Workflow>('workflow', started)!;
+  f.workspace.store.save('workflow', started, workflow.conversationId, {
+    ...workflow,
+    status: 'waiting-resource',
+    runIds: ['run-1'],
+  });
+  f.tasks.remove(retrying.id);
+  assert.equal(f.workspace.store.get<Workflow>('workflow', started)?.status, 'waiting-resource');
+});
