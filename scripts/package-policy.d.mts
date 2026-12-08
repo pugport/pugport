@@ -11,6 +11,7 @@ export function packageLayout(directory: string): {
 };
 export type PackagedUiFiles = { releases: Set<string>; legacy: Set<string> };
 export const UI_BUNDLED_PACKAGES: string[];
+export const LICENSE_TEXT: RegExp;
 export function packagedUiFiles(root: string): PackagedUiFiles | undefined;
 export function missingMacLinks(
   app: string,

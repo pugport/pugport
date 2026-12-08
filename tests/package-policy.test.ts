@@ -9,13 +9,15 @@ import {
   readdirSync,
   readlinkSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, relative, sep } from 'node:path';
 import {
   copyLocalComponents,
+  LICENSE_TEXT,
   linkMacChromiumLocales,
   localComponentsRequested,
   MAC_CHROMIUM_LOCALES,
@@ -237,8 +239,8 @@ test('Mac packages leave out dependencies’ documentation, tests and sources; c
     '/node_modules/bignumber.js/doc/API.html',
     '/node_modules/qs/test',
     '/node_modules/qs/test/parse.js',
-    '/node_modules/gaxios/build/cjs/test/test.getch.js',
     '/node_modules/@protobufjs/utf8/tests/index.js',
+    '/node_modules/foo/__tests__/index.js',
     '/node_modules/proper-lockfile/node_modules/retry/test/integration/test-forever.js',
     '/node_modules/node-pty/src/unix/pty.cc',
     '/node_modules/node-pty/deps/winpty/src/agent/Agent.h',
@@ -265,6 +267,18 @@ test('Mac packages leave out dependencies’ documentation, tests and sources; c
     '/node_modules/@earendil-works/pi-coding-agent/README.md',
     '/node_modules/@earendil-works/pi-coding-agent/docs/images/tree-view.png',
     '/node_modules/@earendil-works/pi-coding-agent/node_modules/highlight.js/README.md',
+    // Licence and attribution texts, whatever their extension.
+    '/node_modules/foo/THIRD_PARTY_LICENSES.md',
+    '/node_modules/foo/ThirdPartyNotices.md',
+    '/node_modules/foo/third-party-notices.markdown',
+    '/node_modules/foo/AUTHORS.md',
+    '/node_modules/foo/PATENTS.md',
+    '/node_modules/foo/NOTICE.md',
+    // Only a package's own test and documentation folders go: deeper ones can be run-time code.
+    '/node_modules/yaml/dist/doc/Document.js',
+    '/node_modules/googleapis/build/src/apis/docs/v1.js',
+    '/node_modules/gaxios/build/cjs/test/test.getch.js',
+    '/node_modules/foo/Docs/index.js',
     // A package called test or docs is not a folder inside a package.
     '/node_modules/test/index.js',
     '/node_modules/docs',
@@ -277,7 +291,7 @@ test('Mac packages leave out dependencies’ documentation, tests and sources; c
     assert.equal(packageIgnore(path, windows), false, path);
 });
 
-test('no installed dependency’s entry point or licence is a file the Mac package leaves out', () => {
+test('no installed dependency’s entry point or licence is a file the Mac package leaves out', (t) => {
   const root = join(import.meta.dirname, '..');
   const lock = JSON.parse(readFileSync(join(root, 'package-lock.json'), 'utf8'));
   const runtime = new Set(['node', 'import', 'require', 'default', 'module-sync', 'electron']);
@@ -303,12 +317,66 @@ test('no installed dependency’s entry point or licence is a file the Mac packa
       assert.equal(packageIgnore(file, mac), false, `${path} enters through ${target}`);
       checked += 1;
     }
-    for (const name of readdirSync(join(root, path)).filter((name) =>
-      /^(?:licen[cs]e|copying|copyright|notice)/i.test(name),
-    ))
+    for (const name of readdirSync(join(root, path)).filter((name) => LICENSE_TEXT.test(name)))
       assert.equal(packageIgnore(`/${path}/${name}`, mac), false, `${path}/${name}`);
   }
   assert.ok(checked > 100, `checked ${checked} entry points`);
+  t.diagnostic(`${checked} entry points`);
+});
+
+test('no file the Mac package keeps imports a file it leaves out', (t) => {
+  const root = join(import.meta.dirname, '..');
+  const lock = JSON.parse(readFileSync(join(root, 'package-lock.json'), 'utf8'));
+  const shipped = (file: string) => `/${relative(root, file).split(sep).join('/')}`;
+  const isFile = (file: string) => statSync(file, { throwIfNoEntry: false })?.isFile() === true;
+  const resolveRelative = (base: string): string | undefined => {
+    for (const candidate of [base, ...['.js', '.cjs', '.mjs', '.json', '.node'].map((extension) => base + extension)])
+      if (isFile(candidate)) return candidate;
+    const manifest = join(base, 'package.json');
+    const main = isFile(manifest) ? JSON.parse(readFileSync(manifest, 'utf8')).main : undefined;
+    for (const index of [
+      ...(typeof main === 'string' ? [main] : []),
+      'index.js',
+      'index.cjs',
+      'index.mjs',
+      'index.json',
+    ]) {
+      const found = index === main ? resolveRelative(join(base, index)) : join(base, index);
+      if (found && isFile(found)) return found;
+    }
+  };
+  const specifier =
+    /(?:\brequire(?:\.resolve)?\s*\(\s*|\bimport\s*\(\s*|\bfrom\s*|\bimport\s+)(['"])(\.\.?\/[^'"\n]*)\1/g;
+  const scripts = (directory: string): string[] =>
+    readdirSync(directory, { withFileTypes: true }).flatMap((entry) =>
+      entry.isDirectory()
+        ? entry.name === 'node_modules'
+          ? []
+          : scripts(join(directory, entry.name))
+        : /\.(?:c?js|mjs)$/.test(entry.name)
+          ? [join(directory, entry.name)]
+          : [],
+    );
+  let imports = 0;
+  const missing: string[] = [];
+  for (const [path, entry] of Object.entries(lock.packages) as [string, Record<string, unknown>][]) {
+    if (!path || entry.dev || UI_BUNDLED_PACKAGES.some((name) => path === `node_modules/${name}`)) continue;
+    if (!existsSync(join(root, path, 'package.json'))) continue;
+    for (const file of scripts(join(root, path))) {
+      if (packageIgnore(shipped(file), mac)) continue;
+      for (const [, , request] of readFileSync(file, 'utf8').matchAll(specifier)) {
+        // JSDoc type imports name declaration files, which nothing loads at run time.
+        if (/\.d\.[cm]?ts$/.test(request)) continue;
+        const target = resolveRelative(join(dirname(file), request.split('?')[0]));
+        if (!target) continue;
+        imports += 1;
+        if (packageIgnore(shipped(target), mac)) missing.push(`${shipped(file)} imports ${request}`);
+      }
+    }
+  }
+  assert.deepEqual(missing, []);
+  assert.ok(imports > 1000, `checked ${imports} relative imports`);
+  t.diagnostic(`${imports} relative imports`);
 });
 
 test(

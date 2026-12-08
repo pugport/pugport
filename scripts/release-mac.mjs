@@ -108,9 +108,11 @@ export function parseArgs(argv) {
 
 export const archiveName = (version, arch) => `PugPort-${version}-mac-${arch}.zip`;
 /**
- * `ditto` arguments for the release archive. The bundle's only extended attribute is macOS's own provenance tag, and
- * the signature lives in the bundle's files, so attributes, resource forks and ACLs stay out: each would add an
- * AppleDouble `._` entry for every file. Symbolic links and permissions are kept.
+ * `ditto` arguments for the release archive: attributes, resource forks and ACLs stay out, links and permissions stay.
+ * An ad-hoc build carries only macOS's provenance tag, on every file; a Developer ID build also has `com.apple.cs.*`
+ * attributes on some files. The bundle's signatures and its sealed CodeResources do not depend on either, and each
+ * attribute would add an AppleDouble `._` entry. verifyArchive checks the unpacked copy (codesign, and for Developer
+ * ID also the stapled ticket and Gatekeeper) before anything is written.
  */
 export const archiveArgs = (app, archive) => [
   '-c',

@@ -72,20 +72,23 @@ export const UI_BUNDLED_PACKAGES = [
 /** TypeScript that only the omitted source maps point at; package exports select it only under a custom condition. */
 const TYPESCRIPT_SOURCE_DIRECTORIES = ['openai/src', '@anthropic-ai/sdk/src', 'zod/src'];
 const licenseOrManifest = /^(?:package\.json|(?:licen[cs]e|copying|copyright|notice)(?:[._-][^/]*)?)$/i;
+/** Licence and attribution texts by name (LICENSE.md, ThirdPartyNotices.md, AUTHORS, PATENTS …); they always ship. */
+export const LICENSE_TEXT = /licen[cs]e|copying|copyright|notice|third.?party|authors|patents/i;
 /** Pi ships whole, typings, README, docs and examples included: agents read it when they write a Pi extension. */
 const piPackage = /^node_modules\/(?:.+\/)?@earendil-works\//;
 
 /**
- * What a dependency carries for its developers: Markdown, test and documentation folders, C/C++ sources and build
- * files, and TypeScript sources. No package entry point or require reaches them; licence texts stay whatever their
- * extension. A package itself named test or docs is not a folder inside one.
+ * What a dependency carries for its developers: Markdown, the test and documentation folders at a package's root,
+ * C/C++ sources and build files, and TypeScript sources. Deeper folders with those names can be run-time code (yaml's
+ * dist/doc, googleapis' apis/docs) and stay. No entry point or relative import reaches what is left out
+ * (tests/package-policy.test.ts); licence texts stay whatever their extension.
  */
 function developmentFile(path) {
   const name = path.slice(path.lastIndexOf('/') + 1);
-  if (licenseOrManifest.test(name)) return false;
+  if (name === 'package.json' || LICENSE_TEXT.test(name)) return false;
   return (
     /\.(?:md|markdown)$/i.test(name) ||
-    /(?<!(?:^|\/)node_modules(?:\/@[^/]+)?)\/(?:tests?|__tests__|docs?)(?:\/|$)/i.test(path) ||
+    /(?:^|\/)node_modules\/(?:@[^/]+\/)?[^/@][^/]*\/(?:tests?|__tests__|docs?)(?:\/|$)/.test(path) ||
     /\.(?:c|cc|cpp|h|hpp|gyp|gypi)$/i.test(name) ||
     (/\.(?:[cm]?ts|tsx)$/i.test(name) && !/\.d\.[cm]?ts$/i.test(name))
   );
