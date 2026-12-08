@@ -560,6 +560,23 @@ test('server enrollment opt-out and explicit re-enable sync to another computer'
   assert.equal(JSON.parse(readFileSync(a.serversFile, 'utf8')).servers[0].enrollmentDisabled, false);
 });
 
+test('a sync asked for while a background pull-only round runs still sends the change', async (t) => {
+  const remote = new MemorySyncRemote();
+  const a = computer(t, remote, [], [{ name: 'one', ssh: 'one' }]);
+  const b = computer(t, remote);
+  await enable(a);
+  await enable(b);
+  await cycle(a, b);
+  writeFileSync(a.serversFile, JSON.stringify({ servers: [{ name: 'one', ssh: 'one', enrollmentDisabled: true }] }));
+  // What the engine's own timer starts on a busy computer: a round that only pulls, already under way.
+  const background = a.engine.syncNow(false);
+  await a.engine.syncNow();
+  await background;
+  assert.equal(a.engine.status, 'idle');
+  await cycle(b);
+  assert.equal(JSON.parse(readFileSync(b.serversFile, 'utf8')).servers[0].enrollmentDisabled, true);
+});
+
 test('automatic enrollment on A syncs three callable server names to B without SSH or repeat enrollment', async (t) => {
   const remote = new MemorySyncRemote();
   const names = ['one', 'two', 'three'];

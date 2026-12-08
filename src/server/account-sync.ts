@@ -78,6 +78,9 @@ export class SyncEngine {
   private session?: { userId: string; generation: string };
   private epoch = 0;
   private running?: Promise<void>;
+  /** The round asked for while another ran, and whether any of those asking wanted it to push. */
+  private next?: Promise<void>;
+  private nextPush = false;
   private enabling?: Promise<void>;
   private deviceWrite?: Promise<void>;
   private deleting = false;
@@ -178,7 +181,7 @@ export class SyncEngine {
     this.setStatus('off');
   }
   async drain() {
-    await Promise.all([this.enabling, this.running, this.deviceWrite]);
+    await Promise.all([this.enabling, this.running, this.next, this.deviceWrite]);
   }
   /** Foreground activation can pull now; idle windows poll less often. */
   setActive(active: boolean) {
@@ -203,10 +206,23 @@ export class SyncEngine {
       this.failed(error);
     }
   }
-  /** Serialized, failure-contained flush; useful for focus events and deterministic host tests. */
+  /**
+   * Serialized, failure-contained flush; useful for focus events and deterministic host tests. It settles after a round
+   * that started after the call: a round already running (a background pull-only one, say) may have read the files and
+   * the cloud before the change being flushed, so one more round follows it, shared by everyone who asked meanwhile.
+   */
   async syncNow(push = true): Promise<void> {
     if (!this.session) return;
-    if (this.running) return this.running;
+    if (this.running) {
+      this.nextPush ||= push;
+      const start = () => {
+        const again = this.nextPush;
+        this.next = undefined;
+        this.nextPush = false;
+        return this.syncNow(again);
+      };
+      return (this.next ??= this.running.then(start, start));
+    }
     const epoch = this.epoch;
     this.running = this.cycle(epoch, push).finally(() => {
       this.running = undefined;
