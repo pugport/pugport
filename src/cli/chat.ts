@@ -581,7 +581,11 @@ export class TerminalChat {
   private attach(files: readonly PendingFile[]) {
     const next = [...this.pending, ...files.filter((file) => !this.pending.some((item) => item.path === file.path))];
     const problem = attachmentProblem(next);
-    if (problem) return this.note(`没有附上：${problem}`, 'error');
+    if (problem) {
+      // Not dropped on the floor: the paths go back into the editor as text.
+      this.giveBack(files);
+      return this.note(`没有附上：${problem}路径放回了输入框。`, 'error');
+    }
     this.pending = next;
     this.note(
       `${attachmentLine(next)}\n和下一条消息一起发出。去掉（路径放回输入框当文字）：空行时按退格去掉最后一个，或 /remove 2、/remove all。要把路径当文字发，用反引号括起来再粘贴。`,

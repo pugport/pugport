@@ -548,6 +548,44 @@ test(
   },
 );
 
+test(
+  'terminal chat: a dropped file that cannot go (empty, too large, one too many) comes back as its path',
+  { skip: process.platform === 'win32' && 'terminal paths are POSIX paths' },
+  async (t) => {
+    const dir = realpathSync.native(mkdtempSync(join(tmpdir(), 'pugport-tui-files-')));
+    t.after(() => rmSync(dir, removeTreeOptions));
+    writeFileSync(join(dir, 'empty.txt'), '');
+    const backend = await fakeChatBackend(t);
+    const terminal = new FakeTerminal(140, 40);
+    const chat = new TerminalChat(
+      { cwd: dir, write: false, resume: false },
+      {
+        client: new PugPortClient(backend.port),
+        theme: new Theme(false),
+        openDesktop: () => true,
+        terminal,
+        renderer: (term): TUI => new TuiMainScreen(term),
+        host: fakeHost('darwin'),
+      },
+    );
+    t.after(() => chat.quit());
+    const finished = chat.run();
+    await until(() => terminal.screen.includes('额度 Claude 60%'), 'the quota from the first state');
+    terminal.type(`\x1b[200~${dir}/empty.txt\x1b[201~`);
+    await until(() => terminal.screen.includes('没有附上：empty.txt 是空文件。路径放回了输入框。'), 'the refusal');
+    for (const key of ' was empty') terminal.type(key);
+    terminal.type('\r');
+    await until(() => backend.posts.some((post) => post.url === '/api/conversations/c1/messages'), 'the message');
+    const message = backend.posts.find((post) => post.url === '/api/conversations/c1/messages')!.body;
+    assert.match(message.content, /\/empty\.txt +was empty$/);
+    assert.equal(message.attachmentIds, undefined);
+    assert.deepEqual(backend.uploads, []);
+    await until(() => terminal.screen.includes('Final hello from Claude.'), 'the answer');
+    terminal.type('\x03');
+    assert.equal(await finished, 0);
+  },
+);
+
 test('terminal chat on Windows and Linux: a path in the message stays text, as before', async (t) => {
   const dir = realpathSync.native(mkdtempSync(join(tmpdir(), 'pugport-tui-files-')));
   t.after(() => rmSync(dir, removeTreeOptions));
