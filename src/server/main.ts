@@ -130,6 +130,7 @@ import { runExportRoutes } from './run-export.ts';
 import { providerNames } from '../shared/delegation.ts';
 import { searchRoutes } from './search-routes.ts';
 import { webSearchRoutes } from './web-search-routes.ts';
+import { searxngAddress } from './local-web-search.ts';
 import { ConversationWebSearch } from './conversation-web-search.ts';
 import { webSearchCommand } from '../shared/web-search.ts';
 import { explicitSearchQuery } from '../shared/search-intent.ts';
@@ -426,6 +427,8 @@ const allowedOrigins = new Set([`http://127.0.0.1:${port}`, `http://localhost:${
 app.use(localApiGuard(token, allowedHosts, allowedOrigins));
 app.use(ownerApiGuard(owner));
 webSearchRoutes(app, controller.webSearch);
+// Which engine local web search would use now; looks for SearXNG at most once a minute.
+app.get('/api/local-web-search', async (_req, res) => res.json(await controller.localWebSearch.status()));
 jevRoutes(app);
 app.post(grokReplyPath, express.json({ limit: '1mb' }));
 // A pasted Grok Bot answer is as long as a routine reply.
@@ -1423,6 +1426,22 @@ app.patch('/api/settings', (req, res) => {
       maxQuotaAgeSeconds: z.number().int().min(30).max(1800).optional(),
       autoUseResetCards: z.boolean().optional(),
       localServerAutoStart: z.boolean().optional(),
+      localWebSearch: z.boolean().optional(),
+      // Empty clears the address: PugPort then looks for SearXNG on this computer.
+      localSearchUrl: z
+        .string()
+        .max(2000)
+        .refine((value) => {
+          if (!value) return true;
+          try {
+            searxngAddress(value);
+            return true;
+          } catch {
+            return false;
+          }
+        }, 'SearXNG 地址只能是 http(s) 地址，不带用户名、密码或查询参数。')
+        .transform((value) => (value ? searxngAddress(value) : ''))
+        .optional(),
       localServerIdleStopMinutes: z.number().int().min(0).max(1440).optional(),
       updateCheck: z.boolean().optional(),
       memoryDistillation: z.object({ enabled: z.boolean(), executors: z.array(z.string()).optional() }).optional(),

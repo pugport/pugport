@@ -12,6 +12,8 @@ export const fileSafeBridgeTools = new Set([
   'report_outcome',
   'web_search',
   'web_fetch',
+  'local_web_search',
+  'local_web_read',
   'git',
   'read_run_detail',
   'find_files',

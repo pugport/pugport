@@ -63,11 +63,32 @@ export type PageReaderDependencies = {
   fetch?: typeof fetch;
   lookup?: (hostname: string) => Promise<ReadonlyArray<{ address: string }>>;
   timeoutMs?: number;
+  /** Refuse a page whose X-Robots-Tag header or robots meta tag says noindex, noai or none. */
+  honourNoIndex?: boolean;
 };
 export type ReadPage = { url: string; title: string; content: string; truncated: boolean };
 
-/** Messages written here, safe to show: never a transport error's own text. */
-export class PageReadError extends Error {}
+/** Messages written here, safe to show: never a transport error's own text. `status` is the page's HTTP answer. */
+export class PageReadError extends Error {
+  constructor(
+    message: string,
+    readonly status?: number,
+  ) {
+    super(message);
+  }
+}
+const optedOut = (value: string) => /(?:^|[\s,])(?:noindex|noai|none)(?:$|[\s,])/i.test(value);
+/** The page asked search engines or AI tools to leave it alone, in a header or a robots meta tag. */
+function noIndex(headers: Headers, html: string): boolean {
+  if (optedOut(headers.get('x-robots-tag') ?? '')) return true;
+  for (const tag of html.slice(0, 256 * 1024).match(/<meta\b[^>]*>/gi) ?? []) {
+    const name = /\bname\s*=\s*["']?([^"'\s>]+)/i.exec(tag)?.[1]?.toLowerCase();
+    const content = /\bcontent\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i.exec(tag);
+    if ((name === 'robots' || name === 'pugport') && optedOut(content?.[1] ?? content?.[2] ?? content?.[3] ?? ''))
+      return true;
+  }
+  return false;
+}
 
 const maximumRedirects = 5;
 const maximumPageBytes = 4 * 1024 * 1024;
@@ -192,7 +213,7 @@ export async function readPublicPage(
       }
       if (response.status !== 200) {
         void response.body?.cancel().catch(() => undefined);
-        throw new PageReadError(`Page answered HTTP ${response.status}.`);
+        throw new PageReadError(`Page answered HTTP ${response.status}.`, response.status);
       }
       const contentType = (response.headers.get('content-type') ?? 'text/html').toLowerCase();
       if (!/text\/|html|xml|json/.test(contentType)) {
@@ -201,6 +222,8 @@ export async function readPublicPage(
       }
       const { bytes, complete } = await pageBody(response);
       const body = decodeBody(bytes, contentType);
+      if (deps.honourNoIndex && noIndex(response.headers, /html|xml/.test(contentType) ? body : ''))
+        throw new PageReadError('Page asks not to be indexed.');
       const page = /html|xml/.test(contentType)
         ? pageTextFromHtml(body)
         : { title: '', content: body.replace(/\r\n?/g, '\n').trim() };
