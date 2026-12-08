@@ -238,7 +238,10 @@ export type RunInput = {
   prohibitCommands?: boolean;
   /** Host-derived from Laya's choices or a pre-read video link: the turn needs local programs; never a grant. */
   needsLocalPrograms?: boolean;
-  /** A human executor choice is a preference for technical failover; absent keeps direct callers strict. */
+  /**
+   * True lets routing and relays move this run to another executor, model or effort. The composer sends false with a
+   * picked executor (a pin is kept end to end) and true without one; absent keeps direct callers strict.
+   */
   allowExecutorFallback?: boolean;
   /** runtimeId was read from the message, not pinned in the UI: a preference that never blocks the task. */
   runtimeIdFromMessage?: boolean;
@@ -1353,7 +1356,10 @@ export type MessageInput = {
   deviceFolder?: string;
   /** Local files queued for streaming to the chosen device before dispatch. */
   deviceFiles?: string[];
-  /** Set false only for a caller that explicitly requires its selected executor without technical failover. */
+  /**
+   * False keeps the selected executor, model and effort without failover. Messages typed in the composer get false when
+   * they pick an executor and true when they do not; other callers that leave it out get failover.
+   */
   allowExecutorFallback?: boolean;
   agentPresetId?: string;
   /** Conversation work mode at enqueue (server-set, never from the message schema); immutable for the task. */

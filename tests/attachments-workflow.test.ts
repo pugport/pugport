@@ -11,6 +11,7 @@ import { codexAdapter } from '../src/server/adapters/codex.ts';
 import { claudeAdapter } from '../src/server/adapters/claude.ts';
 import { grokAdapter } from '../src/server/adapters/grok.ts';
 import type { ExecuteContext, MessageInput, RuntimeSnapshot, Workflow, WorkflowStep } from '../src/shared/types.ts';
+import { systemNoticeText } from '../src/shared/system-notices.ts';
 
 const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aR2UAAAAASUVORK5CYII=';
 const base: MessageInput = {
@@ -449,6 +450,40 @@ test('a fixed text-only Grok receives Codex visual facts and finishes on its ori
   assert.equal(helper.stepId, main.stepId);
   assert.ok(main.events.some((event) => event.data?.visualBridgeRestored === true));
   assert.ok(!final.replyIdentity?.runs.some((run) => run.runId === helper.id));
+});
+
+test('a Grok picked in the composer that cannot read images stops; no other executor reads the pictures for it', async (t) => {
+  const { controller, workspace, conversation, image, attachmentIds } = await fixture(t, ['grok', 'codex']);
+  let calls = 0;
+  for (const adapter of [grokAdapter, codexAdapter])
+    t.mock.method(adapter, 'execute', async () => {
+      calls++;
+      return { output: 'Must not run.' };
+    });
+  const sent = await workspace.send(conversation.id, {
+    ...base,
+    runtimeId: 'fixture-grok',
+    model: 'fixture-model',
+    effort: 'high',
+    allowExecutorFallback: false,
+    attachmentIds,
+  });
+  const stopped = await finish(workspace, sent.workflow.id);
+  assert.equal(stopped.status, 'blocked');
+  assert.match(stopped.error ?? '', /图片/);
+  assert.match(stopped.error ?? '', /不会自动替换已指定的执行器/);
+  const notice = workspace.conversation(conversation.id).messages.find((item) => item.id === stopped.finalMessageId);
+  assert.equal(notice?.content, systemNoticeText.imageInputPinned);
+  assert.match(notice?.systemNotice?.details ?? '', /Fixture grok：当前执行器的图片输入通道不可用/);
+  assert.equal(calls, 0);
+  assert.equal(stopped.visualRunIds, undefined);
+  assert.equal(stopped.visualAnalysis, undefined);
+  assert.equal(controller.usage.report().totals.runs, 0);
+  assert.deepEqual(
+    [stopped.input.runtimeId, stopped.input.model, stopped.input.effort],
+    ['fixture-grok', 'fixture-model', 'high'],
+  );
+  assert.equal(readFileSync(workspace.attachments.get(conversation.id, image.id).path).toString('base64'), png);
 });
 
 function enableGrokImages(t: TestContext, controller: Controller) {

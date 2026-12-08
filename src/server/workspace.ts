@@ -396,6 +396,18 @@ export function parseReviewVerdict(text: string):
   }
 }
 /** Unfinished steps of an interrupted multi-step plan; finished steps are not repeated. */
+/**
+ * The task runs on what the user picked (composer, executor menu or Continue), not on what routing chose. Tasks saved
+ * before picks were strict carry `allowExecutorFallback: true`; their own selection still says what was picked.
+ */
+export function userPicked(workflow: Pick<Workflow, 'input' | 'ownSelection'>): boolean {
+  const { input } = workflow;
+  if (input.hybridRoute || input.runtimeIdFromMode) return false;
+  if (!(input.runtimeId || input.provider || input.model)) return false;
+  if (input.allowExecutorFallback === false) return true;
+  const own = workflow.ownSelection;
+  return !isExternalPermissionOrigin(input.permissionOrigin) && !!(own?.runtimeId || own?.provider || own?.model);
+}
 function resumePlan(old: Workflow): WorkflowStep[] | undefined {
   if (old.input.mode !== 'build' || !old.plan.length) return undefined;
   const known = new Set<string>();
@@ -3026,13 +3038,14 @@ ${report.text}`,
       .reverse()
       .find((workflow) => !workflow.deletedAt && !workflow.delegation);
     const previous = latest?.input;
+    const selection = this.executorSelections.get(conversationId) ?? latest?.ownSelection;
     return {
-      ...(this.executorSelections.get(conversationId) ?? latest?.ownSelection),
+      ...selection,
       executionPolicy: previous?.executionPolicy ?? 'cli-first',
       automaticExecutors: previous?.automaticExecutors,
       excludeProviders: previous?.excludeProviders,
       allowUnknownQuota: previous?.allowUnknownQuota,
-      allowExecutorFallback: previous?.allowExecutorFallback,
+      allowExecutorFallback: !(selection?.runtimeId || selection?.provider || selection?.model),
       uiLocale: previous?.uiLocale,
     };
   }
@@ -3080,6 +3093,8 @@ ${report.text}`,
     workflow.input = {
       ...workflow.input,
       automaticExecutorSelection: automatic,
+      allowExecutorFallback: !workflow.input.hybridRoute && automatic,
+      runtimeIdFromMode: undefined,
       runtimeId: chosen.runtimeId,
       provider: chosen.provider,
       model: chosen.model,
@@ -3314,7 +3329,7 @@ ${report.text}`,
       executionPolicy: previous?.executionPolicy ?? 'cli-first',
       freeChain: previous?.freeChain,
       automaticExecutors: structuredClone(previous?.automaticExecutors),
-      allowExecutorFallback: previous?.allowExecutorFallback,
+      allowExecutorFallback: workflow && userPicked(workflow) ? false : previous?.allowExecutorFallback,
       allowUnknownQuota: previous?.allowUnknownQuota,
       autoEscalate: previous?.autoEscalate,
       runtimeId: previous?.runtimeId,
@@ -4029,8 +4044,9 @@ ${report.text}`,
     const input: MessageInput = {
       ...parent.input,
       ...routing,
-      // The saved Navigator route belongs to the lead.
+      // The saved Navigator route belongs to the lead, and so does a pick the user made for it.
       runtimeIdFromMode: undefined,
+      allowExecutorFallback: true,
       automaticExecutorSelection: true,
       content: `子任务（${label}）：${task.trim()}${reviewNote}
 
@@ -4393,8 +4409,10 @@ ${(report || '尚无最终结果，请先检查实际项目状态。').slice(-12
     const outside = !!device || !!external;
     const input: MessageInput = {
       ...parent.input,
-      // The saved Navigator route belongs to the lead.
+      // The saved Navigator route belongs to the lead, and so does a pick the user made for it. A card the user called
+      // in this message is their pick too; group members and cards the lead chose keep failover.
       runtimeIdFromMode: undefined,
+      allowExecutorFallback: !userPinned || !!options.groupTurn,
       childWorkspaceMode: options.workspaceMode ?? parent.input.childWorkspaceMode,
       deviceId: device,
       automaticExecutorSelection: !userPinned,
@@ -5288,18 +5306,24 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
     }
     done('fixing', { verdict: verdict.verdict, reason: verdict.reason, successorId: created.workflow.id, ...checked });
   }
-  /** More reasoning on the same model when it has a higher level; otherwise another platform. */
+  /**
+   * More reasoning on the same model when it has a higher level; otherwise another platform. The user's own pick
+   * stays: only an effort they left open goes up, and their executor and model are tried again.
+   */
   private strongerRoute(parent: Workflow): Partial<MessageInput> {
     const last = [...parent.runIds]
       .reverse()
       .map((id) => this.controller.run(id))
       .find((run) => run?.stepId && run.route.runtimeId && !run.visualAssistant);
     if (!last) return {};
+    const pinned = userPicked(parent);
+    if (pinned && parent.input.effort) return {};
     const snapshot = this.controller.snapshots.find((s) => s.id === last.route.runtimeId);
     const levels = snapshot?.models.find((m) => m.id === last.route.model)?.efforts ?? [];
     const index = levels.indexOf(last.route.effort ?? '');
     if (index >= 0 && index + 1 < levels.length)
       return { runtimeId: last.route.runtimeId, model: last.route.model, effort: levels[index + 1] };
+    if (pinned) return {};
     const provider = this.controller.targets.find((t) => t.id === last.route.runtimeId)?.provider;
     return {
       provider: undefined,
@@ -7783,6 +7807,7 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
         mode: old.originalIntent?.mode ?? old.input.mode,
         ...selection,
         ...overrides,
+        ...(overrides.runtimeId || overrides.provider ? { runtimeIdFromMode: undefined } : {}),
         ...(reauthorized
           ? { permissionMode: 'workspace-write' as const }
           : old.input.permissionMode === 'read-only'
@@ -8402,6 +8427,7 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
           : undefined;
       if (
         fallback &&
+        !(workflow.input.model && workflow.input.allowExecutorFallback === false) &&
         (!result.route.routeRule?.strict || fallbackCandidate) &&
         !modelFallbackTried &&
         fallback.id !== result.route.model &&
@@ -11422,22 +11448,27 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
         untrustedContent: true,
         verificationCommand: undefined,
       };
-      // The executor the user called writes it when it can run tool-less right now; else the router picks one.
-      const named = (workflow.input.participants ?? [])
-        .filter((item) => item.kind === 'executor')
-        .map((item) => item.id)
-        .filter((id) => supportsToolless(this.controller.snapshots.find((snapshot) => snapshot.id === id)));
+      // An executor the user called or picked writes it when it can run tool-less right now. Else the router picks
+      // one, unless the user picked an executor: then no executor they did not call or pick writes it.
+      const pinned = userPicked(workflow) ? workflow.input.runtimeId : undefined;
+      const named = [
+        ...(workflow.input.participants ?? []).filter((item) => item.kind === 'executor').map((item) => item.id),
+        ...(pinned ? [pinned] : []),
+      ].filter((id) => supportsToolless(this.controller.snapshots.find((snapshot) => snapshot.id === id)));
       let routed: RunInput | undefined;
       let refusal: unknown;
-      for (const runtimeId of [...named, undefined]) {
+      for (const runtimeId of [...new Set(named), ...(pinned ? [] : [undefined])]) {
         try {
+          const picked =
+            runtimeId && runtimeId === pinned ? { model: workflow.input.model, effort: workflow.input.effort } : {};
           this.controller.preview({
             ...input,
+            ...picked,
             runtimeId,
             automaticExecutorSelection: !runtimeId,
             ...(runtimeId ? { allowExecutorFallback: false } : {}),
           });
-          routed = { ...input, runtimeId, automaticExecutorSelection: !runtimeId };
+          routed = { ...input, ...picked, runtimeId, automaticExecutorSelection: !runtimeId };
           break;
         } catch (error) {
           refusal = error;
@@ -11445,9 +11476,11 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
       }
       if (!routed)
         return fallback(
-          refusal instanceof Error && refusal.message.includes(noToollessExecutor)
-            ? '没有能不带工具运行的执行器（Claude、Grok 或 API 执行器）可用'
-            : '能不带工具运行的执行器现在都用不了',
+          pinned
+            ? '你固定的执行器现在不能不带工具合并这些回复，没有改用别的执行器'
+            : refusal instanceof Error && refusal.message.includes(noToollessExecutor)
+              ? '没有能不带工具运行的执行器（Claude、Grok 或 API 执行器）可用'
+              : '能不带工具运行的执行器现在都用不了',
         );
       const note = `正在把 ${names} 的回复和其他结果合在一起…`;
       this.stepNotes.set(step, note);

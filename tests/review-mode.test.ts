@@ -296,6 +296,49 @@ test('a stronger verdict raises the reasoning effort for the retry', async (t) =
   assert.equal(first!.review?.verdict, 'stronger');
 });
 
+test('a stronger verdict keeps the executor, model and effort the user picked', async (t) => {
+  const f = fixture(t, [verdict('stronger', 'Wrong approach'), verdict('pass')]);
+  const project = await f.workspace.createProject(f.directory);
+  const conversation = f.workspace.createConversation(project.id);
+  const pick = { runtimeId: 'codex', model: 'test-model', effort: 'medium', allowExecutorFallback: false };
+  await f.workspace.send(conversation.id, { ...input, ...pick });
+  const [first, retry] = tasks(await settle(f.workspace, conversation.id));
+  assert.equal(first!.review?.verdict, 'stronger');
+  assert.deepEqual(
+    [retry!.input.runtimeId, retry!.input.model, retry!.input.effort],
+    ['codex', 'test-model', 'medium'],
+  );
+  const work = f.calls.filter((ctx) => ctx.target.provider === 'codex' && ctx.input.stepId);
+  assert.deepEqual(
+    work.map((ctx) => [ctx.route.model, ctx.route.effort]),
+    [
+      ['test-model', 'medium'],
+      ['test-model', 'medium'],
+    ],
+  );
+});
+
+test('a stronger verdict at the top effort retries on the picked executor instead of another platform', async (t) => {
+  const f = fixture(t, [verdict('stronger', 'Wrong approach'), verdict('pass')]);
+  f.controller.snapshots = f.controller.snapshots.map((snapshot) =>
+    snapshot.provider === 'codex'
+      ? { ...snapshot, models: [{ id: 'test-model', label: 'Test model', efforts: ['high'] }] }
+      : snapshot,
+  );
+  const project = await f.workspace.createProject(f.directory);
+  const conversation = f.workspace.createConversation(project.id);
+  await f.workspace.send(conversation.id, { ...input, runtimeId: 'codex', allowExecutorFallback: false });
+  const [, retry] = tasks(await settle(f.workspace, conversation.id));
+  assert.equal(retry!.input.runtimeId, 'codex');
+  assert.equal(retry!.input.excludeProviders, undefined);
+  assert.ok(
+    f.calls
+      .filter((ctx) => ctx.input.stepId && ctx.input.permissionMode === 'workspace-write')
+      .every((ctx) => ctx.target.provider === 'codex'),
+    'the work never moves to the reviewer’s platform',
+  );
+});
+
 test('automatic fixes stop after two rounds', async (t) => {
   const f = fixture(t, [verdict('redo'), verdict('redo'), verdict('redo'), verdict('redo')]);
   const flows = await start(f);

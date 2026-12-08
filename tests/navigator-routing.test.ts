@@ -67,6 +67,18 @@ test('a cooling saved card re-routes automatically with a note; the route stays 
   });
 });
 
+test('a card the user picks for a queued Navigator turn is not swapped for another one', async (t) => {
+  const f = await navigatorChat(t);
+  f.actions.setNavigatorRoute(f.conversation.id, { runtimeId: 'mock', model: 'mock-model' });
+  const sent = await f.workspace.send(f.conversation.id, { ...input, queue: true });
+  assert.equal(f.workspace.store.get<Workflow>('workflow', sent.workflow.id)!.input.runtimeIdFromMode, true);
+  await f.workspace.selectExecutor(f.conversation.id, { runtimeId: 'other', model: 'missing-model' });
+  const flow = await finished(f.workspace, sent.workflow.id);
+  assert.equal(flow.status, 'blocked');
+  assert.match(flow.error ?? '', /未发现指定模型/);
+  assert.deepEqual(f.calls, []);
+});
+
 test('a card pinned on the message wins over the saved route', async (t) => {
   const f = await navigatorChat(t);
   f.actions.setNavigatorRoute(f.conversation.id, { runtimeId: 'other' });

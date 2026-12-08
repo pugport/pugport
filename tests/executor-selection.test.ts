@@ -306,3 +306,38 @@ test('a choice made in the terminal cleanup window applies without replay or a s
   assert.equal(f.flow(sent.workflow.id).selectionSwitch, undefined);
   assert.equal(f.calls.length, 1, 'a finished turn never replays only to apply future options');
 });
+
+test('an executor picked for a waiting task keeps it: a failure there does not move the task to another one', async (t) => {
+  const f = await fixture(t);
+  f.behavior(async (context) => {
+    if (context.target.provider === 'codex') throw new Error('runtime-network-error');
+    return { output: 'Must not take over.' };
+  });
+  const sent = await f.workspace.send(f.conversation.id, { ...base, allowExecutorFallback: true, queue: true });
+  const picked = { runtimeId: 'selection-codex', provider: 'codex' as const, model: 'gpt-6-sol', effort: 'high' };
+  assert.equal((await f.workspace.selectExecutor(f.conversation.id, picked)).state, 'applied');
+  await f.workspace.tickQueue();
+  await until(() => ['completed', 'blocked', 'failed'].includes(f.flow(sent.workflow.id).status), 'task settled');
+  assert.notEqual(f.flow(sent.workflow.id).status, 'completed');
+  assert.ok(f.calls.length >= 1);
+  assert.ok(
+    f.calls.every((call) => call.target.id === 'selection-codex' && call.route.model === 'gpt-6-sol'),
+    f.calls.map((call) => call.target.id).join(),
+  );
+  assert.equal(f.workspace.searchAnswerSelection(f.conversation.id).allowExecutorFallback, false);
+  await f.workspace.selectExecutor(f.conversation.id, {});
+  assert.equal(f.workspace.searchAnswerSelection(f.conversation.id).allowExecutorFallback, true);
+});
+
+test('resending a message saved before picks were strict keeps the executor it was sent to', async (t) => {
+  const f = await fixture(t);
+  f.behavior(async () => ({ output: 'Synthetic finished.' }));
+  // Before this change the composer's messages were saved with failover allowed.
+  const sent = await f.workspace.send(f.conversation.id, { ...base, allowExecutorFallback: true });
+  await f.workspace.tickQueue();
+  await until(() => f.flow(sent.workflow.id).status === 'completed', 'first send finished');
+  const again = await f.workspace.resendMessage(f.conversation.id, sent.message.id);
+  const resent = f.flow(again.workflow.id);
+  assert.equal(resent.input.runtimeId, 'selection-grok');
+  assert.equal(resent.input.allowExecutorFallback, false);
+});
