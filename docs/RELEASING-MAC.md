@@ -30,8 +30,8 @@ and ad-hoc otherwise.
      ticket to the app, and requires `spctl` to report `source=Notarized Developer ID`. A rejected submission prints
      Apple's log and stops the release;
    - otherwise, ad-hoc signs it with `codesign --force --deep --sign -` and verifies it with
-     `codesign --verify --deep --strict`. macOS then blocks the first launch of a downloaded copy; the automatic update
-     still works through the signed feed.
+     `codesign --verify --deep --strict`. macOS then blocks the first launch of a downloaded copy, and the in-app
+     updater refuses it, so an ad-hoc build is for local testing: `--upload` stops before anything is built.
 5. Archives the bundle with `ditto -c -k --norsrc --noextattr --noacl --keepParent` into
    `release/mac/<arch>/PugPort-<version>-mac-<arch>.zip`: links and permissions stay, while extended attributes (the
    provenance tag on every file, and on a Developer ID build also `com.apple.cs.*` on some files) would each add an
@@ -40,8 +40,10 @@ and ad-hoc otherwise.
    anything is written.
 6. Writes `release/mac/<arch>/latest.json` (which contains the version, the archive URL, its sha256 and its size) and
    `latest.json.sig`, the Ed25519 detached signature over the exact `latest.json` bytes, and verifies both against the
-   release public key in `src/shared/app-update.ts`. A release uploads the archive, then the signature, then the
-   manifest, and publishes the manifest last.
+   release public key in `src/shared/app-update.ts`. A release uploads the archive, then the signature as
+   `signatures/<sha256 of latest.json>.sig`, then `latest.json.sig`, and publishes the manifest last. The app reads the
+   signature named after the manifest it just read, so the switch to a new release is the single write of
+   `latest.json`; `latest.json.sig` remains for app versions that read only that name.
 
 The signing key comes from `PUGPORT_UPDATE_SIGNING_KEY` or defaults to
 `~/.pugport-release/update-signing-key.pem`; it must be an Ed25519 private key that derives the public key the app
@@ -99,6 +101,21 @@ The installed app reads the release feed at `https://download.pugport.com` (`mac
 signature), verifies the Ed25519 signature over the manifest bytes, then downloads the archive and verifies its sha256,
 and installs only a strictly newer version. The user sees the offered update; installing makes the app quit normally
 (running work asks first) and swap the bundle before it restarts.
+
+The unpacked app must also meet PugPort's designated requirement (`MAC_UPDATE_REQUIREMENT`: identifier
+`com.pugport.desktop`, Apple's Developer ID chain, team `5WYA8DGB7J`), so every Mac would refuse an ad-hoc signed
+update: the script builds ad-hoc releases but refuses `--upload` for them.
+
+A downloaded update that was not installed stays in `<data>/updates/staging` with its archive and the signed manifest
+it was verified against. At the next launch it is offered again only if the feed still publishes that version (a
+newer or withdrawn release discards it; an unreachable feed keeps it), the archive still matches the signed sha256,
+and the app unpacked from it again passes the same bundle checks. The download needs about four times the archive
+size free, and the swap needs the new app's size free beside the current one; free space counts what macOS can purge
+("available for important usage"). The app says so instead of quitting when there is not enough room. If the swap
+fails after the app quit, the installer reopens the current app and writes the version to
+`<data>/updates/install-failed` (details in `install.log`). The next launch shows that error with the download link
+and a retry button; nothing retries on its own, and a newer release is offered as usual. A failed check is retried
+after 5 minutes, then 10, 20 and so on, never later than the normal interval.
 
 Apple Silicon is the supported Mac update path; no Intel desktop acceptance has been performed. See
 [platform status](PLATFORMS.md) for the current support scope.

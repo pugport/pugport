@@ -2,6 +2,9 @@ import type { AppState } from '../shared/types.ts';
 import { releaseNotesUrl, type AppUpdateCheckResult } from '../shared/app-update.ts';
 
 export const WINDOWS_UPDATE_FEED = 'https://download.pugport.com/windows';
+export const NATIVE_UPDATE_INTERVAL = 6 * 60 * 60_000;
+/** A failed check or download tries again after 5 minutes, then 10, 20 … up to the normal interval. */
+export const NATIVE_UPDATE_RETRY = 5 * 60_000;
 export function nativeUpdatesEnabled(packaged: boolean, platform: string, smoke: boolean) {
   return packaged && platform === 'win32' && !smoke;
 }
@@ -22,6 +25,8 @@ export class AppUpdater {
   private first?: ReturnType<typeof setTimeout>;
   private recurring?: ReturnType<typeof setInterval>;
   private waiting?: ReturnType<typeof setInterval>;
+  private retry?: ReturnType<typeof setTimeout>;
+  private failures = 0;
   private busy = false;
   private closed = false;
   private logged = false;
@@ -43,13 +48,35 @@ export class AppUpdater {
     updater.on('update-available', this.available);
     updater.on('update-downloaded', this.downloaded);
     this.first = setTimeout(() => void this.check(), 30_000);
-    this.recurring = setInterval(() => void this.check(), 6 * 60 * 60_000);
+    this.recurring = setInterval(() => void this.check(), NATIVE_UPDATE_INTERVAL);
   }
   private error = (error: unknown) => {
-    if (this.logged || this.closed) return;
+    if (this.closed) return;
+    // A failed download leaves nothing to install: the notice stops saying it is downloading, and the retry below
+    // or a manual check starts it again. A downloaded update stays ready.
+    if (!this.update?.status) {
+      if (this.update) {
+        this.update = undefined;
+        this.host.changed();
+      }
+      if (!this.retry) {
+        const delay = Math.min(NATIVE_UPDATE_INTERVAL, NATIVE_UPDATE_RETRY * 2 ** this.failures++);
+        this.retry = setTimeout(() => {
+          this.retry = undefined;
+          void this.check();
+        }, delay);
+      }
+    }
+    if (this.logged) return;
     this.logged = true;
     this.host.error(error);
   };
+  /** A check that found nothing new, or a finished download, ends the faster retries. */
+  private succeeded() {
+    this.failures = 0;
+    clearTimeout(this.retry);
+    this.retry = undefined;
+  }
   // Shown while it downloads; restart is offered only once it is ready.
   private available = (info: { version: string }) => {
     if (this.closed || this.update?.version === info.version) return;
@@ -58,12 +85,15 @@ export class AppUpdater {
   };
   private downloaded = (info: { version: string }) => {
     if (this.closed) return;
+    this.succeeded();
     this.update = { version: info.version, url: releaseNotesUrl(info.version), status: 'ready' };
     this.host.changed();
   };
   async check() {
     try {
-      if (!this.closed && (await this.host.enabled())) await this.updater.checkForUpdates();
+      if (this.closed || !(await this.host.enabled())) return;
+      const result = await this.updater.checkForUpdates();
+      if (result && !result.isUpdateAvailable) this.succeeded();
     } catch (error) {
       this.error(error);
     }
@@ -71,12 +101,16 @@ export class AppUpdater {
   async checkNow(): Promise<AppUpdateCheckResult> {
     if (this.closed) return { status: 'error' };
     this.manual = true;
-    if (this.update) return { status: 'available', version: this.update.version };
+    // Only a downloaded update answers at once. While one downloads, asking again joins that download; after a
+    // failed one, it starts it again.
+    if (this.update?.status) return { status: 'available', version: this.update.version };
     try {
       const result = await this.updater.checkForUpdates();
       if (!result) return { status: 'error' };
       const version = result.updateInfo?.version;
-      return result.isUpdateAvailable && version ? { status: 'available', version } : { status: 'latest' };
+      if (result.isUpdateAvailable && version) return { status: 'available', version };
+      this.succeeded();
+      return { status: 'latest' };
     } catch (error) {
       this.error(error);
       return { status: 'error' };
@@ -107,6 +141,7 @@ export class AppUpdater {
     clearTimeout(this.first);
     clearInterval(this.recurring);
     clearInterval(this.waiting);
+    clearTimeout(this.retry);
     this.updater.removeListener('error', this.error);
     this.updater.removeListener('update-available', this.available);
     this.updater.removeListener('update-downloaded', this.downloaded);

@@ -2,7 +2,12 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
 import express from 'express';
-import { APP_UPDATE_INTERVAL, AppUpdateCheck, appUpdateRoutes } from '../src/server/app-update-check.ts';
+import {
+  APP_UPDATE_INTERVAL,
+  APP_UPDATE_RETRY,
+  AppUpdateCheck,
+  appUpdateRoutes,
+} from '../src/server/app-update-check.ts';
 import { localApiGuard, ownerApiGuard } from '../src/server/local-api-guard.ts';
 import { listenForFetch } from './helpers/fetch-port.ts';
 
@@ -21,7 +26,6 @@ function fixture(fetcher?: typeof fetch) {
         assert.deepEqual(init?.headers, { Accept: 'application/vnd.github+json', 'User-Agent': 'PugPort' });
         assert.ok(init?.signal);
         assert.equal(init?.redirect, 'error');
-        assert.equal(db.prepare('SELECT lastCheck FROM app_update_check').get()?.lastCheck, state.now);
         return fetcher
           ? fetcher(input, init)
           : Response.json({
@@ -31,14 +35,18 @@ function fixture(fetcher?: typeof fetch) {
       },
     },
   );
-  return { db, state, check };
+  const lastCheck = () =>
+    (db.prepare('SELECT lastCheck FROM app_update_check').get() as { lastCheck: number } | undefined)?.lastCheck;
+  return { db, state, check, lastCheck };
 }
 
-test('checks every 6 hours, records before fetching, and persists the throttle across restart', async () => {
+test('checks every 6 hours, records an answered check, and persists the throttle across restart', async () => {
   const f = fixture();
   const pending = f.check.tick();
   assert.equal(f.check.tick(), undefined);
+  assert.equal(f.lastCheck(), undefined, 'nothing is recorded before the server answers');
   await pending;
+  assert.equal(f.lastCheck(), 1000, 'the check counts from when it started');
   assert.equal(f.check.update?.version, '0.0.35');
   assert.equal(f.state.changes, 1);
   assert.equal(APP_UPDATE_INTERVAL, 6 * 60 * 60_000);
@@ -71,7 +79,8 @@ test('disabled checks do not fetch or record a check', () => {
   f.db.close();
 });
 
-test('404, network failure and malformed bodies stay silent and wait 6 hours', async () => {
+test('404, network failure and malformed bodies stay silent and retry after 5, 10, 20 … minutes, at most 6 hours', async () => {
+  assert.equal(APP_UPDATE_RETRY, 5 * 60_000);
   for (const fetcher of [
     async () => new Response('', { status: 404 }),
     async () => {
@@ -85,11 +94,36 @@ test('404, network failure and malformed bodies stay silent and wait 6 hours', a
     await f.check.tick();
     assert.equal(f.check.update, undefined);
     assert.equal(f.state.changes, 0);
-    f.state.now += 6 * 60 * 60_000 - 1;
-    assert.equal(f.check.tick(), undefined);
-    assert.equal(f.state.calls, 1);
+    assert.equal(f.lastCheck(), undefined, 'a failure is not a check');
+    let calls = 1;
+    for (const wait of [5, 10, 20, 40, 80, 160, 320, 360, 360]) {
+      f.state.now += wait * 60_000 - 1;
+      assert.equal(f.check.tick(), undefined, `waits ${wait} minutes`);
+      f.state.now++;
+      await f.check.tick();
+      assert.equal(f.state.calls, ++calls, `retries after ${wait} minutes`);
+    }
     f.db.close();
   }
+  // One answer ends the faster retries: the next check waits the full interval.
+  let fail = true;
+  const f = fixture(async (input, init) =>
+    fail
+      ? new Response('', { status: 503 })
+      : Response.json({ tag_name: 'v0.0.34', html_url: 'https://github.com/pugport/pugport/releases/tag/v0.0.34' }),
+  );
+  await f.check.tick();
+  f.state.now += APP_UPDATE_RETRY;
+  fail = false;
+  await f.check.tick();
+  assert.equal(f.state.calls, 2);
+  assert.equal(f.lastCheck(), f.state.now);
+  f.state.now += APP_UPDATE_INTERVAL - 1;
+  assert.equal(f.check.tick(), undefined);
+  f.state.now++;
+  await f.check.tick();
+  assert.equal(f.state.calls, 3);
+  f.db.close();
 });
 
 test('accepts only newer plain numeric semver and the repository release URL', async () => {
@@ -161,7 +195,7 @@ test('a manual check ignores the throttle and the switch, records its time and s
   f.db.close();
 });
 
-test('a manual check reports failures as errors, never as up to date', async () => {
+test('a manual check reports failures as errors, never as up to date, and records no check', async () => {
   for (const fetcher of [
     async () => new Response('', { status: 500 }),
     async () => {
@@ -172,6 +206,7 @@ test('a manual check reports failures as errors, never as up to date', async () 
     const f = fixture(fetcher);
     assert.deepEqual(await f.check.checkNow(), { status: 'error' });
     assert.equal(f.check.update, undefined);
+    assert.equal(f.lastCheck(), undefined);
     f.db.close();
   }
 });

@@ -2,6 +2,7 @@ import { useEffect, useState, useSyncExternalStore } from 'react';
 import { CircleArrowUp, LoaderCircle, X } from 'lucide-react';
 import type { AppState } from '../shared/types';
 import {
+  isNewerVersion,
   releaseNotesUrl,
   type AppUpdateCheckResult,
   type MacUpdateError,
@@ -20,6 +21,7 @@ const errorText: Record<MacUpdateError, string> = {
   checksum: '升级失败：更新包校验未通过。',
   package: '升级失败：更新包内容不正确。',
   install: '升级失败：无法替换当前应用，请手动下载。',
+  space: '升级失败：磁盘空间不足，请清理后重试。',
   'not-newer': '当前已是最新版本。',
 };
 
@@ -105,6 +107,21 @@ function useMacUpdate(enabled: boolean) {
 type MacUpdate = ReturnType<typeof useMacUpdate>;
 
 /**
+ * The Mac updater's status for the update shown. An install that failed for an older version (the updater remembers
+ * it across launches) does not block a newer release, which is offered as usual.
+ */
+function macStatus(mac: MacUpdate, version: string): MacUpdateStatus | undefined {
+  if (typeof mac !== 'object') return;
+  const { status } = mac;
+  return status.phase === 'error' &&
+    status.error === 'install' &&
+    !!status.version &&
+    isNewerVersion(version, status.version)
+    ? { installable: status.installable, phase: 'idle' }
+    : status;
+}
+
+/**
  * The update to show. The backend already leaves out an automatic result while automatic checks are off; the Windows
  * native updater's result then shows only after a check the user started.
  */
@@ -144,7 +161,7 @@ function updateStep(update: Update, mac: MacUpdate, native: boolean): Step | und
       : { text: `PugPort ${update.version} 已可用`, kind: 'link', label: '下载新版本', href: update.url };
   }
   if (!mac) return;
-  const status = mac === 'none' ? undefined : mac.status;
+  const status = macStatus(mac, update.version);
   if (mac === 'none' || !status || !status.installable || (status.phase === 'error' && status.error === 'install'))
     return {
       text: status?.phase === 'error' ? errorText.install : `PugPort ${update.version} 已可用`,
@@ -203,7 +220,14 @@ export function AppUpdateNotice({
       return null;
     }
   });
-  const busy = typeof mac === 'object' && mac.status.phase !== 'idle';
+  const status = update && macStatus(mac, update.version);
+  // A failure shows until its own close button is pressed, even for a version closed earlier.
+  const [closedError, setClosedError] = useState(false);
+  useEffect(() => {
+    if (status?.phase !== 'error') setClosedError(false);
+  }, [status?.phase]);
+  // While the Mac updater works the notice stays, even for a version whose notice was closed earlier.
+  const busy = !!status && status.phase !== 'idle' && !(status.phase === 'error' && closedError);
   if (!update || (dismissed === update.version && check.reveal !== update.version && !busy)) return null;
   const dismiss = (
     <button
@@ -212,6 +236,7 @@ export function AppUpdateNotice({
       aria-label="关闭更新提醒"
       onClick={() => {
         setDismissed(update.version);
+        if (status?.phase === 'error') setClosedError(true);
         if (manual.reveal) setManual({ reveal: undefined });
         try {
           localStorage.setItem(storageKey, update.version);
@@ -260,7 +285,6 @@ export function AppUpdateNotice({
     );
   // The desktop updater answers within a moment; the plain link is for a Mac that cannot install in place.
   if (!mac) return null;
-  const status = mac === 'none' ? undefined : mac.status;
   if (mac === 'none' || !status || !status.installable || (status.phase === 'error' && status.error === 'install'))
     return (
       <div className="ui-update-notice app-update-notice" role="status">
@@ -271,6 +295,12 @@ export function AppUpdateNotice({
         </a>
         <span aria-hidden="true"> · </span>
         {notesLink(update.version)}
+        {/* After a failed install the user may try once more; nothing retries on its own. */}
+        {typeof mac === 'object' && status?.phase === 'error' && status.installable && (
+          <button type="button" className="button tiny" onClick={() => void mac.bridge.download().catch(() => {})}>
+            重试
+          </button>
+        )}
         {dismiss}
       </div>
     );

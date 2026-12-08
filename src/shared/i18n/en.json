@@ -10113,6 +10113,7 @@
   "升级失败：更新信息校验未通过。": "Update failed: the update information did not pass verification.",
   "升级失败：更新包内容不正确。": "Update failed: the update package contents are not correct.",
   "升级失败：更新包校验未通过。": "Update failed: the update package did not pass verification.",
+  "升级失败：磁盘空间不足，请清理后重试。": "Update failed: not enough disk space. Free up some space and try again.",
   "当前已是最新版本。": "You already have the latest version.",
   "正在下载 PugPort": "Downloading PugPort",
   "正在下载 PugPort {0}…": "Downloading PugPort {0}…",
