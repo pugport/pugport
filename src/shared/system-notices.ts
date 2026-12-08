@@ -1,6 +1,6 @@
 import type { ConversationMessage, RunRecord, Workflow } from './types';
 import { safeToolEventText } from './tool-event-data';
-import { pinnedImageInputUnavailable } from './image-errors';
+import { pinnedImageInputUnavailable, pinnedModelImageInputUnavailable } from './image-errors';
 
 /**
  * `stop` says where a task stopped and, kept apart as the executor's own words, why it says it stopped; the
@@ -210,7 +210,9 @@ export function failureNotice(
       ? (resetTime ? systemNoticeText.quotaReset.replace('{1}', resetTime) : systemNoticeText.quota).replace('{0}', cli)
       : code === 'runtime-protocol-incompatible'
         ? systemNoticeText.protocol.replace('{0}', cli)
-        : !code && workflow.error?.includes(pinnedImageInputUnavailable)
+        : !code &&
+            (workflow.error?.includes(pinnedImageInputUnavailable) ||
+              workflow.error?.includes(pinnedModelImageInputUnavailable))
           ? systemNoticeText.imageInputPinned
           : failureByCode[code ?? ''];
   const moderation =

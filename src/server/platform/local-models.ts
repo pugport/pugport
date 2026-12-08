@@ -82,8 +82,15 @@ const limit = (value: number | undefined) =>
 // it, so their models keep reasoning off and the server's own default.
 const chatTemplateThinking = new Set(['omlx', 'custom']);
 
-/** The models.json fields of one model on a local card on macOS; undefined keeps the fixed defaults. */
-export function localModelEntry(target: FreeCard, reported: ReportedLimits, host: Host = currentHost()) {
+/**
+ * The models.json fields of one model on a local card on macOS; undefined keeps the fixed defaults. A model takes
+ * images only when its server said it reads them; Pi then sends them as image_url parts.
+ */
+export function localModelEntry(
+  target: FreeCard,
+  reported: ReportedLimits & { imageInput?: boolean },
+  host: Host = currentHost(),
+) {
   if (!localModelCard(target, host)) return undefined;
   const contextWindow = limit(reported.contextWindow) ?? apiLimitDefaults.contextWindow;
   const output = limit(reported.maxTokens);
@@ -96,6 +103,7 @@ export function localModelEntry(target: FreeCard, reported: ReportedLimits, host
   };
   return {
     reasoning: thinking,
+    ...(reported.imageInput === true ? { input: ['text', 'image'] } : {}),
     contextWindow,
     maxTokens: Math.min(output ?? apiLimitDefaults.maxTokens, contextWindow),
     ...(Object.keys(compat).length ? { compat } : {}),
