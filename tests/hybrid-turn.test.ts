@@ -672,7 +672,8 @@ test('in Hybrid a picture stays on this computer: the cloud side gets only its p
   assert.equal(flow.visualRunIds, undefined, 'nobody described the picture');
   const sent = cloud[0]!.input;
   assert.equal(sent.attachments, undefined, 'no pixels for the cloud side');
-  assert.ok(sent.prompt.includes(JSON.stringify(path)), 'the cloud side is told where the picture is');
+  // By its stored name: on Windows the path's backslashes are escaped in the prompt.
+  assert.ok(sent.prompt.includes(basename(path)), 'the cloud side is told where the picture is');
   assert.ok(!JSON.stringify(sent).includes(pixels));
   assert.equal(local.length, 1);
   const child = local[0]!;
