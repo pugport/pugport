@@ -528,12 +528,16 @@ export function createPiAdapter(overrides: Partial<Dependencies> = {}): Adapter 
               };
             return result;
           }
+          // Only a local card on macOS learns from its server which models read images; the others stay unmarked.
+          const vision = probe.models.some((model) => model.imageInput);
           result.models = probe.models.map((model) => ({
             id: `${preset.runtimeProvider}/${model.id}`,
             label: model.name,
             efforts: ['off'],
             price: { input: 0, output: 0 },
+            ...(vision ? { imageInput: model.imageInput === true } : {}),
           }));
+          if (vision) result.capabilities.imageInput = true;
           if (!target.enabled) return result;
           syncFreeSourceConfig(target, probe.models, deps.host);
         }

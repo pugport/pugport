@@ -628,6 +628,62 @@ test('long earlier turns and attachment names are read by the local model before
   assert.ok(!sent.includes(person), 'the name in the long earlier turn is masked');
 });
 
+test('in Hybrid a picture stays on this computer: the cloud side gets only its path, the local model looks at it', async (t) => {
+  const f = fixture(t);
+  // A cloud card that cannot see pictures would, outside Hybrid, have another executor describe them; a local card
+  // whose model reads them may look at the file itself.
+  const [cloudCard, , localCard] = f.controller.snapshots;
+  cloudCard!.capabilities.imageInput = false;
+  localCard!.capabilities.imageInput = true;
+  localCard!.models = localCard!.models.map((model) => ({ ...model, imageInput: true }));
+  const { conversation } = await f.chat();
+  const actions = new ConversationActions(f.workspace);
+  actions.setHybridRoute(conversation.id, route);
+  actions.setWorkMode(conversation.id, 'hybrid');
+  const { saveAttachment } = await import('./helpers/attachments.ts');
+  const pixels = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+  const picture = await saveAttachment(f.workspace.attachments, conversation.id, {
+    name: 'receipt.png',
+    mimeType: 'image/png',
+    dataBase64: pixels,
+  });
+  const { path } = f.workspace.attachments.get(conversation.id, picture.id);
+  const cloud: ExecuteContext[] = [];
+  t.mock.method(claudeAdapter, 'execute', async (ctx: ExecuteContext) => {
+    cloud.push(ctx);
+    const asked = await f.tool(ctx, 'tools/call', {
+      name: 'ask_local',
+      arguments: { task: `Look at the picture at ${path} and say what it shows.` },
+    });
+    return { output: text(asked) };
+  });
+  const local: ExecuteContext[] = [];
+  t.mock.method(piAdapter, 'execute', async (ctx: ExecuteContext) => {
+    local.push(ctx);
+    return { output: 'A receipt for two coffees.' };
+  });
+  const flow = await f.settled(
+    (await f.workspace.send(conversation.id, { ...message, content: 'What is on it?', attachmentIds: [picture.id] }))
+      .workflow.id,
+  );
+  assert.equal(flow.status, 'completed', done(flow));
+  assert.equal(cloud.length, 1, 'the cloud card ran once, as the planner');
+  assert.deepEqual(f.others, [], 'no other executor ran');
+  assert.equal(flow.visualRunIds, undefined, 'nobody described the picture');
+  const sent = cloud[0]!.input;
+  assert.equal(sent.attachments, undefined, 'no pixels for the cloud side');
+  assert.ok(sent.prompt.includes(JSON.stringify(path)), 'the cloud side is told where the picture is');
+  assert.ok(!JSON.stringify(sent).includes(pixels));
+  assert.equal(local.length, 1);
+  const child = local[0]!;
+  assert.equal(child.target.id, 'local');
+  assert.ok(child.input.prompt.includes(path));
+  // With its read tool the local model opens the file; Pi sends it the pixels when its catalog reads images.
+  assert.equal(child.input.permissionMode, 'read-only');
+  assert.notEqual(child.input.textOnly, true);
+  assert.notEqual(child.input.untrustedContent, true);
+});
+
 test('after a switch to Hybrid, a task from another mode takes no more words and is not continued', async (t) => {
   const f = fixture(t);
   const { conversation } = await f.chat();

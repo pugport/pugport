@@ -252,7 +252,7 @@ import { renderMarkdown } from './markdown';
 import { ReplyPaths, useProjectPaths, type ReplyPathOpener } from './ReplyPaths';
 import { ChipSelect } from './ChipSelect';
 import { cursorModelPoolLabel } from '../shared/cursor-models';
-import { newModelTitle } from './model-options';
+import { newModelTitle, readsImagesTitle } from './model-options';
 import { availableCoreTargets, runtimeIdentity, unavailableRuntimeLabel } from './core-runtime';
 import { webSearchCommand } from '../shared/web-search';
 import {
@@ -543,6 +543,8 @@ export function WorkspaceExecutionFields({
   const selectedModel = cursorModelForPin(choice.models, model);
   // A long list keeps older generations and dated snapshots in a collapsed More models group.
   const textModels = splitOlderModels(choice.models);
+  // A model on this computer says whether it reads the pictures dragged in; a cloud card's catalog is not shown here.
+  const local = choice.chosenRuntime?.local === true;
   return (
     <>
       <ChipSelect
@@ -623,9 +625,10 @@ export function WorkspaceExecutionFields({
                     key={item.id}
                     value={item.id}
                     data-discovered={item.discovered}
-                    title={item.discovered ? newModelTitle : undefined}
+                    data-reads-images={(local && item.imageInput) || undefined}
+                    title={item.discovered ? newModelTitle : local && item.imageInput ? readsImagesTitle : undefined}
                   >
-                    {item.label}
+                    {local && item.imageInput ? `${item.label} · 能看图` : item.label}
                     {item.quotaPool ? ` · ${cursorModelPoolLabel(item.quotaPool)}` : ''}
                   </option>
                 ))}
