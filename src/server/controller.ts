@@ -851,7 +851,7 @@ export class Controller extends EventEmitter {
     super();
     this.on('execution-capacity', () => this.resumeExecutions());
     this.on('resources-refreshed', () => this.resumeExecutions());
-    this.store = new Store(dataDir);
+    this.store = new Store(dataDir, { backgroundCheckpoints: true });
     this.webSearch = new WebSearchService(this.store);
     this.sandboxHealth = new LearningHealth(this.store.config('sandboxLearningFailures', {}));
     this.taskJudge = options.taskJudge ?? new TaskJudge({ enabled: () => this.settings?.laya?.mode === 'jev' });
