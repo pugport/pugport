@@ -400,7 +400,8 @@ test('offline and quota retain outbox; account switch needs explicit consent', a
   d.workspace.save('conversation', 'c', 'p', chat());
   await enable(d);
   await d.engine.syncNow();
-  assert.equal(d.engine.status, 'error: QUOTA_EXCEEDED');
+  assert.equal(d.engine.status, 'idle');
+  assert.deepEqual(d.engine.problems(), { held: [], cloudFull: 1 });
   assert.equal(d.local.pending().length, 1);
   remote.online = false;
   await d.engine.syncNow();
@@ -675,7 +676,8 @@ test('an oversized outbox record does not prevent downloading other-device chang
   b.workspace.save('conversation', 'c', 'p', { ...chat(), title: 'Remote change' });
   await b.engine.syncNow();
   await a.engine.syncNow();
-  assert.equal(a.engine.status, 'error: RECORD_TOO_LARGE');
+  assert.equal(a.engine.status, 'idle');
+  assert.deepEqual(a.engine.problems().held, [{ kind: 'message', id: 'large', owner: 'c', code: 'RECORD_TOO_LARGE' }]);
   assert.equal(a.workspace.get<{ title: string }>('conversation', 'c')!.title, 'Remote change');
   assert.ok(a.local.pending().some((p) => p.id === 'large'));
 });

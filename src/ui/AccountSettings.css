@@ -67,6 +67,19 @@
 .account-merge thead {
   color: var(--muted);
 }
+.account-leaving ul {
+  margin: 8px 0 12px;
+  padding-left: 20px;
+  font-size: 13px;
+  line-height: 1.6;
+}
+.account-leaving label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 16px;
+  font-size: 13px;
+}
 .account-welcome {
   display: flex;
   align-items: center;

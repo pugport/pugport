@@ -377,7 +377,7 @@ export class AccountAuth {
     if (secrets.refreshToken) {
       this.publish('signed-in');
       await this.refresh();
-    }
+    } else this.publish('signed-out', 'SESSION_EXPIRED'); // Only an expired sign-in keeps an identity without a token.
   }
   /** Consume only a live fallback callback; protocol links never enter the renderer. */
   handleUrl(url: string): boolean {
