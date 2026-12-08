@@ -560,6 +560,13 @@ export class SyncEngine {
       const kind = record.kind;
       let id = record.id;
       if (!payload.deleted) id = this.identity(kind, id, payload);
+      if (kind === 'project' && id !== record.id && !payload.deleted) {
+        // A computer that still has the folded project as its own (two clones, or an older version) removes or
+        // restores only its copy: the project this computer kept keeps its own removed state.
+        const own = this.local.current(kind, id)?.value.removedAt;
+        if (own === undefined) delete payload.value.removedAt;
+        else payload.value.removedAt = own;
+      }
       if (kind === 'memory' && !payload.deleted) id = this.local.alias('project', id);
       payload.value = this.references(kind, payload.value);
       if (kind === 'conversation' || kind === 'memory')

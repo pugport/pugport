@@ -511,3 +511,42 @@ test('after a dead VPN or a sleep, uploads and downloads grow back to full size 
   assert.equal(received(), 300);
   assert.ok(remote.pullLimits.slice(pulled).includes(200), `${remote.pullLimits.slice(pulled)}`);
 });
+
+test('a computer that folded a project keeps it when another computer removes its own copy of the folded one', async (t) => {
+  const url = 'https://github.com/synthetic/repo';
+  const clone = (d: Device, id: string, folder: string) => {
+    const path = join(d.dir, folder);
+    mkdirSync(join(path, '.git'), { recursive: true });
+    writeFileSync(join(path, '.git', 'config'), `[remote "origin"]\n url = ${url}\n`);
+    d.workspace.save('project', id, id, { id, name: `Repo ${id}`, gitRemote: url, path });
+    d.workspace.save('conversation', `chat-${id}`, id, { ...chat(`chat-${id}`), projectId: id });
+  };
+  const remote = new MemorySyncRemote(),
+    a = device(t, remote, 'a'),
+    b = device(t, remote, 'b');
+  // B keeps two clones of the repository, so both stay projects there; A has one folder and folds pz into pa.
+  clone(b, 'pa', 'repo-a');
+  clone(b, 'pz', 'repo-z');
+  await enable(b);
+  await b.engine.syncNow();
+  clone(a, 'pa', 'repo');
+  await enable(a);
+  await converge(a, b);
+  assert.deepEqual(
+    a.workspace.list<{ id: string }>('project').map((p) => p.id),
+    ['pa'],
+  );
+  b.workspace.removeProject('pz');
+  await converge(b, a);
+  const kept = a.workspace.get<{ removedAt?: string }>('project', 'pa')!;
+  assert.equal(kept.removedAt, undefined);
+  assert.equal(a.workspace.get<{ deletedAt?: string }>('conversation', 'chat-pa')!.deletedAt, undefined);
+  assert.equal(b.workspace.get<{ removedAt?: string }>('project', 'pa')!.removedAt, undefined);
+  assert.ok(b.workspace.get<{ removedAt?: string }>('project', 'pz')!.removedAt);
+  // The other way round: restoring the copy there does not bring back the project the owner removed here.
+  a.workspace.removeProject('pa');
+  await converge(a, b);
+  b.workspace.restoreProject('pz');
+  await converge(b, a);
+  assert.ok(a.workspace.get<{ removedAt?: string }>('project', 'pa')!.removedAt);
+});

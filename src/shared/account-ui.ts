@@ -38,9 +38,21 @@ export type AccountView = {
   held?: { code: string; kind: string; title?: string }[];
   /** Changes waiting because the cloud is full. */
   cloudFull?: number;
+  /** What the last sign-out removed from this computer when the owner ticked "also clear"; `failed` names steps. */
+  cleared?: AccountCleared;
   error?: string;
 };
 export type AccountItems = { apiCards: number; servers: number; nodes: number };
+/** What clearing would lose for good: changes not in the cloud yet, files on chats and imported history. */
+export type AccountClearPreview = { unuploaded: number; files: number; imported: number };
+export type AccountCleared = {
+  chats: number;
+  chatsLeft: number;
+  apiCards: number;
+  nodes: number;
+  backups: number;
+  failed: string[];
+};
 export type AccountSession = { userId: string; email: string; accessToken: string; expiresAt: number };
 /** These messages travel only on the existing Node parent/child IPC channel. */
 export type AccountMainMessage =
