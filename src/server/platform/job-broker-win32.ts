@@ -9,13 +9,14 @@ const PROCESS_ACCESS = 0x0001 | 0x0100 | 0x1000;
 const TH32CS_SNAPPROCESS = 0x2;
 const JOB_OBJECT_LIMIT_BREAKAWAY_OK = 0x800;
 const JobObjectBasicAccountingInformation = 1;
-const JobObjectBasicLimitInformation = 2;
+// Breakaway flags can only be set through the extended structure (its first member is the basic one).
+const JobObjectExtendedLimitInformation = 9;
 /** 100 ns ticks between 1601-01-01 and 1970-01-01. */
 const EPOCH_TICKS = 116_444_736_000_000_000n;
 
 /** 64-bit layouts (the installer is x64; arm64 has the same layout). */
 const PROCESSENTRY32W_SIZE = 568;
-const BASIC_LIMIT_SIZE = 64;
+const EXTENDED_LIMIT_SIZE = 144;
 const ACCOUNTING_SIZE = 48;
 
 /** The broker's Win32 calls through koffi. Throws when kernel32 or koffi cannot be loaded (any other system). */
@@ -80,9 +81,9 @@ export function win32Jobs(): JobApi {
     createJob() {
       const job = CreateJobObjectW(null, null);
       if (!job) return undefined;
-      const limits = Buffer.alloc(BASIC_LIMIT_SIZE);
+      const limits = Buffer.alloc(EXTENDED_LIMIT_SIZE);
       limits.writeUInt32LE(JOB_OBJECT_LIMIT_BREAKAWAY_OK, 16);
-      if (SetInformationJobObject(job, JobObjectBasicLimitInformation, limits, BASIC_LIMIT_SIZE)) return job;
+      if (SetInformationJobObject(job, JobObjectExtendedLimitInformation, limits, EXTENDED_LIMIT_SIZE)) return job;
       CloseHandle(job);
       return undefined;
     },
