@@ -171,7 +171,7 @@ test('the packaged broker is built beside the bundles that start it, loads only 
   const imports = Object.values(result.metafile.outputs).flatMap((output) => output.imports.map((entry) => entry.path));
   assert.deepEqual([...new Set(imports.filter((path) => !path.startsWith('node:')))], ['koffi']);
   const manifest = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
-  assert.equal(manifest.dependencies.koffi, '3.3.3', 'a direct dependency, so the package keeps it');
+  assert.equal(manifest.dependencies.koffi, '3.3.8', 'a direct dependency, so the package keeps it');
   // electron-builder packages all of dist unless a files list leaves it out.
   const builder = readFileSync(join(root, 'electron-builder.yml'), 'utf8');
   assert.ok(!/^files:/m.test(builder) || /dist\/(\*\*|server)/.test(builder), 'dist/server is packaged');
