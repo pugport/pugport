@@ -3,7 +3,7 @@ import { closeSync, mkdirSync, openSync, readFileSync, renameSync, statSync, unl
 import { dirname, join } from 'node:path';
 import { appDirs } from './dirs.ts';
 import { currentHost } from './host.ts';
-import { presenceReleased, processPresence } from './process-presence.ts';
+import { asciiJson, presenceReleased, processPresence } from './process-presence.ts';
 import { isolatedUserPath } from './under-test.ts';
 
 /**
@@ -47,7 +47,8 @@ export function readDesktopPort(file?: string): number | undefined {
 /** Publish only after the owned child's exact handshake; cleanup cannot erase another desktop's entry. */
 export function publishDesktopPort(port: number, file?: string): () => void {
   if (!Number.isSafeInteger(port) || port < 1 || port > 65535) throw new Error('Invalid desktop port');
-  const text = JSON.stringify({ port, pid: process.pid, instance: randomUUID(), presence: processPresence() });
+  // ASCII only: Grok routine commands read this file with Windows PowerShell (see asciiJson).
+  const text = asciiJson({ port, pid: process.pid, instance: randomUUID(), presence: processPresence() });
   const written: string[] = [];
   let failure: unknown;
   for (const target of file ? [file] : endpointFiles()) {
@@ -99,7 +100,7 @@ export function readForwardToken(file = forwardTokenFile(), port?: number): stri
 }
 
 export function publishForwardToken(token: string, port: number, file = forwardTokenFile()): () => void {
-  const text = JSON.stringify({ token, pid: process.pid, port, presence: processPresence() });
+  const text = asciiJson({ token, pid: process.pid, port, presence: processPresence() });
   const temporary = `${file}.${process.pid}.tmp`;
   let created = false;
   try {

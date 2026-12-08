@@ -1,7 +1,9 @@
 import * as sessionEndpoint from '../src/server/platform/desktop-endpoint.ts';
 import assert from 'node:assert/strict';
-import { EventEmitter } from 'node:events';
-import { existsSync, readFileSync, rmSync, writeFileSync, statSync, mkdirSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { EventEmitter, once } from 'node:events';
+import { existsSync, readFileSync, rmSync, writeFileSync, statSync, mkdirSync, mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
@@ -223,6 +225,56 @@ test('discovery validates ports and owner liveness, contains no secrets and clea
   assert.equal(readDesktopPort(file), process.platform === 'win32' ? undefined : 54321);
   rmSync(file);
 });
+
+test(
+  'Windows: endpoint and token files stay ASCII under a non-ASCII profile folder and read back',
+  { skip: process.platform !== 'win32' },
+  async (t) => {
+    // The publishing process's presence lands under this folder (its run folder), as under C:\\Users\\王.
+    const parent = mkdtempSync(join(tmpdir(), 'pugport-王-'));
+    t.after(() => rmSync(parent, removeTreeOptions));
+    const endpoint = join(parent, 'endpoint.json');
+    const token = join(parent, 'session.json');
+    const script = `
+      import { publishDesktopPort, publishSessionToken } from ${JSON.stringify(new URL('../src/server/platform/desktop-endpoint.ts', import.meta.url).href)};
+      publishDesktopPort(54327, ${JSON.stringify(endpoint)});
+      publishSessionToken('synthetic', 54327, ${JSON.stringify(token)});
+      console.log('ready');
+      process.stdin.resume();
+    `;
+    const child = spawn(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', script], {
+      env: { ...process.env, PUGPORT_TEST_DIRECTORY: parent },
+      stdio: ['pipe', 'pipe', 'inherit'],
+      windowsHide: true,
+    });
+    const exited = once(child, 'exit');
+    try {
+      await new Promise<void>((resolve, reject) => {
+        let output = '';
+        child.stdout.on('data', (chunk: Buffer) => {
+          output += chunk;
+          if (output.includes('ready')) resolve();
+        });
+        child.once('error', reject);
+        child.once('exit', () => reject(new Error('the publishing process exited early')));
+      });
+      for (const file of [endpoint, token]) {
+        const bytes = readFileSync(file);
+        assert.ok(
+          bytes.every((byte) => byte < 0x80),
+          `${file} is ASCII, which Windows PowerShell reads alike in every code page`,
+        );
+        assert.match(JSON.parse(bytes.toString('utf8')).presence, /[\\]pugport-王-[^\\]+[\\]child-/);
+      }
+      assert.equal(readDesktopPort(endpoint), 54327);
+      assert.equal(sessionEndpoint.readSessionToken(54327, token), 'synthetic');
+    } finally {
+      // Ended before the folder is removed: its presence file is held inside it.
+      child.kill();
+      await exited;
+    }
+  },
+);
 
 test('Windows discovery lives in the profile folder, which a packaged parent app cannot redirect, and the old place is kept', () => {
   const primary = desktopEndpointFile();

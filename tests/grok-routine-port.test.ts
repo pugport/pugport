@@ -6,9 +6,12 @@ import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { grokRoutineInstructions } from '../src/server/external-agents/grok-routine.ts';
 import { desktopEndpointFile } from '../src/server/platform/desktop-endpoint.ts';
+import { asciiJson } from '../src/server/platform/process-presence.ts';
 import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 const fallback = 54321;
+// Under a GBK code page the UTF-8 bytes of 王 swallow the next backslash when read without -Encoding UTF8.
+const presenceFixture = 'C:\\Users\\王\\.pugport\\presence\\pugport-00000000-0000-4000-8000-000000000000.presence';
 const psQuote = (path: string) => `'${path.replace(/['‘’‚‛]/g, '$&$&')}'`;
 const shQuote = (path: string) => `'${path.replaceAll("'", "'\\''")}'`;
 
@@ -32,7 +35,7 @@ for (const platform of ['win32', 'linux', 'darwin'] as const) {
     assert.match(text, /只发送答案，不发送进度消息/);
     assert.match(text, /超过约 8000 字符时，在段落边界分成/);
     if (platform === 'win32') {
-      assert.match(command, /Get-Content -LiteralPath .* -Raw -ErrorAction Stop \| ConvertFrom-Json/);
+      assert.match(command, /Get-Content -LiteralPath .* -Raw -Encoding UTF8 -ErrorAction Stop \| ConvertFrom-Json/);
       assert.match(command, /try \{[\s\S]*catch \{\}/);
       assert.ok(
         command.includes(
@@ -94,6 +97,14 @@ for (const platform of ['win32', 'linux'] as const) {
     for (const [label, body, expected] of [
       ['missing', undefined, fallback],
       ['valid', '{"port":4931,"pid":123,"instance":"synthetic"}', 4931],
+      // A Windows desktop also records its presence file, a path under a profile folder that may not be ASCII:
+      // PugPort writes it escaped, and older files or other writers may hold raw UTF-8.
+      [
+        'non-ASCII presence, as PugPort writes it',
+        asciiJson({ port: 4932, pid: 123, presence: presenceFixture }),
+        4932,
+      ],
+      ['non-ASCII presence, raw UTF-8', JSON.stringify({ port: 4933, pid: 123, presence: presenceFixture }), 4933],
       ['pretty CRLF', '{\r\n  "port": 5223,\r\n  "pid": 123,\r\n  "instance": "synthetic"\r\n}', 5223],
       ['lower bound', '{"port":1}', 1],
       ['upper bound', '{"port":65535}', 65535],

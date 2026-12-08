@@ -20,6 +20,14 @@ const own = new WeakMap<Host, string | null>();
 
 // Under test, always this run's own folder: a test that points the profile folder at a temporary folder would otherwise
 // find this process's held file there and fail to delete it.
+/**
+ * JSON with every non-ASCII character written as \uXXXX, for records that carry a presence path (it names the user's
+ * profile folder) and that something other than Node reads. Windows PowerShell 5.1 reads a file without a BOM in the
+ * ANSI code page, where some CJK names break the JSON; commands already pasted into Grok routines cannot be updated.
+ */
+export const asciiJson = (value: unknown): string =>
+  JSON.stringify(value).replace(/[\u007f-\uffff]/g, (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`);
+
 const directoryOf = (host: Host) => host.path.join(underTest() ? testDirectory() : host.home, '.pugport', 'presence');
 const code = (error: unknown) => (error as NodeJS.ErrnoException)?.code;
 
@@ -46,8 +54,9 @@ function createPresence(host: Host): string | undefined {
     fs.mkdirSync(directory, { recursive: true });
     sweepReleased(directory, NAME, host);
     const file = path.join(directory, `pugport-${randomUUID()}.presence`);
-    // Records that keep it have small size limits (the Task Router lock file holds 1 KiB).
-    if (!validPresence(file, host) || Buffer.byteLength(JSON.stringify(file)) > 400) return undefined;
+    // Records that keep it have small size limits (the Task Router lock file holds 1 KiB), in either JSON form.
+    if (!validPresence(file, host) || Buffer.byteLength(JSON.stringify(file)) > 400 || asciiJson(file).length > 400)
+      return undefined;
     const { O_CREAT, O_EXCL, O_RDWR } = fs.constants;
     const descriptor = fs.openSync(file, O_CREAT | O_EXCL | O_RDWR | EXCLUSIVE);
     let refused: unknown;

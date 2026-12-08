@@ -2,7 +2,13 @@ import { nativeCliProviders, providerSpec } from '../shared/provider-registry.ts
 import { assertTestProcess, isolatedUserPath, underTest, testPath } from './platform/under-test.ts';
 import { spawn, type ChildProcess, type SpawnOptions } from './platform/test-process.ts';
 import { launchSettled } from './platform/launcher-thread.ts';
-import { presenceHeld, presenceReleased, processPresence, sweepReleased } from './platform/process-presence.ts';
+import {
+  asciiJson,
+  presenceHeld,
+  presenceReleased,
+  processPresence,
+  sweepReleased,
+} from './platform/process-presence.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import {
   closeSync,
@@ -666,7 +672,8 @@ export async function launchAccountLogin(
     pid: 0,
   };
   try {
-    writeFileSync(loginStatePath(home), JSON.stringify(state), { flag: 'wx', mode: 0o600 });
+    // ASCII only, for the login window's Windows PowerShell (see asciiJson).
+    writeFileSync(loginStatePath(home), asciiJson(state), { flag: 'wx', mode: 0o600 });
   } catch {
     throw new Error('无法取得此账号的登录锁，请检查原登录窗口。');
   }

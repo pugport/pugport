@@ -7,6 +7,7 @@ import path, { join } from 'node:path';
 import test from 'node:test';
 import type { Host } from '../src/server/platform/host.ts';
 import {
+  asciiJson,
   presenceHeld,
   presenceReleased,
   processPresence,
@@ -164,6 +165,14 @@ test('a record shows a released owner only through a presence path this module c
   }
   // Missing from a folder this process cannot see (another drive mapping): nothing is shown.
   assert.equal(presenceReleased(`D:\\Users\\fixture\\.pugport\\presence\\${name}`, host), false);
+});
+
+test('records read outside Node are written as ASCII JSON that reads back unchanged', () => {
+  const value = { port: 4317, presence: 'C:\\Users\\王宇\\José 😀\\.pugport\\presence\\x.presence', pid: 12 };
+  const text = asciiJson(value);
+  assert.match(text, /^[\x20-\x7e]*$/);
+  assert.ok(text.includes('\\u738b\\u5b87'));
+  assert.deepEqual(JSON.parse(text), value);
 });
 
 test('a parent replaced after this process started is reported, then any later change of start time', async () => {
