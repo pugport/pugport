@@ -329,10 +329,24 @@ export class ConversationActions {
       role: string;
       workflowId?: string;
     }[];
-    const included = rows.reverse().filter((row) => {
+    const settled = rows.reverse().filter((row) => {
       const workflow = row.workflowId && this.workspace.store.get<Workflow>('workflow', row.workflowId);
       return !workflow || !['queued', 'waiting-resource', 'waiting-confirmation'].includes(workflow.status);
     });
+    // Turns kept on a local model stay on one: an unpicked side chat runs on that card, and a side chat the owner
+    // put on another card gets the main chat without them.
+    const localCards = new Map(settled.map((row) => [row.id, this.workspace.messageLocalCard(row)]));
+    const selection = { ...input.selection };
+    const recentLocal = settled
+      .map((row) => localCards.get(row.id))
+      .filter((card) => !!card)
+      .at(-1);
+    if (!selection.runtimeId && !selection.provider && recentLocal) {
+      selection.runtimeId = recentLocal;
+      selection.model = undefined;
+    }
+    const onLocal = !!this.workspace.controller.localCard(selection.runtimeId);
+    const included = onLocal ? settled : settled.filter((row) => localCards.get(row.id) === undefined);
     const history = included
       .map((row) => `[${row.role}; ${row.id}]\n${row.content}`)
       .join('\n\n')
@@ -345,6 +359,7 @@ export class ConversationActions {
             workflow &&
             !entry.run.toolless &&
             !this.workspace.store.untrustedWorkflow(workflow) &&
+            (onLocal || (!workflow.localTurn && !this.workspace.localTurn(workflow))) &&
             workflow.conversationId === parentId &&
             ['running', 'waiting-approval'].includes(entry.run.status)
           );
@@ -364,7 +379,6 @@ export class ConversationActions {
     ]
       .filter(Boolean)
       .join('\n\n');
-    const selection = { ...input.selection };
     if (!selection.runtimeId && !selection.provider && selection.executionPolicy !== 'api-only')
       selection.executionPolicy = 'cli-only';
     const at = new Date().toISOString();

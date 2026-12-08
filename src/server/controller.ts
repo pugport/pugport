@@ -815,6 +815,7 @@ export class Controller extends EventEmitter {
       fiction?: boolean;
       reportTaskOutcome?: boolean;
       deferredTools?: boolean;
+      localOnly?: boolean;
       webSearch?: boolean;
       searchAbort?: AbortController;
       abort: AbortController;
@@ -1845,7 +1846,10 @@ export class Controller extends EventEmitter {
    */
   async useLocalModel(model?: string): Promise<LocalModelPick> {
     if (!localModelSources(this.host)) throw new Error('--local 只在 macOS 上可用。');
-    const existing = preferredLocalCard(this.targets, this.host);
+    const preferred = this.settings.defaultLocalModel;
+    const existing =
+      this.targets.find((target) => target.id === preferred?.runtimeId && localModelCard(target, this.host)) ??
+      preferredLocalCard(this.targets, this.host);
     const wasEnabled = existing?.enabled === true;
     const preset = apiPreset(existing?.apiProvider ?? 'omlx')!;
     const card = existing ?? {
@@ -1865,7 +1869,13 @@ export class Controller extends EventEmitter {
     const served = probe.models.map((item) => item.id);
     if (!served.length) throw new Error(`本机模型服务 ${address} 上还没有模型。`);
     const prefix = `${preset.runtimeProvider}/`;
-    const wanted = model?.startsWith(prefix) ? model.slice(prefix.length) : model;
+    const fallback =
+      existing && preferred?.runtimeId === existing.id && preferred.model.startsWith(prefix)
+        ? preferred.model.slice(prefix.length)
+        : undefined;
+    const wanted = model?.startsWith(prefix)
+      ? model.slice(prefix.length)
+      : (model ?? (fallback && served.includes(fallback) ? fallback : undefined));
     if (wanted && !served.includes(wanted))
       throw new Error(`本机模型服务上没有模型 ${wanted}。可用：${served.join('、')}`);
     const chosen = `${prefix}${wanted ?? served[0]}`;
@@ -1883,6 +1893,11 @@ export class Controller extends EventEmitter {
       ...(!existing ? { added: true as const } : !wasEnabled ? { enabled: true as const } : {}),
       ...(started ? { started: { server: started.server, launcher: started.launcher, seconds: started.seconds } } : {}),
     };
+  }
+  /** The card when it is a local model card on this computer: oMLX, Ollama, LM Studio, or a loopback address on macOS. */
+  localCard(runtimeId: string | undefined): RuntimeTarget | undefined {
+    const target = runtimeId ? this.targets.find((item) => item.id === runtimeId) : undefined;
+    return target && freeSourceLocal(target, this.host) ? target : undefined;
   }
   async localModelStatus(): Promise<{ answering: boolean; starting?: string }> {
     if (!localModelSources(this.host)) return { answering: false };
@@ -3665,6 +3680,7 @@ export class Controller extends EventEmitter {
         fiction?: boolean;
         reportTaskOutcome?: boolean;
         deferredTools?: boolean;
+        localOnly?: boolean;
         webSearch?: boolean;
         webSearchSignal?: AbortSignal;
         signal: AbortSignal;
@@ -3696,6 +3712,7 @@ export class Controller extends EventEmitter {
           ...(grant.fiction ? { fiction: true } : {}),
           ...(grant.reportTaskOutcome ? { reportTaskOutcome: true } : {}),
           ...(grant.deferredTools ? { deferredTools: true } : {}),
+          ...(grant.localOnly ? { localOnly: true } : {}),
           ...(grant.webSearch && grant.searchAbort ? { webSearch: true } : {}),
           webSearchSignal: grant.searchAbort?.signal,
           signal: AbortSignal.any([active.abort.signal, grant.abort.signal]),
@@ -3950,12 +3967,15 @@ export class Controller extends EventEmitter {
       write,
       ...(input.backgroundTrigger ? { background: true } : {}),
       ...(input.prohibitCommands ? { prohibitCommands: true } : {}),
+      ...(input.localOnly ? { localOnly: true } : {}),
       reportTaskOutcome: !!input.reportTaskOutcome,
       // A Hybrid side reaches no external MCP, GitHub or connector tool: neither side's allow-list has them.
       deferredTools: !side,
       // A turn PugPort leaves unnarrowed never fetches web pages through PugPort: its sandbox is fixed for the turn.
+      // Search goes through a cloud API, so a turn kept on a local model gets none.
       webSearch:
         side !== 'local' &&
+        !input.localOnly &&
         !unnarrowed &&
         this.webSearch.available() &&
         webSearchAllowed(input.userInput ?? input.routingPrompt ?? input.prompt),
@@ -5805,6 +5825,8 @@ export class Controller extends EventEmitter {
     // Keep this attempt's identity, process arguments and error attribution fixed.
     const target = { ...selectedTarget, args: selectedTarget.args ? [...selectedTarget.args] : undefined };
     this.assertHybridStart(effective, target);
+    if (effective.localOnly && !freeSourceLocal(target, this.host))
+      throw new RouteUnavailableError('unavailable', [`这一轮只用本机模型，没有交给 ${target.label}。`]);
     if (effective.hybrid?.role === 'cloud') effective.attachments = undefined;
     protectTextOnly(target);
 

@@ -121,6 +121,27 @@ Open **Settings** → **Smart routing** to configure **Routing profiles**:
 - **Excluding executors** — in **Settings** → **Smart routing** → **Automatic routing** → **Executors allowed for automatic routing**, uncheck any account card you want automatic routing to leave alone. You can still call unchecked cards manually with `@` or the executor picker.
 - **Excluding models** — in a routing profile's **Exclude these models from automatic selection** field, enter comma-separated model IDs or `*` wildcards (for example `claude-opus-*, gpt-5-pro`). Excluded models are skipped during automatic selection and automatic handoff, while a model you explicitly pin in the composer still runs.
 
+## A turn on a local model
+
+Picking a local model card in the message box (oMLX on macOS, Ollama, LM Studio, or on macOS a custom address on
+`127.0.0.1` or `localhost`) keeps the whole turn on this computer. The executor list shows local models in their own
+group, apart from the online CLI and API groups, with the models turned on in Settings › Local models listed one by
+one. What the turn would otherwise send elsewhere either runs on the picked local card or is skipped:
+
+- The run and its retries stay on the card. A failure, a quota or a provider refusal ends the turn with the reason;
+  nothing relays it to another card (the 2026-10-30 rule that moves a refused pin does not apply here).
+- Review runs on the same local model instead of a reviewer from another provider. Parts the model hands out with
+  `delegate` run on it too; naming another card is refused with the reason.
+- No web search: `/搜索`, asking DeepSeek to search, `web_search` and `web_fetch` are refused or not offered. Tools that
+  start other models (`run_judge`, lanes, messages to other chats, schedules, pull request watches) are not offered.
+- Calling an outside agent, a device, an online card or the free relay in the same message is refused before it is sent.
+- Laya cloud routing, the router training upload, Hindsight, memory tidying, pin summaries, folder sorting and executor
+  diagnosis leave the turn out. A side chat opened from it runs on the same card; one put on an online card gets the
+  main chat without the local turns.
+
+Every run of such a turn is marked, and PugPort refuses to start one on a card that is not local. The turn's record
+says what it skipped. Hybrid and group chats choose their models themselves and are unchanged.
+
 ## Reading the route reasons shown for a run
 
 Open any run in **Run history** (or click the run badge on a reply) to see why PugPort picked that account and model:

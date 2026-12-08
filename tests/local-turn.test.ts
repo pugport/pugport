@@ -1,0 +1,405 @@
+import assert from 'node:assert/strict';
+import { test, type TestContext } from 'node:test';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type {
+  ConversationMessage,
+  ExecuteContext,
+  MessageInput,
+  RuntimeSnapshot,
+  RuntimeTarget,
+  Workflow,
+} from '../src/shared/types.ts';
+import { piAdapter } from '../src/server/adapters/pi.ts';
+import { claudeAdapter } from '../src/server/adapters/claude.ts';
+import { runtimeError } from '../src/server/adapters/process.ts';
+import { AgentBridge } from '../src/server/agent-bridge.ts';
+import { ConversationActions } from '../src/server/conversation-actions.ts';
+import { Controller } from '../src/server/controller.ts';
+import { extensions } from '../src/server/extensions.ts';
+import { distillationInput } from '../src/server/memory-distillation.ts';
+import { localTurnRefusal } from '../src/server/local-turn.ts';
+import { Workspace } from '../src/server/workspace.ts';
+import { fakeHost } from './helpers/fake-host.ts';
+import { idleMachineReading } from './helpers/machine-reading.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
+
+/*
+ * A turn the owner gives a local model card stays on this computer. Every cloud executor here fails the test when it
+ * is asked to run; each test drives one place around a turn that could otherwise reach one.
+ */
+
+const local: RuntimeTarget = {
+  id: 'local',
+  provider: 'pi',
+  gateway: 'api',
+  apiProvider: 'omlx',
+  apiBaseUrl: 'http://127.0.0.1:8000/v1',
+  label: 'oMLX',
+  command: 'unused',
+  environment: 'native',
+  enabled: true,
+};
+const cloud: RuntimeTarget = {
+  id: 'cloud',
+  provider: 'claude',
+  label: 'Cloud card',
+  command: 'unused',
+  environment: 'native',
+  enabled: true,
+};
+const snapshot = (target: RuntimeTarget): RuntimeSnapshot => ({
+  id: target.id,
+  provider: target.provider,
+  label: target.label,
+  environment: 'native',
+  installed: true,
+  status: 'ready',
+  accountFingerprint: `synthetic-${target.id}`,
+  models: [{ id: target.id === 'local' ? 'pugport-omlx/qwen' : 'cloud-model', label: 'model', efforts: [] }],
+  quota:
+    target.id === 'local'
+      ? { status: 'unknown', source: 'fixture', observedAt: new Date().toISOString(), windows: [] }
+      : {
+          status: 'known',
+          source: 'fixture',
+          observedAt: new Date().toISOString(),
+          windows: [
+            { id: 'week', label: 'Week', usedPercent: 10, resetsAt: new Date(Date.now() + 3600000).toISOString() },
+          ],
+        },
+  capabilities: { execute: true, resume: false, cancel: true, approvals: true },
+  refreshedAt: new Date().toISOString(),
+  ...(target.id === 'local'
+    ? {
+        gateway: 'api' as const,
+        apiProvider: 'omlx',
+        costTier: 'free' as const,
+        local: true,
+        mayLog: false,
+        accounting: { mode: 'usage' as const, source: 'fixture' },
+      }
+    : {}),
+});
+
+async function fixture(t: TestContext) {
+  const directory = realpathSync.native(mkdtempSync(join(tmpdir(), 'pugport-local-turn-')));
+  const oldMemory = process.env.COMBORUNNER_MEMORY_DIR;
+  process.env.COMBORUNNER_MEMORY_DIR = join(directory, 'memory');
+  const controller = new Controller(directory, join(directory, 'data'), {
+    host: fakeHost('darwin'),
+    freeProbe: async () => ({ models: [{ id: 'qwen', name: 'qwen' }] }),
+    readAccountIdentity: () => undefined,
+    localServers: { pollMs: 1, loading: async () => false },
+  });
+  clearInterval(controller.timer);
+  controller.settings.taskJudgment = 'local';
+  controller.settings.laya = { mode: 'rules', shareTraining: false, recordTraining: false };
+  controller.agentBridgeUrl = 'http://127.0.0.1:1/mcp';
+  controller.targets = [cloud, local];
+  controller.snapshots = [snapshot(cloud), snapshot(local)];
+  t.mock.method(controller, 'refresh', async () => {});
+  t.mock.method(controller, 'machineReading', idleMachineReading);
+  t.mock.method(extensions, 'bridgeTools', () => []);
+  const workspace = new Workspace(controller, { memoryDebounceMs: 100000 });
+  const bridge = new AgentBridge(workspace, controller, directory, {});
+  t.after(async () => {
+    bridge.close();
+    await workspace.close();
+    await controller.close();
+    if (oldMemory === undefined) delete process.env.COMBORUNNER_MEMORY_DIR;
+    else process.env.COMBORUNNER_MEMORY_DIR = oldMemory;
+    rmSync(directory, removeTreeOptions);
+  });
+  const folder = join(directory, 'project');
+  mkdirSync(folder);
+  const project = await workspace.createProject(folder);
+  const conversation = workspace.createConversation(project.id, 'Local fixture');
+  const settled = async (id: string) => {
+    const deadline = Date.now() + 30_000;
+    while (Date.now() < deadline) {
+      await workspace.tickQueue();
+      const flow = workspace.store.get<Workflow>('workflow', id)!;
+      if (['completed', 'blocked', 'cancelled', 'failed'].includes(flow.status)) return flow;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    throw new Error('fixture workflow did not settle');
+  };
+  const tool = async (ctx: ExecuteContext, method: string, params?: unknown) => {
+    const response = await bridge.handle(`Bearer ${ctx.agentBridge!.token}`, { jsonrpc: '2.0', id: 1, method, params });
+    return (response.body as { result: any }).result;
+  };
+  // A cloud card that runs anything fails the test.
+  const cloudCalls: string[] = [];
+  t.mock.method(claudeAdapter, 'execute', async (ctx: ExecuteContext) => {
+    cloudCalls.push(ctx.input.prompt.slice(0, 80));
+    throw new Error('A cloud executor ran during a local turn.');
+  });
+  return { controller, workspace, project, conversation, folder, settled, tool, cloudCalls };
+}
+
+const picked: MessageInput = {
+  content: 'Summarise the README.',
+  mode: 'chat',
+  permissionMode: 'read-only',
+  executionPolicy: 'cli-first',
+  runtimeId: 'local',
+  model: 'pugport-omlx/qwen',
+  allowExecutorFallback: false,
+};
+
+test('the main run stays on the picked local card, says so in its record, and is remembered as local', async (t) => {
+  const f = await fixture(t);
+  f.controller.settings.laya = { mode: 'cloud', shareTraining: true, recordTraining: true };
+  const outside: string[] = [];
+  t.mock.method(f.controller.laya, 'predict', async () => {
+    outside.push('Laya cloud routing');
+    throw new Error('offline');
+  });
+  t.mock.method(f.controller.layaReviews, 'capture', async () => {
+    outside.push('training capture');
+  });
+  t.mock.method(f.workspace.hindsightMemory, 'enqueue', () => {
+    outside.push('Hindsight');
+  });
+  const ran: string[] = [];
+  t.mock.method(piAdapter, 'execute', async (ctx: ExecuteContext) => {
+    ran.push(`${ctx.target.id}:${ctx.input.localOnly === true}`);
+    return { output: 'Local answer.' };
+  });
+  const flow = await f.settled((await f.workspace.send(f.conversation.id, { ...picked, mode: 'auto' })).workflow.id);
+  assert.equal(flow.status, 'completed', flow.error ?? flow.status);
+  assert.deepEqual(ran, ['local:true']);
+  assert.deepEqual(f.cloudCalls, []);
+  assert.equal(flow.localTurn, 'local');
+  const notes = flow.runIds.flatMap((id) =>
+    (f.controller.store.run(id)?.events ?? []).filter((event) => event.data?.localTurn),
+  );
+  assert.equal(notes.length, 1);
+  assert.match(notes[0]!.text ?? '', /这一轮只用本机模型 oMLX：不联网搜索/);
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  assert.deepEqual(outside, []);
+});
+
+test('a failure on the local card ends the turn with its reason instead of moving it to a cloud card', async (t) => {
+  const f = await fixture(t);
+  f.controller.settings.routeGoal = 'save';
+  t.mock.method(piAdapter, 'execute', async () => {
+    throw runtimeError(new Error('synthetic'), { code: 'runtime-network-error' });
+  });
+  const flow = await f.settled((await f.workspace.send(f.conversation.id, picked)).workflow.id);
+  assert.notEqual(flow.status, 'completed');
+  assert.equal(flow.runIds.length, 1, 'no second run on another card');
+  assert.deepEqual(f.cloudCalls, []);
+});
+
+test('a refusal by the local model is not handed to a cloud vendor, though a pinned cloud card’s would be', async (t) => {
+  const f = await fixture(t);
+  t.mock.method(piAdapter, 'execute', async () => {
+    throw new Error('content_filter: synthetic refusal');
+  });
+  const flow = await f.settled((await f.workspace.send(f.conversation.id, picked)).workflow.id);
+  assert.notEqual(flow.status, 'completed');
+  assert.doesNotMatch(flow.error ?? '', /没有交给/, 'no relay was even attempted');
+  assert.ok(
+    !f.workspace.store.messages(f.conversation.id).some((message) => /接手/.test(message.content)),
+    'no hand-over notice',
+  );
+  assert.deepEqual(f.cloudCalls, []);
+});
+
+test('any run of a local turn that would start on a cloud card is refused before it starts', async (t) => {
+  const f = await fixture(t);
+  await assert.rejects(
+    f.controller.start({
+      prompt: 'Synthetic part.',
+      kind: 'routine',
+      projectPath: f.folder,
+      permissionMode: 'read-only',
+      runtimeId: 'cloud',
+      localOnly: true,
+    }),
+    /这一轮只用本机模型，没有交给 Cloud card。/,
+  );
+  assert.deepEqual(f.cloudCalls, []);
+});
+
+test('review of a local turn runs on the same local model, not a cloud reviewer', async (t) => {
+  const f = await fixture(t);
+  const ran: string[] = [];
+  t.mock.method(piAdapter, 'execute', async (ctx: ExecuteContext) => {
+    ran.push(ctx.target.id);
+    return {
+      output: /核验|独立核验/.test(ctx.input.prompt)
+        ? '结论：没有问题。\n\n```json\n{"verdict":"pass"}\n```'
+        : 'Answer.',
+    };
+  });
+  const root = (await f.workspace.send(f.conversation.id, { ...picked, review: true })).workflow;
+  await f.settled(root.id);
+  const deadline = Date.now() + 15_000;
+  let reviewer: Workflow | undefined;
+  while (Date.now() < deadline && !reviewer) {
+    await f.workspace.tickQueue();
+    reviewer = f.workspace.store
+      .conversationWorkflows(f.conversation.id)
+      .find((item) => item.delegation?.parentId === root.id && item.delegation.role === 'reviewer');
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  assert.ok(reviewer, 'a reviewer was started');
+  const done = await f.settled(reviewer.id);
+  assert.equal(done.input.runtimeId, 'local');
+  assert.match(done.input.content, /核验也由同一个本地模型完成/);
+  assert.ok(ran.filter((id) => id === 'local').length >= 2, `${done.status} ${done.error} ${ran.join()}`);
+  assert.deepEqual(f.cloudCalls, []);
+});
+
+test('the local model hands parts only to itself, and never gets tools that start other models', async (t) => {
+  const f = await fixture(t);
+  // Lanes, messages and schedules are listed wherever conversation automation runs (the desktop app).
+  (f.workspace as unknown as { conversationAutomation: object }).conversationAutomation = {};
+  // Search is set up on this computer; the turn still gets none, since it goes through a cloud API.
+  t.mock.method(f.controller.webSearch, 'available', () => true);
+  const results: { named?: any; automatic?: any; lane?: any; tools?: string[] } = {};
+  let calls = 0;
+  t.mock.method(piAdapter, 'execute', async (ctx: ExecuteContext) => {
+    if (calls++ > 0) return { output: `Part done on ${ctx.target.id}.` };
+    results.tools = ((await f.tool(ctx, 'tools/list')).tools as { name: string }[]).map((tool) => tool.name);
+    results.named = await f.tool(ctx, 'tools/call', {
+      name: 'delegate',
+      arguments: { agent: 'Cloud card', task: 'Check the README.' },
+    });
+    results.automatic = await f.tool(ctx, 'tools/call', { name: 'delegate', arguments: { task: 'Check the README.' } });
+    results.lane = await f.tool(ctx, 'tools/call', { name: 'create_lane', arguments: { title: 'x', task: 'y' } });
+    return { output: 'Lead done.' };
+  });
+  const flow = await f.settled((await f.workspace.send(f.conversation.id, picked)).workflow.id);
+  assert.equal(flow.status, 'completed', flow.error ?? flow.status);
+  assert.ok(results.tools?.includes('delegate'), results.tools?.join() ?? '');
+  for (const name of [
+    'web_search',
+    'web_fetch',
+    'run_judge',
+    'create_lane',
+    'send_conversation_message',
+    'schedule_work',
+  ])
+    assert.ok(!results.tools?.includes(name), name);
+  assert.equal(results.named.isError, true);
+  assert.match(JSON.stringify(results.named), /这一轮只用本机模型，不能交给“Cloud card”/);
+  assert.notEqual(results.automatic.isError, true, JSON.stringify(results.automatic));
+  assert.equal(results.lane.isError, true);
+  assert.match(JSON.stringify(results.lane), /这一轮只用本机模型，不能用 create_lane/);
+  const parts = f.workspace.store
+    .conversationWorkflows(f.conversation.id)
+    .filter((item) => item.delegation?.parentId === flow.id);
+  assert.ok(parts.length >= 1);
+  for (const part of parts) assert.equal(part.input.runtimeId, 'local');
+  assert.deepEqual(f.cloudCalls, []);
+});
+
+test('a side chat opened after a local turn stays on that card; one put on a cloud card leaves the local turn out', async (t) => {
+  const f = await fixture(t);
+  t.mock.method(piAdapter, 'execute', async () => ({ output: 'LOCAL_ONLY_SYNTHETIC answer.' }));
+  await f.settled((await f.workspace.send(f.conversation.id, picked)).workflow.id);
+  const actions = new ConversationActions(f.workspace);
+  const unpicked = actions.sideChat(f.conversation.id, {
+    requestId: 'side-a',
+    selection: { executionPolicy: 'cli-first' },
+  });
+  assert.equal(unpicked.sideChat?.selection.runtimeId, 'local');
+  assert.match(unpicked.sideChat?.context ?? '', /LOCAL_ONLY_SYNTHETIC/);
+  const elsewhere = actions.sideChat(f.conversation.id, {
+    requestId: 'side-b',
+    selection: { runtimeId: 'cloud', executionPolicy: 'cli-first' },
+  });
+  assert.equal(elsewhere.sideChat?.selection.runtimeId, 'cloud');
+  assert.doesNotMatch(elsewhere.sideChat?.context ?? '', /LOCAL_ONLY_SYNTHETIC|Summarise the README/);
+});
+
+test('pinned messages of a local turn get no summary from the helper chat', async (t) => {
+  const f = await fixture(t);
+  t.mock.method(piAdapter, 'execute', async () => ({ output: 'Local answer.' }));
+  const flow = await f.settled((await f.workspace.send(f.conversation.id, picked)).workflow.id);
+  const reply = f.workspace.store.get<ConversationMessage>('message', flow.finalMessageId!)!;
+  const conversation = f.workspace.requireConversation(f.conversation.id);
+  conversation.pinnedMessages = [{ messageId: reply.id, pinnedAt: new Date().toISOString() }];
+  f.workspace.store.save('conversation', conversation.id, conversation.projectId, conversation);
+  const candidates = (f.workspace as unknown as { pinSummaryCandidates(): { messageId: string }[] })
+    .pinSummaryCandidates()
+    .map((item) => item.messageId);
+  assert.deepEqual(candidates, []);
+});
+
+test('memory distillation leaves a local turn out', async (t) => {
+  const f = await fixture(t);
+  t.mock.method(piAdapter, 'execute', async () => ({ output: 'Local answer.' }));
+  await f.settled((await f.workspace.send(f.conversation.id, picked)).workflow.id);
+  const text = distillationInput(f.workspace.store.get<typeof f.project>('project', f.project.id)!, {
+    store: f.workspace.store,
+    run: (id) => f.controller.store.run(id),
+  });
+  assert.doesNotMatch(text, /Summarise the README/);
+});
+
+test('Hybrid and group chats are not local turns: they choose their models themselves', async (t) => {
+  const f = await fixture(t);
+  const flow = (await f.workspace.send(f.conversation.id, picked)).workflow;
+  assert.equal(f.workspace.localTurn(flow)?.id, 'local');
+  assert.equal(f.workspace.localTurn({ ...flow, input: { ...flow.input, workMode: 'hybrid' } }), undefined);
+  assert.equal(
+    f.workspace.localTurn({ ...flow, input: { ...flow.input, group: { members: [], audience: [] } } }),
+    undefined,
+  );
+  assert.equal(
+    f.workspace.localTurn({ ...flow, input: { ...flow.input, runtimeId: 'cloud' } }),
+    undefined,
+    'a cloud pick is not local',
+  );
+  f.workspace.cancel(flow.id);
+});
+
+test('a message on a local card that asks for a search or an outside agent is refused with the reason', () => {
+  const isLocal = (id: string | undefined) => id === 'local';
+  const base = { allowExecutorFallback: false, runtimeId: 'local' };
+  const context = { searchRequested: false, localCard: isLocal };
+  assert.equal(localTurnRefusal(base, context), undefined);
+  assert.match(localTurnRefusal(base, { ...context, searchRequested: true })!, /不能联网搜索/);
+  for (const extra of [
+    { externalAgentId: 'chatgpt' },
+    { deviceId: 'box' },
+    {
+      participants: [
+        { kind: 'executor' as const, id: 'cloud' },
+        { kind: 'executor' as const, id: 'local' },
+      ],
+    },
+    {
+      participants: [
+        { kind: 'device' as const, id: 'box' },
+        { kind: 'role' as const, id: 'r' },
+      ],
+    },
+  ])
+    assert.match(localTurnRefusal(base, { ...context, ...extra })!, /这一轮只用本机模型/);
+  assert.equal(
+    localTurnRefusal(base, {
+      ...context,
+      participants: [
+        { kind: 'executor', id: 'local' },
+        { kind: 'role', id: 'r' },
+      ],
+    }),
+    undefined,
+  );
+  assert.match(localTurnRefusal({ ...base, freeChain: true }, context)!, /免费接力/);
+  // Not a local pick: an automatic message, a cloud pick, a group or a Hybrid chat.
+  assert.equal(
+    localTurnRefusal({ ...base, allowExecutorFallback: true }, { ...context, searchRequested: true }),
+    undefined,
+  );
+  assert.equal(localTurnRefusal({ ...base, runtimeId: 'cloud' }, { ...context, searchRequested: true }), undefined);
+  assert.equal(localTurnRefusal(base, { ...context, workMode: 'group', searchRequested: true }), undefined);
+  assert.equal(localTurnRefusal(base, { ...context, workMode: 'hybrid', searchRequested: true }), undefined);
+});

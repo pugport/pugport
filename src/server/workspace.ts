@@ -117,6 +117,7 @@ import type {
   LocalMemorySettings,
   PinnedMessageFollowUpStatus,
   PinnedMessageSummary,
+  RuntimeTarget,
 } from '../shared/types.ts';
 import { delegationHeading, delegationRoleLabels, providerNames } from '../shared/delegation.ts';
 import { Controller, removedMagpieMessage } from './controller.ts';
@@ -648,6 +649,38 @@ export class Workspace {
     this.layaWrites.add(handled);
   }
 
+  /**
+   * The local model card that owns this turn: the owner picked it in the composer for this task, or for the task that
+   * handed this part out. Hybrid and group chats choose their models themselves.
+   */
+  localTurn(workflow: Workflow): RuntimeTarget | undefined {
+    let root = workflow;
+    for (let depth = 0; root.delegation?.parentId && depth < 32; depth++) {
+      const parent =
+        this.active.get(root.delegation.parentId)?.workflow ??
+        this.store.get<Workflow>('workflow', root.delegation.parentId);
+      if (!parent) break;
+      root = parent;
+    }
+    if (root.input.hybridRoute || root.input.workMode === 'hybrid' || root.input.group) return;
+    return userPicked(root) ? this.controller.localCard(root.input.runtimeId) : undefined;
+  }
+  /** The local model card a message's turn stayed on; an empty string when that card is gone. */
+  messageLocalCard(message: Pick<ConversationMessage, 'id' | 'workflowId'>): string | undefined {
+    const id =
+      message.workflowId ??
+      (this.store.db
+        .prepare(
+          "SELECT id FROM workspace_records WHERE kind='workflow' AND json_extract(value,'$.userMessageId')=? LIMIT 1",
+        )
+        .get(message.id)?.id as string | undefined);
+    const workflow = id ? this.store.get<Workflow>('workflow', id) : undefined;
+    const card = workflow && (this.localTurn(workflow)?.id ?? workflow.localTurn);
+    return card === undefined ? undefined : (this.controller.localCard(card)?.id ?? '');
+  }
+  private messageOnLocalTurn(message: Pick<ConversationMessage, 'id' | 'workflowId'>): boolean {
+    return this.messageLocalCard(message) !== undefined;
+  }
   private notRecorded(conversation: Conversation | undefined, project: Project | undefined): boolean {
     const currentProject = project && (this.store.get<Project>('project', project.id) ?? project);
     return !!(
@@ -673,6 +706,8 @@ export class Workspace {
       // A Hybrid chat's words stay with its own two models: nothing is kept for router training.
       workflow.input.workMode === 'hybrid' ||
       conversation?.workMode === 'hybrid' ||
+      // A turn on a local model stays on this computer: nothing of it goes to the training upload either.
+      this.localTurn(workflow) ||
       message.role !== 'user'
     )
       return;
@@ -775,12 +810,14 @@ export class Workspace {
           ? skippedLaya('incognito')
           : workflow.input.workMode === 'hybrid'
             ? skippedLaya('hybrid')
-            : withLayaSourceBudget(
-                (await optionalInference(inferenceSignal, () =>
-                  this.controller.laya.predict(state, { signal: inferenceSignal }),
-                )) ?? skippedLaya(inferenceSignal.aborted ? 'timeout' : 'unavailable'),
-                message,
-              );
+            : this.localTurn(workflow)
+              ? skippedLaya('local_model')
+              : withLayaSourceBudget(
+                  (await optionalInference(inferenceSignal, () =>
+                    this.controller.laya.predict(state, { signal: inferenceSignal }),
+                  )) ?? skippedLaya(inferenceSignal.aborted ? 'timeout' : 'unavailable'),
+                  message,
+                );
     this.assertRunning(signal);
     const own = workflow.ownSelection ?? workflow.input;
     const policy = layaPolicy(
@@ -1149,6 +1186,8 @@ export class Workspace {
         const message = this.store.get<ConversationMessage>('message', pin.messageId);
         if (!message || message.id !== pin.messageId || message.conversationId !== conversation.id) continue;
         if (!message.content.trim()) continue;
+        // Summaries come from a helper chat on automatic routing; a turn kept on a local model keeps its own text.
+        if (this.messageOnLocalTurn(message)) continue;
         const question =
           message.role === 'assistant'
             ? this.store
@@ -2818,7 +2857,8 @@ ${report.text}`,
             .then(() => {
               if (this.closing) return;
               const final = this.store.get<Workflow>('workflow', workflow.id);
-              if (final) this.hindsightMemory.enqueue(final);
+              // Hindsight writes through an API card: a turn on a local model is not sent there.
+              if (final && !this.localTurn(final)) this.hindsightMemory.enqueue(final);
               return this.hindsightMemory.check();
             })
             .catch(() => {});
@@ -3984,6 +4024,8 @@ ${report.text}`,
     // Cross-review: a reviewer runs on a different provider than the one that produced the parent result,
     // chosen by the normal router among ready alternatives. Falls back to the same provider only if none is ready.
     const reviewed = role === 'reviewer' ? this.resultProvider(parent) : undefined;
+    // A turn on a local model keeps its parts there too: a reviewer reads with the same local model.
+    const local = this.localTurn(parent);
     const inherited = this.routingContext(parent, this.requireProject(parent.projectId));
     const contentRule = matchRule(inherited.routingRules?.rules ?? [], inherited.category);
     // Other platforms refuse adult fiction, so its reviewer stays on Grok rather than crossing platforms. In a
@@ -3994,10 +4036,12 @@ ${report.text}`,
     const adultProvider =
       rule?.target.provider ?? this.controller.targets.find((target) => target.id === rule?.target.runtimeId)?.provider;
     const adult =
+      !local &&
       !contentRule &&
       reviewed !== undefined &&
       (matureContent(parent.input.intentText ?? parent.input.content) || adultProvider === reviewed);
     const alternative =
+      !local &&
       reviewed !== undefined &&
       !adult &&
       this.controller.snapshots.some((snapshot) => {
@@ -4057,15 +4101,17 @@ ${report.text}`,
             effort: undefined,
             excludeProviders: undefined,
           };
-    const reviewNote = options.review
-      ? '\n\n请独立核验，不要默认父任务的结论正确。核验平台和推理强度由宿主选择。'
-      : adult
-        ? `\n\n你是审查者：内容含成人情节，只交给 ${providerNames[adultProvider ?? 'grok']} 审核。请独立核验，不要默认它是对的。`
-        : crossCheck
-          ? alternative
-            ? `\n\n你是交叉审查者：父任务由 ${providerNames[crossCheck.of]} 完成，请独立核验，不要默认它是对的。`
-            : `\n\n（没有其他可用执行器，本次审查仍由 ${providerNames[crossCheck.of]} 完成。）`
-          : '';
+    const reviewNote = local
+      ? '\n\n请独立核验，不要默认父任务的结论正确。这一轮只用本机模型，核验也由同一个本地模型完成。'
+      : options.review
+        ? '\n\n请独立核验，不要默认父任务的结论正确。核验平台和推理强度由宿主选择。'
+        : adult
+          ? `\n\n你是审查者：内容含成人情节，只交给 ${providerNames[adultProvider ?? 'grok']} 审核。请独立核验，不要默认它是对的。`
+          : crossCheck
+            ? alternative
+              ? `\n\n你是交叉审查者：父任务由 ${providerNames[crossCheck.of]} 完成，请独立核验，不要默认它是对的。`
+              : `\n\n（没有其他可用执行器，本次审查仍由 ${providerNames[crossCheck.of]} 完成。）`
+            : '';
     const input: MessageInput = {
       ...parent.input,
       ...routing,
@@ -4119,6 +4165,17 @@ ${(report || '尚无最终结果，请先检查实际项目状态。').slice(-12
       input.deviceId = undefined;
       input.participants = undefined;
     }
+    if (local)
+      Object.assign(input, {
+        runtimeId: local.id,
+        provider: undefined,
+        model: parent.input.model,
+        effort: undefined,
+        excludeProviders: undefined,
+        executionPolicy: parent.input.executionPolicy,
+        automaticExecutorSelection: false,
+        allowExecutorFallback: false,
+      });
     const result = await this.send(parent.conversationId, { ...input, review: undefined }, undefined, {
       parentId,
       role,
@@ -4346,8 +4403,19 @@ ${(report || '尚无最终结果，请先检查实际项目状态。').slice(-12
       writingRequest(task),
     );
     const inherited = this.routingContext(parent, this.requireProject(parent.projectId));
+    // A turn the owner gave a local model hands its parts to that model only.
+    const local = this.localTurn(parent);
+    if (local) {
+      const named = agent.deviceId || agent.externalAgentId || agent.runtimeId || agent.provider;
+      if (named && agent.runtimeId !== local.id && !(!agent.runtimeId && agent.provider === local.provider))
+        throw Error(
+          `这一轮只用本机模型，不能交给“${agent.label}”。不指定执行器时，子任务交给同一个本地模型“${local.label}”。`,
+        );
+      agent = { ...agent, runtimeId: local.id, provider: local.provider, label: local.label };
+    }
     // An executor the user called, or put in the group, is the user's choice; routing does not swap it.
     const userPinned =
+      !!local ||
       parent.input.participants?.some(
         (participant) => participant.kind === 'executor' && participant.id === agent.runtimeId,
       ) === true ||
@@ -4446,7 +4514,7 @@ ${(report || '尚无最终结果，请先检查实际项目状态。').slice(-12
       // A child has its own model/effort. The caller's effort replaces its rule's
       // as a target for automatic selection (nearest supported level), never as a
       // pin; a strict redirection drops it and uses the target rule's effort.
-      model: outside ? undefined : routed.model,
+      model: outside ? undefined : local ? parent.input.model : routed.model,
       effort: outside
         ? undefined
         : routed.redirected
@@ -6793,7 +6861,9 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
           (mode === 'cloud' || mode === 'jev') &&
           this.notRecorded(conversation, this.store.get<Project>('project', conversation.projectId))
             ? Promise.resolve(skippedLaya('not_recorded'))
-            : this.controller.laya.predict(state, { signal: this.scopeAbort.signal });
+            : this.localTurn(workflow)
+              ? Promise.resolve(skippedLaya('local_model'))
+              : this.controller.laya.predict(state, { signal: this.scopeAbort.signal });
         this.trackLaya(
           prediction.then((rawInference) => {
             const inference = withLayaSourceBudget(rawInference, message);
@@ -8662,7 +8732,9 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
         await this.handoff.prepare(workflow, result, next.projectPath, signal);
       }
       const scopedRelayInput = { ...relayInput, workflowId: workflow.id, stepId: step?.id };
+      // A turn on a local model never moves to another card, whatever went wrong: it fails here, visibly.
       const relayAllowed =
+        !this.localTurn(workflow) &&
         this.mainAttemptCount(workflow) < 8 &&
         this.continuationUnclaimed(workflow) &&
         !((next.freeRelayCount ?? 0) >= 2 && !next.freeChain);
@@ -9291,11 +9363,17 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
             : '';
         const suffix = [mailbox, handover].filter(Boolean).join('\n\n');
         const dispatched = suffix ? withContinuationSuffix(input, `\n\n${suffix}`) : input;
+        const local = this.localTurn(workflow);
+        if (local && workflow.localTurn !== local.id) {
+          workflow.localTurn = local.id;
+          this.store.save('workflow', workflow.id, workflow.conversationId, workflow);
+        }
         const startInput = {
           ...dispatched,
           workflowId: workflow.id,
           stepId: step?.id,
           bypassMachineLoad,
+          ...(local ? { localOnly: true } : {}),
         };
         run = await this.controller.start(
           startInput,
@@ -9316,6 +9394,13 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
               this.publish(workflow);
             }
             if (mailbox) this.swarmMailboxPrompt(workflow.id, created.id);
+            if (local && !workflow.delegation && workflow.runIds.length === 0)
+              this.controller.recordRunEvent(created.id, {
+                at: this.now(),
+                type: 'status',
+                text: `这一轮只用本机模型 ${local.label}：不联网搜索，复核和子任务也在本机完成；线上路由、记忆整理和其他执行器都不会用到。`,
+                data: { source: 'pugport', localTurn: true },
+              });
             if (toolEvidence?.runs.length)
               this.controller.recordRunEvent(created.id, {
                 at: this.now(),
@@ -9683,8 +9768,9 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
         .map((id) => this.controller.run(id))
         .find((run) => run?.stepId && !run.visualAssistant);
     const provider = answer && this.controller.targets.find((target) => target.id === answer.route.runtimeId)?.provider;
+    // A reviewer of a turn kept on a local model reads with that model: no other provider is sought.
     const verifierOf =
-      answer && provider
+      answer && provider && !this.localTurn(workflow)
         ? { provider, runtimeId: answer.route.runtimeId, model: answer.route.model, effort: answer.route.effort }
         : undefined;
     if (workflow.delegation?.review?.factCheck) {
@@ -9893,7 +9979,7 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
         : undefined;
     const { routingRules, category } = this.routingContext(workflow, project, attachments, fiction);
     const verifierCandidates =
-      workflow.delegation?.role === 'reviewer'
+      workflow.delegation?.role === 'reviewer' && !this.localTurn(workflow)
         ? reviewerCandidates(this.store.get<Workflow>('workflow', workflow.delegation.parentId))
         : undefined;
     const plainChat = this.plainChat(workflow) && !attachments.length;

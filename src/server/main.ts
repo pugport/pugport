@@ -111,6 +111,7 @@ import {
 import { MAX_QUOTES } from '../shared/quotes.ts';
 import { messageQuoteSchema, canonicalQuote } from './message-quotes.ts';
 import { ConversationActions } from './conversation-actions.ts';
+import { localTurnRefusal } from './local-turn.ts';
 import { taskScheduleSchema } from './scheduling-input.ts';
 import { isOwnedProcess, shutdownOwnedProcesses } from './adapters/process.ts';
 import { closeNativeDiscoveryThread, useNativeDiscoveryThread } from './native-discovery-client.ts';
@@ -1383,6 +1384,9 @@ app.post('/api/approvals/:id', (req, res) => {
 });
 app.patch('/api/settings', (req, res) => {
   const provider = z.enum(providerIds);
+  const localModelChoice = z
+    .object({ runtimeId: z.string().min(1).max(200), model: z.string().min(1).max(400) })
+    .strict();
   const patch = z
     .object({
       ...sandboxSettingsSchema.shape,
@@ -1421,6 +1425,11 @@ app.patch('/api/settings', (req, res) => {
       autoUseResetCards: z.boolean().optional(),
       localServerAutoStart: z.boolean().optional(),
       localServerIdleStopMinutes: z.number().int().min(0).max(1440).optional(),
+      localModelsShown: z.array(localModelChoice).max(200).optional(),
+      defaultLocalModel: localModelChoice
+        .nullable()
+        .transform((choice) => choice ?? undefined)
+        .optional(),
       updateCheck: z.boolean().optional(),
       memoryDistillation: z.object({ enabled: z.boolean(), executors: z.array(z.string()).optional() }).optional(),
       hindsight: hindsightSettingsSchema.optional(),
@@ -1979,6 +1988,16 @@ async function routeTypedMessage(
   if (parsed.quotes) parsed.quotes = parsed.quotes.map(canonicalQuote);
   // Provenance comes only from the internal external-task dispatcher, never from the public message body.
   const input: MessageInput = { ...parsed, ...(permissionOrigin ? { permissionOrigin } : {}) };
+  // A message the owner gave a local model card stays on this computer: what in it would leave is refused here.
+  const localRefusal = localTurnRefusal(input, {
+    workMode: workspace.requireConversation(conversationId).workMode,
+    searchRequested: incomingUserMessage && !!(webSearchCommand(input.content) || explicitSearchQuery(input.content)),
+    externalAgentId,
+    deviceId,
+    participants,
+    localCard: (id) => controller.localCard(id),
+  });
+  if (localRefusal) throw new Error(localRefusal);
   if (
     incomingUserMessage &&
     !permissionOrigin &&

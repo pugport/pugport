@@ -1,5 +1,9 @@
 import { localServerIdleStopDefault, type LocalServerView } from '../shared/api-providers';
-import type { Settings } from '../shared/types';
+import { localModelValue, readLocalModelValue, sameLocalModel } from '../shared/local-models';
+import type { AppState, LocalModelChoice, Settings } from '../shared/types';
+import { shownName, withNames } from './i18n';
+import type { Api, Notice } from './Workspace';
+import { saveSettings } from './settings-permissions';
 
 export function LocalServerNote({ view, down }: { view: LocalServerView; down: boolean }) {
   if (view.starting) return <small role="status">{view.starting}</small>;
@@ -48,7 +52,7 @@ export function LocalServerSettings({
   return (
     <section className="panel settings-section">
       <div className="section-title">
-        <h2>本机模型</h2>
+        <h2>本地模型服务</h2>
       </div>
       <label className="setting-row">
         <span className="setting-label">
@@ -83,6 +87,132 @@ export function LocalServerSettings({
         </select>
       </label>
       <p className="quiet-text">只停止 PugPort 自己启动的服务，你自己启动的不会停。大模型常驻会占用几十 GB 内存。</p>
+    </section>
+  );
+}
+
+/** The settings route reads null as "no default"; undefined would not be sent at all. */
+const clearDefault = { defaultLocalModel: null } as unknown as Partial<Settings>;
+
+/**
+ * Settings › Local models: the local model cards this computer found (oMLX, Ollama, LM Studio), their models, which
+ * of them the composer lists under Local models, and the one listed first.
+ */
+export function LocalModelSettings({
+  state,
+  api,
+  reload,
+  notify,
+}: {
+  state: Pick<AppState, 'apiProviders' | 'runtimes' | 'settings'> & {
+    app?: Pick<AppState['app'], 'localModelSources'>;
+  };
+  api: Api;
+  reload: () => Promise<void>;
+  notify: (notice: Notice) => void;
+}) {
+  const cards = (state.apiProviders ?? []).filter((provider) => provider.local);
+  const shown = state.settings.localModelsShown ?? [];
+  const chosen = state.settings.defaultLocalModel;
+  const modelLabel = ({ runtimeId, model }: LocalModelChoice) =>
+    state.runtimes.find((runtime) => runtime.id === runtimeId)?.models.find((item) => item.id === model)?.label ??
+    model;
+  const cardLabel = (id: string) => shownName(cards.find((card) => card.targetId === id)?.label ?? id);
+  async function save(work: () => Promise<unknown>) {
+    try {
+      await work();
+      await reload();
+    } catch (error) {
+      notify({ tone: 'error', message: error instanceof Error ? error.message : String(error) });
+    }
+  }
+  const show = (choice: LocalModelChoice, on: boolean) =>
+    save(async () => {
+      const card = cards.find((item) => item.targetId === choice.runtimeId);
+      // A card found by itself starts off; showing one of its models turns it on, or the composer could not list it.
+      if (on && card && !card.enabled)
+        await api(`/api/targets/${encodeURIComponent(card.targetId)}`, { enabled: true }, 'PATCH');
+      await saveSettings(api, state.settings, {
+        localModelsShown: on
+          ? [...shown.filter((item) => !sameLocalModel(item, choice)), choice]
+          : shown.filter((item) => !sameLocalModel(item, choice)),
+        ...(!on && sameLocalModel(chosen, choice) ? clearDefault : {}),
+      });
+    });
+  return (
+    <section className="panel settings-section local-model-settings" data-settings-item="local-models">
+      <div className="section-title">
+        <h2>本地模型</h2>
+      </div>
+      <p className="quiet-text">
+        打开的模型会出现在对话框的执行器列表里，单独成一组“本地模型”。只选本地模型时，整轮都在本机完成：不会用到线上模型，也不联网搜索。
+      </p>
+      {!cards.length && (
+        <p className="quiet-text" role="status">
+          {state.app?.localModelSources
+            ? '还没发现本地模型服务。装好并打开 oMLX、Ollama 或 LM Studio 后，PugPort 会自动发现。'
+            : '还没发现本地模型服务。装好并打开 Ollama 或 LM Studio 后，PugPort 会自动发现。'}
+        </p>
+      )}
+      {cards.map((card) => {
+        const runtime = state.runtimes.find((item) => item.id === card.targetId);
+        const models = runtime?.models ?? [];
+        return (
+          <div className="local-model-card" key={card.targetId} data-local-card={card.targetId}>
+            <div className="setting-row">
+              <span className="setting-label">
+                <strong translate="no">{shownName(card.label)}</strong>
+                <small>{models.length ? `${models.length} 个模型` : '没有在运行，暂时列不出它的模型'}</small>
+                {card.localServer && <LocalServerNote view={card.localServer} down={runtime?.installed === false} />}
+              </span>
+            </div>
+            {models.map((model) => {
+              const choice = { runtimeId: card.targetId, model: model.id };
+              return (
+                <label className="setting-row local-model-row" key={model.id}>
+                  <span className="setting-label" translate="no">
+                    {model.label}
+                  </span>
+                  <span className="switch">
+                    <input
+                      type="checkbox"
+                      data-names
+                      data-local-model={localModelValue(choice)}
+                      aria-label={withNames('在对话框里列出 {0}', [model.label])}
+                      checked={shown.some((item) => sameLocalModel(item, choice))}
+                      onChange={(event) => void show(choice, event.target.checked)}
+                    />
+                    <span />
+                  </span>
+                </label>
+              );
+            })}
+          </div>
+        );
+      })}
+      {shown.length > 0 && (
+        <label className="field">
+          <span>默认本地模型</span>
+          <select
+            aria-label="默认本地模型"
+            value={chosen && shown.some((item) => sameLocalModel(item, chosen)) ? localModelValue(chosen) : ''}
+            onChange={(event) =>
+              void save(() => {
+                const picked = readLocalModelValue(event.target.value);
+                return saveSettings(api, state.settings, picked ? { defaultLocalModel: picked } : clearDefault);
+              })
+            }
+          >
+            <option value="">列表里的第一个</option>
+            {shown.map((choice) => (
+              <option key={localModelValue(choice)} value={localModelValue(choice)} translate="no">
+                {`${cardLabel(choice.runtimeId)} · ${modelLabel(choice)}`}
+              </option>
+            ))}
+          </select>
+          <small>对话框里排在本地模型一组的最前面；pugport --local 也用它。</small>
+        </label>
+      )}
     </section>
   );
 }

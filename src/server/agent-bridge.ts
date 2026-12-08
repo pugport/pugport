@@ -226,6 +226,8 @@ type Caller = {
   /** New grants discover external tools without sending their whole catalog to the model. */
   reportTaskOutcome?: boolean;
   deferredTools?: boolean;
+  /** The turn stays on a local model: no tool here may hand work to another model or a cloud service. */
+  localOnly?: boolean;
   webSearch?: boolean;
   webSearchSignal?: AbortSignal;
   signal: AbortSignal;
@@ -1136,6 +1138,15 @@ export const agentBridgeToolNames = [
   ...modsAuthorTools,
 ].map((tool) => tool.name);
 const judgeNames = ['run_judge', 'judge_result', 'cancel_judge'];
+/** Tools that start work on other models: a judge CLI, or new tasks routed automatically. */
+const offLocalTurn = [
+  ...judgeNames,
+  'answer_lane_question',
+  'create_lane',
+  'send_conversation_message',
+  'schedule_work',
+  'watch_pull_request',
+];
 const judgeTools = [
   {
     name: 'run_judge',
@@ -1888,7 +1899,8 @@ export class AgentBridge {
             !workflow?.deletedAt &&
             (!workflow?.archivedAt || workflow.archivedBy === 'auto') &&
             !workflow?.stopped &&
-            workflow?.status !== 'cancelled'
+            workflow?.status !== 'cancelled' &&
+            !caller.localOnly
               ? judgeTools
               : []),
             ...(caller.write &&
@@ -1899,14 +1911,15 @@ export class AgentBridge {
             ...(this.workspace.conversationAutomation
               ? conversationWorkTools.filter(
                   (tool) =>
-                    !isExternalPermissionOrigin(workflow?.input.permissionOrigin) ||
-                    ![
-                      'create_lane',
-                      'schedule_work',
-                      'watch_pull_request',
-                      'pause_scheduled_work',
-                      'answer_lane_question',
-                    ].includes(tool.name),
+                    !(caller.localOnly && offLocalTurn.includes(tool.name)) &&
+                    (!isExternalPermissionOrigin(workflow?.input.permissionOrigin) ||
+                      ![
+                        'create_lane',
+                        'schedule_work',
+                        'watch_pull_request',
+                        'pause_scheduled_work',
+                        'answer_lane_question',
+                      ].includes(tool.name)),
                 )
               : []),
             ...(caller.delegate ? delegateTools : []),
@@ -2089,6 +2102,10 @@ export class AgentBridge {
         let releaseMutation: (() => void) | undefined;
         try {
           signal?.throwIfAborted();
+          if (caller.localOnly && offLocalTurn.includes(requestedName))
+            throw new Error(
+              `这一轮只用本机模型，不能用 ${requestedName}：它会把任务交给别的模型。需要的话，用 delegate 交给同一个本地模型。`,
+            );
           if (!this.hybridAllows(caller, requestedName))
             throw new Error(
               caller.run.hybrid?.role === 'cloud'
