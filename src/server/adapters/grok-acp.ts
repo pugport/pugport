@@ -206,7 +206,11 @@ export function grokAcpUsage(value: unknown): ObjectValue | undefined {
 }
 
 type Dependencies = { spawn: typeof spawnTarget; terminate: typeof terminateProcess; timeoutMs?: number };
-export async function grokAcpHandshake(target: RuntimeTarget, deps: Dependencies, timeoutMs: number): Promise<boolean> {
+export async function grokAcpHandshake(
+  target: RuntimeTarget,
+  deps: Dependencies,
+  timeoutMs: number,
+): Promise<{ steer: boolean; image: boolean }> {
   const child = await deps.spawn(
     target,
     ['--permission-mode', 'dontAsk', '--disable-web-search', '--deny', '*', 'agent', '--no-leader', 'stdio'],
@@ -214,10 +218,11 @@ export async function grokAcpHandshake(target: RuntimeTarget, deps: Dependencies
   );
   const startup = new StartupTail();
   try {
-    return await new Promise<boolean>((resolve, reject) => {
+    return await new Promise<{ steer: boolean; image: boolean }>((resolve, reject) => {
       let pending = '',
         finished = false,
-        unsupported = false;
+        unsupported = false,
+        image = false;
       const received = new Set<number>();
       const finish = (error?: Error) => {
         if (finished) return;
@@ -226,7 +231,7 @@ export async function grokAcpHandshake(target: RuntimeTarget, deps: Dependencies
         if (error) reject(error);
         else {
           startup.done();
-          resolve(!unsupported);
+          resolve({ steer: !unsupported, image });
         }
       };
       const timer = setTimeout(() => finish(new Error('runtime-timeout')), timeoutMs);
@@ -254,6 +259,7 @@ export async function grokAcpHandshake(target: RuntimeTarget, deps: Dependencies
               }),
             );
           if (code === -32601) unsupported = true;
+          if (packet.id === 1) image = grokAcpImageSupport(object(packet.result));
           received.add(packet.id);
           if (received.size === 2) finish();
         }

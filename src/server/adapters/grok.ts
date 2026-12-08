@@ -211,7 +211,13 @@ export function createGrokAdapter(overrides: Partial<Dependencies> = {}): Adapte
         ]);
         snapshot.installed = true;
         snapshot.version = /\b\d+\.\d+\.\d+(?:[-+][a-zA-Z0-9.-]+)?\b/.exec(version.stdout)?.[0];
-        snapshot.capabilities.imageInput = grokKnownImageVersion(snapshot.version);
+        // What this version's own handshake reported; the exact-version exception only covers a CLI not yet probed.
+        snapshot.capabilities.imageInput =
+          !!snapshot.version &&
+          snapshot.version === options?.grokHandshake?.lastPassedVersion &&
+          typeof options?.grokHandshake?.lastPassedImage === 'boolean'
+            ? options.grokHandshake.lastPassedImage
+            : grokKnownImageVersion(snapshot.version);
         // 1.0.44's stdio extension was metadata-probed locally; each execution
         // verifies the method before creating a session or sending a model prompt.
         const versionParts = snapshot.version?.split('.').map(Number);
@@ -250,7 +256,8 @@ export function createGrokAdapter(overrides: Partial<Dependencies> = {}): Adapte
           try {
             const supported = await grokAcpHandshake(target, deps, deps.handshakeTimeoutMs ?? 20_000);
             snapshot.grokHandshakeAttempt.passed = true;
-            if (!supported) snapshot.capabilities.steer = false;
+            if (!supported.steer) snapshot.capabilities.steer = false;
+            snapshot.capabilities.imageInput = supported.image || grokKnownImageVersion(snapshot.version);
           } catch (error) {
             if (!(error instanceof Error) || error.message !== 'runtime-timeout') throw error;
           }

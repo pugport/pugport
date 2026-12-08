@@ -380,8 +380,11 @@ test('Grok discovery remembers the handshake and only retries a newer startup fa
     const snapshot = observed(target, f.now());
     snapshot.version = '1.0.67';
     snapshot.capabilities.steer = check.lastPassedSteer ?? false;
-    if (check.lastPassedVersion !== snapshot.version || check.afterStartupFailure)
+    snapshot.capabilities.imageInput = check.lastPassedImage ?? false;
+    if (check.lastPassedVersion !== snapshot.version || check.afterStartupFailure) {
       snapshot.grokHandshakeAttempt = { passed: true };
+      snapshot.capabilities.imageInput = true;
+    }
     return snapshot;
   });
   const discover = () => f.controller['discoverTarget'](target);
@@ -408,7 +411,9 @@ test('Grok discovery remembers the handshake and only retries a newer startup fa
   assert.equal(calls[2]?.afterStartupFailure, false);
   assert.equal(calls[2]?.lastPassedVersion, '1.0.67');
   assert.equal(calls[2]?.lastPassedSteer, false);
+  assert.equal(calls[2]?.lastPassedImage, true);
   assert.equal(third.capabilities.steer, false);
+  assert.equal(third.capabilities.imageInput, true);
 });
 
 test('controller prepares sandbox only for execute, passes it to the adapter, then reads learning results', async (t) => {
