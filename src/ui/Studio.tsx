@@ -126,6 +126,7 @@ import {
   type SettingsCategory,
 } from './settings-categories';
 import { DevicesCard } from './Devices';
+import { GcloudSettings } from './GcloudSettings';
 import { ChatFolders, FolderMoveDialog } from './ConversationFolders';
 import { ConnectAccounts, ExecutorsPage } from './Executors';
 import { hasUsableAccount } from '../shared/runtime-readiness';
@@ -2032,7 +2033,10 @@ export default function Studio() {
             onOpenAccounts={() => setConnecting(true)}
           />
         ) : settingsCategory === 'devices' ? (
-          <DevicesCard api={api} notify={notify} />
+          <>
+            <DevicesCard api={api} notify={notify} />
+            <GcloudSettings api={api} />
+          </>
         ) : (
           <SettingsPage category={settingsCategory} state={state} api={api} reload={reload} notify={notify} />
         )}

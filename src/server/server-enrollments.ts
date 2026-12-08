@@ -118,7 +118,9 @@ export class ServerEnrollments {
     const boxes = await this.instaboxSsh?.decorate(await this.instaboxSsh.monitor.fresh());
     const machineIds = new Set(boxes?.machines.map((box) => box.machineId));
     const candidates = view.servers
-      .filter((s) => s.ssh && !s.enrollmentDisabled && !machineIds.has(s.name))
+      // A Google Cloud VM is only watched: connecting goes through its alias, which may start it, and the tunnel
+      // would keep it from powering itself off when idle.
+      .filter((s) => s.ssh && !s.gcp && !s.enrollmentDisabled && !machineIds.has(s.name))
       .map((s) => ({ name: s.name, ssh: s.ssh!, machineId: undefined as string | undefined }));
     for (const box of boxes?.machines ?? []) {
       if (
@@ -228,6 +230,7 @@ export class ServerEnrollments {
   async start(name: string, machineId?: string, auto = false): Promise<ServerEnrollment> {
     this.required();
     const server = await this.server(name, machineId);
+    if ('gcp' in server && server.gcp) throw new Error('Google Cloud 云主机只做监控，不接入：接入会让它一直开机。');
     await this.instaboxSsh?.assertReachable(server.ssh);
     if (!auto) await this.optOut(server.name, false);
     const nameProblem = deviceNameProblem(server.ssh);

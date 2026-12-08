@@ -612,6 +612,12 @@ export type Settings = {
   maxQuotaAgeSeconds: number;
   /** Only automatic redemption; routing never reads this setting. Off unless explicitly enabled. */
   autoUseResetCards?: boolean;
+  /**
+   * This computer's gcloud for the remote server list's Google Cloud VMs: the program (absent = found on PATH or in
+   * the usual folders) and its credentials folder (CLOUDSDK_CONFIG; absent = gcloud's own default). Never synced,
+   * and changed only from the desktop window, because PugPort runs this program.
+   */
+  gcloud?: { path?: string; configDir?: string };
   /** macOS: start a local model card's server when the user picks the card and it does not answer (absent = on). */
   localServerAutoStart?: boolean;
   /** macOS: minutes a server PugPort started may sit unused before PugPort stops it; 0 keeps it (absent = 10). */
