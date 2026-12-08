@@ -14,7 +14,7 @@ import { PostgrestSyncRemote, type ServerStatusRow, type SyncRemote } from './ac
 import { APP_VERSION } from '../shared/identity.ts';
 import { secretsDirectory } from './api-providers.ts';
 import { SyncStore } from './account-sync-store.ts';
-import { SyncEngine } from './account-sync.ts';
+import { SyncEngine, type SyncProblems } from './account-sync.ts';
 import type { WorkspaceStore } from './workspace-store.ts';
 import type { NativeAccountView } from '../shared/accounts.ts';
 import type { RuntimeSnapshot } from '../shared/types.ts';
@@ -174,7 +174,7 @@ export class AccountService {
     } catch (error) {
       if (epoch === this.epoch) {
         this.state.error = errorCode(error);
-        if (!this.deleting && this.generation && ['OFFLINE', 'AUTH_REQUIRED'].includes(errorCode(error)))
+        if (!this.deleting && this.generation && ['OFFLINE', 'TIMEOUT', 'AUTH_REQUIRED'].includes(errorCode(error)))
           this.retryPreparation(epoch, error);
         this.changed();
       }
@@ -396,7 +396,12 @@ export class AccountService {
         this.assertCurrent(epoch);
       }),
     );
-    this.state.merge = { local, cloud, accountChange };
+    // Read under the previous account, whose ids the files were recorded with.
+    const leaving = accountChange
+      ? await this.options.files?.accountItems(this.local).catch(() => undefined)
+      : undefined;
+    this.assertCurrent(epoch);
+    this.state.merge = { local, cloud, accountChange, ...(leaving ? { leaving } : {}) };
     this.state.setup = 'merge';
     this.changed();
   }
@@ -407,11 +412,12 @@ export class AccountService {
     this.assertCurrent(epoch);
     return !!files;
   }
-  async merge(confirmed: boolean, allowAccountChange: boolean) {
+  async merge(confirmed: boolean, allowAccountChange: boolean, keepAccountItems = false) {
     return this.operation(async (epoch) => {
       if (!confirmed) throw Error('MERGE_CONFIRMATION_REQUIRED');
       if (this.state.setup !== 'merge' || !this.state.merge) throw Error('MERGE_NOT_READY');
       if (this.state.merge.accountChange && !allowAccountChange) throw Error('ACCOUNT_CHANGE_REQUIRES_CONSENT');
+      if (this.state.merge.accountChange && keepAccountItems) this.options.files?.keepAccountItems(this.local);
       await this.enable(epoch, allowAccountChange);
       return this.view();
     });
@@ -454,6 +460,7 @@ export class AccountService {
         if (epoch !== this.epoch) return;
         if (status === 'idle' && this.state.sync === 'syncing') this.state.lastSyncedAt = new Date().toISOString();
         this.state.sync = status;
+        if (status !== 'syncing') this.showProblems(engine.problems());
         if (status === 'error: AUTH_REQUIRED') this.send({ type: 'account-action', action: 'refresh' });
         this.changed();
       },
@@ -476,6 +483,27 @@ export class AccountService {
     this.cloudDeleted = false;
     await this.refreshDevices(epoch);
     this.changed();
+  }
+  private showProblems({ held, cloudFull }: SyncProblems) {
+    const workspace = this.options.workspace;
+    const name = (kind: string, id: string, field: 'title' | 'name') => {
+      const value = workspace.get<Record<string, unknown>>(kind, id)?.[field];
+      return typeof value === 'string' && value ? value : undefined;
+    };
+    this.state.held = held.slice(0, 20).map((record) => ({
+      code: record.code,
+      kind: record.kind,
+      title: ['message', 'human-message'].includes(record.kind)
+        ? name('conversation', record.owner, 'title')
+        : record.kind === 'conversation'
+          ? name('conversation', record.id, 'title')
+          : record.kind === 'project' || record.kind === 'memory'
+            ? name('project', record.kind === 'memory' ? record.owner : record.id, 'name')
+            : record.kind === 'conversation-folder'
+              ? name('conversation-folder', record.id, 'name')
+              : undefined,
+    }));
+    this.state.cloudFull = cloudFull;
   }
   private async refreshDevices(epoch: number) {
     try {

@@ -284,6 +284,12 @@ test('offline refresh backs off and retains session; rejected refresh signs out'
   assert.equal(h.auth.state.phase, 'signed-out');
   assert.equal(h.auth.state.error, 'SESSION_EXPIRED');
   assert.equal((await h.vault.load())?.refreshToken, undefined);
+  const restarted = authHarness(async () => assert.fail('an expired sign-in makes no request'), { vault: h.vault });
+  await restarted.auth.restore();
+  assert.deepEqual(
+    restarted.messages.map((m) => m.type === 'account-auth' && m.auth),
+    [{ phase: 'signed-out', memoryOnly: h.vault.memoryOnly, error: 'SESSION_EXPIRED' }],
+  );
 });
 
 test('restore retries offline, then re-hands the session and trusted key to a restarted backend', async () => {

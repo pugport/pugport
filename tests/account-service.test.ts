@@ -624,3 +624,88 @@ test('sign-out cleans expired backups after engine drain and close waits cleanup
   await closing;
   cleanup.mock.restore();
 });
+
+test('switching accounts names the cards, servers and nodes that leave this computer, and can keep them', async (t) => {
+  for (const keep of [false, true]) {
+    const f = fixture(t);
+    const serversFile = join(f.dir, 'remote-servers.json');
+    const devicesFile = join(f.dir, 'devices.json');
+    writeFileSync(serversFile, JSON.stringify({ servers: [{ name: 'synthetic-box', ssh: 'synthetic-box' }] }));
+    const node = {
+      id: '00000000-0000-4000-8000-000000000001',
+      name: 'synthetic-node',
+      enrolledServer: 'synthetic-node',
+      address: '100.100.1.1',
+      token: Buffer.alloc(32, 7).toString('base64url'),
+      peerId: '00000000-0000-4000-8000-000000000002',
+      pairedAt: '2026-11-01T00:00:00Z',
+    };
+    writeFileSync(devicesFile, JSON.stringify({ version: 1, devices: [node] }));
+    const files = () => new AccountSyncFiles(new DeviceStore(devicesFile), serversFile);
+    f.service.setSyncFiles(files());
+    await f.session();
+    await f.service.merge(true, false);
+    await (f.service as unknown as { engine: SyncEngine }).engine.syncNow();
+    assert.equal(f.service.view().sync, 'idle');
+    await f.service.handleMainMessage({ type: 'account-clear' });
+    const remote = new MemorySyncRemote(undefined, 'other');
+    const second = new AccountService({
+      workspace: f.workspace,
+      directory: f.dir,
+      secretsDirectory: f.secrets,
+      config,
+      desktop: true,
+      remote: () => remote,
+      files: files(),
+    });
+    await second.handleMainMessage({
+      type: 'account-session',
+      session: {
+        userId: 'other',
+        email: 'other@example.invalid',
+        accessToken: 'other',
+        expiresAt: Date.now() + 3600000,
+      },
+    });
+    assert.equal(second.view().setup, 'merge');
+    assert.deepEqual(second.view().merge?.leaving, { apiCards: 0, servers: 1, nodes: 1 });
+    await second.merge(true, true, keep);
+    await (second as unknown as { engine: SyncEngine }).engine.syncNow();
+    assert.equal(second.view().sync, 'idle');
+    const servers = JSON.parse(readFileSync(serversFile, 'utf8')).servers as { name: string }[];
+    const devices = JSON.parse(readFileSync(devicesFile, 'utf8')).devices as { name: string }[];
+    assert.deepEqual(
+      servers.map((server) => server.name),
+      keep ? ['synthetic-box'] : [],
+    );
+    assert.deepEqual(
+      devices.map((device) => device.name),
+      keep ? ['synthetic-node'] : [],
+    );
+    assert.deepEqual(
+      [...remote.records.values()].map((record) => record.kind).sort(),
+      keep ? ['remote-server', 'server-node'] : [],
+    );
+    await second.close();
+  }
+});
+
+test('the account view names the chat whose message the cloud refused, and sync stays healthy', async (t) => {
+  const f = fixture(t);
+  await f.session();
+  assert.equal(f.service.view().setup, 'ready');
+  f.workspace.save('conversation', 'c', '', { id: 'c', title: 'Synthetic long chat' });
+  f.workspace.save('message', 'large', 'c', {
+    id: 'large',
+    conversationId: 'c',
+    role: 'user',
+    content: 'x'.repeat(600000),
+    createdAt: '2026-01-02',
+  });
+  await (f.service as unknown as { engine: SyncEngine }).engine.syncNow();
+  assert.equal(f.service.view().sync, 'idle');
+  assert.deepEqual(f.service.view().held, [
+    { code: 'RECORD_TOO_LARGE', kind: 'message', title: 'Synthetic long chat' },
+  ]);
+  assert.equal(f.service.view().cloudFull, 0);
+});
