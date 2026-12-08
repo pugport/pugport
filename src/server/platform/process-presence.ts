@@ -48,11 +48,17 @@ function createPresence(host: Host): string | undefined {
     if (!validPresence(file, host) || Buffer.byteLength(JSON.stringify(file)) > 400) return undefined;
     const { O_CREAT, O_EXCL, O_RDWR } = fs.constants;
     const descriptor = fs.openSync(file, O_CREAT | O_EXCL | O_RDWR | EXCLUSIVE);
+    let refused: unknown;
     try {
       fs.closeSync(fs.openSync(file, 'r'));
-    } catch {
-      // Refused while held: other processes see it the same way. Released before other exit handlers, so a cleanup
-      // that runs on exit (a test's temporary folder) can delete it; the process does no more lock work by then.
+    } catch (error) {
+      refused = code(error);
+    }
+    // Only a sharing violation shows that other processes are refused too; an open that works, or fails for another
+    // reason, proves nothing, and a released-looking file would make this live process look exited.
+    if (refused === 'EBUSY') {
+      // Released before other exit handlers, so a cleanup that runs on exit (a test's temporary folder) can delete
+      // it; the process does no more lock work by then.
       process.prependListener('exit', () => {
         try {
           fs.closeSync(descriptor);

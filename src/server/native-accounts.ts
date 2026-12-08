@@ -685,7 +685,9 @@ export async function launchAccountLogin(
     `$loginNonce = ${quote(nonce)}`,
     'function Set-LoginPhase([string]$phase) {',
     '  if (!(Test-Path -LiteralPath $loginStatePath)) { return $false }',
-    '  $state = Get-Content -LiteralPath $loginStatePath -Raw | ConvertFrom-Json',
+    // Node writes UTF-8 without a BOM; Windows PowerShell would read it in the ANSI code page, which breaks the JSON
+    // around a non-ASCII profile folder in ownerPresence.
+    '  $state = Get-Content -LiteralPath $loginStatePath -Raw -Encoding UTF8 | ConvertFrom-Json',
     '  if ($state.nonce -ne $loginNonce) { return $false }',
     '  $state.phase = $phase; $state.pid = $PID',
     "  $temporary = $loginStatePath + '.' + $loginNonce + '.' + $PID + '.tmp'",

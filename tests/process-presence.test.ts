@@ -20,10 +20,10 @@ const failure = (code: string) => Object.assign(new Error(code), { code });
 
 /**
  * A Windows file system in memory: a file opened with EXCLUSIVE refuses every other open and its deletion until that
- * descriptor closes, as share mode 0 does. With `ignoresSharing` it behaves like a file system that ignores share
- * modes (a VM shared folder).
+ * descriptor closes, as share mode 0 does. With `ignored` it behaves like a file system that ignores share modes (a VM
+ * shared folder); with `EPERM` a held file refuses other opens with that error instead of a sharing violation.
  */
-function windowsHost(ignoresSharing = false) {
+function windowsHost(sharing: 'honoured' | 'ignored' | 'EPERM' = 'honoured') {
   const directories = new Set<string>();
   const files = new Map<string, { holder?: number }>();
   const descriptors = new Map<number, string>();
@@ -49,7 +49,7 @@ function windowsHost(ignoresSharing = false) {
     openSync(file: string, flags: number | string) {
       calls.push(`open ${path.win32.basename(file)} ${typeof flags === 'number' ? flags.toString(16) : flags}`);
       const entry = files.get(file);
-      if (entry?.holder !== undefined && !ignoresSharing) throw failure('EBUSY');
+      if (entry?.holder !== undefined && sharing !== 'ignored') throw failure(sharing === 'EPERM' ? 'EPERM' : 'EBUSY');
       const descriptor = next++;
       if (typeof flags === 'number' && flags & constants.O_CREAT) {
         if (entry && flags & constants.O_EXCL) throw failure('EEXIST');
@@ -130,9 +130,12 @@ test('a process holds one presence file until it exits, and sweeps the ones of e
 });
 
 test('a file system that ignores share modes gives no presence, so records keep the pid check alone', () => {
-  const { host, files } = windowsHost(true);
-  assert.equal(processPresence(host), undefined);
-  assert.equal(files.size, 0);
+  // Only a sharing violation (EBUSY) proves that other processes are refused; any other failure proves nothing.
+  for (const sharing of ['ignored', 'EPERM'] as const) {
+    const { host, files } = windowsHost(sharing);
+    assert.equal(processPresence(host), undefined, sharing);
+    assert.equal(files.size, 0, sharing);
+  }
 });
 
 test('a record shows a released owner only through a presence path this module could have made', () => {
@@ -197,12 +200,22 @@ test('Windows: a real presence file stays held while its process runs and is rel
 
   const root = await mkdtemp(join(tmpdir(), 'presence-'));
   t.after(() => rm(root, removeTreeOptions));
-  /** A child process that reports its presence, then waits to be killed or, with `exit`, exits on its own. */
+  /**
+   * A child process that reports its presence, then waits to be killed or, with `exit`, exits on its own. One that
+   * waits first starts a helper process of its own that keeps running.
+   */
   const child = (exit: boolean) => {
     const script = `
       import { processPresence } from ${JSON.stringify(new URL('../src/server/platform/process-presence.ts', import.meta.url).href)};
-      console.log(JSON.stringify({ presence: processPresence() }));
-      ${exit ? 'process.exitCode = 0;' : 'setInterval(() => {}, 1000);'}
+      import { spawn } from 'node:child_process';
+      const presence = processPresence();
+      ${
+        exit
+          ? 'console.log(JSON.stringify({ presence })); process.exitCode = 0;'
+          : `const helper = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', windowsHide: true });
+             console.log(JSON.stringify({ presence, helper: helper.pid }));
+             setInterval(() => {}, 1000);`
+      }
     `;
     const spawned = spawn(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', script], {
       windowsHide: true,
@@ -212,29 +225,37 @@ test('Windows: a real presence file stays held while its process runs and is rel
     t.after(() => {
       if (spawned.exitCode === null && spawned.signalCode === null) spawned.kill('SIGKILL');
     });
-    const presence = new Promise<string>((resolve, reject) => {
+    const reported = new Promise<{ presence: string; helper?: number }>((resolve, reject) => {
       let output = '';
       spawned.stdout.on('data', (chunk: Buffer) => {
         output += chunk;
-        if (output.includes('\n')) resolve(JSON.parse(output.slice(0, output.indexOf('\n'))).presence);
+        if (output.includes('\n')) resolve(JSON.parse(output.slice(0, output.indexOf('\n'))));
       });
       spawned.once('error', reject);
     });
-    return { spawned, exited, presence };
+    return { spawned, exited, reported };
   };
   const crashing = child(false);
-  const presence = await crashing.presence;
+  const { presence, helper } = await crashing.reported;
   assert.ok(presence);
+  assert.ok(helper);
+  t.after(() => {
+    try {
+      process.kill(helper, 'SIGKILL');
+    } catch {}
+  });
   assert.equal(presenceHeld(presence), true);
   assert.equal(presenceReleased(presence), false);
-  // A crash: no exit handlers run, so the file stays where records name it.
+  // A crash: no exit handlers run, so the file stays where records name it. The helper it started still runs but did
+  // not inherit the handle, so it cannot keep the crashed process looking alive.
   crashing.spawned.kill('SIGKILL');
   await crashing.exited;
+  assert.doesNotThrow(() => process.kill(helper, 0), 'the helper outlives its parent');
   assert.equal(presenceHeld(presence), false);
   assert.equal(presenceReleased(presence), true);
   // A normal exit releases and deletes it before other exit handlers, so the run's temporary folder can be removed.
   const exiting = child(true);
-  const gone = await exiting.presence;
+  const gone = (await exiting.reported).presence;
   assert.ok(gone);
   await exiting.exited;
   assert.equal(presenceHeld(gone), undefined);

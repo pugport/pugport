@@ -36,6 +36,8 @@ import { closeLauncherThread, useLauncherThread } from '../src/server/platform/l
 import { spawn } from '../src/server/platform/test-process.ts';
 import { removeTreeOptions } from './helpers/temp-dir.ts';
 import { EXCLUSIVE, fixturePresence } from './helpers/presence.ts';
+import { presenceHeld } from '../src/server/platform/process-presence.ts';
+import { randomUUID } from 'node:crypto';
 
 const base: RuntimeTarget = {
   id: 'grok-native',
@@ -575,6 +577,14 @@ public class LoginStateProbe {
     var home = Environment.GetEnvironmentVariable("COMBORUNNER_LOGIN_FIXTURE_HOME");
     File.Copy(Path.Combine(home, ".comborunner-login.json"), Path.Combine(home, "observed-running.json"), true);
     File.WriteAllLines(Path.Combine(home, "observed-arguments.txt"), args);
+    // The window that runs this login must hold its presence file with no sharing while it runs.
+    var presence = "missing";
+    foreach (var file in Directory.GetFiles(home, ".comborunner-login-*.presence")) {
+      presence = "released";
+      try { using (File.Open(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite)) {} }
+      catch (IOException) { presence = "held"; }
+    }
+    File.WriteAllText(Path.Combine(home, "observed-presence.txt"), presence);
     return 0;
   }
 }`;
@@ -608,6 +618,9 @@ public class LoginStateProbe {
         return child;
       });
       const marker = join(target.accountHome!, '.comborunner-login.json');
+      // A Windows user folder with a non-ASCII name: Windows PowerShell must keep it intact (UTF-8, not the ANSI page).
+      const ownerPresence = `C:\\Users\\王宇\\.pugport\\presence\\pugport-${randomUUID()}.presence`;
+      writeFileSync(marker, JSON.stringify({ ...JSON.parse(readFileSync(marker, 'utf8')), ownerPresence }));
       const initial = JSON.parse(readFileSync(marker, 'utf8'));
       assert.equal(initial.phase, 'starting');
       const helper = Buffer.from(invocation!.args.at(-1)!, 'base64').toString('utf16le');
@@ -632,6 +645,11 @@ public class LoginStateProbe {
       assert.equal(finished.nonce, initial.nonce);
       assert.ok(Number.isSafeInteger(running.pid) && running.pid > 0 && running.pid !== process.pid);
       assert.equal(finished.pid, running.pid);
+      assert.equal(running.ownerPresence, ownerPresence);
+      assert.equal(finished.ownerPresence, ownerPresence);
+      assert.equal(readFileSync(join(target.accountHome!, 'observed-presence.txt'), 'utf8'), 'held');
+      const terminal = join(target.accountHome!, `.comborunner-login-${initial.nonce}.presence`);
+      assert.equal(presenceHeld(terminal), false, 'released once the window has exited');
       assert.equal(nativeAccountLoginPending(target), false);
       const actualArgs = readFileSync(join(target.accountHome!, 'observed-arguments.txt'), 'utf8')
         .trim()
