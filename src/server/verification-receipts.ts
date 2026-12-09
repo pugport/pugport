@@ -1,6 +1,6 @@
 import type { ChildProcess } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { lstatSync, readFileSync, watch, type FSWatcher, type Stats } from 'node:fs';
+import { readFileSync, watch, type FSWatcher, type Stats } from 'node:fs';
 import { lstat, readFile, readdir, realpath, stat } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { basename, delimiter, dirname, isAbsolute, join, relative, resolve } from 'node:path';
@@ -9,6 +9,7 @@ import { pathToFileURL } from 'node:url';
 import type { RunRecord, RuntimeTarget } from '../shared/types.ts';
 import type { VerificationEvidenceReceipt } from '../shared/run-evidence.ts';
 import { verificationSandbox, type ManagedCheckout } from './platform/verification-sandbox.ts';
+import { folderTimeNotice } from './platform/watch-notice.ts';
 
 type Result = NonNullable<RunRecord['verification']>;
 /** An execution result; `refusedWrite` moves into its receipt. */
@@ -155,17 +156,6 @@ export async function reusableTypecheck(command: string, cwd: string, environmen
   }
 }
 
-/**
- * Windows reports a directory as changed when NTFS only brings the copy of its times kept in its parent up to date, which
- * opening it can trigger: the snapshot's own listing and the compiler's do, on every new checkout. Each entry reports its
- * own changes (`rename` when added, removed or renamed, `change` when written), and the stamp checks directory times,
- * so on Windows such a notice is not a content change. A notice without a name (events were lost) still is.
- */
-const directoryNotice = (event: string, directory: string, file: string | Buffer) =>
-  process.platform === 'win32' &&
-  event === 'change' &&
-  lstatSync(join(directory, file.toString()), { throwIfNoEntry: false })?.isDirectory() === true;
-
 /** Content plus an uninterrupted watch catches dirty, new, deleted, and changed-back files. */
 export async function verificationSnapshot(
   cwd: string,
@@ -191,7 +181,10 @@ export async function verificationSnapshot(
       const ancestor = watch(parent, { persistent: false }, (event, file) => {
         if (changed) return;
         if (!file) changed = true;
-        else if (['node_modules', 'package.json'].includes(file.toString()) && !directoryNotice(event, parent, file))
+        else if (
+          ['node_modules', 'package.json'].includes(file.toString()) &&
+          !folderTimeNotice(event, parent, file.toString())
+        )
           changed = true;
       });
       ancestor.on('error', () => (changed = true));
@@ -204,7 +197,7 @@ export async function verificationSnapshot(
         if (!file) changed = true;
         else if (
           file.toString().replace(/\\/g, '/').split('/')[0] !== '.git' &&
-          !directoryNotice(event, directory, file)
+          !folderTimeNotice(event, directory, file.toString())
         )
           changed = true;
       });
