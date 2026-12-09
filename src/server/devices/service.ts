@@ -884,6 +884,20 @@ export class Devices {
     return this.options.managedKeys?.prune(this.store.current().devices.map((d) => d.id)) ?? Promise.resolve();
   }
 
+  /** The device a message names with @, if any; nothing is sent to it. */
+  async mentioned(input: Pick<MessageInput, 'content'>): Promise<{ id: string; name: string } | undefined> {
+    if (!input.content.includes('@')) return undefined;
+    try {
+      await this.store.read();
+    } catch {
+      return undefined;
+    }
+    const device = findMentions(
+      input.content,
+      this.devices().map((item) => ({ item, name: item.name, minTier: item.tunnel ? (3 as const) : (2 as const) })),
+    )[0]?.item.item;
+    return device && { id: device.id, name: device.name };
+  }
   /**
    * A message for one device keeps its selected remote folder, permission and attachments.
    * Undefined when the message calls no device.

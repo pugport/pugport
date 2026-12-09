@@ -270,6 +270,22 @@ test('classification excludes invisible chats and chats without user messages', 
     assert.throws(() => folders.move(id, folder.id), /普通对话/);
 });
 
+test('a chat with a turn kept on a local model is not sent to the sorting model, but can still be filed by hand', async (t) => {
+  const { folders, save, store, inputs, ready } = fixture(t);
+  save(makeChat('local'));
+  save(makeChat('visible'));
+  store.save('workflow', 'local-turn', 'local', { id: 'local-turn', conversationId: 'local', localTurn: 'omlx-card' });
+  const job = await ready(folders.classify().id);
+  assert.equal(job.total, 1);
+  assert.deepEqual(
+    payload(inputs[0]!).conversations.map((chat) => chat.conversationId),
+    ['visible'],
+  );
+  const folder = folders.list()[0]!;
+  folders.move('local', folder.id);
+  assert.equal(store.get<Conversation>('conversation', 'local')!.folderId, folder.id);
+});
+
 test('classification samples only bounded first user messages and last assistant reply with forced CLI light routing', async (t) => {
   const { folders, save, store, inputs, ready, message } = fixture(t);
   save(makeChat('a', { title: 'x'.repeat(1000) }), false);

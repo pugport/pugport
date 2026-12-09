@@ -951,7 +951,7 @@ export class WorkspaceStore {
   }
   worklog(projectId: string) {
     // Keep old rows for their own audit history; side-chat summaries must not
-    // become implicit project memory in a main conversation.
+    // become implicit project memory in a main conversation, nor a local turn's for a later online one.
     return (
       this.db
         .prepare(
@@ -963,7 +963,8 @@ export class WorkspaceStore {
              AND (json_extract(conversation.value,'$.sideChat') IS NOT NULL
                OR json_extract(conversation.value,'$.deletedAt') IS NOT NULL
                OR json_extract(conversation.value,'$.memory')='off' OR json_extract(conversation.value,'$.incognito')=1 OR json_extract(conversation.value,'$.untrustedContent')=1
-               OR json_extract(workflow.value,'$.input.untrustedContent')=1)
+               OR json_extract(workflow.value,'$.input.untrustedContent')=1
+               OR json_extract(workflow.value,'$.localTurn') IS NOT NULL)
          ) ORDER BY log.updated_at DESC LIMIT 3`,
         )
         .all(projectId) as { value: string }[]
