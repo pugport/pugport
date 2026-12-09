@@ -210,7 +210,9 @@ import {
   type ApiBudgetInput,
   type WorkspaceLookupFailure,
   apiCreditGone,
+  isLoopbackUrl,
 } from '../shared/api-providers.ts';
+import { ollamaCloudModel } from '../shared/local-models.ts';
 import {
   apiBudgetConcurrency,
   apiBudgetPolicy,
@@ -817,6 +819,8 @@ export class Controller extends EventEmitter {
       fiction?: boolean;
       reportTaskOutcome?: boolean;
       deferredTools?: boolean;
+      localOnly?: boolean;
+      offline?: boolean;
       webSearch?: boolean;
       searchAbort?: AbortController;
       abort: AbortController;
@@ -853,7 +857,7 @@ export class Controller extends EventEmitter {
     super();
     this.on('execution-capacity', () => this.resumeExecutions());
     this.on('resources-refreshed', () => this.resumeExecutions());
-    this.store = new Store(dataDir);
+    this.store = new Store(dataDir, { backgroundCheckpoints: true });
     this.webSearch = new WebSearchService(this.store);
     this.sandboxHealth = new LearningHealth(this.store.config('sandboxLearningFailures', {}));
     this.taskJudge = options.taskJudge ?? new TaskJudge({ enabled: () => this.settings?.laya?.mode === 'jev' });
@@ -1529,6 +1533,7 @@ export class Controller extends EventEmitter {
             ? {
                 tier: preset.tier,
                 local: freeSourceLocal(target, this.host),
+                onThisComputer: !!this.localCard(target.id),
                 mayLog: targetMayLog(target, this.host),
                 baseUrl: target.apiBaseUrl ?? preset.endpoint?.baseUrl,
                 detected: (snapshot?.models.length ?? 0) > 0,
@@ -1864,7 +1869,10 @@ export class Controller extends EventEmitter {
    */
   async useLocalModel(model?: string): Promise<LocalModelPick> {
     if (!localModelSources(this.host)) throw new Error('--local 只在 macOS 上可用。');
-    const existing = preferredLocalCard(this.targets, this.host);
+    const preferred = this.settings.defaultLocalModel;
+    const existing =
+      this.targets.find((target) => target.id === preferred?.runtimeId && localModelCard(target, this.host)) ??
+      preferredLocalCard(this.targets, this.host);
     const wasEnabled = existing?.enabled === true;
     const preset = apiPreset(existing?.apiProvider ?? 'omlx')!;
     const card = existing ?? {
@@ -1884,7 +1892,13 @@ export class Controller extends EventEmitter {
     const served = probe.models.map((item) => item.id);
     if (!served.length) throw new Error(`本机模型服务 ${address} 上还没有模型。`);
     const prefix = `${preset.runtimeProvider}/`;
-    const wanted = model?.startsWith(prefix) ? model.slice(prefix.length) : model;
+    const fallback =
+      existing && preferred?.runtimeId === existing.id && preferred.model.startsWith(prefix)
+        ? preferred.model.slice(prefix.length)
+        : undefined;
+    const wanted = model?.startsWith(prefix)
+      ? model.slice(prefix.length)
+      : (model ?? (fallback && served.includes(fallback) ? fallback : undefined));
     if (wanted && !served.includes(wanted))
       throw new Error(`本机模型服务上没有模型 ${wanted}。可用：${served.join('、')}`);
     const chosen = `${prefix}${wanted ?? served[0]}`;
@@ -1902,6 +1916,16 @@ export class Controller extends EventEmitter {
       ...(!existing ? { added: true as const } : !wasEnabled ? { enabled: true as const } : {}),
       ...(started ? { started: { server: started.server, launcher: started.launcher, seconds: started.seconds } } : {}),
     };
+  }
+  /**
+   * The card when it is a local model card served on this computer: oMLX, Ollama, LM Studio, or on macOS a custom
+   * loopback address. A synced card pointing at another machine is not, nor is a model Ollama sends to ollama.com.
+   */
+  localCard(runtimeId: string | undefined, model?: string): RuntimeTarget | undefined {
+    const target = runtimeId ? this.targets.find((item) => item.id === runtimeId) : undefined;
+    if (!target || !freeSourceLocal(target, this.host)) return;
+    if (!isLoopbackUrl(target.apiBaseUrl ?? apiPreset(target.apiProvider)?.endpoint?.baseUrl)) return;
+    return target.apiProvider === 'ollama' && ollamaCloudModel(model) ? undefined : target;
   }
   async localModelStatus(): Promise<{ answering: boolean; starting?: string }> {
     if (!localModelSources(this.host)) return { answering: false };
@@ -3687,6 +3711,8 @@ export class Controller extends EventEmitter {
         fiction?: boolean;
         reportTaskOutcome?: boolean;
         deferredTools?: boolean;
+        localOnly?: boolean;
+        offline?: boolean;
         webSearch?: boolean;
         webSearchSignal?: AbortSignal;
         signal: AbortSignal;
@@ -3718,6 +3744,8 @@ export class Controller extends EventEmitter {
           ...(grant.fiction ? { fiction: true } : {}),
           ...(grant.reportTaskOutcome ? { reportTaskOutcome: true } : {}),
           ...(grant.deferredTools ? { deferredTools: true } : {}),
+          ...(grant.localOnly ? { localOnly: true } : {}),
+          ...(grant.offline ? { offline: true } : {}),
           ...(grant.webSearch && grant.searchAbort ? { webSearch: true } : {}),
           webSearchSignal: grant.searchAbort?.signal,
           signal: AbortSignal.any([active.abort.signal, grant.abort.signal]),
@@ -3964,6 +3992,8 @@ export class Controller extends EventEmitter {
     const child = !side && !!input.agentChild && this.settings.agentBridge !== false && !input.prohibitCommands;
     const token = randomBytes(24).toString('hex');
     const write = input.permissionMode === 'workspace-write';
+    // The owner may keep a local turn away from tools that reach other machines too (Settings › Local models).
+    const offline = !!input.localOnly && this.settings.localTurnOfflineTools === true;
     this.bridgeTokens.set(token, {
       runId: run.id,
       delegate,
@@ -3972,12 +4002,16 @@ export class Controller extends EventEmitter {
       write,
       ...(input.backgroundTrigger ? { background: true } : {}),
       ...(input.prohibitCommands ? { prohibitCommands: true } : {}),
+      ...(input.localOnly ? { localOnly: true } : {}),
+      ...(offline ? { offline: true } : {}),
       reportTaskOutcome: !!input.reportTaskOutcome,
       // A Hybrid side reaches no external MCP, GitHub or connector tool: neither side's allow-list has them.
-      deferredTools: !side,
+      deferredTools: !side && !offline,
       // A turn PugPort leaves unnarrowed never fetches web pages through PugPort: its sandbox is fixed for the turn.
+      // Search goes through a cloud API, so a turn kept on a local model gets none.
       webSearch:
         side !== 'local' &&
+        !input.localOnly &&
         !unnarrowed &&
         this.webSearch.available() &&
         webSearchAllowed(input.userInput ?? input.routingPrompt ?? input.prompt),
@@ -3990,8 +4024,8 @@ export class Controller extends EventEmitter {
     // The proxy checks the real tool's permissions and approval on the host.
     const extraTools = [
       ...(input.reportTaskOutcome ? ['report_outcome'] : []),
-      ...(side ? [] : extensions.toolNames(write, input.skills, [])),
-      ...(side ? [] : deferredBridgeToolNames.filter((name) => write || name !== 'call_tool')),
+      ...(side || offline ? [] : extensions.toolNames(write, input.skills, [])),
+      ...(side || offline ? [] : deferredBridgeToolNames.filter((name) => write || name !== 'call_tool')),
       ...(this.bridgeTokens.get(token)?.webSearch ? ['web_search', 'web_fetch'] : []),
       ...(side === 'cloud' ? ['ask_local'] : []),
     ]
@@ -5827,6 +5861,8 @@ export class Controller extends EventEmitter {
     // Keep this attempt's identity, process arguments and error attribution fixed.
     const target = { ...selectedTarget, args: selectedTarget.args ? [...selectedTarget.args] : undefined };
     this.assertHybridStart(effective, target);
+    if (effective.localOnly && !this.localCard(target.id, decision.model))
+      throw new RouteUnavailableError('unavailable', [`这一轮只用本机模型，没有交给 ${target.label}。`]);
     if (effective.hybrid?.role === 'cloud') effective.attachments = undefined;
     protectTextOnly(target);
 

@@ -724,6 +724,23 @@ test('--local starts a stopped server before it picks the card, and says so; a m
   }
 });
 
+test('--local runs on the default local model picked in Settings when no model is named', async (t) => {
+  const f = controllerFixture(t, (run) => mac(homebrewOmlx, run));
+  f.state.up = true;
+  (f.controller as unknown as { freeProbe: () => Promise<FreeProbe> }).freeProbe = async () => served('qwen', 'gemma');
+  const first = await f.controller.useLocalModel();
+  assert.equal(first.model, 'pugport-omlx/qwen');
+  f.controller.settings.defaultLocalModel = { runtimeId: first.runtimeId, model: 'pugport-omlx/gemma' };
+  assert.equal((await f.controller.useLocalModel()).model, 'pugport-omlx/gemma');
+  assert.equal(
+    (await f.controller.useLocalModel('qwen')).model,
+    'pugport-omlx/qwen',
+    'a model named on the command wins',
+  );
+  f.controller.settings.defaultLocalModel = { runtimeId: first.runtimeId, model: 'pugport-omlx/retired' };
+  assert.equal((await f.controller.useLocalModel()).model, 'pugport-omlx/qwen', 'a default the server lost is skipped');
+});
+
 /**
  * A fake oMLX 0.8.5 on a loopback port, closed until Homebrew starts it (`state.up`). Like the real one it lists its
  * model at once, then loads its pinned model in the background (10–60 s for 58 GB), answering /health with 503

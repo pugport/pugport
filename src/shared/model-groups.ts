@@ -49,7 +49,11 @@ export function mediaModelKind(id: string, metadata?: unknown): MediaModelInfo['
 
 /** Executor picker groups, in display order. */
 export type ExecutorGroup = 'cli' | 'api';
-export const executorGroupLabels: Record<ExecutorGroup, string> = { cli: 'CLI · 订阅', api: 'API · 按量' };
+export const executorGroupLabels: Record<ExecutorGroup | 'local', string> = {
+  cli: '线上 · CLI 订阅',
+  api: '线上 · API 按量',
+  local: '本地模型',
+};
 /** By the card's runtime transport in the registry, never by its name, so new cards land in the right group. */
 export const executorGroup = (provider: string): ExecutorGroup =>
   providerSpec(provider)?.transport === 'api' ? 'api' : 'cli';

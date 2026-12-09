@@ -176,6 +176,8 @@ function* scanSteps(
         workflow.projectId !== project.id ||
         isThirdPartyExchange(workflow.input) ||
         source.store.untrustedWorkflow(workflow) ||
+        // A turn kept on a local model is not read by the distiller, which runs on a subscription account.
+        workflow.localTurn ||
         !(Date.parse(workflow.updatedAt) > since)
       )
         continue;

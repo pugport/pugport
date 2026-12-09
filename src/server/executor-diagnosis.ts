@@ -16,6 +16,7 @@ type Host = Pick<
   settings: Pick<Settings, 'excludedExecutors'>;
   inbox: Pick<Inbox, 'list' | 'update'>;
   store: Pick<Store, 'run' | 'runSummaries'>;
+  localCard?: Controller['localCard'];
 };
 
 const actions = ['none', 'sign-in', 'replace-key', 'update-cli', 'check-network', 'wait', 'open-usage'] as const;
@@ -53,7 +54,8 @@ export class ExecutorDiagnosis {
       if (this.diagnosed.has(notice.id)) continue;
       if (!this.host.hasExecutionCapacity()) return;
       const target = this.host.targets.find((t) => t.id === (notice.source?.runtimeId ?? notice.key));
-      if (!target) continue;
+      // A local model card's failures may quote what it was asked: they are not sent to another card to explain.
+      if (!target || this.host.localCard?.(target.id)) continue;
       const eligible = this.host.snapshots
         .filter(
           (s) =>

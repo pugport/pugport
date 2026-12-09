@@ -11,6 +11,8 @@ export type CliCommand =
       json?: boolean;
       resumeId?: string;
       stdin?: boolean;
+      /** `--file <path>`, as given: each must be an existing file (checked when the task is sent). */
+      files?: string[];
     }
   | { kind: 'status'; json?: boolean }
   | { kind: 'agents'; json?: boolean }
@@ -104,6 +106,7 @@ export function parseArgs(argv: readonly string[]): CliCommand {
   let agent: string | undefined;
   let model: string | undefined;
   let local = false;
+  const files: string[] = [];
   let subcommand: string | undefined;
   const words: string[] = [];
   for (let index = 0; index < argv.length; index++) {
@@ -135,6 +138,11 @@ export function parseArgs(argv: readonly string[]): CliCommand {
       const value = arg === '--agent' ? argv[++index] : arg.slice('--agent='.length);
       if (!value?.trim()) return { kind: 'error', message: '--agent 后面要写执行器的名字，例如 --agent Claude。' };
       agent = value.trim();
+    } else if (arg === '--file' || arg.startsWith('--file=')) {
+      const value = arg === '--file' ? argv[++index] : arg.slice('--file='.length);
+      if (!value?.trim())
+        return { kind: 'error', message: '--file 后面要写文件路径，例如 --file ~/Desktop/截屏.png。' };
+      files.push(value);
     } else if (arg === '--model' || arg.startsWith('--model=')) {
       const value = arg === '--model' ? argv[++index] : arg.slice('--model='.length);
       if (!value?.trim() || value.startsWith('-'))
@@ -176,8 +184,11 @@ export function parseArgs(argv: readonly string[]): CliCommand {
       ...(json ? { json } : {}),
       ...(resumeId ? { resumeId } : {}),
       ...(stdin ? { stdin } : {}),
+      ...(files.length ? { files } : {}),
     };
   }
+  if (files.length)
+    return { kind: 'error', message: '--file 只用于 pugport ask。对话里把文件拖进来（或粘贴它的路径）就会附上。' };
   if (resumeId) return { kind: 'error', message: '--resume 只用于 ask。' };
   if (agent) return { kind: 'error', message: '--agent 只用于 pugport ask。对话里可以用 @ 指定执行器。' };
   if (model && !local)

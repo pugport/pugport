@@ -111,6 +111,7 @@ import {
 import { MAX_QUOTES } from '../shared/quotes.ts';
 import { messageQuoteSchema, canonicalQuote } from './message-quotes.ts';
 import { ConversationActions } from './conversation-actions.ts';
+import { isLocalPick, localTurnRefusal } from './local-turn.ts';
 import { taskScheduleSchema } from './scheduling-input.ts';
 import { isOwnedProcess, shutdownOwnedProcesses } from './adapters/process.ts';
 import { closeNativeDiscoveryThread, useNativeDiscoveryThread } from './native-discovery-client.ts';
@@ -444,6 +445,16 @@ app.use(
     res.status(error.type === 'entity.too.large' ? 413 : 400).json({ error: 'Invalid JSON body' });
   },
 );
+const { callerKind, ownerLevelCaller, refuseExecutors } = callerGuards((socket) =>
+  executorCaller({
+    remotePort: socket.remotePort,
+    localPort: socket.localPort,
+    remoteAddress: socket.remoteAddress,
+    owns: isOwnedProcess,
+  }),
+);
+// The terminal chat uploads the files its user names; PugPort's own executors cannot add files to a conversation.
+app.post('/api/conversations/:id/attachments', refuseExecutors);
 attachmentUploadRoute(app, workspace.attachments);
 // Only the budget route accepts JSON null to remove a local budget policy.
 app.use('/api/api-providers/:id/budget', express.json({ limit: '16kb', strict: false }));
@@ -483,14 +494,6 @@ inboxRoutes(app, controller.inbox);
 problemReportRoutes(app, problemReports);
 rollbackCliRoute(app, controller);
 appUpdateRoutes(app, controller.appUpdateCheck);
-const { callerKind, ownerLevelCaller, refuseExecutors } = callerGuards((socket) =>
-  executorCaller({
-    remotePort: socket.remotePort,
-    localPort: socket.localPort,
-    remoteAddress: socket.remoteAddress,
-    owns: isOwnedProcess,
-  }),
-);
 // File-token writes that act as the owner: executors and callers that cannot be identified are refused.
 app.use('/api/conversations/:id/work', refuseExecutors);
 app.delete('/api/conversations/:id', refuseExecutors);
@@ -1394,6 +1397,9 @@ app.post('/api/approvals/:id', (req, res) => {
 });
 app.patch('/api/settings', (req, res) => {
   const provider = z.enum(providerIds);
+  const localModelChoice = z
+    .object({ runtimeId: z.string().min(1).max(200), model: z.string().min(1).max(400) })
+    .strict();
   const patch = z
     .object({
       ...sandboxSettingsSchema.shape,
@@ -1432,6 +1438,12 @@ app.patch('/api/settings', (req, res) => {
       autoUseResetCards: z.boolean().optional(),
       localServerAutoStart: z.boolean().optional(),
       localServerIdleStopMinutes: z.number().int().min(0).max(1440).optional(),
+      localModelsShown: z.array(localModelChoice).max(200).optional(),
+      localTurnOfflineTools: z.boolean().optional(),
+      defaultLocalModel: localModelChoice
+        .nullable()
+        .transform((choice) => choice ?? undefined)
+        .optional(),
       updateCheck: z.boolean().optional(),
       memoryDistillation: z.object({ enabled: z.boolean(), executors: z.array(z.string()).optional() }).optional(),
       hindsight: hindsightSettingsSchema.optional(),
@@ -1990,6 +2002,28 @@ async function routeTypedMessage(
   if (parsed.quotes) parsed.quotes = parsed.quotes.map(canonicalQuote);
   // Provenance comes only from the internal external-task dispatcher, never from the public message body.
   const input: MessageInput = { ...parsed, ...(permissionOrigin ? { permissionOrigin } : {}) };
+  // A message the owner gave a local model card stays on this computer: what in it would leave is refused here,
+  // before an outside agent or a device named in the text could take it.
+  const workMode = workspace.requireConversation(conversationId).workMode;
+  const localCard = (id: string | undefined) =>
+    controller.localCard(id, id === input.runtimeId ? input.model : undefined);
+  if (isLocalPick(input, workMode, localCard)) {
+    const agent = externalAgents.calledAgent(
+      { ...input, externalAgentId, deviceId, participants },
+      incomingUserMessage && !permissionOrigin && !input.untrustedContent,
+    );
+    const localRefusal = localTurnRefusal(input, {
+      workMode,
+      searchRequested: incomingUserMessage && !!(webSearchCommand(input.content) || explicitSearchQuery(input.content)),
+      externalAgentId,
+      deviceId,
+      participants,
+      namedAgent: agent && externalAgentCatalog[agent].name,
+      namedDevice: (await devices?.mentioned(input))?.name,
+      localCard,
+    });
+    if (localRefusal) throw new Error(localRefusal);
+  }
   if (
     incomingUserMessage &&
     !permissionOrigin &&
@@ -2065,16 +2099,21 @@ app.post('/api/conversations/:id/fork', (req, res) => {
   const { messageId } = z.object({ messageId: z.string().uuid().nullable() }).strict().parse(req.body);
   res.status(201).json(workspace.forkConversation(req.params.id, messageId));
 });
+/** The composer's choice when the owner resends: the resend follows it, not the earlier attempt's. */
+const resendSelection = z
+  .object({ runtimeId: z.string().max(200), model: z.string().max(400), effort: z.string().max(40) })
+  .partial()
+  .strict();
 app.post('/api/conversations/:id/messages/:messageId/edit-and-resend', async (req, res) => {
-  const { content } = z
-    .object({ content: z.string().trim().min(1).max(50_000) })
+  const { content, selection } = z
+    .object({ content: z.string().trim().min(1).max(50_000), selection: resendSelection.optional() })
     .strict()
     .parse(req.body);
-  res.status(201).json(await workspace.editAndResend(req.params.id, req.params.messageId, content));
+  res.status(201).json(await workspace.editAndResend(req.params.id, req.params.messageId, content, selection));
 });
 app.post('/api/conversations/:id/messages/:messageId/resend', async (req, res) => {
-  z.object({}).strict().parse(req.body);
-  res.status(201).json(await workspace.resendMessage(req.params.id, req.params.messageId));
+  const { selection } = z.object({ selection: resendSelection.optional() }).strict().parse(req.body);
+  res.status(201).json(await workspace.resendMessage(req.params.id, req.params.messageId, selection));
 });
 app.post('/api/conversations/:id/messages/:messageId/search-answer', async (req, res) => {
   z.object({}).strict().parse(req.body);

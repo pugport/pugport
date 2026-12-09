@@ -235,10 +235,12 @@ export function filterRetrievedMemory(
   store: WorkspaceStore,
   conversationId: string,
   retrieved: RetrievedMemory,
+  hidden: (hit: MemorySearchHit) => boolean = () => false,
 ): RetrievedMemory {
   const readerEnabled = store.memoryEnabled(conversationId);
   const visible = (hit: MemorySearchHit) =>
     readerEnabled &&
+    !hidden(hit) &&
     store.memoryEnabled(hit.conversationId) &&
     !store.get<Conversation>('conversation', hit.conversationId)?.deletedAt;
   const memory = {

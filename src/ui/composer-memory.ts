@@ -62,6 +62,21 @@ export function loadComposerSelection(
   return value;
 }
 
+/** The executor, model and effort this conversation's composer holds now; undefined when it never chose any. */
+export function composerRoute(
+  conversationId: string,
+): Pick<ComposerSelection, 'runtimeId' | 'model' | 'effort'> | undefined {
+  try {
+    const raw = localStorage.getItem(conversationKey(conversationId));
+    if (!raw) return undefined;
+    const saved = JSON.parse(raw) as Partial<ComposerSelection>;
+    const text = (value: unknown) => (typeof value === 'string' ? value : '');
+    return { runtimeId: text(saved.runtimeId), model: text(saved.model), effort: text(saved.effort) };
+  } catch {
+    return undefined;
+  }
+}
+
 export function saveComposerSelection(conversationId: string | undefined, selection: ComposerSelection) {
   if (!conversationId) return;
   try {
