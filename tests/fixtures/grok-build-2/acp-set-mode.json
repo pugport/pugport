@@ -1,0 +1,29 @@
+{
+  "request": {
+    "jsonrpc": "2.0",
+    "id": 4,
+    "method": "session/set_mode",
+    "params": {
+      "sessionId": "82ff05bf-0a8a-414c-8817-bece21ca547f",
+      "modeId": "ask"
+    }
+  },
+  "answers": [
+    {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "82ff05bf-0a8a-414c-8817-bece21ca547f",
+        "update": {
+          "sessionUpdate": "current_mode_update",
+          "currentModeId": "ask"
+        }
+      }
+    },
+    {
+      "jsonrpc": "2.0",
+      "id": 4,
+      "result": {}
+    }
+  ]
+}

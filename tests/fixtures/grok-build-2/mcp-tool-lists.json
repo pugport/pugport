@@ -1,0 +1,141 @@
+{
+  "mcp-default": {
+    "args": [
+      "--prompt-file",
+      "--output-format",
+      "streaming-messages-json",
+      "--include-partial-messages",
+      "--no-subagents",
+      "--model",
+      "grok-4.7",
+      "--session-id",
+      "--permission-mode",
+      "auto"
+    ],
+    "tools": [
+      "run_terminal_command",
+      "read_file",
+      "search_replace",
+      "list_dir",
+      "grep",
+      "todo_write",
+      "search_tool",
+      "use_tool",
+      "send_feedback",
+      "write",
+      "exit_plan_mode",
+      "ask_user_question",
+      "web_search",
+      "image_gen",
+      "image_edit",
+      "image_to_video",
+      "reference_to_video",
+      "web_fetch",
+      "Delete",
+      "glob"
+    ],
+    "mcp_servers": [
+      {
+        "name": "fixture-mcp",
+        "status": "pending"
+      }
+    ],
+    "stderr": ""
+  },
+  "mcp-readonly-2x": {
+    "args": [
+      "--prompt-file",
+      "--output-format",
+      "streaming-messages-json",
+      "--include-partial-messages",
+      "--no-subagents",
+      "--model",
+      "grok-4.7",
+      "--session-id",
+      "--permission-mode",
+      "auto",
+      "--tools",
+      "Read,Grep",
+      "--allow",
+      "Read",
+      "--allow",
+      "Grep",
+      "--deny",
+      "Edit",
+      "--deny",
+      "Bash",
+      "--deny",
+      "MCPTool",
+      "--disable-web-search",
+      "--disallowed-tools",
+      "search_tool,use_tool"
+    ],
+    "tools": ["read_file", "grep"],
+    "mcp_servers": [
+      {
+        "name": "fixture-mcp",
+        "status": "pending"
+      }
+    ],
+    "stderr": ""
+  },
+  "mcp-toolless-2x": {
+    "args": [
+      "--prompt-file",
+      "--output-format",
+      "streaming-messages-json",
+      "--include-partial-messages",
+      "--no-subagents",
+      "--model",
+      "grok-4.7",
+      "--session-id",
+      "--permission-mode",
+      "dontAsk",
+      "--tools",
+      "Read,Grep",
+      "--disallowed-tools",
+      "Agent,search_tool,use_tool,read_file,grep,search_replace,write,run_terminal_command",
+      "--deny",
+      "*",
+      "--disable-web-search"
+    ],
+    "tools": [],
+    "mcp_servers": [
+      {
+        "name": "fixture-mcp",
+        "status": "pending"
+      }
+    ],
+    "stderr": ""
+  },
+  "mcp-nocommands-2x": {
+    "args": [
+      "--prompt-file",
+      "--output-format",
+      "streaming-messages-json",
+      "--include-partial-messages",
+      "--no-subagents",
+      "--model",
+      "grok-4.7",
+      "--session-id",
+      "--permission-mode",
+      "auto",
+      "--tools",
+      "Read,Grep,Edit,Write",
+      "--disallowed-tools",
+      "Agent,search_tool,use_tool,run_terminal_command",
+      "--deny",
+      "Bash",
+      "--deny",
+      "MCPTool"
+    ],
+    "tools": ["read_file", "search_replace", "grep", "write"],
+    "mcp_servers": [
+      {
+        "name": "fixture-mcp",
+        "status": "pending"
+      }
+    ],
+    "stderr": ""
+  }
+}

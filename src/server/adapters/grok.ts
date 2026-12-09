@@ -28,6 +28,7 @@ import {
   grokToolDenylist,
   grokToollessEnvironment,
   grokAcpHandshake,
+  grokUnifiedAcpAllowed,
 } from './grok-acp.js';
 import { grokUnified, grokUnifiedShell, grokUnifiedToolDenylist } from '../../shared/grok-build.ts';
 import { safeToolEventText, toolEventCaptureLimit, toolEventDetails } from '../../shared/tool-event-data.ts';
@@ -125,7 +126,6 @@ export function grokModels(stdout: string, version?: string): ModelInfo[] {
   return models;
 }
 
-export const grokUnifiedNote = 'Grok Build 2.x 只用无界面执行，暂不支持插话、图片输入、PugPort 工具和 Grok 事实核查。';
 /** Tool-less headless Grok: see grokToolDenylist. */
 const grokToollessArgs = (version?: string) => [
   '--tools',
@@ -265,11 +265,7 @@ export function createGrokAdapter(overrides: Partial<Dependencies> = {}): Adapte
               : /logged in with/i.test(result.stdout) && snapshot.models.length
                 ? 'ready'
                 : 'unknown';
-        // 2.x runs headless only (see execute), so neither steering nor images are offered and ACP is not probed.
-        if (grokUnified(snapshot.version)) {
-          snapshot.capabilities.steer = false;
-          snapshot.capabilities.imageInput = false;
-        } else if (
+        if (
           snapshot.status === 'ready' &&
           (snapshot.version !== options?.grokHandshake?.lastPassedVersion ||
             options?.grokHandshake?.afterStartupFailure)
@@ -307,9 +303,7 @@ export function createGrokAdapter(overrides: Partial<Dependencies> = {}): Adapte
         } else
           snapshot.note =
             result.diagnostic ??
-            (grokUnified(snapshot.version)
-              ? grokUnifiedNote
-              : '支持原生 Grok 流式执行与会话恢复。自动模式使用 Grok 原生判断；无法自动放行的操作会被拒绝，不弹确认窗口。逐次确认模式下，仅执行 CLI 已许可的操作。');
+            '支持原生 Grok 流式执行与会话恢复。自动模式使用 Grok 原生判断；无法自动放行的操作会被拒绝，不弹确认窗口。逐次确认模式下，仅执行 CLI 已许可的操作。';
       } catch (error) {
         snapshot.note = redactError(error);
         snapshot.errorDetail = (error as { startup?: { firstLine?: string } }).startup?.firstLine;
@@ -331,10 +325,9 @@ export function createGrokAdapter(overrides: Partial<Dependencies> = {}): Adapte
       if (ctx.registerSteer || hasImages || ctx.input.factCheck) {
         const unified = grokUnified(ctx.runtimeVersion);
         try {
-          // Grok Build 2.0.15's ACP session/new keeps neither PugPort's session id nor its agent profile
-          // (_x.ai/session/info names its own agent), so the profile check would refuse every run: 2.x runs headless,
-          // where its tool limits were recorded to hold.
-          if (unified) throw new GrokAcpUnsupported();
+          // 2.x keeps no agent profile over ACP: a task that must have no tools, or no commands while it writes, runs
+          // headless, where those limits were recorded to hold.
+          if (unified && !grokUnifiedAcpAllowed(ctx)) throw new GrokAcpUnsupported();
           return await executeGrokAcp(ctx, deps);
         } catch (error) {
           if (!(error instanceof GrokAcpUnsupported) || ctx.input.factCheck) throw error;
@@ -342,7 +335,7 @@ export function createGrokAdapter(overrides: Partial<Dependencies> = {}): Adapte
           ctx.registerSteer?.(undefined, {
             state: 'unsupported',
             reason: unified
-              ? 'Grok Build 2.x 的 ACP 会话不保留 PugPort 的工具限制，PugPort 只用它的无界面执行。'
+              ? 'Grok Build 2.x 的 ACP 会话不保留 PugPort 的工具限制，这个任务的限制只在无界面执行里有保证。'
               : '当前 Grok CLI 的 ACP 协议未提供插话方法。',
           });
           ctx.emit({

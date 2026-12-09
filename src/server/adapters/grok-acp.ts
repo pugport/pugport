@@ -10,6 +10,7 @@ import { StartupTail, redactError, runtimeError, type spawnTarget, type terminat
 import { auditNativeProcess, auditUnmappedSessionUpdate, auditPermissionConfig } from './execution-audit.ts';
 import { deviceFullAccess } from './device-access.ts';
 import { grokBuildBalanceFailure, grokBuildBillingMessage } from '../grok-billing-failure.ts';
+import { grokUnified } from '../../shared/grok-build.ts';
 
 type ObjectValue = Record<string, unknown>;
 const object = (value: unknown): ObjectValue =>
@@ -114,8 +115,22 @@ const grokPermissionMode = (ctx: ExecuteContext) =>
         : 'auto'
       : 'dontAsk';
 
+/**
+ * Grok Build 2.x keeps no agent profile on its ACP sessions, so a session there can hold only the limits its own
+ * flags and modes give. A task with no tool limit needs none. A read-only task runs in Cursor's `ask` mode, which
+ * refused writes and commands on 2.0.15 but not MCP calls, so only one whose MCP calls this host decides (the bridge,
+ * with permission mode `default`) runs over ACP. Every other limited task runs headless, where its tool list holds.
+ */
+export const grokUnifiedAcpAllowed = (ctx: ExecuteContext): boolean =>
+  !ctx.input.untrustedContent &&
+  (ctx.input.permissionMode === 'read-only' ? hasGrokBridge(ctx) : ctx.input.prohibitCommands !== true);
+const grokUnifiedAskMode = (ctx: ExecuteContext) =>
+  grokUnified(ctx.runtimeVersion) && ctx.input.permissionMode === 'read-only';
+
 export function grokAcpArgs(ctx: ExecuteContext): string[] {
   const args = ['--permission-mode', grokPermissionMode(ctx)];
+  if (grokUnified(ctx.runtimeVersion))
+    args.push('--no-subagents', ...(grokUnifiedAskMode(ctx) ? ['--mode', 'ask'] : []));
   if (ctx.input.permissionMode === 'read-only' || ctx.input.untrustedContent) args.push('--disable-web-search');
   if (ctx.input.untrustedContent) args.push('--deny', '*');
   // Allow direct PugPort MCP calls. Grok's use_tool wrapper can still undergo its native auto review.
@@ -491,6 +506,11 @@ export async function executeGrokAcp(ctx: ExecuteContext, deps: Dependencies): P
     // Session MCP servers connect after session/new returns; the bridge tools must exist before the first prompt.
     let mcpReady!: (outcome: McpReadiness) => void;
     const mcpInitialized = new Promise<McpReadiness>((resolveReady) => (mcpReady = resolveReady));
+    // 2.x can report its MCP servers ready, for the session id it chose, before session/new answers (2.0.15).
+    const earlyMcpReady = new Set<string>();
+    // The session's mode, from its session/new or session/load reply and every current_mode_update after.
+    let currentMode = '',
+      askConfirmed = false;
     let idleChanged: (() => void) | undefined;
     let steerHandler:
       ((prompt: string, delivery?: { id: string; mode?: 'interrupt' | 'append' }) => Promise<void>) | undefined;
@@ -655,7 +675,26 @@ export async function executeGrokAcp(ctx: ExecuteContext, deps: Dependencies): P
             params.connected >= params.total)
         ) {
           if (!params.sessionId || params.sessionId === sessionId) mcpReady('initialized');
+          else if (earlyMcpReady.size < 16) earlyMcpReady.add(text(params.sessionId));
           return;
+        }
+        const modeUpdate = object(params.update);
+        if (
+          packet.method === 'session/update' &&
+          params.sessionId === sessionId &&
+          modeUpdate.sessionUpdate === 'current_mode_update'
+        ) {
+          currentMode = text(modeUpdate.currentModeId);
+          // 2.x offers exit_plan_mode, and a session can change mode mid-turn: a read-only one must stay in ask.
+          if (askConfirmed && currentMode !== 'ask') {
+            try {
+              send({ method: 'session/cancel', params: { sessionId } });
+            } catch {
+              /* Transport closed. */
+            }
+            fail(new Error('runtime-permission-policy-unverified'));
+            return;
+          }
         }
         if (params.sessionId !== sessionId || !prompting) return;
         if (
@@ -830,7 +869,9 @@ export async function executeGrokAcp(ctx: ExecuteContext, deps: Dependencies): P
           refreshSteer();
         } else if (packet.method === '_x.ai/session/update' || packet.method === '_x.ai/session_notification') {
           const update = object(params.update);
-          if (update.type === 'image_dropped') {
+          // 2.x names the kind `sessionUpdate` and writes snake_case fields (recorded on 2.0.15).
+          const kind = text(update.type) || text(update.sessionUpdate);
+          if (kind === 'image_dropped') {
             ctx.emit({
               at: new Date().toISOString(),
               type: 'error',
@@ -845,20 +886,26 @@ export async function executeGrokAcp(ctx: ExecuteContext, deps: Dependencies): P
               /* Transport closed. */
             }
             fail(new Error('runtime-image-dropped'));
-          } else if (update.type === 'image_compressed') {
+          } else if (kind === 'image_compressed') {
             ctx.emit({
               at: new Date().toISOString(),
               type: 'status',
               text: 'Grok CLI 已调整图片尺寸后继续识图；细小文字可能不够清晰。',
             });
-          } else if (update.type === 'turn_completed') {
-            const id = text(update.promptId);
+          } else if (kind === 'turn_completed') {
+            const id = text(update.promptId) || text(update.prompt_id);
             if (!observedPrompts.has(id)) return;
             completedPrompts.add(id);
             if (id === nativeRunning) nativeRunning = undefined;
             accumulateUsage(id, update.usage);
-            if (update.stopReason === 'error' || update.errorKind)
-              fail(nativeFailure({ message: update.agentResult, data: update.errorKind }, 'turn-completed'));
+            const errorKind = update.errorKind ?? update.error_kind;
+            if ((update.stopReason ?? update.stop_reason) === 'error' || errorKind)
+              fail(
+                nativeFailure(
+                  { message: update.agentResult ?? update.agent_result, data: errorKind },
+                  'turn-completed',
+                ),
+              );
             refreshSteer();
             idleChanged?.();
           }
@@ -967,6 +1014,8 @@ export async function executeGrokAcp(ctx: ExecuteContext, deps: Dependencies): P
       throw error;
     });
     if (init.protocolVersion !== 1) throw new GrokAcpUnsupported();
+    const unified = grokUnified(ctx.runtimeVersion);
+    if (unified && !grokUnifiedAcpAllowed(ctx)) throw new GrokAcpUnsupported();
     const promptContent = await grokAcpPromptContent(ctx, init);
     // An invalid-params probe verifies the extension without creating a session or a model request.
     try {
@@ -997,7 +1046,7 @@ export async function executeGrokAcp(ctx: ExecuteContext, deps: Dependencies): P
       mcpServerNames: grokAcpMcpServers(ctx).map((server) => server.name),
     });
     if (ctx.nativeSessionId) {
-      await request('session/load', {
+      const loaded = await request('session/load', {
         sessionId,
         cwd: ctx.input.projectPath,
         mcpServers: grokAcpMcpServers(ctx),
@@ -1006,14 +1055,24 @@ export async function executeGrokAcp(ctx: ExecuteContext, deps: Dependencies): P
         if (!ctx.signal.aborted) throw new Error('native-session-unavailable');
         throw error;
       });
+      currentMode = text(object(loaded.modes).currentModeId) || currentMode;
     } else {
       const session = await request('session/new', {
         cwd: ctx.input.projectPath,
         mcpServers: grokAcpMcpServers(ctx),
         _meta: { ...meta, sessionId },
       });
-      if (session.sessionId !== sessionId) throw new Error('native-session-identity-changed');
+      // 2.x names its own session (recorded on 2.0.15); 1.x must keep the one PugPort chose.
+      if (unified && typeof session.sessionId === 'string' && session.sessionId) {
+        sessionId = session.sessionId;
+        if (earlyMcpReady.has(sessionId)) mcpReady('initialized');
+      } else if (session.sessionId !== sessionId) throw new Error('native-session-identity-changed');
+      currentMode = text(object(session.modes).currentModeId) || currentMode;
     }
+    // A read-only 2.x session must be in ask mode before any model request. A restored one may come back in another
+    // mode: ask for ask, as Cursor's client does, and read the answer from 2.x's current_mode_update (2.0.15).
+    if (grokUnifiedAskMode(ctx) && currentMode !== 'ask')
+      await request('session/set_mode', { sessionId, modeId: 'ask' });
     ctx.emit({ at: new Date().toISOString(), type: 'session', data: { nativeSessionId: sessionId } });
     if (ctx.route.model)
       await request('session/set_model', {
@@ -1030,8 +1089,14 @@ export async function executeGrokAcp(ctx: ExecuteContext, deps: Dependencies): P
       autoMode: sessionInfo.autoMode,
       yoloMode: sessionInfo.yoloMode,
     });
-    if (sessionInfo.sessionId !== sessionId || sessionInfo.agentName !== 'comborunner-grok')
+    // 2.x reports its own agent and keeps no profile; its limits were checked above instead.
+    if (sessionInfo.sessionId !== sessionId || (!unified && sessionInfo.agentName !== 'comborunner-grok'))
       throw new Error('runtime-permission-policy-unverified');
+    // The mode change, if one was asked for, arrives before this later reply.
+    if (grokUnifiedAskMode(ctx)) {
+      if (currentMode !== 'ask') throw new Error('runtime-permission-policy-unverified');
+      askConfirmed = true;
+    }
     if (grokAcpMcpServers(ctx).length) {
       const waitStarted = Date.now();
       let timer: NodeJS.Timeout | undefined, pollTimer: NodeJS.Timeout | undefined;

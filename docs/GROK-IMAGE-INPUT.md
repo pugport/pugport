@@ -23,9 +23,11 @@ On 2026-12-08, the installed Grok CLI **1.0.106** returned
 four-quadrant image correctly, with the same setup and one model request to
 `grok-4.7`.
 
-Grok Build **2.0.15** also answers the handshake with `promptCapabilities.image=true`, but its ACP sessions do not keep
-PugPort's tool profile, so PugPort runs 2.x headless and offers no image input on a 2.x card; see
-[Grok Build 2.x](GROK-BUILD-2.md).
+Grok Build **2.0.15** also answers the handshake with `promptCapabilities.image=true`, and a 32×32 synthetic
+picture sent by PugPort's own client was read. It drops a picture under 512 pixels with an `image_dropped`
+`_x.ai/session_notification` whose kind is in `sessionUpdate`; PugPort reads that kind too, so the turn ends with the
+reason, as on 1.x. A 2.x task that must have no tools, that writes without commands, or that is read-only without
+PugPort's bridge runs headless and takes no pictures; see [Grok Build 2.x](GROK-BUILD-2.md).
 
 Discovery uses what the CLI itself reports. The ACP handshake that discovery
 already runs once per new version (`initialize`, then `_x.ai/interject`) also

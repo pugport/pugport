@@ -9,11 +9,12 @@ ACP session and billing read it had before ([issue #136](https://github.com/pugp
 Grok Build **2.0.15** on macOS (arm64), 2026-12-09. The account was a Free plan that the CLI reported as
 "logged in with cursor.com". The CLI ran in an isolated home folder, and a scratch project held one text file.
 
-- **Prompts:** eight tiny headless prompts, one ACP turn, and four starts that were stopped at the line where the CLI
-  lists its tools.
-- **No prompt:** `--help`, `models`, `about --json`, `usage --json` (also from a cold start), ACP handshakes and
-  PugPort's ACP session setup.
-- **Cost:** 14% of the plan's daily limit.
+- **Prompts:** nine tiny headless prompts (one of them a `--resume`), one hand-driven ACP turn, two ACP turns run by
+  PugPort's own client (`executeGrokAcp`) with a local fixture MCP bridge, and eight starts that were stopped at the
+  line where the CLI lists its tools.
+- **No prompt:** `--help`, `models`, `about --json`, `usage --json` (also from a cold start), ACP handshakes, PugPort's
+  ACP session setup, and session modes.
+- **Cost:** 20% of the plan's daily limit: 14% in the first round, 6% in the second.
 
 The sanitized recordings the tests replay are in `tests/fixtures/grok-build-2/`: no paths, account or host.
 
@@ -31,26 +32,45 @@ The sanitized recordings the tests replay are in `tests/fixtures/grok-build-2/`:
 | Plan usage | `_x.ai/billing` is gone (-32601). `grok usage --json` gives `status`, `plan`, `usedPercent`, `resetsAt`; from a cold start, with no background service running, it answered in about a second and left none running | 2.x reads `grok usage --json` |
 | Memory | 2.0.15's own text says `--no-memory` or `GROK_MEMORY=0` turns memory off for the whole process (read from the program, not from a run) | Tool-less runs keep `GROK_MEMORY=0` |
 | Activity | Tools named `read_file`, `grep`, `write`, `search_replace`, `run_terminal_command` | The activity list shows them as reading, searching, writing, editing and running commands |
-| ACP start | `agent --no-leader stdio` and `grok acp` answer `initialize` alike, with `promptCapabilities.image: true`, and keep `_x.ai/interject` (-32602) | See the next section |
-| ACP session | `session/new` ignores the session id PugPort sends and returns its own; `_x.ai/session/info` names the agent `grok-build-plan`, not PugPort's `comborunner-grok` profile | 2.x runs headless only, see below |
+| ACP start | `agent --no-leader stdio` and `grok acp` answer `initialize` alike, with `promptCapabilities.image: true`, and keep `_x.ai/interject` (-32602). `--no-subagents` and `--mode ask` before `agent` are accepted | Same start as 1.x, plus `--no-subagents`, and `--mode ask` for a read-only task |
+| ACP session | `session/new` ignores the session id PugPort sends and returns its own; `_x.ai/session/info` names the agent `grok-build-plan`, not PugPort's `comborunner-grok` profile, which an agent-profile object never selects on 2.x's daemon route (`~/.grok/docs/user-guide/15-agent-mode.md`) | PugPort takes the id 2.x returns. See [ACP on 2.x](#acp-on-2x) for the limits it checks instead |
+| ACP turn | Under PugPort's client: steering through `_x.ai/interject` (status `queued`, then the echo), a PugPort MCP tool (`pugport__fixture_note`), `read_file` and `write`; usage in the prompt reply and in a `turn_completed` `_x.ai/session_notification` with snake_case `prompt_id` and `stop_reason` | Same handling as 1.x. A `turn_completed` with `stop_reason: error` fails the run |
+| Pictures | A 16×16 picture: `image_dropped` as an `_x.ai/session_notification` whose kind is in `sessionUpdate`: "too small (16×16 = 256 px); images must have at least 512 total pixels". The turn went on without it. A 32×32 picture was read | PugPort reads the kind from `sessionUpdate` too, so a dropped picture ends the turn with the reason, as on 1.x |
+| MCP readiness | In one turn `_x.ai/mcp_initialized` came before the `session/new` reply, carrying 2.x's session id | PugPort keeps that notice until it learns the id, instead of waiting ten seconds |
+| Headless resume | `--resume <id>` continued the session under the same id and remembered the earlier answer | Unchanged: PugPort already resumes with `--resume` |
+| MCP in headless runs | With an MCP server in Grok's config, every run lists it (`status: pending`). The default run keeps `search_tool` and `use_tool`; the read-only, tool-less and no-commands lists have neither | Unchanged from 2.x's lists above |
 | `cursor-agent` | The 2.0 installer's `cursor-agent` is the same program: `--version` is the Grok one, `status`/`about --format json` and `models` answer as Grok's | The Cursor card says this CLI is Grok Build and stays out of routing and usage |
 
-## Why 2.x runs headless only
+## ACP on 2.x
 
-PugPort's ACP client sends its own session id and its tool and permission profile (`agentProfile`). Before any model
-request it checks that the session kept both. On 2.0.15, `session/new` returned a different session id. `_x.ai/session/info`
-then reported 2.x's own agent instead of PugPort's profile. PugPort cannot confirm a read-only or tool-less limit
-there, so its check refuses the session, as it does for a strict harness on 1.x.
+PugPort's ACP client sends its own session id and its tool and permission profile (`agentProfile`), and on 1.x it
+checks that the session kept both before any model request. 2.x keeps neither. So a 2.x session can hold only the
+limits its own flags and modes give, and PugPort uses ACP on 2.x only where those are enough:
 
-Headless runs on 2.x were recorded keeping their tool limits, so every 2.x task runs headless. Until a profile
-check that 2.x passes is found, a 2.x card offers:
+- **A task with no tool limit** (it may write and run commands) runs in the default agent mode. It gets steering,
+  pictures and PugPort's tools.
+- **A read-only task whose MCP calls PugPort decides** starts with `--mode ask`. These are tasks with PugPort's
+  bridge, fact checks included, in permission mode `default`, so every MCP call is asked of PugPort.
+  - PugPort sends no prompt until the session is in ask mode. It reads the mode from the `session/new` or
+    `session/load` reply. If that isn't `ask`, it sends `session/set_mode ask` and waits for the `current_mode_update`
+    that 2.0.15 sends in answer. A restored session is set back to ask this way.
+  - A `current_mode_update` that leaves ask during the run cancels it.
+  - In the recorded fact check, ask mode refused a write and `echo`, while a PugPort MCP tool and a 32×32 picture
+    worked. Ask mode did not stop `search_tool` and `use_tool`; only PugPort's answer to the permission request
+    decides an MCP call there.
+- **Other limited tasks run headless,** where the tool lists were recorded to hold, without steering or pictures:
+  - a task that must have no tools (other people's words);
+  - a write task without commands;
+  - a read-only task without PugPort's bridge, including a read-only task without commands that isn't a fact check.
 
-- no steering while a task runs;
-- no image input: a task with pictures goes to another card, or stops when Grok is pinned;
-- no PugPort tools;
-- no Grok fact checks.
+`--no-subagents` stands in for the profile's `Agent` denial; that it takes effect on 2.x's daemon route was not
+checked.
 
-The card's note says so. A candidate to try later is `grok agent --agent-profile <file>`; it was not recorded.
+## Windows
+
+Nothing here was recorded on Windows. The changes add no platform branch, and none of the paths they touch differ by
+platform: arguments, the stream and ACP parsers, the session id, ask mode and `grok usage --json`. Whether 2.x on
+Windows answers the same way is not known.
 
 ## Not recorded
 
@@ -58,7 +78,13 @@ The card's note says so. A candidate to try later is `grok agent --agent-profile
   still pooled as paid by `grokModels`, as before.
 - **Write or shell calls under `dontAsk`**, and any call under `auto` that 2.x's classifier would refuse. One write task
   under `auto` was recorded, and it only wrote a new file and ran `echo`.
-- **Resuming a headless session** (`--resume`), MCP servers in headless runs (a read-only run with an MCP server
-  configured), and Windows.
+- **Calls to a user's MCP server** in a headless run: only the tool lists were recorded, with a server configured
+  but not running.
+- **Steering in send-now mode** (`interrupt`), **resuming an ACP session** (`session/load`; its mode handling is
+  tested against the `session/new` reply's shape and the recorded `session/set_mode` answer), and **`--no-subagents`
+  taking effect** over ACP.
+- **The tool list of an ACP session in ask mode**, and ask mode under permission modes other than `default`. A read-only
+  ACP task always runs in `default`, the recorded case.
+- **Windows.**
 - **Moving a Cursor CLI** with `cursor-agent update --channel grok`. Only the `cursor-agent` that the 2.0 installer
   created was recorded.

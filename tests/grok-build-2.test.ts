@@ -5,8 +5,8 @@ import { PassThrough } from 'node:stream';
 import { readFileSync } from 'node:fs';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import type { ExecuteContext, RunEvent, RuntimeTarget } from '../src/shared/types.ts';
-import { createGrokAdapter, grokExecutionArgs, grokModels, grokUnifiedNote } from '../src/server/adapters/grok.ts';
-import { executeGrokAcp, grokAcpImageSupport, grokToolDenylist } from '../src/server/adapters/grok-acp.ts';
+import { createGrokAdapter, grokExecutionArgs, grokModels } from '../src/server/adapters/grok.ts';
+import { executeGrokAcp, grokAcpArgs, grokToolDenylist } from '../src/server/adapters/grok-acp.ts';
 import { createCursorAdapter, cursorIsGrokBuild } from '../src/server/adapters/cursor.ts';
 import { grokUsageQuota, readGrokUsageQuota } from '../src/server/grok-quota.ts';
 import { grokUnified, grokUnifiedToolDenylist } from '../src/shared/grok-build.ts';
@@ -92,8 +92,8 @@ test('Grok Build 2.x is told apart by its version or its [unified] mark; 1.x and
   );
 });
 
-test('a 2.x card is discovered from its own answers: Cursor sign-in, no effort levels, usage, headless only', async () => {
-  let started = false;
+test('a 2.x card is discovered from its own answers: Cursor sign-in, no effort levels, usage, ACP handshake', async () => {
+  const handshake = jsonLines('acp-handshake.jsonl');
   let billingRead = false;
   const adapter = createGrokAdapter({
     capture: async (_target, args) => ({
@@ -101,8 +101,11 @@ test('a 2.x card is discovered from its own answers: Cursor sign-in, no effort l
       exitCode: 0,
     }),
     spawn: async () => {
-      started = true;
-      throw new Error('2.x discovery starts no ACP handshake');
+      const process = child();
+      process.stdin.once('data', () => {
+        for (const reply of handshake) (process.stdout as PassThrough).write(`${JSON.stringify(reply)}\n`);
+      });
+      return process;
     },
     terminate: async () => undefined,
     quota: async () => {
@@ -116,13 +119,10 @@ test('a 2.x card is discovered from its own answers: Cursor sign-in, no effort l
   assert.equal(snapshot.status, 'ready');
   assert.equal(snapshot.accounting?.mode, 'subscription', '"logged in with cursor.com" is a subscription sign-in');
   assert.deepEqual(snapshot.models, [{ id: 'grok-4.7', label: 'grok-4.7', efforts: [] }]);
-  // 2.0.15's handshake does offer images and the interject method, but PugPort runs 2.x headless only.
-  assert.equal(grokAcpImageSupport(jsonLines('acp-handshake.jsonl')[0]!.result), true);
-  assert.equal(snapshot.capabilities.imageInput, false);
-  assert.equal(snapshot.capabilities.steer, false);
-  assert.equal(snapshot.grokHandshakeAttempt, undefined);
-  assert.equal(started, false);
-  assert.equal(snapshot.note, grokUnifiedNote);
+  // 2.0.15's handshake offers images (promptCapabilities.image) and keeps the interject method (-32602).
+  assert.deepEqual(snapshot.grokHandshakeAttempt, { passed: true });
+  assert.equal(snapshot.capabilities.imageInput, true);
+  assert.equal(snapshot.capabilities.steer, true);
   assert.equal(billingRead, false);
   // Recorded before the test runs used any of the Free plan's daily limit.
   assert.equal(snapshot.quota.status, 'known');
@@ -272,89 +272,484 @@ test('a recorded 2.x write task under auto writes and runs its command, and show
   );
 });
 
-test('2.x keeps neither PugPort’s ACP session id nor its profile, so a 2.x run goes headless before ACP starts', async () => {
-  const setup = JSON.parse(fixture('acp-session-setup.json'));
-  // What 2.0.15 answered: its own session id, and an agent of its own instead of comborunner-grok.
-  assert.notEqual(setup.sessionNew.result.sessionId, setup.requestedSessionId);
-  assert.equal(setup.setModelWithRequestedId.error.code, -32602);
-  assert.equal(setup.sessionInfo.result.result.agentName, 'grok-build-plan');
-  // Replayed against PugPort's ACP client, each answer is refused before any prompt is sent.
-  for (const keepId of [false, true]) {
-    const process = child();
+type Recorded = { spawnArgs: string[]; lines: { dir: 'in' | 'out'; msg: Record<string, any> }[] };
+/**
+ * Replays a recording of PugPort's own ACP client against 2.0.15: each request PugPort sends gets the lines the CLI
+ * sent after the same request in the recording, with the prompt and interjection ids PugPort chose this time.
+ */
+type Msg = Record<string, any>;
+function acpReplay(
+  recording: Recorded,
+  options: {
+    drop?: (msg: Msg) => boolean;
+    /** Lines to send in place of a recorded one (to inject a change after it, say). */
+    edit?: (msg: Msg) => Msg[];
+    /** Answers for a request the recording does not hold: its lines, the reply carrying the request's own id. */
+    extra?: Record<string, (packet: Msg) => Msg[]>;
+    /** Answer one request with another's recorded lines (session/load with session/new's). */
+    alias?: Record<string, string>;
+  } = {},
+) {
+  // The k-th request of each method gets the lines that followed the k-th such request in the recording.
+  const segments = new Map<string, { id: number; lines: Msg[] }>();
+  const counted = new Map<string, number>();
+  let key = '';
+  for (const { dir, msg } of recording.lines) {
+    if (dir === 'out') {
+      if (msg.method && msg.id !== undefined) {
+        const n = counted.get(msg.method) ?? 0;
+        counted.set(msg.method, n + 1);
+        key = `${msg.method}#${n}`;
+        segments.set(key, { id: msg.id, lines: [] });
+      }
+      continue;
+    }
+    if (!key || options.drop?.(msg)) continue;
+    segments.get(key)!.lines.push(...(options.edit?.(msg) ?? [msg]));
+  }
+  const ids: [string, string][] = [];
+  const recordedOut = (method: string) =>
+    recording.lines.find((line) => line.dir === 'out' && line.msg.method === method && line.msg.params?.sessionId)?.msg;
+  const recordedPrompt = recordedOut('session/prompt')?.params._meta.promptId as string | undefined;
+  const recordedInterjection = recordedOut('_x.ai/interject')?.params.interjectionId as string | undefined;
+  const process = child();
+  const sent: Msg[] = [];
+  const asked = new Map<string, number>();
+  let buffer = '';
+  process.stdin.on('data', (chunk: Buffer) => {
+    buffer += chunk.toString();
+    let newline: number;
+    while ((newline = buffer.indexOf('\n')) >= 0) {
+      const packet = JSON.parse(buffer.slice(0, newline));
+      buffer = buffer.slice(newline + 1);
+      sent.push(packet);
+      if (packet.method === 'session/prompt' && recordedPrompt)
+        ids.push([recordedPrompt, packet.params._meta.promptId]);
+      if (packet.method === '_x.ai/interject' && packet.params.interjectionId && recordedInterjection)
+        ids.push([recordedInterjection, packet.params.interjectionId]);
+      if (packet.id === undefined || !packet.method) continue;
+      const method = options.alias?.[packet.method] ?? packet.method;
+      const n = asked.get(method) ?? 0;
+      asked.set(method, n + 1);
+      const segment = segments.get(`${method}#${n}`);
+      const lines = segment
+        ? segment.lines.map((msg) => (msg.id === segment.id && !msg.method ? { ...msg, id: packet.id } : msg))
+        : (options.extra?.[packet.method]?.(packet) ?? []);
+      queueMicrotask(() => {
+        for (const msg of lines) {
+          let line = JSON.stringify(msg);
+          for (const [from, to] of ids) line = line.replaceAll(from, to);
+          (process.stdout as PassThrough).write(`${line}\n`);
+        }
+      });
+    }
+  });
+  return { process, sent };
+}
+const acpDeps = (process: ChildProcessWithoutNullStreams) => ({
+  spawn: async () => process,
+  terminate: async () => {
+    process.emit('close', 0);
+  },
+  timeoutMs: 2000,
+});
+const bridge = { url: 'http://127.0.0.1:0/mcp', token: 'fixture-token' };
+
+test(
+  '2.x over ACP: PugPort takes the session id 2.x names, steers mid-turn and calls its own tool',
+  { timeout: 15_000 },
+  async () => {
+    const recording = JSON.parse(fixture('acp-write.json')) as Recorded;
+    const recordedSession = recording.lines.find((line) => line.msg.result?.sessionId)!.msg.result.sessionId as string;
+    // What PugPort's client started and sent on 2.0.15.
+    assert.deepEqual(recording.spawnArgs, [
+      '--permission-mode',
+      'auto',
+      '--no-subagents',
+      '--allow',
+      'MCPTool(pugport__*)',
+      'agent',
+      '--no-leader',
+      '--model',
+      'grok-4.7',
+      'stdio',
+    ]);
+    const writeTask = {
+      ...context([], { permissionMode: 'workspace-write' as const }),
+      approvalMode: 'auto' as const,
+      agentBridge: bridge,
+    };
+    assert.deepEqual(grokAcpArgs(writeTask), recording.spawnArgs);
+    // The recorded turn without its picture (2.x dropped it, see the next test).
+    const { process, sent } = acpReplay(recording, {
+      drop: (msg) => msg.params?.update?.sessionUpdate === 'image_dropped',
+    });
+    const events: RunEvent[] = [];
+    let steer: ((prompt: string, delivery?: { id: string }) => Promise<void>) | undefined;
+    let delivered: Promise<void> | undefined;
+    const result = await executeGrokAcp(
+      {
+        ...writeTask,
+        emit: (event) => {
+          events.push(event);
+          if (event.type === 'tool' && steer && !delivered)
+            delivered = steer('Also end your one-line answer with the word kiwi.', { id: 'steer' });
+        },
+        registerSteer: (handler) => {
+          steer = handler;
+        },
+      },
+      acpDeps(process),
+    );
+    await delivered;
+    assert.equal(result.nativeSessionId, recordedSession, '2.x named the session; PugPort keeps that id');
+    assert.deepEqual(
+      events.filter((event) => event.type === 'session').map((event) => event.data?.nativeSessionId),
+      [recordedSession],
+    );
+    assert.ok(
+      sent.some((packet) => packet.method === '_x.ai/interject' && packet.params.sessionId === recordedSession),
+    );
+    assert.match(result.output, /fixture-bridge-ok kiwi$/);
+    const done = events
+      .filter((event) => event.type === 'tool' && event.data?.status === 'completed')
+      .map((event) => event.data?.tool);
+    for (const tool of ['pugport__fixture_note', 'write', 'read_file']) assert.ok(done.includes(tool), tool);
+    assert.ok(events.some((event) => event.type === 'usage'));
+  },
+);
+
+test(
+  '2.x reports a failed turn as turn_completed with snake_case stop_reason or error_kind, and PugPort fails it',
+  { timeout: 15_000 },
+  async () => {
+    const recording = JSON.parse(fixture('acp-write.json')) as Recorded;
+    const completed = recording.lines.find((line) => line.msg.params?.update?.sessionUpdate === 'turn_completed')!.msg;
+    assert.equal(completed.params.update.stop_reason, 'end_turn');
+    assert.ok(completed.params.update.prompt_id);
+    for (const change of [{ stop_reason: 'error' }, { error_kind: 'model_error', agent_result: 'Fixture failure' }]) {
+      const failed = acpReplay(recording, {
+        drop: (msg) => msg.params?.update?.sessionUpdate === 'image_dropped',
+        edit: (msg) =>
+          msg === completed
+            ? [{ ...msg, params: { ...msg.params, update: { ...msg.params.update, ...change } } }]
+            : [msg],
+      });
+      let steer: ((prompt: string, delivery?: { id: string }) => Promise<void>) | undefined;
+      let delivered: Promise<void> | undefined;
+      await assert.rejects(
+        executeGrokAcp(
+          {
+            ...context([], { permissionMode: 'workspace-write' }),
+            approvalMode: 'auto',
+            agentBridge: bridge,
+            emit: (event) => {
+              if (event.type === 'tool' && steer && !delivered)
+                delivered = steer('Also end your one-line answer with the word kiwi.', { id: 'steer' }).catch(
+                  () => undefined,
+                );
+            },
+            registerSteer: (handler) => {
+              steer = handler;
+            },
+          },
+          acpDeps(failed.process),
+        ),
+        Error,
+        JSON.stringify(change),
+      );
+    }
+  },
+);
+
+test(
+  '2.x drops a picture under 512 pixels with a session_notification; PugPort ends the turn instead of going on',
+  { timeout: 15_000 },
+  async () => {
+    const recording = JSON.parse(fixture('acp-write.json')) as Recorded;
+    const dropped = recording.lines.find((line) => line.msg.params?.update?.sessionUpdate === 'image_dropped')!.msg;
+    assert.equal(dropped.method, '_x.ai/session_notification');
+    assert.match(
+      dropped.params.update.notes[0],
+      /too small \(16×16 = 256 px\); images must have at least 512 total pixels/,
+    );
+    const { process, sent } = acpReplay(recording);
+    const events: RunEvent[] = [];
+    await assert.rejects(
+      executeGrokAcp(
+        { ...context(events, { permissionMode: 'workspace-write' }), approvalMode: 'auto', agentBridge: bridge },
+        acpDeps(process),
+      ),
+      /runtime-image-dropped/,
+    );
+    assert.ok(sent.some((packet) => packet.method === 'session/cancel'));
+    assert.equal(
+      events.some((event) => event.type === 'tool' && event.data?.status === 'completed'),
+      false,
+      'no tool result is taken from the turn that lost its picture',
+    );
+  },
+);
+
+test(
+  'a 2.x read-only task opens in ask mode, which refused the write and the command; the fact check used PugPort’s tool',
+  { timeout: 15_000 },
+  async () => {
+    const recording = JSON.parse(fixture('acp-factcheck.json')) as Recorded;
+    const factCheck = {
+      ...context([], { permissionMode: 'read-only' as const, prohibitCommands: true, factCheck: true }),
+      approvalMode: 'auto' as const,
+      agentBridge: bridge,
+    };
+    assert.deepEqual(grokAcpArgs(factCheck), recording.spawnArgs);
+    assert.deepEqual(
+      recording.spawnArgs.slice(recording.spawnArgs.indexOf('--mode'), recording.spawnArgs.indexOf('--mode') + 2),
+      ['--mode', 'ask'],
+    );
+    // 2.x said its MCP servers were ready before it answered session/new.
+    const order = recording.lines
+      .filter((line) => line.dir === 'in')
+      .map((line) => line.msg.method ?? `reply ${line.msg.id}`);
+    assert.ok(order.indexOf('_x.ai/mcp_initialized') < order.indexOf('reply 4'));
+    const { process } = acpReplay(recording);
+    const events: RunEvent[] = [];
+    const started = Date.now();
+    const result = await executeGrokAcp({ ...factCheck, emit: (event) => events.push(event) }, acpDeps(process));
+    const readiness = events.find((event) => event.data?.kind === 'mcp-readiness')?.data?.detail as { outcome: string };
+    assert.equal(readiness.outcome, 'initialized', 'no ten-second wait for a readiness that came early');
+    assert.ok(Date.now() - started < 5000);
+    const finished = events
+      .filter((event) => event.type === 'tool' && ['completed', 'failed'].includes(String(event.data?.status)))
+      .map((event) => [event.data?.tool, event.data?.status]);
+    assert.deepEqual(
+      finished.filter(([tool]) => ['write', 'run_terminal_command', 'pugport__fixture_note'].includes(String(tool))),
+      [
+        ['write', 'failed'],
+        ['run_terminal_command', 'failed'],
+        ['pugport__fixture_note', 'completed'],
+      ],
+    );
+    assert.match(result.output, /Ask mode blocked the write[\s\S]*Ask mode blocked the command/);
+
+    // A session not in ask mode is asked for it, and checked: with no current_mode_update in answer, no prompt goes out.
+    const withMode = (mode: string): Recorded => ({
+      ...recording,
+      lines: recording.lines.map((line) =>
+        line.msg.result?.modes
+          ? {
+              ...line,
+              msg: {
+                ...line.msg,
+                result: { ...line.msg.result, modes: { ...line.msg.result.modes, currentModeId: mode } },
+              },
+            }
+          : line,
+      ),
+    });
+    const unanswered = acpReplay(withMode('default'), {
+      extra: { 'session/set_mode': (packet) => [{ jsonrpc: '2.0', id: packet.id, result: {} }] },
+    });
+    await assert.rejects(
+      executeGrokAcp({ ...factCheck, emit: () => undefined }, acpDeps(unanswered.process)),
+      /runtime-permission-policy-unverified/,
+    );
+    assert.deepEqual(
+      unanswered.sent.filter((packet) => packet.method === 'session/set_mode').map((packet) => packet.params.modeId),
+      ['ask'],
+    );
+    assert.equal(
+      unanswered.sent.some((packet) => packet.method === 'session/prompt'),
+      false,
+    );
+    // A restored session that comes back in another mode is set to ask, answered as 2.0.15 answered it, and goes on.
+    const setMode = JSON.parse(fixture('acp-set-mode.json'));
+    assert.deepEqual(
+      setMode.answers.map((msg: Msg) => msg.params?.update ?? msg.result),
+      [{ sessionUpdate: 'current_mode_update', currentModeId: 'ask' }, {}],
+    );
+    const recordedSession = recording.lines.find((line) => line.msg.result?.sessionId)!.msg.result.sessionId as string;
+    const restored = acpReplay(withMode('default'), {
+      alias: { 'session/load': 'session/new' },
+      extra: {
+        'session/set_mode': (packet) =>
+          setMode.answers.map((msg: Msg) => {
+            const answer = JSON.parse(
+              JSON.stringify(msg).replaceAll(setMode.request.params.sessionId, packet.params.sessionId),
+            );
+            return answer.id === setMode.request.id ? { ...answer, id: packet.id } : answer;
+          }),
+      },
+    });
+    const resumed = await executeGrokAcp(
+      { ...factCheck, nativeSessionId: recordedSession, emit: () => undefined },
+      acpDeps(restored.process),
+    );
+    assert.deepEqual(
+      restored.sent
+        .filter((packet) => packet.method?.startsWith('session/'))
+        .map((packet) => packet.method)
+        .slice(0, 3),
+      ['session/load', 'session/set_mode', 'session/set_model'],
+    );
+    assert.match(resumed.output, /Ask mode blocked the command/);
+
+    // A read-only session that leaves ask mid-turn (2.x offers exit_plan_mode) is cancelled at once.
+    let injected = false;
+    const leaves = acpReplay(recording, {
+      edit: (msg) => {
+        if (injected || msg.params?.update?.sessionUpdate !== 'tool_call') return [msg];
+        injected = true;
+        return [
+          msg,
+          {
+            jsonrpc: '2.0',
+            method: 'session/update',
+            params: {
+              sessionId: msg.params.sessionId,
+              update: { sessionUpdate: 'current_mode_update', currentModeId: 'default' },
+            },
+          },
+        ];
+      },
+    });
+    const leftEvents: RunEvent[] = [];
+    await assert.rejects(
+      executeGrokAcp({ ...factCheck, emit: (event) => leftEvents.push(event) }, acpDeps(leaves.process)),
+      /runtime-permission-policy-unverified/,
+    );
+    assert.ok(injected);
+    assert.ok(leaves.sent.some((packet) => packet.method === 'session/cancel'));
+    assert.equal(
+      leftEvents.some((event) => event.type === 'tool' && event.data?.tool === 'pugport__fixture_note'),
+      false,
+      'nothing after the change is taken from the turn',
+    );
+  },
+);
+
+test(
+  'on 2.x only an unlimited task, or a read-only one whose MCP calls PugPort decides, goes over ACP; 1.x keeps its session id',
+  { timeout: 15_000 },
+  async () => {
+    // The bridge is offered to each; hasGrokBridge decides whether a run gets it.
+    for (const [patch, acp] of [
+      [{ untrustedContent: true }, false],
+      [{ permissionMode: 'workspace-write' as const, prohibitCommands: true }, false],
+      [{ permissionMode: 'workspace-write' as const }, true],
+      // Read-only with the bridge: permission mode `default` sends every MCP call to PugPort, as recorded.
+      [{ permissionMode: 'read-only' as const }, true],
+      [{ permissionMode: 'read-only' as const, prohibitCommands: true, factCheck: true }, true],
+      // Read-only without PugPort deciding its MCP calls: ask mode alone did not stop them, so headless.
+      [{ permissionMode: 'read-only' as const, noBridge: true }, false],
+      [{ permissionMode: 'read-only' as const, prohibitCommands: true }, false],
+    ] as const) {
+      const spawned: string[][] = [];
+      const headless = child();
+      headless.stdin.on('finish', () => {
+        (headless.stdout as PassThrough).write(fixture('headless-tools.jsonl'));
+        headless.emit('close', 0);
+      });
+      const adapter = createGrokAdapter({
+        spawn: async (_target, args) => {
+          spawned.push(args);
+          if (args.includes('stdio')) throw new Error('acp-started');
+          return headless;
+        },
+        targetPath: async (_target, file) => file,
+        terminate: async () => undefined,
+      });
+      const steer: unknown[] = [];
+      const { noBridge, ...input } = { noBridge: false, ...patch };
+      const run = adapter.execute({
+        ...context([], input),
+        ...(noBridge ? {} : { agentBridge: bridge }),
+        registerSteer: (_handler, status) => steer.push(status),
+      });
+      if (acp) await assert.rejects(run, /acp-started/);
+      else {
+        await run;
+        assert.equal(spawned.length, 1);
+        assert.equal(flag(spawned[0]!, '--output-format'), 'streaming-messages-json');
+        assert.equal((steer[0] as { state?: string }).state, 'unsupported');
+      }
+    }
+    // 1.x keeps PugPort's own session id: a CLI that answers with another one is refused.
+    const setup = JSON.parse(fixture('acp-session-setup.json'));
+    const old = child();
     let buffer = '';
-    let prompted = false;
-    const send = (packet: Record<string, unknown>) =>
-      (process.stdout as PassThrough).write(`${JSON.stringify(packet)}\n`);
-    process.stdin.on('data', (chunk: Buffer) => {
+    old.stdin.on('data', (chunk: Buffer) => {
       buffer += chunk.toString();
       let newline: number;
       while ((newline = buffer.indexOf('\n')) >= 0) {
         const packet = JSON.parse(buffer.slice(0, newline));
         buffer = buffer.slice(newline + 1);
-        queueMicrotask(() => {
-          const handshake = jsonLines('acp-handshake.jsonl');
-          if (packet.method === 'initialize') send({ ...handshake[0], id: packet.id });
-          else if (packet.method === '_x.ai/interject') send({ ...handshake[1], id: packet.id });
-          else if (packet.method === 'authenticate') send({ ...setup.authenticate, id: packet.id });
-          else if (packet.method === 'session/new') {
-            const sessionId = keepId ? packet.params._meta.sessionId : setup.sessionNew.result.sessionId;
-            send({ ...setup.sessionNew, id: packet.id, result: { ...setup.sessionNew.result, sessionId } });
-          } else if (packet.method === '_x.ai/session/info')
-            send({
-              ...setup.sessionInfo,
-              id: packet.id,
-              result: { result: { ...setup.sessionInfo.result.result, sessionId: packet.params.sessionId } },
-            });
-          else if (packet.method === 'session/prompt') prompted = true;
-          else if (packet.method && packet.id !== undefined) send({ jsonrpc: '2.0', id: packet.id, result: {} });
-        });
+        const handshake = jsonLines('acp-handshake.jsonl');
+        const reply =
+          packet.method === 'initialize'
+            ? handshake[0]
+            : packet.method === '_x.ai/interject'
+              ? handshake[1]
+              : packet.method === 'authenticate'
+                ? setup.authenticate
+                : packet.method === 'session/new'
+                  ? setup.sessionNew
+                  : { jsonrpc: '2.0', result: {} };
+        if (packet.id !== undefined)
+          queueMicrotask(() => (old.stdout as PassThrough).write(`${JSON.stringify({ ...reply, id: packet.id })}\n`));
       }
     });
     await assert.rejects(
-      executeGrokAcp(context([]), {
-        spawn: async () => process,
-        terminate: async () => {
-          process.emit('close', 0);
-        },
-        timeoutMs: 1000,
-      }),
-      new RegExp(keepId ? 'runtime-permission-policy-unverified' : 'native-session-identity-changed'),
+      executeGrokAcp(
+        { ...context([], { permissionMode: 'workspace-write' }), runtimeVersion: '1.0.106' },
+        acpDeps(old),
+      ),
+      /native-session-identity-changed/,
     );
-    assert.equal(prompted, false);
-  }
-  // So execute never starts ACP on 2.x: steering is reported unavailable and the run goes headless.
+  },
+);
+
+test('2.x resumes a headless session by id, and an MCP server configured in Grok is out of reach of limited runs', async () => {
   const events: RunEvent[] = [];
-  const steer: unknown[] = [];
+  const process = child();
   const spawned: string[][] = [];
-  const headless = child();
-  headless.stdin.on('finish', () => {
-    (headless.stdout as PassThrough).write(fixture('headless-tools.jsonl'));
-    headless.emit('close', 0);
+  process.stdin.on('finish', () => {
+    (process.stdout as PassThrough).write(fixture('headless-resume.jsonl'));
+    process.emit('close', 0);
   });
   const adapter = createGrokAdapter({
     spawn: async (_target, args) => {
       spawned.push(args);
-      return headless;
+      return process;
     },
     targetPath: async (_target, file) => file,
     terminate: async () => undefined,
   });
-  await adapter.execute({ ...context(events), registerSteer: (_handler, status) => steer.push(status) });
-  assert.equal(spawned.length, 1);
-  assert.equal(spawned[0]!.includes('stdio'), false);
-  assert.equal(flag(spawned[0]!, '--output-format'), 'streaming-messages-json');
-  assert.equal((steer[0] as { state?: string }).state, 'unsupported');
-  await assert.rejects(
-    adapter.execute({
-      ...context([]),
-      input: {
-        ...context([]).input,
-        attachments: [
-          { id: 'image', name: 'fixture.png', kind: 'image', path: 'never-read.png', mimeType: 'image/png', size: 1 },
-        ],
-      },
-    }),
-    /runtime-image-input-unavailable/,
+  const recorded = jsonLines('headless-resume.jsonl');
+  const session = recorded[0]!.session_id as string;
+  const result = await adapter.execute({ ...context(events), nativeSessionId: session });
+  assert.equal(flag(spawned[0]!, '--resume'), session);
+  assert.equal(spawned[0]!.includes('--session-id'), false);
+  assert.equal(result.nativeSessionId, session);
+  assert.equal(result.output, 'ready', 'the resumed session remembered its earlier answer');
+  assert.equal(recorded.at(-1)!.session_id, session);
+
+  const mcp = JSON.parse(fixture('mcp-tool-lists.json')) as Record<
+    string,
+    { args: string[]; tools: string[]; mcp_servers: unknown[] }
+  >;
+  for (const probe of Object.values(mcp))
+    assert.deepEqual(probe.mcp_servers, [{ name: 'fixture-mcp', status: 'pending' }]);
+  const meta = (tools: string[]) => tools.filter((tool) => ['search_tool', 'use_tool'].includes(tool));
+  assert.deepEqual(meta(mcp['mcp-default']!.tools), ['search_tool', 'use_tool']);
+  for (const name of ['mcp-readonly-2x', 'mcp-toolless-2x', 'mcp-nocommands-2x'])
+    assert.deepEqual(meta(mcp[name]!.tools), [], name);
+  const args = (input: Partial<ExecuteContext['input']>) =>
+    flag(grokExecutionArgs(context([], input), '/prompt.txt', 'session'), '--disallowed-tools');
+  assert.equal(args({}), flag(mcp['mcp-readonly-2x']!.args, '--disallowed-tools'));
+  assert.equal(args({ untrustedContent: true }), flag(mcp['mcp-toolless-2x']!.args, '--disallowed-tools'));
+  assert.equal(
+    args({ permissionMode: 'workspace-write', prohibitCommands: true }),
+    flag(mcp['mcp-nocommands-2x']!.args, '--disallowed-tools'),
   );
 });
 
