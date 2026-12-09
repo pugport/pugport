@@ -1,7 +1,6 @@
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { DatabaseSync } from 'node:sqlite';
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -18,6 +17,7 @@ import { ServerEnrollments } from '../src/server/server-enrollments.ts';
 import { fakeHost } from './helpers/fake-host.ts';
 import { Devices } from '../src/server/devices/service.ts';
 import type { StoredDevice } from '../src/server/devices/store.ts';
+import { appDatabase } from './helpers/app-database.ts';
 
 const config = { url: 'https://synthetic.invalid', publishableKey: 'sb_publishable_synthetic' };
 const paired = (name: string): StoredDevice => ({
@@ -50,7 +50,7 @@ function computer(
       return new Response(JSON.stringify({ ok: true }));
     }) as typeof fetch,
   });
-  const db = new DatabaseSync(join(dir, 'studio.sqlite'));
+  const db = appDatabase(join(dir, 'studio.sqlite'));
   const workspace = new WorkspaceStore(db, { recoverInterrupted: false });
   const local = new SyncStore(workspace, dir);
   const files = new AccountSyncFiles(devices.store, serversFile);
@@ -558,6 +558,23 @@ test('server enrollment opt-out and explicit re-enable sync to another computer'
   writeFileSync(b.serversFile, JSON.stringify({ servers: [{ name: 'one', ssh: 'one', enrollmentDisabled: false }] }));
   await cycle(b, a);
   assert.equal(JSON.parse(readFileSync(a.serversFile, 'utf8')).servers[0].enrollmentDisabled, false);
+});
+
+test('a sync asked for while a background pull-only round runs still sends the change', async (t) => {
+  const remote = new MemorySyncRemote();
+  const a = computer(t, remote, [], [{ name: 'one', ssh: 'one' }]);
+  const b = computer(t, remote);
+  await enable(a);
+  await enable(b);
+  await cycle(a, b);
+  writeFileSync(a.serversFile, JSON.stringify({ servers: [{ name: 'one', ssh: 'one', enrollmentDisabled: true }] }));
+  // What the engine's own timer starts on a busy computer: a round that only pulls, already under way.
+  const background = a.engine.syncNow(false);
+  await a.engine.syncNow();
+  await background;
+  assert.equal(a.engine.status, 'idle');
+  await cycle(b);
+  assert.equal(JSON.parse(readFileSync(b.serversFile, 'utf8')).servers[0].enrollmentDisabled, true);
 });
 
 test('automatic enrollment on A syncs three callable server names to B without SSH or repeat enrollment', async (t) => {

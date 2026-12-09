@@ -435,6 +435,8 @@ export type ApiProviderView = {
   connectionError?: string;
   tier?: 'free';
   local?: boolean;
+  /** A local card whose address is on this computer: a turn on it stays here (see Controller.localCard). */
+  onThisComputer?: boolean;
   mayLog?: boolean;
   baseUrl?: string;
   detected?: boolean;

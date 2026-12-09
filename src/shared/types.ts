@@ -200,6 +200,8 @@ export type TaskSchedule = {
   preferExpiringQuota?: boolean;
 };
 export type RunInput = {
+  /** Host-only: the turn belongs to a local model card the owner picked, so this run may start on a local card only. */
+  localOnly?: boolean;
   /** Host-only: a helper that wants one answer to one prompt (folder sorting, titles), not an agent task. */
   bareCompletion?: boolean;
   /** Host-only fresh web fact checker; omit native instruction files and memory. */
@@ -576,6 +578,8 @@ export type PluginInfo = {
   homepage: string;
   note?: string;
 };
+/** One model on a local card (oMLX, Ollama, LM Studio). */
+export type LocalModelChoice = { runtimeId: string; model: string };
 export type Settings = {
   /** Check GitHub for a new PugPort version once daily; absent means enabled. */
   updateCheck?: boolean;
@@ -616,6 +620,15 @@ export type Settings = {
   localServerAutoStart?: boolean;
   /** macOS: minutes a server PugPort started may sit unused before PugPort stops it; 0 keeps it (absent = 10). */
   localServerIdleStopMinutes?: number;
+  /** Local models the owner turned on in Settings: listed one by one under Local models in the composer. */
+  localModelsShown?: LocalModelChoice[];
+  /** The local model listed first, and the one `pugport --local` runs on. */
+  defaultLocalModel?: LocalModelChoice;
+  /**
+   * A turn on a local model also goes without the tools that reach other machines: external MCP servers,
+   * connectors, GitHub, remote servers and installed extensions (absent = they stay available).
+   */
+  localTurnOfflineTools?: boolean;
   preferCli: boolean;
   preferNative?: boolean;
   designProvider: Provider;
@@ -1615,6 +1628,11 @@ export type Workflow = {
     answeredMessageId?: string;
   };
   taskJudgment?: TaskJudgment;
+  /**
+   * The local model card the owner picked for this turn: nothing of it goes to another card or a cloud service, now
+   * or later (memory distillation, pin summaries, side chats).
+   */
+  localTurn?: string;
   /** Explicit inputs and continuations retain rule-based handling. */
   rulesOnlyHandling?: boolean;
   handlingSource?: 'laya' | 'rules';

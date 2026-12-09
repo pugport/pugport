@@ -224,6 +224,7 @@ import type {
   Project,
   ProjectMemory,
   RunRecord,
+  RuntimeTarget,
   Workflow,
 } from '../shared/types';
 import { desktopBridge } from './desktop';
@@ -248,11 +249,18 @@ import {
   type SystemNotice,
 } from '../shared/system-notices';
 import { SteeringProgress } from './SteeringProgress';
+import {
+  localModelValue,
+  ollamaCloudModel,
+  readLocalModelValue,
+  sameLocalModel,
+  shownLocalModels,
+} from '../shared/local-models';
 import { renderMarkdown } from './markdown';
 import { ReplyPaths, useProjectPaths, type ReplyPathOpener } from './ReplyPaths';
 import { ChipSelect } from './ChipSelect';
 import { cursorModelPoolLabel } from '../shared/cursor-models';
-import { newModelTitle } from './model-options';
+import { newModelTitle, readsImagesTitle } from './model-options';
 import { availableCoreTargets, runtimeIdentity, unavailableRuntimeLabel } from './core-runtime';
 import { webSearchCommand } from '../shared/web-search';
 import {
@@ -486,7 +494,9 @@ export function NavigatorRoutePopover({
           policy={policy}
           selection={route?.runtimeId ?? ''}
           model={route?.model ?? ''}
-          onSelection={(value) => onChange(value ? { runtimeId: value } : null)}
+          onSelection={(value, picked) =>
+            onChange(value ? { runtimeId: value, ...(picked ? { model: picked } : {}) } : null)
+          }
           onModel={(value) => route && onChange({ runtimeId: route.runtimeId, ...(value ? { model: value } : {}) })}
         >
           {route && efforts.levels.length > 0 && (
@@ -525,11 +535,12 @@ export function WorkspaceExecutionFields({
   inheritProjectRouting = false,
   projectRoutingLabel,
 }: {
-  state: Pick<AppState, 'targets' | 'runtimes'>;
+  state: Pick<AppState, 'targets' | 'runtimes'> & Partial<Pick<AppState, 'apiProviders' | 'settings'>>;
   policy: MessageInput['executionPolicy'];
   selection: string;
   model: string;
-  onSelection: (value: string) => void;
+  /** A local model listed on its own also brings its model. */
+  onSelection: (value: string, model?: string) => void;
   onModel: (value: string) => void;
   disabled?: boolean;
   children?: ReactNode;
@@ -543,6 +554,22 @@ export function WorkspaceExecutionFields({
   const selectedModel = cursorModelForPin(choice.models, model);
   // A long list keeps older generations and dated snapshots in a collapsed More models group.
   const textModels = splitOlderModels(choice.models);
+  const localCards = new Set(
+    (state.apiProviders ?? [])
+      .filter((provider) => provider.onThisComputer)
+      .map((provider) => provider.targetId)
+      .filter((id) => choice.targets.some((target) => target.id === id)),
+  );
+  // Ollama lists its cloud models too; they run on ollama.com, so they are no local choice.
+  const cloudModel = (runtimeId: string, id: string) =>
+    state.targets.find((target) => target.id === runtimeId)?.apiProvider === 'ollama' && ollamaCloudModel(id);
+  const localModels = shownLocalModels(state.settings, localCards).filter(
+    (item) => !cloudModel(item.runtimeId, item.model),
+  );
+  const pickedLocalModel = localModels.find((item) => sameLocalModel(item, { runtimeId: selection, model }));
+  const groupOf = (target: RuntimeTarget) => (localCards.has(target.id) ? 'local' : executorGroup(target.provider));
+  // A model on this computer says whether it reads the pictures dragged in; a cloud card's catalog is not shown here.
+  const local = choice.chosenRuntime?.local === true;
   return (
     <>
       <ChipSelect
@@ -553,10 +580,16 @@ export function WorkspaceExecutionFields({
             ? projectRoutingChoice
             : routingProfileId
               ? `${routingProfilePrefix}${routingProfileId}`
-              : selection
+              : pickedLocalModel
+                ? localModelValue(pickedLocalModel)
+                : selection
         }
         disabled={disabled}
-        onChange={onSelection}
+        onChange={(value) => {
+          const picked = readLocalModelValue(value);
+          if (picked) onSelection(picked.runtimeId, picked.model);
+          else onSelection(value);
+        }}
         groupMemory="executor"
       >
         {projectRoutingLabel && <option value={projectRoutingChoice}>{`项目默认（${projectRoutingLabel}）`}</option>}
@@ -580,10 +613,30 @@ export function WorkspaceExecutionFields({
             {choice.label}
           </option>
         )}
-        {(['cli', 'api'] as const).map((group) => {
-          const targets = choice.targets.filter((target) => executorGroup(target.provider) === group);
+        {(['cli', 'api', 'local'] as const).map((group) => {
+          const targets = choice.targets.filter((target) => groupOf(target) === group);
           return targets.length ? (
             <optgroup key={group} label={executorGroupLabels[group]} data-group={group}>
+              {group === 'local' &&
+                localModels.map((item) => {
+                  const listed = state.runtimes
+                    .find((entry) => entry.id === item.runtimeId)
+                    ?.models.find((entry) => entry.id === item.model);
+                  const reads = listed?.imageInput === true;
+                  return (
+                    <option
+                      key={localModelValue(item)}
+                      value={localModelValue(item)}
+                      data-local-model
+                      data-reads-images={reads || undefined}
+                      title={reads ? readsImagesTitle : undefined}
+                    >
+                      {`${targets.find((target) => target.id === item.runtimeId)?.label} · ${listed?.label ?? item.model}${
+                        reads ? ' · 能看图' : ''
+                      }`}
+                    </option>
+                  );
+                })}
               {targets.map((target) => (
                 <option key={target.id} value={target.id}>
                   {target.label}
@@ -623,9 +676,10 @@ export function WorkspaceExecutionFields({
                     key={item.id}
                     value={item.id}
                     data-discovered={item.discovered}
-                    title={item.discovered ? newModelTitle : undefined}
+                    data-reads-images={(local && item.imageInput) || undefined}
+                    title={item.discovered ? newModelTitle : local && item.imageInput ? readsImagesTitle : undefined}
                   >
-                    {item.label}
+                    {local && item.imageInput ? `${item.label} · 能看图` : item.label}
                     {item.quotaPool ? ` · ${cursorModelPoolLabel(item.quotaPool)}` : ''}
                   </option>
                 ))}
@@ -652,6 +706,13 @@ export function WorkspaceExecutionFields({
         </ChipSelect>
       )}
       {children}
+      {localCards.has(selection) && !cloudModel(selection, model) && (
+        <p className="composer-menu-hint local-turn-hint" data-local-turn>
+          {state.settings?.localTurnOfflineTools
+            ? '这一轮的模型全部在本机：不用线上模型、不联网搜索，联网工具也已关掉。'
+            : '这一轮的模型全部在本机：不用线上模型、不联网搜索；MCP、连接器和 GitHub 这类联网工具仍可用。'}
+        </p>
+      )}
     </>
   );
 }
@@ -2811,12 +2872,12 @@ export function ConversationWorkspace({
     changeSelection({ runtimeId, model, effort, ...patch });
     changeDraft(scope, ({ writer: _writer, ...previous }) => previous);
   };
-  async function selectExecutionChoice(value: string) {
+  async function selectExecutionChoice(value: string, picked = '') {
     if (changingProfileRequest.current) return;
     const inherit = value === projectRoutingChoice;
     const profileId = value.startsWith(routingProfilePrefix) ? value.slice(routingProfilePrefix.length) : undefined;
     if (!inherit && !profileId && !routingProfileId && !inheritProjectRouting) {
-      selectRoute({ runtimeId: value, model: '', effort: '' });
+      selectRoute({ runtimeId: value, model: picked, effort: '' });
       return;
     }
     changingProfileRequest.current = true;
@@ -2838,7 +2899,11 @@ export function ConversationWorkspace({
       );
       if (!isCurrent()) return;
       setProfileSelection({ scope: key, id: saved.routingProfileId });
-      selectRoute({ runtimeId: profileId || inherit ? '' : value, model: '', effort: '' });
+      selectRoute({
+        runtimeId: profileId || inherit ? '' : value,
+        model: profileId || inherit ? '' : picked,
+        effort: '',
+      });
     } catch (error) {
       if (isCurrent()) notify({ tone: 'error', message: errorText(error) });
     } finally {
@@ -5166,8 +5231,8 @@ export function ConversationWorkspace({
                             () => undefined,
                           );
                       }}
-                      onSelection={(value) => {
-                        void selectExecutionChoice(value);
+                      onSelection={(value, picked) => {
+                        void selectExecutionChoice(value, picked);
                       }}
                       onModel={(value) => {
                         void selectRoute({ model: value, effort: '' });

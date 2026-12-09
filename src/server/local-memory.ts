@@ -1,3 +1,4 @@
+import { withoutLocalTurns } from './local-turn.ts';
 import { execFileSync } from './platform/test-process.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import {
@@ -513,9 +514,9 @@ export function exportConversationMemory(
   const paths = memoryConversationPaths(dataDir, project.id, conversation.id);
   if (saved.localMemory?.exportEnabled === false)
     return { ...paths, warnings: ['本项目已关闭完整历史文件导出；对话仍保存在应用数据库。'] };
-  // Executors read these files: a web agent's exchange stays out, as it does from their context.
-  const messages = store
-    .allMessages(conversation.id)
+  // Executors read these files: a web agent's exchange stays out, as it does from their context, and so does a turn
+  // kept on a local model, which online executors never get.
+  const messages = withoutLocalTurns(store, store.allMessages(conversation.id))
     .filter((message) => !isThirdPartyExchange(message))
     .map((message) => {
       if (!message.quotes?.length) return message;
@@ -551,7 +552,10 @@ export function exportConversationMemory(
     .workflows(conversation.id)
     .filter(
       (item) =>
-        item.projectId === project.id && item.conversationId === conversation.id && !store.untrustedWorkflow(item),
+        item.projectId === project.id &&
+        item.conversationId === conversation.id &&
+        !store.untrustedWorkflow(item) &&
+        !item.localTurn,
     )
     .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || b.createdAt.localeCompare(a.createdAt))[0];
   const handoff = [

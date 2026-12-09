@@ -72,6 +72,8 @@ const evaluate=code=>win.webContents.executeJavaScript('(async()=>{try{return aw
 for(let i=0;i<100&&!await evaluate('window.ready');i++)await pause(20);
 for(const width of [1280,560])for(const theme of ['light','dark']){
 win.setSize(width,1080);await evaluate('window.configure('+JSON.stringify(theme)+')');await pause(500);
+// The admission rules and the digest arrive through the async api: on a busy machine they can take longer than the pause.
+for(let i=0;i<100&&!await evaluate('document.body.innerText.includes("谁能让 PugPort 做事")&&document.body.innerText.includes("每日摘要")');i++)await pause(100);
 assert.ok(await evaluate('document.body.innerText.includes("谁能让 PugPort 做事")'),'admission block renders on card');
 assert.ok(await evaluate('document.body.innerText.includes("每日摘要")'),'digest row renders');
 assert.ok(await evaluate('document.documentElement.scrollWidth<=innerWidth'),'no horizontal overflow');

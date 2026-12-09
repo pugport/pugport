@@ -424,8 +424,17 @@ export class ConversationFolders {
         !chat.incognito &&
         !chat.sideChat &&
         !chat.lane &&
-        !hidden.has(chat.id),
+        !hidden.has(chat.id) &&
+        !this.onLocalModel(chat.id),
     );
+  }
+  /** A chat with a turn kept on a local model is not sent to the sorting model, which routing picks among cloud cards. */
+  private onLocalModel(id: string) {
+    return !!this.store.db
+      .prepare(
+        "SELECT 1 FROM workspace_records WHERE kind='workflow' AND owner=? AND json_extract(value,'$.localTurn') IS NOT NULL LIMIT 1",
+      )
+      .get(id);
   }
   private dispatched(): Set<string> {
     return new Set(dispatchConversationIds(this.store, this.store.conversations()));

@@ -18,11 +18,40 @@ export function accountRoutes(app: Express, account: AccountService) {
         res.status(400).json({ error: code });
       }
     });
-  for (const action of ['sign-in', 'cancel', 'sign-out'] as const) post(action, () => account.action(action));
+  for (const action of ['sign-in', 'cancel'] as const) post(action, () => account.action(action));
+  post('sign-out', (req) => {
+    const body = z
+      .object({
+        sessionId: z.string().optional(),
+        clearLocalData: z.literal(true).optional(),
+        confirmed: z.literal(true).optional(),
+        acceptUnuploaded: z.number().int().min(0).max(1_000_000_000).optional(),
+      })
+      .strict()
+      .parse(req.body ?? {});
+    if (!body.clearLocalData) return account.signOut();
+    // Clearing deletes data: it needs this sign-in's id and an explicit confirmation, never just the tick.
+    account.assertSession(body.sessionId);
+    if (!body.confirmed) throw Error('CLEAR_CONFIRMATION_REQUIRED');
+    return account.signOut({
+      clearLocalData: true,
+      ...(body.acceptUnuploaded !== undefined ? { acceptUnuploaded: body.acceptUnuploaded } : {}),
+    });
+  });
+  post('clear-preview', (req) => {
+    account.assertSession(req.body?.sessionId);
+    return account.clearPreview();
+  });
   post('merge', (req) => {
     account.assertSession(req.body?.sessionId);
-    const body = z.object({ confirmed: z.literal(true), allowAccountChange: z.boolean().optional() }).parse(req.body);
-    return account.merge(body.confirmed, body.allowAccountChange === true);
+    const body = z
+      .object({
+        confirmed: z.literal(true),
+        allowAccountChange: z.boolean().optional(),
+        keepAccountItems: z.boolean().optional(),
+      })
+      .parse(req.body);
+    return account.merge(body.confirmed, body.allowAccountChange === true, body.keepAccountItems === true);
   });
   post('delete-cloud', (req) => {
     account.assertSession(req.body?.sessionId);

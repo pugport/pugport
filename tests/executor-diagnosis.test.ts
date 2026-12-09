@@ -364,3 +364,14 @@ test('invalid JSON, extra keys, a failed run or a timeout leave the notice uncha
     if (f.state.hang) assert.deepEqual(f.cancelled, ['diagnosis-1']);
   }
 });
+
+test('a failing local model card is not explained by another card: its failures may quote what it was asked', async (t) => {
+  const f = fixture(t, [card('local-a', 'pi'), card('claude-a', 'claude'), card('grok-a', 'grok')]);
+  f.host.localCard = (id) => f.host.targets.find((target) => target.id === id && id === 'local-a');
+  f.failing('local-a');
+  assert.equal(f.diagnosis.check(), undefined);
+  assert.equal(f.starts.length, 0);
+  f.failing('claude-a');
+  await f.diagnosis.check();
+  assert.equal(f.starts.length, 1, 'a cloud card is still diagnosed');
+});

@@ -78,7 +78,7 @@ const examples: Record<string, string[]> = {
     'docs/DEPENDENCY-LICENSES.json',
     'THIRD_PARTY_NOTICES.md',
     'assets/skills/skill-doctor/SKILL.md',
-    'licenses/npm/sharp-libvips-1.3.4/upstream-darwin-arm64-README.md',
+    'licenses/npm/sharp-libvips-1.3.5/upstream-darwin-arm64-README.md',
     'package.json',
   ],
 };

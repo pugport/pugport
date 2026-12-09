@@ -50,8 +50,8 @@ test('activate reconciles only changed rows in a 20k-record workspace and detect
   assert.deepEqual(
     local.pending().map(({ id, deleted }) => ({ id, deleted })),
     [
-      { id: 'p5', deleted: false },
       { id: 'p9', deleted: true },
+      { id: 'p5', deleted: false },
     ],
   );
   assert.equal(db.prepare('SELECT enabled FROM sync_state').get()?.enabled, 1);

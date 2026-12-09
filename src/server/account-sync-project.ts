@@ -19,6 +19,26 @@ function normalizeOrigin(value: unknown): string | undefined {
   }
 }
 
+/**
+ * One repository however it was cloned: host and path in lower case, without protocol, port, user or ".git", so
+ * git@github.com:o/r.git and https://github.com/O/r name the same project.
+ */
+export function projectRepoKey(remote: unknown): string | undefined {
+  const origin = normalizeOrigin(remote);
+  if (!origin) return;
+  try {
+    const url = new URL(origin);
+    const path = decodeURIComponent(url.pathname)
+      .replace(/\/{2,}/g, '/')
+      .replace(/\/+$/, '')
+      .replace(/\.git$/i, '')
+      .replace(/\/+$/, '');
+    return path ? `${url.hostname}${path}`.toLowerCase() : undefined;
+  } catch {
+    return;
+  }
+}
+
 /** Read only the literal origin URL. Never execute Git, includes, credential helpers or repository config. */
 export function projectSyncIdentity(project: SyncValue): string | undefined {
   if (typeof project.path !== 'string' || !project.path) return normalizeOrigin(project.gitRemote);

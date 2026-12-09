@@ -134,10 +134,36 @@ export class ConversationPurger {
   }
 
   async empty(token: string, now = Date.now()): Promise<ConversationPurgeResult> {
+    return this.purge(
+      () => this.scope(now),
+      () => !!token && token === this.history(now).token,
+    );
+  }
+  /**
+   * Every top-level chat the selector picks, with its side chats, in projects that are not removed: clearing an
+   * account's chats from this computer. Chats with their own worktree are kept, as when emptying the recycle bin.
+   */
+  async purgeAll(select: (conversation: Conversation) => boolean): Promise<ConversationPurgeResult> {
+    return this.purge(
+      () => {
+        const live = new Set(
+          this.host.store
+            .projects()
+            .filter((project) => !this.host.store.get('project-purge', project.id))
+            .map((project) => project.id),
+        );
+        return this.host.store
+          .list<Conversation>('conversation', undefined, Number.MAX_SAFE_INTEGER)
+          .filter((item) => !item.sideChat && live.has(item.projectId) && select(item));
+      },
+      () => true,
+    );
+  }
+  private async purge(scope: () => Conversation[], unchanged: () => boolean): Promise<ConversationPurgeResult> {
     if (this.busy) throw Error('另一个清空操作正在进行，请稍后再试。');
     this.busy = true;
     try {
-      if (!token || token !== this.history(now).token) throw Error('列表已有变化，请重新查看。');
+      if (!unchanged()) throw Error('列表已有变化，请重新查看。');
       this.host.assertAppIdle();
       this.purgeGeneration++;
       const { store } = this.host;
@@ -150,7 +176,7 @@ export class ConversationPurger {
       };
       const before = version();
       const sides = this.sideChats();
-      for (const conversation of this.scope(now)) {
+      for (const conversation of scope()) {
         const group = [conversation, ...(sides.get(conversation.id) ?? [])];
         if (group.some((item) => this.ownsWorktree(item))) result.kept++;
         else if (!this.idle(group)) result.skipped++;
@@ -159,7 +185,7 @@ export class ConversationPurger {
       const plan = await this.plan([...groups.values()].flat());
       store.transaction(() => {
         this.host.assertAppIdle();
-        if (token !== this.history(now).token) throw Error('列表已有变化，请重新查看。');
+        if (!unchanged()) throw Error('列表已有变化，请重新查看。');
         const after = version();
         const currentSides = before.some((value, index) => value !== after[index]) ? this.sideChats() : sides;
         const selected: string[] = [];

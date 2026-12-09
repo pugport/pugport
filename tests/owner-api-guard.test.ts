@@ -118,6 +118,7 @@ test('file token writes are restricted to the exact allowlist', async (t) => {
     ['POST', '/api/projects'],
     ['POST', '/api/conversations'],
     ['POST', '/api/conversations/a/messages'],
+    ['POST', '/api/conversations/a/attachments'],
     ['POST', '/api/workflows/a/cancel'],
     ['POST', '/api/workspace/refresh'],
     ['POST', '/api/node/pairing'],

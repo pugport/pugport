@@ -67,6 +67,19 @@
 .account-merge thead {
   color: var(--muted);
 }
+.account-leaving ul {
+  margin: 8px 0 12px;
+  padding-left: 20px;
+  font-size: 13px;
+  line-height: 1.6;
+}
+.account-leaving label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 16px;
+  font-size: 13px;
+}
 .account-welcome {
   display: flex;
   align-items: center;
@@ -137,4 +150,18 @@
   .account-setup {
     padding: 16px;
   }
+}
+.account-cleared {
+  margin: 0 0 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  font-size: 13px;
+  line-height: 1.6;
+}
+.account-cleared p {
+  margin: 0;
+}
+.account-cleared p + p {
+  margin-top: 6px;
 }

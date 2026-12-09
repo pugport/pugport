@@ -894,3 +894,27 @@ test('only whole search commands qualify; quoted and embedded slash strings rema
   for (const text of ['text /搜索 docs', '> /搜索 docs', '```\n/search docs\n```', '"/search docs"', '/searching docs'])
     assert.equal(webSearchCommand(text), undefined);
 });
+
+test('a search after a turn kept on a local model does not take its subject from that turn', async (t) => {
+  for (const local of [false, true]) {
+    const f = fixture(t);
+    const asked = f.records.addMessage('chat', 'user', '介绍一下 Kestrel Systems 这家公司');
+    asked.workflowId = 'earlier';
+    f.records.save('message', asked.id, 'chat', asked);
+    f.records.save('workflow', 'earlier', 'chat', {
+      id: 'earlier',
+      conversationId: 'chat',
+      userMessageId: asked.id,
+      status: 'completed',
+      ...(local ? { localTurn: 'omlx-card' } : {}),
+    });
+    const answered = f.records.addMessage('chat', 'assistant', 'Kestrel Systems 是一家做传感器的公司。');
+    answered.workflowId = 'earlier';
+    f.records.save('message', answered.id, 'chat', answered);
+    f.create().send('chat', input('/搜索 它的最新消息'));
+    await settle();
+    const query = f.calls[0]!.query;
+    if (local) assert.doesNotMatch(query, /Kestrel/, query);
+    else assert.match(query, /Kestrel/, 'without a local turn the earlier subject resolves the pronoun');
+  }
+});

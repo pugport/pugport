@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import {
   configuredSync,
   filterSyncValue,
+  localProjectKeys,
   readSyncConfig,
   stableJson,
   syncKinds,
@@ -18,6 +19,7 @@ import type { AccountSyncFiles } from './account-sync-files.ts';
 import { deviceSchema } from './devices/store.ts';
 import { serverSchema } from './remote-servers.ts';
 import { apiProviderIdentity, validateApiProviderValue } from './account-sync-api.ts';
+import { projectRepoKey } from './account-sync-project.ts';
 
 export type SyncEngineOptions = {
   local: SyncStore;
@@ -34,6 +36,21 @@ export type SyncEngineOptions = {
   files?: AccountSyncFiles;
 };
 type EngineSession = { userId: string; generation: string; allowAccountChange?: boolean };
+/** A queued record the cloud refused for good; it goes again once it changes on this computer. */
+export type HeldRecord = { kind: string; id: string; owner: string; code: string };
+export type SyncProblems = { held: HeldRecord[]; cloudFull: number };
+/** Per-record refusals: the record waits, the rest of the sync goes on. */
+const recordErrors = new Set(['RECORD_TOO_LARGE', 'SECRET_IN_BODY', 'INVALID_SECRET', 'SECRET_LIMIT']);
+const cloudFullRetryMs = 30 * 60000;
+const maxPushBytes = 1024 * 1024;
+const minPushBytes = 16 * 1024;
+const maxPullBytes = 2 * 1024 * 1024;
+const maxPullRows = 200;
+/** Requests in a row that must succeed before a batch a timeout halved may double again. */
+const regrowAfter = 4;
+const recordKey = (kind: string, id: string) => JSON.stringify([kind, id]);
+const hasFolder = (project?: SyncValue) =>
+  typeof project?.path === 'string' && !!project.path && !project.folderMissing;
 const equal = (a: unknown, b: unknown) => stableJson(a) === stableJson(b);
 const digest = (value: unknown) => createHash('sha256').update(stableJson(value)).digest('hex').slice(0, 24);
 const extensionKinds = ['remote-server', 'server-node', 'api-provider'];
@@ -61,6 +78,9 @@ export class SyncEngine {
   private session?: { userId: string; generation: string };
   private epoch = 0;
   private running?: Promise<void>;
+  /** The round asked for while another ran, and whether any of those asking wanted it to push. */
+  private next?: Promise<void>;
+  private nextPush = false;
   private enabling?: Promise<void>;
   private deviceWrite?: Promise<void>;
   private deleting = false;
@@ -72,6 +92,16 @@ export class SyncEngine {
   private nextPull = 0;
   private active = true;
   private firstPullComplete = false;
+  private refused = new Map<string, { change: LocalChange; code: string }>();
+  /** Digests of bodies this computer sent and got no answer for, by record. A copied data folder shares the device id. */
+  private unanswered = new Map<string, Set<string>>();
+  /** While the cloud is full only deletions go up, until one frees space or this time passes. */
+  private cloudFullUntil = 0;
+  private pushBytes = maxPushBytes;
+  private pullRows = maxPullRows;
+  private pullCeiling = maxPullRows;
+  private pushStreak = 0;
+  private pullStreak = 0;
   private readonly config: SyncConfig;
   private get local() {
     return this.options.local;
@@ -124,6 +154,12 @@ export class SyncEngine {
       this.failures = 0;
       this.nextAttempt = 0;
       this.nextPull = 0;
+      this.refused.clear();
+      this.unanswered.clear();
+      this.cloudFullUntil = 0;
+      this.pushBytes = maxPushBytes;
+      this.pullRows = this.pullCeiling = maxPullRows;
+      this.pushStreak = this.pullStreak = 0;
       this.quietUntil = Date.now() + 3000;
       this.setStatus('idle');
       this.timer = setInterval(() => this.tick(), 250);
@@ -145,7 +181,7 @@ export class SyncEngine {
     this.setStatus('off');
   }
   async drain() {
-    await Promise.all([this.enabling, this.running, this.deviceWrite]);
+    await Promise.all([this.enabling, this.running, this.next, this.deviceWrite]);
   }
   /** Foreground activation can pull now; idle windows poll less often. */
   setActive(active: boolean) {
@@ -170,10 +206,23 @@ export class SyncEngine {
       this.failed(error);
     }
   }
-  /** Serialized, failure-contained flush; useful for focus events and deterministic host tests. */
+  /**
+   * Serialized, failure-contained flush; useful for focus events and deterministic host tests. It settles after a round
+   * that started after the call: a round already running (a background pull-only one, say) may have read the files and
+   * the cloud before the change being flushed, so one more round follows it, shared by everyone who asked meanwhile.
+   */
   async syncNow(push = true): Promise<void> {
     if (!this.session) return;
-    if (this.running) return this.running;
+    if (this.running) {
+      this.nextPush ||= push;
+      const start = () => {
+        const again = this.nextPush;
+        this.next = undefined;
+        this.nextPush = false;
+        return this.syncNow(again);
+      };
+      return (this.next ??= this.running.then(start, start));
+    }
     const epoch = this.epoch;
     this.running = this.cycle(epoch, push).finally(() => {
       this.running = undefined;
@@ -194,7 +243,28 @@ export class SyncEngine {
     this.setStatus(code === 'OFFLINE' ? 'offline' : `error: ${code}`);
   }
   private uploadable(change: LocalChange) {
-    return (this.deferredKinds.get(change.kind) ?? 0) <= Date.now() && !this.streaming(change);
+    const now = Date.now();
+    return (
+      (this.deferredKinds.get(change.kind) ?? 0) <= now &&
+      this.refused.get(recordKey(change.kind, change.id))?.change.generation !== change.generation &&
+      (change.deleted || this.cloudFullUntil <= now) &&
+      !this.streaming(change)
+    );
+  }
+  /** A deletion reached the cloud: what waited for space, bytes or stored keys, goes again. */
+  private roomFreed() {
+    this.cloudFullUntil = 0;
+    for (const [key, { code }] of this.refused) if (code === 'SECRET_LIMIT') this.refused.delete(key);
+  }
+  /** What the cloud is not taking right now, for the account page. */
+  problems(): SyncProblems {
+    if (!this.session) return { held: [], cloudFull: 0 };
+    const held: HeldRecord[] = [];
+    for (const [key, { change, code }] of this.refused) {
+      if (this.local.pendingOne(change.kind, change.id)?.generation !== change.generation) this.refused.delete(key);
+      else held.push({ kind: change.kind, id: change.id, owner: change.owner, code });
+    }
+    return { held, cloudFull: this.cloudFullUntil > Date.now() ? this.local.waitingUploads() : 0 };
   }
   private async cycle(epoch: number, push: boolean) {
     this.setStatus('syncing');
@@ -202,18 +272,27 @@ export class SyncEngine {
       let uploadFailure: string | undefined;
       await this.options.files?.capture(this.local, this.session!.userId);
       if (!this.current(epoch)) return;
+      // Before the first pull, so a removed duplicate arriving from another computer finds its chats moved already.
+      if (!this.firstPullComplete && this.mergeDuplicateProjects()) this.applied();
       // The first pull discovers identities before any existing local projects/folders are uploaded.
       if (!this.firstPullComplete) await this.pull(epoch);
       if (!this.current(epoch)) return;
       if (push) {
         // Unsupported new kinds cannot roll back an ordinary upload or monopolize its first 100 rows.
         for (const kind of ['legacy', ...extensionKinds]) {
-          const batch = this.local.pending(
+          const batch: LocalChange[] = [];
+          let bytes = 0;
+          for (const change of this.local.pending(
             100,
             (change) =>
               this.uploadable(change) &&
               (kind === 'legacy' ? !extensionKinds.includes(change.kind) : change.kind === kind),
-          );
+          )) {
+            const size = Buffer.byteLength(stableJson(this.payload(change)));
+            if (batch.length && bytes + size > this.pushBytes) break;
+            batch.push(change);
+            bytes += size;
+          }
           const changes = batch.map((change) => ({
             kind: change.kind,
             id: change.id,
@@ -223,6 +302,10 @@ export class SyncEngine {
             device_id: this.options.deviceId,
           }));
           if (changes.length) {
+            for (const change of changes) {
+              const key = recordKey(change.kind, change.id);
+              this.unanswered.set(key, (this.unanswered.get(key) ?? new Set()).add(digest(change.body)));
+            }
             let results;
             try {
               results = await this.remote.push(this.session!.generation, changes);
@@ -232,9 +315,15 @@ export class SyncEngine {
                 this.deferredKinds.set(kind, Date.now() + 300000);
                 continue;
               }
+              if (this.code(error) === 'TIMEOUT') {
+                this.pushBytes = Math.max(minPushBytes, Math.floor(this.pushBytes / 2));
+                this.pushStreak = 0;
+              }
               throw error;
             }
             if (!this.current(epoch)) return;
+            // A timeout also comes from a dead VPN or a sleeping computer: once requests go through again, grow back.
+            if (++this.pushStreak % regrowAfter === 0) this.pushBytes = Math.min(maxPushBytes, this.pushBytes * 2);
             if (results.length !== batch.length) throw Error('INVALID_RESPONSE');
             // Only the generation check reports a real cloud reset.
             if (results.some((result) => result.status === 'error' && result.code === 'CLOUD_DATA_RESET'))
@@ -249,17 +338,22 @@ export class SyncEngine {
                   this.deferredKinds.set(kind, Date.now() + 300000);
                   continue;
                 }
-                failure = result.code;
+                if (recordErrors.has(result.code))
+                  this.refused.set(recordKey(sent.kind, sent.id), { change: sent, code: result.code });
+                else if (result.code === 'QUOTA_EXCEEDED') this.cloudFullUntil = Date.now() + cloudFullRetryMs;
+                else failure = result.code;
                 continue;
               }
-              if (result.status === 'accepted')
+              if (result.status === 'accepted') {
                 this.local.suppress(() => {
                   const authenticated = this.decode(result.record);
                   if (!equal(authenticated, this.payload(sent))) throw Error('INVALID_RESPONSE');
                   this.local.setBase(sent.kind, sent.id, result.record.seq, authenticated, this.options.deviceId);
                   this.local.acknowledge(sent);
                 });
-              else if (result.record) {
+                this.refused.delete(recordKey(sent.kind, sent.id));
+                if (sent.deleted) this.roomFreed();
+              } else if (result.record) {
                 this.receive(result.record);
                 this.applied();
               } else {
@@ -268,6 +362,7 @@ export class SyncEngine {
                 this.local.dropBase(sent.kind, sent.id);
               }
             }
+            for (const sent of batch) this.unanswered.delete(recordKey(sent.kind, sent.id));
             uploadFailure ??= failure;
           }
         }
@@ -375,9 +470,20 @@ export class SyncEngine {
   }
   private async pull(epoch: number) {
     while (this.current(epoch)) {
-      const records = await this.remote.pull(this.local.cursor, 200);
+      const limit = this.pullRows;
+      let records: RemoteRecord[];
+      try {
+        records = await this.remote.pull(this.local.cursor, limit);
+      } catch (error) {
+        if (this.current(epoch) && this.code(error) === 'TIMEOUT') {
+          this.pullRows = this.pullCeiling = Math.max(1, Math.floor(limit / 2));
+          this.pullStreak = 0;
+        }
+        throw error;
+      }
       if (!this.current(epoch)) return;
-      if (!Array.isArray(records) || records.length > 200) throw Error('INVALID_RESPONSE');
+      if (++this.pullStreak % regrowAfter === 0) this.pullCeiling = Math.min(maxPullRows, this.pullCeiling * 2);
+      if (!Array.isArray(records) || records.length > limit) throw Error('INVALID_RESPONSE');
       // Validate the complete page before applying any part of it.
       let seq = this.local.cursor;
       for (const record of records) {
@@ -399,7 +505,12 @@ export class SyncEngine {
         this.local.cursor = seq;
       });
       if (records.length) this.applied();
-      if (records.length < 200) {
+      // Another computer deleted something: the cloud may have room again.
+      if (records.some((record) => record.deleted)) this.roomFreed();
+      const bytes = records.reduce((sum, record) => sum + (Number.isSafeInteger(record.size) ? record.size : 0), 0);
+      if (bytes > maxPullBytes) this.pullRows = Math.max(1, Math.floor((records.length * maxPullBytes) / bytes));
+      else if (records.length === limit) this.pullRows = Math.min(this.pullCeiling, limit * 2);
+      if (records.length < limit) {
         if (!this.firstPullComplete) {
           await this.options.files?.flush(this.local, this.session!.userId);
           if (!this.current(epoch)) return;
@@ -428,10 +539,34 @@ export class SyncEngine {
       return;
     const base = this.local.base(record.kind, record.id);
     if (base && base.seq >= record.seq) return;
+    // This computer sent exactly that version and lost the answer; its queued change is newer and goes up on top of it.
+    // Another computer with the same device id (a copied data folder) has not sent that body, so it is merged.
+    const key = recordKey(record.kind, record.id);
+    const queued =
+      record.device_id === this.options.deviceId &&
+      this.unanswered.get(key)?.has(digest(payload)) &&
+      this.local.pendingOne(record.kind, record.id);
+    if (queued) {
+      this.unanswered.delete(key);
+      this.local.suppress(() => {
+        this.local.setBase(record.kind, record.id, record.seq, payload, record.device_id);
+        const { observedSeq: _, ...sent } = payload;
+        const { observedSeq: __, ...latest } = this.payload(queued);
+        if (equal(sent, latest)) this.local.acknowledge(queued);
+      });
+      return;
+    }
     this.local.suppress(() => {
       const kind = record.kind;
       let id = record.id;
       if (!payload.deleted) id = this.identity(kind, id, payload);
+      if (kind === 'project' && id !== record.id && !payload.deleted) {
+        // A computer that still has the folded project as its own (two clones, or an older version) removes or
+        // restores only its copy: the project this computer kept keeps its own removed state.
+        const own = this.local.current(kind, id)?.value.removedAt;
+        if (own === undefined) delete payload.value.removedAt;
+        else payload.value.removedAt = own;
+      }
       if (kind === 'memory' && !payload.deleted) id = this.local.alias('project', id);
       payload.value = this.references(kind, payload.value);
       if (kind === 'conversation' || kind === 'memory')
@@ -475,7 +610,9 @@ export class SyncEngine {
         const value = { ...payload.value };
         const before = base?.value ?? {};
         for (const field of new Set([...Object.keys(before), ...Object.keys(pending.value)])) {
-          if (kind === 'settings' && !base && Object.hasOwn(payload.value, field)) continue;
+          // Without a common version (first sync, or after the cloud was reset) nothing says which side changed a
+          // field: the cloud's copy wins, and fields only this computer has are kept.
+          if (!base && Object.hasOwn(payload.value, field)) continue;
           if (equal(pending.value[field], before[field])) continue;
           if (Object.hasOwn(pending.value, field)) value[field] = pending.value[field];
           else delete value[field];
@@ -563,7 +700,16 @@ export class SyncEngine {
     if (this.local.base('conversation', id)?.deleted) return;
     const deletedAt = String(conversation.value.deletedAt);
     const messages = this.local.workspace.messages(id);
-    const latest = messages.filter((m) => !m.systemNotice && m.createdAt > deletedAt).at(-1);
+    // Computer clocks disagree, so a synced message also has to reach the cloud after this conversation's version.
+    const after = this.local.baseSeq('conversation', id) ?? 0;
+    const latest = messages
+      .filter(
+        (m) =>
+          !m.systemNotice &&
+          m.createdAt > deletedAt &&
+          (this.local.baseSeq('message', m.id) ?? Number.POSITIVE_INFINITY) > after,
+      )
+      .at(-1);
     if (!latest) return;
     delete conversation.value.deletedAt;
     delete conversation.value.deletedByUser;
@@ -622,70 +768,108 @@ export class SyncEngine {
       return canonical;
     }
     if (kind !== 'project' && kind !== 'conversation-folder') return id;
-    const rows = this.local.workspace
+    const repository = projectRepoKey(payload.value.gitRemote);
+    const incoming = this.local.workspace.get<SyncValue>(kind, id);
+    const match = this.local.workspace
       .list<SyncValue>(kind, undefined, Number.MAX_SAFE_INTEGER)
-      .map((row) => this.local.filtered(kind, row));
-    const match = rows.find(
-      (row) =>
-        row.id !== id &&
-        (kind === 'conversation-folder'
-          ? typeof row.name === 'string' &&
-            typeof payload.value.name === 'string' &&
-            conversationFolderNameKey(row.name) === conversationFolderNameKey(payload.value.name)
-          : (row.scope === 'chat' && payload.value.scope === 'chat') ||
-            (typeof row.gitRemote === 'string' &&
-              !!row.gitRemote &&
-              row.name === payload.value.name &&
-              row.gitRemote === payload.value.gitRemote)),
-    );
+      .map((raw) => ({ raw, row: this.local.filtered(kind, raw) }))
+      .find(
+        ({ raw, row }) =>
+          row.id !== id &&
+          (kind === 'conversation-folder'
+            ? typeof row.name === 'string' &&
+              typeof payload.value.name === 'string' &&
+              conversationFolderNameKey(row.name) === conversationFolderNameKey(payload.value.name)
+            : (row.scope === 'chat' && payload.value.scope === 'chat') ||
+              (!!repository &&
+                projectRepoKey(row.gitRemote) === repository &&
+                !(hasFolder(raw) && hasFolder(incoming)) &&
+                // A project the owner removed is not a duplicate: folding it would remove the live one or bring it back.
+                !raw.removedAt &&
+                !payload.value.removedAt)),
+      )?.row;
     const known = this.local.alias(kind, id);
     if (!match && known === id) return id;
     const canonical = [known, ...(match ? [String(match.id)] : [])].sort()[0];
     const losers = [id, ...(match ? [String(match.id)] : [])].filter((candidate) => candidate !== canonical);
-    for (const loser of losers) {
-      const local = this.local.current(kind, loser);
-      this.local.setAlias(kind, loser, canonical);
-      if (local) {
-        const raw = this.local.workspace.get<SyncValue>(kind, loser)!;
-        const value = { ...payload.value, ...raw, id: canonical };
-        this.local.workspace.save(kind, canonical, kind === 'project' ? canonical : '', value);
-        this.local.workspace.deleteRecord(kind, loser);
-        this.local.enqueue(kind, canonical, {
-          owner: kind === 'project' ? canonical : '',
-          value: filterSyncValue(kind, value),
-          deleted: false,
-        });
-      }
-      this.local.db.prepare('DELETE FROM sync_outbox WHERE kind=? AND id=?').run(kind, loser);
-      for (const row of this.local.db
-        .prepare(
-          "SELECT kind,id,owner,value FROM workspace_records WHERE (kind IN ('conversation','memory')) OR (?='project' AND owner=?)",
-        )
-        .all(kind, loser)) {
-        const value = JSON.parse(row.value as string) as SyncValue;
-        const field = kind === 'project' ? 'projectId' : 'folderId';
-        if (value[field] !== loser && !(kind === 'project' && row.owner === loser)) continue;
-        if (value[field] === loser) value[field] = canonical;
-        const owner = kind === 'project' ? canonical : (row.owner as string);
-        const targetId =
-          kind === 'project' && ['memory', 'memory-auto'].includes(row.kind as string) ? canonical : (row.id as string);
-        if (targetId !== row.id) {
-          const existing = this.local.workspace.get<SyncValue>(row.kind as string, targetId);
-          value.content = unionMemory(existing?.content, value.content);
-          this.local.workspace.deleteRecord(row.kind as string, row.id as string);
-          this.local.db
-            .prepare('DELETE FROM sync_outbox WHERE kind=? AND id=?')
-            .run(row.kind as string, row.id as string);
-          if (value.id === row.id) value.id = targetId;
-        }
-        this.local.workspace.save(row.kind as string, targetId, owner, value);
-        if ((syncKinds as readonly string[]).includes(row.kind as string))
-          this.local.enqueue(row.kind as string, targetId, { owner, value, deleted: false });
-      }
-    }
+    for (const loser of losers) this.moveInto(kind, loser, canonical, payload.value);
     payload.value.id = canonical;
     if (kind === 'project') payload.owner = canonical;
     return canonical;
+  }
+  /** Moves a project or folder, and everything filed under it, to the id every computer keeps. */
+  private moveInto(kind: string, loser: string, canonical: string, incoming: SyncValue = {}) {
+    const raw = this.local.workspace.get<SyncValue>(kind, loser);
+    const kept = this.local.workspace.get<SyncValue>(kind, canonical);
+    this.local.setAlias(kind, loser, canonical);
+    if (raw) {
+      let value: SyncValue = { ...incoming, ...raw, id: canonical };
+      if (kind === 'project' && kept) {
+        // Both copies are here: the kept one's synced fields win, and the copy with a folder keeps its local settings.
+        value = { ...raw, ...kept, id: canonical };
+        const local = hasFolder(kept) || !hasFolder(raw) ? kept : raw;
+        for (const key of localProjectKeys) {
+          if (Object.hasOwn(local, key)) value[key] = local[key];
+          else delete value[key];
+        }
+      }
+      this.local.workspace.save(kind, canonical, kind === 'project' ? canonical : '', value);
+      this.local.workspace.deleteRecord(kind, loser);
+      this.local.enqueue(kind, canonical, {
+        owner: kind === 'project' ? canonical : '',
+        value: filterSyncValue(kind, value),
+        deleted: false,
+      });
+    }
+    this.local.db.prepare('DELETE FROM sync_outbox WHERE kind=? AND id=?').run(kind, loser);
+    for (const row of this.local.db
+      .prepare(
+        "SELECT kind,id,owner,value FROM workspace_records WHERE (kind IN ('conversation','memory')) OR (?='project' AND owner=?)",
+      )
+      .all(kind, loser)) {
+      const value = JSON.parse(row.value as string) as SyncValue;
+      const field = kind === 'project' ? 'projectId' : 'folderId';
+      if (value[field] !== loser && !(kind === 'project' && row.owner === loser)) continue;
+      if (value[field] === loser) value[field] = canonical;
+      const owner = kind === 'project' ? canonical : (row.owner as string);
+      const targetId =
+        kind === 'project' && ['memory', 'memory-auto'].includes(row.kind as string) ? canonical : (row.id as string);
+      if (targetId !== row.id) {
+        const existing = this.local.workspace.get<SyncValue>(row.kind as string, targetId);
+        value.content = unionMemory(existing?.content, value.content);
+        this.local.workspace.deleteRecord(row.kind as string, row.id as string);
+        this.local.db
+          .prepare('DELETE FROM sync_outbox WHERE kind=? AND id=?')
+          .run(row.kind as string, row.id as string);
+        if (value.id === row.id) value.id = targetId;
+      }
+      this.local.workspace.save(row.kind as string, targetId, owner, value);
+      if ((syncKinds as readonly string[]).includes(row.kind as string))
+        this.local.enqueue(row.kind as string, targetId, { owner, value, deleted: false });
+    }
+  }
+  /**
+   * Older versions told clones apart by URL spelling and name, so one repository could become a project per
+   * computer. Every computer folds them into the lowest id; two real folders on this computer stay apart.
+   */
+  private mergeDuplicateProjects(): boolean {
+    const groups = new Map<string, { id: string; folder: boolean }[]>();
+    for (const raw of this.local.workspace.list<SyncValue>('project', undefined, Number.MAX_SAFE_INTEGER)) {
+      const repository = projectRepoKey(this.local.filtered('project', raw).gitRemote);
+      // Removed projects stay as they are, so a removed copy can neither remove the live one nor come back with it.
+      if (!repository || typeof raw.id !== 'string' || raw.removedAt) continue;
+      groups.set(repository, [...(groups.get(repository) ?? []), { id: raw.id, folder: hasFolder(raw) }]);
+    }
+    let merged = false;
+    for (const group of groups.values()) {
+      if (group.length < 2 || group.filter((project) => project.folder).length > 1) continue;
+      const [canonical, ...losers] = group.map((project) => project.id).sort();
+      this.local.suppress(() => {
+        for (const loser of losers) this.moveInto('project', loser, canonical);
+      });
+      merged = true;
+    }
+    return merged;
   }
   async upsertDevice(device: Omit<SyncDevice, 'id'>): Promise<void> {
     if (!this.session) return;

@@ -28,7 +28,7 @@ const piPackages = new Set(
   ),
 );
 const supplemental = (name, item) => {
-  if (name.startsWith('@koromix/koffi-') && item.version === '3.3.3' && item.license === 'MIT')
+  if (name.startsWith('@koromix/koffi-') && item.version === '3.3.8' && item.license === 'MIT')
     return ['licenses/koffi-MIT.txt'];
   const component = supplements.get(`${name}@${item.version}`);
   if (component) {
@@ -43,7 +43,7 @@ const supplemental = (name, item) => {
       : (name === 'esbuild' || name.startsWith('@esbuild/')) && item.version === '0.28.2' && item.license === 'MIT'
         ? ['licenses/esbuild-MIT.txt']
         : (name === 'onnxruntime-node' || name === 'onnxruntime-common') &&
-            item.version === '1.30.0' &&
+            item.version === '1.31.1' &&
             item.license === 'MIT'
           ? ['licenses/onnxruntime-MIT.txt']
           : [];

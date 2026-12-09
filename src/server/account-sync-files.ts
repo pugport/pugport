@@ -57,26 +57,65 @@ export class AccountSyncFiles {
       entries: Object.fromEntries(entries.map((entry) => [entryKey(entry), hash(entry.value)])),
     });
   }
+  /** Entries the last synced account brought to this computer: they stay with that account. */
+  private foreign(manifest: Manifest, entries: Entry[]) {
+    const known = new Set(Object.keys(manifest.entries));
+    return new Set(
+      entries.filter(
+        (entry) =>
+          known.has(entryKey(entry)) ||
+          (entry.kind === 'remote-server' &&
+            (manifest.serverNames?.includes(String(entry.value.name)) ||
+              known.has(JSON.stringify(['remote-server', entry.value.name])) ||
+              Object.entries(manifest.entries).some(
+                ([key, value]) => JSON.parse(key)[0] === 'remote-server' && value === hash(entry.value),
+              ))),
+      ),
+    );
+  }
+  /** What a merge into another account takes off this computer; read before that account is activated. */
+  async accountItems(local: SyncStore): Promise<{ apiCards: number; servers: number; nodes: number }> {
+    const manifest = this.manifest(local);
+    const items = manifest ? [...this.foreign(manifest, await this.read(local))] : [];
+    const count = (kind: Entry['kind']) => items.filter((entry) => entry.kind === kind).length;
+    return { apiCards: count('api-provider'), servers: count('remote-server'), nodes: count('server-node') };
+  }
+  /** The owner chose to keep them: they become this computer's own and go to the next account. */
+  keepAccountItems(local: SyncStore) {
+    local.workspace.deleteRecord('account-sync-files', 'manifest');
+  }
+  /**
+   * Sign-out with "also clear", after the account is forgotten: API cards that carry a key leave with their keys, and
+   * enrolled server nodes with their tokens and access keys; Slack or GitHub hosting that pointed at a removed node is
+   * cleared. Keyless cards (local model servers), personal pairs and remote server names stay. Needs no sync state.
+   */
+  async removeAccountItems(): Promise<{ apiCards: number; nodes: number }> {
+    const cards = (await this.api?.read()) ?? [];
+    const leaving = cards.filter((card) => typeof card.value.key === 'string' && !!card.value.key);
+    if (leaving.length)
+      await this.api!.write(
+        cards.filter((card) => !leaving.includes(card)),
+        cards,
+      );
+    let nodes = 0;
+    await this.devices.update((data) => {
+      nodes = data.devices.filter((device) => device.enrolledServer).length;
+      data.devices = data.devices.filter((device) => !device.enrolledServer);
+      if (data.slackHost && !data.devices.some((d) => d.id === data.slackHost)) delete data.slackHost;
+      if (data.githubHost && data.githubHost !== 'self' && !data.devices.some((d) => d.id === data.githubHost))
+        delete data.githubHost;
+    });
+    return { apiCards: leaving.length, nodes };
+  }
   async capture(local: SyncStore, account: string) {
     let entries = await this.read(local);
     const manifest = this.manifest(local);
     if (manifest && manifest.account !== account) {
       // Account-owned entries must not be silently uploaded to the next account.
-      const foreign = new Set(Object.keys(manifest.entries));
+      const foreign = this.foreign(manifest, entries);
       await this.write(
         local,
-        entries.filter(
-          (entry) =>
-            !foreign.has(entryKey(entry)) &&
-            !(
-              entry.kind === 'remote-server' &&
-              (manifest.serverNames?.includes(String(entry.value.name)) ||
-                foreign.has(JSON.stringify(['remote-server', entry.value.name])) ||
-                Object.entries(manifest.entries).some(
-                  ([key, value]) => JSON.parse(key)[0] === 'remote-server' && value === hash(entry.value),
-                ))
-            ),
-        ),
+        entries.filter((entry) => !foreign.has(entry)),
         entries,
       );
       entries = await this.read(local);
