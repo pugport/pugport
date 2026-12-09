@@ -567,11 +567,22 @@ function explicitReplyLanguage(message: string): string | undefined {
     繁体中文: '繁体中文',
     英文: '英语',
     英语: '英语',
+    法文: '法语',
+    法语: '法语',
     日文: '日语',
     日语: '日语',
     韩文: '韩语',
     韩语: '韩语',
     english: '英语',
+    french: '法语',
+    français: '法语',
+    francais: '法语',
+    anglais: '英语',
+    chinois: '简体中文',
+    'chinois simplifié': '简体中文',
+    'chinois traditionnel': '繁体中文',
+    japonais: '日语',
+    coréen: '韩语',
     chinese: '简体中文',
     japanese: '日语',
     korean: '韩语',
@@ -580,16 +591,19 @@ function explicitReplyLanguage(message: string): string | undefined {
   };
   const requests = [
     ...prose.matchAll(
-      /(?:用|使用|以)\s*(简体中文|繁体中文|中文|英文|英语|日文|日语|韩文|韩语)\s*(?:来)?(?:回答|回复|作答|输出|写)/gu,
+      /(?:用|使用|以)\s*(简体中文|繁体中文|中文|英文|英语|法文|法语|日文|日语|韩文|韩语)\s*(?:来)?(?:回答|回复|作答|输出|写)/gu,
     ),
     ...prose.matchAll(
-      /\b(?:answer|reply|respond|write)(?:\s+(?:me|the\s+(?:answer|reply)))?\s+in\s+(simplified chinese|traditional chinese|english|chinese|japanese|korean)\b/gi,
+      /\b(?:answer|reply|respond|write)(?:\s+(?:me|the\s+(?:answer|reply)))?\s+in\s+(simplified chinese|traditional chinese|english|french|chinese|japanese|korean)\b/gi,
+    ),
+    ...prose.matchAll(
+      /\b(?:r[ée]pond(?:s|ez|re)?|[ée]cri(?:s|vez|re)?)(?:-(?:moi|nous))?\s+en\s+(chinois simplifi[ée]|chinois traditionnel|fran[çc]ais|anglais|chinois|japonais|cor[ée]en)\b/giu,
     ),
     ...prose.matchAll(/(日本語|한국어)(?:で|로)\s*(?:回答|返答|返信|答え|応答|書|답|대답|응답)/gu),
   ]
     .filter(
       (match) =>
-        !/(?:不要|不用|别|do\s+not|don't|don’t|never)\s*$/iu.test(
+        !/(?:不要|不用|别|do\s+not|don't|don’t|never|ne\s+pas|ne\s+me\s+pas|pas)\s*$/iu.test(
           prose.slice(Math.max(0, match.index! - 20), match.index),
         ),
     )

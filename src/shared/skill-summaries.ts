@@ -13,7 +13,7 @@ export const skillCategories = [
 ] as const;
 export type SkillCategory = (typeof skillCategories)[number];
 export type SkillSummary = { hash: string; language: Locale; summary: string; category: SkillCategory };
-export const skillSummaryLimit = (language: Locale) => (language === 'en' ? 90 : 60);
+export const skillSummaryLimit = (language: Locale) => (language === 'zh-CN' || language === 'zh-TW' ? 60 : 90);
 
 export function fallbackSkillSummary(description: string, language: Locale): string {
   const first = description

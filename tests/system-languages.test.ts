@@ -67,6 +67,10 @@ test('the page reads its language from the system list on Windows and from navig
   const navigator = { navigator: { languages: ['en-US', 'fr-FR'], language: 'en-US' } };
   // Windows without a French Chromium string file: navigator says English first, the system says French.
   let h = uiHarness(code, { ...navigator, ...bridge(['fr-FR']) });
+  assert.equal(h.exports.currentLocale(), 'fr');
+  h.unmount();
+  // An unsupported system display language still wins over navigator.languages and falls back to zh-CN.
+  h = uiHarness(code, { ...navigator, ...bridge(['de-DE']) });
   assert.equal(h.exports.currentLocale(), 'zh-CN');
   h.unmount();
   // macOS (an empty list) and a browser (no bridge) keep navigator.languages.

@@ -96,6 +96,12 @@ test('summaries dedupe identities, sort by count then appearance, and join two/t
     activitySummary([...three, { key: '4', category: 'write' }], 'en'),
     'Read files, Searched code, Edited files, and more',
   );
+  assert.equal(activitySummary([a, b], 'fr'), 'Fichiers lus et Code parcouru');
+  assert.equal(
+    activitySummary([...three, { key: '4', category: 'write' }], 'fr'),
+    'Fichiers lus, Code parcouru, Fichiers modifiés, etc.',
+  );
+  assert.equal(activitySummary([], 'fr'), 'Réflexion terminée');
   assert.equal(activitySummary([]), '已完成分析');
 });
 test('live detail prioritizes useful fields, normalizes whitespace, redacts and caps whole graphemes', () => {

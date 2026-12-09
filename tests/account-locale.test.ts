@@ -25,6 +25,7 @@ test('pulled locale updates existing text and attributes live and preserves user
     events = 0,
     observed = 0;
   const active = new Set<object>();
+  const documentElement: { lang?: string } = {};
   const h = uiHarness(code, {
     localStorage: {
       getItem: () => locale,
@@ -55,7 +56,7 @@ test('pulled locale updates existing text and attributes live and preserves user
       },
     },
     document: {
-      documentElement: {},
+      documentElement,
       title: 'PugPort',
       body: element,
       createTreeWalker: () => {
@@ -71,9 +72,15 @@ test('pulled locale updates existing text and attributes live and preserves user
   assert.equal(label.nodeValue, 'Waiting for your other computer');
   assert.equal(title, 'Waiting for your other computer');
   assert.equal(user.nodeValue, '等待另一台电脑');
+  await h.exports.applyInterfaceLocale('fr');
+  assert.equal(documentElement.lang, 'fr');
+  assert.doesNotMatch(label.nodeValue, /[㐀-鿿]/);
+  assert.doesNotMatch(title, /[㐀-鿿]/);
+  assert.notEqual(label.nodeValue, 'Waiting for your other computer');
+  assert.equal(user.nodeValue, '等待另一台电脑');
   await h.exports.applyInterfaceLocale('zh-CN');
   assert.equal(label.nodeValue, '等待另一台电脑');
   assert.equal(title, '等待另一台电脑');
   assert.equal(reloads, 0);
-  assert.equal(events, 2);
+  assert.equal(events, 3);
 });

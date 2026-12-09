@@ -12,21 +12,29 @@ const gb = (bytes: number) => String(Number((bytes / 1024 ** 3).toFixed(1)));
 export function computerSummary(computer: Computer | undefined, locale: Locale = 'zh-CN', remote = false): string {
   if (!computer || remote) return '';
   const en = locale === 'en';
+  const fr = locale === 'fr';
   const { cpu, gpus } = computer.hardware;
   const parts = [computer.system];
   if (cpu.model)
-    parts.push(`${cpu.model}${cpu.threads > 0 ? (en ? ` (${cpu.threads} threads)` : `（${cpu.threads} 线程）`) : ''}`);
-  if (computer.memory > 0) parts.push(en ? `${gb(computer.memory)} GB RAM` : `${gb(computer.memory)} GB 内存`);
+    parts.push(
+      `${cpu.model}${cpu.threads > 0 ? (en || fr ? ` (${cpu.threads} threads)` : `（${cpu.threads} 线程）`) : ''}`,
+    );
+  if (computer.memory > 0)
+    parts.push(
+      en ? `${gb(computer.memory)} GB RAM` : fr ? `${gb(computer.memory)} Go de RAM` : `${gb(computer.memory)} GB 内存`,
+    );
   for (const gpu of gpus)
     parts.push(
       gpu.name +
         (gpu.memoryBytes && gpu.memoryBytes > 0
           ? en
             ? ` (${gb(gpu.memoryBytes)} GB VRAM)`
-            : `（${gb(gpu.memoryBytes)} GB 显存）`
+            : fr
+              ? ` (${gb(gpu.memoryBytes)} Go de VRAM)`
+              : `（${gb(gpu.memoryBytes)} GB 显存）`
           : ''),
     );
-  return (en ? 'This computer: ' : '这台电脑：') + parts.filter(Boolean).join(' · ');
+  return (en ? 'This computer: ' : fr ? 'Cet ordinateur : ' : '这台电脑：') + parts.filter(Boolean).join(' · ');
 }
 
 async function readComputer(): Promise<Computer | undefined> {

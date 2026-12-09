@@ -11,7 +11,7 @@ test('UI date calls specify the interface locale, except the separately owned Wo
   }
 });
 
-for (const locale of ['zh-CN', 'zh-TW', 'en-US']) {
+for (const locale of ['zh-CN', 'zh-TW', 'en-US', 'fr']) {
   test(`dates use pinned UI locale ${locale} regardless of OS language`, async () => {
     const h = uiHarness(await uiBundle('src/ui/ParticipantReply.tsx'), {
       localStorage: { getItem: () => locale, setItem() {} },

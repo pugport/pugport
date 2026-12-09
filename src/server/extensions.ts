@@ -34,7 +34,7 @@ import { displayCommand } from '../shared/permission-change.ts';
 import { DesktopPermissionRequired } from './permission-guards.ts';
 import { secretsDirectory } from './api-providers.ts';
 import { writePrivateConfig } from './private-config.ts';
-import type { Locale } from '../shared/i18n/index.ts';
+import { isLocale, type Locale } from '../shared/i18n/index.ts';
 import { SkillSummaryJob, skillSummaryHash, validSkillSummary } from './skill-summaries.ts';
 import * as discoveryFs from 'node:fs/promises';
 import {
@@ -1120,10 +1120,10 @@ export class ExtensionHub {
         const summaries = Object.fromEntries(
           Object.entries(item.summaries ?? {}).filter(
             ([language, value]) =>
-              ['zh-CN', 'zh-TW', 'en'].includes(language) &&
+              isLocale(language) &&
               value?.hash === hash &&
               value.language === language &&
-              validSkillSummary(value, language as Locale),
+              validSkillSummary(value, language),
           ),
         );
         const { summaries: _cached, ...rest } = item;

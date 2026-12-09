@@ -15,6 +15,7 @@ test('executor explanations follow the UI language regardless of message, paths,
   ]) {
     assert.match(replyLanguage(message, 'zh-CN'), /必须用简体中文写/, message);
     assert.match(replyLanguage(message, 'en'), /必须用英语写/, message);
+    assert.match(replyLanguage(message, 'fr'), /必须用法语写/, message);
     assert.match(replyLanguage(message, 'zh-TW'), /必须用.*繁体.*写/, message);
     assert.match(replyLanguage(message), /必须用简体中文写/, message);
   }
@@ -32,6 +33,7 @@ test('UI guidance keeps explanations in the UI language and outgoing drafts in t
   ]) {
     assert.equal(replyLanguage(message, 'zh-CN'), expected);
     assert.equal(replyLanguage(message, 'en'), expected.replace('简体中文', '英语'));
+    assert.equal(replyLanguage(message, 'fr'), expected.replace('简体中文', '法语'));
     assert.equal(replyLanguage(message, 'zh-TW'), expected.replace('简体中文', '繁体中文'));
   }
 });
@@ -39,7 +41,7 @@ test('UI guidance keeps explanations in the UI language and outgoing drafts in t
 test('explicit and inherited language requests retain the exact whole-reply instruction', () => {
   const expected =
     '回复语言：用户明确要求，整条回复必须用英语写（文件名、路径、代码、命令保持原样）；不要因上下文或工具输出改用其他语言。';
-  for (const locale of ['zh-CN', 'en', 'zh-TW'] as const) {
+  for (const locale of ['zh-CN', 'en', 'fr', 'zh-TW'] as const) {
     assert.equal(replyLanguage('用英文回复', locale), expected);
     assert.equal(replyLanguage('reply in English', locale), expected);
     assert.equal(replyLanguage('Continue the reply.', locale, '英语'), expected);
@@ -55,6 +57,10 @@ test('only explicit reply language requests override UI language, preserving cod
     assert.match(replyLanguage(message, 'en'), /必须用日语写/, message);
   for (const message of ['用韩语回答', 'reply in Korean', '한국어로 답해주세요'])
     assert.match(replyLanguage(message, 'en'), /必须用韩语写/, message);
+  for (const message of ['用法语回答', 'reply in French', 'réponds en français', 'Répondez-moi en français'])
+    assert.match(replyLanguage(message, 'en'), /必须用法语写/, message);
+  assert.match(replyLanguage('réponds en anglais', 'fr'), /必须用英语写/);
+  assert.match(replyLanguage('ne réponds pas en anglais', 'fr'), /必须用法语写/);
   assert.match(replyLanguage('reply in Traditional Chinese', 'en'), /必须用繁体中文写/);
   assert.match(replyLanguage('用英语回复，然后用中文回答', 'en'), /必须用简体中文写/);
   for (const message of [
