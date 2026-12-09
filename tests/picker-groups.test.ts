@@ -14,7 +14,7 @@ import {
 } from '../src/shared/model-groups.ts';
 import { cursorModels, openaiModels, routerModels } from './helpers/model-picker-catalog.ts';
 import { probeFreeSource } from '../src/server/free-sources.ts';
-import { apiMediaModels } from '../src/server/api-model-discovery.ts';
+import { apiImageModels, apiMediaModels } from '../src/server/api-model-discovery.ts';
 import { planImageRoutes } from '../src/server/image-generation.ts';
 import { piAdapter } from '../src/server/adapters/pi.ts';
 import { fixture, finished } from './helpers/session-workspace.ts';
@@ -44,11 +44,27 @@ test('models are classified Text, Image or Video from catalog metadata first, th
     'imagen-4.0-generate-001',
     'grok-imagine-image',
     'chatgpt-image-latest',
+    'gemini-3.1-flash-image',
+    'gemini-3.1-flash-lite-image',
+    'gemini-3-pro-image',
+    // Google's Nano Banana ids carry no -image suffix.
+    'gemini-nano-banana-3',
+    'gemini-nano-banana-2.1',
+    'models/gemini-nano-banana-3',
   ])
     assert.equal(mediaModelKind(id), 'image', id);
   for (const id of ['sora-2', 'sora-2-pro', 'veo-3.0-generate-preview', 'grok-imagine-video', 'models/veo-2.0'])
     assert.equal(mediaModelKind(id), 'video', id);
-  for (const id of ['gpt-5.2', 'o4-mini', 'claude-sonnet-5', 'deepseek-chat', 'grok-4', 'gpt-4o-realtime'])
+  for (const id of [
+    'gpt-5.2',
+    'o4-mini',
+    'claude-sonnet-5',
+    'deepseek-chat',
+    'grok-4',
+    'gpt-4o-realtime',
+    'gemini-3.1-pro',
+    'banana-chat-1',
+  ])
     assert.equal(mediaModelKind(id), undefined, id);
   // Metadata wins over the id: a provider's own output modalities decide.
   assert.equal(mediaModelKind('x-art-1', { output_modalities: ['image'] }), 'image');
@@ -238,6 +254,23 @@ test('API catalogs list image and video models apart from the chat catalog', asy
     [xai.models.map((model) => model.id), xai.imageModelIds, xai.videoModelIds],
     [['grok-4'], ['grok-imagine-image'], ['grok-imagine-video']],
   );
+  // Gemini's rows list generation methods but no output modalities; the id says which models draw.
+  const gemini = await probeFreeSource(
+    card('api-google', 'pi', { gateway: 'api', apiProvider: 'google' }),
+    'synthetic',
+    json({
+      models: [
+        { name: 'models/gemini-3.1-pro', supportedGenerationMethods: ['generateContent'] },
+        { name: 'models/gemini-nano-banana-3', supportedGenerationMethods: ['generateContent'] },
+        { name: 'models/gemini-nano-banana-2.1', supportedGenerationMethods: ['generateContent'] },
+        { name: 'models/gemini-3.1-flash-image', supportedGenerationMethods: ['generateContent'] },
+      ],
+    }),
+  );
+  assert.deepEqual(
+    [gemini.models.map((model) => model.id), gemini.imageModelIds],
+    [['gemini-3.1-pro'], ['gemini-nano-banana-3', 'gemini-nano-banana-2.1', 'gemini-3.1-flash-image']],
+  );
 });
 
 test('only image models PugPort can run are selectable; video models are listed but disabled', (t) => {
@@ -264,6 +297,18 @@ test('only image models PugPort can run are selectable; video models are listed 
   const xai = card('api-xai', 'pi', { gateway: 'api', apiProvider: 'xai', agentDir: join(f.directory, 'api-xai') });
   write(xai, ['grok-imagine-image'], []);
   assert.equal(apiMediaModels(xai)[0]!.unsupported, true, 'no image endpoint for this platform in PugPort yet');
+  const google = card('api-google', 'pi', {
+    gateway: 'api',
+    apiProvider: 'google',
+    agentDir: join(f.directory, 'api-google'),
+  });
+  write(google, ['gemini-nano-banana-3'], []);
+  assert.deepEqual(
+    apiMediaModels(google),
+    [{ id: 'google/gemini-nano-banana-3', label: 'gemini-nano-banana-3', modality: 'image', unsupported: true }],
+    'PugPort has no Gemini image endpoint yet: listed under Image, not selectable',
+  );
+  assert.deepEqual(apiImageModels(google), [], 'image generation never routes to it');
   assert.deepEqual(apiMediaModels(card('codex-native', 'codex')), [], 'Codex cards list text only');
 });
 
