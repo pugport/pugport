@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { basename, extname, join, resolve, sep } from 'node:path';
+import { basename, join, resolve, sep } from 'node:path';
+import { pipeline, Transform, type Readable } from 'node:stream';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createRequire } from 'node:module';
 import { build } from 'esbuild';
@@ -138,19 +139,39 @@ void startInterfaceLanguage().then(()=>createRoot(document.getElementById('root'
       platform: 'browser',
       loader: { '.woff2': 'dataurl', '.png': 'dataurl' },
     });
+    // Each upload's bytes are kept as they stream in, so the content route below serves memory and reads no files.
+    const uploaded = new Map<string, { bytes: Buffer; type: string }>();
+    const saveStream = workspace.attachments.saveStream.bind(workspace.attachments);
+    t.mock.method(
+      workspace.attachments,
+      'saveStream',
+      async (conversationId: string, input: Parameters<typeof saveStream>[1], body: Readable) => {
+        const chunks: Buffer[] = [];
+        const copy = new Transform({
+          transform(chunk: Buffer, _encoding, done) {
+            chunks.push(chunk);
+            done(null, chunk);
+          },
+        });
+        pipeline(body, copy, () => {});
+        const attachment = await saveStream(conversationId, input, copy);
+        uploaded.set(attachment.id, { bytes: Buffer.concat(chunks), type: input.mimeType });
+        return attachment;
+      },
+    );
     const app = express();
     attachmentUploadRoute(app, workspace.attachments);
     app.use(express.json({ limit: '2mb' }));
     app.get('/api/conversations/:id', (req, res) => res.json(workspace.conversation(req.params.id)));
     app.get('/api/conversations/:id/attachments/:attachmentId/content', async (req, res) => {
+      const file = uploaded.get(req.params.attachmentId);
+      if (!file) return void res.status(404).end();
       // Over a real link a picture's size arrives before its last byte. The first part goes out at once and the rest
       // later, so the viewer shows the picture's size while it is still loading, as it does for a slow download.
-      const file = workspace.attachments.get(req.params.id, req.params.attachmentId).path;
-      const bytes = await readFile(file);
-      res.type(extname(file));
-      res.write(bytes.subarray(0, 4096));
+      res.type(file.type);
+      res.write(file.bytes.subarray(0, 4096));
       await delay(1500);
-      res.end(bytes.subarray(4096));
+      res.end(file.bytes.subarray(4096));
     });
     const schema = z.object({
       content: z.string(),
