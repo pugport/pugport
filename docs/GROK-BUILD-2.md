@@ -58,6 +58,27 @@ limits its own flags and modes give, and PugPort uses ACP on 2.x only where thos
   - In the recorded fact check, ask mode refused a write and `echo`, while a PugPort MCP tool and a 32×32 picture
     worked. Ask mode did not stop `search_tool` and `use_tool`; only PugPort's answer to the permission request
     decides an MCP call there.
+  - **PugPort's own tool list holds a read-only turn, not Grok.** 2.x offers every tool in ask mode, and some it runs
+    without asking, so PugPort checks each `tool_call` and `tool_call_update` of the turn as it arrives. It reads the
+    name from `_meta["x.ai/tool"].name`, from the name the call's first event gave for its later updates, or from the
+    first event's `title`, which carries the same name in every recording.
+    - **Allowed:** `read_file`, `grep`, `glob`, `list_dir`, `search_tool`, and `use_tool` with a PugPort tool as its
+      target; also PugPort's own `pugport__*` tools. These are the 2.0.15 names: `read_file`, `glob`, `search_tool`
+      and `use_tool` from the recorded ACP turns, and `grep` and `list_dir` from the headless tool list.
+    - **Refused by ask mode:** `write` and `run_terminal_command`, which 2.0.15 was recorded refusing ("Ask mode cannot
+      change files or run commands"). They may be asked for and fail, but one that starts or completes stops the
+      turn.
+    - **Anything else**, or a call with no name, makes PugPort send `session/cancel` at once. It takes no further tool
+      event from the turn and fails it with `grok-tool-not-allowed`. The user is told, translated, that Grok tried a
+      tool PugPort doesn't allow in a read-only task, and to try another executor or allow writing; the details name
+      the tool. This covers the tools 2.x offered in ask mode without a recorded refusal: `Delete`, `GenerateImage`,
+      `GenerateVideo`, `EditNotebook`, `TodoWrite`, `CreateGoal`, `UpdateGoal`, `AwaitShell`, `XSearch` and
+      `FetchMcpResource`.
+    - A call that 2.x runs without asking may have started by the time its first event arrives: the cancel stops the
+      turn, and cannot take back a call already made.
+  - `pugport__mcp_auth` is not a PugPort tool. In the recorded load turn, 2.0.15's `search_tool` listed `mcp_auth`
+    under the bridge's name, beside the fixture bridge's one tool; the bridge served no such tool. No other extra name
+    appeared there. PugPort's host gate refuses it, and the list above does not allow it.
 - **Other limited tasks run headless,** where the tool lists were recorded to hold, without steering or pictures:
   - a task that must have no tools (other people's words);
   - a write task without commands;
@@ -99,8 +120,9 @@ Windows answers the same way is not known.
 - **A real 2.x `session/load` reply.** No ACP session was resumed. The restored-session test replays the
   `session/new` reply under the `session/load` name, with the recorded `session/set_mode` answer.
 - **Steering in send-now mode** (`interrupt`), and **`--no-subagents` taking effect** over ACP.
-- **The tool list of an ACP session in ask mode**, and ask mode under permission modes other than `default`. A read-only
-  ACP task always runs in `default`, the recorded case.
+- **Ask mode under permission modes other than `default`.** A read-only ACP task always runs in `default`, the
+  recorded case. Which tools 2.x itself refuses in ask mode matters less: PugPort's list above decides a read-only
+  turn's tools, whatever ask mode lets through.
 - **Windows.** Nothing was recorded there; see [Windows](#windows).
 - **Moving a Cursor CLI** with `cursor-agent update --channel grok`. Only the `cursor-agent` that the 2.0 installer
   created was recorded.

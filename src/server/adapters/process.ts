@@ -96,7 +96,8 @@ export function redactError(error: unknown): string {
     message === 'provider-retired' ||
     message === 'privacy-text-only' ||
     message === 'hybrid-privacy-unchecked' ||
-    message === 'grok-fact-check-without-tools'
+    message === 'grok-fact-check-without-tools' ||
+    message === 'grok-tool-not-allowed'
   )
     return message;
   // Antigravity's terms (see adapters/antigravity-policy.ts): refusals, never retried as a quota or network error.

@@ -59,6 +59,8 @@ export const systemNoticeText = {
 export const runFailureText: Readonly<Record<string, string>> = {
   'grok-fact-check-without-tools':
     'Grok Build 2.x 要接上 PugPort 工具才能做事实核查，这一轮没有接上，所以没有核查。重启 PugPort 后再问一次。',
+  'grok-tool-not-allowed':
+    'Grok Build 2.x 在只读任务里要用一个 PugPort 没有放行的工具，这一轮已经停下。请换一个执行器再试，或把任务改成可写。',
 };
 
 const failureByCode: Record<string, string> = {

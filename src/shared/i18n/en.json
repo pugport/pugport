@@ -10818,6 +10818,7 @@
   "选择文件夹…": "Choose folder…",
   "Grok Build 2.x 的 ACP 会话不保留 PugPort 的工具限制，这个任务的限制只在无界面执行里有保证。": "Grok Build 2.x ACP sessions don't keep PugPort's tool limits; this task's limits hold only in a headless run.",
   "Grok Build 2.x 要接上 PugPort 工具才能做事实核查，这一轮没有接上，所以没有核查。重启 PugPort 后再问一次。": "Grok Build 2.x can fact-check only when it's connected to PugPort tools, and this time it wasn't, so nothing was checked. Restart PugPort and ask again.",
+  "Grok Build 2.x 在只读任务里要用一个 PugPort 没有放行的工具，这一轮已经停下。请换一个执行器再试，或把任务改成可写。": "In a read-only task, Grok Build 2.x tried to use a tool PugPort doesn't allow, so this turn stopped. Try another executor, or allow writing for this task.",
   "Grok Build 2.x 只能用无界面方式执行带有别人写的内容的任务，而无界面执行收不了图片。请换一个能看图的执行器。": "Grok Build 2.x runs a task that contains other people's words only headless, and a headless run can't take pictures. Choose an executor that can read images.",
   "这个任务不允许运行命令，Grok Build 2.x 只能用无界面方式执行它，而无界面执行收不了图片。可以去掉不许运行命令的要求再发，或换一个能看图的执行器。": "This task doesn't allow running commands, so Grok Build 2.x runs it only headless, and a headless run can't take pictures. Send it again without the no-commands request, or choose an executor that can read images.",
   "Grok Build 2.x 的只读任务要接上 PugPort 工具才能收图片，这一轮没有接上。请换一个能看图的执行器，或允许写入后再发。": "A read-only Grok Build 2.x task takes pictures only when it's connected to PugPort tools, and this time it wasn't. Choose an executor that can read images, or allow writing and send it again.",
