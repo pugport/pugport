@@ -13,9 +13,11 @@ import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 const compatibility = 'a'.repeat(64);
 
-async function fixture(t: TestContext) {
-  const root = await mkdtemp(join(tmpdir(), 'pugport-ui-release-'));
-  t.after(() => rm(root, removeTreeOptions));
+async function fixture(t: TestContext, within = '') {
+  const temporary = await mkdtemp(join(tmpdir(), 'pugport-ui-release-'));
+  t.after(() => rm(temporary, removeTreeOptions));
+  const root = join(temporary, within);
+  await mkdir(root, { recursive: true });
   const releases = new UiReleases(root, compatibility, 'baseline');
   async function release(buildId: string, previousBuildId?: string, contract = compatibility) {
     const directory = join(root, 'dist/ui-releases', buildId);
@@ -199,4 +201,44 @@ test('a Mac package without the versioned baseline copy serves the baseline from
   assert.equal(f.releases.active()?.directory, f.releases.legacyDirectory);
   assert.equal(await readFile(f.releases.asset('baseline', 'assets/main.js')!, 'utf8'), "window.release = 'baseline'");
   assert.equal(f.releases.release('older-build'), undefined);
+});
+
+test('a checkout inside a dot-folder, such as an agent worktree under .claude, still serves its UI', async (t) => {
+  const f = await fixture(t, join('.claude', 'worktrees', 'checkout'));
+  await f.release('baseline');
+  await f.active('baseline');
+  await mkdir(f.releases.legacyDirectory, { recursive: true });
+  await writeFile(join(f.releases.legacyDirectory, 'index.html'), '<title>legacy</title>');
+  const app = express();
+  serveUiReleases(app, f.releases);
+  // A development backend with no compiled contract uses the legacy entry.
+  app.use(
+    '/development',
+    (() => {
+      const development = express();
+      serveUiReleases(development, new UiReleases(f.root, '', ''));
+      return development;
+    })(),
+  );
+  const server = createServer(app);
+  await listenForFetch(server);
+  t.after(
+    () =>
+      new Promise<void>((resolve) => {
+        server.closeAllConnections();
+        server.close(() => resolve());
+      }),
+  );
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const entry = await fetch(base);
+  assert.equal(entry.status, 200);
+  assert.match(await entry.text(), /baseline/);
+  const asset = await fetch(`${base}/ui-releases/baseline/assets/main.js`);
+  assert.equal(asset.status, 200);
+  assert.match(await asset.text(), /window\.release = 'baseline'/);
+  const legacy = await fetch(`${base}/development/`);
+  assert.equal(legacy.status, 200);
+  assert.match(await legacy.text(), /legacy/);
+  // Names in a request still cannot reach a dotfile.
+  assert.equal((await fetch(`${base}/ui-releases/baseline/.hidden`)).status, 404);
 });

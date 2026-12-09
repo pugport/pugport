@@ -134,6 +134,11 @@ export function uiReleaseRoutes(app: Express, releases: UiReleases) {
   });
 }
 
+// Every file sent below is PugPort's own UI file, checked against its release folder (and manifest) first. A checkout
+// in a dot-folder, such as an agent's .claude/worktrees, would otherwise be refused by Express as a dotfile, leaving a
+// blank window.
+const ownFile = { dotfiles: 'allow' } as const;
+
 export function serveUiReleases(app: Express, releases: UiReleases) {
   app.use('/ui-releases', (req, res) => {
     let path: string;
@@ -151,7 +156,7 @@ export function serveUiReleases(app: Express, releases: UiReleases) {
       res.sendStatus(404);
       return;
     }
-    res.set('Cache-Control', 'public, max-age=31536000, immutable').sendFile(file);
+    res.set('Cache-Control', 'public, max-age=31536000, immutable').sendFile(file, ownFile);
   });
   app.get(['/', '/index.html'], (req, res, next) => {
     const requested = req.query.uiBuild;
@@ -165,7 +170,7 @@ export function serveUiReleases(app: Express, releases: UiReleases) {
       return;
     }
     res.set('Cache-Control', 'no-store');
-    if (release) res.sendFile(join(release.directory, 'index.html'));
+    if (release) res.sendFile(join(release.directory, 'index.html'), ownFile);
     else if (releases.compatibility) res.status(503).send('No compatible UI build is available. Run npm run build.');
     else next();
   });
@@ -173,7 +178,7 @@ export function serveUiReleases(app: Express, releases: UiReleases) {
   app.use(express.static(releases.legacyDirectory, { index: false }));
   app.get('/', (_req, res) => {
     const legacy = containedFile(releases.legacyDirectory, 'index.html');
-    if (legacy) res.set('Cache-Control', 'no-store').sendFile(legacy);
+    if (legacy) res.set('Cache-Control', 'no-store').sendFile(legacy, ownFile);
     else res.status(503).send('UI has not been built. Run npm run build.');
   });
 }
