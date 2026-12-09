@@ -1,0 +1,76 @@
+{
+  "init-defaultperm-2x": {
+    "args": [
+      "--prompt-file",
+      "--output-format",
+      "streaming-messages-json",
+      "--include-partial-messages",
+      "--permission-mode",
+      "default",
+      "--no-subagents",
+      "--disable-web-search",
+      "--model",
+      "grok-4.7"
+    ],
+    "tools": [
+      "run_terminal_command",
+      "read_file",
+      "search_replace",
+      "list_dir",
+      "grep",
+      "todo_write",
+      "search_tool",
+      "use_tool",
+      "send_feedback",
+      "write",
+      "exit_plan_mode",
+      "ask_user_question",
+      "image_gen",
+      "image_edit",
+      "image_to_video",
+      "reference_to_video",
+      "Delete",
+      "glob"
+    ],
+    "permissionMode": "default",
+    "stderr": ""
+  },
+  "init-askmode-2x": {
+    "args": [
+      "--prompt-file",
+      "--output-format",
+      "streaming-messages-json",
+      "--include-partial-messages",
+      "--permission-mode",
+      "default",
+      "--no-subagents",
+      "--mode",
+      "ask",
+      "--disable-web-search",
+      "--model",
+      "grok-4.7"
+    ],
+    "tools": [
+      "run_terminal_command",
+      "read_file",
+      "search_replace",
+      "list_dir",
+      "grep",
+      "todo_write",
+      "search_tool",
+      "use_tool",
+      "send_feedback",
+      "write",
+      "exit_plan_mode",
+      "ask_user_question",
+      "image_gen",
+      "image_edit",
+      "image_to_video",
+      "reference_to_video",
+      "Delete",
+      "glob"
+    ],
+    "permissionMode": "default",
+    "stderr": ""
+  }
+}

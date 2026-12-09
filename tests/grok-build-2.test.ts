@@ -593,38 +593,6 @@ test(
       unanswered.sent.some((packet) => packet.method === 'session/prompt'),
       false,
     );
-    // A restored session that comes back in another mode is set to ask, answered as 2.0.15 answered it, and goes on.
-    const setMode = JSON.parse(fixture('acp-set-mode.json'));
-    assert.deepEqual(
-      setMode.answers.map((msg: Msg) => msg.params?.update ?? msg.result),
-      [{ sessionUpdate: 'current_mode_update', currentModeId: 'ask' }, {}],
-    );
-    const recordedSession = recording.lines.find((line) => line.msg.result?.sessionId)!.msg.result.sessionId as string;
-    const restored = acpReplay(withMode('default'), {
-      alias: { 'session/load': 'session/new' },
-      extra: {
-        'session/set_mode': (packet) =>
-          setMode.answers.map((msg: Msg) => {
-            const answer = JSON.parse(
-              JSON.stringify(msg).replaceAll(setMode.request.params.sessionId, packet.params.sessionId),
-            );
-            return answer.id === setMode.request.id ? { ...answer, id: packet.id } : answer;
-          }),
-      },
-    });
-    const resumed = await executeGrokAcp(
-      { ...factCheck, nativeSessionId: recordedSession, emit: () => undefined },
-      acpDeps(restored.process),
-    );
-    assert.deepEqual(
-      restored.sent
-        .filter((packet) => packet.method?.startsWith('session/'))
-        .map((packet) => packet.method)
-        .slice(0, 3),
-      ['session/load', 'session/set_mode', 'session/set_model'],
-    );
-    assert.match(resumed.output, /Ask mode blocked the command/);
-
     // A read-only session that leaves ask mid-turn (2.x offers exit_plan_mode) is cancelled at once.
     let injected = false;
     const leaves = acpReplay(recording, {
@@ -655,6 +623,190 @@ test(
       leftEvents.some((event) => event.type === 'tool' && event.data?.tool === 'pugport__fixture_note'),
       false,
       'nothing after the change is taken from the turn',
+    );
+  },
+);
+
+test(
+  'a 2.x session made in Agent mode, loaded for a read-only task, comes back in ask mode with its history kept out of the turn',
+  { timeout: 15_000 },
+  async () => {
+    const recording = JSON.parse(fixture('acp-load.json')) as Recorded & {
+      seed: { spawnArgs: string[]; sessionNewModes: { currentModeId: string }; sessionId: string };
+    };
+    const ctx = {
+      ...context([], { permissionMode: 'read-only' as const }),
+      approvalMode: 'auto' as const,
+      agentBridge: bridge,
+      nativeSessionId: recording.seed.sessionId,
+    };
+    assert.deepEqual(grokAcpArgs(ctx), recording.spawnArgs);
+    // Recorded: the session was made in Agent mode, and `--mode ask` held when it was loaded. The reply to session/load
+    // carries the mode, after a current_mode_update to ask, and no session id; history replays before it, marked.
+    assert.equal(recording.seed.sessionNewModes.currentModeId, 'default');
+    assert.deepEqual(recording.seed.spawnArgs.includes('--mode'), false);
+    const inbound = recording.lines.filter((line) => line.dir === 'in').map((line) => line.msg);
+    const loadReply = inbound.find((msg) => msg.id === 4 && msg.result)!;
+    assert.equal(loadReply.result.modes.currentModeId, 'ask');
+    assert.equal('sessionId' in loadReply.result, false);
+    const beforeReply = inbound.slice(0, inbound.indexOf(loadReply));
+    assert.deepEqual(
+      beforeReply
+        .filter((msg) => msg.params?.update?.sessionUpdate === 'current_mode_update')
+        .map((msg) => msg.params.update.currentModeId),
+      ['ask'],
+    );
+    const replayed = beforeReply.filter((msg) => msg.params?._meta?.isReplay && msg.params.update?.content);
+    assert.deepEqual(
+      replayed.map((msg) => [msg.params.update.sessionUpdate, msg.params.update.content.text]),
+      [
+        ['user_message_chunk', 'Reply with exactly one word: ready'],
+        ['agent_thought_chunk', 'The user wants me to reply with exactly one word: ready.'],
+        ['agent_message_chunk', 'ready'],
+      ],
+    );
+
+    // PugPort's client on the real reply: no set_mode is needed, the check after session/info passes, and the turn's
+    // answer is only the new turn's.
+    const { process, sent } = acpReplay(recording);
+    const events: RunEvent[] = [];
+    const result = await executeGrokAcp({ ...ctx, emit: (event) => events.push(event) }, acpDeps(process));
+    assert.deepEqual(
+      sent.filter((packet) => packet.method?.startsWith('session/')).map((packet) => packet.method),
+      ['session/load', 'session/set_model', 'session/prompt'],
+    );
+    assert.equal(sent.find((packet) => packet.method === 'session/load')!.params.sessionId, recording.seed.sessionId);
+    assert.equal(result.nativeSessionId, recording.seed.sessionId);
+    assert.match(result.output, /^I'll list every callable tool/);
+    assert.equal(
+      events.some((event) => event.type === 'text' && event.text === 'ready'),
+      false,
+      'the replayed answer is not part of this turn',
+    );
+
+    // The ask-mode tool list over ACP. Asked to try web_fetch, Delete, image_gen and todo_write, the model called only
+    // search_tool: web_fetch was not offered (--disable-web-search), and it declined the rest as ask mode forbids them.
+    const calls = inbound.filter((msg) => msg.params?.update?.sessionUpdate === 'tool_call');
+    assert.deepEqual(
+      calls.map((msg) => msg.params.update.title),
+      ['search_tool'],
+    );
+    assert.equal(
+      inbound.some((msg) => msg.method === 'session/request_permission'),
+      false,
+    );
+    const found = JSON.parse(
+      inbound.find((msg) => msg.params?.update?.status === 'completed' && msg.params.update.rawOutput)!.params.update
+        .rawOutput.content,
+    ) as { results: { server: string; tools: { tool_name: string }[] }[] };
+    assert.deepEqual(
+      found.results.map((group) => [group.server, group.tools.map((tool) => tool.tool_name)]),
+      [
+        [
+          'cursor',
+          [
+            'AwaitShell',
+            'CreateGoal',
+            'Delete',
+            'EditNotebook',
+            'FetchMcpResource',
+            'GenerateImage',
+            'GenerateVideo',
+            'TodoWrite',
+            'UpdateGoal',
+            'XSearch',
+          ],
+        ],
+        ['pugport', ['fixture_note', 'mcp_auth']],
+      ],
+    );
+    assert.match(result.output, /Ask mode blocks non-readonly calls/);
+
+    // Headless, with no prompt: `--mode ask` leaves the tool list as it was. Ask mode refuses calls, not names.
+    const asks = JSON.parse(fixture('ask-tool-lists.json'));
+    assert.deepEqual(asks['init-askmode-2x'].tools, asks['init-defaultperm-2x'].tools);
+    assert.ok(asks['init-askmode-2x'].args.includes('--mode'));
+    for (const name of ['web_fetch', 'web_search']) assert.equal(asks['init-askmode-2x'].tools.includes(name), false);
+    for (const name of ['Delete', 'image_gen', 'todo_write', 'send_feedback'])
+      assert.ok(asks['init-askmode-2x'].tools.includes(name), name);
+
+    // Should 2.x ask about one of those tools, this host refuses it: only PugPort's own tools are approved.
+    const permission = JSON.parse(fixture('acp-factcheck.json')).lines.find(
+      (line: { msg: Msg }) => line.msg.method === 'session/request_permission',
+    ).msg as Msg;
+    for (const name of ['Delete', 'GenerateImage', 'GenerateVideo', 'TodoWrite', 'XSearch']) {
+      let asked = false;
+      const ask = acpReplay(recording, {
+        edit: (msg) => {
+          if (asked || msg.params?.update?.sessionUpdate !== 'tool_call') return [msg];
+          asked = true;
+          const request = JSON.parse(JSON.stringify(permission).replaceAll('pugport__fixture_note', name));
+          return [msg, { ...request, id: 900, params: { ...request.params, sessionId: msg.params.sessionId } }];
+        },
+      });
+      const refused: RunEvent[] = [];
+      await executeGrokAcp({ ...ctx, emit: (event) => refused.push(event) }, acpDeps(ask.process)).catch(
+        () => undefined,
+      );
+      assert.ok(asked, name);
+      assert.deepEqual(
+        ask.sent.find((packet) => packet.id === 900 && !packet.method)?.result,
+        { outcome: { outcome: 'selected', optionId: 'reject-once' } },
+        name,
+      );
+    }
+
+    // A loaded session that comes back in another mode is set to ask, answered as 2.0.15 answered set_mode, and goes
+    // on; with no answer, no prompt goes out.
+    const inMode = (mode: string): Recorded => ({
+      ...recording,
+      lines: recording.lines.map((line) => {
+        const msg = line.msg;
+        if (msg.result?.modes)
+          return {
+            ...line,
+            msg: { ...msg, result: { ...msg.result, modes: { ...msg.result.modes, currentModeId: mode } } },
+          };
+        if (msg.params?.update?.sessionUpdate === 'current_mode_update')
+          return {
+            ...line,
+            msg: { ...msg, params: { ...msg.params, update: { ...msg.params.update, currentModeId: mode } } },
+          };
+        return line;
+      }),
+    });
+    const setMode = JSON.parse(fixture('acp-set-mode.json'));
+    assert.deepEqual(
+      setMode.answers.map((msg: Msg) => msg.params?.update ?? msg.result),
+      [{ sessionUpdate: 'current_mode_update', currentModeId: 'ask' }, {}],
+    );
+    const restored = acpReplay(inMode('default'), {
+      extra: {
+        'session/set_mode': (packet) =>
+          setMode.answers.map((msg: Msg) => {
+            const answer = JSON.parse(
+              JSON.stringify(msg).replaceAll(setMode.request.params.sessionId, packet.params.sessionId),
+            );
+            return answer.id === setMode.request.id ? { ...answer, id: packet.id } : answer;
+          }),
+      },
+    });
+    const resumed = await executeGrokAcp({ ...ctx, emit: () => undefined }, acpDeps(restored.process));
+    assert.deepEqual(
+      restored.sent.filter((packet) => packet.method?.startsWith('session/')).map((packet) => packet.method),
+      ['session/load', 'session/set_mode', 'session/set_model', 'session/prompt'],
+    );
+    assert.match(resumed.output, /^I'll list every callable tool/);
+    const unanswered = acpReplay(inMode('default'), {
+      extra: { 'session/set_mode': (packet) => [{ jsonrpc: '2.0', id: packet.id, result: {} }] },
+    });
+    await assert.rejects(
+      executeGrokAcp({ ...ctx, emit: () => undefined }, acpDeps(unanswered.process)),
+      /runtime-permission-policy-unverified/,
+    );
+    assert.equal(
+      unanswered.sent.some((packet) => packet.method === 'session/prompt'),
+      false,
     );
   },
 );
