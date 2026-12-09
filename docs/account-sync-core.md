@@ -122,7 +122,9 @@ Before the confirmation, `clear-preview` counts what would be lost for good: cha
 nodes still in the outbox (made offline, refused as too large, waiting while the cloud is full), attachment and
 generated image files (bytes never sync) and imported history (never syncs). The dialog names the last two; any
 unuploaded change needs a second confirmation ("clear anyway, N not uploaded will be lost"), and the server refuses
-(`UNUPLOADED_CHANGES`) unless `acceptUnuploaded` covers the current count.
+(`UNUPLOADED_CHANGES`) unless `acceptUnuploaded` covers the current count. While sync is paused here the outbox does
+not record chats and messages, so if any changed since it stopped, the server refuses (`SYNC_PAUSED_CHANGES`) before
+signing out: nothing is changed, and clearing can go ahead once sync is back and they are uploaded.
 
 An empty outbox does not show that the cloud has a copy, so the preview (and the sign-out again) also checks online:
 the cloud must answer, its sync generation must be the one this computer synced with (`account-sync-cloud`), and it
@@ -148,8 +150,10 @@ The order is what keeps the cloud safe:
 3. The marker goes once every step has succeeded. A quit, or a step that failed, is tried again at each launch, up
    to five attempts, and only on what the marker still lists: a chat started or a key added here since stays. Each
    attempt is counted before it deletes anything, so one that ends the app counts too. A marker written by 0.1.6
-   lists no items: the first attempt lists them before deleting, and deletes nothing if it cannot read them. A
-   retry waits for the API card and device files to be set up at launch, so it never runs without them. Settings →
+   lists no items: the first attempt lists them before deleting, and deletes nothing if it cannot read them. It lists
+   only what was there when the account was forgotten (`startedAt`): chats by creation time, nodes by pairing time.
+   API cards record no such time, so every card that carries a key is listed, as 0.1.6 would have done; so is an
+   item whose time cannot be read. A retry waits for the API card and device files to be set up at launch, so it never runs without them. Settings →
    Account shows a notice until it finishes, with "try again" and "keep what is left" (refused while an attempt is
    deleting). While a clearing is pending, a sign-in does not start sync (`setup: 'clearing'`): it neither deletes
    the new account's data nor uploads the old one's. If an account synced here before it finished, nothing more is

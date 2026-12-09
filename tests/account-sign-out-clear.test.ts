@@ -14,6 +14,7 @@ import { AccountSyncApi, type ApiSyncRecord } from '../src/server/account-sync-a
 import type { SyncEngine } from '../src/server/account-sync.ts';
 import { DeviceStore } from '../src/server/devices/store.ts';
 import { SyncStore } from '../src/server/account-sync-store.ts';
+import { accountChatIds } from '../src/shared/account-sync.ts';
 import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 const config = { url: 'https://synthetic.invalid', publishableKey: 'sb_publishable_test' };
@@ -91,11 +92,12 @@ function fixture(t: TestContext) {
     hold: undefined as Promise<void> | undefined,
     holding: false,
   };
-  const chatIds = () =>
-    workspace
-      .list<{ id: string; incognito?: boolean }>('conversation', undefined, Number.MAX_SAFE_INTEGER)
-      .filter((item) => !item.incognito)
-      .map((item) => item.id);
+  // The same choice as the app's (workspace.ts): a time leaves out chats created after it.
+  const chatIds = (createdBefore?: string) =>
+    accountChatIds(
+      workspace.list<{ id: string; createdAt?: string }>('conversation', undefined, Number.MAX_SAFE_INTEGER),
+      createdBefore,
+    );
   // A launch: a new service on the same database, files and cloud.
   const launch = () =>
     new AccountService({
@@ -182,6 +184,7 @@ function fixture(t: TestContext) {
     serversFile,
     servers,
     nodes,
+    devicesFile,
     backups,
     signIn,
     sync,
@@ -600,11 +603,12 @@ function computer(t: TestContext, clouds: Map<string, MemorySyncRemote>) {
     },
   );
   const files = () => new AccountSyncFiles(new DeviceStore(devicesFile), serversFile, () => {}, api);
-  const chatIds = () =>
-    workspace
-      .list<{ id: string; incognito?: boolean }>('conversation', undefined, Number.MAX_SAFE_INTEGER)
-      .filter((item) => !item.incognito)
-      .map((item) => item.id);
+  // The same choice as the app's (workspace.ts): a time leaves out chats created after it.
+  const chatIds = (createdBefore?: string) =>
+    accountChatIds(
+      workspace.list<{ id: string; createdAt?: string }>('conversation', undefined, Number.MAX_SAFE_INTEGER),
+      createdBefore,
+    );
   const launch = (withFiles: boolean) =>
     new AccountService({
       workspace,
@@ -964,3 +968,70 @@ test('a change that arrives after the checks, before the account is forgotten, s
   await f.sync();
   assert.equal(f.cloudChat('late')?.deleted, false);
 });
+
+test('a 0.1.6 clearing lists only what was here when the account was forgotten: a chat or node made later stays', async (t) => {
+  const f = fixture(t);
+  await f.signIn();
+  f.workspace.save('conversation', 'chat', '', {
+    id: 'chat',
+    title: 'Synthetic chat',
+    createdAt: '2026-11-01T00:00:00.000Z',
+  });
+  await f.sync();
+  await f.service.signOut();
+  // What 0.1.6 leaves when it quits mid-clear: the account forgotten, a record without targets.
+  (f.service as unknown as { local: SyncStore }).local.forgetAccount('user');
+  const { startedAt } = f.workspace.get<{ startedAt: string }>('account-clear', 'pending')!;
+  const later = new Date(Date.parse(startedAt) + 60_000).toISOString();
+  // Made after that, before the next start: a chat and a paired node, each with its time.
+  f.workspace.save('conversation', 'later', '', { id: 'later', title: 'Started after', createdAt: later });
+  const laterNode = {
+    ...enrolled,
+    id: '00000000-0000-4000-8000-000000000005',
+    name: 'synthetic-later',
+    enrolledServer: 'synthetic-later',
+    peerId: '00000000-0000-4000-8000-000000000006',
+    pairedAt: later,
+  };
+  writeFileSync(f.devicesFile, JSON.stringify({ version: 1, devices: [enrolled, personal, laterNode] }));
+  // Without a readable time, a chat is taken, as 0.1.6 would have done.
+  f.workspace.save('conversation', 'untimed', '', { id: 'untimed', title: 'No time recorded' });
+  await (await f.relaunch()).resumeClearing();
+  assert.equal(f.workspace.get('account-clear', 'pending'), undefined);
+  assert.equal(f.workspace.get('conversation', 'chat'), undefined);
+  assert.equal(f.workspace.get('conversation', 'untimed'), undefined);
+  assert.ok(f.workspace.get('conversation', 'later'));
+  assert.deepEqual(f.nodes(), [personal.id, laterNode.id].sort());
+  // API cards record no time they were added: every card with a key goes, as 0.1.6 would have done.
+  assert.equal(f.keys.has('api-paid'), false);
+});
+
+for (const when of ['before the sign-out starts', 'during the cloud check'] as const)
+  test(`changes made while sync was already paused refuse clearing before signing out (${when})`, async (t) => {
+    const f = fixture(t);
+    await f.signIn();
+    f.workspace.save('conversation', 'chat', '', { id: 'chat', title: 'Synthetic chat' });
+    await f.sync();
+    // Sync paused while still signed in: from now on the outbox does not record chats and messages.
+    const local = (f.service as unknown as { local: SyncStore }).local;
+    local.deactivate();
+    const write = () =>
+      f.workspace.save('conversation', 'paused', '', { id: 'paused', title: 'Written while sync was paused' });
+    const original = f.remote.account;
+    const asked = t.mock.method(f.remote, 'account', function (this: MemorySyncRemote) {
+      if (when === 'during the cloud check') write();
+      return original.call(this);
+    });
+    if (when === 'before the sign-out starts') write();
+    await assert.rejects(f.service.signOut({ clearLocalData: true, acceptUnconfirmed: true }), /SYNC_PAUSED_CHANGES/);
+    assert.equal(local.unuploaded(), 0, 'the outbox did not count it');
+    // Refused before going online when it was already there.
+    assert.equal(asked.mock.callCount(), when === 'before the sign-out starts' ? 0 : 1);
+    // Still signed in, and nothing was forgotten or deleted.
+    assert.equal(f.service.view().auth.phase, 'signed-in');
+    assert.equal(local.state()?.account, 'user');
+    assert.equal(f.workspace.get('account-clear', 'pending'), undefined);
+    assert.ok(f.workspace.get('conversation', 'chat'));
+    assert.ok(f.workspace.get('conversation', 'paused'));
+    assert.equal(f.keys.get('api-paid'), 'sk-synthetic-paid');
+  });

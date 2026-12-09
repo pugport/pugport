@@ -116,6 +116,28 @@ export function stableJson(value: unknown): string {
   return JSON.stringify(value);
 }
 
+/**
+ * Whether something was made after a time, for a clearing recorded without a list of what goes (0.1.6). False when
+ * either time is missing or cannot be read: such an item is taken as before, which is what that clearing did.
+ */
+export function madeAfter(at: string | undefined, since: string | undefined): boolean {
+  const time = Date.parse(at ?? ''),
+    limit = Date.parse(since ?? '');
+  return Number.isFinite(time) && Number.isFinite(limit) && time > limit;
+}
+/**
+ * The chats a sign-out that clears this computer's account data takes (incognito and side chats never sync). With a
+ * time, a chat created after it stays.
+ */
+export function accountChatIds(
+  chats: readonly { id: string; incognito?: boolean; sideChat?: unknown; createdAt?: string }[],
+  createdBefore?: string,
+): string[] {
+  return chats
+    .filter((chat) => !chat.incognito && !chat.sideChat && !madeAfter(chat.createdAt, createdBefore))
+    .map((chat) => chat.id);
+}
+
 export function replaceSyncedSettings(target: object, incoming: SyncValue): void {
   for (const key of syncSettingsKeys) delete (target as SyncValue)[key];
   Object.assign(target, filterSyncValue('settings', incoming));

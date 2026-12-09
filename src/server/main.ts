@@ -269,7 +269,7 @@ const account = new AccountService({
     if (controller.active.size) throw Error('TASKS_RUNNING');
   },
   clearChats: (ids) => workspace.clearAccountChats(ids),
-  chatIds: () => workspace.accountChatIds(),
+  chatIds: (createdBefore) => workspace.accountChatIds(createdBefore),
   pruneAccessFiles: () => devices?.pruneAccessFiles() ?? Promise.resolve(),
 });
 controller.accountView = () => account.view();

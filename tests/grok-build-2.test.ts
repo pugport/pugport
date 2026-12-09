@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import type { ExecuteContext, RunAttachment, RunEvent, RuntimeTarget } from '../src/shared/types.ts';
 import { createGrokAdapter, grokExecutionArgs, grokModels } from '../src/server/adapters/grok.ts';
-import { executeGrokAcp, grokAcpArgs, grokToolDenylist } from '../src/server/adapters/grok-acp.ts';
+import { executeGrokAcp, grokAcpArgs, grokAskModeAllows, grokToolDenylist } from '../src/server/adapters/grok-acp.ts';
 import { createCursorAdapter, cursorIsGrokBuild } from '../src/server/adapters/cursor.ts';
 import { grokUsageQuota, readGrokUsageQuota } from '../src/server/grok-quota.ts';
 import { grokUnified, grokUnifiedToolDenylist } from '../src/shared/grok-build.ts';
@@ -808,6 +808,186 @@ test(
       unanswered.sent.some((packet) => packet.method === 'session/prompt'),
       false,
     );
+  },
+);
+
+test(
+  'a read-only 2.x turn stops at the first tool PugPort has not listed, and Grok’s own mcp_auth is not a PugPort tool',
+  { timeout: 30_000 },
+  async () => {
+    const recording = JSON.parse(fixture('acp-factcheck.json')) as Recorded;
+    const factCheck = {
+      ...context([], { permissionMode: 'read-only' as const, prohibitCommands: true, factCheck: true }),
+      approvalMode: 'auto' as const,
+      agentBridge: bridge,
+    };
+    // The names a recorded read-only turn used pass, as does a call that ask mode refused while it was only asked for.
+    for (const [name, target, status] of [
+      ['read_file', '', 'completed'],
+      ['glob', '', 'completed'],
+      ['grep', '', ''],
+      ['list_dir', '', ''],
+      ['search_tool', '', 'completed'],
+      ['use_tool', 'pugport__fixture_note', 'completed'],
+      ['pugport__fixture_note', '', ''],
+      ['write', '', 'failed'],
+      ['run_terminal_command', '', ''],
+    ])
+      assert.equal(grokAskModeAllows(name!, target!, status!), true, name);
+    for (const [name, target, status] of [
+      ['use_tool', 'Delete', ''],
+      ['use_tool', 'pugport__mcp_auth', ''],
+      ['use_tool', '', ''],
+      ['pugport__mcp_auth', '', ''],
+      ['write', '', 'completed'],
+      ['run_terminal_command', '', 'in_progress'],
+      ['', '', ''],
+    ])
+      assert.equal(grokAskModeAllows(name!, target!, status!), false, `${name} ${target} ${status}`);
+
+    // Each call is checked as it arrives: the turn is cancelled, nothing after it is taken, and it fails closed.
+    const recordedCall = recording.lines.find((line) => line.msg.params?.update?.sessionUpdate === 'tool_call')!.msg;
+    const call = (name: string | undefined, rawInput: Msg = {}): Msg => ({
+      ...recordedCall,
+      params: {
+        ...recordedCall.params,
+        update: {
+          sessionUpdate: 'tool_call',
+          toolCallId: `fixture-call-${name ?? 'unnamed'}`,
+          ...(name ? { title: name, _meta: { 'x.ai/tool': { version: 1, name, namespace: 'grok_build' } } } : {}),
+          rawInput,
+        },
+      },
+    });
+    const stops = async (injected: Msg) => {
+      let done = false;
+      const replay = acpReplay(recording, {
+        edit: (msg) => {
+          if (done || msg.params?.update?.sessionUpdate !== 'tool_call') return [msg];
+          done = true;
+          return [{ ...injected, params: { ...injected.params, sessionId: msg.params.sessionId } }, msg];
+        },
+      });
+      const events: RunEvent[] = [];
+      const error = await executeGrokAcp({ ...factCheck, emit: (event) => events.push(event) }, acpDeps(replay.process))
+        .then(() => undefined)
+        .catch((failure: Error & { detail?: string }) => failure);
+      assert.ok(done);
+      return { error, events, sent: replay.sent };
+    };
+    const refused = [
+      'Delete',
+      'GenerateImage',
+      'GenerateVideo',
+      'EditNotebook',
+      'TodoWrite',
+      'CreateGoal',
+      'UpdateGoal',
+      'AwaitShell',
+      'XSearch',
+      'FetchMcpResource',
+    ];
+    for (const injected of [
+      ...refused.map((name) => call(name)),
+      ...['Delete', 'XSearch', 'pugport__mcp_auth'].map((name) =>
+        call('use_tool', { tool_name: name, tool_input: {} }),
+      ),
+      call('fixture_unknown_tool'),
+      call(undefined),
+    ]) {
+      const label = injected.params.update.title ?? 'no name';
+      const { error, events, sent } = await stops(injected);
+      assert.equal(error?.message, 'grok-tool-not-allowed', label);
+      assert.equal(
+        error?.detail ?? '',
+        [label === 'no name' ? '' : label, injected.params.update.rawInput.tool_name].filter(Boolean).join(' → '),
+        label,
+      );
+      assert.ok(
+        sent.some((packet) => packet.method === 'session/cancel'),
+        label,
+      );
+      assert.equal(
+        sent.some((packet) => packet.method === 'session/request_permission'),
+        false,
+      );
+      assert.deepEqual(
+        events.filter((event) => event.type === 'tool').map((event) => event.data?.tool),
+        [],
+        `${label}: neither it nor any later tool is taken`,
+      );
+    }
+    // A call that ask mode was recorded refusing must end failed; one that completes stops the turn.
+    const writeUpdate = recording.lines.find(
+      (line) =>
+        line.msg.params?.update?.sessionUpdate === 'tool_call_update' && line.msg.params.update.status === 'failed',
+    )!.msg;
+    let ran = false;
+    const completes = acpReplay(recording, {
+      edit: (msg) => {
+        if (ran || msg !== writeUpdate) return [msg];
+        ran = true;
+        return [{ ...msg, params: { ...msg.params, update: { ...msg.params.update, status: 'completed' } } }];
+      },
+    });
+    await assert.rejects(
+      executeGrokAcp({ ...factCheck, emit: () => undefined }, acpDeps(completes.process)),
+      /grok-tool-not-allowed/,
+    );
+    assert.ok(ran);
+
+    // The host gate: Grok's own mcp_auth under the bridge's name is refused when 2.x asks about it.
+    const permission = recording.lines.find((line) => line.msg.method === 'session/request_permission')!.msg;
+    const auth = JSON.parse(JSON.stringify(permission).replaceAll('pugport__fixture_note', 'pugport__mcp_auth'));
+    let asked = false;
+    const authReplay = acpReplay(recording, {
+      edit: (msg) => {
+        if (asked || msg.params?.update?.sessionUpdate !== 'tool_call') return [msg];
+        asked = true;
+        return [{ ...auth, id: 901, params: { ...auth.params, sessionId: msg.params.sessionId } }, msg];
+      },
+    });
+    await executeGrokAcp({ ...factCheck, emit: () => undefined }, acpDeps(authReplay.process)).catch(() => undefined);
+    assert.ok(asked);
+    assert.deepEqual(authReplay.sent.find((packet) => packet.id === 901 && !packet.method)?.result, {
+      outcome: { outcome: 'selected', optionId: 'reject-once' },
+    });
+
+    // Only a read-only 2.x turn has the list: a write turn takes the same call as before.
+    const write = JSON.parse(fixture('acp-write.json')) as Recorded;
+    let added = false;
+    const writeReplay = acpReplay(write, {
+      drop: (msg) => msg.params?.update?.sessionUpdate === 'image_dropped',
+      edit: (msg) => {
+        if (added || msg.params?.update?.sessionUpdate !== 'tool_call') return [msg];
+        added = true;
+        const xsearch = call('XSearch');
+        return [{ ...xsearch, params: { ...xsearch.params, sessionId: msg.params.sessionId } }, msg];
+      },
+    });
+    const writeEvents: RunEvent[] = [];
+    // The recorded write turn was steered once; the replay goes on after the same steer.
+    let steer: ((prompt: string, delivery?: { id: string }) => Promise<void>) | undefined;
+    let delivered: Promise<void> | undefined;
+    await executeGrokAcp(
+      {
+        ...context([], { permissionMode: 'workspace-write' }),
+        approvalMode: 'auto',
+        agentBridge: bridge,
+        emit: (event) => {
+          writeEvents.push(event);
+          if (event.type === 'tool' && steer && !delivered)
+            delivered = steer('Also end your one-line answer with the word kiwi.', { id: 'steer' });
+        },
+        registerSteer: (handler) => {
+          steer = handler;
+        },
+      },
+      acpDeps(writeReplay.process),
+    );
+    await delivered;
+    assert.ok(added);
+    assert.ok(writeEvents.some((event) => event.type === 'tool' && event.data?.tool === 'XSearch'));
   },
 );
 

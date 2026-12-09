@@ -1,4 +1,5 @@
 import { StartupMaintenance } from './startup-maintenance.ts';
+import { accountChatIds } from '../shared/account-sync.ts';
 import { sharedUseInput } from '../shared/provider-terms.ts';
 import {
   snapshotRepository,
@@ -1070,12 +1071,12 @@ export class Workspace {
    * its copies leave this computer, as when emptying the recycle bin. `left` counts the chats that stay: in a removed
    * project, with their own worktree, or busy.
    */
-  /** The chats a sign-out that clears this computer's account data takes, as they are now. */
-  accountChatIds(): string[] {
-    return this.store
-      .list<Conversation>('conversation', undefined, Number.MAX_SAFE_INTEGER)
-      .filter((item) => !item.incognito && !item.sideChat)
-      .map((item) => item.id);
+  /** The chats a sign-out that clears this computer's account data takes, as they are now; with a time, not later ones. */
+  accountChatIds(createdBefore?: string): string[] {
+    return accountChatIds(
+      this.store.list<Conversation>('conversation', undefined, Number.MAX_SAFE_INTEGER),
+      createdBefore,
+    );
   }
   /** With ids (recorded when the account was forgotten), only those chats: one started here since stays. */
   async clearAccountChats(ids?: readonly string[]): Promise<{ deleted: number; left: number }> {

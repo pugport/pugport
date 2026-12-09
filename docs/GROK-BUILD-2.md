@@ -69,8 +69,30 @@ limits its own flags and modes give, and PugPort uses ACP on 2.x only where thos
     `GenerateImage`, `GenerateVideo`, `TodoWrite`, `UpdateGoal` and `XSearch`.
   - Asked to try `web_fetch`, `Delete`, `image_gen` and `todo_write`, the model called none of them. `web_fetch` was
     not offered, and it declined the rest, saying ask mode blocks calls that aren't read-only. Nothing was deleted
-    or generated, and nothing asked PugPort. Had 2.x asked about one of them, PugPort would have refused, as it refuses
-    every tool but its own; the tests check this with the recorded request's shape.
+    or generated, and nothing asked PugPort. Had 2.x asked about one of them, PugPort's host gate would have refused
+    it, as it refuses every tool but its own; the tests check this with the recorded request's shape. Whether 2.x
+    itself refuses them was not seen, so the list below stops them whether 2.x asks or not.
+  - **PugPort's own tool list holds a read-only turn, not Grok.** 2.x offers every tool in ask mode, and some it runs
+    without asking, so PugPort checks each `tool_call` and `tool_call_update` of the turn as it arrives. It reads the
+    name from `_meta["x.ai/tool"].name`, from the name the call's first event gave for its later updates, or from the
+    first event's `title`, which carries the same name in every recording.
+    - **Allowed:** `read_file`, `grep`, `glob`, `list_dir`, `search_tool`, and `use_tool` with a PugPort tool as its
+      target; also PugPort's own `pugport__*` tools. These are the 2.0.15 names: `read_file`, `glob`, `search_tool`
+      and `use_tool` from the recorded ACP turns, and `grep` and `list_dir` from the headless tool list.
+    - **Refused by ask mode:** `write` and `run_terminal_command`, which 2.0.15 was recorded refusing ("Ask mode cannot
+      change files or run commands"). They may be asked for and fail, but one that starts or completes stops the
+      turn.
+    - **Anything else**, or a call with no name, makes PugPort send `session/cancel` at once. It takes no further tool
+      event from the turn and fails it with `grok-tool-not-allowed`. The user is told, translated, that Grok tried a
+      tool PugPort doesn't allow in a read-only task, and to try another executor or allow writing; the details name
+      the tool. This covers the tools 2.x offered in ask mode without a recorded refusal: `Delete`, `GenerateImage`,
+      `GenerateVideo`, `EditNotebook`, `TodoWrite`, `CreateGoal`, `UpdateGoal`, `AwaitShell`, `XSearch` and
+      `FetchMcpResource`.
+    - A call that 2.x runs without asking may have started by the time its first event arrives: the cancel stops the
+      turn, and cannot take back a call already made.
+  - `pugport__mcp_auth` is not a PugPort tool. In the recorded load turn, 2.0.15's `search_tool` listed `mcp_auth`
+    under the bridge's name, beside the fixture bridge's one tool; the bridge served no such tool. No other extra name
+    appeared there. PugPort's host gate refuses it, and the list above does not allow it.
 - **Other limited tasks run headless,** where the tool lists were recorded to hold, without steering or pictures:
   - a task that must have no tools (other people's words);
   - a write task without commands;
@@ -110,13 +132,13 @@ Windows answers the same way is not known.
 - **Calls to a user's MCP server** in a headless run: only the tool lists were recorded, with a server configured
   but not running.
 - **Steering in send-now mode** (`interrupt`), and **`--no-subagents` taking effect** over ACP.
-- **Whether 2.x itself refuses a tool in ask mode that it doesn't ask about.** In the recorded turn the model
-  declined `Delete`, `GenerateImage` and `TodoWrite` and called none of them. So 2.x's own refusal of them (as it
-  refused `write` and `echo`), and whether it would ask PugPort first, was not seen. Grok's guide lists `todo_write`
-  among the tools that never ask. `send_feedback` and `XSearch` were not tried: the first would send feedback to xAI,
-  and the second searches X. A load of a session that comes back in another mode, and ask mode under permission
-  modes other than `default`, were not seen either. A read-only ACP task always runs in `default`, the recorded
-  case.
+- **Ask mode under permission modes other than `default`, and a real load that comes back in another mode.** A
+  read-only ACP task always runs in `default`, the recorded case, and the recorded load came back in ask.
+- **Whether 2.x itself refuses those tools in ask mode.** In the recorded turn the model declined `Delete`,
+  `GenerateImage` and `TodoWrite` and called none of them, so 2.x's own refusal of them was not seen. Grok's guide
+  lists `todo_write` among the tools that never ask. `send_feedback` (it would send feedback to xAI) and `XSearch` were
+  not tried. This no longer decides a read-only turn: PugPort's list stops any of them as its first event arrives,
+  though a call that 2.x runs without asking may already have started.
 - **Windows.** Nothing was recorded there; see [Windows](#windows).
 - **Moving a Cursor CLI** with `cursor-agent update --channel grok`. Only the `cursor-agent` that the 2.0 installer
   created was recorded.

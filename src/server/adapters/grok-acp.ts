@@ -127,6 +127,30 @@ export const grokUnifiedAcpAllowed = (ctx: ExecuteContext): boolean =>
 const grokUnifiedAskMode = (ctx: ExecuteContext) =>
   grokUnified(ctx.runtimeVersion) && ctx.input.permissionMode === 'read-only';
 
+/**
+ * Grok's own tools that 2.x lists under the bridge's name: 2.0.15's search_tool listed `mcp_auth` beside the fixture
+ * bridge's one tool, which the bridge never served. They are not PugPort's tools.
+ */
+const grokBridgeExtras = new Set(['pugport__mcp_auth']);
+const pugportTool = (name: string) => /^pugport__[\w-]+$/.test(name) && !grokBridgeExtras.has(name);
+/**
+ * What a read-only 2.x turn (ask mode) may call. 2.x keeps no tool profile there and offers every tool, and some it
+ * runs without asking, so this host checks each call as it arrives and stops the turn at the first one not listed.
+ * The 2.0.15 names a read-only turn used: read_file, glob, search_tool and use_tool over ACP; grep and list_dir as its
+ * headless tool list spells them. use_tool only reaches PugPort's own tools.
+ */
+const grokAskModeTools = new Set(['read_file', 'grep', 'glob', 'list_dir', 'search_tool', 'use_tool']);
+/** Calls ask mode was recorded refusing before they ran ("Ask mode cannot change files or run commands"). */
+const grokAskModeRefused = new Set(['write', 'run_terminal_command']);
+/**
+ * Whether a tool event of a read-only 2.x turn may go on: a listed tool, a PugPort tool, or a call that ask mode
+ * refuses, while it is still only asked for or has failed. A missing or unknown name never passes.
+ */
+export const grokAskModeAllows = (name: string, target: string, status: string): boolean =>
+  pugportTool(name) ||
+  (grokAskModeTools.has(name) && (name !== 'use_tool' || pugportTool(target))) ||
+  (grokAskModeRefused.has(name) && ['', 'pending', 'failed'].includes(status));
+
 export function grokAcpArgs(ctx: ExecuteContext): string[] {
   const args = ['--permission-mode', grokPermissionMode(ctx)];
   if (grokUnified(ctx.runtimeVersion))
@@ -465,7 +489,7 @@ export async function executeGrokAcp(ctx: ExecuteContext, deps: Dependencies): P
       if (!grokAcpMcpServers(ctx).length) return undefined;
       const name =
         text(object(toolCall.rawInput).tool_name) || mcpTargets.get(text(toolCall.toolCallId)) || text(toolCall.title);
-      return /^pugport__[\w-]+$/.test(name) ? name : undefined;
+      return pugportTool(name) ? name : undefined;
     };
     const reportPermissionBlock = (toolCall: ObjectValue, detail?: string, asked = false) => {
       const id = text(toolCall.toolCallId);
@@ -729,6 +753,24 @@ export async function executeGrokAcp(ctx: ExecuteContext, deps: Dependencies): P
             const target = text(object(update.rawInput).tool_name);
             if (id && target) mcpTargets.set(id, target);
             const nativeName = text(update.toolName) || text(nativeTool.name);
+            // A read-only 2.x turn stops at the first tool PugPort has not listed, before its event is taken.
+            if (grokUnifiedAskMode(ctx)) {
+              const called =
+                nativeName ||
+                nativeToolNames.get(id) ||
+                (update.sessionUpdate === 'tool_call' ? text(update.title) : '');
+              const calledTarget = target || mcpTargets.get(id) || '';
+              if (!grokAskModeAllows(called, calledTarget, text(update.status))) {
+                try {
+                  send({ method: 'session/cancel', params: { sessionId } });
+                } catch {
+                  /* Transport closed. */
+                }
+                const shown = safeToolEventText([called, calledTarget].filter(Boolean).join(' → '), 256);
+                fail(Object.assign(new Error('grok-tool-not-allowed'), shown ? { detail: shown } : {}));
+                return;
+              }
+            }
             const name = target || mcpTargets.get(id) || nativeName || toolNames.get(id);
             // ACP argument enrichment uses kind=other and omits status. It is an
             // update of this native ID, not a new generic tool or a completion.
