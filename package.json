@@ -98,5 +98,14 @@
     "trailingComma": "all",
     "endOfLine": "lf"
   },
-  "license": "Apache-2.0"
+  "license": "Apache-2.0",
+  "allowScripts": {
+    "esbuild@0.28.2": true,
+    "koffi@3.3.8": true,
+    "node-pty@1.1.0": true,
+    "electron-winstaller": false,
+    "fsevents": false,
+    "onnxruntime-node": false,
+    "protobufjs": false
+  }
 }
