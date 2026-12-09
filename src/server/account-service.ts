@@ -91,8 +91,11 @@ export type AccountServiceOptions = {
    * worktree, busy).
    */
   clearChats?: (ids?: readonly string[]) => Promise<{ deleted: number; left: number }>;
-  /** The chats clearing would take, recorded when the account is forgotten so a retry takes only those. */
-  chatIds?: () => string[];
+  /**
+   * The chats clearing would take, recorded when the account is forgotten so a retry takes only those. With a time,
+   * a chat created after it is left out.
+   */
+  chatIds?: (createdBefore?: string) => string[];
   /** Removes the access key folders of server nodes this computer no longer has. */
   pruneAccessFiles?: () => Promise<void>;
 };
@@ -328,7 +331,13 @@ export class AccountService {
         throw Error('TASKS_RUNNING');
       }
     };
+    // While sync is paused here the outbox does not record chats and messages, so changes made since then are not
+    // counted above and cannot be accepted: refused while still signed in, before anything changes.
+    const paused = () => {
+      if (this.local.changedSinceStop() > 0) throw Error('SYNC_PAUSED_CHANGES');
+    };
     if (this.local.unuploaded() > (options.acceptUnuploaded ?? 0)) throw Error('UNUPLOADED_CHANGES');
+    paused();
     idle();
     const epoch = this.epoch;
     const check = await this.cloudCheck();
@@ -337,6 +346,7 @@ export class AccountService {
     // The check went online: what it saw may have changed meanwhile.
     const userId = this.clearable();
     if (this.local.unuploaded() > (options.acceptUnuploaded ?? 0)) throw Error('UNUPLOADED_CHANGES');
+    paused();
     idle();
     this.clear();
     this.send({ type: 'account-action', action: 'sign-out' });
@@ -474,14 +484,16 @@ export class AccountService {
     // leave this account's keys for the next account.
     const files = await this.syncFilesReady();
     // A record from a version that did not list what goes (0.1.6) is listed now, before anything is deleted, so this
-    // and every later attempt take only what is here now, never a chat or key made later. If that cannot be read,
-    // nothing is deleted this time.
+    // and every later attempt never take what is made later. Only what was here when the account was forgotten
+    // (startedAt) is listed: chats by when they were created, server nodes by when they were paired. API cards record
+    // no such time, and an item whose time cannot be read is taken as before, as that clearing would have done. If the
+    // list cannot be read, nothing is deleted this time.
     let targets = found.targets;
     if (!targets)
       try {
         if (!files) throw Error('FILES_NOT_READY');
-        const items = (await this.options.files?.accountTargets()) ?? { apiCards: [], nodes: [] };
-        targets = { chats: this.options.chatIds?.() ?? [], ...items };
+        const items = (await this.options.files?.accountTargets(found.startedAt)) ?? { apiCards: [], nodes: [] };
+        targets = { chats: this.options.chatIds?.(found.startedAt) ?? [], ...items };
       } catch {
         const attempts = (found.attempts ?? 0) + 1;
         this.local.updateClearing({

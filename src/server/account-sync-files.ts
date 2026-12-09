@@ -1,6 +1,12 @@
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
-import { localRemoteServerKeys, stableJson, watchedRemoteServerKeys, type SyncValue } from '../shared/account-sync.ts';
+import {
+  localRemoteServerKeys,
+  madeAfter,
+  stableJson,
+  watchedRemoteServerKeys,
+  type SyncValue,
+} from '../shared/account-sync.ts';
 import type { RemoteServer } from '../shared/remote-servers.ts';
 import { DeviceStore, deviceSchema, type StoredDevice } from './devices/store.ts';
 import { readRemoteServers, serverSchema } from './remote-servers.ts';
@@ -118,13 +124,19 @@ export class AccountSyncFiles {
       nodes: devices.devices.filter((device) => device.enrolledServer).length,
     };
   }
-  /** What removeAccountItems takes now: API cards that carry a key, and enrolled server nodes. Needs no account. */
-  async accountTargets(): Promise<{ apiCards: string[]; nodes: string[] }> {
+  /**
+   * What removeAccountItems takes now: API cards that carry a key, and enrolled server nodes. Needs no account. With a
+   * time, a node paired after it is left out. API cards record no time they were added, so every card with a key is
+   * listed either way.
+   */
+  async accountTargets(pairedBefore?: string): Promise<{ apiCards: string[]; nodes: string[] }> {
     const cards = (await this.api?.read()) ?? [];
     const devices = await this.devices.reload();
     return {
       apiCards: cards.filter((card) => typeof card.value.key === 'string' && !!card.value.key).map((card) => card.id),
-      nodes: devices.devices.filter((device) => device.enrolledServer).map((device) => device.id),
+      nodes: devices.devices
+        .filter((device) => device.enrolledServer && !madeAfter(device.pairedAt, pairedBefore))
+        .map((device) => device.id),
     };
   }
   async removeAccountItems(targets?: {
