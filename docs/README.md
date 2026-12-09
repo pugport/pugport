@@ -24,6 +24,7 @@ Find setup instructions, development guides and release records here. Start with
 - [Contributing](../.github/CONTRIBUTING.md) — environment setup, workflow and required checks.
 - [Scripts](../scripts/README.md) — build, packaging, license checks, fixture tests and live checks.
 - [Backend performance](PERFORMANCE.md) — the backend load benchmark, how to run it and recorded results.
+- [Grok Build 2.x](GROK-BUILD-2.md) — what the unified Grok and Cursor CLI 2.0.15 answered, and how PugPort runs it apart from 1.x.
 - [Security policy](../.github/SECURITY.md) · [Contributor license agreement](CLA.md) · [Code of conduct](../.github/CODE_OF_CONDUCT.md).
 
 ## Releases

@@ -6772,6 +6772,7 @@ export class Controller extends EventEmitter {
           }
         },
         target: target.provider === 'cursor' ? { ...target, accountFingerprint: run.route.accountFingerprint } : target,
+        runtimeVersion: this.snapshots.find((snapshot) => snapshot.id === target.id)?.version,
         input: executionInput,
         trustedProject,
         ...(agentBridge ? { agentBridge } : {}),

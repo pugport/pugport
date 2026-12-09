@@ -20,7 +20,7 @@ import {
   redactError,
   runtimeError,
 } from './process.js';
-import { readGrokQuota } from '../grok-quota.js';
+import { readGrokQuota, readGrokUsageQuota } from '../grok-quota.js';
 import {
   executeGrokAcp,
   GrokAcpUnsupported,
@@ -29,6 +29,7 @@ import {
   grokToollessEnvironment,
   grokAcpHandshake,
 } from './grok-acp.js';
+import { grokUnified, grokUnifiedShell, grokUnifiedToolDenylist } from '../../shared/grok-build.ts';
 import { safeToolEventText, toolEventCaptureLimit, toolEventDetails } from '../../shared/tool-event-data.ts';
 import { auditNativeProcess, auditUnmappedSessionUpdate, auditPermissionConfig } from './execution-audit.ts';
 import { deviceFullAccess } from './device-access.ts';
@@ -44,6 +45,8 @@ type Dependencies = {
   targetPath: typeof targetPath;
   terminate: typeof terminateProcess;
   quota: typeof readGrokQuota;
+  /** Grok Build 2.x has no `_x.ai/billing`; `grok usage --json` reports the plan's limit instead. */
+  usage: typeof readGrokUsageQuota;
   handshakeTimeoutMs?: number;
 };
 const defaults: Dependencies = {
@@ -52,6 +55,7 @@ const defaults: Dependencies = {
   targetPath,
   terminate: terminateProcess,
   quota: readGrokQuota,
+  usage: readGrokUsageQuota,
 };
 
 export function grokResultUsage(payload: unknown): Record<string, unknown> | undefined {
@@ -89,7 +93,7 @@ export function grokResultUsage(payload: unknown): Record<string, unknown> | und
   return Object.keys(data).length > 4 ? data : undefined;
 }
 
-export function grokModels(stdout: string): ModelInfo[] {
+export function grokModels(stdout: string, version?: string): ModelInfo[] {
   const seen = new Set<string>();
   const models: ModelInfo[] = [];
   const plain = stdout.replace(/\x1b\[[0-9;]*[a-zA-Z]/g, '');
@@ -98,12 +102,15 @@ export function grokModels(stdout: string): ModelInfo[] {
     if (!match?.[1] || seen.has(match[1])) continue;
     const id = match[1];
     seen.add(id);
-    // Official model-specific effort support; unknown models get no invented levels.
-    const efforts = /^grok-4\.[67](?:$|-)/.test(id)
-      ? ['low', 'medium', 'high', 'xhigh']
-      : id === 'grok-4.5'
-        ? ['low', 'medium', 'high']
-        : [];
+    // Official model-specific effort support; unknown models get no invented levels. Grok Build 2.0.15 says
+    // "Grok 4.7 has no effort levels" and ignores the flag, so a 2.x listing gets none.
+    const efforts = grokUnified(version)
+      ? []
+      : /^grok-4\.[67](?:$|-)/.test(id)
+        ? ['low', 'medium', 'high', 'xhigh']
+        : id === 'grok-4.5'
+          ? ['low', 'medium', 'high']
+          : [];
     // Only third-party families get a pool: on this executor they are never plan quota, so routing must not
     // pick them itself. Grok's own and unknown ids stay unpooled, as before (#136).
     const paid = cursorModelPool(id, 'paid') === 'paid';
@@ -118,12 +125,13 @@ export function grokModels(stdout: string): ModelInfo[] {
   return models;
 }
 
+export const grokUnifiedNote = 'Grok Build 2.x 只用无界面执行，暂不支持插话、图片输入、PugPort 工具和 Grok 事实核查。';
 /** Tool-less headless Grok: see grokToolDenylist. */
-const grokToollessArgs = [
+const grokToollessArgs = (version?: string) => [
   '--tools',
   'Read,Grep',
   '--disallowed-tools',
-  grokToolDenylist.join(','),
+  (grokUnified(version) ? grokUnifiedToolDenylist : grokToolDenylist).join(','),
   '--deny',
   '*',
   '--disable-web-search',
@@ -146,7 +154,7 @@ export function grokExecutionArgs(ctx: ExecuteContext, promptFile: string, sessi
   if (ctx.route.effort) args.push('--reasoning-effort', ctx.route.effort);
   if (ctx.nativeSessionId) args.push('--resume', ctx.nativeSessionId);
   else args.push('--session-id', sessionId);
-  if (ctx.input.untrustedContent) args.push(...grokToollessArgs);
+  if (ctx.input.untrustedContent) args.push(...grokToollessArgs(ctx.runtimeVersion));
   else if (ctx.input.permissionMode === 'read-only') {
     args.push(
       '--tools',
@@ -168,7 +176,9 @@ export function grokExecutionArgs(ctx: ExecuteContext, promptFile: string, sessi
       '--tools',
       'Read,Grep,Edit,Write',
       '--disallowed-tools',
-      'Bash,Agent,MCPTool,search_tool,use_tool',
+      grokUnified(ctx.runtimeVersion)
+        ? `Agent,search_tool,use_tool,${grokUnifiedShell}`
+        : 'Bash,Agent,MCPTool,search_tool,use_tool',
       '--deny',
       'Bash',
       '--deny',
@@ -230,9 +240,12 @@ export function createGrokAdapter(overrides: Partial<Dependencies> = {}): Adapte
           options?.grokHandshake?.lastPassedSteer === false
         )
           snapshot.capabilities.steer = false;
-        snapshot.models = grokModels(result.stdout);
+        snapshot.models = grokModels(result.stdout, snapshot.version);
         const apiKey = /logged in with (?:an? )?api.?key/i.test(result.stdout);
-        const subscription = /logged in with (?:grok\.com|(?:an? )?(?:browser|web|oauth))/i.test(result.stdout);
+        // Grok Build 2.x signs in through Cursor and says "You are logged in with cursor.com."
+        const subscription = /logged in with (?:grok\.com|cursor\.com|(?:an? )?(?:browser|web|oauth))/i.test(
+          result.stdout,
+        );
         snapshot.accounting = {
           mode: apiKey ? 'usage' : subscription ? 'subscription' : 'unknown',
           source: 'Grok CLI 登录类型',
@@ -247,7 +260,11 @@ export function createGrokAdapter(overrides: Partial<Dependencies> = {}): Adapte
               : /logged in with/i.test(result.stdout) && snapshot.models.length
                 ? 'ready'
                 : 'unknown';
-        if (
+        // 2.x runs headless only (see execute), so neither steering nor images are offered and ACP is not probed.
+        if (grokUnified(snapshot.version)) {
+          snapshot.capabilities.steer = false;
+          snapshot.capabilities.imageInput = false;
+        } else if (
           snapshot.status === 'ready' &&
           (snapshot.version !== options?.grokHandshake?.lastPassedVersion ||
             options?.grokHandshake?.afterStartupFailure)
@@ -266,7 +283,7 @@ export function createGrokAdapter(overrides: Partial<Dependencies> = {}): Adapte
         }
         if (snapshot.status === 'ready' && !apiKey) {
           try {
-            snapshot.quota = await deps.quota(target);
+            snapshot.quota = grokUnified(snapshot.version) ? await deps.usage(target) : await deps.quota(target);
             snapshot.subscription = snapshot.quota.subscription;
           } catch {
             snapshot.quota = {
@@ -285,7 +302,9 @@ export function createGrokAdapter(overrides: Partial<Dependencies> = {}): Adapte
         } else
           snapshot.note =
             result.diagnostic ??
-            '支持原生 Grok 流式执行与会话恢复。自动模式使用 Grok 原生判断；无法自动放行的操作会被拒绝，不弹确认窗口。逐次确认模式下，仅执行 CLI 已许可的操作。';
+            (grokUnified(snapshot.version)
+              ? grokUnifiedNote
+              : '支持原生 Grok 流式执行与会话恢复。自动模式使用 Grok 原生判断；无法自动放行的操作会被拒绝，不弹确认窗口。逐次确认模式下，仅执行 CLI 已许可的操作。');
       } catch (error) {
         snapshot.note = redactError(error);
         snapshot.errorDetail = (error as { startup?: { firstLine?: string } }).startup?.firstLine;
@@ -305,14 +324,21 @@ export function createGrokAdapter(overrides: Partial<Dependencies> = {}): Adapte
       if (ctx.signal.aborted) throw new Error('Run cancelled.');
       const hasImages = ctx.input.attachments?.some((attachment) => attachment.kind === 'image');
       if (ctx.registerSteer || hasImages || ctx.input.factCheck) {
+        const unified = grokUnified(ctx.runtimeVersion);
         try {
+          // Grok Build 2.0.15's ACP session/new keeps neither PugPort's session id nor its agent profile
+          // (_x.ai/session/info names its own agent), so the profile check would refuse every run: 2.x runs headless,
+          // where its tool limits were recorded to hold.
+          if (unified) throw new GrokAcpUnsupported();
           return await executeGrokAcp(ctx, deps);
         } catch (error) {
           if (!(error instanceof GrokAcpUnsupported) || ctx.input.factCheck) throw error;
           if (hasImages) throw new Error('runtime-image-input-unavailable');
           ctx.registerSteer?.(undefined, {
             state: 'unsupported',
-            reason: '当前 Grok CLI 的 ACP 协议未提供插话方法。',
+            reason: unified
+              ? 'Grok Build 2.x 的 ACP 会话不保留 PugPort 的工具限制，PugPort 只用它的无界面执行。'
+              : '当前 Grok CLI 的 ACP 协议未提供插话方法。',
           });
           ctx.emit({
             at: new Date().toISOString(),
@@ -501,7 +527,7 @@ export function createGrokAdapter(overrides: Partial<Dependencies> = {}): Adapte
                   const name = toolCalls.get(id) ?? '';
                   // A native result may acknowledge background work; do not turn it into a safe handoff proof.
                   const uncertain =
-                    ['Bash', 'Agent', 'Task'].includes(name) ||
+                    ['Bash', grokUnifiedShell, 'Agent', 'Task'].includes(name) ||
                     (block.is_error !== undefined && typeof block.is_error !== 'boolean');
                   ctx.emit({
                     at: new Date().toISOString(),

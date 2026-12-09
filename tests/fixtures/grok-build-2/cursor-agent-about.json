@@ -1,0 +1,14 @@
+{
+  "cliVersion": "2.0.15",
+  "latestStatus": "up_to_date",
+  "latestVersion": "2.0.15",
+  "agentHost": null,
+  "model": "Auto",
+  "subscriptionTier": "Free",
+  "osPlatform": "darwin",
+  "osArch": "arm64",
+  "userEmail": "fixture@example.test",
+  "terminalProgram": "unknown",
+  "shell": "zsh",
+  "lastRequestId": null
+}
