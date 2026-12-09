@@ -126,6 +126,17 @@ export function grokModels(stdout: string, version?: string): ModelInfo[] {
   return models;
 }
 
+/**
+ * Why a 2.x task with a picture ran headless, where no picture goes, and what would let it take one. Shown under the
+ * image failure; the cases follow grokUnifiedAcpAllowed.
+ */
+const grokUnifiedImageDetail = (ctx: ExecuteContext): string =>
+  ctx.input.untrustedContent
+    ? 'Grok Build 2.x 只能用无界面方式执行带有别人写的内容的任务，而无界面执行收不了图片。请换一个能看图的执行器。'
+    : ctx.input.prohibitCommands === true
+      ? '这个任务不允许运行命令，Grok Build 2.x 只能用无界面方式执行它，而无界面执行收不了图片。可以去掉不许运行命令的要求再发，或换一个能看图的执行器。'
+      : 'Grok Build 2.x 的只读任务要接上 PugPort 工具才能收图片，这一轮没有接上。请换一个能看图的执行器，或允许写入后再发。';
+
 /** Tool-less headless Grok: see grokToolDenylist. */
 const grokToollessArgs = (version?: string) => [
   '--tools',
@@ -324,14 +335,21 @@ export function createGrokAdapter(overrides: Partial<Dependencies> = {}): Adapte
       const hasImages = ctx.input.attachments?.some((attachment) => attachment.kind === 'image');
       if (ctx.registerSteer || hasImages || ctx.input.factCheck) {
         const unified = grokUnified(ctx.runtimeVersion);
+        // 2.x keeps no agent profile over ACP: a task that must have no tools, or no commands while it writes, or a
+        // read-only one whose MCP calls PugPort does not decide, runs headless, where those limits were recorded to hold.
+        const headlessOnly = unified && !grokUnifiedAcpAllowed(ctx);
+        // A fact check never runs headless; on 2.x it needs PugPort's tools, and says so rather than "incompatible".
+        if (headlessOnly && ctx.input.factCheck) throw new Error('grok-fact-check-without-tools');
         try {
-          // 2.x keeps no agent profile over ACP: a task that must have no tools, or no commands while it writes, runs
-          // headless, where those limits were recorded to hold.
-          if (unified && !grokUnifiedAcpAllowed(ctx)) throw new GrokAcpUnsupported();
+          if (headlessOnly) throw new GrokAcpUnsupported();
           return await executeGrokAcp(ctx, deps);
         } catch (error) {
           if (!(error instanceof GrokAcpUnsupported) || ctx.input.factCheck) throw error;
-          if (hasImages) throw new Error('runtime-image-input-unavailable');
+          if (hasImages)
+            throw Object.assign(
+              new Error('runtime-image-input-unavailable'),
+              headlessOnly ? { detail: grokUnifiedImageDetail(ctx) } : {},
+            );
           ctx.registerSteer?.(undefined, {
             state: 'unsupported',
             reason: unified

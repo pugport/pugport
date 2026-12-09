@@ -92,7 +92,12 @@ export function redactError(error: unknown): string {
   if (message === 'wsl-runtime-retired' || /^runtime-image-(?:input-unavailable|input-invalid|dropped)$/.test(message))
     return message;
   if (/^api-budget-(?:exhausted|expired|usage-unknown)$/.test(message)) return message;
-  if (message === 'provider-retired' || message === 'privacy-text-only' || message === 'hybrid-privacy-unchecked')
+  if (
+    message === 'provider-retired' ||
+    message === 'privacy-text-only' ||
+    message === 'hybrid-privacy-unchecked' ||
+    message === 'grok-fact-check-without-tools'
+  )
     return message;
   // Antigravity's terms (see adapters/antigravity-policy.ts): refusals, never retried as a quota or network error.
   if (/^antigravity-(?:runtime-modified|personal-only|whole-tasks-only)$/.test(message)) return message;

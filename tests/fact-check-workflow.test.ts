@@ -14,6 +14,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { FactCheck } from '../src/ui/ClaimsCheck.tsx';
 import type { ExecuteContext, MessageInput, RuntimeSnapshot, RuntimeTarget, Workflow } from '../src/shared/types.ts';
 import { removeTreeOptions } from './helpers/temp-dir.ts';
+import { runFailureText } from '../src/shared/system-notices.ts';
 
 const question = '示例服务的保留期限是多少？';
 const url = 'https://example.org/policy';
@@ -377,6 +378,15 @@ test('a checker cannot certify facts without independently using a web tool', as
   const task = parents(await settle(f.workspace, conversation.id))[0]!;
   assert.match(html(task), /核验未完成/);
   assert.match(task.review!.factCheck!.reason!, /没有独立检索来源/);
+});
+
+test('a checker that could not start says why in plain words, not as a bare code', async (t) => {
+  const f = fixture(t, [new Error('grok-fact-check-without-tools')]);
+  const { conversation } = await start(f);
+  const task = parents(await settle(f.workspace, conversation.id))[0]!;
+  assert.match(html(task), /核验未完成/);
+  assert.equal(task.review!.factCheck!.reason, runFailureText['grok-fact-check-without-tools']);
+  assert.doesNotMatch(html(task), /grok-fact-check-without-tools/);
 });
 
 test('web research done by a child triggers checking of the parent answer', async (t) => {

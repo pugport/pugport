@@ -11,6 +11,8 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { FactCheck } from '../src/ui/ClaimsCheck.tsx';
 import { electronArgs } from './helpers/electron-app.cjs';
+import { runFailureText } from '../src/shared/system-notices.ts';
+import en from '../src/shared/i18n/en.json' with { type: 'json' };
 
 test('fact check folds counts and source details, rejects active URL schemes, and only labels completed corrections', () => {
   const claims = [
@@ -45,6 +47,7 @@ test(
       assert.ok(basename(directory).startsWith('pugport-fact-check-'));
       await rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     });
+    const toolsReason = runFailureText['grok-fact-check-without-tools']!;
     const screenshots = resolve(process.env.FACT_CHECK_ARTIFACTS ?? join(tmpdir(), 'pugport-fact-check-screenshots'));
     await mkdir(screenshots, { recursive: true });
     await build({
@@ -79,18 +82,19 @@ const reports={
  verified:{status:'completed',claims:[{claim,status:'verified',source:'https://example.test/standard'}]},
  mixed:{status:'completed',claims:[{claim,status:'verified',source:'https://example.test/standard'},{claim:locale==='en'?'The standard applies to every industry.':'该标准适用于所有行业。',status:'unverifiable',reason:locale==='en'?'No primary source establishes the full scope.':'没有一手来源确认完整适用范围。'}]},
  corrected:{status:'completed',corrected:1,claims:[{claim:locale==='en'?'The standard takes effect on 1 January 2026.':'标准于 2026 年 1 月 1 日生效。',status:'wrong',correction:claim,source:'https://example.test/standard'}]},
- failed:{status:'incomplete',claims:[],reason:locale==='en'?'The independent checker timed out.':'独立核验超时。'}
+ failed:{status:'incomplete',claims:[],reason:locale==='en'?'The independent checker timed out.':'独立核验超时。'},
+ tools:{status:'incomplete',claims:[],reason:TOOLS_ZH}
 };
 const workflow={id:'task',conversationId:'main',projectId:'project',userMessageId:'question',finalMessageId:'answer',status:'completed',phase:'done',input:{content:question,mode:'chat',permissionMode:'read-only',review:true},plan:[],runIds:[],memoryRevision:0,memoryExcerpt:'',createdAt:stamp,updatedAt:stamp};
 const state={app:{name:'PugPort',version:'test',platform:'win32',dataDir:'fixture'},settings:{toolApprovalMode:'auto',executionPolicy:'cli-first'},targets:[{id:'codex',provider:'codex',label:'Codex',command:'fixture',environment:'native',enabled:true},{id:'claude',provider:'claude',label:'Claude',command:'fixture',environment:'native',enabled:true}],runtimes:[],approvals:[],plugins:[],refreshing:false,projects:[project],conversations:[conversation],workflows:[],runs:[],conversationMessages:[]};
 const root=createRoot(document.getElementById('root'));
 const api=async(path,body,method)=>path==='/api/external-agents'?{agents:[]}:path==='/api/devices'?{devices:[]}:method==='GET'?{messages:state.conversationMessages}:{};
 window.renderFixture=(kind='menu')=>{
- state.workflows=kind==='menu'?[]:[{...workflow,review:{status:kind==='failed'?'stopped':'passed',round:0,factCheck:reports[kind]}}];
+ state.workflows=kind==='menu'?[]:[{...workflow,review:{status:kind==='failed'||kind==='tools'?'stopped':'passed',round:0,factCheck:reports[kind]}}];
  state.conversationMessages=kind==='menu'?[]:[{id:'question',conversationId:'main',workflowId:'task',role:'user',content:question,createdAt:stamp},{id:'answer',conversationId:'main',workflowId:'task',role:'assistant',content:answer,createdAt:'2026-10-31T12:00:01Z'}];
  flushSync(()=>root.render(<main className="workspace-main" style={{height:'100vh'}}><ConversationWorkspace state={{...state}} api={api} project={project} conversation={conversation} notify={()=>{}} onConversation={()=>{}} onAddProject={()=>{}} onMemory={()=>{}} onInspect={()=>{}} /></main>));
 };
-void startInterfaceLanguage().then(()=>window.renderFixture());`,
+void startInterfaceLanguage().then(()=>window.renderFixture());`.replaceAll('TOOLS_ZH', JSON.stringify(toolsReason)),
       },
       bundle: true,
       platform: 'browser',
@@ -133,7 +137,7 @@ void app.whenReady().then(async()=>{try{
   await shot(locale+'-composer-chip');
   await click('[aria-label="'+close+'"]');
   assert.equal(await evaluate('!!document.querySelector('+JSON.stringify('[aria-label="'+close+'"]')+')'),false);
-  for(const kind of ['verified','mixed','corrected','failed']){
+  for(const kind of ['verified','mixed','corrected','failed','tools']){
    await evaluate('window.renderFixture('+JSON.stringify(kind)+')');await frame();
    await wait('!!document.querySelector(".fact-check")');
    await evaluate('document.querySelector(".fact-check").open=false');await frame();
@@ -144,19 +148,24 @@ void app.whenReady().then(async()=>{try{
    if(kind==='verified')assert.equal(summary,english?'Verification: 1 verified · 0 unverifiable':'核验：已核实 1 条 · 无法核实 0 条');
    if(kind==='mixed')assert.equal(summary,english?'Verification: 1 verified · 1 unverifiable':'核验：已核实 1 条 · 无法核实 1 条');
    if(kind==='corrected')assert.ok(summary.includes(english?'1 corrected':'已更正 1 条'),summary);
-   if(kind==='failed')assert.equal(summary,english?'Verification incomplete':'核验未完成');
+   if(kind==='failed'||kind==='tools')assert.equal(summary,english?'Verification incomplete':'核验未完成');
    if(kind==='mixed'||kind==='corrected'||kind==='failed')await shot(locale+'-'+kind+'-folded');
    await click('.fact-check > summary');
    assert.equal(await evaluate('document.querySelector(".fact-check").open'),true);
    if(kind==='mixed'||kind==='corrected')assert.equal(await evaluate('document.querySelector(".fact-check a").href'),'https://example.test/standard');
    if(kind==='failed')assert.ok((await text('.fact-check')).includes(english?'The independent checker timed out.':'独立核验超时。'));
+   // PugPort's own reason is interface text: translated, unlike an executor's.
+   if(kind==='tools')assert.equal(await text('.fact-check > p'),english?TOOLS_EN:TOOLS_ZH);
    if(kind==='mixed'||kind==='corrected'||kind==='failed')await shot(locale+'-'+kind+'-unfolded');
   }
   assert.deepEqual(await evaluate('window.errors'),[]);
  }
  assert.deepEqual(network,[]);console.log('PASS bilingual fact check');app.exit(0);
 }catch(error){console.error(error);if(win)console.error(await evaluate('document.body.textContent').catch(()=>''));app.exit(1);}});
-`.replaceAll('SCREENSHOTS', JSON.stringify(screenshots)),
+`
+        .replaceAll('SCREENSHOTS', JSON.stringify(screenshots))
+        .replaceAll('TOOLS_ZH', JSON.stringify(toolsReason))
+        .replaceAll('TOOLS_EN', JSON.stringify((en as Record<string, string>)[toolsReason])),
     );
     const env: NodeJS.ProcessEnv = { PUGPORT_UNDER_TEST: '1' };
     for (const key of ['PATH', 'SystemRoot', 'WINDIR', 'TMPDIR', 'TMP', 'TEMP', 'DISPLAY', 'XAUTHORITY']) {
