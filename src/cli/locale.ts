@@ -17,7 +17,7 @@ export function cliLocale(env: Env, systemLocale = () => Intl.DateTimeFormat().r
     .find((value) => value && !/^(c|posix)$/i.test(value));
   const tag = (named ?? systemLocale()).replaceAll('_', '-');
   const lower = tag.toLowerCase();
-  return lower.startsWith('zh') || lower.startsWith('fr') ? defaultLocale([tag]) : 'en';
+  return lower.startsWith('zh') || /^fr(?:$|-)/.test(lower) ? defaultLocale([tag]) : 'en';
 }
 
 const tables: Partial<Record<Locale, Record<string, string>>> = { en: english, fr: french, 'zh-TW': traditional };

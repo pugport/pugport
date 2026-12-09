@@ -63,6 +63,8 @@ test('the system language picks the starting language', () => {
   assert.equal(defaultLocale(['fr-FR']), 'fr');
   assert.equal(defaultLocale(['fr-CA']), 'fr');
   assert.equal(defaultLocale(['fr']), 'fr');
+  assert.equal(defaultLocale(['frr-DE', 'en-US']), 'en');
+  assert.equal(defaultLocale(['fry-NL']), 'zh-CN');
   assert.equal(defaultLocale(['de-DE']), 'zh-CN');
 });
 
@@ -346,11 +348,21 @@ test('French catalog translates UI labels, patterns, quoted names, and route rea
     'Cursor CLI · 启动进程',
     'Codex A：连续 3 次技术失败，冷却到 14:30',
     '设备「Mac-mini」：正在处理 · Claude · 正在 Edit · 已 12 次工具调用 · 最近活动 10:32',
+    'Codex 周额度后天重置，还剩 60%，按平时用量会剩约 40% 用不掉，先用它',
+    'Codex 周额度约 2 小时后重置，还剩 60%，按平时用量会剩约 40% 用不掉，先用它',
+    'Codex 周额度 5 天后重置，还剩 60%，按平时用量会剩约 40% 用不掉',
+    'Codex 有 1 张重置卡 明天到期，按平时用量到时还用不上，先多用它',
+    'Codex 有 2 张重置卡（最早后天到期），按平时用量到时还用不上，先多用它',
+    'OpenRouter 赠金 明天到期，还剩 $12，按平时用量约 $8 会用不掉，先用它',
   ]) {
     const out = translate(source);
     assert.ok(out, `missing French translation: ${source}`);
     assert.doesNotMatch(out, /[㐀-鿿]/, `Chinese left in French: ${source} -> ${out}`);
   }
+  const keepTranslate = createTranslator(french, new Set(['设置']));
+  const keptWaste = keepTranslate('设置 周额度后天重置，还剩 60%，按平时用量会剩约 40% 用不掉，先用它');
+  assert.ok(keptWaste && keptWaste.includes('设置'));
+  assert.doesNotMatch(keptWaste.replace('设置', ''), /[㐀-鿿]/);
   for (const decision of [
     choosePlanningStrategy('find README.md'),
     choosePlanningStrategy('refactor authentication and database migration'),

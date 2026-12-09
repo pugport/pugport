@@ -558,7 +558,7 @@ function explicitReplyLanguage(message: string): string | undefined {
     .replace(/```[\s\S]*?```|`[^`]*`/g, ' ')
     .replace(/~~~[\s\S]*?~~~/g, ' ')
     .replace(/^\s*>.*$/gm, ' ')
-    .replace(/「[^」]*」|『[^』]*』|“[^”]*”|"[^"\n]*"|‘[^’]*’|'[^'\n]*'/g, ' ')
+    .replace(/「[^」]*」|『[^』]*』|“[^”]*”|«[^»]*»|"[^"\n]*"|‘[^’]*’|'[^'\n]*'/g, ' ')
     .replace(/https?:\/\/\S+/g, ' ')
     .replace(/[A-Za-z]:\\[^\s，。；]*|(?:\.{0,2}\/)?[\w.-]+(?:\/[\w.-]+)+/g, ' ');
   const names: Record<string, string> = {
@@ -580,9 +580,11 @@ function explicitReplyLanguage(message: string): string | undefined {
     anglais: '英语',
     chinois: '简体中文',
     'chinois simplifié': '简体中文',
+    'chinois simplifie': '简体中文',
     'chinois traditionnel': '繁体中文',
     japonais: '日语',
     coréen: '韩语',
+    coreen: '韩语',
     chinese: '简体中文',
     japanese: '日语',
     korean: '韩语',
@@ -597,7 +599,7 @@ function explicitReplyLanguage(message: string): string | undefined {
       /\b(?:answer|reply|respond|write)(?:\s+(?:me|the\s+(?:answer|reply)))?\s+in\s+(simplified chinese|traditional chinese|english|french|chinese|japanese|korean)\b/gi,
     ),
     ...prose.matchAll(
-      /\b(?:r[ée]pond(?:s|ez|re)?|[ée]cri(?:s|vez|re)?)(?:-(?:moi|nous))?\s+en\s+(chinois simplifi[ée]|chinois traditionnel|fran[çc]ais|anglais|chinois|japonais|cor[ée]en)\b/giu,
+      /(?<![\p{L}\p{N}_])(?:r[ée]pond(?:s|ez|re)?|[ée]cri(?:s|vez|re)?)(?:-(?:moi|nous))?\s+en\s+(chinois simplifi[ée]|chinois traditionnel|fran[çc]ais|anglais|chinois|japonais|cor[ée]en)(?![\p{L}\p{N}_])/giu,
     ),
     ...prose.matchAll(/(日本語|한국어)(?:で|로)\s*(?:回答|返答|返信|答え|応答|書|답|대답|응답)/gu),
   ]

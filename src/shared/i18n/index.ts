@@ -18,7 +18,7 @@ export function defaultLocale(languages: readonly string[]): Locale {
     if (/^zh-(tw|hk|mo|hant)/.test(language)) return 'zh-TW';
     if (language.startsWith('zh')) return 'zh-CN';
     if (language.startsWith('en')) return 'en';
-    if (language.startsWith('fr')) return 'fr';
+    if (/^fr(?:$|-)/.test(language)) return 'fr';
   }
   return 'zh-CN';
 }

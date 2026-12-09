@@ -57,10 +57,21 @@ test('only explicit reply language requests override UI language, preserving cod
     assert.match(replyLanguage(message, 'en'), /必须用日语写/, message);
   for (const message of ['用韩语回答', 'reply in Korean', '한국어로 답해주세요'])
     assert.match(replyLanguage(message, 'en'), /必须用韩语写/, message);
-  for (const message of ['用法语回答', 'reply in French', 'réponds en français', 'Répondez-moi en français'])
+  for (const message of [
+    '用法语回答',
+    'reply in French',
+    'réponds en français',
+    'Répondez-moi en français',
+    'Écris en français',
+    'tu peux écrire en français ?',
+  ])
     assert.match(replyLanguage(message, 'en'), /必须用法语写/, message);
-  assert.match(replyLanguage('réponds en anglais', 'fr'), /必须用英语写/);
+  for (const message of ['réponds en anglais', 'écris en anglais', 'Écrivez en anglais'])
+    assert.match(replyLanguage(message, 'fr'), /必须用英语写/, message);
+  assert.match(replyLanguage('réponds en chinois simplifie', 'fr'), /必须用简体中文写/);
+  assert.match(replyLanguage('réponds en coreen', 'fr'), /必须用韩语写/);
   assert.match(replyLanguage('ne réponds pas en anglais', 'fr'), /必须用法语写/);
+  assert.match(replyLanguage('Explique « réponds en anglais ».', 'fr'), /必须用法语写/);
   assert.match(replyLanguage('reply in Traditional Chinese', 'en'), /必须用繁体中文写/);
   assert.match(replyLanguage('用英语回复，然后用中文回答', 'en'), /必须用简体中文写/);
   for (const message of [

@@ -41,6 +41,7 @@ test('the terminal locale picks the help language: LC_ALL, LC_MESSAGES, LANG, th
   assert.equal(cliLocale({ LANG: 'en_US.UTF-8' }, system), 'en');
   assert.equal(cliLocale({ LANG: 'fr_CA.UTF-8' }, system), 'fr');
   assert.equal(cliLocale({ LANG: 'fr_FR.UTF-8' }, system), 'fr');
+  assert.equal(cliLocale({ LANG: 'frr_DE.UTF-8' }, system), 'en');
   assert.equal(cliLocale({ LANG: 'de_DE.UTF-8' }, system), 'en');
   assert.equal(cliLocale({ LC_ALL: 'en_US.UTF-8', LC_MESSAGES: 'zh_CN.UTF-8', LANG: 'zh_CN.UTF-8' }, system), 'en');
   assert.equal(cliLocale({ LC_ALL: 'zh_CN.UTF-8', LANG: 'en_US.UTF-8' }, system), 'zh-CN');
