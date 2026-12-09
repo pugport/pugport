@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
-import { localRemoteServerKeys, stableJson, type SyncValue } from '../shared/account-sync.ts';
+import { localRemoteServerKeys, stableJson, watchedRemoteServerKeys, type SyncValue } from '../shared/account-sync.ts';
 import type { RemoteServer } from '../shared/remote-servers.ts';
 import { DeviceStore, deviceSchema, type StoredDevice } from './devices/store.ts';
 import { readRemoteServers, serverSchema } from './remote-servers.ts';
@@ -12,14 +12,23 @@ type Entry = { kind: 'server-node' | 'remote-server' | 'api-provider'; id: strin
 type Manifest = { account: string; entries: Record<string, string>; serverNames?: string[] };
 const entryKey = (entry: Pick<Entry, 'kind' | 'id'>) => JSON.stringify([entry.kind, entry.id]);
 const hash = (value: unknown) => createHash('sha256').update(stableJson(value)).digest('hex');
-/** A list entry as it syncs: without the fields that stay on this computer (see localRemoteServerKeys). */
-const syncedServer = (server: RemoteServer): SyncValue => {
+/** The fields of an entry that stay on this computer (see localRemoteServerKeys and watchedRemoteServerKeys). */
+const ownKeys = (server: Pick<RemoteServer, 'gcp'>): readonly string[] =>
+  server.gcp ? [...localRemoteServerKeys, ...watchedRemoteServerKeys] : localRemoteServerKeys;
+/** A list entry as it syncs: without the fields that stay on this computer. */
+const syncedServer = (server: RemoteServer, keys = ownKeys(server)): SyncValue => {
   const value: SyncValue = { ...server };
-  for (const key of localRemoteServerKeys) delete value[key];
+  for (const key of keys) delete value[key];
   return value;
 };
-const localServerPart = (server: RemoteServer): SyncValue =>
-  Object.fromEntries(localRemoteServerKeys.filter((key) => server[key] !== undefined).map((key) => [key, server[key]]));
+const localServerPart = (server: RemoteServer): { keys: readonly string[]; part: SyncValue } => {
+  const keys = ownKeys(server);
+  const values = server as Record<string, unknown>;
+  return {
+    keys,
+    part: Object.fromEntries(keys.filter((key) => values[key] !== undefined).map((key) => [key, values[key]])),
+  };
+};
 const deviceEntry = (value: StoredDevice): Entry => {
   const id = value.nodeId ?? value.id;
   return { kind: 'server-node', id, value: { ...value, id } };
@@ -233,7 +242,7 @@ export class AccountSyncFiles {
     }
     let current: Entry[];
     // This computer's own fields per entry, put back on whatever version of the entry the merge keeps.
-    const own = new Map<string, SyncValue>();
+    const own = new Map<string, ReturnType<typeof localServerPart>>();
     const written: RemoteServer[] = [];
     try {
       current = (text ? JSON.parse(text.replace(/^\uFEFF/, '')).servers : []).map((value: unknown): Entry => {
@@ -246,9 +255,13 @@ export class AccountSyncFiles {
     } catch {
       throw Error('SYNC_SERVER_FILE_INVALID');
     }
-    const servers = merge('remote-server', current).map((entry) =>
-      serverSchema.parse({ ...syncedServer(serverSchema.parse(entry.value)), ...own.get(entry.id) }),
-    );
+    const servers = merge('remote-server', current).map((entry) => {
+      const value = serverSchema.parse(entry.value);
+      const mine = own.get(entry.id);
+      // A watched VM here keeps its own way in even if another computer still sends one.
+      const shared = syncedServer(value, [...new Set([...(mine?.keys ?? []), ...ownKeys(value)])]);
+      return serverSchema.parse({ ...shared, ...mine?.part });
+    });
     if (stableJson(written) !== stableJson(servers))
       await writePrivateConfig(this.serversFile, JSON.stringify({ servers }, null, 2) + '\n', text);
   }

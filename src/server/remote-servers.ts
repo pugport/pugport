@@ -121,6 +121,11 @@ export async function readRemoteServers(file: string): Promise<RemoteServersView
  * Whether an SSH alias belongs to a listed Google Cloud VM, which PugPort only watches: for Devices, which must never
  * open a tunnel to it. Read synchronously and again only when the file changes; while the file is broken (half
  * saved), the last good list stays.
+ *
+ * With no good read since startup the answer is "not watched". That is safe because nothing automatic reaches a
+ * server then: the SSH probe and automatic enrollment read the same file and stop on an error, and Devices opens a
+ * tunnel to an already paired node only for an explicit action (重新检查, a task sent to it) or a tunnel left open.
+ * Refusing every alias instead would cut every paired server off while the list is being edited.
  */
 export function monitorOnlyAliases(file: string): (alias: string) => boolean {
   let stamp: string | undefined;

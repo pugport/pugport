@@ -104,7 +104,7 @@ Everything is read-only: PugPort never starts, stops, resizes, creates or delete
 
 No path is ever typed in or sent by the page. On Windows, gcloud is a `.cmd` wrapper that PugPort does not run, so there only a directly runnable program picked in the file dialog is used.
 
-`gcp` and `statusLines` stay on the computer where you add them. Account sync never uploads them, so older PugPort versions on your other computers never see them. A pull that rewrites `remote-servers.json` keeps them. Add them on each computer that should watch the VM. On a computer without them the entry is an ordinary server, so add `gcp` there too if that computer has its own SSH alias for the VM.
+`gcp` and `statusLines` stay on the computer where you add them. For an entry with `gcp`, its `ssh`, `services` and `statusCommand` stay there too. Account sync never uploads them, so older PugPort versions on your other computers never see them. Those computers get the entry's name and notes only, and never SSH to it or connect it. A pull that rewrites `remote-servers.json` keeps them. To watch the VM from another computer, add the whole entry there.
 
 On a Mac with [Lima](https://lima-vm.io) installed, the section also lists this Mac's Lima VMs (`limactl list --json`: name, state, CPUs, memory, disk). Without `limactl`, and on Windows and Linux, there is no Lima card.
 
