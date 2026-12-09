@@ -34,6 +34,9 @@ function publicValue({ id, name, mimeType, size, kind }: Attachment): Attachment
   return { id, name, mimeType, size, kind };
 }
 
+/** Where PugPort keeps its private copies of attached files, under its data folder. */
+export const attachmentDirectory = (dataDir: string) => join(dataDir, 'attachments');
+
 /** Files are private copies, never references to arbitrary renderer-supplied paths. */
 export class Attachments {
   readonly directory: string;
@@ -44,7 +47,7 @@ export class Attachments {
     /** macOS: HEIC and HEIF photos become JPEG pictures on this computer; elsewhere they stay files. */
     private readonly toJpeg: JpegConverter | undefined = heifToJpeg(),
   ) {
-    this.directory = join(dataDir, 'attachments');
+    this.directory = attachmentDirectory(dataDir);
   }
   private root(): string {
     const base = realpathSync(this.dataDir),
@@ -382,6 +385,9 @@ export class Attachments {
   }
 }
 
+/** A file's text cannot open or close the block it is quoted in. */
+export const quotedText = (text: string) => text.replace(/<(\/?)(attachment-content)/gi, '&lt;$1$2');
+
 export function attachmentContext(files: RunAttachment[]): string {
   if (!files.length) return '';
   return (
@@ -389,7 +395,7 @@ export function attachmentContext(files: RunAttachment[]): string {
     files
       .map(
         (file) =>
-          `文件名：${JSON.stringify(file.name)}\n本地托管原件：${JSON.stringify(file.path)}\n${file.text === undefined ? (file.kind === 'image' ? '能看图的执行器同时收到了图片内容；收不到时不要假装看过，可按上面的路径用本地工具处理（例如 find_similar_images 找图）。' : '这是原始文档，尚未提取文本；使用适合该格式的读取工具，无法读取时明确说明。') : `文本预览：\n<attachment-content>\n${file.text}\n</attachment-content>`}`,
+          `文件名：${JSON.stringify(file.name)}\n本地托管原件：${JSON.stringify(file.path)}\n${file.text === undefined ? (file.kind === 'image' ? '能看图的执行器同时收到了图片内容；收不到时不要假装看过，可按上面的路径用本地工具处理（例如 find_similar_images 找图）。' : '这是原始文档，尚未提取文本；使用适合该格式的读取工具，无法读取时明确说明。') : `文本预览：\n<attachment-content>\n${quotedText(file.text)}\n</attachment-content>`}`,
       )
       .join('\n\n')
   );

@@ -15,6 +15,8 @@ export type FreeModel = { id: string; name: string; imageInput?: true } & Report
 export type FreeProbe = {
   models: FreeModel[];
   retiredIds?: string[];
+  /** oMLX's MarkItDown model, listed once the user exposes it: it turns PDF, Word and PowerPoint into text. */
+  converter?: string;
   /** Image and video models, listed in the picker's own groups; never part of the chat catalog. */
   imageModelIds?: string[];
   videoModelIds?: string[];
@@ -104,6 +106,7 @@ export async function probeFreeSource(
     if (!Array.isArray(rows)) return { models: [], error: 'runtime-request-failed' };
     const imageModelIds: string[] = [];
     const videoModelIds: string[] = [];
+    let converter: string | undefined;
     for (const item of rows) {
       if (!item || typeof item !== 'object') continue;
       // Gemini's image and video models generate with predict, not generateContent; a paid card lists them.
@@ -169,7 +172,10 @@ export async function probeFreeSource(
         if (discovery === 'xai' && !item.output_modalities?.includes('text')) continue;
       }
       // oMLX also lists its embedding, reranker, speech and document-conversion models by kind; none of them chats.
-      if (serverLimits && typeof item.model_type === 'string' && nonChatModelTypes.has(item.model_type)) continue;
+      if (serverLimits && typeof item.model_type === 'string' && nonChatModelTypes.has(item.model_type)) {
+        if (item.model_type === 'markitdown') converter = id;
+        continue;
+      }
       const contextWindow = serverLimits ? tokenCount(item.max_model_len) : undefined;
       // oMLX lists each model's kind; "vlm" is a model it serves with image input.
       const vision = serverLimits && item.model_type === 'vlm';
@@ -192,6 +198,7 @@ export async function probeFreeSource(
       }
     return {
       models,
+      ...(converter ? { converter } : {}),
       ...(paid ? { retiredIds } : {}),
       ...(paid ? { imageModelIds, videoModelIds } : {}),
     };
