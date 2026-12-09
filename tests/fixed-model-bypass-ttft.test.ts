@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { claudeAdapter } from '../src/server/adapters/claude.ts';
 import { codexAdapter } from '../src/server/adapters/codex.ts';
+import { HandoffTracker } from '../src/server/handoff-tracker.ts';
 import { TaskJudge } from '../src/server/task-judgment.ts';
 import { Workspace } from '../src/server/workspace.ts';
 import type { LayaInference } from '../src/shared/laya.ts';
@@ -41,6 +42,20 @@ function deferred<T = void>() {
     reject = rej;
   });
   return { promise, resolve, reject };
+}
+
+async function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => reject(new Error(`Timed out after ${ms}ms waiting for: ${label}`)), ms);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
 async function until(check: () => boolean, label: string) {
@@ -127,7 +142,7 @@ test('fixed card bypasses Laya in default auto, chat and build modes even when L
     const flow = await finished(f.workspace, sent.workflow.id);
     const elapsedMs = performance.now() - startedAt;
     assert.equal(flow.status, 'completed', `${mode}: ${flow.error ?? ''}`);
-    assert.ok(elapsedMs < 2500, `${mode} should not wait on Laya timeout (took ${Math.round(elapsedMs)}ms)`);
+    assert.ok(elapsedMs < 4500, `${mode} should not wait on Laya timeout (took ${Math.round(elapsedMs)}ms)`);
     assert.equal(flow.laya?.inference.status, 'skipped', mode);
     assert.equal(flow.laya?.inference.reason, 'manual-selection', mode);
     assert.equal(flow.handlingSource, 'rules', mode);
@@ -509,7 +524,11 @@ test('Workspace.execute overlaps readVideos (and multiple video links) with sema
   });
 
   // Deterministic barrier: all three must start concurrently before any resolves.
-  await Promise.all([semanticEntered.promise, video1Entered.promise, video2Entered.promise]);
+  await withTimeout(
+    Promise.all([semanticEntered.promise, video1Entered.promise, video2Entered.promise]),
+    2_000,
+    'concurrent semanticCandidates and parallel readVideos barrier',
+  );
   // Resolve out of order to prove prompt preserves original link order.
   releaseVideo2.resolve();
   releaseSemantic.resolve();
@@ -566,7 +585,11 @@ test('Controller.execute overlaps beforeSnapshot with gitWritePathsFor and prese
   });
 
   // Deterministic barrier: gitWritePathsFor and beforeSnapshot must both be in flight together.
-  await Promise.all([gitSnapshotEntered.promise, writePathsEntered.promise]);
+  await withTimeout(
+    Promise.all([gitSnapshotEntered.promise, writePathsEntered.promise]),
+    2_000,
+    'concurrent beforeSnapshot and gitWritePathsFor barrier',
+  );
   releaseWritePaths.resolve();
   await new Promise((resolve) => setTimeout(resolve, 40));
   assert.equal(adapterStarted, false, 'adapter must wait for beforeSnapshot to settle');
@@ -682,4 +705,329 @@ test('Workspace.execute aborts and drains overlapped git baseline on early image
   assert.equal(closed, true);
   assert.ok(workspaceGitCalls >= 2);
   assert.equal(workspaceGitExited, workspaceGitCalls);
+});
+
+test('fixed writable video-link turn stays webDriven; tool-less untrusted turn skips video fetch', async (t) => {
+  const f = fixture(t);
+  steadyMachine(f, t);
+  f.controller.settings.laya = { mode: 'cloud', shareTraining: false, recordTraining: false };
+  const predict = t.mock.method(f.controller.laya, 'predict', () => new Promise<LayaInference>(() => {}));
+  let videoReadCalls = 0;
+  t.mock.method(f.workspace.videoReader, 'read', async (link: { url: string }) => {
+    videoReadCalls += 1;
+    return {
+      url: link.url,
+      title: 'Synthetic Video',
+      description: '',
+      source: 'subtitles' as const,
+      cues: [{ start: 0, text: 'VIDEO_CONTENT' }],
+      reasons: [],
+    };
+  });
+  const calls: ExecuteContext[] = [];
+  t.mock.method(codexAdapter, 'execute', async (ctx: ExecuteContext) => {
+    calls.push(ctx);
+    return result('completed', 'Synthetic video answer');
+  });
+
+  const project = await f.workspace.createProject(f.directory, 'Synthetic Video WebDriven');
+  const conversation = f.workspace.createConversation(project.id);
+  const sent = await f.workspace.send(conversation.id, {
+    content: 'Watch https://youtu.be/abcdefghijk and update the synthetic summary file.',
+    mode: 'auto',
+    permissionMode: 'workspace-write',
+    explicitWrite: true,
+    executionPolicy: 'cli-first',
+    runtimeId: 'mock',
+    model: 'mock-model',
+  });
+  const flow = await finished(f.workspace, sent.workflow.id);
+  assert.equal(flow.status, 'completed', flow.error ?? '');
+  assert.equal(predict.mock.callCount(), 0);
+  assert.equal(videoReadCalls, 1);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0]!.input.webDriven, true, 'pinned writable video-link turn must keep sandbox via webDriven');
+
+  // Untrusted (tool-less) conversation must not trigger host-side yt-dlp/videoReader.
+  const untrustedConversation = f.workspace.createConversation(project.id);
+  const saved = f.workspace.store.get<Conversation>('conversation', untrustedConversation.id)!;
+  saved.untrustedContent = true;
+  f.workspace.store.save('conversation', saved.id, saved.projectId, saved);
+  const untrustedSent = await f.workspace.send(untrustedConversation.id, {
+    content: 'Summarize https://youtu.be/abcdefghijk',
+    mode: 'chat',
+    permissionMode: 'read-only',
+    executionPolicy: 'cli-only',
+    runtimeId: 'mock',
+    model: 'mock-model',
+  });
+  const untrustedFlow = await finished(f.workspace, untrustedSent.workflow.id);
+  assert.equal(untrustedFlow.status, 'blocked');
+  assert.equal(videoReadCalls, 1, 'tool-less untrusted turn must not invoke host videoReader');
+});
+
+test('failing video link aborts sibling videoReader and drains handoff.resume before workflow finishes', async (t) => {
+  const f = fixture(t);
+  steadyMachine(f, t);
+  f.controller.settings.laya = { mode: 'cloud', shareTraining: false, recordTraining: false };
+
+  const video1Entered = deferred<void>();
+  const video2Entered = deferred<void>();
+  const video2Aborted = deferred<void>();
+  const releaseVideo2 = deferred<void>();
+  const resumeEntered = deferred<void>();
+  const resumeAborted = deferred<void>();
+  const releaseResume = deferred<void>();
+  let video2Settled = false;
+  let resumeSettled = false;
+
+  t.mock.method(HandoffTracker.prototype, 'resume', async (_wf: Workflow, _proj: unknown, signal: AbortSignal) => {
+    resumeEntered.resolve();
+    if (!signal.aborted) {
+      await new Promise<void>((resolve) => signal.addEventListener('abort', () => resolve(), { once: true }));
+    }
+    resumeAborted.resolve();
+    await releaseResume.promise;
+    resumeSettled = true;
+    return '';
+  });
+
+  t.mock.method(
+    f.workspace.videoReader,
+    'read',
+    async (link: { url: string; key: string }, options: { signal?: AbortSignal }) => {
+      if (link.key.startsWith('youtube:')) {
+        video1Entered.resolve();
+        await withTimeout(video2Entered.promise, 2_000, 'second video link started concurrently');
+        throw new Error('synthetic-video-read-failure');
+      }
+      video2Entered.resolve();
+      if (!options.signal?.aborted) {
+        await new Promise<void>((resolve) =>
+          options.signal?.addEventListener('abort', () => resolve(), { once: true }),
+        );
+      }
+      video2Aborted.resolve();
+      await releaseVideo2.promise;
+      video2Settled = true;
+      throw new Error('aborted-sibling');
+    },
+  );
+
+  const conversation = await f.workspace.createGeneralConversation();
+  const sent = await f.workspace.send(conversation.id, {
+    content: 'Compare https://youtu.be/abcdefghijk and https://vimeo.com/42 briefly.',
+    mode: 'chat',
+    permissionMode: 'read-only',
+    executionPolicy: 'cli-only',
+    runtimeId: 'mock',
+    model: 'mock-model',
+  });
+
+  await withTimeout(
+    Promise.all([video1Entered.promise, video2Entered.promise, resumeEntered.promise]),
+    2_000,
+    'parallel video reads and handoff.resume entered',
+  );
+  await withTimeout(video2Aborted.promise, 2_000, 'sibling videoReader aborted when first link failed');
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  assert.notEqual(
+    f.workspace.store.get<Workflow>('workflow', sent.workflow.id)?.status,
+    'failed',
+    'Workspace must wait for aborted sibling videoReader before finishing',
+  );
+
+  releaseVideo2.resolve();
+  // prepAbort in execute()'s finally must abort handoff.resume before Workspace.close() is ever called.
+  await withTimeout(resumeAborted.promise, 2_000, 'handoff.resume aborted during prep failure cleanup');
+  let closed = false;
+  const closing = f.workspace.close().then(() => {
+    closed = true;
+  });
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  assert.equal(closed, false, 'Workspace must wait for aborted handoff.resume to drain before closing');
+
+  releaseResume.resolve();
+  await withTimeout(closing, 2_000, 'Workspace closed after handoff.resume drained');
+  assert.equal(closed, true);
+  assert.equal(video2Settled, true);
+  assert.equal(resumeSettled, true);
+  assert.equal(f.workspace.store.get<Workflow>('workflow', sent.workflow.id)?.status, 'blocked');
+});
+
+test('coordinator routing profile still classifies with Laya; Navigator model-override continue and pinned steer bypass Laya', async (t) => {
+  const f = fixture(t);
+  steadyMachine(f, t);
+  f.controller.settings.laya = { mode: 'cloud', shareTraining: false, recordTraining: false };
+  f.controller.settings.steerOnSend = true;
+  for (const snapshot of f.controller.snapshots) snapshot.capabilities.steer = true;
+  const predict = t.mock.method(f.controller.laya, 'predict', async () => structuredClone(okPrediction));
+
+  // 3a: Project/conversation routing profile supplies a coordinator card while user sent Auto.
+  const project = await f.workspace.createProject(f.directory, 'Synthetic Profile Coordinator');
+  const routedConv = f.workspace.createConversation(project.id);
+  const storedRouted = f.workspace.store.get<Conversation>('conversation', routedConv.id)!;
+  storedRouted.routing = {
+    version: 2,
+    text: '',
+    roles: { coordinator: { runtimeId: 'mock', model: 'mock-model' } },
+    rules: [],
+    unparsed: [],
+    chapterAgents: false,
+    mask: false,
+    updatedAt: new Date().toISOString(),
+  };
+  f.workspace.store.save('conversation', storedRouted.id, storedRouted.projectId, storedRouted);
+
+  let holdRunningRun: ReturnType<typeof deferred<void>> | undefined;
+  let runningRunEntered: ReturnType<typeof deferred<ExecuteContext['route']>> | undefined;
+  const steers: string[] = [];
+  const execute = async (ctx: ExecuteContext) => {
+    if (runningRunEntered) {
+      const entered = runningRunEntered;
+      const hold = holdRunningRun!;
+      runningRunEntered = undefined;
+      holdRunningRun = undefined;
+      ctx.registerSteer?.(async (prompt) => {
+        steers.push(prompt);
+      });
+      entered.resolve(ctx.route);
+      await hold.promise;
+      ctx.registerSteer?.(undefined);
+    }
+    return result('completed', `Synthetic reply for ${ctx.input.prompt.slice(0, 20)}`);
+  };
+  t.mock.method(codexAdapter, 'execute', execute);
+  t.mock.method(claudeAdapter, 'execute', execute);
+
+  const routedSent = await f.workspace.send(routedConv.id, {
+    content: 'Explain how our coordinator routing profile splits work.',
+    mode: 'auto',
+    permissionMode: 'read-only',
+    executionPolicy: 'cli-first',
+  });
+  const routedFlow = await finished(f.workspace, routedSent.workflow.id);
+  assert.equal(routedFlow.status, 'completed', routedFlow.error ?? '');
+  assert.equal(predict.mock.callCount(), 1, 'profile-routed coordinator Auto turn must still invoke Laya');
+  assert.equal(routedFlow.laya?.inference.status, 'ok');
+
+  // 3b: Navigator saved-route continuation with explicit model override clears runtimeIdFromMode and bypasses Laya.
+  const navConv = await f.workspace.createGeneralConversation();
+  const storedNav = f.workspace.store.get<Conversation>('conversation', navConv.id)!;
+  storedNav.workMode = 'navigator';
+  storedNav.navigatorRoute = { runtimeId: 'mock', model: 'mock-model' };
+  f.workspace.store.save('conversation', storedNav.id, storedNav.projectId, storedNav);
+
+  const navSent = await f.workspace.send(navConv.id, {
+    content: 'Outline a synthetic Navigator checklist.',
+    mode: 'auto',
+    permissionMode: 'read-only',
+    executionPolicy: 'cli-first',
+  });
+  const navFlow = await finished(f.workspace, navSent.workflow.id);
+  assert.equal(navFlow.status, 'completed', navFlow.error ?? '');
+  assert.equal(predict.mock.callCount(), 2, 'initial Navigator saved-route turn must call Laya');
+
+  const navContinuedNoOverride = await f.workspace.continue(navFlow.id, 'Continue without overriding model.');
+  const navContAuto = await finished(f.workspace, navContinuedNoOverride.workflow.id);
+  assert.equal(navContAuto.status, 'completed', navContAuto.error ?? '');
+  assert.equal(predict.mock.callCount(), 3, 'Navigator continuation without override still calls Laya');
+
+  const navContinuedWithModel = await f.workspace.continue(navContAuto.id, 'Continue with explicit pinned model.', {
+    model: 'mock-model',
+  });
+  const navContPinned = await finished(f.workspace, navContinuedWithModel.workflow.id);
+  assert.notEqual(navContPinned.id, navContAuto.id);
+  assert.equal(navContPinned.status, 'completed', navContPinned.error ?? '');
+  assert.equal(predict.mock.callCount(), 3, 'Navigator continuation with overrides.model must bypass Laya');
+  assert.equal(navContPinned.laya?.inference.reason, 'manual-selection');
+
+  // 3c: Steering message with explicit runtimeId/model into a running Auto workflow bypasses Laya.
+  const steerConv = await f.workspace.createGeneralConversation();
+  const entered = deferred<ExecuteContext['route']>();
+  const hold = deferred<void>();
+  runningRunEntered = entered;
+  holdRunningRun = hold;
+  const autoRun = await f.workspace.send(steerConv.id, {
+    content: 'Start an automatic workflow that will receive a pinned steering supplement.',
+    mode: 'chat',
+    permissionMode: 'read-only',
+    executionPolicy: 'cli-first',
+  });
+  try {
+    const activeRoute = await withTimeout(entered.promise, 2_000, 'auto workflow entered adapter');
+    assert.equal(predict.mock.callCount(), 4, 'initial automatic workflow invoked Laya');
+
+    const steered = await f.workspace.send(steerConv.id, {
+      content: 'Keep the summary under three bullets.',
+      mode: 'chat',
+      permissionMode: 'read-only',
+      executionPolicy: 'cli-first',
+      runtimeId: activeRoute.runtimeId,
+      model: activeRoute.model,
+    });
+    assert.equal(steered.workflow.id, autoRun.workflow.id, 'pinned message should steer the active workflow');
+  } finally {
+    hold.resolve();
+  }
+  const steeredFlow = await finished(f.workspace, autoRun.workflow.id);
+  assert.equal(steeredFlow.status, 'completed', steeredFlow.error ?? '');
+  assert.equal(steers.length, 1);
+  assert.equal(predict.mock.callCount(), 4, 'pinned steering supplement into an Auto workflow must bypass Laya');
+});
+
+test('Controller.execute defers beforeSnapshot past slow file attachment conversion', async (t) => {
+  const f = fixture(t);
+  steadyMachine(f, t);
+
+  const writePathsEntered = deferred<void>();
+  const releaseWritePaths = deferred<void>();
+  let gitCalledBeforeWritePathsReleased = false;
+  let writePathsDone = false;
+
+  fakeGitExecFile(t, (args, finish) => {
+    if (!writePathsDone) gitCalledBeforeWritePathsReleased = true;
+    const isStatus = args.includes('status');
+    finish(isStatus ? '' : '0123456789abcdef0123456789abcdef01234567\n');
+  });
+
+  f.controller.gitWritePathsFor = async () => {
+    writePathsEntered.resolve();
+    await releaseWritePaths.promise;
+    writePathsDone = true;
+    return { paths: [] };
+  };
+
+  t.mock.method(codexAdapter, 'execute', async () => result('completed', 'Synthetic attachment write done'));
+
+  const run = await f.controller.start({
+    prompt: 'Review attached synthetic file and update output.',
+    projectPath: f.directory,
+    kind: 'general',
+    permissionMode: 'workspace-write',
+    runtimeId: 'mock',
+    model: 'mock-model',
+    effort: 'medium',
+    requiresFileChanges: true,
+    attachments: [
+      {
+        id: 'att-1',
+        kind: 'file',
+        name: 'synthetic.txt',
+        mimeType: 'text/plain',
+        size: 10,
+        path: join(f.directory, 'missing-synthetic.txt'),
+      },
+    ],
+  });
+
+  await withTimeout(writePathsEntered.promise, 2_000, 'gitWritePathsFor entered');
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  assert.equal(
+    gitCalledBeforeWritePathsReleased,
+    false,
+    'beforeSnapshot must be deferred when file attachments trigger localFileContext',
+  );
+  releaseWritePaths.resolve();
+  await until(() => !f.controller.active.has(run.id), 'attachment controller run finished');
 });

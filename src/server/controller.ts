@@ -6535,18 +6535,22 @@ export class Controller extends EventEmitter {
         target.provider !== 'pi' &&
         (target.provider === 'codex' ||
           (isLearningProvider(target.provider) && this.settings.sandbox?.[target.provider] === 'learn'));
-      if (
+      const needsBeforeSnapshot =
         (input.requiresFileChanges || input.checkFileChanges || input.reportTaskOutcome) &&
         plain.permissionMode === 'workspace-write' &&
-        !plain.untrustedContent
-      ) {
+        !plain.untrustedContent;
+      const startBeforeSnapshot = () => {
         beforeSnapshotAbort = new AbortController();
         const snapshotSignal = AbortSignal.any([abort.signal, beforeSnapshotAbort.signal]);
-        beforeSnapshot = Promise.all([
+        return Promise.all([
           dirtyFiles(input.projectPath, snapshotSignal).catch(() => undefined),
           headCommit(input.projectPath, snapshotSignal).catch(() => undefined),
         ]);
-      }
+      };
+      // Overlap git baseline with gitWritePathsFor unless slow hybrid privacy checks or local file conversion run first.
+      const deferBeforeSnapshot =
+        plain.hybrid?.role === 'cloud' || !!plain.attachments?.some((file) => file.kind === 'file');
+      if (needsBeforeSnapshot && !deferBeforeSnapshot) beforeSnapshot = startBeforeSnapshot();
       const git =
         mayWrite && !fullAccess && probeGit
           ? ((await this.gitWritePathsFor?.(plain, abort.signal)) ?? { paths: [] })
@@ -6641,6 +6645,7 @@ export class Controller extends EventEmitter {
           },
         },
       });
+      if (needsBeforeSnapshot && !beforeSnapshot) beforeSnapshot = startBeforeSnapshot();
       // No snapshot needed: no await, so the adapter starts in the same turn.
       const [beforeFiles, beforeHead] = beforeSnapshot ? await beforeSnapshot : [undefined, undefined];
       beforeSnapshotSettled = true;

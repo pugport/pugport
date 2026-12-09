@@ -818,10 +818,9 @@ export class Workspace {
   }
 
   private fixedRoute(workflow: Workflow): boolean {
-    return (
-      !workflow.input.runtimeIdFromMode &&
-      !!(workflow.input.runtimeId || workflow.input.provider || workflow.input.model)
-    );
+    if (workflow.input.runtimeIdFromMode || workflow.replyRouting === 'auto') return false;
+    const own = workflow.ownSelection ?? workflow.input;
+    return !!(own.runtimeId || own.provider || own.model);
   }
 
   private async judgeLaya(workflow: Workflow, project: Project, signal: AbortSignal, inferenceSignal = signal) {
@@ -6965,7 +6964,8 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
               ? Promise.resolve(skippedLaya('local_model'))
               : workflow.requiresConfirmation
                 ? Promise.resolve(skippedLaya('confirmation-mode'))
-                : this.fixedRoute(workflow)
+                : this.fixedRoute(workflow) ||
+                    (!selected.runtimeIdFromMode && !!(selected.runtimeId || selected.provider || selected.model))
                   ? Promise.resolve(skippedLaya('manual-selection'))
                   : this.controller.laya.predict(state, { signal: this.scopeAbort.signal });
         this.trackLaya(
@@ -8031,7 +8031,7 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
         mode: old.originalIntent?.mode ?? old.input.mode,
         ...selection,
         ...overrides,
-        ...(overrides.runtimeId || overrides.provider ? { runtimeIdFromMode: undefined } : {}),
+        ...(overrides.runtimeId || overrides.provider || overrides.model ? { runtimeIdFromMode: undefined } : {}),
         // An executor or model the user picks on Continue is theirs, no longer the routine's preference.
         ...(!hostRouted && (overrides.runtimeId || overrides.provider || overrides.model)
           ? { routineId: undefined }
@@ -8248,6 +8248,12 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
   private webDriven(workflow: Workflow): boolean {
     if (workflow.input.permissionMode !== 'workspace-write') return false;
     if (workflow.input.routeDecision?.web && webSearchAllowed(workflow.input.intentText ?? workflow.input.content))
+      return true;
+    if (
+      !workflow.delegation?.review?.factCheck &&
+      videoLinks(workflow.input.content).length > 0 &&
+      webSearchAllowed(workflow.input.content)
+    )
       return true;
     const searched = (item?: ConversationMessage) => item?.webSearch?.status === 'completed';
     for (let current: Workflow | undefined = workflow, hops = 0; current && hops < 10; hops++) {
@@ -10488,7 +10494,7 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
       judgment = localTaskJudgment(text, 'self-contained-chat');
     else if (this.controller.settings.laya?.mode !== 'jev' && isSimpleFileLookup(text))
       judgment = localTaskJudgment(text, 'bounded-lookup');
-    else if (this.controller.settings.laya?.mode === 'jev' && !workflow.input.runtimeIdFromMode && workflow.input.model)
+    else if (this.controller.settings.laya?.mode === 'jev' && this.fixedRoute(workflow))
       judgment = localTaskJudgment(text, 'manual-selection');
     else if (
       this.controller.settings.laya?.mode === 'jev' &&
@@ -11827,7 +11833,21 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
       );
       this.publish(workflow);
     };
-    const readings = await Promise.all(links.map((link) => this.videoReader.read(link, { signal, cache, progress })));
+    const localAbort = new AbortController();
+    const readSignal = AbortSignal.any([signal, localAbort.signal]);
+    const settled = await Promise.allSettled(
+      links.map((link) =>
+        this.videoReader.read(link, { signal: readSignal, cache, progress }).catch((error) => {
+          localAbort.abort();
+          throw error;
+        }),
+      ),
+    );
+    const readings = [];
+    for (const item of settled) {
+      if (item.status === 'rejected') throw item.reason;
+      readings.push(item.value);
+    }
     return videoPromptBlock(readings);
   }
   private async execute(workflow: Workflow, project: Project, signal: AbortSignal) {
@@ -11840,6 +11860,7 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
     const prepSignal = AbortSignal.any([signal, prepAbort.signal]);
     let workflowBaseline:
       Promise<[Awaited<ReturnType<typeof dirtyFiles>>, Awaited<ReturnType<typeof headCommit>>]> | undefined;
+    let resumeNote: Promise<string> | undefined;
     let videoPromise: Promise<string> | undefined;
     let prepSettled = false;
     try {
@@ -11851,9 +11872,7 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
           : undefined;
       void workflowBaseline?.catch(() => {});
       const factCheck = workflow.delegation?.review?.factCheck === true;
-      const resumeNote = factCheck
-        ? Promise.resolve('')
-        : this.handoff.resume(workflow, project, signal).catch(() => '');
+      resumeNote = factCheck ? undefined : this.handoff.resume(workflow, project, prepSignal).catch(() => '');
       if (!factCheck) await this.judgeTask(workflow, project, signal);
       // Laya (or, without its judgment, a narrow grammar) recognised a request to make or edit a picture.
       // A Hybrid turn sends nothing to an image API: its only cloud side is the gated lead.
@@ -11863,13 +11882,13 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
         await this.executeImageGeneration(workflow, project, image, signal);
         return;
       }
+      // A tool-less task searches no local memory and triggers no host-side video fetch.
+      const toolless = this.toolless(workflow);
       videoPromise =
-        !factCheck && videoLinks(workflow.input.content).length && webSearchAllowed(workflow.input.content)
+        !factCheck && !toolless && videoLinks(workflow.input.content).length && webSearchAllowed(workflow.input.content)
           ? this.readVideos(workflow, prepSignal)
           : undefined;
       void videoPromise?.catch(() => {});
-      // A tool-less task searches no local memory: its hits would be this computer's history, not the conversation's.
-      const toolless = this.toolless(workflow);
       const memoryDisabled =
         factCheck || toolless || workflow.input.folderMissing || !this.store.memoryEnabled(workflow.conversationId);
       const selfContained = this.selfContainedChat(workflow);
@@ -11954,7 +11973,7 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
       this.publish(workflow);
       // The note replaces the raw output excerpts of the interrupted task; the full prompt alone carries it.
       const [note, video, [workflowFiles, workflowHead]] = await Promise.all([
-        resumeNote,
+        resumeNote ?? '',
         videoPromise ?? '',
         workflowBaseline ?? ([undefined, undefined] as const),
       ]);
@@ -12455,9 +12474,9 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
       this.postContentRelayNotice(workflow, message);
       this.publish(workflow);
     } finally {
-      if (!prepSettled && (workflowBaseline || videoPromise)) {
+      if (!prepSettled && (workflowBaseline || resumeNote || videoPromise)) {
         prepAbort.abort();
-        await Promise.allSettled([workflowBaseline, videoPromise].filter(Boolean));
+        await Promise.allSettled([workflowBaseline, resumeNote, videoPromise].filter(Boolean));
       }
       endFinalisation?.();
       this.layaAssessments.get(workflow.id)?.abort();
