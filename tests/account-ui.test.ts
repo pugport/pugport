@@ -184,7 +184,7 @@ test('A merge into another account lists what leaves this computer and offers to
 test('Signing out clears this computer only with the tick and a confirmation that lists what goes', async () => {
   const h = uiHarness(await uiBundle('tests/helpers/account-settings-entry.ts'));
   const requests: unknown[] = [];
-  let preview = { unuploaded: 0, files: 2, imported: 1 };
+  let preview: Record<string, unknown> = { unuploaded: 0, files: 2, imported: 1, cloud: { confirmed: true } };
   const props = {
     view: signed,
     action: async (name: string, body?: unknown) => {
@@ -242,7 +242,7 @@ test('Signing out clears this computer only with the tick and a confirmation tha
   await answer(true);
   assert.deepEqual(requests.splice(0), [{ name: 'sign-out', body: { clearLocalData: true, confirmed: true } }]);
   // With changes the cloud does not have, a second, explicit confirmation names how many are lost.
-  preview = { unuploaded: 3, files: 0, imported: 0 };
+  preview = { unuploaded: 3, files: 0, imported: 0, cloud: { confirmed: true } };
   button().props.onClick();
   await answer(true);
   const second = await answer(false);
@@ -251,8 +251,39 @@ test('Signing out clears this computer only with the tick and a confirmation tha
   button().props.onClick();
   await answer(true);
   await answer(true);
-  assert.deepEqual(requests, [
+  assert.deepEqual(requests.splice(0), [
     { name: 'sign-out', body: { clearLocalData: true, confirmed: true, acceptUnuploaded: 3 } },
+  ]);
+  // When the cloud could not be confirmed online to hold this computer's data, the owner is told what would be lost
+  // and chooses: clear anyway, or cancel (which sends nothing).
+  preview = {
+    unuploaded: 0,
+    files: 0,
+    imported: 0,
+    cloud: { confirmed: false, reason: 'behind', missing: { chats: 2, apiCards: 1 } },
+  };
+  button().props.onClick();
+  await answer(true);
+  const cloud = await answer(false);
+  assert.equal(cloud.title, '没能确认云端有这台电脑的数据');
+  assert.match(cloud.summary, /云端比这台电脑少了下面这些/);
+  assert.deepEqual(cloud.points, ['2 个对话', '1 张 API 卡片']);
+  assert.equal(cloud.action, '仍然清除');
+  assert.deepEqual(requests, []);
+  // A cloud started over elsewhere: the way to keep this computer's data does not ask a signed-in owner to sign in.
+  preview = { unuploaded: 0, files: 0, imported: 0, cloud: { confirmed: false, reason: 'reset' } };
+  button().props.onClick();
+  await answer(true);
+  const reset = await answer(false);
+  assert.match(reset.summary, /先取消，再重新打开 PugPort：它会询问是否把这台电脑的数据合并到现在的云端/);
+  assert.doesNotMatch(reset.summary, /先登录/);
+  preview = { unuploaded: 0, files: 0, imported: 0, cloud: { confirmed: false, reason: 'offline' } };
+  button().props.onClick();
+  await answer(true);
+  const offline = await answer(true);
+  assert.match(offline.summary, /现在连不上云端/);
+  assert.deepEqual(requests, [
+    { name: 'sign-out', body: { clearLocalData: true, confirmed: true, acceptUnconfirmed: true } },
   ]);
   h.unmount();
   // Only a computer that synced the account offers it.
@@ -266,13 +297,85 @@ test('After clearing, the signed-out page says what left this computer, what sta
   });
   assert.match(html, /已从这台电脑清除这个账号的 4 个对话、2 张 API 卡片、1 台服务器节点和 1 个同步前的备份/);
   assert.match(html, /还有 1 个对话没有删除/);
-  assert.match(html, /这些没能清除：同步前的备份/);
+  assert.match(html, /这些没能清除：同步前的备份。下次启动时会自动再试/);
   assert.doesNotMatch(render(base), /已从这台电脑清除/);
   const notStarted = render({
     ...base,
     cleared: { chats: 0, chatsLeft: 0, apiCards: 0, nodes: 0, backups: 0, failed: ['sync'] },
   });
   assert.match(notStarted, /清除没有开始/);
+  // Changes arrived while signing out: nothing was deleted, so they are not lost.
+  const changes = render({
+    ...base,
+    cleared: { chats: 0, chatsLeft: 0, apiCards: 0, nodes: 0, backups: 0, failed: ['changes'] },
+  });
+  assert.match(changes, /清除没有开始：退出时又有改动没上传，为了不丢掉它们，什么都没有删除/);
+  assert.doesNotMatch(changes, /同步记录/);
   assert.match(notStarted, /什么都没有删除/);
   assert.doesNotMatch(notStarted, /已从这台电脑清除/);
+});
+
+test('A clearing that did not finish stays on show in account settings until it does, with retry and keep', async () => {
+  const pending = (extra = {}) => ({
+    ...base,
+    clearPending: {
+      attempts: 2,
+      failed: ['chats'],
+      left: { chats: 3, apiCards: 1, nodes: 0, backups: 0 },
+      ...extra,
+    },
+  });
+  const html = render(pending());
+  assert.match(html, /清除没有完成/);
+  assert.match(html, /试了 2 次还没完成，下次启动时会自动再试/);
+  assert.match(html, /还在这台电脑上：3 个对话、1 张 API 卡片/);
+  assert.match(html, /上次没能清除：对话/);
+  assert.match(html, /再试一次/);
+  assert.match(html, /保留剩下的/);
+  assert.match(render(pending({ stopped: 'retries', attempts: 5 })), /已经试了 5 次，暂时停止自动重试/);
+  // When an account synced here since, what is left may be that account's: no retry is offered.
+  const superseded = render(pending({ stopped: 'signed-in' }));
+  assert.match(superseded, /之后又同步过账号/);
+  assert.doesNotMatch(superseded, /再试一次/);
+  // A sign-in waiting for it says why sync has not started.
+  assert.match(
+    render({ ...signed, setup: 'clearing', clearPending: pending().clearPending }),
+    /同步要等清除完成，或你选择保留剩下的项目之后才开始/,
+  );
+  assert.doesNotMatch(render(base), /清除没有完成/);
+  // The buttons ask first, then send the confirmed request.
+  const h = uiHarness(await uiBundle('tests/helpers/account-settings-entry.ts'));
+  const requests: unknown[] = [];
+  const tree = h.render('AccountSettings', {
+    view: pending(),
+    action: async (name: string, body?: unknown) => {
+      requests.push(JSON.parse(JSON.stringify({ name, body: body ?? {} })));
+      return {};
+    },
+    busy: false,
+    state,
+    api: noCall,
+    reload: noCall,
+    notify: noop,
+    onOpenAccounts: noop,
+  });
+  const answer = async (yes: boolean) => {
+    await nextTurn();
+    const question = h.exports.confirmationStore.snapshot();
+    h.exports.confirmationStore.resolve(question.id, yes);
+    await nextTurn();
+    return JSON.parse(JSON.stringify(question.options));
+  };
+  // The notice's buttons call these (its markup is checked above).
+  const notice = findNode(tree, (node) => typeof node.props?.onRetry === 'function')!;
+  notice.props.onRetry();
+  const retry = await answer(true);
+  assert.match(retry.summary, /只删除这次清除开始时记下的项目/);
+  notice.props.onKeep();
+  await answer(true);
+  assert.deepEqual(requests, [
+    { name: 'clear-retry', body: { confirmed: true } },
+    { name: 'clear-dismiss', body: { confirmed: true } },
+  ]);
+  h.unmount();
 });

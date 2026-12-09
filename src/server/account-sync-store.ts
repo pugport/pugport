@@ -18,8 +18,21 @@ import { projectSyncIdentity } from './account-sync-project.ts';
 import { mapApiRouting } from '../shared/account-sync-routing.ts';
 import { messageProvenanceHash, encryptRecord, decryptRecord, type EncryptedBody } from './account-sync-crypto.ts';
 
-/** An interrupted "also clear this computer's account data": the account and the backups still to delete. */
-export type AccountClearing = { account: string; backups: string[]; startedAt: string };
+/** What a sign-out that clears this computer's account data deletes, as it stood when the account was forgotten. */
+export type AccountClearTargets = { chats: string[]; apiCards: string[]; nodes: string[] };
+/** An unfinished "also clear this computer's account data": the account, and the backups and items still to delete. */
+export type AccountClearing = {
+  account: string;
+  backups: string[];
+  startedAt: string;
+  /** Exactly these go, also on a retry: nothing created here later (a new chat, a new key) is touched. */
+  targets?: AccountClearTargets;
+  /** Attempts that did not finish, and the steps that failed in the last one. */
+  attempts?: number;
+  failed?: string[];
+  /** Retries stopped: too many attempts, or this computer synced an account again before the clearing finished. */
+  stopped?: 'retries' | 'signed-in';
+};
 export type LocalChange = SyncPayload & { kind: string; id: string; generation: number; changedAt: number };
 export type SyncBase = SyncPayload & { seq: number; deviceId: string };
 type PendingRow = Omit<LocalChange, 'value' | 'deleted'> & { value: string; deleted: number };
@@ -140,6 +153,16 @@ export class SyncStore {
       .all() as { kind: string; n: number }[])
       if (fields[row.kind]) counts[fields[row.kind]] = row.n;
     return counts;
+  }
+  /** How many records of one kind a sync would upload from here. */
+  syncedCount(kind: string): number {
+    return (
+      this.db
+        .prepare(`SELECT COUNT(*) AS n FROM workspace_records r WHERE ${eligible('r')} AND r.kind=?`)
+        .get(kind) as {
+        n: number;
+      }
+    ).n;
   }
   /** Any record the first union would upload. Settings are left out: on a first pull the cloud's fields win. */
   hasLocalRecords() {
@@ -456,7 +479,7 @@ export class SyncStore {
    * transaction it records what is still to delete (the `account-clear` marker, with the pre-sync backups whose rows
    * this removes), so a quit before the rest finishes is resumed at the next launch, before any sign-in.
    */
-  forgetAccount(account: string) {
+  forgetAccount(account: string, targets?: AccountClearTargets) {
     this.dispose();
     const tables = this.exists();
     if (tables) this.migrate();
@@ -479,7 +502,12 @@ export class SyncStore {
           "DELETE FROM workspace_records WHERE kind='account-sync-files' AND id='manifest' AND json_extract(value,'$.account')=?",
         )
         .run(account);
-      const marker: AccountClearing = { account, backups, startedAt: new Date().toISOString() };
+      const marker: AccountClearing = {
+        account,
+        backups,
+        startedAt: new Date().toISOString(),
+        ...(targets ? { targets } : {}),
+      };
       this.workspace.save('account-clear', 'pending', '', marker);
     });
   }
@@ -489,6 +517,27 @@ export class SyncStore {
   }
   finishClearing() {
     this.workspace.deleteRecord('account-clear', 'pending');
+  }
+  /**
+   * Chats and messages changed after sync stopped here (a sign-out sets disabled_at): the outbox no longer records
+   * them, so a clearing that began from an earlier check would lose them unseen. The next sign-in uploads them.
+   */
+  changedSinceStop(): number {
+    if (!this.exists()) return 0;
+    const state = this.db.prepare('SELECT enabled,disabled_at FROM sync_state WHERE id=1').get() as
+      { enabled: number; disabled_at: string | null } | undefined;
+    if (!state || state.enabled || !state.disabled_at) return 0;
+    return (
+      this.db
+        .prepare(
+          `SELECT COUNT(*) AS n FROM workspace_records r WHERE ${eligible('r')} AND r.kind IN ('conversation','message','human-message') AND r.updated_at>=?`,
+        )
+        .get(state.disabled_at) as { n: number }
+    ).n;
+  }
+  /** Keeps the record of a clearing that did not finish, with how it went, for a retry and the notice in Settings. */
+  updateClearing(marker: AccountClearing) {
+    this.workspace.save('account-clear', 'pending', '', marker);
   }
   /**
    * Changes to what clearing deletes (chats, API cards, server nodes) that the cloud does not have yet: queued while

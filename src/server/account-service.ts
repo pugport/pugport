@@ -5,7 +5,10 @@ import { hostname } from 'node:os';
 import { configuredSync, readSyncConfig, type SyncConfig, type SyncValue } from '../shared/account-sync.ts';
 import type {
   AccountBackendMessage,
+  AccountClearPending,
   AccountClearPreview,
+  AccountCloudCheck,
+  AccountCloudKind,
   AccountCounts,
   AccountMainMessage,
   AccountSession,
@@ -15,7 +18,7 @@ import { readLocalSealKey } from './account-sync-crypto.ts';
 import { PostgrestSyncRemote, type ServerStatusRow, type SyncRemote } from './account-sync-remote.ts';
 import { APP_VERSION } from '../shared/identity.ts';
 import { secretsDirectory } from './api-providers.ts';
-import { SyncStore } from './account-sync-store.ts';
+import { SyncStore, type AccountClearTargets } from './account-sync-store.ts';
 import { SyncEngine, type SyncProblems } from './account-sync.ts';
 import type { WorkspaceStore } from './workspace-store.ts';
 import type { NativeAccountView } from '../shared/accounts.ts';
@@ -54,6 +57,16 @@ const countKind: Record<string, keyof AccountCounts> = {
   project: 'projects',
   memory: 'memories',
 };
+/** The cloud's record kind for each thing the online check before clearing compares. */
+const cloudKinds: Record<AccountCloudKind, string> = {
+  chats: 'conversation',
+  messages: 'message',
+  folders: 'conversation-folder',
+  projects: 'project',
+  memories: 'memory',
+  apiCards: 'api-provider',
+  nodes: 'server-node',
+};
 function errorCode(error: unknown) {
   return error instanceof Error && /^[A-Z][A-Z0-9_]+$/.test(error.message) ? error.message : 'SYNC_FAILED';
 }
@@ -73,11 +86,22 @@ export type AccountServiceOptions = {
   secretsDirectory?: string;
   /** Throws while a task runs: clearing this computer's account data waits for them. */
   assertIdle?: () => void;
-  /** Removes this account's chats here; `left` counts those that stay (removed project, own worktree, busy). */
-  clearChats?: () => Promise<{ deleted: number; left: number }>;
+  /**
+   * Removes this account's chats here, or with ids only those; `left` counts those that stay (removed project, own
+   * worktree, busy).
+   */
+  clearChats?: (ids?: readonly string[]) => Promise<{ deleted: number; left: number }>;
+  /** The chats clearing would take, recorded when the account is forgotten so a retry takes only those. */
+  chatIds?: () => string[];
   /** Removes the access key folders of server nodes this computer no longer has. */
   pruneAccessFiles?: () => Promise<void>;
 };
+/** Attempts at finishing a sign-out that clears this computer's account data, one per start, before asking. */
+export const maxClearAttempts = 5;
+/** How long clearing waits for the API card and device files to be set up at launch before it counts as a failure. */
+const filesWaitMs = 30000;
+/** How long the online check before clearing may take. */
+const cloudCheckMs = 15000;
 /** How long a computer without the old key waits before checking whether the cloud was upgraded. */
 const upgradeCheckMs = 60000;
 /** server_status: at most one write a minute per server; an unchanged state only refreshes checked_at this often. */
@@ -114,7 +138,16 @@ export class AccountService {
   private cloudDeleted = false;
   private deviceId?: string;
   private statusWrites = new Map<string, StatusWrite>();
+  /** Settles once the API card and device files are set up (setSyncFiles): clearing waits for it at launch. */
+  private filesReady: Promise<void>;
+  private settleFiles?: () => void;
   constructor(private readonly options: AccountServiceOptions) {
+    this.filesReady =
+      options.files || !options.desktop
+        ? Promise.resolve()
+        : new Promise<void>((resolve) => {
+            this.settleFiles = resolve;
+          });
     this.config = options.config ?? readSyncConfig();
     this.local = new SyncStore(options.workspace, options.directory);
     if (options.desktop) {
@@ -131,7 +164,27 @@ export class AccountService {
     };
   }
   view(): AccountView {
-    return structuredClone(this.state);
+    const view = structuredClone(this.state);
+    const pending = this.clearPending();
+    if (pending) view.clearPending = pending;
+    return view;
+  }
+  /** A clearing that has not finished yet, for the notice in Settings. */
+  private clearPending(): AccountClearPending | undefined {
+    if (!this.state.configured) return undefined;
+    const marker = this.local.clearing();
+    if (!marker || this.clearRun || (!marker.attempts && !marker.stopped)) return undefined;
+    return {
+      attempts: marker.attempts ?? 0,
+      failed: marker.failed ?? [],
+      ...(marker.stopped ? { stopped: marker.stopped } : {}),
+      left: {
+        chats: marker.targets?.chats.length ?? 0,
+        apiCards: marker.targets?.apiCards.length ?? 0,
+        nodes: marker.targets?.nodes.length ?? 0,
+        backups: marker.backups.length,
+      },
+    };
   }
   problemReportSession() {
     return (
@@ -151,6 +204,21 @@ export class AccountService {
   }
   setSyncFiles(files: NonNullable<AccountServiceOptions['files']>) {
     this.options.files = files;
+    this.settleFiles?.();
+    this.settleFiles = undefined;
+  }
+  /** Waits for setSyncFiles, at most filesWaitMs; false if the files are still not there. */
+  private async syncFilesReady(): Promise<boolean> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([
+      this.filesReady,
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, filesWaitMs);
+        timer.unref?.();
+      }),
+    ]);
+    clearTimeout(timer);
+    return !!this.options.files || !this.options.desktop;
   }
   assertSession(sessionId: unknown) {
     if (!this.session || typeof sessionId !== 'string' || sessionId !== this.state.sessionId)
@@ -170,20 +238,66 @@ export class AccountService {
   }
   /**
    * What clearing would lose for good, shown before the owner confirms: changes the cloud does not have yet, files on
-   * chats (attachment and generated image bytes never sync) and imported history (never syncs).
+   * chats (attachment and generated image bytes never sync), imported history (never syncs), and whether the cloud was
+   * confirmed online to hold what is on this computer.
    */
-  clearPreview(): AccountClearPreview {
+  async clearPreview(): Promise<AccountClearPreview> {
     this.clearable();
     const count = (sql: string) => (this.options.workspace.db.prepare(sql).get() as { n: number }).n;
     const synced = `FROM workspace_records m JOIN workspace_records c ON c.kind='conversation' AND c.id=m.owner
       WHERE m.kind='message' AND COALESCE(json_extract(c.value,'$.incognito'),0)=0`;
-    return {
+    const preview = {
       unuploaded: this.local.unuploaded(),
       files: count(
         `SELECT COALESCE(SUM(COALESCE(json_array_length(json_extract(m.value,'$.attachments')),0) + COALESCE(json_array_length(json_extract(m.value,'$.generatedImages')),0)),0) AS n ${synced}`,
       ),
       imported: count(`SELECT COUNT(*) AS n ${synced} AND json_extract(m.value,'$.importedFrom') IS NOT NULL`),
     };
+    return { ...preview, cloud: await this.cloudCheck() };
+  }
+  /**
+   * Online, before clearing: an empty outbox does not show that the cloud has a copy (another computer may have
+   * deleted the cloud, or rows may never have arrived). Confirmed only when the cloud answers, its sync generation is
+   * the one this computer synced with, and it holds at least as many of each kind as this computer.
+   */
+  private async cloudCheck(): Promise<AccountCloudCheck> {
+    const userId = this.clearable();
+    const remote = this.remote;
+    if (!remote) return { confirmed: false, reason: 'offline' };
+    const known = this.options.workspace.get<{ generation: string }>('account-sync-cloud', userId)?.generation;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(Error('TIMEOUT')), cloudCheckMs);
+      timer.unref?.();
+    });
+    try {
+      const cloud = await Promise.race([remote.account(), late]);
+      if (!known || cloud.generation !== known) return { confirmed: false, reason: 'reset' };
+      const local = { ...this.local.counts(), messages: this.local.syncedCount('message') };
+      // Every card this computer syncs, keyless ones too: the cloud's count includes them, so leaving them out could
+      // hide a missing card that carries a key. Cards or nodes that cannot be read are not confirmed: a read error
+      // reaches the catch below as 'error', never a count of zero.
+      if (this.options.desktop && !this.options.files) throw Error('FILES_NOT_READY');
+      const items = await this.options.files?.syncedCounts();
+      const here: Partial<Record<AccountCloudKind, number>> = { ...local, ...items };
+      const missing: Partial<Record<AccountCloudKind, number>> = {};
+      await Promise.race([
+        Promise.all(
+          (Object.keys(cloudKinds) as AccountCloudKind[]).map(async (field) => {
+            const mine = here[field] ?? 0;
+            if (!mine) return;
+            const there = await remote.count(cloudKinds[field]);
+            if (there < mine) missing[field] = mine - there;
+          }),
+        ),
+        late,
+      ]);
+      return Object.keys(missing).length ? { confirmed: false, reason: 'behind', missing } : { confirmed: true };
+    } catch (error) {
+      return { confirmed: false, reason: ['OFFLINE', 'TIMEOUT'].includes(errorCode(error)) ? 'offline' : 'error' };
+    } finally {
+      clearTimeout(timer);
+    }
   }
   private clearable(): string {
     if (!this.state.configured) throw Error('NOT_CONFIGURED');
@@ -195,33 +309,55 @@ export class AccountService {
   /**
    * Sign-out. With clearLocalData (an explicit tick and a confirmation in Settings), this account's data also leaves
    * this computer, and nothing else. First, in one transaction, the computer forgets the account (sync baseline,
-   * queue, mirrors, manifest) and records what is still to delete; if that fails, nothing is deleted. Only then go:
+   * queue, mirrors, manifest) and records exactly what is still to delete; if that fails, nothing is deleted. Only
+   * then go:
    * - API cards that carry a key, with the key, and server nodes with their tokens, access keys and key folders;
    * - the backups taken before the account's first sync here;
    * - its chats and their copies (incognito chats never sync and stay).
    * A later sign-in therefore starts afresh and uploads no deletion. Changes the cloud does not have yet are refused
-   * unless the owner accepted losing that many. Nothing here needs the network.
+   * unless the owner accepted losing that many, and so is clearing when the cloud could not be confirmed online to
+   * hold this computer's data, unless the owner accepted that. A step that fails is tried again at the next start.
    */
-  async signOut(options: { clearLocalData?: boolean; acceptUnuploaded?: number } = {}) {
+  async signOut(options: { clearLocalData?: boolean; acceptUnuploaded?: number; acceptUnconfirmed?: boolean } = {}) {
     if (!options.clearLocalData) return this.action('sign-out');
+    this.clearable();
+    const idle = () => {
+      try {
+        this.options.assertIdle?.();
+      } catch {
+        throw Error('TASKS_RUNNING');
+      }
+    };
+    if (this.local.unuploaded() > (options.acceptUnuploaded ?? 0)) throw Error('UNUPLOADED_CHANGES');
+    idle();
+    const epoch = this.epoch;
+    const check = await this.cloudCheck();
+    if (epoch !== this.epoch) throw Error('ACCOUNT_SESSION_CHANGED');
+    if (!check.confirmed && !options.acceptUnconfirmed) throw Error('CLOUD_NOT_CONFIRMED');
+    // The check went online: what it saw may have changed meanwhile.
     const userId = this.clearable();
-    const unuploaded = this.local.unuploaded();
-    if (unuploaded > (options.acceptUnuploaded ?? 0)) throw Error('UNUPLOADED_CHANGES');
-    try {
-      this.options.assertIdle?.();
-    } catch {
-      throw Error('TASKS_RUNNING');
-    }
+    if (this.local.unuploaded() > (options.acceptUnuploaded ?? 0)) throw Error('UNUPLOADED_CHANGES');
+    idle();
     this.clear();
     this.send({ type: 'account-action', action: 'sign-out' });
     const drained = this.draining;
     const work = (async () => {
       await drained;
+      let targets: AccountClearTargets;
       try {
-        this.local.forgetAccount(userId);
-      } catch {
+        if (!(await this.syncFilesReady())) throw Error('FILES_NOT_READY');
+        const items = (await this.options.files?.accountTargets()) ?? { apiCards: [], nodes: [] };
+        targets = { chats: this.options.chatIds?.() ?? [], ...items };
+        // Last check, with nothing awaited before the account is forgotten: a change made after the checks above is not
+        // lost without the owner having accepted it. Since the sign-out the outbox no longer records chats and
+        // messages, so those changed since then count too.
+        if (this.local.unuploaded() > (options.acceptUnuploaded ?? 0) || this.local.changedSinceStop() > 0)
+          throw Error('UNUPLOADED_CHANGES');
+        this.local.forgetAccount(userId, targets);
+      } catch (error) {
         // Nothing was deleted: the sync state is as it was, so signing in again simply resumes.
-        this.state.cleared = { chats: 0, chatsLeft: 0, apiCards: 0, nodes: 0, backups: 0, failed: ['sync'] };
+        const step = errorCode(error) === 'UNUPLOADED_CHANGES' ? 'changes' : 'sync';
+        this.state.cleared = { chats: 0, chatsLeft: 0, apiCards: 0, nodes: 0, backups: 0, failed: [step] };
         this.changed();
         return this.view();
       }
@@ -235,26 +371,131 @@ export class AccountService {
     return work;
   }
   /**
-   * A clearing that a quit interrupted after the account was forgotten: finish it at launch, before any sign-in can
-   * prepare sync, so nothing here is deleted while a new sync baseline exists.
+   * A clearing that did not finish (a quit, or a step that failed): tried again at each launch, before any sign-in can
+   * prepare sync, so nothing here is deleted while a new sync baseline exists. It waits for the API card and device
+   * files to be set up first.
    */
   resumeClearing(): Promise<void> {
-    if (!this.resuming && !this.session && this.local.clearing()) {
-      const before = this.draining;
-      this.resuming = before
-        .then(() => this.finishClearing())
-        .then(
-          () => undefined,
-          () => undefined,
-        );
-      this.draining = this.resuming;
+    if (!this.resuming && !this.session) {
+      const marker = this.local.clearing();
+      if (marker && !marker.stopped) {
+        const before = this.draining;
+        this.resuming = before
+          .then(() => this.resumeOnce())
+          .then(
+            () => undefined,
+            () => undefined,
+          );
+        this.draining = this.resuming;
+      }
     }
     return this.resuming ?? Promise.resolve();
   }
   private resuming?: Promise<void>;
-  private async finishClearing() {
+  private async resumeOnce() {
     const marker = this.local.clearing();
+    if (!marker || marker.stopped) return;
+    // An account synced here again before the clearing finished (an older version let a sign-in go on): what is left
+    // may now be that account's own data, so nothing more is deleted. Settings says what stayed.
+    if (this.local.state()) {
+      this.local.updateClearing({ ...marker, stopped: 'signed-in' });
+      this.changed();
+      return;
+    }
+    // Each attempt is counted before it deletes anything, so one that ended the app counts too.
+    if ((marker.attempts ?? 0) >= maxClearAttempts) {
+      this.local.updateClearing({ ...marker, stopped: 'retries' });
+      this.changed();
+      return;
+    }
+    await this.finishClearing();
+  }
+  /** The owner's "try again" on the notice: one more attempt now, also after retries stopped. */
+  async retryClearing() {
+    const current = () => {
+      const marker = this.local.clearing();
+      if (marker && (marker.stopped === 'signed-in' || this.local.state())) throw Error('CLEAR_SUPERSEDED');
+      return marker;
+    };
+    if (!current()) return this.view();
+    try {
+      this.options.assertIdle?.();
+    } catch {
+      throw Error('TASKS_RUNNING');
+    }
+    if (this.resuming) await this.resuming;
+    while (this.clearRun) await this.clearRun.catch(() => undefined);
+    // Read again after waiting: an attempt that just finished removed the record, and must not get it back.
+    const marker = current();
     if (!marker) return this.view();
+    this.local.updateClearing({ ...marker, stopped: undefined, attempts: 0 });
+    this.resuming = undefined;
+    const work = this.draining.then(() => this.finishClearing());
+    this.draining = work.then(
+      () => undefined,
+      () => undefined,
+    );
+    await work;
+    return this.view();
+  }
+  /**
+   * The owner's "keep what is left": the record goes, the items stay on this computer as its own. Refused while an
+   * attempt is deleting, so it never keeps going (or brings the record back) after the owner chose to keep.
+   */
+  dismissClearing() {
+    if (this.clearRun) throw Error('CLEAR_RUNNING');
+    if (!this.local.clearing()) return this.view();
+    this.local.finishClearing();
+    this.changed();
+    if (this.session && this.state.setup === 'clearing') void this.prepare(this.epoch);
+    return this.view();
+  }
+  /** The attempt at finishing a clearing that is deleting now, if any. */
+  private clearRun?: Promise<boolean>;
+  private async finishClearing(): Promise<AccountView> {
+    const run = this.attemptClearing();
+    this.clearRun = run;
+    let finished = false;
+    try {
+      finished = await run;
+    } finally {
+      if (this.clearRun === run) this.clearRun = undefined;
+    }
+    this.changed();
+    // A sign-in that waited for this clearing goes on once it has finished.
+    if (finished && this.session && this.state.setup === 'clearing') void this.prepare(this.epoch);
+    return this.view();
+  }
+  /** One attempt; true when nothing is left to delete. */
+  private async attemptClearing(): Promise<boolean> {
+    const found = this.local.clearing();
+    if (!found) return true;
+    // The card and device files may still be set up at launch: removing nothing because they are not there yet would
+    // leave this account's keys for the next account.
+    const files = await this.syncFilesReady();
+    // A record from a version that did not list what goes (0.1.6) is listed now, before anything is deleted, so this
+    // and every later attempt take only what is here now, never a chat or key made later. If that cannot be read,
+    // nothing is deleted this time.
+    let targets = found.targets;
+    if (!targets)
+      try {
+        if (!files) throw Error('FILES_NOT_READY');
+        const items = (await this.options.files?.accountTargets()) ?? { apiCards: [], nodes: [] };
+        targets = { chats: this.options.chatIds?.() ?? [], ...items };
+      } catch {
+        const attempts = (found.attempts ?? 0) + 1;
+        this.local.updateClearing({
+          ...found,
+          attempts,
+          failed: ['keys'],
+          ...(attempts >= maxClearAttempts ? { stopped: 'retries' as const } : {}),
+        });
+        this.state.cleared = { chats: 0, chatsLeft: 0, apiCards: 0, nodes: 0, backups: 0, failed: ['keys'] };
+        return false;
+      }
+    // Counted before anything is deleted, so an attempt that ends the app counts towards the limit too.
+    const marker = { ...found, targets, attempts: (found.attempts ?? 0) + 1 };
+    this.local.updateClearing(marker);
     const failed: string[] = [];
     const step = async <T>(name: string, run: () => Promise<T> | T, fallback: T): Promise<T> => {
       try {
@@ -265,26 +506,38 @@ export class AccountService {
       }
     };
     const none = { apiCards: 0, nodes: 0 };
-    const items = await step('keys', async () => (await this.options.files?.removeAccountItems()) ?? none, none);
+    const items = await step(
+      'keys',
+      async () => {
+        if (!files) throw Error('FILES_NOT_READY');
+        return (await this.options.files?.removeAccountItems(targets)) ?? none;
+      },
+      none,
+    );
     await step('keys', async () => await this.options.pruneAccessFiles?.(), undefined);
     let backups = 0;
+    const backupsLeft: string[] = [];
     for (const path of marker.backups)
       await step(
         'backups',
         async () => {
-          await unlink(path).catch((error: NodeJS.ErrnoException) => {
-            if (error.code !== 'ENOENT') throw error;
-          });
+          try {
+            await unlink(path).catch((error: NodeJS.ErrnoException) => {
+              if (error.code !== 'ENOENT') throw error;
+            });
+          } catch (error) {
+            backupsLeft.push(path);
+            throw error;
+          }
           backups++;
         },
         undefined,
       );
-    const chats = await step('chats', async () => (await this.options.clearChats?.()) ?? { deleted: 0, left: 0 }, {
-      deleted: 0,
-      left: 0,
-    });
-    // One attempt: what failed stays on this computer and merges back on the next sign-in, which uploads no deletion.
-    this.local.finishClearing();
+    const chats = await step(
+      'chats',
+      async () => (await this.options.clearChats?.(targets.chats)) ?? { deleted: 0, left: 0 },
+      { deleted: 0, left: 0 },
+    );
     this.state.cleared = {
       chats: chats.deleted,
       chatsLeft: chats.left,
@@ -293,8 +546,25 @@ export class AccountService {
       backups,
       failed: [...new Set(failed)],
     };
-    this.changed();
-    return this.view();
+    if (!failed.length) {
+      this.local.finishClearing();
+      return true;
+    }
+    // Tried again at the next start, only on what is left, until it finishes or the attempts run out.
+    const left = await this.options.files?.accountTargets().catch(() => undefined);
+    const present = new Set(this.options.chatIds?.() ?? []);
+    this.local.updateClearing({
+      ...marker,
+      backups: backupsLeft,
+      failed: [...new Set(failed)],
+      targets: {
+        chats: targets.chats.filter((id) => present.has(id)),
+        apiCards: left ? targets.apiCards.filter((id) => left.apiCards.includes(id)) : targets.apiCards,
+        nodes: left ? targets.nodes.filter((id) => left.nodes.includes(id)) : targets.nodes,
+      },
+      ...(marker.attempts >= maxClearAttempts ? { stopped: 'retries' as const } : {}),
+    });
+    return false;
   }
   private assertCurrent(epoch: number) {
     if (epoch !== this.epoch || !this.session) throw Error('SIGNED_OUT');
@@ -447,6 +717,15 @@ export class AccountService {
   }
   private async prepareSession(epoch: number) {
     try {
+      // Clearing the last account's data from this computer has not finished: no sync until it has, or until the owner
+      // keeps what is left, so it neither deletes this account's data nor uploads the last one's. One stopped because
+      // an account already synced here deletes nothing more, so it does not hold that account's sync.
+      const clearing = this.local.clearing();
+      if (clearing && clearing.stopped !== 'signed-in') {
+        this.state.setup = 'clearing';
+        this.changed();
+        return;
+      }
       const userId = this.session!.userId;
       if (this.options.workspace.get('account-cloud-delete', userId)) {
         this.deleting = true;

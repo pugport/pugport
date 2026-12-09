@@ -93,7 +93,9 @@ test('stale confirmations cannot act on another signed-in session', async () => 
     accountRoutes(app, service);
     assert.deepEqual(
       [...routes.keys()],
-      ['sign-in', 'cancel', 'sign-out', 'clear-preview', 'merge', 'delete-cloud'].map((path) => `/api/account/${path}`),
+      ['sign-in', 'cancel', 'sign-out', 'clear-retry', 'clear-dismiss', 'clear-preview', 'merge', 'delete-cloud'].map(
+        (path) => `/api/account/${path}`,
+      ),
     );
     for (const path of ['merge', 'delete-cloud', 'clear-preview']) {
       let status = 0;

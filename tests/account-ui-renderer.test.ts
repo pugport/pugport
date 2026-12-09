@@ -41,7 +41,7 @@ const f=window.fixture={view:base,calls:[],errors:[],skipped:false,opened:false}
 window.addEventListener('error',e=>f.errors.push(e.message));
 window.addEventListener('unhandledrejection',e=>f.errors.push(String(e.reason)));
 const state={app:{platform:'win32'},targets:[],runtimes:[],settings:{},refreshing:false};
-const action=async(name,body)=>{f.calls.push({name,body});return f.view;};
+const action=async(name,body)=>{f.calls.push({name,body});return name==='clear-preview'?f.preview:f.view;};
 const root=createRoot(document.getElementById('root'));
 window.show=(patch={})=>{f.view={...base,...patch};flushSync(()=>root.render(<><ConfirmDialogHost/><SettingsShell category="account" onCategory={()=>{}} accountConfigured={f.view.configured}><AccountSettings view={f.view} action={action} busy={false} state={state} api={async()=>({})} reload={async()=>{}} notify={()=>{}} onOpenAccounts={()=>{f.opened=true}}/></SettingsShell><AccountWelcome view={f.view} dismissed={f.skipped} onSkip={()=>{f.skipped=true;window.show(f.view)}} onOpen={()=>{f.opened=true}}/><AccountSyncPill view={f.view} onOpen={()=>{f.opened=true}}/></>));};
 void startInterfaceLanguage().then(()=>{window.show();f.ready=true});`,
@@ -80,6 +80,14 @@ app.whenReady().then(async()=>{
  await ev('show({auth:'+JSON.stringify(signed)+',setup:"ready",sync:"idle",error:"UPGRADE_FAILED"})');await wait('document.body.textContent.includes("The cloud upgrade did not finish. It retries automatically.")');
  await ev('show({auth:'+JSON.stringify(signed)+',setup:"merge",merge:{local:{chats:1,folders:2,projects:3,memories:4},cloud:{chats:5,folders:6,projects:7,memories:8},accountChange:true}})');
  await wait('document.body.textContent.includes("backup")');assert.equal(await ev('document.querySelector(".account-sync-pill.wait")?.textContent'),'Merge pending');assert.equal(await ev('document.querySelector("[data-settings-item=account-merge]")?.tabIndex'),-1);assert.equal(await ev('!!document.querySelector("[data-settings-item=account-merge] [data-settings-focus]")'),false);await click('[data-account-merge]');await wait('!!document.querySelector("dialog[open]")');assert.equal(await ev('fixture.calls.some(x=>x.name==="merge")'),false);await click('dialog .button.danger');assert.equal(await ev('fixture.calls.at(-1).body.allowAccountChange'),true);
+ // Clearing although the cloud could not be confirmed: the dialog that loses data opens on Cancel, so Enter cancels.
+ await ev('fixture.preview={unuploaded:0,files:0,imported:0,cloud:{confirmed:false,reason:"offline"}};show({auth:'+JSON.stringify(signed)+',setup:"ready",sync:"idle"})');
+ await wait('!!document.querySelector("[data-account-clear-local]")');await click('[data-account-clear-local]');await click('[data-account-action="sign-out"]');
+ await wait('!!document.querySelector("dialog[open]")');await click('dialog .button.danger');
+ await wait('document.querySelector("dialog[open]")?.textContent.includes("Could not confirm the cloud has this computer")');
+ assert.equal(await ev('document.activeElement.textContent'),'Cancel');assert.equal(await ev('document.activeElement.closest("dialog")?.open'),true);
+ await ev('document.activeElement.click()');await wait('!document.querySelector("dialog[open]")');
+ assert.equal(await ev('fixture.calls.some(x=>x.name==="sign-out")'),false);
  await ev('show({auth:'+JSON.stringify(signed)+',setup:"ready",sync:"offline",deviceName:"Test PC",devices:[{id:"other",name:"Other PC",platform:"linux",last_seen_at:"2026-10-29T12:00:00Z",cli_providers:["codex"]}],missingProviders:["codex","grok","gemini","agy"]})');
  await wait('document.body.textContent.includes("Sign in to Codex")');assert.equal(await ev('document.body.textContent.includes("Gemini")||document.body.textContent.includes("agy")'),false);await click('.account-sync-pill');assert.equal(await ev('fixture.opened'),true);
  for(const theme of ['light','dark']){await ev('document.documentElement.dataset.theme='+JSON.stringify(theme));await new Promise(r=>setTimeout(r,100));await fs.writeFile(path.join(process.argv[2],theme+'.png'),(await win.webContents.capturePage()).toPNG());}

@@ -115,7 +115,8 @@ in-memory secrets; Electron removes the stored refresh token and uses local-scop
 
 **Also clear this account's data on this computer** is a privacy option on sign-out, off by default: an explicit tick
 in Settings → Account, then a confirmation that lists what goes. It needs the current sign-in's id and
-`confirmed: true`, is refused while a task runs or when this computer never synced the account, and needs no network.
+`confirmed: true`, and is refused while a task runs or when this computer never synced the account. Only the check
+below goes online; the clearing itself needs no network.
 
 Before the confirmation, `clear-preview` counts what would be lost for good: changes to chats, API cards or server
 nodes still in the outbox (made offline, refused as too large, waiting while the cloud is full), attachment and
@@ -123,21 +124,40 @@ generated image files (bytes never sync) and imported history (never syncs). The
 unuploaded change needs a second confirmation ("clear anyway, N not uploaded will be lost"), and the server refuses
 (`UNUPLOADED_CHANGES`) unless `acceptUnuploaded` covers the current count.
 
+An empty outbox does not show that the cloud has a copy, so the preview (and the sign-out again) also checks online:
+the cloud must answer, its sync generation must be the one this computer synced with (`account-sync-cloud`), and it
+must hold at least as many chats, messages, folders, projects, memories, API cards and server nodes as this computer.
+API cards are counted with keyless ones, as the cloud counts them; cards or nodes that cannot be read here are not
+confirmed. If that cannot be confirmed (offline, an unusable answer, a cloud deleted or started over elsewhere, or a
+cloud that holds fewer), the owner is told why and what would be lost, and chooses to clear anyway or cancel; the server refuses
+(`CLOUD_NOT_CONFIRMED`) unless `acceptUnconfirmed` is set.
+
 The order is what keeps the cloud safe:
 
 1. In one transaction, the computer forgets the account (`sync_state`, base, outbox, aliases, retained rows, mirrors,
    the files manifest and the cloud generation record) and writes an `account-clear` marker listing the pre-sync
-   backups. If this fails, nothing is deleted and the next sign-in simply resumes.
+   backups and exactly what goes: the chat ids, the API cards that carry a key and the enrolled nodes as they are now.
+   Right before, it checks once more for changes the owner has not accepted, including chats and messages changed
+   since the sign-out stopped the outbox; if there are any, or this fails, nothing is deleted and the next sign-in
+   simply resumes.
 2. Then: API cards that carry a key, with the key (keyless cards such as local model servers stay); enrolled server
    nodes from `devices.json` with their tokens and access keys, their `server-access/` key folders, and Slack or GitHub
    hosting that pointed at them (personal pairs and `remote-servers.json` stay); the backups; the account's chats and
    their copies through the recycle-bin purge (incognito chats never sync and stay; chats in a removed project, with
    their own worktree, or busy stay and are counted).
-3. The marker goes. A quit before that is finished at the next launch, before any sign-in can prepare sync.
+3. The marker goes once every step has succeeded. A quit, or a step that failed, is tried again at each launch, up
+   to five attempts, and only on what the marker still lists: a chat started or a key added here since stays. Each
+   attempt is counted before it deletes anything, so one that ends the app counts too. A marker written by 0.1.6
+   lists no items: the first attempt lists them before deleting, and deletes nothing if it cannot read them. A
+   retry waits for the API card and device files to be set up at launch, so it never runs without them. Settings →
+   Account shows a notice until it finishes, with "try again" and "keep what is left" (refused while an attempt is
+   deleting). While a clearing is pending, a sign-in does not start sync (`setup: 'clearing'`): it neither deletes
+   the new account's data nor uploads the old one's. If an account synced here before it finished, nothing more is
+   deleted and its sync is not held.
 
 So a later sign-in starts as on a new computer and cannot upload these deletions; the cloud copies are untouched.
 Projects, folders, project memory, personal instructions and remote server names stay. Steps of 2 that fail are
-named on the signed-out page; what they left merges back on the next sign-in. Signing out does not revoke tunnel keys
+named on the signed-out page and in the notice. Signing out does not revoke tunnel keys
 on a server: remove the key there to stop this computer reaching it. A sign-in that expired
 (`SESSION_EXPIRED`, also after a restart) shows "Sync stopped: sign in again" in the main window.
 

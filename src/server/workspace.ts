@@ -1070,8 +1070,17 @@ export class Workspace {
    * its copies leave this computer, as when emptying the recycle bin. `left` counts the chats that stay: in a removed
    * project, with their own worktree, or busy.
    */
-  async clearAccountChats(): Promise<{ deleted: number; left: number }> {
-    const synced = (item: Conversation) => !item.incognito && !item.sideChat;
+  /** The chats a sign-out that clears this computer's account data takes, as they are now. */
+  accountChatIds(): string[] {
+    return this.store
+      .list<Conversation>('conversation', undefined, Number.MAX_SAFE_INTEGER)
+      .filter((item) => !item.incognito && !item.sideChat)
+      .map((item) => item.id);
+  }
+  /** With ids (recorded when the account was forgotten), only those chats: one started here since stays. */
+  async clearAccountChats(ids?: readonly string[]): Promise<{ deleted: number; left: number }> {
+    const chosen = ids && new Set(ids);
+    const synced = (item: Conversation) => !item.incognito && !item.sideChat && (!chosen || chosen.has(item.id));
     const result = await this.conversationPurge.purgeAll(synced);
     const left = this.store
       .list<Conversation>('conversation', undefined, Number.MAX_SAFE_INTEGER)
