@@ -1,6 +1,6 @@
 import type { ChildProcess } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { readFileSync, watch, type FSWatcher, type Stats } from 'node:fs';
+import { lstatSync, readFileSync, watch, type FSWatcher, type Stats } from 'node:fs';
 import { lstat, readFile, readdir, realpath, stat } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { basename, delimiter, dirname, isAbsolute, join, relative, resolve } from 'node:path';
@@ -155,6 +155,17 @@ export async function reusableTypecheck(command: string, cwd: string, environmen
   }
 }
 
+/**
+ * Windows reports a directory as changed when NTFS only brings the copy of its times kept in its parent up to date, which
+ * opening it can trigger: the snapshot's own listing and the compiler's do, on every new checkout. Each entry reports its
+ * own changes (`rename` when added, removed or renamed, `change` when written), and the stamp checks directory times,
+ * so on Windows such a notice is not a content change. A notice without a name (events were lost) still is.
+ */
+const directoryNotice = (event: string, directory: string, file: string | Buffer) =>
+  process.platform === 'win32' &&
+  event === 'change' &&
+  lstatSync(join(directory, file.toString()), { throwIfNoEntry: false })?.isDirectory() === true;
+
 /** Content plus an uninterrupted watch catches dirty, new, deleted, and changed-back files. */
 export async function verificationSnapshot(
   cwd: string,
@@ -176,15 +187,23 @@ export async function verificationSnapshot(
       if (dependencies) roots.add(dependencies);
       if (directory === dirname(directory)) break;
       ancestorPaths.push(join(dirname(directory), 'node_modules'), join(dirname(directory), 'package.json'));
-      const ancestor = watch(dirname(directory), { persistent: false }, (_event, file) => {
-        if (!file || ['node_modules', 'package.json'].includes(file.toString())) changed = true;
+      const parent = dirname(directory);
+      const ancestor = watch(parent, { persistent: false }, (event, file) => {
+        if (!file) changed = true;
+        else if (['node_modules', 'package.json'].includes(file.toString()) && !directoryNotice(event, parent, file))
+          changed = true;
       });
       ancestor.on('error', () => (changed = true));
       watchers.push(ancestor);
     }
     for (const directory of roots) {
-      const watcher = watch(directory, { recursive: true, persistent: false }, (_event, file) => {
-        if (!file || file.toString().replace(/\\/g, '/').split('/')[0] !== '.git') changed = true;
+      const watcher = watch(directory, { recursive: true, persistent: false }, (event, file) => {
+        if (!file) changed = true;
+        else if (
+          file.toString().replace(/\\/g, '/').split('/')[0] !== '.git' &&
+          !directoryNotice(event, directory, file)
+        )
+          changed = true;
       });
       watcher.on('error', () => (changed = true));
       watchers.push(watcher);

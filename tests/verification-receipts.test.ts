@@ -7,7 +7,12 @@ import { dirname, join, resolve, sep } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
-import { VerificationReceipts, type VerificationRequest } from '../src/server/verification-receipts.ts';
+import {
+  reusableTypecheck,
+  VerificationReceipts,
+  verificationSnapshot,
+  type VerificationRequest,
+} from '../src/server/verification-receipts.ts';
 import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 type Result = Awaited<ReturnType<VerificationReceipts['verify']>>;
@@ -118,6 +123,23 @@ test('same snapshot has one in-flight check and one reusable host receipt', asyn
   assert.equal(cached.receipt?.id, results[0].receipt?.id);
   assert.equal(calls, 1);
   assert.ok(cached.receipt?.snapshot);
+});
+
+test('the first snapshot of a new checkout holds until a file in it changes', async (t) => {
+  // On Windows, listing a new checkout makes NTFS report its folders as changed although nothing in them is. Counted
+  // as edits, those notices failed nearly every first snapshot, and a late one also failed the single retry.
+  const { cwd, request } = await fixture(t, async (input) => passed(input.command));
+  const typecheck = await reusableTypecheck(request().command, cwd, 'native');
+  assert.ok(typecheck);
+  const snapshot = await verificationSnapshot(cwd, typecheck);
+  try {
+    assert.ok(snapshot, 'the snapshot saw a change in a checkout nothing wrote to');
+    assert.equal(await snapshot.confirm(), true);
+    await writeFile(join(cwd, 'src', 'main.ts'), 'export const count: number = 2;\n');
+    assert.equal(await snapshot.confirm(), false);
+  } finally {
+    snapshot?.close();
+  }
 });
 
 test('tracked-style edits, untracked inputs, config and environment changes invalidate reuse', async (t) => {
