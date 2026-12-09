@@ -173,7 +173,7 @@ export class AccountService {
   private clearPending(): AccountClearPending | undefined {
     if (!this.state.configured) return undefined;
     const marker = this.local.clearing();
-    if (!marker || (!marker.attempts && !marker.stopped)) return undefined;
+    if (!marker || this.clearRun || (!marker.attempts && !marker.stopped)) return undefined;
     return {
       attempts: marker.attempts ?? 0,
       failed: marker.failed ?? [],
@@ -275,8 +275,10 @@ export class AccountService {
       if (!known || cloud.generation !== known) return { confirmed: false, reason: 'reset' };
       const local = { ...this.local.counts(), messages: this.local.syncedCount('message') };
       // Every card this computer syncs, keyless ones too: the cloud's count includes them, so leaving them out could
-      // hide a missing card that carries a key.
-      const items = await this.options.files?.syncedCounts().catch(() => undefined);
+      // hide a missing card that carries a key. Cards or nodes that cannot be read are not confirmed: a read error
+      // reaches the catch below as 'error', never a count of zero.
+      if (this.options.desktop && !this.options.files) throw Error('FILES_NOT_READY');
+      const items = await this.options.files?.syncedCounts();
       const here: Partial<Record<AccountCloudKind, number>> = { ...local, ...items };
       const missing: Partial<Record<AccountCloudKind, number>> = {};
       await Promise.race([
@@ -346,10 +348,16 @@ export class AccountService {
         if (!(await this.syncFilesReady())) throw Error('FILES_NOT_READY');
         const items = (await this.options.files?.accountTargets()) ?? { apiCards: [], nodes: [] };
         targets = { chats: this.options.chatIds?.() ?? [], ...items };
+        // Last check, with nothing awaited before the account is forgotten: a change made after the checks above is not
+        // lost without the owner having accepted it. Since the sign-out the outbox no longer records chats and
+        // messages, so those changed since then count too.
+        if (this.local.unuploaded() > (options.acceptUnuploaded ?? 0) || this.local.changedSinceStop() > 0)
+          throw Error('UNUPLOADED_CHANGES');
         this.local.forgetAccount(userId, targets);
-      } catch {
+      } catch (error) {
         // Nothing was deleted: the sync state is as it was, so signing in again simply resumes.
-        this.state.cleared = { chats: 0, chatsLeft: 0, apiCards: 0, nodes: 0, backups: 0, failed: ['sync'] };
+        const step = errorCode(error) === 'UNUPLOADED_CHANGES' ? 'changes' : 'sync';
+        this.state.cleared = { chats: 0, chatsLeft: 0, apiCards: 0, nodes: 0, backups: 0, failed: [step] };
         this.changed();
         return this.view();
       }
@@ -394,19 +402,32 @@ export class AccountService {
       this.changed();
       return;
     }
+    // Each attempt is counted before it deletes anything, so one that ended the app counts too.
+    if ((marker.attempts ?? 0) >= maxClearAttempts) {
+      this.local.updateClearing({ ...marker, stopped: 'retries' });
+      this.changed();
+      return;
+    }
     await this.finishClearing();
   }
   /** The owner's "try again" on the notice: one more attempt now, also after retries stopped. */
   async retryClearing() {
-    const marker = this.local.clearing();
-    if (!marker) return this.view();
-    if (marker.stopped === 'signed-in' || this.local.state()) throw Error('CLEAR_SUPERSEDED');
+    const current = () => {
+      const marker = this.local.clearing();
+      if (marker && (marker.stopped === 'signed-in' || this.local.state())) throw Error('CLEAR_SUPERSEDED');
+      return marker;
+    };
+    if (!current()) return this.view();
     try {
       this.options.assertIdle?.();
     } catch {
       throw Error('TASKS_RUNNING');
     }
     if (this.resuming) await this.resuming;
+    while (this.clearRun) await this.clearRun.catch(() => undefined);
+    // Read again after waiting: an attempt that just finished removed the record, and must not get it back.
+    const marker = current();
+    if (!marker) return this.view();
     this.local.updateClearing({ ...marker, stopped: undefined, attempts: 0 });
     this.resuming = undefined;
     const work = this.draining.then(() => this.finishClearing());
@@ -417,18 +438,64 @@ export class AccountService {
     await work;
     return this.view();
   }
-  /** The owner's "keep what is left": the record goes, the items stay on this computer as its own. */
+  /**
+   * The owner's "keep what is left": the record goes, the items stay on this computer as its own. Refused while an
+   * attempt is deleting, so it never keeps going (or brings the record back) after the owner chose to keep.
+   */
   dismissClearing() {
+    if (this.clearRun) throw Error('CLEAR_RUNNING');
     if (!this.local.clearing()) return this.view();
     this.local.finishClearing();
     this.changed();
     if (this.session && this.state.setup === 'clearing') void this.prepare(this.epoch);
     return this.view();
   }
-  private async finishClearing() {
-    const marker = this.local.clearing();
-    if (!marker) return this.view();
-    const targets = marker.targets;
+  /** The attempt at finishing a clearing that is deleting now, if any. */
+  private clearRun?: Promise<boolean>;
+  private async finishClearing(): Promise<AccountView> {
+    const run = this.attemptClearing();
+    this.clearRun = run;
+    let finished = false;
+    try {
+      finished = await run;
+    } finally {
+      if (this.clearRun === run) this.clearRun = undefined;
+    }
+    this.changed();
+    // A sign-in that waited for this clearing goes on once it has finished.
+    if (finished && this.session && this.state.setup === 'clearing') void this.prepare(this.epoch);
+    return this.view();
+  }
+  /** One attempt; true when nothing is left to delete. */
+  private async attemptClearing(): Promise<boolean> {
+    const found = this.local.clearing();
+    if (!found) return true;
+    // The card and device files may still be set up at launch: removing nothing because they are not there yet would
+    // leave this account's keys for the next account.
+    const files = await this.syncFilesReady();
+    // A record from a version that did not list what goes (0.1.6) is listed now, before anything is deleted, so this
+    // and every later attempt take only what is here now, never a chat or key made later. If that cannot be read,
+    // nothing is deleted this time.
+    let targets = found.targets;
+    if (!targets)
+      try {
+        if (!files) throw Error('FILES_NOT_READY');
+        const items = (await this.options.files?.accountTargets()) ?? { apiCards: [], nodes: [] };
+        targets = { chats: this.options.chatIds?.() ?? [], ...items };
+      } catch {
+        const attempts = (found.attempts ?? 0) + 1;
+        this.local.updateClearing({
+          ...found,
+          attempts,
+          failed: ['keys'],
+          ...(attempts >= maxClearAttempts ? { stopped: 'retries' as const } : {}),
+        });
+        this.state.cleared = { chats: 0, chatsLeft: 0, apiCards: 0, nodes: 0, backups: 0, failed: ['keys'] };
+        return false;
+      }
+    // Counted before anything is deleted, so an attempt that ends the app counts towards the limit too.
+    const marker = { ...found, targets, attempts: (found.attempts ?? 0) + 1 };
+    this.local.updateClearing(marker);
     const failed: string[] = [];
     const step = async <T>(name: string, run: () => Promise<T> | T, fallback: T): Promise<T> => {
       try {
@@ -439,9 +506,6 @@ export class AccountService {
       }
     };
     const none = { apiCards: 0, nodes: 0 };
-    // The card and device files may still be set up at launch: removing nothing because they are not there yet would
-    // leave this account's keys for the next account.
-    const files = await this.syncFilesReady();
     const items = await step(
       'keys',
       async () => {
@@ -471,7 +535,7 @@ export class AccountService {
       );
     const chats = await step(
       'chats',
-      async () => (await this.options.clearChats?.(targets?.chats)) ?? { deleted: 0, left: 0 },
+      async () => (await this.options.clearChats?.(targets.chats)) ?? { deleted: 0, left: 0 },
       { deleted: 0, left: 0 },
     );
     this.state.cleared = {
@@ -482,33 +546,25 @@ export class AccountService {
       backups,
       failed: [...new Set(failed)],
     };
-    if (!failed.length) this.local.finishClearing();
-    else {
-      // Tried again at the next start, only on what is left, until it finishes or the attempts run out.
-      const attempts = (marker.attempts ?? 0) + 1;
-      const left = await this.options.files?.accountTargets().catch(() => undefined);
-      const present = new Set(this.options.chatIds?.() ?? []);
-      this.local.updateClearing({
-        ...marker,
-        backups: backupsLeft,
-        attempts,
-        failed: [...new Set(failed)],
-        ...(targets
-          ? {
-              targets: {
-                chats: targets.chats.filter((id) => present.has(id)),
-                apiCards: left ? targets.apiCards.filter((id) => left.apiCards.includes(id)) : targets.apiCards,
-                nodes: left ? targets.nodes.filter((id) => left.nodes.includes(id)) : targets.nodes,
-              },
-            }
-          : {}),
-        ...(attempts >= maxClearAttempts ? { stopped: 'retries' as const } : {}),
-      });
+    if (!failed.length) {
+      this.local.finishClearing();
+      return true;
     }
-    this.changed();
-    // A sign-in that waited for this clearing goes on once it has finished.
-    if (!failed.length && this.session && this.state.setup === 'clearing') void this.prepare(this.epoch);
-    return this.view();
+    // Tried again at the next start, only on what is left, until it finishes or the attempts run out.
+    const left = await this.options.files?.accountTargets().catch(() => undefined);
+    const present = new Set(this.options.chatIds?.() ?? []);
+    this.local.updateClearing({
+      ...marker,
+      backups: backupsLeft,
+      failed: [...new Set(failed)],
+      targets: {
+        chats: targets.chats.filter((id) => present.has(id)),
+        apiCards: left ? targets.apiCards.filter((id) => left.apiCards.includes(id)) : targets.apiCards,
+        nodes: left ? targets.nodes.filter((id) => left.nodes.includes(id)) : targets.nodes,
+      },
+      ...(marker.attempts >= maxClearAttempts ? { stopped: 'retries' as const } : {}),
+    });
+    return false;
   }
   private assertCurrent(epoch: number) {
     if (epoch !== this.epoch || !this.session) throw Error('SIGNED_OUT');

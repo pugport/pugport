@@ -270,6 +270,13 @@ test('Signing out clears this computer only with the tick and a confirmation tha
   assert.deepEqual(cloud.points, ['2 个对话', '1 张 API 卡片']);
   assert.equal(cloud.action, '仍然清除');
   assert.deepEqual(requests, []);
+  // A cloud started over elsewhere: the way to keep this computer's data does not ask a signed-in owner to sign in.
+  preview = { unuploaded: 0, files: 0, imported: 0, cloud: { confirmed: false, reason: 'reset' } };
+  button().props.onClick();
+  await answer(true);
+  const reset = await answer(false);
+  assert.match(reset.summary, /先取消，再重新打开 PugPort：它会询问是否把这台电脑的数据合并到现在的云端/);
+  assert.doesNotMatch(reset.summary, /先登录/);
   preview = { unuploaded: 0, files: 0, imported: 0, cloud: { confirmed: false, reason: 'offline' } };
   button().props.onClick();
   await answer(true);
@@ -297,6 +304,13 @@ test('After clearing, the signed-out page says what left this computer, what sta
     cleared: { chats: 0, chatsLeft: 0, apiCards: 0, nodes: 0, backups: 0, failed: ['sync'] },
   });
   assert.match(notStarted, /清除没有开始/);
+  // Changes arrived while signing out: nothing was deleted, so they are not lost.
+  const changes = render({
+    ...base,
+    cleared: { chats: 0, chatsLeft: 0, apiCards: 0, nodes: 0, backups: 0, failed: ['changes'] },
+  });
+  assert.match(changes, /清除没有开始：退出时又有改动没上传，为了不丢掉它们，什么都没有删除/);
+  assert.doesNotMatch(changes, /同步记录/);
   assert.match(notStarted, /什么都没有删除/);
   assert.doesNotMatch(notStarted, /已从这台电脑清除/);
 });

@@ -518,6 +518,23 @@ export class SyncStore {
   finishClearing() {
     this.workspace.deleteRecord('account-clear', 'pending');
   }
+  /**
+   * Chats and messages changed after sync stopped here (a sign-out sets disabled_at): the outbox no longer records
+   * them, so a clearing that began from an earlier check would lose them unseen. The next sign-in uploads them.
+   */
+  changedSinceStop(): number {
+    if (!this.exists()) return 0;
+    const state = this.db.prepare('SELECT enabled,disabled_at FROM sync_state WHERE id=1').get() as
+      { enabled: number; disabled_at: string | null } | undefined;
+    if (!state || state.enabled || !state.disabled_at) return 0;
+    return (
+      this.db
+        .prepare(
+          `SELECT COUNT(*) AS n FROM workspace_records r WHERE ${eligible('r')} AND r.kind IN ('conversation','message','human-message') AND r.updated_at>=?`,
+        )
+        .get(state.disabled_at) as { n: number }
+    ).n;
+  }
   /** Keeps the record of a clearing that did not finish, with how it went, for a retry and the notice in Settings. */
   updateClearing(marker: AccountClearing) {
     this.workspace.save('account-clear', 'pending', '', marker);

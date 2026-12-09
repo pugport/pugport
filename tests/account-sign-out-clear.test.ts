@@ -81,7 +81,16 @@ function fixture(t: TestContext) {
       remove: async (id) => void keys.delete(id),
     },
   );
-  const state = { busy: false, pruned: 0, syncedWhenChatsWent: undefined as boolean | undefined, failChats: 0 };
+  const state = {
+    busy: false,
+    pruned: 0,
+    syncedWhenChatsWent: undefined as boolean | undefined,
+    failChats: 0,
+    /** Chat removals asked for, and a gate that holds one while it is deleting. */
+    chatCalls: 0,
+    hold: undefined as Promise<void> | undefined,
+    holding: false,
+  };
   const chatIds = () =>
     workspace
       .list<{ id: string; incognito?: boolean }>('conversation', undefined, Number.MAX_SAFE_INTEGER)
@@ -102,6 +111,12 @@ function fixture(t: TestContext) {
       },
       chatIds,
       clearChats: async (only) => {
+        state.chatCalls++;
+        if (state.hold) {
+          state.holding = true;
+          await state.hold;
+          state.holding = false;
+        }
         state.syncedWhenChatsWent = !!db.prepare("SELECT 1 FROM sqlite_master WHERE name='sync_state'").get()
           ? !!db.prepare('SELECT 1 FROM sync_state').get()
           : false;
@@ -755,4 +770,197 @@ test('trying a clearing again waits until no task runs', async (t) => {
   await f.service.retryClearing();
   assert.equal(f.workspace.get('conversation', 'chat'), undefined);
   assert.equal(f.service.view().clearPending, undefined);
+});
+
+test('cards or nodes that cannot be read are not counted as in the cloud: the owner is asked before clearing', async (t) => {
+  const f = fixture(t);
+  await f.signIn();
+  await f.sync();
+  // Without the cloud's card and node rows, this computer's cards and node are what it lacks.
+  for (const key of [...f.remote.records.keys()])
+    if (key.includes('"api-provider"') || key.includes('"server-node"')) f.remote.records.delete(key);
+  assert.deepEqual((await f.service.clearPreview()).cloud, {
+    confirmed: false,
+    reason: 'behind',
+    missing: { apiCards: 2, nodes: 1 },
+  });
+  // devices.json or the card store cannot be read: not confirmed, never a count of zero.
+  const unreadable = t.mock.method(AccountSyncFiles.prototype, 'syncedCounts', async () => {
+    throw Error('devices.json unreadable');
+  });
+  assert.deepEqual((await f.service.clearPreview()).cloud, { confirmed: false, reason: 'error' });
+  await assert.rejects(f.service.signOut({ clearLocalData: true }), /CLOUD_NOT_CONFIRMED/);
+  unreadable.mock.restore();
+  // The card and device files are not set up yet on this desktop: not confirmed either.
+  const options = (f.service as unknown as { options: { files?: unknown } }).options;
+  const files = options.files;
+  options.files = undefined;
+  assert.deepEqual((await f.service.clearPreview()).cloud, { confirmed: false, reason: 'error' });
+  options.files = files;
+  assert.equal(f.keys.get('api-paid'), 'sk-synthetic-paid');
+  assert.deepEqual(f.nodes(), [enrolled.id, personal.id]);
+});
+
+test('a clearing recorded by 0.1.6 (no list of what goes) is listed before anything is deleted, so later items stay', async (t) => {
+  const f = fixture(t);
+  await f.signIn();
+  f.workspace.save('conversation', 'chat', '', { id: 'chat', title: 'Synthetic chat' });
+  await f.sync();
+  await f.service.signOut();
+  // What 0.1.6 leaves when it quits mid-clear: the account forgotten, a record without targets.
+  (f.service as unknown as { local: SyncStore }).local.forgetAccount('user');
+  assert.equal(f.workspace.get<{ targets?: unknown }>('account-clear', 'pending')!.targets, undefined);
+  // The record is listed and counted before the first deletion.
+  const original = AccountSyncFiles.prototype.removeAccountItems;
+  const seen: { targets?: unknown; attempts?: number }[] = [];
+  t.mock.method(
+    AccountSyncFiles.prototype,
+    'removeAccountItems',
+    function (this: AccountSyncFiles, ...args: Parameters<typeof original>) {
+      seen.push(
+        structuredClone(f.workspace.get<{ targets?: unknown; attempts?: number }>('account-clear', 'pending')!),
+      );
+      return original.apply(this, args);
+    },
+  );
+  f.state.failChats = 1;
+  await (await f.relaunch()).resumeClearing();
+  assert.deepEqual(seen[0], {
+    ...seen[0],
+    attempts: 1,
+    targets: { chats: ['chat'], apiCards: ['api-paid'], nodes: [enrolled.id] },
+  });
+  assert.equal(f.keys.has('api-paid'), false);
+  assert.ok(f.workspace.get('conversation', 'chat'), 'the chats step failed');
+  // Made after that, while signed out: a chat and a key. The next start takes only what was listed.
+  f.workspace.save('conversation', 'later', '', { id: 'later', title: 'Started while signed out' });
+  f.cards.push(card('api-later', 'deepseek'));
+  f.keys.set('api-later', 'sk-synthetic-later');
+  await (await f.relaunch()).resumeClearing();
+  assert.equal(f.workspace.get('account-clear', 'pending'), undefined);
+  assert.equal(f.workspace.get('conversation', 'chat'), undefined);
+  assert.ok(f.workspace.get('conversation', 'later'));
+  assert.equal(f.keys.get('api-later'), 'sk-synthetic-later');
+});
+
+test('a 0.1.6 clearing whose cards cannot be listed deletes nothing that time', async (t) => {
+  const f = fixture(t);
+  await f.signIn();
+  f.workspace.save('conversation', 'chat', '', { id: 'chat', title: 'Synthetic chat' });
+  await f.sync();
+  await f.service.signOut();
+  (f.service as unknown as { local: SyncStore }).local.forgetAccount('user');
+  t.mock.method(
+    AccountSyncFiles.prototype,
+    'accountTargets',
+    async () => {
+      throw Error('card store unreadable');
+    },
+    { times: 1 },
+  );
+  await (await f.relaunch()).resumeClearing();
+  assert.ok(f.workspace.get('conversation', 'chat'));
+  assert.equal(f.keys.get('api-paid'), 'sk-synthetic-paid');
+  assert.deepEqual(f.nodes(), [enrolled.id, personal.id]);
+  const marker = f.workspace.get<{ targets?: unknown; attempts?: number; failed?: string[] }>(
+    'account-clear',
+    'pending',
+  )!;
+  assert.equal(marker.targets, undefined);
+  assert.equal(marker.attempts, 1);
+  assert.deepEqual(marker.failed, ['keys']);
+  // The next start lists it and finishes.
+  await (await f.relaunch()).resumeClearing();
+  assert.equal(f.workspace.get('account-clear', 'pending'), undefined);
+  assert.equal(f.workspace.get('conversation', 'chat'), undefined);
+  assert.equal(f.keys.has('api-paid'), false);
+});
+
+test('an attempt that ended the app counts towards the limit', async (t) => {
+  const { maxClearAttempts } = await import('../src/server/account-service.ts');
+  const f = fixture(t);
+  await f.signIn();
+  f.workspace.save('conversation', 'chat', '', { id: 'chat', title: 'Synthetic chat' });
+  await f.sync();
+  await f.service.signOut();
+  const local = (f.service as unknown as { local: SyncStore }).local;
+  local.forgetAccount('user', { chats: ['chat'], apiCards: ['api-paid'], nodes: [enrolled.id] });
+  // Each of the last attempts was counted when it started, then the app ended before it recorded anything else.
+  local.updateClearing({ ...local.clearing()!, attempts: maxClearAttempts });
+  await (await f.relaunch()).resumeClearing();
+  assert.ok(f.workspace.get('conversation', 'chat'));
+  assert.equal(f.keys.get('api-paid'), 'sk-synthetic-paid');
+  assert.equal(f.service.view().clearPending?.stopped, 'retries');
+});
+
+test('trying again while the start-up attempt runs does not bring back the record it removed', async (t) => {
+  const f = fixture(t);
+  await f.signIn();
+  f.workspace.save('conversation', 'chat', '', { id: 'chat', title: 'Synthetic chat' });
+  await f.sync();
+  f.state.failChats = 1;
+  await f.service.signOut({ clearLocalData: true });
+  const before = f.state.chatCalls;
+  const service = await f.relaunch();
+  const resumed = service.resumeClearing();
+  const retried = service.retryClearing();
+  await Promise.all([resumed, retried]);
+  assert.equal(f.state.chatCalls - before, 1, 'one attempt, not a second on a record brought back');
+  assert.equal(f.workspace.get('account-clear', 'pending'), undefined);
+  assert.equal(f.workspace.get('conversation', 'chat'), undefined);
+  assert.equal(service.view().clearPending, undefined);
+});
+
+test('keeping what is left is refused while an attempt is deleting', async (t) => {
+  const f = fixture(t);
+  await f.signIn();
+  f.workspace.save('conversation', 'chat', '', { id: 'chat', title: 'Synthetic chat' });
+  await f.sync();
+  f.state.failChats = 1;
+  await f.service.signOut({ clearLocalData: true });
+  let release!: () => void;
+  f.state.hold = new Promise<void>((resolve) => (release = resolve));
+  const retried = f.service.retryClearing();
+  try {
+    for (let i = 0; i < 100 && !f.state.holding; i++) await new Promise((resolve) => setTimeout(resolve, 5));
+    assert.equal(f.state.holding, true);
+    assert.throws(() => f.service.dismissClearing(), /CLEAR_RUNNING/);
+    // While it deletes, the notice does not say it has stopped short.
+    assert.equal(f.service.view().clearPending, undefined);
+  } finally {
+    release();
+    f.state.hold = undefined;
+    await retried;
+  }
+  assert.equal(f.workspace.get('account-clear', 'pending'), undefined);
+  assert.equal(f.workspace.get('conversation', 'chat'), undefined);
+});
+
+test('a change that arrives after the checks, before the account is forgotten, stops the clearing before it starts', async (t) => {
+  const f = fixture(t);
+  await f.signIn();
+  f.workspace.save('conversation', 'chat', '', { id: 'chat', title: 'Synthetic chat' });
+  await f.sync();
+  const original = AccountSyncFiles.prototype.accountTargets;
+  t.mock.method(
+    AccountSyncFiles.prototype,
+    'accountTargets',
+    function (this: AccountSyncFiles) {
+      // Written while the sign-out was finishing: the outbox records it.
+      f.workspace.save('conversation', 'late', '', { id: 'late', title: 'Written while signing out' });
+      return original.call(this);
+    },
+    { times: 1 },
+  );
+  const view = await f.service.signOut({ clearLocalData: true });
+  assert.equal(view.auth.phase, 'signed-out');
+  assert.deepEqual(view.cleared?.failed, ['changes']);
+  assert.equal(f.workspace.get('account-clear', 'pending'), undefined);
+  assert.ok(f.workspace.get('conversation', 'chat'));
+  assert.ok(f.workspace.get('conversation', 'late'));
+  assert.equal(f.keys.get('api-paid'), 'sk-synthetic-paid');
+  // Signing in again resumes, and the change goes up.
+  await f.signIn();
+  await f.sync();
+  assert.equal(f.cloudChat('late')?.deleted, false);
 });

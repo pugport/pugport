@@ -26,6 +26,7 @@ const errors: Record<string, string> = {
   UNUPLOADED_CHANGES: '刚才又有改动没上传。请再点一次「退出并清除」，看看现在会丢失多少。',
   CLOUD_NOT_CONFIRMED: '刚才没能确认云端有这台电脑的数据。请再点一次「退出并清除」，看看会丢失什么。',
   CLEAR_SUPERSEDED: '之后又同步过账号，剩下的项目可能已属于那个账号，不会再删除。',
+  CLEAR_RUNNING: '清除正在进行。等它结束后，再选择是否保留剩下的。',
   SESSION_EXPIRED: '登录已过期，请重新登录。',
   REFRESH_REJECTED: '登录已过期，请重新登录。',
   UPGRADE_FAILED: '云端数据升级没有完成，会自动重试。',
@@ -93,6 +94,14 @@ const clearSteps: Record<string, string> = {
   chats: '对话',
 };
 function ClearedNotice({ cleared }: { cleared: AccountCleared }) {
+  if (cleared.failed.includes('changes'))
+    return (
+      <div className="account-cleared" role="status">
+        <p className="inline-error">
+          清除没有开始：退出时又有改动没上传，为了不丢掉它们，什么都没有删除。重新登录同步后，可以再退出并清除。
+        </p>
+      </div>
+    );
   if (cleared.failed.includes('sync'))
     return (
       <div className="account-cleared" role="status">
@@ -141,7 +150,7 @@ const cloudReasons: Record<'offline' | 'error' | 'reset' | 'behind', string> = {
     '现在连不上云端，没法确认云端有这台电脑上的对话、API 卡片和服务器节点。清除后，云端没有的部分找不回。可以先联网，再退出并清除。',
   error: '云端的回答没法核对，没法确认云端有这台电脑上的数据。清除后，云端没有的部分找不回。',
   reset:
-    '云端数据在另一台电脑上删除过，或已经重新开始：这台电脑上的数据不在现在的云端里。清除后找不回。可以先登录同步一次，再退出并清除。',
+    '云端数据在另一台电脑上删除过，或已经重新开始：这台电脑上的数据不在现在的云端里。清除后找不回。想保留的话，先取消，再重新打开 PugPort：它会询问是否把这台电脑的数据合并到现在的云端。合并上传后，再退出并清除。',
   behind: '云端比这台电脑少了下面这些。清除后，它们找不回：',
 };
 /**
