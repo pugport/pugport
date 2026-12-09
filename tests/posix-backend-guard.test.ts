@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { createServer, connect } from 'node:net';
 import { fileURLToPath } from 'node:url';
 import { OwnedBackend } from '../src/electron/backend.ts';
-import { createPosixBackendGuard } from '../src/electron/posix-backend-guard.ts';
+import { createPosixBackendGuard, parsePosixProcessList } from '../src/electron/posix-backend-guard.ts';
 import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
@@ -330,6 +330,286 @@ setInterval(()=>{},1000);
       const exited = once(unrelated, 'exit');
       unrelated.kill('SIGKILL');
       await exited;
+      await rm(directory, removeTreeOptions);
+    }
+  },
+);
+
+test(
+  'retrying quit rechecks surviving process groups, logs live pids and basenames on timeout, and quits once gone',
+  { skip: process.platform === 'win32', timeout: 20000 },
+  async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'pugport-posix-retry-'));
+    const fixture = join(directory, 'backend.mts');
+    const lingering = spawn(
+      process.execPath,
+      ['-e', 'process.title="synthetic-worker --api-key=DO_NOT_LOG";setInterval(()=>{},1000)'],
+      {
+        detached: true,
+        stdio: 'ignore',
+      },
+    );
+    await once(lingering, 'spawn');
+    await writeFile(
+      fixture,
+      `
+import {connect} from 'node:net';
+import {waitForPosixContainment} from ${moduleUrl('../src/server/backend-bootstrap.ts')};
+import {APP_NAME,APP_VERSION} from ${moduleUrl('../src/shared/identity.ts')};
+await waitForPosixContainment(process);
+const socket=connect(process.env.PUGPORT_POSIX_GUARD_SOCKET);
+socket.on('error',()=>{});
+socket.once('connect',()=>socket.write(JSON.stringify({pid:${lingering.pid},token:process.env.PUGPORT_POSIX_GUARD_TOKEN})+'\\n'));
+socket.once('data',()=>{
+  socket.end();
+  process.send({type:'ready',name:APP_NAME,version:APP_VERSION,port:54331,dataDir:process.env.COMBORUNNER_DATA_DIR});
+});
+setInterval(()=>{},1000);
+`,
+    );
+    const logs: string[] = [];
+    let guardRef: ReturnType<typeof createPosixBackendGuard> | undefined;
+    const backend = new OwnedBackend({
+      root,
+      dataDir: directory,
+      port: 54331,
+      startupMs: 10000,
+      shutdownMs: 50,
+      killMs: 5000,
+      restartLimit: 0,
+      log: (line) => logs.push(line),
+      guard: (child) => {
+        guardRef = createPosixBackendGuard(child, {
+          log: (message) => logs.push(message),
+          stopTimeoutMs: 250,
+          groupTimeoutMs: 100,
+        });
+        return guardRef;
+      },
+      launch: (env) =>
+        fork(fixture, [], {
+          execPath: process.execPath,
+          execArgv: ['--import', 'tsx'],
+          cwd: root,
+          env,
+          detached: true,
+          stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
+        }),
+    });
+    try {
+      await backend.start();
+      // First quit fails while the registered process group is still alive, and logs its PID + executable basename.
+      await assert.rejects(backend.stop(), /未停止/);
+      await assert.rejects(guardRef!.closed, /未停止/);
+      assert.equal(alive(lingering.pid!), true, 'guard must not signal stored task PIDs');
+      const timeoutLog = logs.find((line) => line.includes('posix guard timeout:'));
+      assert.ok(timeoutLog, `expected timeout diagnostic log, got: ${logs.join('\n')}`);
+      assert.match(timeoutLog, new RegExp(`\\b${lingering.pid}:[^\\s/\\\\()]+\\(pgid=${lingering.pid}\\)`));
+      assert.doesNotMatch(timeoutLog, /DO_NOT_LOG|api-key|\/Users\/|\/usr\/|\/opt\//);
+
+      // Retrying while the group is STILL alive must keep refusing quit.
+      await assert.rejects(backend.stop(), /未停止/);
+      assert.equal(alive(lingering.pid!), true);
+
+      // Once the process group exits, retrying quit succeeds immediately instead of deadlocking forever.
+      const exited = once(lingering, 'exit');
+      lingering.kill('SIGKILL');
+      await exited;
+      await backend.stop();
+      assert.equal(backend.state.phase, 'stopped');
+      // Crash-recovery contract stays intact: closed remains rejected from the earlier timeout.
+      await assert.rejects(guardRef!.closed, /未停止/);
+    } finally {
+      if (alive(lingering.pid!)) lingering.kill('SIGKILL');
+      await backend.stop().catch(() => {});
+      await rm(directory, removeTreeOptions);
+    }
+  },
+);
+
+test(
+  'a task group that exits after the normal-runtime check window does not poison a later quit',
+  { skip: process.platform === 'win32', timeout: 15000 },
+  async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'pugport-posix-late-'));
+    const fixture = join(directory, 'backend.mts');
+    const slow = spawn(process.execPath, ['-e', 'setInterval(()=>{},1000)'], {
+      detached: true,
+      stdio: 'ignore',
+    });
+    await once(slow, 'spawn');
+    await writeFile(
+      fixture,
+      `
+import {connect} from 'node:net';
+import {waitForPosixContainment} from ${moduleUrl('../src/server/backend-bootstrap.ts')};
+await waitForPosixContainment(process);
+const socket=connect(process.env.PUGPORT_POSIX_GUARD_SOCKET);
+socket.on('error',()=>{});
+socket.once('connect',()=>socket.write(JSON.stringify({pid:${slow.pid},token:process.env.PUGPORT_POSIX_GUARD_TOKEN})+'\\n'));
+socket.once('data',()=>{socket.end();process.send({type:'registered'});});
+setInterval(()=>{},1000);
+`,
+    );
+    const child = fork(fixture, [], {
+      execPath: process.execPath,
+      execArgv: ['--import', 'tsx'],
+      cwd: root,
+      detached: true,
+      stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
+    });
+    const guard = createPosixBackendGuard(child, { stopTimeoutMs: 1000, groupTimeoutMs: 80 });
+    try {
+      await guard.ready;
+      await new Promise<void>((done) =>
+        child.on('message', (value) => {
+          if ((value as { type?: string }).type === 'registered') done();
+        }),
+      );
+      // Let the normal-runtime waitGroupGone(80ms) expire while the process is still alive.
+      await new Promise((done) => setTimeout(done, 200));
+      const exited = once(slow, 'exit');
+      slow.kill('SIGKILL');
+      await exited;
+      // Later shutdown re-checks the group, sees ESRCH, and resolves cleanly.
+      await guard.terminate();
+      await guard.closed;
+    } finally {
+      child.kill('SIGKILL');
+      if (alive(slow.pid!)) slow.kill('SIGKILL');
+      await rm(directory, removeTreeOptions);
+    }
+  },
+);
+
+test('parsePosixProcessList filters by PGID and keeps only executable basenames', () => {
+  const sample = [
+    '  101   101 /sbin/launchd',
+    '20726 20726 /opt/homebrew/bin/node',
+    '20729 20726 /Applications/PugPort.app/Contents/MacOS/PugPort Helper',
+    '30001 30001 /Users/alice/private/tool',
+    '40002 99999 /usr/bin/python3',
+  ].join('\n');
+  assert.deepEqual(parsePosixProcessList(sample, new Set([20726]), 40002), [
+    '20726:node(pgid=20726)',
+    '20729:PugPort Helper(pgid=20726)',
+    '40002:python3(pgid=99999)',
+  ]);
+});
+
+test(
+  'open-socket timeout preserves tracked PGIDs across retry and graceful-exit timeout logs once per attempt',
+  { skip: process.platform === 'win32', timeout: 20000 },
+  async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'pugport-posix-graceful-'));
+    const fixture = join(directory, 'backend.mts');
+    const lingering = spawn(process.execPath, ['-e', 'setInterval(()=>{},1000)'], {
+      detached: true,
+      stdio: 'ignore',
+    });
+    await once(lingering, 'spawn');
+    // Fixture exits cleanly on IPC shutdown, or reports the guard socket/token so the test can hold a socket open.
+    await writeFile(
+      fixture,
+      `
+import {connect} from 'node:net';
+import {waitForPosixContainment} from ${moduleUrl('../src/server/backend-bootstrap.ts')};
+import {APP_NAME,APP_VERSION} from ${moduleUrl('../src/shared/identity.ts')};
+await waitForPosixContainment(process);
+if(process.env.KEEP_OPEN==='1'){
+  process.send({type:'guard',path:process.env.PUGPORT_POSIX_GUARD_SOCKET,token:process.env.PUGPORT_POSIX_GUARD_TOKEN});
+} else {
+  const socket=connect(process.env.PUGPORT_POSIX_GUARD_SOCKET);
+  socket.on('error',()=>{});
+  socket.once('connect',()=>socket.write(JSON.stringify({pid:${lingering.pid},token:process.env.PUGPORT_POSIX_GUARD_TOKEN})+'\\n'));
+  socket.once('data',()=>{
+    socket.end();
+    process.send({type:'ready',name:APP_NAME,version:APP_VERSION,port:54332,dataDir:process.env.COMBORUNNER_DATA_DIR});
+  });
+}
+process.on('message',value=>{if(value&&value.type==='shutdown')process.exit(0);});
+setInterval(()=>{},1000);
+`,
+    );
+    let heldSocket: ReturnType<typeof connect> | undefined;
+    let backend: OwnedBackend | undefined;
+    let openChild: ChildProcess | undefined;
+    try {
+      // Case 1: graceful backend exit while group lingers logs once per quit attempt (no back-to-back double timeout).
+      const gracefulLogs: string[] = [];
+      backend = new OwnedBackend({
+        root,
+        dataDir: directory,
+        port: 54332,
+        startupMs: 10000,
+        shutdownMs: 5000,
+        killMs: 5000,
+        restartLimit: 0,
+        guard: (child) =>
+          createPosixBackendGuard(child, {
+            log: (message) => gracefulLogs.push(message),
+            stopTimeoutMs: 250,
+            groupTimeoutMs: 100,
+          }),
+        launch: (env) =>
+          fork(fixture, [], {
+            execPath: process.execPath,
+            execArgv: ['--import', 'tsx'],
+            cwd: root,
+            env,
+            detached: true,
+            stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
+          }),
+      });
+      await backend.start();
+      await assert.rejects(backend.stop(), /未停止/);
+      assert.equal(
+        gracefulLogs.filter((line) => line.includes('posix guard timeout:')).length,
+        1,
+        'graceful exit timeout should not trigger a duplicate immediate poll',
+      );
+
+      // Case 2: open task socket stays open past stopTimeoutMs (allowHalfOpen ignores stop\n FIN) -> 清理未确认,
+      // then .finally() destroys the socket and clears tasks while preserving PGID so retry still blocks until exit.
+      openChild = fork(fixture, [], {
+        execPath: process.execPath,
+        execArgv: ['--import', 'tsx'],
+        cwd: root,
+        env: { ...process.env, KEEP_OPEN: '1', COMBORUNNER_DATA_DIR: directory },
+        detached: true,
+        stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
+      });
+      const openGuard = createPosixBackendGuard(openChild, { stopTimeoutMs: 250, groupTimeoutMs: 100 });
+      await openGuard.ready;
+      const guardInfo = await new Promise<{ path: string; token: string }>((done) =>
+        openChild!.on('message', (value) => {
+          const message = value as { type?: string; path?: string; token?: string };
+          if (message.type === 'guard' && message.path && message.token)
+            done({ path: message.path, token: message.token });
+        }),
+      );
+      heldSocket = connect({ path: guardInfo.path, allowHalfOpen: true });
+      heldSocket.on('error', () => {});
+      await new Promise<void>((done) => {
+        heldSocket!.once('connect', () =>
+          heldSocket!.write(JSON.stringify({ pid: lingering.pid, token: guardInfo.token }) + '\n'),
+        );
+        heldSocket!.once('data', () => done());
+      });
+      await assert.rejects(openGuard.terminate(), /清理未确认/);
+      await assert.rejects(openGuard.terminate(), /未停止/);
+
+      const exited = once(lingering, 'exit');
+      lingering.kill('SIGKILL');
+      await exited;
+      await openGuard.terminate();
+      await backend.stop();
+      assert.equal(backend.state.phase, 'stopped');
+    } finally {
+      heldSocket?.destroy();
+      openChild?.kill('SIGKILL');
+      if (alive(lingering.pid!)) lingering.kill('SIGKILL');
+      await backend?.stop().catch(() => {});
       await rm(directory, removeTreeOptions);
     }
   },

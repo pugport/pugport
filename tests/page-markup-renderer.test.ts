@@ -102,7 +102,7 @@ app.whenReady().then(async()=>{try{
  assert.equal(await js('document.querySelector(".project-browser-navigation button:last-child").disabled'),true);
  const id=await js('window.comboRunnerDesktop.projectTools.openBrowser("page-fixture").then(b=>b.id)');
  await js('window.comboRunnerDesktop.projectTools.browserAction('+JSON.stringify(id)+',"navigate",'+JSON.stringify(pageUrl+'?secret=1#frag')+')');
- await wait(()=>view.webContents.getTitle()==='Pricing'&&!view.webContents.isLoading());await wait(()=>view.getVisible());
+ await wait(()=>view.webContents.getTitle()==='Pricing'&&!view.webContents.isLoading());await wait(()=>view.getVisible());assert.equal(view.webContents.getBackgroundThrottling(),false);
  const rects=await query('(()=>{const result={};for(const name of ["button","input","p","iframe"]){const r=document.querySelector(name).getBoundingClientRect();result[name]={x:r.x,y:r.y,width:r.width,height:r.height};}return result;})()');
  const snapshot='JSON.stringify([document.getElementsByTagName("*").length,document.body.innerHTML])';
  const before=await query(snapshot);
@@ -152,12 +152,16 @@ app.whenReady().then(async()=>{try{
  assert.equal(await view.webContents.executeJavaScript('Object.keys(window).some(k=>/pugport|markup/i.test(k))'),false);
  assert.equal(await view.webContents.executeJavaScript('typeof buildSelector'), 'undefined');
  const api='window.comboRunnerDesktop.projectTools';
+ view.webContents.setBackgroundThrottling(true);
  const input=await js(api+'.browserElement('+JSON.stringify(id)+','+JSON.stringify({x:rects.input.x+10,y:rects.input.y+10})+')');assert.equal(input.text,'');assert.equal(input.name,'Email');
+ assert.equal(view.webContents.getBackgroundThrottling(),false,'element query disables background throttling on the hidden guest view');
  await assert.rejects(js(api+'.browserElement('+JSON.stringify(id)+',{x:NaN,y:1})'),/标注位置无效/);
  other=new BrowserWindow(settings);tools.register(other);await other.loadURL(origin);
  for(const method of ['browserCapture','browserElement','browserText'])await assert.rejects(other.webContents.executeJavaScript('window.comboRunnerDesktop.projectTools.'+method+'('+JSON.stringify(id)+')'),/不属于/);
  other.destroy();other=undefined;
+ view.webContents.once('did-start-navigation',()=>view.webContents.setBackgroundThrottling(true));
  await view.webContents.loadURL(pageUrl+'/next');
+ assert.equal(view.webContents.getBackgroundThrottling(),false,'did-navigate re-disables background throttling after commit');
  assert.equal(await js(api+'.browserElement('+JSON.stringify(id)+',{x:1,y:1})'),null);
  assert.equal(await js(api+'.browserText('+JSON.stringify(id)+',{x:0,y:0,width:100,height:100})'),'');
  assert.deepEqual(await js('window.errors'),[]);

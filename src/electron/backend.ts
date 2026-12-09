@@ -109,6 +109,7 @@ export class OwnedBackend {
   private generation = 0;
   private guard?: BackendGuard;
   private guardReady = false;
+  private guardClosedFailed = false;
   private everReady = false;
   private intentionalStop = false;
   private recoveryBlocked = false;
@@ -219,6 +220,7 @@ export class OwnedBackend {
     const guarded = Boolean(this.options.guard || !this.options.launch);
     this.guard = undefined;
     this.guardReady = !guarded;
+    this.guardClosedFailed = false;
     this.exited = false;
     this.acknowledged = false;
     this.exitCode = null;
@@ -296,7 +298,11 @@ export class OwnedBackend {
       if (guarded) {
         const guard = (this.guard =
           this.options.guard?.(child) ??
-          (process.platform === 'win32' ? createWindowsBackendGuard(child) : createPosixBackendGuard(child)));
+          (process.platform === 'win32'
+            ? createWindowsBackendGuard(child)
+            : createPosixBackendGuard(child, {
+                log: (message) => this.logShutdown(message, generation, child.pid),
+              })));
         void guard.ready
           .then(() => {
             if (this.child === child && this.generation === generation && !this.intentionalStop && !this.exited)
@@ -309,9 +315,13 @@ export class OwnedBackend {
         // A missing guardian kills its job. Never replace it without its complete
         // zero-active-process cleanup acknowledgement.
         void guard.closed.catch((error: unknown) => {
+          if (this.child === child && this.generation === generation) this.guardClosedFailed = true;
           this.logShutdown(`guardian closed failed: ${String(error)}`, generation, child.pid);
-          if (this.child === child && this.generation === generation && !this.intentionalStop)
-            this.fail('后台进程保护或子进程清理未完成，本次不会自动恢复。');
+          if (this.child === child && this.generation === generation && !this.intentionalStop) {
+            const alreadyTimedOut = (error as NodeJS.ErrnoException)?.code === 'posix-guard-timeout';
+            if (alreadyTimedOut) this.cleanupPending = true;
+            this.fail('后台进程保护或子进程清理未完成，本次不会自动恢复。', alreadyTimedOut);
+          }
         });
       }
     } catch {
@@ -445,7 +455,7 @@ export class OwnedBackend {
     } else if (message.type === 'error' || message.type === 'fatal')
       this.fail('后台服务报告错误；请检查端口或数据目录是否正被占用。');
   }
-  private fail(message: string) {
+  private fail(message: string, skipCleanup = false) {
     this.logShutdown(`fail: ${message}`);
     clearTimeout(this.stableTimer);
     clearTimeout(this.restartTimer);
@@ -460,7 +470,7 @@ export class OwnedBackend {
     this.recoveryReady?.reject(error);
     this.recoveryReady = undefined;
     if (this.state.phase !== 'stopping' && this.state.phase !== 'stopped') this.update('error', message);
-    this.cleanupFailure();
+    if (!skipCleanup) this.cleanupFailure();
   }
   private cleanupFailure() {
     const child = this.child;
@@ -575,7 +585,10 @@ export class OwnedBackend {
         .catch((error: unknown) => {
           this.logShutdown(`cleanup wait failed: ${String(error)}`, generation, pid);
           if (generation === this.generation && !this.intentionalStop)
-            this.fail('旧后台子进程清理未确认，本次不会自动恢复。');
+            this.fail(
+              '旧后台子进程清理未确认，本次不会自动恢复。',
+              (error as NodeJS.ErrnoException)?.code === 'posix-guard-timeout',
+            );
         });
     } else {
       this.logShutdown('cleanup wait succeeded: child exited, no guardian or termination pending');
@@ -846,8 +859,15 @@ export class OwnedBackend {
       }
     }
     if (this.guard) {
-      await bounded(this.guard.closed, 10000, '后台子进程清理确认超时。').catch(async () => {
+      const failedBefore = this.guardClosedFailed;
+      await bounded(this.guard.closed, 10000, '后台子进程清理确认超时。').catch(async (error: unknown) => {
         this.forced = true;
+        // On POSIX, child exit already ran stop() and timed out; do not immediately run a second poll.
+        // Mark cleanupPending so an explicit quit retry rechecks surviving groups.
+        if (!failedBefore && (error as NodeJS.ErrnoException)?.code === 'posix-guard-timeout') {
+          this.cleanupPending = true;
+          throw error;
+        }
         await this.guard!.terminate();
       });
       this.cleanupPending = false;
