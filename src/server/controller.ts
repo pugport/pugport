@@ -6421,6 +6421,10 @@ export class Controller extends EventEmitter {
     };
     const recording = this.active.get(run.id);
     if (recording) recording.record = emit;
+    let beforeSnapshotAbort: AbortController | undefined;
+    let beforeSnapshot:
+      Promise<[Awaited<ReturnType<typeof dirtyFiles>>, Awaited<ReturnType<typeof headCommit>>]> | undefined;
+    let beforeSnapshotSettled = false;
     try {
       if (abort.signal.aborted) throw abort.signal.reason ?? new Error('cancelled');
       if (isRemovedMagpie(target)) throw new Error(removedMagpieMessage);
@@ -6531,6 +6535,18 @@ export class Controller extends EventEmitter {
         target.provider !== 'pi' &&
         (target.provider === 'codex' ||
           (isLearningProvider(target.provider) && this.settings.sandbox?.[target.provider] === 'learn'));
+      if (
+        (input.requiresFileChanges || input.checkFileChanges || input.reportTaskOutcome) &&
+        plain.permissionMode === 'workspace-write' &&
+        !plain.untrustedContent
+      ) {
+        beforeSnapshotAbort = new AbortController();
+        const snapshotSignal = AbortSignal.any([abort.signal, beforeSnapshotAbort.signal]);
+        beforeSnapshot = Promise.all([
+          dirtyFiles(input.projectPath, snapshotSignal).catch(() => undefined),
+          headCommit(input.projectPath, snapshotSignal).catch(() => undefined),
+        ]);
+      }
       const git =
         mayWrite && !fullAccess && probeGit
           ? ((await this.gitWritePathsFor?.(plain, abort.signal)) ?? { paths: [] })
@@ -6625,15 +6641,9 @@ export class Controller extends EventEmitter {
           },
         },
       });
-      const [beforeFiles, beforeHead] =
-        (input.requiresFileChanges || input.checkFileChanges || input.reportTaskOutcome) &&
-        executionInput.permissionMode === 'workspace-write' &&
-        !executionInput.untrustedContent
-          ? await Promise.all([
-              dirtyFiles(input.projectPath, abort.signal).catch(() => undefined),
-              headCommit(input.projectPath, abort.signal).catch(() => undefined),
-            ])
-          : [undefined, undefined];
+      // No snapshot needed: no await, so the adapter starts in the same turn.
+      const [beforeFiles, beforeHead] = beforeSnapshot ? await beforeSnapshot : [undefined, undefined];
+      beforeSnapshotSettled = true;
       if (
         input.verificationCommand &&
         baselineCheckCommand(input.verificationCommand) &&
@@ -7124,6 +7134,10 @@ export class Controller extends EventEmitter {
       clearTimeout(saveTimer);
       this.runSaveQueue?.delete(run.id);
       this.revokeBridgeTokens(run.id);
+      if (beforeSnapshot && !beforeSnapshotSettled) {
+        beforeSnapshotAbort?.abort();
+        await beforeSnapshot;
+      }
       if (sandboxExecution) {
         try {
           if (!sandboxFailed)
