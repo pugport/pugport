@@ -77,7 +77,11 @@ export function currentLocale(): Locale {
   // components' Simplified Chinese, so dates and numbers must not follow the machine's language either.
   return typeof window === 'undefined' || typeof navigator === 'undefined'
     ? 'zh-CN'
-    : defaultLocale(navigator.languages ?? [navigator.language]);
+    : defaultLocale(
+        desktopBridge()?.systemLanguages?.length
+          ? desktopBridge()!.systemLanguages!
+          : (navigator.languages ?? [navigator.language]),
+      );
 }
 
 /** Saves the choice and reloads, so every part of the window starts in the new language. */

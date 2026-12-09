@@ -1,12 +1,14 @@
 import { track, watchMemoryWorker, isMemoryTelemetry } from './memory-telemetry.ts';
-import { createRequire } from 'node:module';
 import { Worker } from 'node:worker_threads';
+import { ensureRuntime, requireRuntime, runtimeReady } from './optional-runtimes.ts';
+import type { RuntimeId } from '../shared/optional-runtimes.ts';
 
 /*
  * Finds the picture a partial screenshot came from: ORB keypoints in both pictures, nearest-neighbour matches
  * that pass Lowe's ratio test, then a RANSAC homography. Matches that agree on one geometric transform are
  * counted, so a crop that was also scaled still lines up with its source while unrelated pictures do not.
- * OpenCV runs as WebAssembly (@techstark/opencv-js, Apache-2.0); nothing is installed on the system.
+ * OpenCV runs as WebAssembly (@techstark/opencv-js, Apache-2.0); nothing is installed on the system. A release
+ * package downloads it the first time it is needed (optional-runtimes.ts).
  */
 
 type Mat = { rows: number; cols: number; data: Uint8Array; delete(): void };
@@ -46,7 +48,7 @@ type Cv = {
 let opencv: Promise<Cv> | undefined;
 export function openCv(): Promise<Cv> {
   opencv ??= new Promise<Cv>((resolve) => {
-    const cv = createRequire(import.meta.url)('@techstark/opencv-js') as Cv;
+    const cv = requireRuntime<Cv>('opencv');
     // The module object is a thenable until the runtime starts; drop that so it can be awaited normally.
     const done = () => {
       delete cv.then;
@@ -192,8 +194,24 @@ function armIdle() {
 type MatchClient = { worker: Worker; sequence: number; pending: Map<number, Pending>; cpuModelLoaded: boolean };
 let client: MatchClient | undefined;
 
-async function call<T = number>(job: Record<string, unknown>, transfer: ArrayBuffer[] = []): Promise<T> {
+/** The downloaded runtimes each job loads in the worker; the first job that needs one waits for its download. */
+const jobRuntimes = (type: unknown): RuntimeId[] =>
+  type === 'query' || type === 'match'
+    ? ['opencv']
+    : type === 'ocr'
+      ? ['onnxruntime', 'opencv']
+      : type === 'embed-images' || type === 'embed-text' || type === 'embed-texts' || type === 'prewarm-texts'
+        ? ['onnxruntime']
+        : [];
+
+async function call<T = number>(
+  job: Record<string, unknown>,
+  transfer: ArrayBuffer[] = [],
+  signal?: AbortSignal,
+): Promise<T> {
   if (stopping) await stopping;
+  // A caller that gives up (a stopped comparison) stops waiting for a first download; the download carries on.
+  for (const runtime of jobRuntimes(job.type)) await ensureRuntime(runtime, { automatic: true, signal });
   const touch = job.type !== 'provider';
   if (touch) {
     clearTimeout(idle);
@@ -267,6 +285,12 @@ async function call<T = number>(job: Record<string, unknown>, transfer: ArrayBuf
       });
       current.worker.postMessage({ ...job, id }, transfer);
     });
+  } catch (error) {
+    // The worker drops the record of a downloaded runtime that would not load; download it again at once, so the
+    // next job finds a working copy (this one's pixels went to the worker and cannot be sent twice).
+    for (const runtime of jobRuntimes(job.type))
+      if (!runtimeReady(runtime)) void ensureRuntime(runtime, { automatic: true }).catch(() => undefined);
+    throw error;
   } finally {
     end();
   }
@@ -279,10 +303,10 @@ const send = (grey: Grey) => {
 };
 
 /** Prepares the screenshot's keypoints in the worker; returns how many it found. */
-export function prepareQuery(key: string, grey: Grey): Promise<number> {
+export function prepareQuery(key: string, grey: Grey, signal?: AbortSignal): Promise<number> {
   const { grey: copy, transfer } = send(grey);
   queryLeases.add(key);
-  return call<number>({ type: 'query', key, grey: copy }, transfer).catch((error) => {
+  return call<number>({ type: 'query', key, grey: copy }, transfer, signal).catch((error) => {
     queryLeases.delete(key);
     armIdle();
     throw error;
@@ -290,9 +314,9 @@ export function prepareQuery(key: string, grey: Grey): Promise<number> {
 }
 
 /** Agreeing matches between the prepared screenshot and one candidate picture. */
-export function matchQuery(key: string, grey: Grey): Promise<number> {
+export function matchQuery(key: string, grey: Grey, signal?: AbortSignal): Promise<number> {
   const { grey: copy, transfer } = send(grey);
-  return call({ type: 'match', key, grey: copy }, transfer);
+  return call({ type: 'match', key, grey: copy }, transfer, signal);
 }
 
 /** Picture embeddings from the model, computed in the worker: `count` rows of normalized pixels in, vectors out. */

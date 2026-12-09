@@ -32,6 +32,7 @@ Find setup instructions, development guides and release records here. Start with
 - [Dev log](https://pugport.dev) — release notes and build notes.
 - [Windows releases](RELEASING-WINDOWS.md) — the shipped Windows per-user installer and portable review builds.
 - [Mac releases](RELEASING-MAC.md) — the Apple Silicon release build and signed update feed.
+- [Optional runtimes](OPTIONAL-RUNTIMES.md) — ONNX Runtime, sherpa-onnx and OpenCV: left out of release packages, downloaded on first use from PugPort's own host and checked against pins the app ships.
 - [Acknowledgements](ACKNOWLEDGEMENTS.md).
 - [Third party notices](../THIRD_PARTY_NOTICES.md) — attribution and distribution requirements.
 - [npm license materials](../licenses/npm/README.md). Earlier release records keep their original bundled-component scope; the current app no longer bundles the Magpie gateway.

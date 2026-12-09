@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Download, ExternalLink, Loader2 } from 'lucide-react';
 import type { CatalogEntry } from '../shared/extensions';
 import type { InstallableToolId, ToolInstallation } from '../shared/tool-installations';
+import { megabytes, toolRuntimes, type RuntimeId, type RuntimeState } from '../shared/optional-runtimes';
 import { SettingsRow } from './SettingsRow';
 import { confirmDialog } from './confirm-dialog';
 import { translateInterfaceText } from './i18n';
@@ -16,7 +17,33 @@ type LocalInfo = {
     memory?: { model: boolean };
     markitdown?: boolean;
   };
+  /** The engines components load, downloaded on first use in a release package (src/server/optional-runtimes.ts). */
+  runtimes?: RuntimeState[];
 };
+const runtimeBusy = (runtime: RuntimeState) => ['downloading', 'verifying', 'installing'].includes(runtime.phase);
+
+/** What a component's engines still need, one line each; nothing when they are ready. */
+export function runtimeNotes(tool: LocalComponentId, info?: LocalInfo) {
+  return toolRuntimes[tool]
+    .map((id) => info?.runtimes?.find((runtime) => runtime.id === id))
+    .filter((runtime): runtime is RuntimeState => !!runtime && !runtime.ready)
+    .map((runtime) => ({
+      runtime,
+      text: !runtime.available
+        ? `${runtime.name} 运行库没有为这台电脑的系统发布，这个组件暂时不能用。`
+        : runtime.phase === 'downloading'
+          ? runtime.totalBytes
+            ? `正在下载 ${runtime.name} 运行库：${megabytes(runtime.receivedBytes ?? 0)} / ${megabytes(runtime.totalBytes)}`
+            : `正在下载 ${runtime.name} 运行库。`
+          : runtime.phase === 'verifying'
+            ? `正在校验 ${runtime.name} 运行库。`
+            : runtime.phase === 'installing'
+              ? `正在解压 ${runtime.name} 运行库。`
+              : runtime.phase === 'failed' && runtime.error
+                ? runtime.error
+                : `首次使用时会下载 ${runtime.name} 运行库（约 ${megabytes(runtime.downloadBytes ?? 0)}）。`,
+    }));
+}
 type Kind = 'local' | 'skill' | 'mcp';
 export type DiscoveryEntry = {
   id: string;
@@ -137,11 +164,22 @@ export function useLocalComponents(api: Api, notify: (notice: Notice) => void) {
     };
   }, [load]);
   const running = installations.some((job) => job.status === 'running');
+  const downloading = !!info?.runtimes?.some(runtimeBusy);
   useEffect(() => {
-    if (!running) return;
-    const timer = setInterval(() => void load(), 2000);
+    if (!running && !downloading) return;
+    const timer = setInterval(() => void load(), downloading ? 1000 : 2000);
     return () => clearInterval(timer);
-  }, [running, load]);
+  }, [running, downloading, load]);
+  /** Starts (or retries) the download of a component's engines now rather than at its first use. */
+  const downloadRuntimes = async (ids: RuntimeId[]) => {
+    try {
+      for (const id of ids) await api(`/api/runtimes/${id}`, {});
+    } catch (reason) {
+      notify({ tone: 'error', message: reason instanceof Error ? reason.message : '无法开始下载。' });
+    } finally {
+      await load();
+    }
+  };
   const start = async (tool: LocalComponentId) => {
     if (removal.current || starting || installations.some((job) => job.tool === tool && job.status === 'running'))
       return;
@@ -185,7 +223,7 @@ export function useLocalComponents(api: Api, notify: (notice: Notice) => void) {
       setRemoving(undefined);
     }
   };
-  return { info, installations, error, starting, removing, load, start, remove };
+  return { info, installations, error, starting, removing, load, start, remove, downloadRuntimes };
 }
 export type LocalComponentsState = ReturnType<typeof useLocalComponents>;
 export function ExtensionCatalog({
@@ -281,6 +319,12 @@ export function ExtensionCatalog({
                   卸载…
                 </button>
               )}
+              {entry.tool && ready && (
+                <RuntimeNotes
+                  notes={runtimeNotes(entry.tool, local.info)}
+                  onDownload={(ids) => void local.downloadRuntimes(ids)}
+                />
+              )}
               {job && !ready && job.status !== 'completed' && (
                 <div className="extension-installation-note" role="status">
                   {job.message || (running ? '安装正在后台进行，可离开此页。' : '可重新尝试安装。')}
@@ -290,6 +334,35 @@ export function ExtensionCatalog({
           );
         })}
       </div>
+    </div>
+  );
+}
+
+export function RuntimeNotes({
+  notes,
+  onDownload,
+}: {
+  notes: ReturnType<typeof runtimeNotes>;
+  onDownload: (ids: RuntimeId[]) => void;
+}) {
+  if (!notes.length) return null;
+  const waiting = notes.filter(({ runtime }) => runtime.available && !runtimeBusy(runtime));
+  const failed = waiting.some(({ runtime }) => runtime.phase === 'failed');
+  return (
+    <div className="extension-installation-note" role={failed ? 'alert' : 'status'} data-runtime-notes>
+      {notes.map(({ runtime, text }) => (
+        <p key={runtime.id}>{text}</p>
+      ))}
+      {waiting.length > 0 && (
+        <button
+          type="button"
+          className="button quiet tiny"
+          onClick={() => onDownload(waiting.map(({ runtime }) => runtime.id))}
+        >
+          <Download size={12} />
+          {failed ? '重试下载' : '现在下载'}
+        </button>
+      )}
     </div>
   );
 }

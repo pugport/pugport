@@ -10,6 +10,7 @@ import {
   symlinkSync,
 } from 'node:fs';
 import { basename, dirname, join, relative, resolve } from 'node:path';
+import { RUNTIME_PACKAGE, runtimePin } from './optional-runtimes.mjs';
 
 /** Native Mac builds use the host architecture; the established Windows target stays x64. */
 export function packageTarget(argv = process.argv.slice(2), host = process) {
@@ -59,6 +60,14 @@ const installerScripts = new Set([
   'model-download.mjs',
 ]);
 
+/** Which optional runtime (scripts/optional-runtimes.mjs) a package path belongs to. */
+export function runtimeOfPath(path) {
+  if (!RUNTIME_PACKAGE.test(path)) return undefined;
+  if (path.startsWith('node_modules/onnxruntime-')) return 'onnxruntime';
+  if (path.startsWith('node_modules/sherpa-onnx-')) return 'sherpa-onnx';
+  return 'opencv';
+}
+
 /** Vite compiles these into dist/ui; nothing outside src/ui loads them (tests/package-policy.test.ts). */
 export const UI_BUNDLED_PACKAGES = [
   'lucide-react',
@@ -71,6 +80,8 @@ export const UI_BUNDLED_PACKAGES = [
 ];
 /** TypeScript that only the omitted source maps point at; package exports select it only under a custom condition. */
 const TYPESCRIPT_SOURCE_DIRECTORIES = ['openai/src', '@anthropic-ai/sdk/src', 'zod/src'];
+/** Install and build steps of a package; PugPort never runs them (package.json allowScripts) and nothing loads them. */
+const INSTALL_ONLY_DIRECTORIES = ['onnxruntime-node/script'];
 const licenseOrManifest = /^(?:package\.json|(?:licen[cs]e|copying|copyright|notice)(?:[._-][^/]*)?)$/i;
 /** Licence and attribution texts by name (LICENSE.md, ThirdPartyNotices.md, AUTHORS, PATENTS …); they always ship. */
 export const LICENSE_TEXT = /licen[cs]e|copying|copyright|notice|third.?party|authors|patents/i;
@@ -95,14 +106,19 @@ function developmentFile(path) {
 }
 
 /**
- * Mac only: Windows keeps its established package layout (docs/MAC-PORT.md section 8).
+ * What neither platform's package needs at run time; Mac and Windows packages follow the same rules.
  * `ui` is packagedUiFiles(); without it every UI build is kept.
  */
-function macOmits(path, ui) {
+function slimOmits(path, ui) {
   if (/^(?:dist|node_modules)\/.*\.map$/i.test(path)) return true;
   if (path.startsWith('node_modules/')) {
     if (!piPackage.test(path) && (/\.d\.[cm]?ts$/i.test(path) || developmentFile(path))) return true;
-    if (TYPESCRIPT_SOURCE_DIRECTORIES.some((directory) => path.startsWith(`node_modules/${directory}/`))) return true;
+    if (
+      [...TYPESCRIPT_SOURCE_DIRECTORIES, ...INSTALL_ONLY_DIRECTORIES].some((directory) =>
+        path.startsWith(`node_modules/${directory}/`),
+      )
+    )
+      return true;
     const bundled = UI_BUNDLED_PACKAGES.find((name) => path.startsWith(`node_modules/${name}/`));
     // The licence stays because the compiled interface still contains the package.
     if (bundled) return !licenseOrManifest.test(path.slice(`node_modules/${bundled}/`.length));
@@ -216,8 +232,68 @@ export function linkMacChromiumLocales(bundle, keep = MAC_CHROMIUM_LOCALES) {
   return { linked, bytes };
 }
 
-/** Shipping is opt-in: scratch diagnostics, profiles and source never enter the desktop archive. */
-export function packageIgnore(path, target = { platform: 'win32', arch: 'x64' }, { ui } = {}) {
+/**
+ * Electron Packager still creates the folder of a package whose every file it skipped. A left-out runtime's empty
+ * folders go too, so nothing looks for a package.json there; a folder that holds any file is never touched.
+ */
+export function removeEmptyRuntimeFolders(app) {
+  const modules = join(app, 'node_modules');
+  const empty = (directory) =>
+    readdirSync(directory, { withFileTypes: true }).every(
+      (entry) => entry.isDirectory() && empty(join(directory, entry.name)),
+    );
+  const removed = [];
+  const visit = (relative) => {
+    const directory = join(modules, relative);
+    if (!lstatSync(directory, { throwIfNoEntry: false })?.isDirectory()) return;
+    if (relative.startsWith('@') && !relative.includes('/')) {
+      const before = removed.length;
+      for (const entry of readdirSync(directory)) visit(`${relative}/${entry}`);
+      // Only a scope this step emptied; Packager leaves other empty scopes, and they stay as they were.
+      if (removed.length > before && !readdirSync(directory).length) rmSync(directory, { recursive: true });
+      return;
+    }
+    if (runtimeOfPath(`node_modules/${relative}`) && empty(directory)) {
+      rmSync(directory, { recursive: true });
+      removed.push(relative);
+    }
+  };
+  for (const entry of readdirSync(modules)) visit(entry);
+  return removed;
+}
+
+/** Windows names Chromium's string files by BCP 47 tag; the same three languages as on a Mac. */
+export const WINDOWS_CHROMIUM_LOCALES = ['en-US', 'zh-CN', 'zh-TW'];
+
+/**
+ * Windows only: Chromium's own strings ship in the interface's languages and every other locales/<tag>.pak is left
+ * out. Chromium on Windows then runs those languages in English, as a Mac package does through its links; the page
+ * itself still picks its language from the system's list (src/electron/locale.ts), so nobody's interface language
+ * changes.
+ */
+export function trimWindowsChromiumLocales(output, keep = WINDOWS_CHROMIUM_LOCALES) {
+  const locales = join(output, 'locales');
+  for (const locale of keep)
+    if (!lstatSync(join(locales, `${locale}.pak`), { throwIfNoEntry: false })?.isFile())
+      throw new Error(`Electron has no ${locale} strings to keep`);
+  let removed = 0;
+  let bytes = 0;
+  for (const entry of readdirSync(locales, { withFileTypes: true })) {
+    const locale = /^(.+)\.pak$/.exec(entry.name)?.[1];
+    if (!entry.isFile() || !locale || keep.includes(locale)) continue;
+    bytes += lstatSync(join(locales, entry.name)).size;
+    rmSync(join(locales, entry.name));
+    removed += 1;
+  }
+  return { removed, bytes };
+}
+
+/**
+ * Shipping is opt-in: scratch diagnostics, profiles and source never enter the desktop archive.
+ * `runtimes: 'download'` leaves out each optional runtime PugPort publishes for the target; the app downloads it on
+ * first use. The default keeps them, as offline packages and the runtime archives themselves do.
+ */
+export function packageIgnore(path, target = { platform: 'win32', arch: 'x64' }, { ui, runtimes = 'bundle' } = {}) {
   const normalized = path.replaceAll('\\', '/').replace(/^\//, '');
   if (!normalized) return false;
   const parts = normalized.split('/');
@@ -268,7 +344,11 @@ export function packageIgnore(path, target = { platform: 'win32', arch: 'x64' },
       normalized,
     );
   if (tui && (tui[1] !== target.platform || (tui[2] && tui[2] !== `${target.platform}-${target.arch}`))) return true;
-  if (target.platform === 'darwin' && macOmits(normalized, ui)) return true;
+  if (slimOmits(normalized, ui)) return true;
+  if (runtimes === 'download') {
+    const runtime = runtimeOfPath(normalized);
+    if (runtime && runtimePin(runtime, target)) return true;
+  }
   if (/^node_modules\/@img\/sharp-wasm32(?:\/|$)/.test(normalized)) return true;
   // Ignore only matching package entries during copying. Never prune the source node_modules junction.
   const mxc = /^node_modules\/@microsoft\/mxc-sdk\/(.+)$/.exec(normalized)?.[1];

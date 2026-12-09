@@ -257,9 +257,9 @@ export function createMediaDecoder(
       };
       const key = `media-${randomUUID()}`;
       try {
-        await prepareQuery(key, await grey(a));
+        await prepareQuery(key, await grey(a), signal);
         signal.throwIfAborted();
-        const geometricInliers = await matchQuery(key, await grey(b));
+        const geometricInliers = await matchQuery(key, await grey(b), signal);
         signal.throwIfAborted();
         return { geometricInliers };
       } finally {

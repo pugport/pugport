@@ -2,9 +2,11 @@
 import { lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync, writeFileSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { packageLayout, packageTarget } from './package-policy.mjs';
+import { WINDOWS_CHROMIUM_LOCALES, packageLayout, packageTarget, runtimeOfPath } from './package-policy.mjs';
+import { runtimePin } from './optional-runtimes.mjs';
 
-export function verifyLitePackage(packageDirectory) {
+/** `target` also checks that each runtime PugPort publishes for it is left out (the app downloads it). */
+export function verifyLitePackage(packageDirectory, { target } = {}) {
   const root = realpathSync(packageDirectory);
   const layout = packageLayout(root);
   const relativePath = (file) => relative(root, file).split(sep).join('/');
@@ -68,6 +70,9 @@ export function verifyLitePackage(packageDirectory) {
       /(?:^|\/)(?:\.vite|\.vite-temp|\.cache|\.turbo|\.parcel-cache|\.rollup\.cache|_cacache)(?:\/|$)/.test(appPath)
     )
       throw new Error(`Development cache found in package: ${appPath}`);
+    const runtime = runtimeOfPath(appPath);
+    if (target && runtime && runtimePin(runtime, target))
+      throw new Error(`Runtime the app downloads on first use found in package: ${appPath}`);
     const onnxPlatform = /^node_modules\/onnxruntime-node\/bin\/[^/]+\/([^/]+)\//.exec(appPath)?.[1];
     if (onnxPlatform && onnxPlatform !== layout.platform)
       throw new Error(`Other-platform inference library found: ${appPath}`);
@@ -89,8 +94,15 @@ export function verifyLitePackage(packageDirectory) {
     appPrefix + 'package-lock.json',
     appPrefix + 'LICENSE',
     ...(layout.platform === 'darwin' ? [relativePath(join(layout.bundle, 'Contents', 'Info.plist'))] : []),
+    ...(layout.platform === 'win32' ? WINDOWS_CHROMIUM_LOCALES.map((locale) => `locales/${locale}.pak`) : []),
   ])
     if (!paths.has(required)) throw new Error(`Package file missing: ${required}`);
+  if (layout.platform === 'win32') {
+    const extra = [...paths].filter(
+      (path) => /^locales\/[^/]+\.pak$/.test(path) && !WINDOWS_CHROMIUM_LOCALES.includes(path.slice(8, -4)),
+    );
+    if (extra.length) throw new Error(`Chromium strings outside the interface's languages: ${extra.join(', ')}`);
+  }
   if (app.productName !== 'PugPort') throw new Error('Unexpected package identity.');
   return {
     product: app.productName,
@@ -106,7 +118,7 @@ export function verifyLitePackage(packageDirectory) {
 if (process.argv[1] && realpathSync.native(process.argv[1]) === realpathSync.native(fileURLToPath(import.meta.url))) {
   const target = packageTarget([]);
   const root = resolve(process.argv[2] || `release/PugPort-${target.platform}-${target.arch}`);
-  const inventory = verifyLitePackage(root);
+  const inventory = verifyLitePackage(root, { target });
   const path = join(dirname(root), `${basename(root)}.inventory.json`);
   writeFileSync(path, `${JSON.stringify(inventory, null, 2)}\n`);
   console.log(

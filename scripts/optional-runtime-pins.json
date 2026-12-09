@@ -1,0 +1,56 @@
+{
+  "onnxruntime": {
+    "packages": {
+      "onnxruntime-node": "1.31.1",
+      "onnxruntime-common": "1.31.1"
+    },
+    "targets": {
+      "darwin-arm64": {
+        "sha256": "75feba36d5bf49178a8ad7ef736e6e5215e80208c210d2fc33d857eb0499cfb1",
+        "bytes": 45857280,
+        "downloadBytes": 12758260
+      },
+      "win32-x64": {
+        "sha256": "7ab5922bf7ff1d2b5e3619fa909808736524311e172d1bce019431ec9f7fdb54",
+        "bytes": 68871168,
+        "downloadBytes": 28983340
+      }
+    }
+  },
+  "sherpa-onnx": {
+    "packages": {
+      "sherpa-onnx-node": "1.13.8",
+      "sherpa-onnx-darwin-arm64": "1.13.8",
+      "sherpa-onnx-win-x64": "1.13.8"
+    },
+    "targets": {
+      "darwin-arm64": {
+        "sha256": "8ee40934e98080707b0601723fbff282973ff775a3c8c5f8b168d47c165477d8",
+        "bytes": 34187264,
+        "downloadBytes": 9738363
+      },
+      "win32-x64": {
+        "sha256": "1077adaf143485f7756e431327516cf0ff731ec32e4605df0789ee85f64df235",
+        "bytes": 23549952,
+        "downloadBytes": 8701069
+      }
+    }
+  },
+  "opencv": {
+    "packages": {
+      "@techstark/opencv-js": "4.12.0-release.1"
+    },
+    "targets": {
+      "darwin-arm64": {
+        "sha256": "9325572ed29c257b4bd37332c3b980261611ea9237eda050502348da9f8d598c",
+        "bytes": 10952192,
+        "downloadBytes": 3528394
+      },
+      "win32-x64": {
+        "sha256": "3ebc7f8711c422dc795bd0363ecca2f03ad81e2c615de44444ef825ef8c90f11",
+        "bytes": 10952192,
+        "downloadBytes": 3528393
+      }
+    }
+  }
+}

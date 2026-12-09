@@ -52,7 +52,7 @@ import {
 import { DesktopQuitController, quitDescription, type QuitInspection, type QuitState } from './lifecycle.ts';
 import { attachTray, launchAtLogin, trayIcon } from './tray.ts';
 import { applyTaskbarIdentity } from './taskbar-identity.ts';
-import { setMainLocale, t } from './locale.ts';
+import { setMainLocale, systemLanguageArguments, t } from './locale.ts';
 import { createWindowActivity } from './window-activity.ts';
 import { createRendererConfirmation } from './renderer-confirmation.ts';
 import { attachContextMenu } from './context-menu.ts';
@@ -210,7 +210,7 @@ export function createDesktopShell(options: Options) {
       nodeIntegration: false,
       sandbox: true,
       webviewTag: false,
-      additionalArguments: [`--combo-runner-origin=${options.origin}`],
+      additionalArguments: [`--combo-runner-origin=${options.origin}`, ...systemLanguageArguments()],
     },
   });
   const show = () => {
@@ -514,7 +514,7 @@ export function createDesktopShell(options: Options) {
         nodeIntegration: false,
         sandbox: true,
         webviewTag: false,
-        additionalArguments: [`--combo-runner-origin=${options.origin}`],
+        additionalArguments: [`--combo-runner-origin=${options.origin}`, ...systemLanguageArguments()],
       },
     });
     guard(child);

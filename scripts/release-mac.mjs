@@ -8,6 +8,14 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import {
+  buildRuntimeArchives,
+  checkRuntimePins,
+  downloadPublic,
+  runtimeUploadMetadata,
+  uploadRuntimeArchives,
+  wranglerObjectExists,
+} from './runtime-archives.mjs';
 
 export const DOWNLOAD_ROOT = 'https://download.pugport.com';
 export const BUCKET = 'pugport-downloads';
@@ -195,6 +203,9 @@ export function uploadPlan({ arch, version, directory, manifest }) {
   ].map((entry) => ({ ...entry, path: join(directory, entry.path ?? entry.file), key: objectKey(arch, entry.file) }));
 }
 
+/** A runtime archive as a Wrangler upload: content-addressed, so cached for good. */
+export const runtimeUploadEntry = (archive) => ({ key: archive.key, path: archive.file, ...runtimeUploadMetadata });
+
 export function wranglerPutArgs(entry) {
   return [
     ...WRANGLER.slice(1),
@@ -258,6 +269,12 @@ function sh(command, args, options = {}) {
 }
 
 const output = (command, args) => execFileSync(command, args, { cwd: root, encoding: 'utf8' }).trim();
+
+/** Runs a command and returns its exit status and combined output instead of throwing on failure. */
+async function runCaptured(command, args) {
+  const result = spawnSync(command, args, { cwd: root, encoding: 'utf8' });
+  return { status: result.status ?? 1, output: `${result.stdout ?? ''}${result.stderr ?? ''}` };
+}
 
 async function curlDownload(url, { keep }) {
   const directory = await mkdtemp(join(tmpdir(), 'pugport-release-check-'));
@@ -360,6 +377,8 @@ async function main() {
   checkUploadSigning(options, signing);
   if (signing.mode === 'developer-id') checkDeveloperId(signing);
   else console.warn('No Developer ID configured: this build is ad-hoc signed and macOS blocks its first launch.');
+  // The app ships the runtime pins; they must describe the packages installed here (npm run runtimes:pin).
+  checkRuntimePins(root, { platform: 'darwin', arch });
   sh('npm', ['run', 'typecheck']);
 
   let committed = false;
@@ -408,11 +427,28 @@ async function main() {
       version,
       arch,
     });
+    // 6b. The optional runtimes this app downloads on first use, each checked against the pin the app ships.
+    const runtimes = buildRuntimeArchives(
+      root,
+      { platform: 'darwin', arch },
+      join(root, 'release', 'runtimes', `darwin-${arch}`),
+    );
+    for (const runtime of runtimes) console.log(`Runtime ${runtime.key}: ${runtime.size} bytes`);
     console.log(`\nVerified ${archiveName(version, arch)}`);
     console.log(`  size    ${archive.size} bytes`);
     console.log(`  sha256  ${archive.sha256}`);
     console.log('  latest.json signature verifies with the release public key');
     if (archive.size > MAX_UPLOAD_BYTES) console.warn('  WARNING: archive exceeds the 300 MiB Wrangler upload limit');
+
+    // 7. The runtimes the new app downloads go up before anything is recorded: a failure here leaves no release
+    // commit or tag behind, so the next run starts from the same version.
+    if (options.upload)
+      await uploadRuntimeArchives({
+        archives: runtimes,
+        exists: (runtime) => wranglerObjectExists(BUCKET, runtime.key, runCaptured, WRANGLER),
+        put: async (runtime) => sh(WRANGLER[0], wranglerPutArgs(runtimeUploadEntry(runtime))),
+        download: (url) => downloadPublic(url),
+      });
 
     // Record the version, so a tag and an upload always refer to committed source.
     if (!options.rehearsal) {
@@ -422,7 +458,7 @@ async function main() {
     }
     if (options.tag) sh('git', ['tag', '-a', `v${version}`, '-m', `PugPort ${version}`]);
 
-    // 8. Upload: archive, then the signatures, then the manifest; read back from the public domain.
+    // 8. Upload: the archive, the signatures and the manifest; each is read back from the public domain.
     if (options.upload) {
       if (archive.size > MAX_UPLOAD_BYTES) throw new Error('Archive is too large for a Wrangler upload.');
       const checked = await uploadRelease({

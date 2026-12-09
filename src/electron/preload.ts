@@ -51,6 +51,7 @@ import {
 } from './channels.ts';
 import type { Confirmation } from '../shared/confirmation.ts';
 import { PERMISSION_CHANGE_CHANNEL, type PermissionChange } from '../shared/permission-change.ts';
+import { systemLanguagesFrom } from '../shared/system-languages.ts';
 import {
   DESKTOP_TOOLS_CHANNEL,
   DESKTOP_TOOLS_EVENT,
@@ -116,6 +117,7 @@ if (process.isMainFrame && origin && location.origin === origin) {
   contextBridge.exposeInMainWorld(
     'comboRunnerDesktop',
     Object.freeze({
+      systemLanguages: Object.freeze(systemLanguagesFrom(process.argv) ?? []),
       projectTools: Object.freeze(projectTools),
       restartToUpdate: (): Promise<void> => ipcRenderer.invoke(APP_UPDATE_RESTART_CHANNEL),
       checkForUpdates: (): Promise<AppUpdateCheckResult | undefined> => ipcRenderer.invoke(APP_UPDATE_CHECK_CHANNEL),

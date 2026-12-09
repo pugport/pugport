@@ -24,6 +24,8 @@
     "format:check": "prettier --check .",
     "package:desktop": "node scripts/package.mjs",
     "release:mac": "node scripts/release-mac.mjs",
+    "runtimes:pin": "node scripts/runtime-archives.mjs pin",
+    "runtimes:check": "node scripts/runtime-archives.mjs check",
     "verify:licenses": "node scripts/audit-dependency-licenses.mjs --check && node scripts/verify-license-bundle.mjs",
     "doctor": "node scripts/doctor.mjs",
     "version:patch": "node scripts/version.mjs patch",

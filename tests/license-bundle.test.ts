@@ -45,7 +45,8 @@ function fixture(t: TestContext) {
   });
   mkdirSync(dirname(script), { recursive: true });
   cpSync(join(repository, 'scripts', 'verify-license-bundle.mjs'), script);
-  cpSync(join(repository, 'scripts', 'package-policy.mjs'), join(dirname(script), 'package-policy.mjs'));
+  for (const name of ['package-policy.mjs', 'optional-runtimes.mjs', 'optional-runtime-pins.json'])
+    cpSync(join(repository, 'scripts', name), join(dirname(script), name));
   const npmFile = { path: 'licenses/npm/synthetic-addon/LICENSE', sha256: digest(licenseText) };
   writeJson(join(source, 'package.json'), { name: 'synthetic-release', version: '0.0.8' });
   writeJson(join(source, 'package-lock.json'), {

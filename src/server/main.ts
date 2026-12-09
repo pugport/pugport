@@ -136,6 +136,7 @@ import { ConversationWebSearch } from './conversation-web-search.ts';
 import { webSearchCommand } from '../shared/web-search.ts';
 import { explicitSearchQuery } from '../shared/search-intent.ts';
 import { ComponentConflict, ToolInstallations, toolInstallationRoutes } from './tool-installations.ts';
+import { runtimeRoutes, runtimeState, runtimeStates } from './optional-runtimes.ts';
 import { runToolInstaller } from './tool-installer.ts';
 import { MediaWorkflowStore, mountMediaWorkflowRoutes } from './media-workflows.ts';
 import { mediaAnalysisRoutes } from './media-analysis-routes.ts';
@@ -1005,6 +1006,7 @@ app.get('/api/app-info', async (_req, res) =>
       ...toolStatus(root),
       memory: await memoryVectorStatus(root, workspace.store),
     },
+    runtimes: runtimeStates(),
   }),
 );
 app.get('/api/laya/status', (_req, res) => {
@@ -1144,7 +1146,10 @@ app.post('/api/open-folder', (req, res) => {
   );
   res.json({ ok: true });
 });
-app.get('/api/voice/status', (_req, res) => res.json({ asr: !!voiceModelDirectory(root) }));
+// The engine itself may still be downloaded on first use; it only has to exist for this platform.
+app.get('/api/voice/status', (_req, res) =>
+  res.json({ asr: !!voiceModelDirectory(root) && runtimeState('sherpa-onnx').available }),
+);
 // The model starts loading as soon as a recording begins, so it is ready by the time the user stops talking.
 app.post('/api/voice/sessions', (_req, res) => {
   if (!voiceModelDirectory(root)) {
@@ -1182,6 +1187,7 @@ app.delete('/api/background-tasks/:id', (req, res) => {
 mountMediaWorkflowRoutes(app, mediaWorkflows);
 mediaAnalysisRoutes(app, agentBridge, mediaWorkflows);
 toolInstallationRoutes(app, toolInstallations);
+runtimeRoutes(app);
 app.post('/api/tools/:tool/install', async (req, res) => {
   const tool = z.enum(['documents', 'voice', 'images', 'memory']).parse(req.params.tool);
   const aliases = {

@@ -4,6 +4,8 @@ import { join } from 'node:path';
 import { createTranslator, isLocale, withSpacing, type Locale, type Translate } from '../shared/i18n/index.ts';
 import english from '../shared/i18n/en.json';
 import traditional from '../shared/i18n/zh-Hant.json';
+import type { Host } from '../server/platform/host.ts';
+import { systemLanguagesArgument } from '../server/platform/system-languages.ts';
 
 /*
  * The tray menu, tooltip and quota card are drawn by the main process, outside the page; they follow the
@@ -37,6 +39,9 @@ export function restoreMainLocale() {
     /* No saved choice yet. */
   }
 }
+
+/** What each window's page reads its language from on Windows (src/shared/system-languages.ts). */
+export const systemLanguageArguments = (host: Pick<Host, 'platform'> = process) => systemLanguagesArgument(app, host);
 
 /** Bumps whenever the language changes, so the tray can rebuild its menu. */
 export const localeVersion = () => version;

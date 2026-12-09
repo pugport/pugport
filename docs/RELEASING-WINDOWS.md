@@ -19,14 +19,28 @@ Windows has a per-user installer and a portable ZIP today.
 
 Installed Windows copies read the update feed at `https://download.pugport.com/windows`.
 
+## What the package leaves out
+
+The Windows package follows the Mac package's rules (`packageIgnore` in `scripts/package-policy.mjs`, described in
+[Mac releases](RELEASING-MAC.md)): no source maps, type declarations, TypeScript sources, dependency documentation, test
+folders or C/C++ sources, no code of packages Vite compiled into the interface, and only the interface builds the
+packaged backend can serve. Chromium's own strings ship in English and both Chineses (`locales/en-US.pak`, `zh-CN.pak`,
+`zh-TW.pak`); Chromium runs other languages in English, and the page still takes its language from the system's list
+(`src/shared/system-languages.ts`), so the interface language is unchanged. ONNX Runtime, sherpa-onnx and OpenCV are
+downloaded on first use ([optional runtimes](OPTIONAL-RUNTIMES.md)). `scripts/verify-lite-package.mjs` checks all of
+this on the packaged folder.
+
 ## Build locally
 
 1. On Windows, update the version with `npm run version:patch` when preparing a new release.
 2. Run the required targeted tests, type check, translation check and `npm run verify:licenses`. Commit the release
    changes; the working tree must be clean.
-3. Run `npm run release:win`. This builds the app, packages it, creates an unsigned installer and verifies its
-   version, SHA-512 and size against `latest.yml`.
-4. Find the installer, differential `.blockmap` and `latest.yml` in `release/installer/<version>/`.
+3. Run `npm run release:win`. This checks the [optional runtime](OPTIONAL-RUNTIMES.md) pins against `node_modules`
+   (when they are stale, run `npm run runtimes:pin`, commit `scripts/optional-runtime-pins.json` and start again),
+   builds the app, packages it, creates an unsigned installer and verifies its version, SHA-512 and size against
+   `latest.yml`. It then builds the Windows runtime archives and checks each against its pin.
+4. Find the installer, differential `.blockmap` and `latest.yml` in `release/installer/<version>/`, and the runtime
+   archives in `release/runtimes/win32-x64/`.
 
 Building never uploads. Do not launch an installer or packaged app against a development profile for validation.
 
@@ -42,7 +56,9 @@ shell environment, never in Git, command arguments or logs:
 - Optional `PUGPORT_R2_BUCKET`: defaults to `pugport-downloads`.
 
 Use `npm run release:win -- --upload` only with explicit publication authorization. The script refuses a version
-that is not newer than remote `windows/latest.yml`. It uploads the versioned installer and blockmap, copies the
+that is not newer than remote `windows/latest.yml`. It first publishes the runtime archives the new app downloads (it
+asks the bucket whether each exists, uploads a missing one, and reads every one back through the public domain against
+its pin; see [optional runtimes](OPTIONAL-RUNTIMES.md#releases)), then uploads the versioned installer and blockmap, copies the
 installer to `windows/PugPort-Setup.exe`, and publishes `windows/latest.yml` last. The manifest and stable installer
 use `Cache-Control: no-cache`. Installed Windows copies read `https://download.pugport.com/windows`.
 

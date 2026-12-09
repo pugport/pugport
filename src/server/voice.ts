@@ -1,11 +1,11 @@
 import './platform/under-test.ts';
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { createRequire } from 'node:module';
 import { availableParallelism } from 'node:os';
 import { join } from 'node:path';
 import { cleanDictation } from '../shared/voice-cleanup.ts';
 import { runtimeDirectories } from '../../scripts/runtime-paths.mjs';
+import { loadRuntime } from './optional-runtimes.ts';
 
 /** Local recognition for video transcription and Mods' live voice. */
 
@@ -33,9 +33,12 @@ function loadRecognizer(appRoot: string): Promise<Recognizer> {
   const dir = voiceModelDirectory(appRoot);
   if (!dir) return Promise.reject(new Error('请先安装「视频转写」组件。'));
   recognizer ??= (async () => {
-    const sherpa = createRequire(import.meta.url)('sherpa-onnx-node') as {
-      OfflineRecognizer: { createAsync(config: unknown): Promise<Recognizer> };
-    };
+    // A release package downloads the engine the first time speech is recognized (optional-runtimes.ts), and once
+    // more if the downloaded copy will not load.
+    const sherpa = await loadRuntime<{ OfflineRecognizer: { createAsync(config: unknown): Promise<Recognizer> } }>(
+      'sherpa-onnx',
+      { automatic: true },
+    );
     return sherpa.OfflineRecognizer.createAsync({
       featConfig: { sampleRate, featureDim: 80 },
       modelConfig: {

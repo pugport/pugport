@@ -22,7 +22,7 @@ function fixture(t: TestContext, platform = 'win32') {
   for (const path of [
     ...(platform === 'darwin'
       ? ['PugPort.app/Contents/MacOS/PugPort', 'PugPort.app/Contents/Info.plist']
-      : ['PugPort.exe']),
+      : ['PugPort.exe', 'locales/en-US.pak', 'locales/zh-CN.pak', 'locales/zh-TW.pak']),
     `${resources}/app/dist/electron/main.cjs`,
     `${resources}/app/package-lock.json`,
     `${resources}/app/LICENSE`,
@@ -38,9 +38,42 @@ test('lightweight package inventory contains the shipped version and files', (t)
   const inventory = verifyLitePackage(f.root);
   assert.equal(inventory.version, '0.0.30');
   assert.equal(inventory.optionalModelsIncluded, false);
-  assert.equal(inventory.fileCount, 6);
+  assert.equal(inventory.fileCount, 9);
   assert.ok(inventory.totalBytes > 0);
 });
+
+test('a Windows package keeps Chromium strings only in the interface languages', (t) => {
+  const f = fixture(t);
+  f.put('locales/fr.pak');
+  assert.throws(
+    () => verifyLitePackage(f.root),
+    /Chromium strings outside the interface's languages: locales\/fr\.pak/,
+  );
+  const g = fixture(t);
+  rmSync(join(g.root, 'locales', 'zh-TW.pak'));
+  assert.throws(() => verifyLitePackage(g.root), /Package file missing: locales\/zh-TW\.pak/);
+});
+
+for (const [platform, target] of [
+  ['win32', { platform: 'win32', arch: 'x64' }],
+  ['darwin', { platform: 'darwin', arch: 'arm64' }],
+] as const)
+  test(`a ${platform} package must not carry a runtime the app downloads on first use`, (t) => {
+    const f = fixture(t, platform);
+    const app = platform === 'darwin' ? 'PugPort.app/Contents/Resources/app' : 'resources/app';
+    for (const path of [
+      'node_modules/onnxruntime-node/package.json',
+      'node_modules/sherpa-onnx-node/sherpa-onnx.js',
+      'node_modules/@techstark/opencv-js/dist/opencv.js',
+    ]) {
+      const g = fixture(t, platform);
+      g.put(`${app}/${path}`);
+      // Without a target (an offline package's own check) the runtime may stay.
+      assert.equal(verifyLitePackage(g.root).platform, platform);
+      assert.throws(() => verifyLitePackage(g.root, { target }), /Runtime the app downloads on first use/);
+    }
+    assert.equal(verifyLitePackage(f.root, { target }).platform, platform);
+  });
 
 test('Mac lightweight verification accepts the standalone app and rejects optional models inside Resources', (t) => {
   const f = fixture(t, 'darwin');
