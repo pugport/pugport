@@ -397,11 +397,11 @@ else {
           /出错：Synthetic offline/,
         );
         await evaluate('window.fixture.slackHttpError=true;window.pollSlack()');
-        await frame();
-        assert.match(
-          await evaluate("document.querySelector('[data-settings-item=slack]').previousElementSibling.textContent"),
-          /读不到 Slack 设置：Synthetic request failed/,
-        );
+        // The poll is a request; on a slow runner its error banner can take more than one frame to appear.
+        const slackBanner = () =>
+          evaluate("document.querySelector('[data-settings-item=slack]').previousElementSibling?.textContent ?? ''");
+        for (let tries = 0; tries < 300 && !/读不到 Slack 设置/.test(await slackBanner()); tries++) await frame();
+        assert.match(await slackBanner(), /读不到 Slack 设置：Synthetic request failed/);
         await evaluate('window.fixture.slackHttpError=false');
         await setSlack({ ...slack, enabled: true, status: 'connected' });
         for (const width of [1280, 380]) {
