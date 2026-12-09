@@ -36,6 +36,7 @@ import {
   tarEntries,
 } from '../../scripts/optional-runtimes.mjs';
 import { runtimeRoot } from '../../scripts/runtime-paths.mjs';
+import { runtimeTarget } from './platform/runtime-target.ts';
 import { megabytes, runtimeIds, type RuntimeId, type RuntimeState } from '../shared/optional-runtimes.ts';
 
 /*
@@ -72,12 +73,14 @@ type Options = {
   staleLockMs: number;
   pollMs: number;
   pins: ReturnType<typeof runtimePinTable>;
+  /** Loads a runtime's package folder; tests stand in a fake engine here. */
+  load: (id: RuntimeId, folder: string) => unknown;
 };
 // Two levels above this file, both as source (src/server) and as the bundles in dist/server.
 const appRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const defaults = (): Options => ({
   appRoot,
-  target: { platform: process.platform, arch: process.arch },
+  target: runtimeTarget(),
   // Only the app's own node_modules: never a package some other folder above it happens to hold.
   bundled: (entry) => {
     const folder = join(appRoot, 'node_modules', ...entry.split('/'));
@@ -90,6 +93,7 @@ const defaults = (): Options => ({
   staleLockMs: 30_000,
   pollMs: 500,
   pins: runtimePinTable(),
+  load: (_id, folder) => ownRequire(folder),
 });
 let options = defaults();
 
@@ -156,7 +160,7 @@ export function requireRuntime<T>(id: RuntimeId): T {
   const found = source(id);
   if (!found) throw new RuntimeMissing(id);
   // The package's own folder, by absolute path: resolution never wanders into folders above it.
-  return ownRequire(found.folder) as T;
+  return options.load(id, found.folder) as T;
 }
 
 function readStatus(id: RuntimeId): Status | undefined {

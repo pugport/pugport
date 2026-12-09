@@ -6,7 +6,7 @@ import test, { type TestContext } from 'node:test';
 import fs from 'node:fs';
 import promises from 'node:fs/promises';
 import childProcess from 'node:child_process';
-import Module, { syncBuiltinESMExports } from 'node:module';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, relative } from 'node:path';
 import type { Express, RequestHandler } from 'express';
@@ -25,6 +25,7 @@ import {
 import { memoryModelDirectory, scheduleMemoryIndexing, stopMemoryIndexing } from '../src/server/memory-vectors.ts';
 import { markitdown, markitdownInUse, readDocument } from '../src/server/local-tools.ts';
 import { currentHost } from '../src/server/platform/host.ts';
+import { configureRuntimes } from '../src/server/optional-runtimes.ts';
 import type { WorkspaceStore } from '../src/server/workspace-store.ts';
 import { removeTreeOptions } from './helpers/temp-dir.ts';
 
@@ -304,31 +305,25 @@ test('voice refuses removal during inference and reloads its recognizer after re
   install(f.runtime, 'voice');
   let loads = 0;
   let finish!: (result: { text: string }) => void;
-  const createRequire = Module.createRequire;
-  const mock = t.mock.method(Module, 'createRequire', (filename: Parameters<typeof createRequire>[0]) => {
-    const require = createRequire(filename);
-    return Object.assign(
-      (id: string) =>
-        id === 'sherpa-onnx-node'
-          ? {
-              OfflineRecognizer: {
-                async createAsync() {
-                  loads++;
-                  return {
-                    createStream: () => ({ acceptWaveform() {} }),
-                    decodeAsync: () =>
-                      new Promise<{ text: string }>((resolve) => {
-                        finish = resolve;
-                      }),
-                  };
-                },
-              },
-            }
-          : require(id),
-      require,
-    );
+  const engine = {
+    OfflineRecognizer: {
+      async createAsync() {
+        loads++;
+        return {
+          createStream: () => ({ acceptWaveform() {} }),
+          decodeAsync: () =>
+            new Promise<{ text: string }>((resolve) => {
+              finish = resolve;
+            }),
+        };
+      },
+    },
+  };
+  // The engine as the app finds it in its own node_modules (development) or downloaded (a release package).
+  const restore = configureRuntimes({
+    bundled: (entry) => (entry === 'sherpa-onnx-node' ? f.appRoot : undefined),
+    load: (id) => (id === 'sherpa-onnx' ? engine : undefined),
   });
-  syncBuiltinESMExports();
   try {
     for (let attempt = 1; attempt <= 2; attempt++) {
       const reading = transcribe(f.appRoot, new Float32Array([0]));
@@ -344,8 +339,7 @@ test('voice refuses removal during inference and reloads its recognizer after re
       await f.manager.wait(job.id);
     }
   } finally {
-    mock.mock.restore();
-    syncBuiltinESMExports();
+    restore();
   }
 });
 

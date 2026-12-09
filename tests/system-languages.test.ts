@@ -1,21 +1,35 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { defaultLocale } from '../src/shared/i18n/index.ts';
-import { systemLanguagesArgument, systemLanguagesFrom } from '../src/shared/system-languages.ts';
+import { systemLanguagesArgument } from '../src/server/platform/system-languages.ts';
+import { runtimeTarget } from '../src/server/platform/runtime-target.ts';
+import { systemLanguagesFrom } from '../src/shared/system-languages.ts';
+import { fakeHost } from './helpers/fake-host.ts';
 import { uiBundle, uiHarness } from './helpers/ui-harness.ts';
 
+const windows = fakeHost('win32');
+const argument = (languages: string[]) => systemLanguagesArgument(() => languages, windows);
+
 test('only Windows pages get the system languages, which keep each language’s interface where it was', () => {
-  assert.deepEqual(systemLanguagesArgument('darwin', ['fr-FR']), []);
-  assert.deepEqual(systemLanguagesArgument('linux', ['fr-FR']), []);
-  assert.deepEqual(systemLanguagesArgument('win32', []), []);
-  const argument = systemLanguagesArgument('win32', ['fr-FR', 'fr-FR', 'en-US', 'bad value', 'zh-Hant-TW']);
-  assert.deepEqual(argument, ['--pugport-system-languages=fr-FR,en-US,zh-Hant-TW']);
-  assert.deepEqual(systemLanguagesFrom(['--other', ...argument]), ['fr-FR', 'en-US', 'zh-Hant-TW']);
+  let read = 0;
+  for (const platform of ['darwin', 'linux'] as const)
+    assert.deepEqual(
+      systemLanguagesArgument(() => {
+        read++;
+        return ['fr-FR'];
+      }, fakeHost(platform)),
+      [],
+    );
+  assert.equal(read, 0, 'other systems never ask Electron');
+  assert.deepEqual(argument([]), []);
+  const list = argument(['fr-FR', 'fr-FR', 'en-US', 'bad value', '', 'zh-Hant-TW']);
+  assert.deepEqual(list, ['--pugport-system-languages=fr-FR,en-US,zh-Hant-TW']);
+  assert.deepEqual(systemLanguagesFrom(['--other', ...list]), ['fr-FR', 'en-US', 'zh-Hant-TW']);
   assert.equal(systemLanguagesFrom(['--pugport-system-languages=']), undefined);
   assert.equal(systemLanguagesFrom([]), undefined);
   // Chromium without a French string file would report en-US first; the system's own list still says French first,
   // so the interface language is the one it was before the Windows package lost those files.
-  const french = systemLanguagesFrom(systemLanguagesArgument('win32', ['fr-FR', 'fr-FR']))!;
+  const french = systemLanguagesFrom(argument(['fr-FR']))!;
   assert.equal(defaultLocale(french), defaultLocale(['fr', 'fr-FR']));
   assert.notEqual(defaultLocale(french), defaultLocale(['en-US', 'fr-FR']));
   for (const [system, expected] of [
@@ -23,7 +37,12 @@ test('only Windows pages get the system languages, which keep each language’s 
     [['zh-CN', 'en-US'], 'zh-CN'],
     [['en-GB'], 'en'],
   ] as const)
-    assert.equal(defaultLocale(systemLanguagesFrom(systemLanguagesArgument('win32', system))!), expected);
+    assert.equal(defaultLocale(systemLanguagesFrom(argument([...system]))!), expected);
+});
+
+test('runtimes are chosen for the host platform and this process architecture', () => {
+  assert.deepEqual(runtimeTarget(fakeHost('win32'), 'x64'), { platform: 'win32', arch: 'x64' });
+  assert.deepEqual(runtimeTarget(fakeHost('darwin'), 'arm64'), { platform: 'darwin', arch: 'arm64' });
 });
 
 const code = await uiBundle('src/ui/i18n.ts');

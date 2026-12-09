@@ -6,19 +6,12 @@
  */
 export const SYSTEM_LANGUAGES_ARGUMENT = '--pugport-system-languages=';
 const tag = /^[A-Za-z]{2,3}(?:[-_][A-Za-z0-9]{1,8}){0,4}$/;
+export const isLanguageTag = (language: string) => tag.test(language);
 
-/** The renderer argument; only Windows needs it, other platforms keep navigator.languages as it is. */
-export function systemLanguagesArgument(platform: string, languages: readonly string[]): string[] {
-  if (platform !== 'win32') return [];
-  const list = [...new Set(languages.filter((language) => tag.test(language)))].slice(0, 12);
-  return list.length ? [`${SYSTEM_LANGUAGES_ARGUMENT}${list.join(',')}`] : [];
-}
+// The desktop shell builds the argument in src/server/platform/system-languages.ts; the page reads it here.
 
 export function systemLanguagesFrom(argv: readonly string[]): string[] | undefined {
   const value = argv.find((argument) => argument.startsWith(SYSTEM_LANGUAGES_ARGUMENT));
-  const list = value
-    ?.slice(SYSTEM_LANGUAGES_ARGUMENT.length)
-    .split(',')
-    .filter((language) => tag.test(language));
+  const list = value?.slice(SYSTEM_LANGUAGES_ARGUMENT.length).split(',').filter(isLanguageTag);
   return list?.length ? list : undefined;
 }
