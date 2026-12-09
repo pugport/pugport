@@ -2,7 +2,16 @@ import '../src/server/platform/under-test.ts';
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, realpathSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  truncateSync,
+  writeFileSync,
+} from 'node:fs';
 import AdmZip from 'adm-zip';
 import { tmpdir } from 'node:os';
 import { basename, join, sep } from 'node:path';
@@ -467,6 +476,32 @@ test("only PugPort's attachments are read, and for read_document the project too
       /^Error: (secret|link)\.docx：不在 PugPort 的附件文件夹或这次的项目文件夹里，没有读它。$/,
       path,
     );
+  // Every type is checked, not only the documents read here: a text file or a key without an extension goes on to
+  // read_document's own reader, which reads any path it is given.
+  const bare = outside.file('id_ed25519', 'SYNTHETIC-PRIVATE-KEY');
+  for (const path of [key.path, bare.path, up(project.directory, 'id_ed25519.txt')])
+    await assert.rejects(
+      localDocument(local, path, options),
+      /^Error: id_ed25519(\.txt)?：不在 PugPort 的附件文件夹或这次的项目文件夹里，没有读它。$/,
+      path,
+    );
+  // Inside the folders such a file is left to that reader.
+  assert.equal(await localDocument(local, project.file('notes.txt', 'Synthetic notes.').path, options), undefined);
+  // With PugPort's MarkItDown installed documents go to that reader too: still only from these folders.
+  const installed = mkdtempSync(join(tmpdir(), 'pugport-local-files-markitdown-'));
+  t.after(() => rmSync(installed, removeTreeOptions));
+  mkdirSync(join(installed, '.runtime', 'markitdown', 'bin'), { recursive: true });
+  writeFileSync(join(installed, '.runtime', 'markitdown', '.pugport-ready'), 'ready');
+  writeFileSync(join(installed, '.runtime', 'markitdown', 'bin', 'python'), '');
+  const withMarkItDown = { ...options, appRoot: installed };
+  assert.equal(await localDocument(local, plan.path, withMarkItDown), undefined);
+  await assert.rejects(
+    localDocument(local, secret.path, withMarkItDown),
+    /^Error: secret\.docx：不在 PugPort 的附件文件夹或这次的项目文件夹里，没有读它。$/,
+  );
+  // Only on macOS and only for a local card: elsewhere read_document is unchanged.
+  assert.equal(await localDocument(local, bare.path, { ...options, host: fakeHost('win32') }), undefined);
+  assert.equal(await localDocument(card('openai', attachments.directory), bare.path, options), undefined);
 });
 
 test('oMLX conversion sends the card key, and its refusals say why', async (t) => {

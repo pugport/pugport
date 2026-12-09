@@ -418,8 +418,10 @@ export function withLocalFiles(
 
 /**
  * read_document for a local card on macOS when PugPort's MarkItDown is not installed: oMLX's converter, macOS's own
- * readers or the built-in Word, PowerPoint and Excel reader. Undefined leaves the call to read_document as it was.
- * Only files in PugPort's attachments folder or the run's project folder are read; any other path is refused.
+ * readers or the built-in Word, PowerPoint and Excel reader. Undefined leaves the call to read_document's own reader.
+ * On a local card only files in PugPort's attachments folder or the run's project folder are read, whatever their type
+ * and whichever reader takes them: any other path is refused here, before read_document's own reader (which reads any
+ * path it is given) could see it.
  */
 export async function localDocument(
   target: RuntimeTarget,
@@ -435,16 +437,14 @@ export async function localDocument(
     signal?: AbortSignal;
   },
 ): Promise<string | undefined> {
-  const extension = extname(path).toLowerCase();
-  if (
-    target.provider !== 'pi' ||
-    !localModelCard(target, options.host) ||
-    !(documentTypes.has(extension) || wordProcessor.has(extension)) ||
-    markitdown(options.appRoot)
-  )
-    return undefined;
+  if (target.provider !== 'pi' || !localModelCard(target, options.host)) return undefined;
+  // Checked for every file: a text file, a file without an extension (a key under ~/.ssh) and, with MarkItDown
+  // installed, a document all go on to read_document's own reader (readDocument in local-tools.ts), which reads any
+  // path it is given.
   if ((await insideRoots(path, options.roots)) === undefined)
     throw new Error(`${basename(path)}：不在 PugPort 的附件文件夹或这次的项目文件夹里，没有读它。`);
+  const extension = extname(path).toLowerCase();
+  if (!(documentTypes.has(extension) || wordProcessor.has(extension)) || markitdown(options.appRoot)) return undefined;
   const baseUrl = target.apiBaseUrl ?? apiPreset(target.apiProvider)?.endpoint?.baseUrl;
   const file = await localFileText(
     { id: '', name: basename(path), path, mimeType: '', size: 0, kind: 'file' },

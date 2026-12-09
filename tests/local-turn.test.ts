@@ -721,6 +721,13 @@ test('a file on a local turn is read on this computer into the local prompt, and
   writeFileSync(secret, createWord(['SYNTHETIC-OUTSIDE-SECRET']));
   const plan = join(f.folder, 'plan.docx');
   writeFileSync(plan, createWord(['Synthetic project plan.']));
+  // Files read_document's own reader takes (a text file, a key without an extension), outside and in the project.
+  const secretText = join(outside, 'secret.txt');
+  writeFileSync(secretText, 'SYNTHETIC-OUTSIDE-TEXT');
+  const key = join(outside, 'id_ed25519');
+  writeFileSync(key, 'SYNTHETIC-PRIVATE-KEY');
+  const projectNotes = join(f.folder, 'notes.txt');
+  writeFileSync(projectNotes, 'Synthetic project notes.');
   const save = (name: string, words: string[]) =>
     saveAttachment(f.workspace.attachments, f.conversation.id, {
       name,
@@ -737,7 +744,7 @@ test('a file on a local turn is read on this computer into the local prompt, and
   const seen: { target: string; localOnly: boolean; prompt: string; documents: string[] }[] = [];
   t.mock.method(piAdapter, 'execute', async (ctx: ExecuteContext) => {
     const documents: string[] = [];
-    for (const path of [plan, secret]) {
+    for (const path of [plan, secret, projectNotes, secretText, key]) {
       const result = await f.tool(ctx, 'tools/call', { name: 'read_document', arguments: { path } });
       documents.push(result.content.map((part: { text: string }) => part.text).join(''));
     }
@@ -767,6 +774,11 @@ test('a file on a local turn is read on this computer into the local prompt, and
   assert.match(run!.documents[0]!, /Synthetic project plan\./);
   assert.match(run!.documents[1]!, /secret\.docx：不在 PugPort 的附件文件夹或这次的项目文件夹里，没有读它。/);
   assert.doesNotMatch(run!.documents[1]!, /SYNTHETIC-OUTSIDE-SECRET/);
+  // Whatever the type: a text file in the project is read, a text file or a key elsewhere is not.
+  assert.match(run!.documents[2]!, /Synthetic project notes\./);
+  assert.match(run!.documents[3]!, /secret\.txt：不在 PugPort 的附件文件夹或这次的项目文件夹里，没有读它。/);
+  assert.match(run!.documents[4]!, /id_ed25519：不在 PugPort 的附件文件夹或这次的项目文件夹里，没有读它。/);
+  assert.doesNotMatch(run!.documents.join('\n'), /SYNTHETIC-OUTSIDE-TEXT|SYNTHETIC-PRIVATE-KEY/);
   const statuses = f.controller.store.run(flow.runIds[0]!)!.events.filter((event) => event.data?.kind === 'local-file');
   assert.deepEqual(
     statuses.map((event) => event.text),
