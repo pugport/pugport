@@ -46,6 +46,15 @@ bash launchers/start-macos.command
 
 Setup installs locked dependencies and runs type checks, tests and a build. To rebuild later, quit PugPort from its menu, run `npm run build`, then start it again. For a local unsigned application bundle, run `npm run package:desktop` after a successful build. On Apple Silicon the result is `release/PugPort-darwin-arm64/PugPort.app`; Intel uses `darwin-x64` and requires a native Intel build. See [Mac setup and validation limits](MAC-PORT.md) before using it as your daily desktop. This does not produce a signed/notarized release or configure updates.
 
+## Dependency install scripts
+
+`allowScripts` in `package.json` records which dependencies may run install scripts. npm 11.21 and newer read it; for now npm still runs a script the field does not cover and lists it after the install, and npm says a later release will skip such scripts. Older npm ignores the field and runs every script, as before.
+
+- Allowed, pinned to the reviewed version: `esbuild` (checks its platform binary and fetches it if missing), `koffi` and `node-pty` (use the bundled binary, or build one if it is missing or does not load).
+- Denied for every version: `electron-winstaller` (prepares 7-Zip for Squirrel installers; PugPort builds NSIS), `fsevents` (its package has no script to run), `onnxruntime-node` (downloads nothing on macOS or Windows, only CUDA files on Linux x64, which PugPort does not use), `protobufjs` (prints a version-range warning).
+
+If `npm ci` lists install scripts "not yet covered by allowScripts" after a dependency change, read that package's script, run `npm approve-scripts <package>` or `npm deny-scripts <package>`, and commit `package.json` with the change; `npm test` fails until every locked install script has an entry. Keep the policy in `package.json`: while the field exists, npm ignores `allow-scripts` lines in `.npmrc`.
+
 ## Connect executors and bots
 
 PugPort scans for official CLIs on startup and refresh. **Usage & connections** shows installed clients and their reported account/connection state. Missing default clients stay out of the main list; use **Install or connect a client** for installation options, then **Refresh** to detect a new installation. Configured API accounts, managed accounts and custom executors remain visible when they need attention.
