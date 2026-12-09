@@ -117,6 +117,7 @@ await build({
     'src/server/memory-retrieval-worker.ts',
     'src/server/image-search-worker.ts',
     'src/server/memory-vector-worker.ts',
+    'src/server/office-text-worker.ts',
   ],
   bundle: true,
   platform: 'node',

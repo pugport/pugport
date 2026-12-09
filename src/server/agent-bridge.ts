@@ -2857,7 +2857,20 @@ export class AgentBridge {
       if (!isAbsolute(path)) throw new Error('path 需要绝对路径。');
       return (await checkStyle(path)).text;
     }
-    if (name === 'read_document') return readDocument(args, caller.run.projectPath, this.appRoot, steps);
+    if (name === 'read_document') {
+      // A local model on macOS reads documents here even without the MarkItDown component (Hybrid's local side too).
+      const value = typeof args.path === 'string' ? args.path.trim() : '';
+      const local =
+        value && caller.target.provider === 'pi' && caller.target.gateway === 'api'
+          ? await this.controller.localDocument(
+              caller.target,
+              isAbsolute(value) ? value : resolve(caller.run.projectPath, value),
+              caller.run.projectPath,
+              signal,
+            )
+          : undefined;
+      return local ?? readDocument(args, caller.run.projectPath, this.appRoot, steps);
+    }
     if (name === 'test_page') return testPage(args, { readOnly: !caller.write });
     if (name === 'summarize_folder') return summarizeFolder(args, steps);
     if (name === 'find_duplicates') return findDuplicates(args, signal, steps);

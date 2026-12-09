@@ -6,3 +6,8 @@ export const modelOptionLabel = (model: ModelInfo) =>
 
 /** A model on a local card whose own server said it reads images. */
 export const readsImagesTitle = '这台电脑上的模型服务说它能看图：拖入的图片直接交给它，不离开这台电脑。';
+/** What a local card does with files dragged in: read into text on this computer. */
+export const localDocumentsAll =
+  '文字、代码、Word、PowerPoint、PDF、Excel 等文件在这台电脑上读成文字交给它；视频和音频不行。';
+export const localDocumentsSome =
+  '文字、代码、Word 和 PowerPoint 文件在这台电脑上读成文字交给它；PDF 和 Excel 要先在「扩展」里装「读取本机办公文档」组件；视频和音频不行。';

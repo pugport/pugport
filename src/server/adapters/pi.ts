@@ -538,6 +538,10 @@ export function createPiAdapter(overrides: Partial<Dependencies> = {}): Adapter 
             ...(vision ? { imageInput: model.imageInput === true } : {}),
           }));
           if (vision) result.capabilities.imageInput = true;
+          if (probe.converter) {
+            result.localConverter = probe.converter;
+            result.capabilities.documentInput = true;
+          }
           if (!target.enabled) return result;
           syncFreeSourceConfig(target, probe.models, deps.host);
         }
