@@ -205,7 +205,12 @@ export class ProjectTools {
     });
     window.webContents.on('did-start-navigation', (_event, _url, _inPlace, mainFrame) => {
       if (mainFrame)
-        for (const browser of this.browsers.values()) if (browser.owner === owner) browser.view.setVisible(false);
+        for (const browser of this.browsers.values())
+          if (browser.owner === owner) {
+            browser.capturedUrl = undefined;
+            browser.view.setVisible(false);
+            this.syncThrottling(browser);
+          }
     });
   }
   private owner(event: IpcMainInvokeEvent): Owner {
@@ -315,7 +320,10 @@ export class ProjectTools {
         const w = Math.max(0, Math.min(width - x, Math.round(bounds.width))),
           h = Math.max(0, Math.min(height - y, Math.round(bounds.height)));
         browser.view.setBounds({ x, y, width: w, height: h });
-        browser.view.setVisible(w >= 40 && h >= 40);
+        const visible = w >= 40 && h >= 40;
+        browser.view.setVisible(visible);
+        // Showing the view again ends hidden-view annotation; restore the owner's throttling policy.
+        if (visible) this.syncThrottling(browser);
         return;
       }
       case 'browser.close':
@@ -440,8 +448,22 @@ export class ProjectTools {
     }
     terminal.snapshot.output = '';
   }
+  private ownerThrottling(owner: Owner): boolean {
+    if (owner.window.isDestroyed() || owner.window.webContents.isDestroyed()) return true;
+    return owner.window.webContents.getBackgroundThrottling();
+  }
+  private syncThrottling(browser: Browser) {
+    const contents = browser.view.webContents;
+    if (!contents.isDestroyed()) contents.setBackgroundThrottling(this.ownerThrottling(browser.owner));
+  }
+  private keepResponsive(contents: WebContents) {
+    // Electron 44 can still demote a WebContentsView renderer after navigation or hiding even with
+    // backgroundThrottling: false in webPreferences; reasserting it keeps DOM queries responsive while hidden.
+    if (!contents.isDestroyed()) contents.setBackgroundThrottling(false);
+  }
   private async evaluate(contents: WebContents, code: string): Promise<unknown> {
     if (contents.isDestroyed()) throw new Error('网页已停止，请刷新重试。');
+    this.keepResponsive(contents);
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       return await Promise.race([
@@ -469,26 +491,32 @@ export class ProjectTools {
       throw new Error('还没有打开网页。');
     }
     if (url.length > markupLimits.url) throw new Error('网页地址无效。');
-    const image = await (this.options.capture?.(contents) ?? contents.capturePage());
-    if (image.isEmpty()) throw new Error('网页截图失败，请重试。');
-    const viewport = (await this.evaluate(contents, pageViewportScript).catch(() => undefined)) as
-      (PageCapture['viewport'] & { title?: unknown }) | undefined;
-    if (
-      !viewport ||
-      ![viewport.width, viewport.height].every((n) => Number.isInteger(n) && n > 0 && n <= markupLimits.size)
-    )
-      throw new Error('网页截图失败，请重试。');
-    const full = contents.isDestroyed() ? '' : contents.getURL();
-    if (!full || contents.isLoading() || plainUrl(full) !== url) throw new Error('窗口已关闭或页面已变化。');
-    // The full address, kept here only, so a query or hash navigation (#/login) also counts as a different page.
-    browser.capturedUrl = full;
-    return {
-      dataUrl: image.toDataURL(),
-      url,
-      // document.title, not getTitle(): without a <title> Chromium returns the whole address, query included.
-      title: inlineText(typeof viewport.title === 'string' ? viewport.title : '', markupLimits.title),
-      viewport: { width: viewport.width, height: viewport.height },
-    };
+    this.keepResponsive(contents);
+    try {
+      const image = await (this.options.capture?.(contents) ?? contents.capturePage());
+      if (image.isEmpty()) throw new Error('网页截图失败，请重试。');
+      const viewport = (await this.evaluate(contents, pageViewportScript).catch(() => undefined)) as
+        (PageCapture['viewport'] & { title?: unknown }) | undefined;
+      if (
+        !viewport ||
+        ![viewport.width, viewport.height].every((n) => Number.isInteger(n) && n > 0 && n <= markupLimits.size)
+      )
+        throw new Error('网页截图失败，请重试。');
+      const full = contents.isDestroyed() ? '' : contents.getURL();
+      if (!full || contents.isLoading() || plainUrl(full) !== url) throw new Error('窗口已关闭或页面已变化。');
+      // The full address, kept here only, so a query or hash navigation (#/login) also counts as a different page.
+      browser.capturedUrl = full;
+      return {
+        dataUrl: image.toDataURL(),
+        url,
+        // document.title, not getTitle(): without a <title> Chromium returns the whole address, query included.
+        title: inlineText(typeof viewport.title === 'string' ? viewport.title : '', markupLimits.title),
+        viewport: { width: viewport.width, height: viewport.height },
+      };
+    } catch (error) {
+      this.syncThrottling(browser);
+      throw error;
+    }
   }
   private pageMatches(browser: Browser) {
     const contents = browser.view.webContents;
@@ -539,7 +567,15 @@ export class ProjectTools {
       ? `pugport-browser-private-${randomUUID()}`
       : `persist:pugport-browser-${createHash('sha256').update(context.conversationId).digest('hex').slice(0, 32)}`;
     const view = new WebContentsView({
-      webPreferences: { partition, sandbox: true, contextIsolation: true, nodeIntegration: false, spellcheck: false },
+      webPreferences: {
+        partition,
+        sandbox: true,
+        contextIsolation: true,
+        nodeIntegration: false,
+        spellcheck: false,
+        // Inherit the owner window's policy so hidden production tabs still throttle when not annotating.
+        backgroundThrottling: this.ownerThrottling(owner),
+      },
     });
     const contents = view.webContents;
     if (context.incognito || !this.hardened.has(partition)) {
@@ -585,9 +621,15 @@ export class ProjectTools {
       } catch {}
       return { action: 'deny' };
     });
+    contents.on('did-start-navigation', (_event, _url, _inPlace, mainFrame) => {
+      if (mainFrame && !this.ownerThrottling(owner)) this.keepResponsive(contents);
+    });
     contents.on('did-start-loading', update);
     contents.on('did-stop-loading', update);
-    contents.on('did-navigate', update);
+    contents.on('did-navigate', () => {
+      if (!this.ownerThrottling(owner) || !this.pageMatches(browser)) this.syncThrottling(browser);
+      update();
+    });
     contents.on('did-navigate-in-page', update);
     contents.on('page-title-updated', update);
     contents.on('did-fail-load', (_event, code, _description, _url, mainFrame) => {
