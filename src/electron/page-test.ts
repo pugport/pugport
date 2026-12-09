@@ -123,8 +123,18 @@ export async function runPageTest(request: PageTestRequest, dataDir: string, app
   contents.session.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
   contents.session.setPermissionCheckHandler(() => false);
   // Includes redirects, frames, fetch and WebSocket requests from the isolated session.
+  // A local model card's page that loads a file from elsewhere (a picture, a frame, a script) keeps working without
+  // it; the report names what was left out. Real Electron routes file: pages, frames and pictures through here.
+  const leftOut = new Set<string>();
+  const noteLeftOut = (url: string) => {
+    if (leftOut.has(url) || leftOut.size >= 20) return;
+    leftOut.add(url);
+    result.consoleErrors.push(`没有加载允许的文件夹以外的本地文件：${url.slice(0, 300)}`);
+  };
   contents.session.webRequest.onBeforeRequest((details, callback) => {
-    callback({ cancel: isAppPageRequest(details.url, appPort) || fileOutsideRoots(details.url, fileRoots) });
+    const outsideFile = fileOutsideRoots(details.url, fileRoots);
+    if (outsideFile && details.resourceType !== 'mainFrame') noteLeftOut(details.url);
+    callback({ cancel: isAppPageRequest(details.url, appPort) || outsideFile });
   });
   const restrictNavigation = (event: { preventDefault(): void }, url: string) => {
     if (!localPageUrl(url) || isAppPageRequest(url, appPort) || fileOutsideRoots(url, fileRoots)) {
@@ -134,9 +144,13 @@ export async function runPageTest(request: PageTestRequest, dataDir: string, app
   };
   contents.on('will-navigate', restrictNavigation);
   contents.on('will-redirect', restrictNavigation);
-  // A frame's own navigations (a main-frame one is checked above too).
-  contents.on('will-frame-navigate', (details: { url: string; preventDefault(): void }) => {
-    if (fileOutsideRoots(details.url, fileRoots)) restrictNavigation(details, details.url);
+  // A frame's own navigations, its first load included (real Electron fires this for an <iframe>). A frame that would
+  // open a file from elsewhere is just not loaded; the page moving away is stopped as above.
+  contents.on('will-frame-navigate', (details: { url: string; isMainFrame?: boolean; preventDefault(): void }) => {
+    if (!fileOutsideRoots(details.url, fileRoots)) return;
+    if (details.isMainFrame !== false) return restrictNavigation(details, details.url);
+    details.preventDefault();
+    noteLeftOut(details.url);
   });
   contents.setWindowOpenHandler(() => ({ action: 'deny' }));
   contents.on('console-message', (event) => {

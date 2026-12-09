@@ -200,7 +200,7 @@ test('a local model card’s page test reads files only from the folders it is g
       assert.equal(f.blocked(url), true, url);
     assert.equal(f.blocked(pathToFileURL(join(project, 'style.css')).href), false);
     assert.equal(f.blocked('http://localhost:5173/app.js'), false);
-    // A navigation, a redirect or a frame that moves to a file elsewhere is stopped.
+    // A navigation or a redirect of the page to a file elsewhere is stopped, and so is the main frame's own.
     for (const event of ['will-navigate', 'will-redirect', 'will-frame-navigate']) {
       let prevented = false;
       const preventDefault = () => {
@@ -208,7 +208,7 @@ test('a local model card’s page test reads files only from the folders it is g
       };
       const g = await fixture((contents) =>
         event === 'will-frame-navigate'
-          ? contents.emit(event, { url: secret, preventDefault })
+          ? contents.emit(event, { url: secret, isMainFrame: true, preventDefault })
           : contents.emit(event, { preventDefault }, secret),
       );
       const moved = await g.run(
@@ -219,6 +219,25 @@ test('a local model card’s page test reads files only from the folders it is g
       assert.equal(prevented, true, event);
       assert.match(moved.error, /已拦截/, event);
     }
+    // A frame inside the page that would open a file elsewhere is just not loaded: the page test goes on.
+    let framePrevented = false;
+    const framed = await fixture((contents) =>
+      contents.emit('will-frame-navigate', {
+        url: secret,
+        isMainFrame: false,
+        preventDefault: () => {
+          framePrevented = true;
+        },
+      }),
+    );
+    const kept = await framed.run(
+      { url: page, steps: [{ action: 'expect_text', text: 'ready' }], fileRoots },
+      data,
+      appPort,
+    );
+    assert.equal(framePrevented, true);
+    assert.equal(kept.error, undefined);
+    assert.equal(kept.steps[0]?.ok, true);
     // Any other card's page test is unchanged.
     const other = await fixture();
     await other.run({ url: page, steps: [] }, data, appPort);
