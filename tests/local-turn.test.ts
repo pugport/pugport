@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type {
@@ -682,4 +682,68 @@ test('an outside agent named in plain words is recognised without anything being
     )!,
     /消息里叫了“Muse”/,
   );
+});
+
+test('a file on a local turn is read on this computer into the local prompt, and only from PugPort’s folders', async (t) => {
+  const f = await fixture(t);
+  const { createWord } = await import('../src/server/connectors-office-xml.ts');
+  // Stands in for a folder such as ~/.ssh that a crafted attachment record or tool call might name.
+  const outside = realpathSync.native(mkdtempSync(join(tmpdir(), 'pugport-local-turn-outside-')));
+  t.after(() => rmSync(outside, removeTreeOptions));
+  const secret = join(outside, 'secret.docx');
+  writeFileSync(secret, createWord(['SYNTHETIC-OUTSIDE-SECRET']));
+  const plan = join(f.folder, 'plan.docx');
+  writeFileSync(plan, createWord(['Synthetic project plan.']));
+  const save = (name: string, words: string[]) =>
+    saveAttachment(f.workspace.attachments, f.conversation.id, {
+      name,
+      mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      dataBase64: createWord(words).toString('base64'),
+    });
+  const notes = await save('notes.docx', ['Synthetic meeting notes.']);
+  const crafted = await save('crafted.docx', ['Never read.']);
+  // A record that names a file outside the attachments folder, as a crafted one would.
+  const get = f.workspace.attachments.get.bind(f.workspace.attachments);
+  t.mock.method(f.workspace.attachments, 'get', (conversationId: string, id: string) =>
+    id === crafted.id ? { ...get(conversationId, id), path: secret } : get(conversationId, id),
+  );
+  const seen: { target: string; localOnly: boolean; prompt: string; documents: string[] }[] = [];
+  t.mock.method(piAdapter, 'execute', async (ctx: ExecuteContext) => {
+    const documents: string[] = [];
+    for (const path of [plan, secret]) {
+      const result = await f.tool(ctx, 'tools/call', { name: 'read_document', arguments: { path } });
+      documents.push(result.content.map((part: { text: string }) => part.text).join(''));
+    }
+    seen.push({ target: ctx.target.id, localOnly: ctx.input.localOnly === true, prompt: ctx.input.prompt, documents });
+    return { output: 'Local answer.' };
+  });
+  const flow = await f.settled(
+    (
+      await f.workspace.send(f.conversation.id, {
+        ...picked,
+        content: 'Summarise the notes.',
+        attachmentIds: [notes.id, crafted.id],
+      })
+    ).workflow.id,
+  );
+  assert.equal(flow.status, 'completed', flow.error ?? flow.status);
+  assert.equal(flow.localTurn, 'local');
+  assert.equal(seen.length, 1);
+  const [run] = seen;
+  assert.equal(run!.target, 'local');
+  assert.equal(run!.localOnly, true);
+  // The dragged-in document reaches the local model as text read here; the crafted one is refused, not read.
+  assert.match(run!.prompt, /Synthetic meeting notes\./);
+  assert.match(run!.prompt, /crafted\.docx：不在 PugPort 的附件文件夹里，没有读它。/);
+  assert.doesNotMatch(run!.prompt, /SYNTHETIC-OUTSIDE-SECRET/);
+  // read_document on the local card: the run's project folder is read, a file elsewhere is refused.
+  assert.match(run!.documents[0]!, /Synthetic project plan\./);
+  assert.match(run!.documents[1]!, /secret\.docx：不在 PugPort 的附件文件夹或这次的项目文件夹里，没有读它。/);
+  assert.doesNotMatch(run!.documents[1]!, /SYNTHETIC-OUTSIDE-SECRET/);
+  const statuses = f.controller.store.run(flow.runIds[0]!)!.events.filter((event) => event.data?.kind === 'local-file');
+  assert.deepEqual(
+    statuses.map((event) => event.text),
+    ['crafted.docx：不在 PugPort 的附件文件夹里，没有读它。'],
+  );
+  assert.deepEqual(f.cloudCalls, []);
 });
