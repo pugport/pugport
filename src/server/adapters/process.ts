@@ -16,7 +16,7 @@ import { constants, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { StringDecoder } from 'node:string_decoder';
 import { redactToolDiagnostic } from '../tool-diagnostics.ts';
-import { delimiter, isAbsolute, join, resolve } from 'node:path';
+import { basename, delimiter, isAbsolute, join, resolve } from 'node:path';
 import type { RuntimeTarget, StartupFailure } from '../../shared/types.js';
 import { nativeAccountEnvironment } from '../native-accounts.ts';
 import { mirrorAccountSharedConfig } from '../account-shared-config.ts';
@@ -784,6 +784,22 @@ export async function terminateProcess(child: ChildProcessWithoutNullStreams): P
     if (child.exitCode !== null || child.signalCode !== null) await releaseExitedPipes(child, state);
   })();
   return state.stop;
+}
+
+/** Safe diagnostic summary (PID + executable basename only) of still-tracked POSIX owned processes. */
+export function describeLiveOwnedProcesses(): string[] {
+  const items: string[] = [];
+  for (const child of liveOwned) {
+    if (!owned.get(child)?.posixGroup) continue;
+    const name = child.spawnfile
+      ? basename(child.spawnfile)
+          .replace(/[\x00-\x1f\x7f]/g, '')
+          .slice(0, 64)
+      : '?';
+    items.push(`${child.pid ?? '?'}:${name || '?'}`);
+    if (items.length >= 20) break;
+  }
+  return items;
 }
 
 /** One-way application shutdown. Stops execution and discovery children, including pending launches. */
