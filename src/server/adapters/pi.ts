@@ -19,6 +19,7 @@ import { currentHost, type Host } from '../platform/host.ts';
 import { freeSourceLocal, localModelCard, targetMayLog } from '../platform/local-models.ts';
 import { managedNodeRuntime } from '../platform/node-runtime.ts';
 import { executorImage } from '../attachment-image.ts';
+import { attachmentDirectory } from '../attachments.ts';
 import {
   estimateImageCostUsd,
   ImageApiError,
@@ -708,6 +709,10 @@ export function createPiAdapter(overrides: Partial<Dependencies> = {}): Adapter 
           // The user's own home folders for commands; never credentials.
           COMBORUNNER_PI_USER_HOME: trustedCommands ? JSON.stringify(userHome()) : '',
           COMBORUNNER_PI_CODEMODE: toolless || hybridCloud ? '' : 'on',
+          // A local model card reads only the project and PugPort's attachments, its read-only file tools included.
+          COMBORUNNER_PI_READ_ROOTS: showsReasoning
+            ? JSON.stringify(ctx.dataDir ? [attachmentDirectory(ctx.dataDir)] : [])
+            : '',
           // Clear ambient bridge data; only this live run's temporary token may be used.
           COMBORUNNER_AGENT_BRIDGE_URL: bridge?.url ?? '',
           COMBORUNNER_AGENT_BRIDGE_TOKEN: bridge?.token ?? '',

@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, sep } from 'node:path';
 import type {
   ConversationMessage,
   ExecuteContext,
@@ -721,6 +721,13 @@ test('a file on a local turn is read on this computer into the local prompt, and
   writeFileSync(secret, createWord(['SYNTHETIC-OUTSIDE-SECRET']));
   const plan = join(f.folder, 'plan.docx');
   writeFileSync(plan, createWord(['Synthetic project plan.']));
+  // Files read_document's own reader takes (a text file, a key without an extension), outside and in the project.
+  const secretText = join(outside, 'secret.txt');
+  writeFileSync(secretText, 'SYNTHETIC-OUTSIDE-TEXT');
+  const key = join(outside, 'id_ed25519');
+  writeFileSync(key, 'SYNTHETIC-PRIVATE-KEY');
+  const projectNotes = join(f.folder, 'notes.txt');
+  writeFileSync(projectNotes, 'Synthetic project notes.');
   const save = (name: string, words: string[]) =>
     saveAttachment(f.workspace.attachments, f.conversation.id, {
       name,
@@ -737,7 +744,7 @@ test('a file on a local turn is read on this computer into the local prompt, and
   const seen: { target: string; localOnly: boolean; prompt: string; documents: string[] }[] = [];
   t.mock.method(piAdapter, 'execute', async (ctx: ExecuteContext) => {
     const documents: string[] = [];
-    for (const path of [plan, secret]) {
+    for (const path of [plan, secret, projectNotes, secretText, key]) {
       const result = await f.tool(ctx, 'tools/call', { name: 'read_document', arguments: { path } });
       documents.push(result.content.map((part: { text: string }) => part.text).join(''));
     }
@@ -767,10 +774,62 @@ test('a file on a local turn is read on this computer into the local prompt, and
   assert.match(run!.documents[0]!, /Synthetic project plan\./);
   assert.match(run!.documents[1]!, /secret\.docx：不在 PugPort 的附件文件夹或这次的项目文件夹里，没有读它。/);
   assert.doesNotMatch(run!.documents[1]!, /SYNTHETIC-OUTSIDE-SECRET/);
+  // Whatever the type: a text file in the project is read, a text file or a key elsewhere is not.
+  assert.match(run!.documents[2]!, /Synthetic project notes\./);
+  assert.match(run!.documents[3]!, /secret\.txt：不在 PugPort 的附件文件夹或这次的项目文件夹里，没有读它。/);
+  assert.match(run!.documents[4]!, /id_ed25519：不在 PugPort 的附件文件夹或这次的项目文件夹里，没有读它。/);
+  assert.doesNotMatch(run!.documents.join('\n'), /SYNTHETIC-OUTSIDE-TEXT|SYNTHETIC-PRIVATE-KEY/);
   const statuses = f.controller.store.run(flow.runIds[0]!)!.events.filter((event) => event.data?.kind === 'local-file');
   assert.deepEqual(
     statuses.map((event) => event.text),
     ['crafted.docx：不在 PugPort 的附件文件夹里，没有读它。'],
   );
+  assert.deepEqual(f.cloudCalls, []);
+});
+
+test('on a local turn find_files, search_text and summarize_folder search only PugPort’s folders', async (t) => {
+  const f = await fixture(t);
+  writeFileSync(join(f.folder, 'notes.txt'), 'SYNTHETIC project notes.');
+  // Stands in for ~/.ssh: an absolute folder elsewhere, one reached by `..`, a link out of the project and a folder
+  // whose name only starts like the project's.
+  const outside = realpathSync.native(mkdtempSync(join(tmpdir(), 'pugport-local-turn-outside-')));
+  t.after(() => rmSync(outside, removeTreeOptions));
+  const above = [f.folder, '..', 'outside'].join(sep);
+  const sibling = `${f.folder}-sibling`;
+  for (const folder of [outside, above, sibling]) {
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(join(folder, 'secret.txt'), 'SYNTHETIC-OUTSIDE-SECRET');
+  }
+  symlinkSync(outside, join(f.folder, 'link-out'));
+  const refused = [outside, above, join(f.folder, 'link-out'), sibling];
+  const results = new Map<string, string[]>();
+  t.mock.method(piAdapter, 'execute', async (ctx: ExecuteContext) => {
+    const call = async (name: string, args: Record<string, unknown>) =>
+      (await f.tool(ctx, 'tools/call', { name, arguments: args })).content
+        .map((part: { text: string }) => part.text)
+        .join('');
+    for (const folder of [f.folder, ...refused])
+      results.set(folder, [
+        await call('find_files', { query: 'txt', folder }),
+        await call('search_text', { pattern: 'SYNTHETIC', folder }),
+        await call('summarize_folder', { folder }),
+      ]);
+    return { output: 'Local answer.' };
+  });
+  const flow = await f.settled(
+    (await f.workspace.send(f.conversation.id, { ...picked, content: 'Look through the files.' })).workflow.id,
+  );
+  assert.equal(flow.status, 'completed', flow.error ?? flow.status);
+  assert.equal(flow.localTurn, 'local');
+  // The project folder itself is searched as before.
+  const [found, matched, summary] = results.get(f.folder)!;
+  assert.match(found!, /notes\.txt/);
+  assert.match(matched!, /SYNTHETIC project notes/);
+  assert.doesNotMatch(summary!, /不在 PugPort/);
+  for (const folder of refused)
+    for (const text of results.get(folder)!) {
+      assert.match(text, /：不在 PugPort 的附件文件夹或这次的项目文件夹里，没有读它。/, folder);
+      assert.doesNotMatch(text, /SYNTHETIC-OUTSIDE-SECRET|secret\.txt/, folder);
+    }
   assert.deepEqual(f.cloudCalls, []);
 });

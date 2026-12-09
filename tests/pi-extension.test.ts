@@ -245,6 +245,61 @@ test('Pi readonly extension keeps native reads but refuses writes, shell and unr
     assert.equal((await f.handler({ toolName, input: {} }, ctx))?.block, true);
 });
 
+test('a local card in read-only mode reads only its project and the folders PugPort names', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'studio-pi-permissions-'));
+  try {
+    const project = join(root, 'project');
+    const attachments = join(root, 'data', 'attachments');
+    const outside = join(root, 'outside');
+    const sibling = `${project}-sibling`;
+    for (const folder of [project, attachments, outside, sibling]) await mkdir(folder, { recursive: true });
+    await symlink(outside, join(project, 'link-out'));
+    const prior = { mode: process.env.COMBORUNNER_PI_PERMISSION_MODE, roots: process.env.COMBORUNNER_PI_READ_ROOTS };
+    let f: ReturnType<typeof bridge>;
+    try {
+      process.env.COMBORUNNER_PI_PERMISSION_MODE = 'read-only';
+      process.env.COMBORUNNER_PI_READ_ROOTS = JSON.stringify([attachments]);
+      f = bridge('auto');
+    } finally {
+      for (const [name, value] of [
+        ['COMBORUNNER_PI_PERMISSION_MODE', prior.mode],
+        ['COMBORUNNER_PI_READ_ROOTS', prior.roots],
+      ] as const)
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+    }
+    const ctx = { cwd: project, hasUI: false };
+    const allowed = [
+      { toolName: 'read', input: { path: 'notes.txt' } },
+      { toolName: 'read', input: { path: join(attachments, 'a.pdf') } },
+      { toolName: 'ls', input: { path: attachments } },
+      { toolName: 'grep', input: { pattern: 'x' } },
+      { toolName: 'find', input: { pattern: '*.md' } },
+      { toolName: 'ls', input: {} },
+    ];
+    for (const event of allowed) assert.equal(await f.handler(event, ctx), undefined, JSON.stringify(event));
+    const refused = [
+      { toolName: 'read', input: { path: join(outside, 'id_ed25519') } },
+      { toolName: 'read', input: { path: ['..', 'outside', 'id_ed25519'].join(sep) } },
+      { toolName: 'read', input: { path: '~/.ssh/id_ed25519' } },
+      { toolName: 'read', input: { path: join('link-out', 'id_ed25519') } },
+      { toolName: 'grep', input: { pattern: 'x', path: outside } },
+      { toolName: 'find', input: { pattern: '*', path: sibling } },
+      { toolName: 'ls', input: { path: root } },
+    ];
+    for (const event of refused) {
+      const result = await f.handler(event, ctx);
+      assert.equal(result?.block, true, JSON.stringify(event));
+      assert.match(String(result?.reason), /只让本机模型读这次的项目文件夹和 PugPort 的附件文件夹/);
+    }
+    // Writes and shell stay refused in read-only mode.
+    for (const toolName of ['write', 'edit', 'bash'])
+      assert.equal((await f.handler({ toolName, input: {} }, ctx))?.block, true);
+  } finally {
+    await cleanup(root);
+  }
+});
+
 test('Pi budget guard aborts the request signal before a new provider call and blocks later tools', () => {
   const f = extensionFixture(),
     abort = new AbortController();

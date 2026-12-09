@@ -64,6 +64,7 @@ import { moveToRecycleBin, recyclablePaths } from './recycle-bin.ts';
 import { currentHost, type Host } from './platform/host.ts';
 import { trashName } from './platform/trash.ts';
 import { findFiles, readDocument, searchText } from './local-tools.ts';
+import { insideRoots, outsideFolders } from './local-files.ts';
 import { webSearchTools } from './web-search-bridge.ts';
 import { localWebSearchToolNames, localWebSearchTools } from './local-web-search-bridge.ts';
 import { LocalSearchError } from './local-web-search.ts';
@@ -2833,8 +2834,8 @@ export class AgentBridge {
       return JSON.stringify({ ...report, job_id: report.id });
     }
     if (name === 'recycle_files') return this.recycle(caller, args, signal, steps);
-    if (name === 'find_files') return findFiles(args, caller.run.projectPath, steps);
-    if (name === 'search_text') return searchText(args, caller.run.projectPath, steps);
+    if (name === 'find_files') return findFiles(await this.localFolder(caller, args), caller.run.projectPath, steps);
+    if (name === 'search_text') return searchText(await this.localFolder(caller, args), caller.run.projectPath, steps);
     if (name === 'check_style') {
       if (!caller.fiction) throw new Error('文风体检只用于小说写作。');
       // By default the book's current text, not every draft and old version under the project.
@@ -2869,10 +2870,11 @@ export class AgentBridge {
               signal,
             )
           : undefined;
-      return local ?? readDocument(args, caller.run.projectPath, this.appRoot, steps);
+      if (typeof local === 'string') return local;
+      return readDocument(local ? { ...args, path: local.path } : args, caller.run.projectPath, this.appRoot, steps);
     }
     if (name === 'test_page') return testPage(args, { readOnly: !caller.write });
-    if (name === 'summarize_folder') return summarizeFolder(args, steps);
+    if (name === 'summarize_folder') return summarizeFolder(await this.localFolder(caller, args), steps);
     if (name === 'find_duplicates') return findDuplicates(args, signal, steps);
     if (name === 'organize_files' || name === 'undo_organize') return this.organize(caller, name, args, signal, steps);
     if (name === 'find_similar_images') {
@@ -3863,6 +3865,21 @@ export class AgentBridge {
     if (!delivered) return copy.unavailable;
     this.messageCounts.set(key, count + 1);
     return copy.done;
+  }
+
+  /**
+   * On a local model card (Hybrid's local side included) a file tool's `folder` must be PugPort's attachments folder,
+   * the run's project folder or a folder inside them, links followed, as for read_document; the tool then searches the
+   * real folder checked here. Other cards' tools are unchanged; no folder given keeps the tool's own default.
+   */
+  private async localFolder(caller: Caller, args: Record<string, unknown>): Promise<Record<string, unknown>> {
+    const roots = this.controller.localRoots(caller.target, caller.run.projectPath);
+    const value = typeof args.folder === 'string' ? args.folder.trim().replace(/^"(.*)"$/, '$1') : '';
+    // A relative folder is refused by the tool itself.
+    if (!roots || !value || !isAbsolute(value)) return args;
+    const real = await insideRoots(value, roots, { orRoot: true });
+    if (real === undefined) throw new Error(outsideFolders(value));
+    return real === 'missing' ? args : { ...args, folder: real };
   }
 
   private async organize(
