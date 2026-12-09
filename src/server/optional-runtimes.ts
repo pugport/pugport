@@ -24,7 +24,6 @@ import { fileURLToPath } from 'node:url';
 import { threadId } from 'node:worker_threads';
 import { promisify } from 'node:util';
 import { gunzip } from 'node:zlib';
-import { z } from 'zod';
 import {
   RUNTIME_DOWNLOAD_ROOT,
   runtimeDefinition,
@@ -536,12 +535,13 @@ function removeOtherVersions(id: RuntimeId, directory: string, keep: string) {
 export function runtimeRoutes(app: Express) {
   app.get('/api/runtimes', (_req, res) => res.json({ runtimes: runtimeStates() }));
   app.post('/api/runtimes/:id', (req, res) => {
-    const parsed = z.enum(runtimeIds).safeParse(req.params.id);
-    if (!parsed.success) return res.status(400).json({ error: '未知运行库。' });
-    const state = runtimeState(parsed.data);
+    // The app's own name for it, never the request's string: the id names folders on disk.
+    const id = runtimeIds.find((known) => known === req.params.id);
+    if (!id) return res.status(400).json({ error: '未知运行库。' });
+    const state = runtimeState(id);
     if (!state.available) return res.status(409).json({ error: `${state.name} 运行库没有为这台电脑的系统发布。` });
     // Started by a person: always tries now, even right after a failure.
-    void ensureRuntime(parsed.data).catch(() => undefined);
-    res.status(202).json({ runtime: runtimeState(parsed.data) });
+    void ensureRuntime(id).catch(() => undefined);
+    res.status(202).json({ runtime: runtimeState(id) });
   });
 }
