@@ -115,7 +115,10 @@ async function main() {
   );
   writeFileSync(
     join(project, 'redirect.html'),
-    `<!doctype html><p>REDIRECT-PAGE</p><script>setTimeout(() => { location = ${JSON.stringify(away)}; }, 50);</script>`,
+    // The target sits in a link's href (a percent-encoded file URL) and the script reads it from there,
+    // so no value is spliced into script source.
+    `<!doctype html><p>REDIRECT-PAGE</p><a id="away" href="${away}">away</a>` +
+      `<script>setTimeout(() => { location = document.getElementById('away').href; }, 50);</script>`,
   );
   const page = pathToFileURL(join(project, 'index.html')).href;
   const steps = [{ action: 'wait' as const, ms: 2500 }];
