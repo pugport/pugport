@@ -79,6 +79,8 @@ type Options = {
   pins: ReturnType<typeof runtimePinTable>;
   /** Loads a runtime's package folder; tests stand in a fake engine here. */
   load: (id: RuntimeId, folder: string) => unknown;
+  /** How long a complete folder's file check is trusted while its record stays the same. */
+  verifyCacheMs: number;
 };
 // Two levels above this file, both as source (src/server) and as the bundles in dist/server.
 const appRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -99,6 +101,7 @@ const defaults = (): Options => ({
   stallMs: 60_000,
   renameAttempts: 20,
   rename: renameSync,
+  verifyCacheMs: 2000,
   pins: runtimePinTable(),
   load: (_id, folder) => ownRequire(folder),
 });
@@ -109,9 +112,11 @@ export function configureRuntimes(partial: Partial<Options>): () => void {
   const previous = options;
   options = { ...options, ...partial };
   inflight.clear();
+  verified.clear();
   return () => {
     options = previous;
     inflight.clear();
+    verified.clear();
   };
 }
 
@@ -130,6 +135,14 @@ function downloadedFolder(id: RuntimeId): string | undefined {
   const pin = pinOf(id);
   if (!pin) return;
   const folder = join(enginesDirectory(id), runtimeFolderName(pin));
+  // Checking every file on each job or state read would stat a hundred files; a check stays good for a moment as long
+  // as the record itself is untouched (removing the record takes effect at once).
+  const record = statSync(join(folder, marker), { throwIfNoEntry: false });
+  if (!record) return undefined;
+  const key = `${record.ino}:${record.mtimeMs}:${record.size}`;
+  const cached = verified.get(folder);
+  if (cached?.key === key && options.now() - cached.at < options.verifyCacheMs) return folder;
+  verified.delete(folder);
   try {
     const recorded = JSON.parse(readFileSync(join(folder, marker), 'utf8')) as {
       sha256?: string;
@@ -138,11 +151,42 @@ function downloadedFolder(id: RuntimeId): string | undefined {
     if (recorded.sha256 !== pin.sha256 || !Array.isArray(recorded.files) || !recorded.files.length) return undefined;
     for (const [path, size] of recorded.files)
       if (statSync(join(folder, ...path.split('/')), { throwIfNoEntry: false })?.size !== size) return undefined;
+    verified.set(folder, { key, at: options.now() });
     return folder;
   } catch {
     return undefined;
   }
 }
+const verified = new Map<string, { key: string; at: number }>();
+
+/**
+ * A downloaded copy that would not load gets one repair (a fresh download) per pin. If the new copy will not load
+ * either, the cause is not the files (an AppLocker or WDAC rule, a missing system library): the folder stays, the
+ * error is kept here, and nothing downloads again until a person retries from Settings or reinstalls the component.
+ */
+type LoadFailure = { sha256: string; repairs: number; error?: string; at: string };
+const loadFailureFile = (id: RuntimeId) => join(enginesDirectory(id), '.load-failure.json');
+function readLoadFailure(id: RuntimeId): LoadFailure | undefined {
+  try {
+    const value = JSON.parse(readFileSync(loadFailureFile(id), 'utf8')) as LoadFailure;
+    return value.sha256 === pinOf(id)?.sha256 ? value : undefined;
+  } catch {
+    return undefined;
+  }
+}
+function writeLoadFailure(id: RuntimeId, value: Omit<LoadFailure, 'sha256' | 'at'>) {
+  const pin = pinOf(id);
+  if (!pin) return;
+  try {
+    writeFileSync(
+      loadFailureFile(id),
+      JSON.stringify({ ...value, sha256: pin.sha256, at: new Date(options.now()).toISOString() }),
+    );
+  } catch {
+    /* Without the file the worst case is one more repair. */
+  }
+}
+const clearLoadFailure = (id: RuntimeId) => rmSync(loadFailureFile(id), { force: true });
 
 function source(id: RuntimeId): { kind: 'bundled' | 'downloaded'; folder: string } | undefined {
   const bundled = options.bundled(runtimeDefinition(id).entry);
@@ -179,6 +223,12 @@ export class RuntimeDamaged extends Error {
   }
 }
 
+/** A downloaded runtime that still would not load after its one repair; nothing downloads again on its own. */
+export class RuntimeLoadFailed extends RuntimeUnavailable {}
+
+const loadFailedMessage = (id: RuntimeId, cause: string) =>
+  `${nameOf(id)} 运行库无法加载（${cause}）。重新下载一次后仍然如此，不会再自动下载；可在设置 › 组件里重试。`;
+
 export class RuntimeMissing extends Error {
   constructor(readonly runtime: RuntimeId) {
     super(`${nameOf(runtime)} 运行库还没有下载。`);
@@ -189,16 +239,30 @@ export class RuntimeMissing extends Error {
 export function requireRuntime<T>(id: RuntimeId): T {
   const found = source(id);
   if (!found) throw new RuntimeMissing(id);
+  let loaded: T;
   try {
     // The package's own folder, by absolute path: resolution never wanders into folders above it.
-    return options.load(id, found.folder) as T;
+    loaded = options.load(id, found.folder) as T;
   } catch (error) {
     if (found.kind !== 'downloaded') throw error;
-    // A copy that does not load is not trusted again: drop its record so the next ensureRuntime replaces it.
-    const pin = pinOf(id);
-    if (pin) rmSync(join(enginesDirectory(id), runtimeFolderName(pin), marker), { force: true });
-    throw new RuntimeDamaged(id, { cause: error });
+    const failure = readLoadFailure(id);
+    if (!failure?.repairs) {
+      // The first failure of this pin: drop the folder's record so the next ensureRuntime replaces it, once.
+      writeLoadFailure(id, { repairs: 1 });
+      const pin = pinOf(id);
+      if (pin) rmSync(join(enginesDirectory(id), runtimeFolderName(pin), marker), { force: true });
+      throw new RuntimeDamaged(id, { cause: error });
+    }
+    const cause = `${(error as NodeJS.ErrnoException)?.code ?? ''} ${(error as Error)?.message ?? String(error)}`
+      .trim()
+      .replace(/\s+/g, ' ')
+      .slice(0, 160);
+    writeLoadFailure(id, { repairs: failure.repairs, error: loadFailedMessage(id, cause) });
+    throw new RuntimeLoadFailed(id, loadFailedMessage(id, cause), { cause: error });
   }
+  // A copy that loads again (after its repair) earns a fresh repair for some later damage.
+  if (found.kind === 'downloaded' && existsSync(loadFailureFile(id))) clearLoadFailure(id);
+  return loaded;
 }
 
 /** Ensures and loads a runtime; a downloaded copy that will not load is downloaded once more before giving up. */
@@ -249,8 +313,19 @@ function writeStatus(id: RuntimeId, status: Omit<Status, 'sha256' | 'updatedAt'>
 }
 
 export function runtimeState(id: RuntimeId): RuntimeState {
-  const found = source(id);
   const pin = pinOf(id);
+  const loadFailed = readLoadFailure(id)?.error;
+  if (loadFailed)
+    return {
+      id,
+      name: nameOf(id),
+      ready: false,
+      available: true,
+      ...(pin ? { downloadBytes: pin.downloadBytes } : {}),
+      phase: 'failed',
+      error: loadFailed,
+    };
+  const found = source(id);
   const status = found ? undefined : readStatus(id);
   const busy = status && ['downloading', 'verifying', 'installing'].includes(status.phase);
   // A download whose holder vanished (the app quit mid-way) is not still running.
@@ -288,13 +363,23 @@ export type EnsureOptions = {
   signal?: AbortSignal;
   /** Started by a feature rather than by a person: a recent failure is reported again instead of retried. */
   automatic?: boolean;
+  /** Asked for by a person (a retry in Settings, installing the component): forget an earlier load failure. */
+  fresh?: boolean;
 };
 
 /**
  * Makes the runtime loadable, downloading it if needed. Concurrent callers share one download. The signal only stops
  * this caller from waiting; the download itself carries on for anyone else who needs it.
  */
-export function ensureRuntime(id: RuntimeId, { progress, signal, automatic }: EnsureOptions = {}): Promise<void> {
+export function ensureRuntime(
+  id: RuntimeId,
+  { progress, signal, automatic, fresh }: EnsureOptions = {},
+): Promise<void> {
+  if (fresh) clearLoadFailure(id);
+  else {
+    const failed = readLoadFailure(id)?.error;
+    if (failed) return Promise.reject(new RuntimeLoadFailed(id, failed));
+  }
   if (source(id)) return Promise.resolve();
   const pin = pinOf(id);
   if (!pin)
@@ -663,7 +748,7 @@ export function runtimeRoutes(app: Express) {
     const state = runtimeState(id);
     if (!state.available) return res.status(409).json({ error: `${state.name} 运行库没有为这台电脑的系统发布。` });
     // Started by a person: always tries now, even right after a failure.
-    void ensureRuntime(id).catch(() => undefined);
+    void ensureRuntime(id, { fresh: true }).catch(() => undefined);
     res.status(202).json({ runtime: runtimeState(id) });
   });
 }

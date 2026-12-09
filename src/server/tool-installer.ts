@@ -56,6 +56,8 @@ export function runToolInstaller(
     for (const runtime of toolRuntimes[tool])
       await ensureRuntime(runtime, {
         signal,
+        // Installing is a person's request: an earlier load failure gets another chance.
+        fresh: true,
         progress: ({ phase, message, receivedBytes, totalBytes }) =>
           emit({
             phase: phase === 'failed' || phase === 'idle' ? 'downloading' : phase,

@@ -31,6 +31,7 @@ import {
   removeRuntime,
   requireRuntime,
   RuntimeDamaged,
+  RuntimeLoadFailed,
   RuntimeMissing,
   runtimeRoutes,
   runtimeState,
@@ -104,6 +105,7 @@ function setup(t: TestContext, tar = opencvArchive('downloaded'), pins = pinsFor
     pins,
     staleLockMs: 400,
     pollMs: 10,
+    verifyCacheMs: 0,
   });
   t.after(restore);
   const engines = join(appRoot, '.runtime', 'engines', 'opencv');
@@ -406,6 +408,7 @@ test('installing a component downloads its engine first; an engine not published
     },
     staleLockMs: 400,
     pollMs: 10,
+    verifyCacheMs: 0,
   });
   t.after(restore);
   mkdirSync(join(appRoot, 'scripts'));
@@ -424,6 +427,17 @@ test('installing a component downloads its engine first; an engine not published
     messages.join('\n'),
   );
   assert.equal(runtimeState('sherpa-onnx').ready, true);
+  // An engine that stopped loading (blocked, then unblocked by the person) gets another chance when they reinstall.
+  configureRuntimes({
+    load: () => {
+      throw new Error('blocked');
+    },
+  });
+  for (let use = 0; use < 3; use++) await loadRuntime('sherpa-onnx', { automatic: true }).catch(() => undefined);
+  assert.equal(runtimeState('sherpa-onnx').phase, 'failed');
+  configureRuntimes({ load: () => ({}) });
+  assert.equal(await runToolInstaller(appRoot, 'voice'), '组件已安装并验证。');
+  assert.equal(runtimeState('sherpa-onnx').ready, true);
   writeFileSync(join(appRoot, 'scripts', 'setup-memory-search.mjs'), "console.log('never runs');");
   await assert.rejects(
     runToolInstaller(appRoot, 'memory-search'),
@@ -440,7 +454,7 @@ test('a downloaded copy that lost a file, or will not load, is downloaded again'
   await ensureRuntime('opencv');
   assert.equal(f.requests.length, 2);
   assert.ok(existsSync(join(f.folder(), 'NOTICE.txt')));
-  // Every file there but the package will not load: its record goes, and loadRuntime downloads once more.
+  // Every file there but the package will not load: its record goes, and the next use downloads it once more.
   let failures = 1;
   const restore = configureRuntimes({
     load: (_id, folder) => {
@@ -451,13 +465,61 @@ test('a downloaded copy that lost a file, or will not load, is downloaded again'
   t.after(restore);
   assert.throws(() => requireRuntime('opencv'), RuntimeDamaged);
   assert.equal(runtimeState('opencv').ready, false, 'the record is gone');
-  failures = 1;
   const loaded = await loadRuntime<{ loadedFrom: string }>('opencv');
   assert.match(loaded.loadedFrom, /opencv-js$/);
-  // Not ready, so it downloads; the new copy fails to load once, so it downloads once more, then loads.
+  assert.equal(f.requests.length, 3);
+  // A copy that loads again earns a fresh repair for some later damage.
+  failures = 1;
+  assert.deepEqual(await loadRuntime<{ loadedFrom: string }>('opencv'), loaded);
   assert.equal(f.requests.length, 4);
-  failures = 5;
-  await assert.rejects(loadRuntime('opencv'), RuntimeDamaged, 'a second failure is reported, not looped');
+});
+
+test('a runtime that never loads is downloaded at most twice, then stays failed until a person retries', async (t) => {
+  const f = setup(t);
+  configureRuntimes({
+    load: () => {
+      throw Object.assign(new Error('blocked by group policy'), { code: 'ERR_DLOPEN_FAILED' });
+    },
+  });
+  // An image search job, an indexing batch, a voice attempt, another job: AppLocker blocks the DLL every time.
+  for (let use = 0; use < 4; use++) await loadRuntime('opencv', { automatic: true }).catch(() => undefined);
+  assert.equal(f.requests.length, 2, 'the first download and its one repair');
+  const state = runtimeState('opencv');
+  assert.deepEqual(
+    { ready: state.ready, phase: state.phase, available: state.available },
+    { ready: false, phase: 'failed', available: true },
+  );
+  assert.match(
+    state.error ?? '',
+    /^OpenCV 运行库无法加载（ERR_DLOPEN_FAILED blocked by group policy）。重新下载一次后仍然如此，不会再自动下载；可在设置 › 组件里重试。$/,
+  );
+  await assert.rejects(ensureRuntime('opencv', { automatic: true }), RuntimeLoadFailed);
+  await assert.rejects(loadRuntime('opencv'), RuntimeLoadFailed);
+  assert.throws(() => requireRuntime('opencv'), RuntimeLoadFailed);
+  assert.equal(f.requests.length, 2);
+  assert.ok(existsSync(join(f.folder(), '.pugport-runtime.json')), 'the folder and its record stay');
+  // A retry from Settings forgets the failure: the copy is tried again, with one more repair at most.
+  await ensureRuntime('opencv', { fresh: true });
+  assert.equal(runtimeState('opencv').ready, true);
+  for (let use = 0; use < 3; use++) await loadRuntime('opencv', { automatic: true }).catch(() => undefined);
+  assert.equal(f.requests.length, 3);
+  assert.equal(runtimeState('opencv').phase, 'failed');
+});
+
+test('a complete folder’s file check is trusted briefly, while removing its record counts at once', async (t) => {
+  const f = setup(t);
+  configureRuntimes({ verifyCacheMs: 60_000 });
+  await ensureRuntime('opencv');
+  assert.equal(runtimeState('opencv').ready, true);
+  rmSync(join(f.folder(), 'NOTICE.txt'));
+  assert.equal(runtimeState('opencv').ready, true, 'not checked again within the moment');
+  // A record rewritten for another archive is checked again at once.
+  writeFileSync(join(f.folder(), '.pugport-runtime.json'), JSON.stringify({ sha256: '0'.repeat(64) }));
+  assert.equal(runtimeState('opencv').ready, false);
+  await ensureRuntime('opencv');
+  assert.equal(runtimeState('opencv').ready, true);
+  rmSync(join(f.folder(), '.pugport-runtime.json'));
+  assert.equal(runtimeState('opencv').ready, false);
 });
 
 test('a holder that lost its lock to a newer download keeps that lock and reports success when it finished', async (t) => {

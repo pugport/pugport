@@ -29,8 +29,7 @@ Everything else works without them. The definitions are in
   models (`~/Library/Application Support/PugPort/runtime` on a Mac, `%LOCALAPPDATA%\PugPort\runtime` on Windows). The
   app loads the package from that folder by absolute path, never from anywhere a search might wander to. The folder's
   record lists every file with its size; a folder missing a file or holding one of another size (an antivirus
-  quarantine, a disk cleaner) is not ready, and the next use downloads it again. A copy that is complete but will not
-  load loses its record and is downloaded once more before the feature reports the error.
+  quarantine, a disk cleaner) is not ready, and the next use downloads it again. A copy that is complete but will not load gets one repair per pinned version: its record goes and the next use downloads it again. If the fresh copy will not load either, the cause is not the files (an AppLocker or WDAC rule, a missing system library): the folder stays, Settings › Components shows the load error with a retry, and nothing downloads again on its own until a person retries there or reinstalls the component. A check of a complete folder's files is trusted for two seconds while its record is unchanged.
 - **First use.** Installing a component downloads its runtimes first (the installation shows "正在下载 … 运行库" with
   the bytes so far). A feature that needs a runtime that is not there yet, for example after an update, starts the
   download itself and waits for it; Settings › Components shows the size before the download, its progress while it

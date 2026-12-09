@@ -10869,5 +10869,8 @@
   "{0} 运行库的文件不完整或无法加载（可能被安全软件隔离），已标记为重新下载，请再试一次。": "The {0} runtime's files are incomplete or will not load (security software may have quarantined them). It is marked for a fresh download; try again.",
   "{0} 运行库（约 {1}）下载失败：{2}": "The {0} runtime (about {1}) did not download: {2}",
   "运行库的文件不完整或无法加载（可能被安全软件隔离），已标记为重新下载，请再试一次。": "runtime's files are incomplete or will not load (security software may have quarantined them). It is marked for a fresh download; try again.",
-  "）下载失败：": ") did not download:"
+  "）下载失败：": ") did not download:",
+  "{0} 运行库无法加载（{1}）。重新下载一次后仍然如此，不会再自动下载；可在设置 › 组件里重试。": "The {0} runtime will not load ({1}). It still failed after one fresh download, so it will not download again on its own; retry from Settings › Components.",
+  "运行库无法加载（": "runtime will not load (",
+  "）。重新下载一次后仍然如此，不会再自动下载；可在设置 › 组件里重试。": "). It still failed after one fresh download, so it will not download again on its own; retry from Settings › Components."
 }
