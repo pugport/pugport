@@ -132,6 +132,38 @@
     "permissionMode": "default",
     "stderr": ""
   },
+  "init-readonly-2x-final": {
+    "args": [
+      "--prompt-file",
+      "--output-format",
+      "streaming-messages-json",
+      "--include-partial-messages",
+      "--permission-mode",
+      "auto",
+      "--no-subagents",
+      "--model",
+      "grok-4.7",
+      "--session-id",
+      "--tools",
+      "Read,Grep",
+      "--allow",
+      "Read",
+      "--allow",
+      "Grep",
+      "--deny",
+      "Edit",
+      "--deny",
+      "Bash",
+      "--deny",
+      "MCPTool",
+      "--disable-web-search",
+      "--disallowed-tools",
+      "search_tool,use_tool"
+    ],
+    "tools": ["read_file", "grep"],
+    "permissionMode": "default",
+    "stderr": ""
+  },
   "headless-legacy-toolless": {
     "args": [
       "--prompt-file",
@@ -183,6 +215,43 @@
       "--disable-web-search"
     ],
     "tools": ["read_file", "grep", "search_tool", "use_tool"],
+    "permissionMode": "default",
+    "stderr": ""
+  },
+  "headless-legacy-auto-write": {
+    "args": [
+      "--prompt-file",
+      "--output-format",
+      "streaming-messages-json",
+      "--include-partial-messages",
+      "--permission-mode",
+      "auto",
+      "--no-subagents",
+      "--model",
+      "grok-4.7"
+    ],
+    "tools": [
+      "run_terminal_command",
+      "read_file",
+      "search_replace",
+      "list_dir",
+      "grep",
+      "todo_write",
+      "search_tool",
+      "use_tool",
+      "send_feedback",
+      "write",
+      "exit_plan_mode",
+      "ask_user_question",
+      "web_search",
+      "image_gen",
+      "image_edit",
+      "image_to_video",
+      "reference_to_video",
+      "web_fetch",
+      "Delete",
+      "glob"
+    ],
     "permissionMode": "default",
     "stderr": ""
   }
