@@ -115,7 +115,7 @@ Open **Settings** → **Smart routing** to configure **Routing profiles**:
   - If the card can't do what the task needs, such as reading attached images, running a model this account may not use, or running without tools to combine replies, the task stops before anything else runs, and the chat says why. No other executor reads your images for it.
   - If the pinned card fails for a technical reason, PugPort retries on the same card where that is safe; otherwise the task stops with the reason, instead of relaying to another executor.
   - A reviewer asking for a stronger attempt only raises an effort you left open; the retry stays on your card and model.
-  - One exception: when the provider blocks a request under its usage policy, the task moves to another vendor and the chat says so (owner decision, 2026-10-30).
+  - If the provider blocks the request under its usage policy, the task stops there. The chat names the card that refused and asks whether to switch executor; pick another card under that notice and choose **Resend on another executor** to send the task again on it, as your new pick. Nothing is sent again on its own (owner decision, 2026-12-08; before then a refused pin moved to another vendor). A routine's executor and a chat's saved Navigator route are preferences, so after such a block they still move to another vendor and say so.
 
   Calling a card with `@` from the executor list pins it the same way, with that card's own model and effort, and so do putting a card in a group chat (see [Group chat](../WORK-MODES.md#group-chat)) and picking a card while a task runs, from that point on. Continuing an automatic task reuses the card it ran on where it can, without pinning it. A card that is only named in the text of your message, which the router recognizes, and a chat's saved Navigator route are preferences instead: when that card can't take the task, PugPort picks another and says so. Parts that the lead hands out choose their own executor unless you called that executor yourself. With nothing pinned, automatic routing may relay to another executor after a technical failure, with a notice explaining the change.
 - **Excluding executors** — in **Settings** → **Smart routing** → **Automatic routing** → **Executors allowed for automatic routing**, uncheck any account card you want automatic routing to leave alone. You can still call unchecked cards manually with `@` or the executor picker.
@@ -133,7 +133,7 @@ models listed one by one.
 What the turn would otherwise send elsewhere either runs on the picked local card or is skipped:
 
 - The run and its retries stay on the card. A failure, a quota or a provider refusal ends the turn with the reason;
-  nothing relays it to another card (the 2026-10-30 rule that moves a refused pin does not apply here).
+  nothing relays it to another card.
 - Review runs on the same local model instead of a reviewer from another provider. Parts the model hands out with
   `delegate` run on it too; naming another card is refused with the reason.
 - No cloud web search: PugPort's DeepSeek search (`web_search`, `web_fetch`) is never offered. With Settings › Local

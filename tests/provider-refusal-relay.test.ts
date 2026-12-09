@@ -294,12 +294,46 @@ test('each step tries a vendor not yet tried, and the chain stops after three wi
   assert.match(lines[2]!, /: Provider finish_reason: content_filter$/);
 });
 
-test('a pinned card that refuses moves on and says so, but never to another billed card', () => {
+test('a card the user picked stops, names itself and offers another; nothing else is set up', () => {
+  const f = fixture();
+  const origin = f.blocked('pi-anthropic', 'claude-opus-5');
+  const pick = { ...f.input, runtimeId: 'pi-anthropic', model: 'claude-opus-5', allowExecutorFallback: false };
+  const text =
+    '你钉选的 pi-anthropic · claude-opus-5 被服务方按使用政策拒答了，没有交给其他执行器。要不要换个执行器重发？';
+  for (const input of [
+    pick,
+    // A card put in a group chat, or called with @, as its member's turn carries it.
+    { ...pick, model: undefined, automaticExecutorSelection: false },
+    // A model picked alone leaves the card automatic, but it is the user's pick all the same.
+    { ...f.input, model: 'claude-opus-5', automaticExecutorSelection: true, allowExecutorFallback: false },
+  ]) {
+    const stop = stopped(f.controller.refusalRelay(input, origin));
+    assert.equal(stop.stopped, text);
+    assert.equal(stop.switchFrom, 'pi-anthropic');
+    assert.equal(stop.details, `pi-anthropic · claude-opus-5: Pi: ${anthropicBlock}`);
+  }
+  // A card the lead chose for a part, or a review retry of an automatic task names, is routing's choice: it moves on.
+  const routed = relayed(
+    f.controller.refusalRelay(
+      { ...f.input, runtimeId: 'pi-anthropic', automaticExecutorSelection: true, allowExecutorFallback: true },
+      origin,
+    ),
+  );
+  assert.match(routed.notice, /^pi-anthropic · claude-opus-5 被服务方按使用政策拒绝，改由 .+ 接手。$/);
+  // The detection is unchanged: an ordinary failure on a picked card is no refusal, so there is no offer.
+  const ordinary = f.blocked('pi-anthropic', 'claude-opus-5', undefined, 'Pi: 400 invalid_request_error');
+  Object.assign(ordinary, { errorCode: 'runtime-request-failed', error: 'runtime-request-failed' });
+  assert.equal(f.controller.refusalRelay(pick, ordinary), undefined);
+});
+
+test('a routine’s or a mode’s card that refuses moves on and says so, but never to another billed card', () => {
   const f = fixture();
   f.spend('codex-a');
   f.spend('grok-a');
   const origin = f.blocked('pi-anthropic', 'claude-opus-5');
+  // A routine's configured executor or a chat's saved Navigator route: named, but free to fail over.
   const pin = { ...f.input, runtimeId: 'pi-anthropic', model: 'claude-opus-5', effort: 'high' };
+  assert.equal(pin.allowExecutorFallback, true);
   const relay = relayed(f.controller.refusalRelay(pin, origin));
   assert.deepEqual(
     [relay.input.runtimeId, relay.input.model, relay.input.effort, relay.input.automaticExecutorSelection],
@@ -510,21 +544,41 @@ test('in a conversation, Claude answers what OpenAI blocked; when Claude blocks 
   );
   assert.equal(last.replyIdentity?.kind, 'system');
 
-  // The user pins Codex: when it refuses, Claude still answers, and the note says the pinned choice refused.
+  // The user picks Codex: when it refuses, the task stops there, names Codex and offers another card; Claude, free
+  // and of another vendor, is not asked.
   claudeBlocks = false;
   calls.length = 0;
   const pinned = await finish(
-    (await workspace.send(conversation.id, { ...message, runtimeId: 'codex-b' })).workflow.id,
+    (await workspace.send(conversation.id, { ...message, runtimeId: 'codex-b', allowExecutorFallback: false })).workflow
+      .id,
   );
-  assert.equal(pinned.status, 'completed');
-  assert.deepEqual(calls, ['codex', 'claude']);
-  assert.equal(controller.run(pinned.runIds.at(-1)!)?.relay?.reason, 'content');
-  assert.equal(replies().at(-1), 'Here is the public overview.');
+  assert.deepEqual([pinned.status, pinned.error], ['blocked', providerRefusedCode]);
+  assert.deepEqual(calls, ['codex']);
+  assert.equal(pinned.runIds.length, 1);
+  const offer = workspace.store
+    .messages(conversation.id)
+    .filter((value) => value.systemNotice)
+    .at(-1)!;
+  assert.equal(offer.workflowId, pinned.id);
   assert.equal(
-    workspace.store
-      .messages(conversation.id)
-      .filter((value) => value.systemNotice)
-      .at(-1)!.systemNotice!.text,
-    '你钉选的 codex-b · codex-model 被服务方按使用政策拒绝，改由 claude-b · claude-model 接手。',
+    offer.systemNotice!.text,
+    '你钉选的 codex-b · codex-model 被服务方按使用政策拒答了，没有交给其他执行器。要不要换个执行器重发？',
   );
+  assert.deepEqual(offer.systemNotice!.switchExecutor, { from: 'codex-b' });
+  assert.match(offer.systemNotice!.details!, /^codex-b · codex-model: OpenAI: Invalid prompt/);
+  // Nothing is sent again on its own: the next tick runs nothing.
+  await workspace.tickQueue();
+  assert.deepEqual(calls, ['codex']);
+
+  // Picking Claude in the offer continues the same task there, as the user's new pick.
+  const switched = await workspace.continue(pinned.id, undefined, {
+    runtimeId: 'claude-b',
+    allowExecutorFallback: false,
+  });
+  const done = await finish(switched.workflow.id);
+  assert.equal(done.status, 'completed');
+  assert.deepEqual(calls, ['codex', 'claude']);
+  assert.equal(done.input.runtimeId, 'claude-b');
+  assert.equal(replies().at(-1), 'Here is the public overview.');
+  assert.equal(workspace.store.get<Workflow>('workflow', pinned.id)?.followUp?.kind, 'continue');
 });

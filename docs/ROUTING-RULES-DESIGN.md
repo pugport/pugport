@@ -101,9 +101,11 @@ Inside `routing.route()` (`src/server/routing.ts`) the decision is made in one p
    moderation) goes down `Controller.refusalRelay`: ordinary automatic routing picks the next executor from a
    model vendor not yet tried (an Anthropic API refusal also rules out Claude Code and Cursor's Claude models), so
    the checklist and pin-only billed API cards still hold; at most three vendors per message, and the final
-   note lists each provider's reason. A pinned executor or card that refuses moves on too (design decision,
-   2026-10-30) and the chat says the pinned choice refused; pinning one billed card never allows another, even
-   under API-only. Routes the user confirmed before they ran are not switched.
+   note lists each provider's reason. An executor, card or model the user picked does not move on (owner decision,
+   2026-12-08, replacing 2026-10-30's): the task stops, and the notice names the card that refused and offers to
+   send the task again on a card the user picks (`switchFrom` → `SystemNotice.switchExecutor`), through Continue.
+   A routine's or a saved Navigator route's card still moves on, and the note says that choice refused; pinning one
+   billed card never allows another, even under API-only. Routes the user confirmed before they ran are not switched.
 
 What makes rules hard to add today:
 
