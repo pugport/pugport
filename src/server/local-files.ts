@@ -175,8 +175,13 @@ async function head(path: string, count: number) {
 /**
  * The real path of `path` when it lies inside one of `roots`, links followed: checked as written, then as the file
  * really is, so neither `..` nor a link inside a root reaches a file outside it. "missing" when it is not there.
+ * With `orRoot` a root itself also counts (a folder to search).
  */
-export async function insideRoots(path: string, roots: readonly string[]): Promise<string | 'missing' | undefined> {
+export async function insideRoots(
+  path: string,
+  roots: readonly string[],
+  options: { orRoot?: boolean } = {},
+): Promise<string | 'missing' | undefined> {
   const full = resolve(path);
   for (const given of roots) {
     let root: string;
@@ -186,14 +191,14 @@ export async function insideRoots(path: string, roots: readonly string[]): Promi
       continue;
     }
     for (const form of new Set([resolve(given), root])) {
-      if (!full.startsWith(form + sep)) continue;
+      if (!full.startsWith(form + sep) && !(options.orRoot && full === form)) continue;
       let real: string;
       try {
         real = resolve(await realpath(full));
       } catch {
         return 'missing';
       }
-      if (real.startsWith(root + sep)) return real;
+      if (real.startsWith(root + sep) || (options.orRoot && real === root)) return real;
     }
   }
   return undefined;
@@ -201,6 +206,8 @@ export async function insideRoots(path: string, roots: readonly string[]): Promi
 
 /** Said when a file named to a local card's readers is outside the folders they may read. */
 export const outsideAttachments = '不在 PugPort 的附件文件夹里，没有读它。';
+/** Said when a local card's tool is given a file or folder outside PugPort's attachments and the run's project. */
+export const outsideFolders = (name: string) => `${name}：不在 PugPort 的附件文件夹或这次的项目文件夹里，没有读它。`;
 
 export type LocalFileOptions = {
   appRoot: string;
@@ -418,7 +425,8 @@ export function withLocalFiles(
 
 /**
  * read_document for a local card on macOS when PugPort's MarkItDown is not installed: oMLX's converter, macOS's own
- * readers or the built-in Word, PowerPoint and Excel reader. Undefined leaves the call to read_document's own reader.
+ * readers or the built-in Word, PowerPoint and Excel reader. Undefined leaves the call to read_document as it was (not a
+ * local card); `{ path }` hands read_document's own reader the real path checked here.
  * On a local card only files in PugPort's attachments folder or the run's project folder are read, whatever their type
  * and whichever reader takes them: any other path is refused here, before read_document's own reader (which reads any
  * path it is given) could see it.
@@ -436,15 +444,16 @@ export async function localDocument(
     mac?: MacDocuments | null;
     signal?: AbortSignal;
   },
-): Promise<string | undefined> {
+): Promise<string | { path: string } | undefined> {
   if (target.provider !== 'pi' || !localModelCard(target, options.host)) return undefined;
   // Checked for every file: a text file, a file without an extension (a key under ~/.ssh) and, with MarkItDown
   // installed, a document all go on to read_document's own reader (readDocument in local-tools.ts), which reads any
-  // path it is given.
-  if ((await insideRoots(path, options.roots)) === undefined)
-    throw new Error(`${basename(path)}：不在 PugPort 的附件文件夹或这次的项目文件夹里，没有读它。`);
+  // path it is given; it gets the real path checked here, not the path as written.
+  const real = await insideRoots(path, options.roots);
+  if (real === undefined) throw new Error(outsideFolders(basename(path)));
   const extension = extname(path).toLowerCase();
-  if (!(documentTypes.has(extension) || wordProcessor.has(extension)) || markitdown(options.appRoot)) return undefined;
+  if (!(documentTypes.has(extension) || wordProcessor.has(extension)) || markitdown(options.appRoot))
+    return { path: real === 'missing' ? path : real };
   const baseUrl = target.apiBaseUrl ?? apiPreset(target.apiProvider)?.endpoint?.baseUrl;
   const file = await localFileText(
     { id: '', name: basename(path), path, mimeType: '', size: 0, kind: 'file' },

@@ -14,7 +14,7 @@ import {
 } from 'node:fs';
 import AdmZip from 'adm-zip';
 import { tmpdir } from 'node:os';
-import { basename, join, sep } from 'node:path';
+import { basename, dirname, join, sep } from 'node:path';
 import { apiPreset } from '../src/shared/api-providers.ts';
 import type { ExecuteContext, RunAttachment, RuntimeSnapshot, RuntimeTarget, Workflow } from '../src/shared/types.ts';
 import { accountSnapshot } from '../src/server/accounting.ts';
@@ -485,16 +485,23 @@ test("only PugPort's attachments are read, and for read_document the project too
       /^Error: id_ed25519(\.txt)?：不在 PugPort 的附件文件夹或这次的项目文件夹里，没有读它。$/,
       path,
     );
-  // Inside the folders such a file is left to that reader.
-  assert.equal(await localDocument(local, project.file('notes.txt', 'Synthetic notes.').path, options), undefined);
+  // Inside the folders such a file is left to that reader, which is handed the real path checked here.
+  const notes = project.file('notes.txt', 'Synthetic notes.');
+  assert.deepEqual(await localDocument(local, notes.path, options), { path: notes.path });
+  symlinkSync(notes.path, join(project.directory, 'notes-link.txt'));
+  assert.deepEqual(await localDocument(local, join(project.directory, 'notes-link.txt'), options), {
+    path: notes.path,
+  });
   // With PugPort's MarkItDown installed documents go to that reader too: still only from these folders.
   const installed = mkdtempSync(join(tmpdir(), 'pugport-local-files-markitdown-'));
   t.after(() => rmSync(installed, removeTreeOptions));
-  mkdirSync(join(installed, '.runtime', 'markitdown', 'bin'), { recursive: true });
-  writeFileSync(join(installed, '.runtime', 'markitdown', '.pugport-ready'), 'ready');
-  writeFileSync(join(installed, '.runtime', 'markitdown', 'bin', 'python'), '');
+  const runtime = join(installed, '.runtime', 'markitdown');
+  const python = process.platform === 'win32' ? join(runtime, 'Scripts', 'python.exe') : join(runtime, 'bin', 'python');
+  mkdirSync(dirname(python), { recursive: true });
+  writeFileSync(join(runtime, '.pugport-ready'), 'ready');
+  writeFileSync(python, '');
   const withMarkItDown = { ...options, appRoot: installed };
-  assert.equal(await localDocument(local, plan.path, withMarkItDown), undefined);
+  assert.deepEqual(await localDocument(local, plan.path, withMarkItDown), { path: plan.path });
   await assert.rejects(
     localDocument(local, secret.path, withMarkItDown),
     /^Error: secret\.docx：不在 PugPort 的附件文件夹或这次的项目文件夹里，没有读它。$/,

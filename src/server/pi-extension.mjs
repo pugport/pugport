@@ -291,15 +291,38 @@ export async function describePiToolCall(event, cwd) {
   return {
     kind: 'file',
     outside,
+    destination,
     title: `Pi · ${tool} · ${scope}${mutates ? '写入' : '读取'}`,
     message: `工具调用：${call}\n项目目录：${root}\n请求路径：${path}\n解析目标：${destination}\n范围：${scope}\n${outside ? `本次操作将${mutates ? '修改' : '读取'}所选项目目录之外的内容。` : `本次操作将${mutates ? '修改' : '读取'}项目中的内容。`}${preview}\n\n内容预览可能截断。路径范围仅用于提示，不能替代操作系统沙箱；符号链接和并发文件变化仍由本机文件系统决定。本次批准只针对这一条工具调用。`,
   };
+}
+
+/** The folders besides the project a local model card's read-only file tools may read, or undefined (no limit set). */
+function readRootsFrom(value) {
+  if (!value) return undefined;
+  try {
+    const roots = JSON.parse(value);
+    return Array.isArray(roots) ? roots.filter((root) => typeof root === 'string' && isAbsolute(root)) : [];
+  } catch {
+    return [];
+  }
+}
+
+async function withinReadRoots(destination, roots) {
+  for (const given of roots) {
+    const root = await realpath(given).catch(() => undefined);
+    if (root && (destination === root || destination.startsWith(root + sep))) return true;
+  }
+  return false;
 }
 
 export default function studioPermissions(pi) {
   // Set by PugPort before spawning Pi. Never take this policy from a model/tool argument.
   const approvalMode = process.env.COMBORUNNER_TOOL_APPROVAL_MODE === 'auto' ? 'auto' : 'ask';
   const readOnly = process.env.COMBORUNNER_PI_PERMISSION_MODE === 'read-only';
+  // Set by PugPort for a local model card only: its read-only file tools read the project and these folders (PugPort's
+  // attachments), nothing else. Other cards' read-only file tools are unchanged.
+  const readRoots = readRootsFrom(process.env.COMBORUNNER_PI_READ_ROOTS);
   const prohibitCommands = process.env.COMBORUNNER_PI_PROHIBIT_COMMANDS === '1';
   // A trusted project's writable turn runs commands like Codex and Claude do there (decided by PugPort, never a tool).
   const trustedCommands = process.env.COMBORUNNER_PI_TRUSTED_COMMANDS === '1';
@@ -317,7 +340,19 @@ export default function studioPermissions(pi) {
     // Authorization and operation scope are enforced again by the same host AgentBridge.
     if (hostTools.has(event.toolName)) return undefined;
     if (readOnly) {
-      if (['read', 'grep', 'find', 'ls'].includes(event.toolName)) return undefined;
+      if (['read', 'grep', 'find', 'ls'].includes(event.toolName)) {
+        if (!readRoots) return undefined;
+        try {
+          // The path as the tool resolves it, links followed: `..`, `~`, a link out or a sibling folder is outside.
+          const request = await describePiToolCall(event, ctx.cwd);
+          if (!request.outside || (await withinReadRoots(request.destination, readRoots))) return undefined;
+        } catch {
+          // A path that cannot be checked is not read.
+        }
+        return blocked(
+          'PugPort 只让本机模型读这次的项目文件夹和 PugPort 的附件文件夹；这个路径在它们之外，本次没有读。',
+        );
+      }
       return blocked('PugPort read-only mode does not authorize this tool.');
     }
     if (approvalMode === 'ask' && !ctx.hasUI)

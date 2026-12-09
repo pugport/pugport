@@ -458,6 +458,8 @@ test('API Pi loads the scoped host bridge without sharing provider credentials o
   assert.equal(env.COMBORUNNER_AGENT_BRIDGE_TOKEN, bridge.token);
   assert.equal(env.COMBORUNNER_PI_PERMISSION_MODE, 'read-only');
   assert.equal(env.COMBORUNNER_PI_CODEMODE, 'on');
+  // Not a local card: its read-only file tools keep their reach.
+  assert.equal(env.COMBORUNNER_PI_READ_ROOTS, '');
   assert.equal(args[args.indexOf('--extension') + 1], '/app/pi-extension.mjs');
   assert.equal(
     args[args.indexOf('--tools') + 1],
@@ -1780,8 +1782,12 @@ test('a local vision model is asked again before pictures go: one it now serves 
         send({ type: 'agent_settled' });
         return true;
       });
+      let env: Record<string, string> = {};
       const adapter = createPiAdapter({
-        spawn: async () => child,
+        spawn: async (_target, _args, options) => {
+          env = (options?.env ?? {}) as Record<string, string>;
+          return child;
+        },
         terminate: async () => {},
         version: async () => '0.87.1',
         host,
@@ -1799,6 +1805,7 @@ test('a local vision model is asked again before pictures go: one it now serves 
       const outcome = await adapter
         .execute(
           context({
+            dataDir: join(directory, 'data'),
             target: local,
             route: {
               ...context().route,
@@ -1819,16 +1826,20 @@ test('a local vision model is asked again before pictures go: one it now serves 
           () => 'sent',
           (error: Error) => error.message,
         );
-      return { outcome, probes, prompt: requests.find((packet) => packet.type === 'prompt') };
+      return { outcome, probes, env, prompt: requests.find((packet) => packet.type === 'prompt') };
     };
     const vision = await run(true);
     assert.deepEqual([vision.outcome, vision.probes], ['sent', [target.id]]);
+    // A local card's read-only file tools read only the project and PugPort's attachments.
+    assert.deepEqual(JSON.parse(vision.env.COMBORUNNER_PI_READ_ROOTS!), [join(directory, 'data', 'attachments')]);
     assert.equal((vision.prompt?.images as unknown[]).length, 1);
     const fellBack = await run(false);
     assert.equal(fellBack.outcome, 'runtime-image-input-unavailable');
     assert.equal(fellBack.prompt, undefined, 'no pixels went to a model now served as text');
     // Off macOS a local card takes no pictures to begin with, so nothing is asked again.
-    assert.deepEqual((await run(true, fakeHost('win32'))).probes, []);
+    const windows = await run(true, fakeHost('win32'));
+    assert.deepEqual(windows.probes, []);
+    assert.equal(windows.env.COMBORUNNER_PI_READ_ROOTS, '');
   } finally {
     await rm(directory, { recursive: true, force: true });
   }

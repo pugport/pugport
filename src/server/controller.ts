@@ -1811,6 +1811,15 @@ export class Controller extends EventEmitter {
     });
   }
   /**
+   * The only folders a local model card's file tools may read (macOS only; Hybrid's local side is such a card):
+   * PugPort's attachments and the run's project folder. Undefined for any other card, whose tools are unchanged.
+   */
+  localRoots(target: RuntimeTarget, projectPath: string): string[] | undefined {
+    return target.provider === 'pi' && localModelCard(target, this.host)
+      ? [attachmentDirectory(this.dataDir), projectPath]
+      : undefined;
+  }
+  /**
    * read_document for a local card on macOS without PugPort's MarkItDown; undefined leaves the call as it was. Only
    * PugPort's attachments and the run's project folder are read.
    */

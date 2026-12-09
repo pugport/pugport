@@ -873,7 +873,7 @@ export type IdleNativeSession = {
   close(): Promise<void>;
 };
 export type ExecuteContext = {
-  /** Host data root, used only to remove private paths from diagnostics. */
+  /** Host data root: removes private paths from diagnostics, and locates the attachments a local card may read. */
   dataDir?: string;
   /** Host-resolved project trust, never accepted from a run request or model prompt. */
   trustedProject?: boolean;
