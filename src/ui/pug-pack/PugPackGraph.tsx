@@ -334,15 +334,26 @@ export function PugPackGraph({
   const markerId = (kind: PugGraphEdgeKind) => `${markerPrefix}-arrow-${kind}`;
 
   const roleById = useMemo(() => new Map(members.map((member) => [member.id, member.role])), [members]);
+  // Derive dependencies directly from `members` so prerequisites folded into a `+N` overflow card are still announced.
   const dependsByNode = useMemo(() => {
+    const memberOfWorkflow = new Map(
+      members.flatMap((member) => member.workflowIds.map((workflowId) => [workflowId, member.id] as const)),
+    );
     const map = new Map<string, string[]>();
-    for (const edge of layout.edges) {
-      if (edge.kind !== 'depends') continue;
-      const fromRole = roleById.get(edge.from);
-      if (fromRole) map.set(edge.to, [...(map.get(edge.to) ?? []), fromRole]);
+    for (const member of members) {
+      const seen = new Set<string>();
+      const roles: string[] = [];
+      for (const workflowId of member.workflow.delegation?.dependsOn ?? []) {
+        const fromId = memberOfWorkflow.get(workflowId);
+        if (!fromId || fromId === member.id || seen.has(fromId)) continue;
+        seen.add(fromId);
+        const fromRole = roleById.get(fromId);
+        if (fromRole) roles.push(fromRole);
+      }
+      if (roles.length) map.set(member.id, roles);
     }
     return map;
-  }, [layout.edges, roleById]);
+  }, [members, roleById]);
   const nodeAriaLabel = (node: PugGraphNode) => {
     const parts = [withNames('{0} · {1}', [node.member.role, translateInterfaceText(node.member.status)])];
     const parentRole = node.member.parentId ? roleById.get(node.member.parentId) : undefined;

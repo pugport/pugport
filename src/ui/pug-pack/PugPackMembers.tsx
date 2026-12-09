@@ -31,17 +31,23 @@ const assignmentOf = (roster: ReadonlyMap<string, PugAssignment>, id: string) =>
     tileDark: undefined,
   };
 
-/** Counts active/waiting descendants that cancelling `memberId` will also cancel recursively. */
+/**
+ * Counts active/waiting descendants that cancelling `memberId` will also cancel recursively,
+ * matching server `workspace.ts` exact workflow-ID parent linkage (`delegation.parentId === workflow.id`).
+ */
 export function countActiveDescendants(memberId: string, members: readonly SwarmMemberView[]): number {
-  const visited = new Set<string>([memberId]);
-  const queue = [memberId];
+  const root = members.find((member) => member.id === memberId);
+  if (!root) return 0;
+  const visitedWorkflows = new Set<string>([root.workflow.id]);
+  const queue = [root.workflow.id];
   let active = 0;
   while (queue.length) {
-    const parent = queue.shift()!;
+    const parentWorkflowId = queue.shift()!;
     for (const member of members) {
-      if (member.parentId !== parent || visited.has(member.id)) continue;
-      visited.add(member.id);
-      queue.push(member.id);
+      if (member.workflow.delegation?.parentId !== parentWorkflowId || visitedWorkflows.has(member.workflow.id))
+        continue;
+      visitedWorkflows.add(member.workflow.id);
+      queue.push(member.workflow.id);
       const tone = pugMemberTone(member);
       if (tone === 'running' || tone === 'waiting') active++;
     }

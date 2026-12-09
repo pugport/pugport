@@ -978,3 +978,223 @@ test('partial @all failure preserves draft and retries only failed members; temp
   });
   assert.deepEqual(routesHit, [`/api/conversations/${conversation.id}/work/settings`]);
 });
+
+test('unmount stops pending template/fan-out, leading-space mentions, Enter retries failed-only, waiting root priority, archived history, exact cancel scope, and folded graph deps', async () => {
+  // 1. Unmount mid-template PATCH prevents prefill/onBackToChat; unmount mid-fanOutAll stops remaining sends.
+  const dashCode = await uiBundle('src/ui/pug-pack/PugPackDashboard.tsx');
+  let resolvePatch!: () => void;
+  let prefilledAfterUnmount = false;
+  let backedAfterUnmount = false;
+  const hUnmount = uiHarness(dashCode);
+  const freshChat: Conversation = { ...conversation, collaborationEnabled: undefined, swarm: false };
+  const unmountTree = hUnmount.render('PugPackDashboard', {
+    state: { projects: [chatProject], targets: [], runs: [], workflows: [] } as unknown as AppState,
+    conversation: freshChat,
+    api: async () =>
+      new Promise<unknown>((resolve) => {
+        resolvePatch = () => resolve({});
+      }),
+    reload: async () => {},
+    notify() {},
+    onInspect() {},
+    onPrefillComposer: () => {
+      prefilledAfterUnmount = true;
+    },
+    onBackToChat: () => {
+      backedAfterUnmount = true;
+    },
+  });
+  unmountTree.props.onPickTemplate(getPugPackTemplates('chat')[0]!);
+  hUnmount.unmount();
+  resolvePatch();
+  await nextTurn();
+  assert.equal(prefilledAfterUnmount, false, 'unmounted dashboard does not prefill after late PATCH');
+  assert.equal(backedAfterUnmount, false, 'unmounted dashboard does not navigate back after late PATCH');
+
+  // Unmount mid-fanOutAll stops posting to subsequent members.
+  const r1 = makeWorkflow('r1');
+  const w1 = makeWorkflow('w1', { delegation: { parentId: 'r1', requestId: '1', role: 'worker' } });
+  let releaseFirstSend!: () => void;
+  const fanPaths: string[] = [];
+  const hFan = uiHarness(dashCode);
+  const fanProps = {
+    state: { projects: [chatProject], targets: [], runs: [], workflows: [] } as unknown as AppState,
+    conversation,
+    api: async <T>(path: string) => {
+      if (path.endsWith('/swarm')) return { workflows: [r1, w1], messages: [] } as T;
+      if (path.endsWith('/execution-record')) return { workflow: r1, runs: [], relatedRuns: [], messages: [] } as T;
+      if (path.endsWith('/swarm-message')) {
+        fanPaths.push(path);
+        return new Promise<T>((resolve) => {
+          releaseFirstSend = () => resolve({ ok: true, delivery: 'delivered', workflowId: 'r1' } as T);
+        });
+      }
+      return { messages: [] } as T;
+    },
+    reload: async () => {},
+    notify() {},
+    onInspect() {},
+  };
+  hFan.render('PugPackDashboard', fanProps);
+  await nextTurn();
+  const fanView = hFan.render('PugPackDashboard', fanProps);
+  const pendingFan = fanView.props.onSendAll('Broadcast', 'Broadcast');
+  await nextTurn();
+  hFan.unmount();
+  releaseFirstSend();
+  const fanOutcome = await pendingFan;
+  assert.equal(fanOutcome, undefined);
+  assert.deepEqual(fanPaths, ['/api/workflows/r1/swarm-message'], 'unmount halts remaining sequential fan-out sends');
+
+  // 2. Leading whitespace before @Unknown still parses as unknown (never falls back to Lead); pressing Enter after partial failure retries only failed members.
+  const members2 = swarmMembers([r1, w1], [], []);
+  assert.deepEqual(parseBoardTarget('  @Unknown hi', members2), { kind: 'unknown', token: 'Unknown', body: 'hi' });
+  assert.deepEqual(parseBoardTarget('  @all hi', members2), { kind: 'all', body: 'hi' });
+
+  const enterSubsets: Array<string[] | undefined> = [];
+  const hBoard = uiHarness(await uiBundle('src/ui/pug-pack/PugPackBoard.tsx'));
+  let boardAttempt = 0;
+  let boardDraft = 'Retry via Enter';
+  const renderEnterBoard = () =>
+    hBoard.render('PugPackBoard', {
+      members: members2,
+      roster: assignPugRoster(members2),
+      memberMessages: [],
+      communications: [],
+      loading: false,
+      sending: false,
+      target: 'all',
+      draft: boardDraft,
+      onDraft: (next: string) => {
+        boardDraft = next;
+      },
+      onSelectMember() {},
+      onSendMember: async () => true,
+      onSendAll: async (_t: string, _s: string, subset?: readonly { id: string }[]) => {
+        boardAttempt++;
+        enterSubsets.push(subset?.map((m) => m.id));
+        if (boardAttempt === 1) {
+          return {
+            sent: 1,
+            queued: 0,
+            skippedExternal: 0,
+            skippedIneligible: 0,
+            failed: [{ memberId: 'w1', role: '实现', error: 'busy' }],
+          };
+        }
+        boardDraft = '';
+        return { sent: 1, queued: 0, skippedExternal: 0, skippedIneligible: 0, failed: [] };
+      },
+    });
+  let boardTree = renderEnterBoard();
+  findNode(boardTree, (node) => node.type === 'form')!.props.onSubmit({ preventDefault() {} });
+  await nextTurn();
+  boardTree = renderEnterBoard();
+  // Pressing Enter submits the form again — must retry ONLY 'w1', NOT resend to everyone.
+  findNode(boardTree, (node) => node.type === 'form')!.props.onSubmit({ preventDefault() {} });
+  await nextTurn();
+  assert.deepEqual(enterSubsets, [undefined, ['w1']]);
+  hBoard.unmount();
+
+  // 3. blocked && waitingOn root sorts ahead of a newer completed root.
+  const waitingRoot = makeWorkflow('wait-root', {
+    status: 'blocked',
+    waitingOn: { kind: 'media-analysis', jobId: 'j1', done: 1, total: 2 },
+    createdAt: '2026-12-09T10:00:00.000Z',
+  });
+  const newerDoneRoot = makeWorkflow('done-root', { status: 'completed', createdAt: '2026-12-09T12:00:00.000Z' });
+  const orderedRoots = swarmMembers([newerDoneRoot, waitingRoot], [], []);
+  assert.equal(orderedRoots[0]!.id, 'wait-root');
+  assert.deepEqual(
+    currentSwarmFamily(orderedRoots).map((m) => m.id),
+    ['wait-root'],
+  );
+
+  // 4. Archived family members keep historical Board messages visible with resolved role labels (non-clickable pill).
+  const archivedChild = makeWorkflow('arch', {
+    archivedAt: '2026-12-09T12:10:00.000Z',
+    delegation: { parentId: 'r1', requestId: 'a1', role: 'scout', agent: { label: '已归档研究员' } },
+  });
+  const fullFamily = swarmMembers([r1, archivedChild], [], []);
+  const visibleMembers = fullFamily.filter((m) => !m.workflow.archivedAt);
+  const archTimeline = buildPugBoardTimeline(
+    visibleMembers,
+    [
+      {
+        id: 'arch-msg',
+        rootWorkflowId: 'r1',
+        source: 'human',
+        toWorkflowId: 'arch',
+        text: 'Historical question',
+        createdAt: '2026-12-09T12:05:00.000Z',
+        status: 'delivered',
+      },
+    ],
+    [],
+    fullFamily,
+  );
+  const archEntry = archTimeline.find((e) => e.kind === 'message' && e.id === 'arch-msg');
+  assert.equal(archEntry?.kind, 'message');
+  if (archEntry?.kind === 'message') assert.equal(archEntry.toLabel, '已归档研究员');
+
+  // 5. countActiveDescendants uses exact workflow.id parent linkage, and Graph announces folded dependencies.
+  const oldRootRun = makeWorkflow('root-v1', { status: 'completed', createdAt: '2026-12-09T12:00:00.000Z' });
+  const newRootRun = makeWorkflow('root-v2', {
+    parentWorkflowId: 'root-v1',
+    status: 'running',
+    createdAt: '2026-12-09T12:05:00.000Z',
+  });
+  const childOfOldRun = makeWorkflow('child-old', {
+    status: 'running',
+    delegation: { parentId: 'root-v1', requestId: 'co', role: 'worker' },
+  });
+  const childOfCurrentRun = makeWorkflow('child-new', {
+    status: 'running',
+    delegation: { parentId: 'root-v2', requestId: 'cn', role: 'worker' },
+  });
+  const contFamily = swarmMembers([oldRootRun, newRootRun, childOfOldRun, childOfCurrentRun], [], []);
+  assert.equal(countActiveDescendants('root-v1', contFamily), 1, 'only counts active children of current workflow.id');
+
+  // Folded dependency (>8 siblings so c9 is collapsed into +2) is still announced on c0's graph node aria-label.
+  const foldRoot = makeWorkflow('f-root');
+  const foldKids = Array.from({ length: 10 }, (_, idx) =>
+    makeWorkflow(`fk-${idx}`, {
+      createdAt: `2026-12-09T12:00:${String(idx).padStart(2, '0')}.000Z`,
+      delegation: {
+        parentId: 'f-root',
+        requestId: `fk-${idx}`,
+        role: 'worker',
+        agent: { label: `成员${idx}` },
+        ...(idx === 0 ? { dependsOn: ['fk-9'] } : {}),
+      },
+    }),
+  );
+  const foldMembers = swarmMembers([foldRoot, ...foldKids], [], []);
+  const foldGraphHtml = renderToStaticMarkup(
+    createElement(PugPackDashboardView, {
+      conversation,
+      project: chatProject,
+      runs: [],
+      workflows: [foldRoot, ...foldKids],
+      members: foldMembers,
+      roster: assignPugRoster(foldMembers),
+      communications: [],
+      memberMessages: [],
+      messages: [],
+      loading: false,
+      tab: 'graph',
+      onTabChange() {},
+      onSelectMember() {},
+      sending: false,
+      boardDraft: '',
+      onBoardDraft() {},
+      memberDraft: '',
+      onMemberDraft() {},
+      onSendMember: async () => true,
+      onSendAll: async () => undefined,
+      onInspect() {},
+      onRefresh() {},
+    }),
+  );
+  assert.match(foldGraphHtml, /依赖 成员9/, 'announces folded prerequisite dependency in node aria-label');
+});

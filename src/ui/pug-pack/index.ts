@@ -55,6 +55,7 @@ export {
   buildPugBoardTimeline,
   parseBoardTarget,
   type ParsedBoardTarget,
+  type PugPackFailedRetry,
 } from './PugPackBoard';
 export { PugPackMembers, countActiveDescendants } from './PugPackMembers';
 export {

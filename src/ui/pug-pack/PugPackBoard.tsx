@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useState, type CSSProperties } from 'react';
+import { memo, useCallback, useEffect, useMemo, useState, type CSSProperties } from 'react';
 import { ArrowUp } from 'lucide-react';
 import type { SwarmMessage } from '../../shared/swarm';
 import {
@@ -33,9 +33,11 @@ export function buildPugBoardTimeline(
   members: readonly SwarmMemberView[],
   memberMessages: readonly SwarmMessage[],
   communications: readonly SwarmCommunication[],
+  historicalMembers?: readonly SwarmMemberView[],
 ): PugPackBoardEntry[] {
-  const byId = new Map(members.map((member) => [member.id, member]));
-  const byWorkflow = new Map(members.flatMap((member) => member.workflowIds.map((id) => [id, member] as const)));
+  const known = historicalMembers && historicalMembers.length >= members.length ? historicalMembers : members;
+  const byId = new Map(known.map((member) => [member.id, member]));
+  const byWorkflow = new Map(known.flatMap((member) => member.workflowIds.map((id) => [id, member] as const)));
   const messages = new Map<string, Omit<PugPackBoardMessage, 'seq'>>();
   for (const message of memberMessages) {
     if (message.source !== 'human' || messages.has(message.id)) continue;
@@ -108,17 +110,18 @@ const allMentionPattern = /^@(?:all|全体成员|全體成員)(?=\s|$)/iu;
  * Unmatched or ambiguous leading `@...` mentions are returned explicitly instead of falling back to another member.
  */
 export function parseBoardTarget(text: string, members: readonly SwarmMemberView[]): ParsedBoardTarget | undefined {
-  if (!text.startsWith('@')) return undefined;
-  const allMatch = allMentionPattern.exec(text);
+  const trimmed = text.trimStart();
+  if (!trimmed.startsWith('@')) return undefined;
+  const allMatch = allMentionPattern.exec(trimmed);
   if (allMatch) {
-    return { kind: 'all', body: text.slice(allMatch[0].length).trim() };
+    return { kind: 'all', body: trimmed.slice(allMatch[0].length).trim() };
   }
-  const lower = text.toLowerCase();
+  const lower = trimmed.toLowerCase();
   const matchPrefix = (name: string): string | undefined => {
     const prefix = `@${name.toLowerCase()}`;
     if (!lower.startsWith(prefix)) return undefined;
-    if (text.length === prefix.length) return '';
-    return /\s/.test(text.charAt(prefix.length)) ? text.slice(prefix.length).trim() : undefined;
+    if (trimmed.length === prefix.length) return '';
+    return /\s/.test(trimmed.charAt(prefix.length)) ? trimmed.slice(prefix.length).trim() : undefined;
   };
 
   // Group by normalized role name and check longest names first ("Codex · 本机" before "Codex").
@@ -138,9 +141,9 @@ export function parseBoardTarget(text: string, members: readonly SwarmMemberView
     return { kind: 'ambiguous', token: candidates[0]!.role.trim(), candidates, body };
   }
 
-  const spaceAt = text.search(/\s/);
-  const token = (spaceAt === -1 ? text.slice(1) : text.slice(1, spaceAt)).trim();
-  const body = spaceAt === -1 ? '' : text.slice(spaceAt).trim();
+  const spaceAt = trimmed.search(/\s/);
+  const token = (spaceAt === -1 ? trimmed.slice(1) : trimmed.slice(1, spaceAt)).trim();
+  const body = spaceAt === -1 ? '' : trimmed.slice(spaceAt).trim();
   return { kind: 'unknown', token, body };
 }
 
@@ -342,6 +345,12 @@ const BoardStream = memo(function BoardStream({
   );
 });
 
+export type PugPackFailedRetry = {
+  draft: string;
+  body: string;
+  failed: Array<{ memberId: string; role: string; error: string }>;
+};
+
 /** Tab 2: the shared board — everything said in the pack, in order, with a composer to @ one member or everyone. */
 export function PugPackBoard({
   members,
@@ -354,6 +363,8 @@ export function PugPackBoard({
   draft,
   target: controlledTarget,
   onTargetChange,
+  failedRetry: controlledFailedRetry,
+  onFailedRetryChange,
   onDraft,
   onSelectMember,
   onSendMember,
@@ -370,6 +381,8 @@ export function PugPackBoard({
   draft: string;
   target?: 'all' | string;
   onTargetChange?: (target: 'all' | string) => void;
+  failedRetry?: PugPackFailedRetry;
+  onFailedRetryChange?: (next?: PugPackFailedRetry) => void;
   onDraft: (text: string) => void;
   onSelectMember: (id: string) => void;
   onSendMember: (member: SwarmMemberView, text: string, submittedDraft: string) => Promise<boolean>;
@@ -386,16 +399,17 @@ export function PugPackBoard({
   const availableIds = useMemo(() => new Set(members.map((member) => member.id)), [members]);
   const [visibleLimit, setVisibleLimit] = useState(BOARD_PAGE_SIZE);
   const [localPicked, setLocalPicked] = useState<'all' | string>();
-  const [failedRetry, setFailedRetry] = useState<{
-    draft: string;
-    body: string;
-    failed: Array<{ memberId: string; role: string; error: string }>;
-  }>();
+  const [localFailedRetry, setLocalFailedRetry] = useState<PugPackFailedRetry>();
 
   const picked = controlledTarget ?? localPicked;
   const setPicked = (next: 'all' | string) => {
     if (onTargetChange) onTargetChange(next);
     else setLocalPicked(next);
+  };
+  const failedRetry = onFailedRetryChange ? controlledFailedRetry : localFailedRetry;
+  const setFailedRetry = (next?: PugPackFailedRetry) => {
+    if (onFailedRetryChange) onFailedRetryChange(next);
+    else setLocalFailedRetry(next);
   };
 
   useEffect(() => {
@@ -445,6 +459,10 @@ export function PugPackBoard({
 
   const submit = async () => {
     if (!canSend) return;
+    if (chosen === 'all' && failedRetry && failedRetry.draft === draft && failedRetry.failed.length > 0) {
+      await retryFailed();
+      return;
+    }
     const submittedDraft = draft;
     if (chosen === 'all') {
       const result = await onSendAll(body, submittedDraft);
@@ -485,6 +503,7 @@ export function PugPackBoard({
     () => (hiddenCount > 0 ? timeline.slice(hiddenCount) : timeline),
     [timeline, hiddenCount],
   );
+  const handleLoadEarlier = useCallback(() => setVisibleLimit((value) => value + BOARD_PAGE_SIZE), []);
 
   return (
     <div className="pug-board-wrap">
@@ -494,7 +513,7 @@ export function PugPackBoard({
         roster={roster}
         availableIds={availableIds}
         loading={loading}
-        onLoadEarlier={() => setVisibleLimit((value) => value + BOARD_PAGE_SIZE)}
+        onLoadEarlier={handleLoadEarlier}
         onSelectMember={onSelectMember}
       />
       <form

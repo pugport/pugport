@@ -160,7 +160,10 @@ export function swarmMembers(workflows: Workflow[], runs: RunRecord[], targets: 
   members
     .filter((member) => !member.parentId || !byId.has(member.parentId))
     .sort((a, b) => {
-      const active = (member: SwarmMemberView) => activeStatuses.includes(member.workflow.status);
+      const active = (member: SwarmMemberView) => {
+        const state = memberState(member);
+        return state === 'running' || state === 'waiting';
+      };
       return (
         Number(active(b)) - Number(active(a)) ||
         b.workflow.createdAt.localeCompare(a.workflow.createdAt) ||
@@ -1282,19 +1285,30 @@ export function useSwarmWorkspaceState({
     [sending, setSending] = useState(false);
   const [revision, setRevision] = useState(0);
   const sendingRef = useRef<symbol | undefined>(undefined);
+  const mountedRef = useRef(true);
   const session = useRef(conversation.id);
   session.current = conversation.id;
   const projectAllowedRef = useRef(projectAllowed);
   projectAllowedRef.current = projectAllowed;
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      sendingRef.current = undefined;
+      memberActionRequest.current = undefined;
+    };
+  }, []);
   const runs = useMemo(() => swarmRunRecords(archivedRuns, state.runs), [archivedRuns, state.runs]);
+  const allMembers = useMemo(() => swarmMembers(workflows, runs, state.targets), [workflows, runs, state.targets]);
   const members = useMemo(
-    () =>
-      swarmMembers(workflows, runs, state.targets).filter(
-        (member) => !member.workflow.archivedAt || member.id === selectedId,
-      ),
-    [workflows, runs, state.targets, selectedId],
+    () => allMembers.filter((member) => !member.workflow.archivedAt || member.id === selectedId),
+    [allMembers, selectedId],
   );
-  const familyMembers = useMemo(() => currentSwarmFamily(members), [members]);
+  const allFamilyMembers = useMemo(() => currentSwarmFamily(allMembers), [allMembers]);
+  const familyMembers = useMemo(
+    () => allFamilyMembers.filter((member) => !member.workflow.archivedAt || member.id === selectedId),
+    [allFamilyMembers, selectedId],
+  );
   const plan = useMemo(() => swarmPlan(workflows, members), [workflows, members]);
   const saved = useMemo(() => {
     const figure = swarmSavedTime(members, runs);
@@ -1465,7 +1479,7 @@ export function useSwarmWorkspaceState({
     text: string,
     options?: { draftSlot?: string; submittedDraft?: string },
   ) => {
-    if (!projectAllowedRef.current || sendingRef.current) return false;
+    if (!mountedRef.current || !projectAllowedRef.current || sendingRef.current) return false;
     const owner = conversation.id;
     const slot = options?.draftSlot ?? target.id;
     const submitted = options?.submittedDraft ?? text;
@@ -1475,7 +1489,13 @@ export function useSwarmWorkspaceState({
     setDelivery(undefined);
     try {
       const result = await sendSwarmMessage(api, target.workflow.id, text);
-      if (!projectAllowedRef.current || session.current !== owner || sendingRef.current !== request) return false;
+      if (
+        !mountedRef.current ||
+        !projectAllowedRef.current ||
+        session.current !== owner ||
+        sendingRef.current !== request
+      )
+        return false;
       const label = result.delivery === 'delivered' ? '已送达所选成员。' : '消息已排队，成员下次执行时会接收。';
       setDrafts((current) => (current[slot] === submitted ? { ...current, [slot]: '' } : current));
       setDelivery({ memberId: target.id, text: label });
@@ -1484,12 +1504,22 @@ export function useSwarmWorkspaceState({
       try {
         await reload();
       } catch (refreshError) {
-        if (projectAllowedRef.current && session.current === owner && sendingRef.current === request)
+        if (
+          mountedRef.current &&
+          projectAllowedRef.current &&
+          session.current === owner &&
+          sendingRef.current === request
+        )
           notify({ tone: 'error', message: `${label}工作台状态刷新失败：${errorText(refreshError)}` });
       }
       return true;
     } catch (cause) {
-      if (projectAllowedRef.current && session.current === owner && sendingRef.current === request) {
+      if (
+        mountedRef.current &&
+        projectAllowedRef.current &&
+        session.current === owner &&
+        sendingRef.current === request
+      ) {
         const message = errorText(cause);
         setDelivery({ memberId: target.id, text: message });
         notify({ tone: 'error', message });
@@ -1498,7 +1528,7 @@ export function useSwarmWorkspaceState({
     } finally {
       if (sendingRef.current === request) {
         sendingRef.current = undefined;
-        if (session.current === owner) setSending(false);
+        if (mountedRef.current && session.current === owner) setSending(false);
       }
     }
   };
@@ -1512,7 +1542,7 @@ export function useSwarmWorkspaceState({
     text: string,
     options?: { draftSlot?: string; submittedDraft?: string; targets?: readonly SwarmMemberView[] },
   ): Promise<SwarmFanOutResult | undefined> => {
-    if (!projectAllowedRef.current || sendingRef.current) return undefined;
+    if (!mountedRef.current || !projectAllowedRef.current || sendingRef.current) return undefined;
     const owner = conversation.id;
     const request = Symbol('swarm-fanout');
     sendingRef.current = request;
@@ -1521,9 +1551,19 @@ export function useSwarmWorkspaceState({
       const scopeTargets = options?.targets ?? familyMembers;
       const result = await sendSwarmFanOut(api, scopeTargets, text, {
         family: familyMembers,
-        shouldContinue: () => projectAllowedRef.current && session.current === owner && sendingRef.current === request,
+        shouldContinue: () =>
+          mountedRef.current &&
+          projectAllowedRef.current &&
+          session.current === owner &&
+          sendingRef.current === request,
       });
-      if (!projectAllowedRef.current || session.current !== owner || sendingRef.current !== request || result.aborted)
+      if (
+        !mountedRef.current ||
+        !projectAllowedRef.current ||
+        session.current !== owner ||
+        sendingRef.current !== request ||
+        result.aborted
+      )
         return undefined;
       const totalOk = result.sent + result.queued;
       if (totalOk > 0) {
@@ -1548,34 +1588,40 @@ export function useSwarmWorkspaceState({
       }
       return result;
     } catch (cause) {
-      if (projectAllowedRef.current && session.current === owner && sendingRef.current === request) {
+      if (
+        mountedRef.current &&
+        projectAllowedRef.current &&
+        session.current === owner &&
+        sendingRef.current === request
+      ) {
         notify({ tone: 'error', message: errorText(cause) });
       }
       return undefined;
     } finally {
       if (sendingRef.current === request) {
         sendingRef.current = undefined;
-        if (session.current === owner) setSending(false);
+        if (mountedRef.current && session.current === owner) setSending(false);
       }
     }
   };
 
   const cancelMember = async (target: SwarmMemberView | undefined = selected) => {
-    if (!target || cancelling) return;
+    if (!mountedRef.current || !target || cancelling) return;
     setCancelling(true);
     try {
       await api(`/api/workflows/${encodeURIComponent(target.workflow.id)}/cancel`, {});
+      if (!mountedRef.current) return;
       setRevision((value) => value + 1);
       await reload();
     } catch (cause) {
-      notify({ tone: 'error', message: errorText(cause) });
+      if (mountedRef.current) notify({ tone: 'error', message: errorText(cause) });
     } finally {
-      setCancelling(false);
+      if (mountedRef.current) setCancelling(false);
     }
   };
 
   const memberAction = async (action: 'continue' | 'delivery', target: SwarmMemberView | undefined = selected) => {
-    if (!target || memberActionRequest.current) return;
+    if (!mountedRef.current || !target || memberActionRequest.current) return;
     const request = Symbol(action),
       owner = conversation.id,
       workflowId = target.workflow.id;
@@ -1586,18 +1632,18 @@ export function useSwarmWorkspaceState({
         `/api/workflows/${encodeURIComponent(workflowId)}/${action}`,
         {},
       );
-      if (session.current !== owner || memberActionRequest.current !== request) return;
+      if (!mountedRef.current || session.current !== owner || memberActionRequest.current !== request) return;
       if (!result.workflow?.id || result.workflow.conversationId !== owner)
         throw Error('服务器尚未确认任务状态，请刷新核对。');
       setRevision((value) => value + 1);
       await reload();
     } catch (cause) {
-      if (session.current === owner && memberActionRequest.current === request)
+      if (mountedRef.current && session.current === owner && memberActionRequest.current === request)
         notify({ tone: 'error', message: errorText(cause) });
     } finally {
       if (memberActionRequest.current === request) {
         memberActionRequest.current = undefined;
-        if (session.current === owner) setMemberActionPending(false);
+        if (mountedRef.current && session.current === owner) setMemberActionPending(false);
       }
     }
   };
@@ -1616,6 +1662,7 @@ export function useSwarmWorkspaceState({
     messages,
     memberMessages,
     members,
+    allFamilyMembers,
     familyMembers,
     plan,
     saved,
