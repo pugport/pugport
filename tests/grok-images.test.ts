@@ -97,6 +97,7 @@ function harness(attachments: RunAttachment[] = [], init: Packet = verifiedIniti
       terminated++;
       child.emit('close', 0);
     },
+    bridgeTools: async () => ['recycle_files'],
     timeoutMs: 1000,
   };
   return {
@@ -251,7 +252,7 @@ test('Grok ignores a buffered permission request after image drop even when the 
       method: 'session/request_permission',
       params: {
         sessionId: h.sessionId,
-        toolCall: { title: 'pugport__recycle_files' },
+        toolCall: { title: 'use_tool', rawInput: { tool_name: 'pugport__recycle_files' } },
         options: [
           { kind: 'allow_once', optionId: 'allow' },
           { kind: 'reject_once', optionId: 'reject' },
