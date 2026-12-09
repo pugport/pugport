@@ -147,7 +147,9 @@ export function LocalModelSettings({
         <h2>本地模型</h2>
       </div>
       <p className="quiet-text">
-        打开的模型会出现在对话框的执行器列表里，单独成一组“本地模型”。只选本地模型时，这一轮的模型全部在本机：不用线上模型；除非打开下面的「本机搜索」，也不联网搜索。
+        {state.app?.localModelSources
+          ? '打开的模型会出现在对话框的执行器列表里，单独成一组“本地模型”。只选本地模型时，这一轮的模型全部在本机：不用线上模型；除非打开下面的「本机搜索」，也不联网搜索。'
+          : '打开的模型会出现在对话框的执行器列表里，单独成一组“本地模型”。只选本地模型时，这一轮的模型全部在本机：不用线上模型，也不联网搜索。'}
       </p>
       <label className="setting-row">
         <span className="setting-label">
@@ -168,7 +170,10 @@ export function LocalModelSettings({
           <span />
         </span>
       </label>
-      <LocalWebSearchSettings settings={state.settings} api={api} reload={reload} notify={notify} />
+      {/* macOS only, with the other local model features. */}
+      {state.app?.localModelSources && (
+        <LocalWebSearchSettings settings={state.settings} api={api} reload={reload} notify={notify} />
+      )}
       {!cards.length && (
         <p className="quiet-text" role="status">
           {state.app?.localModelSources

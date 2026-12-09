@@ -3951,23 +3951,29 @@ export class Controller extends EventEmitter {
     this.recordGate(run, { ...gated.summary, classifier }, emit);
   }
   /**
-   * Whether 本机搜索 may run: the owner turned it on, and a turn kept on this computer (localOnly) does not have its
-   * online tools turned off too (Settings › Local models). Off by default.
+   * Whether 本机搜索 may run: on macOS (with the other local model features), the owner turned it on, and a turn kept
+   * on this computer (localOnly) does not have its online tools turned off too (Settings › Local models). Off by
+   * default.
    */
   localSearchEnabled(localOnly: boolean): boolean {
-    return this.settings.localWebSearch === true && !(localOnly && this.settings.localTurnOfflineTools === true);
+    return (
+      localModelSources(this.host) &&
+      this.settings.localWebSearch === true &&
+      !(localOnly && this.settings.localTurnOfflineTools === true)
+    );
   }
   /**
-   * Search on this computer for a turn on a local model card, when the owner turned it on: keywords to their SearXNG
-   * or Wikipedia, pages read here. Never for either side of a Hybrid turn: the cloud side must not see page text the
-   * privacy gate has not read, and the local side reaches nothing outside this computer.
+   * Search on this computer for a turn on a local model served here (localCard: a loopback address, not an Ollama
+   * cloud model), when the owner turned it on: keywords to their SearXNG or Wikipedia, pages read here. Never for
+   * either side of a Hybrid turn: the cloud side must not see page text the privacy gate has not read, and the local
+   * side reaches nothing outside this computer.
    */
-  private localSearchGrant(input: RunInput, target: RuntimeTarget, unnarrowed: boolean): boolean {
+  private localSearchGrant(input: RunInput, target: RuntimeTarget, model: string | undefined, unnarrowed: boolean) {
     return (
       this.localSearchEnabled(!!input.localOnly) &&
       !input.hybrid &&
       !unnarrowed &&
-      freeSourceLocal(target, this.host) &&
+      !!this.localCard(target.id, model) &&
       webSearchAllowed(input.userInput ?? input.routingPrompt ?? input.prompt)
     );
   }
@@ -4023,7 +4029,7 @@ export class Controller extends EventEmitter {
       deferredTools: !side && !offline,
       webSearch: cloudSearch,
       // One search tool per run: the owner's paid cloud search wins where PugPort would offer it anyway.
-      localWebSearch: !cloudSearch && this.localSearchGrant(input, target, unnarrowed),
+      localWebSearch: !cloudSearch && this.localSearchGrant(input, target, run.route?.model ?? input.model, unnarrowed),
       searchAbort: new AbortController(),
       ...(input.skills ? { skills: input.skills } : {}),
       ...(input.fiction ? { fiction: true } : {}),

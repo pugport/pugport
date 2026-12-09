@@ -536,7 +536,7 @@ export function WorkspaceExecutionFields({
   inheritProjectRouting = false,
   projectRoutingLabel,
 }: {
-  state: Pick<AppState, 'targets' | 'runtimes'> & Partial<Pick<AppState, 'apiProviders' | 'settings'>>;
+  state: Pick<AppState, 'targets' | 'runtimes'> & Partial<Pick<AppState, 'apiProviders' | 'settings' | 'app'>>;
   policy: MessageInput['executionPolicy'];
   selection: string;
   model: string;
@@ -711,7 +711,7 @@ export function WorkspaceExecutionFields({
         <p className="composer-menu-hint local-turn-hint" data-local-turn>
           {state.settings?.localTurnOfflineTools
             ? '这一轮的模型全部在本机：不用线上模型、不联网搜索，联网工具也已关掉。'
-            : state.settings?.localWebSearch
+            : state.app?.localModelSources && state.settings?.localWebSearch
               ? '这一轮的模型全部在本机：不用线上模型；本机搜索已打开，只有搜索关键词会发给搜索引擎。MCP、连接器和 GitHub 这类联网工具仍可用。'
               : '这一轮的模型全部在本机：不用线上模型、不联网搜索；MCP、连接器和 GitHub 这类联网工具仍可用。'}
         </p>

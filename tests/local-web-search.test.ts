@@ -17,6 +17,7 @@ import { testDirectory } from '../src/server/platform/under-test.ts';
 import { Controller } from '../src/server/controller.ts';
 import { currentHost, type Host } from '../src/server/platform/host.ts';
 import type { RunInput, RuntimeTarget, Settings } from '../src/shared/types.ts';
+import { syncSettingsKeys } from '../src/shared/account-sync.ts';
 
 type Reply = { status?: number; body?: string; type?: string; headers?: Record<string, string> };
 const json = (value: unknown): Reply => ({ body: JSON.stringify(value), type: 'application/json' });
@@ -93,7 +94,12 @@ test('PugPort finds the owner’s SearXNG on this computer, else uses Wikipedia,
   assert.deepEqual(await new LocalWebSearch(() => ({}), other.deps).status(), { engine: 'wikipedia' });
   const set = network({});
   const status = await new LocalWebSearch(() => ({ url: 'http://nas.example:8888' }), set.deps).status();
-  assert.deepEqual(status, { engine: 'wikipedia', problem: { reason: 'unreachable', url: 'http://nas.example:8888' } });
+  // A set address stays the engine: searches fail rather than go to Wikipedia.
+  assert.deepEqual(status, {
+    engine: 'searxng',
+    url: 'http://nas.example:8888',
+    problem: { reason: 'unreachable', url: 'http://nas.example:8888' },
+  });
   assert.deepEqual(
     set.requests.map((request) => request.url.href),
     ['http://nas.example:8888/config'],
@@ -208,7 +214,8 @@ test('a SearXNG without JSON output falls back to Wikipedia, in the query’s la
   const byScript = new LocalWebSearch(() => ({}), hosts.deps);
   for (const query of ['ローカル', '로컬 모델', '模型']) await byScript.search(`run-${query}`, { query, read: 0 });
   assert.deepEqual(
-    hosts.requests.map((request) => request.url.hostname).filter((host) => host.endsWith('wikipedia.org')),
+    // Every request but the look for SearXNG on this computer.
+    hosts.requests.map((request) => request.url.hostname).filter((host) => host !== '127.0.0.1'),
     ['ja.wikipedia.org', 'ko.wikipedia.org', 'zh.wikipedia.org'],
   );
 });
@@ -261,7 +268,13 @@ test('searches are bounded: keyword length, per turn and per day, results, reads
 
 function bridgeFixture(
   t: TestContext,
-  options: { service?: LocalWebSearch; localOnly?: boolean; content?: string; switchOn?: boolean } = {},
+  options: {
+    service?: LocalWebSearch;
+    localOnly?: boolean;
+    content?: string;
+    switchOn?: boolean;
+    platform?: NodeJS.Platform;
+  } = {},
 ) {
   const state = {
     granted: true,
@@ -281,6 +294,7 @@ function bridgeFixture(
       },
     },
     localSearchEnabled: Controller.prototype.localSearchEnabled,
+    host: { ...currentHost(), platform: options.platform ?? 'darwin' },
     webSearch: { available: () => false },
     localWebSearch: options.service ?? {
       search: async (runId: string, args: unknown) => {
@@ -371,6 +385,7 @@ test('a run gets local search only on a local model card with the switch on, nev
       host?: Host;
       input?: Partial<RunInput>;
       settings?: Partial<Settings>;
+      model?: string;
     } = {},
   ) => {
     const controller = Object.create(Controller.prototype) as {
@@ -379,6 +394,7 @@ test('a run gets local search only on a local model card with the switch on, nev
       webSearch: { available(): boolean };
       bridgeTokens: Map<string, { webSearch?: boolean; localWebSearch?: boolean }>;
       host: Host;
+      targets: RuntimeTarget[];
       issueBridgeToken(
         run: unknown,
         input: RunInput,
@@ -389,9 +405,10 @@ test('a run gets local search only on a local model card with the switch on, nev
     controller.settings = options.settings ?? { localWebSearch: options.on ?? true };
     controller.webSearch = { available: () => options.cloudSearch === true };
     controller.bridgeTokens = new Map();
-    controller.host = options.host ?? currentHost();
+    controller.host = options.host ?? { ...currentHost(), platform: 'darwin' };
+    controller.targets = [options.target ?? ollama];
     const issued = controller.issueBridgeToken(
-      { id: 'run' },
+      { id: 'run', route: { model: options.model ?? 'llama3' } },
       {
         prompt: 'What changed in the latest release?',
         workflowId: 'flow',
@@ -412,15 +429,22 @@ test('a run gets local search only on a local model card with the switch on, nev
   assert.equal(on.local, true);
   assert.ok(on.tools.includes('local_web_search') && on.tools.includes('local_web_read'));
   assert.ok(!on.tools.includes('web_search'));
-  // Ollama and LM Studio cards are local on Windows too.
-  assert.equal(grant({ host: { ...currentHost(), platform: 'win32' } }).local, true);
   assert.equal(
     grant({ target: { ...ollama, apiProvider: 'lmstudio', apiBaseUrl: 'http://127.0.0.1:1234/v1' } }).local,
     true,
   );
   for (const [why, refused] of [
     ['switch off', grant({ on: false })],
+    // macOS only, like the other local model features: Windows and Linux keep their behaviour.
+    ['Windows', grant({ host: { ...currentHost(), platform: 'win32' } })],
+    ['Linux', grant({ host: { ...currentHost(), platform: 'linux' } })],
     ['cloud card', grant({ target: cloud })],
+    // Served by another machine: an Ollama card on the network or behind a public address.
+    ['Ollama on the LAN', grant({ target: { ...ollama, apiBaseUrl: 'http://192.168.1.50:11434/v1' } })],
+    ['Ollama at a public host', grant({ target: { ...ollama, apiBaseUrl: 'https://ollama.example.com/v1' } })],
+    // A loopback Ollama passes a cloud model on to ollama.com.
+    ['Ollama cloud model', grant({ model: 'gemma4:cloud' })],
+    ['Ollama cloud model, older tag', grant({ model: 'gpt-oss:120b-cloud' })],
     [
       'Hybrid local side',
       grant({ input: { hybrid: { role: 'local', runtimeId: 'ollama-card', conversationId: 'c' } } }),
@@ -513,4 +537,102 @@ test('an all-local turn with the switch off, or with online tools off, never sea
   const offline = await off.request('tools/call', { name: 'local_web_search', arguments: { query: 'anything' } });
   assert.equal(offline.body.result.isError, true);
   assert.deepEqual(net.requests, [], 'no request left this computer');
+});
+
+test('a SearXNG address the owner set is the only engine: when it fails, the query goes nowhere else', async () => {
+  // Down when PugPort looks: refused before the query is sent anywhere.
+  const down = network({});
+  const offline = new LocalWebSearch(() => ({ url: 'http://nas.example:8888' }), down.deps);
+  await assert.rejects(
+    offline.search('run', { query: 'private project name', read: 0 }),
+    /连不上设好的 SearXNG。设了 SearXNG 地址时只用它搜索，不会改用维基百科/,
+  );
+  assert.deepEqual(
+    down.requests.map((request) => request.url.href),
+    ['http://nas.example:8888/config'],
+  );
+  // Answers the look, then refuses the search: the error says so, Wikipedia never sees the query.
+  const failing = network({
+    'http://nas.example:8888/config': searxngConfig,
+    'http://nas.example:8888/search': { status: 500 },
+    'https://en.wikipedia.org/w/api.php': json({ query: { search: [{ title: 'Leak' }] } }),
+  });
+  const service = new LocalWebSearch(() => ({ url: 'http://nas.example:8888' }), failing.deps);
+  await assert.rejects(
+    service.search('run', { query: 'private project name', read: 0 }),
+    /SearXNG 回答了 HTTP 500。设了 SearXNG 地址时只用它搜索，不会改用维基百科/,
+  );
+  assert.ok(!failing.requests.some((request) => request.url.hostname === 'en.wikipedia.org'));
+  assert.deepEqual(await service.status(), {
+    engine: 'searxng',
+    url: 'http://nas.example:8888',
+    problem: { reason: 'failed', url: 'http://nas.example:8888' },
+  });
+  // Without a set address, a SearXNG found on this computer still falls back to Wikipedia (see above).
+});
+
+test('robots.txt is read as plain text: empty allows all, any content type counts, and long files are read whole', async () => {
+  const filler = `# ${'x'.repeat(78)}\n`.repeat(500);
+  const net = network({
+    'http://127.0.0.1:8888/config': searxngConfig,
+    'http://127.0.0.1:8888/search': json({
+      results: [
+        { title: 'Empty robots', url: 'https://empty.example/a', content: '' },
+        { title: 'Binary robots', url: 'https://binary.example/private/a', content: '' },
+        { title: 'Long robots', url: 'https://long.example/late/a', content: '' },
+      ],
+    }),
+    'https://empty.example/robots.txt': { body: '', type: 'text/plain' },
+    'https://empty.example/a': html(article('Empty robots page.')),
+    'https://binary.example/robots.txt': {
+      body: 'User-agent: *\nDisallow: /private/',
+      type: 'application/octet-stream',
+    },
+    'https://binary.example/private/a': html(article('should not be read')),
+    'https://long.example/robots.txt': { body: `${filler}User-agent: *\nDisallow: /late/\n`, type: 'text/plain' },
+    'https://long.example/late/a': html(article('should not be read')),
+  });
+  assert.ok(filler.length > 32_000);
+  const pages = (await new LocalWebSearch(() => ({}), net.deps).search('run', { query: 'q', read: 3 })).pages;
+  assert.deepEqual(
+    pages.map((page) => ('skipped' in page ? page.skipped : 'read')),
+    ['read', '网站的 robots.txt 不允许读取这一页。', '网站的 robots.txt 不允许读取这一页。'],
+  );
+  assert.ok(!net.requests.some((request) => ['/private/a', '/late/a'].includes(request.url.pathname)));
+});
+
+test('pages read with a search count toward the run’s 12 page reads', async () => {
+  const results = Array.from({ length: 3 }, (_, i) => ({ title: `R${i}`, url: `https://r${i}.example/`, content: '' }));
+  const routes: Record<string, Reply> = {
+    'http://127.0.0.1:8888/config': searxngConfig,
+    'http://127.0.0.1:8888/search': json({ results }),
+  };
+  for (let i = 0; i < 3; i++) {
+    routes[`https://r${i}.example/robots.txt`] = { status: 404 };
+    routes[`https://r${i}.example/`] = html(article(`Page ${i}`));
+  }
+  const service = new LocalWebSearch(() => ({}), network(routes).deps);
+  const read: number[] = [];
+  for (let i = 0; i < localSearchLimits.searchesPerRun; i++)
+    read.push((await service.search('run', { query: `q${i}`, read: 3 })).pages.length);
+  assert.deepEqual(read, [3, 3, 3, 3, 0, 0]);
+  await assert.rejects(service.read('run', 'https://r0.example/'), /这一轮已经读了 12 个网页/);
+});
+
+test('local search is macOS only: on Windows the bridge offers no tool and refuses a call', async (t) => {
+  const net = network({ 'http://127.0.0.1:8888/config': searxngConfig });
+  const windows = bridgeFixture(t, {
+    service: new LocalWebSearch(() => ({}), net.deps),
+    localOnly: true,
+    platform: 'win32',
+  });
+  assert.ok(!(await windows.names()).some((name) => name.startsWith('local_web')));
+  const refused = await windows.request('tools/call', { name: 'local_web_search', arguments: { query: 'q' } });
+  assert.equal(refused.body.result.isError, true);
+  assert.deepEqual(net.requests, []);
+});
+
+test('the two local search settings stay on this computer: account sync never carries them', () => {
+  for (const key of ['localWebSearch', 'localSearchUrl'])
+    assert.ok(!(syncSettingsKeys as readonly string[]).includes(key), key);
 });

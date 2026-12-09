@@ -131,7 +131,7 @@ test('the composer lists cloud and local choices apart, with the models turned o
     text(
       findNode(
         harness.render('WorkspaceExecutionFields', {
-          state: { ...state, settings: { ...state.settings, ...settings } },
+          state: { ...state, app: { localModelSources: true }, settings: { ...state.settings, ...settings } },
           policy: 'cli-first',
           selection: 'omlx',
           model: qwen.model,
@@ -143,6 +143,23 @@ test('the composer lists cloud and local choices apart, with the models turned o
     );
   assert.match(searching({ localWebSearch: true }), /本机搜索已打开，只有搜索关键词会发给搜索引擎/);
   assert.match(searching({ localWebSearch: true, localTurnOfflineTools: true }), /不联网搜索，联网工具也已关掉/);
+  // Elsewhere than macOS the switch does nothing, so the line keeps saying nothing is searched.
+  assert.match(
+    text(
+      findNode(
+        harness.render('WorkspaceExecutionFields', {
+          state: { ...state, settings: { ...state.settings, localWebSearch: true } },
+          policy: 'cli-first',
+          selection: 'omlx',
+          model: qwen.model,
+          onSelection() {},
+          onModel() {},
+        }),
+        (node) => node.props?.['data-local-turn'] !== undefined,
+      ),
+    ),
+    /不用线上模型、不联网搜索；/,
+  );
   // A model not turned on is still the card in the list, with its model in the model chip.
   assert.equal(
     findNode(render('omlx', 'pugport-omlx/other'), (node) => node.props?.ariaLabel === '任务执行器')!.props.value,
@@ -253,6 +270,15 @@ test('Settings lists the local cards and their models; turning one on shows it i
   });
   assert.match(text(windows), /对话框里排在本地模型一组的最前面。/);
   assert.doesNotMatch(text(windows), /--local/, '--local is macOS only');
+  // 本机搜索 is macOS only too: no switch, and the intro does not point to one.
+  assert.equal(
+    findNode(
+      windows,
+      (node) => typeof node.type === 'function' && /^LocalWebSearchSettings/.test((node.type as () => void).name),
+    ),
+    undefined,
+  );
+  assert.doesNotMatch(text(windows), /本机搜索/);
   assert.doesNotMatch(text(none), /oMLX/);
 });
 

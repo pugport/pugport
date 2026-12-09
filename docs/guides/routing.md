@@ -137,8 +137,9 @@ What the turn would otherwise send elsewhere either runs on the picked local car
 - Review runs on the same local model instead of a reviewer from another provider. Parts the model hands out with
   `delegate` run on it too; naming another card is refused with the reason.
 - No cloud web search: PugPort's DeepSeek search (`web_search`, `web_fetch`) is never offered. With Settings › Local
-  models › 本机搜索 off (the default), `/搜索` and asking to search are refused too. With it on, they go to the local
-  model, which can use [local web search](../LOCAL-WEB-SEARCH.md): only its search keywords leave this computer. Tools
+  models › 本机搜索 off (the default), `/搜索` and asking to search are refused too. With it on (macOS only), they go to
+  the local model, which can use [local web search](../LOCAL-WEB-SEARCH.md): only a short query it writes leaves this
+  computer. Tools
   that start other models (`run_judge`, lanes, messages to other chats, schedules, pull request watches) are not offered.
 - Calling an outside agent or a device (picked, `@@name`, or in plain words), an online card or the free relay in the
   same message is refused before anything is handed over.

@@ -65,6 +65,11 @@ export type PageReaderDependencies = {
   timeoutMs?: number;
   /** Refuse a page whose X-Robots-Tag header or robots meta tag says noindex, noai or none. */
   honourNoIndex?: boolean;
+  /**
+   * Give the body back as it is, whatever its content type and even when empty, up to maxBytes: for a robots.txt,
+   * which is plain text however it is served.
+   */
+  rawText?: { maxBytes: number };
 };
 export type ReadPage = { url: string; title: string; content: string; truncated: boolean };
 
@@ -156,7 +161,10 @@ export function pageTextFromHtml(html: string): { title: string; content: string
   return { title, content: htmlToText(clean) };
 }
 
-async function pageBody(response: Response): Promise<{ bytes: Buffer; complete: boolean }> {
+async function pageBody(
+  response: Response,
+  maximumBytes = maximumPageBytes,
+): Promise<{ bytes: Buffer; complete: boolean }> {
   const reader = response.body?.getReader();
   if (!reader) throw new PageReadError('Page has no readable text.');
   const chunks: Uint8Array[] = [];
@@ -166,9 +174,9 @@ async function pageBody(response: Response): Promise<{ bytes: Buffer; complete: 
     if (chunk.done) return { bytes: Buffer.concat(chunks), complete: true };
     size += chunk.value.byteLength;
     chunks.push(chunk.value);
-    if (size >= maximumPageBytes) {
+    if (size >= maximumBytes) {
       void reader.cancel().catch(() => undefined);
-      return { bytes: Buffer.concat(chunks).subarray(0, maximumPageBytes), complete: false };
+      return { bytes: Buffer.concat(chunks).subarray(0, maximumBytes), complete: false };
     }
   }
 }
@@ -216,6 +224,11 @@ export async function readPublicPage(
         throw new PageReadError(`Page answered HTTP ${response.status}.`, response.status);
       }
       const contentType = (response.headers.get('content-type') ?? 'text/html').toLowerCase();
+      if (deps.rawText) {
+        if (!response.body) return { url, title: '', content: '', truncated: false };
+        const { bytes, complete } = await pageBody(response, deps.rawText.maxBytes);
+        return { url, title: '', content: decodeBody(bytes, contentType), truncated: !complete };
+      }
       if (!/text\/|html|xml|json/.test(contentType)) {
         void response.body?.cancel().catch(() => undefined);
         throw new PageReadError('Page is not readable text.');

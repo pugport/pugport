@@ -57,6 +57,8 @@ export const localSearchLimits = {
   engineTimeoutMs: 10000,
   pageTimeoutMs: 12000,
   robotsTimeoutMs: 5000,
+  /** RFC 9309 asks crawlers to read at least 500 KiB of a robots.txt. */
+  robotsBytes: 512 * 1024,
   responseBytes: 1024 * 1024,
 } as const;
 
@@ -65,6 +67,14 @@ const robotsAgent = 'pugport';
 const searxngPorts = [8888, 8080];
 const detectMs = 60_000;
 const robotsMs = 60 * 60_000;
+
+/** Why the owner's SearXNG cannot search, in words for the local model. */
+const searxngProblemText: Record<LocalSearchProblem, string> = {
+  unreachable: '连不上设好的 SearXNG。',
+  'not-searxng': '设好的地址不像 SearXNG。',
+  'json-off': 'SearXNG 没有打开 JSON 输出：在它的 settings.yml 的 search.formats 里加上 json。',
+  failed: '设好的 SearXNG 刚才搜索失败。',
+};
 
 export class LocalSearchError extends Error {
   constructor(
@@ -108,10 +118,16 @@ async function boundedText(response: Response, max: number): Promise<string> {
   return Buffer.concat(chunks).toString('utf8');
 }
 
-/** Snippet text: inline markup (search-match highlights, bold) goes without leaving a gap, as in 「<b>模型</b>介绍」. */
+/**
+ * Snippet text: inline markup (search-match highlights, bold) goes without leaving a gap, as in 「<b>模型</b>介绍」.
+ * Each such tag becomes a private-use marker that the text then drops, rather than being cut out of the markup, so no
+ * cut can join the text around it into a new tag; the text reading then treats everything left as plain text.
+ */
+const inlineMark = '\uE000';
 const plain = (html: string) =>
-  pageTextFromHtml(`<p>${html.replace(/<\/?(?:span|b|strong|em|i|mark|a|u|small|sup|sub)\b[^>]*>/gi, '')}</p>`)
-    .content.replace(/\s+/g, ' ')
+  pageTextFromHtml(`<p>${html.replace(/<\/?(?:span|b|strong|em|i|mark|a|u|small|sup|sub)\b[^>]*>/gi, inlineMark)}</p>`)
+    .content.replaceAll(inlineMark, '')
+    .replace(/\s+/g, ' ')
     .trim();
 /** The Wikipedia in the query's script: kana Japanese, hangul Korean, Han Chinese, anything else English. */
 const wikipediaHost = (text: string) =>
@@ -204,7 +220,8 @@ export class LocalWebSearch {
       }
       if (url) problem = { reason: answer, url: candidate };
     }
-    const status: LocalSearchStatus = { engine: 'wikipedia', ...(problem ? { problem } : {}) };
+    // A set address stays the engine even when it does not answer: searches then fail rather than go elsewhere.
+    const status: LocalSearchStatus = url && problem ? { engine: 'searxng', url, problem } : { engine: 'wikipedia' };
     this.detected = { at: this.now(), key, status };
     return status;
   }
@@ -330,9 +347,14 @@ export class LocalWebSearch {
     if (!entry || this.now() - entry.at > robotsMs) {
       let rules: Array<{ allow: boolean; path: string }> | 'unreadable';
       try {
+        // Read as plain text whatever its type; an empty file has no rules (RFC 9309).
         const page = await readPublicPage(
           `${origin}/robots.txt`,
-          { ...this.deps, timeoutMs: localSearchLimits.robotsTimeoutMs },
+          {
+            ...this.deps,
+            timeoutMs: localSearchLimits.robotsTimeoutMs,
+            rawText: { maxBytes: localSearchLimits.robotsBytes },
+          },
           signal,
         );
         rules = robotsRules(page.content);
@@ -380,8 +402,12 @@ export class LocalWebSearch {
     const whole = (value: unknown, fallback: number, max: number, min = 1) =>
       Number.isInteger(value) ? Math.min(max, Math.max(min, value as number)) : fallback;
     const count = whole(input.count, localSearchLimits.defaultResults, localSearchLimits.maxResults);
-    const reads = whole(input.read, localSearchLimits.defaultReads, localSearchLimits.maxReads, 0);
     const state = this.run(runId);
+    // Pages read with a search count toward the run's page reads.
+    const reads = Math.min(
+      whole(input.read, localSearchLimits.defaultReads, localSearchLimits.maxReads, 0),
+      Math.max(0, localSearchLimits.readsPerRun - state.reads),
+    );
     if (state.searches >= localSearchLimits.searchesPerRun)
       throw new LocalSearchError(`这一轮已经搜索了 ${localSearchLimits.searchesPerRun} 次，用已有结果回答。`);
     const day = new Date(this.now()).toDateString();
@@ -390,9 +416,18 @@ export class LocalWebSearch {
       throw new LocalSearchError(`今天的本机搜索已经用满 ${localSearchLimits.searchesPerDay} 次。`);
     state.searches++;
     this.day.searches++;
+    const configured = !!this.options().url;
     const status = await this.status(signal);
-    // The owner's SearXNG first; when it fails, Wikipedia.
-    const chain: LocalSearchEngine[] = [...new Set<LocalSearchEngine>([status.engine, 'wikipedia'])];
+    // A SearXNG address the owner set is the only engine: when it is down, the search fails and the query goes
+    // nowhere else. Without one, a SearXNG found on this computer first, then Wikipedia.
+    if (configured && status.problem)
+      throw new LocalSearchError(
+        `${searxngProblemText[status.problem.reason]}设了 SearXNG 地址时只用它搜索，不会改用维基百科。`,
+        status.problem.reason,
+      );
+    const chain: LocalSearchEngine[] = configured
+      ? ['searxng']
+      : [...new Set<LocalSearchEngine>([status.engine, 'wikipedia'])];
     const notes: string[] = [];
     let engine: LocalSearchEngine | undefined;
     let found: Array<{ title: string; url: string; snippet: string }> = [];
@@ -409,18 +444,22 @@ export class LocalWebSearch {
         if (signal?.aborted) throw error;
         const why = error instanceof LocalSearchError ? error.message : `${candidate} 搜索没有成功。`;
         notes.push(why);
-        // Settings shows why the owner's SearXNG was passed over.
+        // Settings shows why the owner's SearXNG was passed over, or why searches fail.
         if (candidate === 'searxng' && this.detected)
           this.detected = {
             ...this.detected,
             status: {
-              engine: 'wikipedia',
+              engine: configured ? 'searxng' : 'wikipedia',
+              ...(configured ? { url: status.url! } : {}),
               problem: { reason: (error instanceof LocalSearchError && error.reason) || 'failed', url: status.url! },
             },
           };
       }
     }
-    if (!engine) throw new LocalSearchError(notes.join(' '));
+    if (!engine)
+      throw new LocalSearchError(
+        configured ? `${notes.join('')}设了 SearXNG 地址时只用它搜索，不会改用维基百科。` : notes.join(' '),
+      );
     const note = notes.length ? `${notes.join(' ')} 这次用的是 ${engine}。` : undefined;
     const seen = new Set<string>();
     const results: LocalSearchResult[] = [];
