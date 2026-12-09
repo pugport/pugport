@@ -68,12 +68,16 @@ void startInterfaceLanguage().then(()=>createRoot(document.getElementById('root'
     await mkdir(artifacts, { recursive: true });
     const script = String.raw`
 const assert=require('node:assert/strict'),path=require('node:path'),fs=require('node:fs/promises'),http=require('node:http');
-const {app,BrowserWindow}=require('electron');const {ProjectTools}=require('./tools.cjs');
+const {app,BrowserWindow,ipcMain}=require('electron');const {ProjectTools}=require('./tools.cjs');
+// The app's desktop shell answers the window's language report; this harness has no shell, so it answers here.
+ipcMain.handle('combo-runner:locale',()=>{});
 app.setPath('userData',path.join(__dirname,'profile'));app.disableHardwareAcceleration();
 let owner,other,tools,uiServer,pageServer;
 const listen=server=>new Promise(resolve=>server.listen(0,'127.0.0.1',()=>resolve(server.address().port)));
 const close=server=>new Promise(resolve=>server?server.close(resolve):resolve());
-const wait=async check=>{const end=Date.now()+15000;while(Date.now()<end){if(await check())return;await new Promise(r=>setTimeout(r,30));}throw Error('Page annotation condition timed out');};
+// What the guest page and the capture did, for a timed-out step's message.
+const trace=[];const traceNote=text=>{trace.push((Date.now()-started)+'ms '+text);if(trace.length>40)trace.shift();};const started=Date.now();let state=async()=>({});
+const wait=async check=>{const step=(new Error().stack.split('\n')[2]||'').replace(/.*run\.cjs:/,'line ').trim();const end=Date.now()+15000;while(Date.now()<end){if(await check())return;await new Promise(r=>setTimeout(r,30));}const seen=await state().catch(e=>({state:String(e)}));throw Error('Page annotation condition timed out at '+step+' '+JSON.stringify({...seen,trace}));};
 app.whenReady().then(async()=>{try{
  uiServer=http.createServer(async(req,res)=>{const name=req.url==='/'?'index.html':req.url.slice(1);if(!['index.html','ui.js','ui.css'].includes(name)){res.writeHead(404);res.end();return;}res.setHeader('Content-Type',name.endsWith('.js')?'text/javascript':name.endsWith('.css')?'text/css':'text/html');res.end(await fs.readFile(path.join(__dirname,name)));});
  const origin='http://127.0.0.1:'+await listen(uiServer);
@@ -81,7 +85,9 @@ app.whenReady().then(async()=>{try{
  pageServer=http.createServer((_req,res)=>{res.setHeader('Content-Type','text/html');res.end(fixture);});
  const pageUrl='http://127.0.0.1:'+await listen(pageServer)+'/pricing';
  // A hidden window has no display surface: render the same page in an offscreen window instead.
- const capture=async contents=>{const [width,height]=await contents.executeJavaScript('[innerWidth,innerHeight]');const shot=new BrowserWindow({show:false,useContentSize:true,width,height,webPreferences:{offscreen:true,sandbox:true}});try{await shot.loadURL(contents.getURL());return await new Promise(resolve=>{shot.webContents.once('paint',(_e,_r,image)=>resolve(image));shot.webContents.invalidate();});}finally{shot.destroy();}};
+ // Like the owner window, it is not throttled as a hidden window, and it waits for the first frame with content,
+ // asking for a repaint until one comes rather than for a single paint event.
+ const capture=async contents=>{const [width,height]=await contents.executeJavaScript('[innerWidth,innerHeight]');traceNote('capture '+width+'x'+height);const shot=new BrowserWindow({show:false,useContentSize:true,width,height,webPreferences:{offscreen:true,sandbox:true,backgroundThrottling:false}});let repaint;try{await shot.loadURL(contents.getURL());traceNote('capture loaded');return await new Promise(resolve=>{shot.webContents.on('paint',(_e,_r,image)=>{if(image.isEmpty())return traceNote('capture empty paint');traceNote('capture painted');resolve(image);});repaint=setInterval(()=>shot.webContents.invalidate(),250);shot.webContents.invalidate();});}finally{clearInterval(repaint);shot.destroy();}};
  tools=new ProjectTools({origin,capture,context:async id=>({conversationId:id,projectId:'synthetic',directory:__dirname,incognito:true})});tools.install();
  const settings={show:false,width:1100,height:800,webPreferences:{offscreen:true,preload:path.join(__dirname,'preload.cjs'),sandbox:true,nodeIntegration:false,contextIsolation:true,backgroundThrottling:false,additionalArguments:['--combo-runner-origin='+origin]}};
  owner=new BrowserWindow(settings);tools.register(owner);await owner.loadURL(origin);
@@ -90,6 +96,8 @@ app.whenReady().then(async()=>{try{
  const click=selector=>js('document.querySelector('+JSON.stringify(selector)+').dispatchEvent(new MouseEvent("click",{bubbles:true}))');
  const note=async text=>{await wait(()=>js('!!document.querySelector(".quote-editor textarea")'));await js('window.note('+JSON.stringify(text)+')');await js('window.key("Enter")');await wait(()=>js('!document.querySelector(".quote-editor")'));};
  await wait(()=>owner.contentView.children.length===1);const view=owner.contentView.children[0];
+ for(const name of ['did-start-loading','did-stop-loading','did-navigate','did-fail-load','render-process-gone','destroyed'])view.webContents.on(name,(_e,...details)=>traceNote('guest '+name+' '+JSON.stringify(details.slice(0,3)).slice(0,160)));
+ state=async()=>({views:owner.contentView.children.length,sameView:owner.contentView.children[0]===view,guest:view.webContents.isDestroyed()?'destroyed':{url:view.webContents.getURL(),title:view.webContents.getTitle(),loading:view.webContents.isLoading(),visible:view.getVisible()},panel:await js('[...document.querySelectorAll(".inline-error[role=alert]")].map(e=>e.textContent).join(" | ")').catch(e=>String(e))});
  await wait(()=>js('!!document.querySelector(".project-browser-navigation button[type=button]:last-child")'));
  assert.equal(await js('document.querySelector(".project-browser-navigation button:last-child").disabled'),true);
  const id=await js('window.comboRunnerDesktop.projectTools.openBrowser("page-fixture").then(b=>b.id)');
