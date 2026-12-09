@@ -373,7 +373,10 @@ V2 `rightPanel` and `sidebarPanel` remain accepted as legacy companion layouts. 
 
 Package and validate locally first. Share the JSON and its exact SHA-256 with a reviewer for functional, interface and security checks. Include the commands run and anything not verified. Publishing a catalog is a separately authorized action; import and Load do not publish anything.
 
-The [editor declaration](examples/mods/pugport-mod.d.ts) describes the complete public API. It is not a library; the host supplies `window.pugport`. The [Reading notes manifest](examples/mods/reading-notes/manifest.json), [entry](examples/mods/reading-notes/ui/main.js) and [stylesheet](examples/mods/reading-notes/ui/main.css) form a small working reference.
+The [editor declaration](examples/mods/pugport-mod.d.ts) describes the complete public API. It is not a library; the host supplies `window.pugport`. Two examples ship with PugPort:
+
+- [Reading notes](examples/mods/reading-notes/manifest.json) ([entry](examples/mods/reading-notes/ui/main.js), [stylesheet](examples/mods/reading-notes/ui/main.css)) is the smallest working starting point: saved state, chat reading and drafts.
+- [English Coach](examples/mods/english-coach/README.md) ([entry](examples/mods/english-coach/ui/main.js)) is a complete composition: Mod-owned storage paged by `cursor`, `model.run` with per-item JSON tolerance, voice sessions with a text fallback that never upgrades to a paid provider, `ui.speak` pronunciation, the chat bridge (`messages.list`, `composer.insert`, `ui.chat`) and graceful degradation when a permission is declined. Its pure logic sits in a DOM-free core that `tests/english-coach-mod.test.ts` loads in Node.
 
 ## 12. Agent quickstart prompt
 
