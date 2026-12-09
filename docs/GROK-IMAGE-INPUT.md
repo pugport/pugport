@@ -23,6 +23,10 @@ On 2026-12-08, the installed Grok CLI **1.0.106** returned
 four-quadrant image correctly, with the same setup and one model request to
 `grok-4.7`.
 
+Grok Build **2.0.15** also answers the handshake with `promptCapabilities.image=true`, but its ACP sessions do not keep
+PugPort's tool profile, so PugPort runs 2.x headless and offers no image input on a 2.x card; see
+[Grok Build 2.x](GROK-BUILD-2.md).
+
 Discovery uses what the CLI itself reports. The ACP handshake that discovery
 already runs once per new version (`initialize`, then `_x.ai/interject`) also
 records `promptCapabilities.image`. The answer is saved for that version and

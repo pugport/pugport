@@ -4,12 +4,14 @@ import { pinnedImageInputUnavailable, pinnedModelImageInputUnavailable } from '.
 
 /**
  * `stop` says where a task stopped and, kept apart as the executor's own words, why it says it stopped; the
- * PugPort-authored `text` never paraphrases it.
+ * PugPort-authored `text` never paraphrases it. `switchExecutor` offers to send the task again on another card than
+ * `from`, the card the user picked that refused it; nothing is sent until the user picks one.
  */
 export type SystemNotice = {
   text: string;
   details?: string;
   stop?: { step?: number; title?: string; reason?: string };
+  switchExecutor?: { from: string };
 };
 
 export const systemNoticeText = {

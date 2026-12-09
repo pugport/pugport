@@ -1,0 +1,79 @@
+{
+  "requestedSessionId": "3f9928d7-1328-4d07-afa2-fbf440cbbb8d",
+  "authenticate": {
+    "jsonrpc": "2.0",
+    "id": 3,
+    "result": {
+      "_meta": {
+        "email": null,
+        "auth_mode": "Oidc",
+        "team_id": null,
+        "is_team_principal": false,
+        "is_organization_principal": false,
+        "team_name": null,
+        "is_zdr": false,
+        "team_role": null,
+        "coding_data_retention_opt_out": true,
+        "can_administer_team": null,
+        "coding_data_team": null,
+        "show_resolved_model": null,
+        "gate": null,
+        "subscription_tier": null,
+        "feedback_trace_offer": false,
+        "backend_billed": true
+      }
+    }
+  },
+  "sessionNew": {
+    "jsonrpc": "2.0",
+    "id": 4,
+    "result": {
+      "sessionId": "63a76121-145c-4ea7-b06a-3dce282144a9",
+      "modes": {
+        "currentModeId": "default",
+        "availableModes": [
+          {
+            "id": "default",
+            "name": "Agent"
+          },
+          {
+            "id": "plan",
+            "name": "Plan"
+          },
+          {
+            "id": "ask",
+            "name": "Ask"
+          }
+        ]
+      }
+    }
+  },
+  "setModelWithRequestedId": {
+    "jsonrpc": "2.0",
+    "id": 5,
+    "error": {
+      "code": -32602,
+      "message": "Invalid params",
+      "data": "unknown session id: session 3f9928d7-1328-4d07-afa2-fbf440cbbb8d is not loaded in this process; call session/load or session/resume first"
+    }
+  },
+  "sessionInfo": {
+    "jsonrpc": "2.0",
+    "id": 6,
+    "result": {
+      "result": {
+        "sessionId": "6a39209e-a515-4a5b-a90e-96c7d589483d",
+        "cwd": "/fixture/project",
+        "agentName": "grok-build-plan",
+        "model": "grok-4.7",
+        "modelDisplayName": "Grok 4.7",
+        "resolvedModelId": null,
+        "modelFingerprint": null,
+        "showModelFingerprint": false,
+        "apiBackend": "agent-host",
+        "turns": 0,
+        "turnIndex": 0
+      }
+    }
+  }
+}

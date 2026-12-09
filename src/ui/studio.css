@@ -10069,3 +10069,13 @@ button.external-digest-text:hover {
   margin-top: 12px;
   font-size: 12px;
 }
+.system-notice-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 6px 0 2px;
+}
+.system-notice-actions select {
+  max-width: 260px;
+}

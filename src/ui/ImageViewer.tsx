@@ -252,9 +252,11 @@ export function ImageViewer({
               data-names
               onLoad={() => setLoaded('ok')}
               onError={() => setLoaded('failed')}
-              onClick={() => {
+              onClick={(event) => {
                 if (markup) {
-                  if (loaded === 'ok') {
+                  // A picture shows once its size is known, before its load event: read the picture itself, or a
+                  // click during a slow download was ignored. The annotation surface loads it and reports a failure.
+                  if (loaded === 'ok' || (loaded === 'loading' && event.currentTarget.naturalWidth > 0)) {
                     setActual(false);
                     setMode('markup');
                   }

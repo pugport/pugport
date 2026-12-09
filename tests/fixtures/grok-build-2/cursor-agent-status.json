@@ -1,0 +1,13 @@
+{
+  "status": "authenticated",
+  "isAuthenticated": true,
+  "hasAccessToken": true,
+  "hasRefreshToken": true,
+  "userInfo": {
+    "email": "fixture@example.test",
+    "userId": 1000001,
+    "firstName": "Fixture",
+    "lastName": "User",
+    "createdAt": "2026-01-01T00:00:00.000Z"
+  }
+}

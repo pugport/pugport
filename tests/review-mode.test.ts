@@ -318,6 +318,46 @@ test('a stronger verdict keeps the executor, model and effort the user picked', 
   );
 });
 
+test('a refused review retry stops on the card the user picked, and moves on to another vendor when routing chose it', async (t) => {
+  const openai = 'OpenAI: Invalid prompt: your prompt was flagged as potentially violating our usage policy.';
+  for (const picked of [true, false]) {
+    const seen: { calls?: ExecuteContext[] } = {};
+    // The first answer goes to review; the retry the reviewer asks for is refused by the provider.
+    const f = fixture(t, [verdict('redo', 'Missed a file', 'Fix b.txt')], (call) => {
+      if (seen.calls?.at(-1)?.input.prompt.includes('审核员认为结果'))
+        throw Object.assign(new Error('runtime-request-failed'), { detail: openai });
+      return `work ${call}`;
+    });
+    seen.calls = f.calls;
+    const project = await f.workspace.createProject(f.directory);
+    const conversation = f.workspace.createConversation(project.id);
+    // Read-only, with automatic handling on, so only the pick decides whether a refusal may move on.
+    const ask = { ...input, permissionMode: 'read-only' as const, autoEscalate: undefined };
+    await f.workspace.send(
+      conversation.id,
+      picked ? { ...ask, runtimeId: 'codex', model: 'test-model', allowExecutorFallback: false } : ask,
+    );
+    const [first, retry] = tasks(await settle(f.workspace, conversation.id));
+    assert.equal(first!.review?.successorId, retry!.id);
+    const runs = retry!.runIds.map((id) => f.controller.run(id)!).filter((run) => !run.visualAssistant);
+    assert.equal(runs[0]!.route.runtimeId, 'codex');
+    assert.equal(runs[0]!.errorCode, 'provider-refused');
+    const notices = f.workspace.store
+      .messages(conversation.id)
+      .filter((message) => message.workflowId === retry!.id && message.systemNotice);
+    if (picked) {
+      assert.equal(runs.length, 1, 'Claude, of another vendor, is not asked');
+      assert.notEqual(retry!.status, 'completed');
+      assert.deepEqual(notices.at(-1)?.systemNotice?.switchExecutor, { from: 'codex' });
+      assert.match(notices.at(-1)!.systemNotice!.text, /^你钉选的 codex · test-model 被服务方按使用政策拒答了/);
+    } else {
+      assert.equal(runs[1]?.relay?.reason, 'content');
+      assert.equal(runs[1]?.route.runtimeId, 'claude');
+      assert.ok(notices.every((message) => !message.systemNotice?.switchExecutor));
+    }
+  }
+});
+
 test('two stronger verdicts on an automatic task keep raising the effort, and the retries stay automatic', async (t) => {
   const f = fixture(t, [verdict('stronger', 'Wrong approach'), verdict('stronger', 'Still wrong'), verdict('pass')]);
   const levels = ['low', 'medium', 'high', 'xhigh'];

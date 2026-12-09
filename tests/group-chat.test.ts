@@ -8,6 +8,8 @@ import { Workspace } from '../src/server/workspace.ts';
 import { AgentBridge } from '../src/server/agent-bridge.ts';
 import { ConversationActions } from '../src/server/conversation-actions.ts';
 import { claudeAdapter } from '../src/server/adapters/claude.ts';
+import { codexAdapter } from '../src/server/adapters/codex.ts';
+import { providerRefusedCode } from '../src/server/content-refusal.ts';
 import { listAgentPresets } from '../src/shared/agent-presets.ts';
 import {
   groupAudience,
@@ -703,6 +705,87 @@ test('an executor in the group answers as itself: when its card cannot run, its 
   }
 });
 
+test('a member card the user put in the group that the provider refuses stops and offers another; a role member moves on', async (t) => {
+  const f = fixture(t);
+  // A card of another vendor, in no group: before 2026-12-08 a refused member card was handed to it.
+  f.controller.targets = [...f.controller.targets, { ...card('codex-a', 'Codex'), provider: 'codex' }];
+  f.controller.snapshots = f.controller.targets.map((target) =>
+    target.provider === 'codex'
+      ? { ...snapshot(target), models: [{ id: 'codex-model', label: 'Model', efforts: ['low', 'medium', 'high'] }] }
+      : snapshot(target),
+  );
+  const block = (detail: string) => Object.assign(new Error('runtime-request-failed'), { detail });
+  const anthropic = "Anthropic: This request was blocked under Anthropic's Usage Policy.";
+  const openai = 'OpenAI: Invalid prompt: your prompt was flagged as potentially violating our usage policy.';
+  const ran: string[] = [];
+  let roleRefused = false;
+  f.behavior.run = (ctx, member) => {
+    ran.push(`${member}@${ctx.target.id}`);
+    if (member === 'executor:claude-b') throw block(anthropic);
+    if (member === 'role:code-review' && !roleRefused) {
+      roleRefused = true;
+      throw block(anthropic);
+    }
+    return `${member} 回答。`;
+  };
+  t.mock.method(codexAdapter, 'execute', async (ctx: ExecuteContext): Promise<ExecuteResult> => {
+    const member = ctx.input.workflowId
+      ? f.workspace.store.get<Workflow>('workflow', ctx.input.workflowId)?.delegation?.groupTurn?.member
+      : undefined;
+    ran.push(`${member}@${ctx.target.id}`);
+    if (member === 'role:code-review' && !roleRefused) {
+      roleRefused = true;
+      throw block(openai);
+    }
+    return { output: `${member} 回答。` };
+  });
+  const folder = join(f.directory, 'repo');
+  mkdirSync(folder);
+  const project = await f.workspace.createProject(folder);
+  const conversation = f.workspace.createConversation(project.id);
+  f.actions.setWorkMode(conversation.id, 'group');
+  f.actions.setGroupChat(
+    conversation.id,
+    checkedGroupChat(
+      { members: [reviewer, { kind: 'executor', id: 'claude-b' }], replyMode: { kind: 'all' } },
+      { presets: listAgentPresets([]), targets: f.controller.targets },
+    ),
+  );
+  const sent = await f.workspace.send(conversation.id, {
+    content: '大家说说看',
+    mode: 'auto',
+    permissionMode: 'read-only',
+    executionPolicy: 'cli-first',
+  });
+  const root = await finish(f.workspace, sent.workflow.id);
+  const children = f.workspace.store
+    .conversationWorkflows(conversation.id)
+    .filter((item) => item.delegation?.parentId === root.id);
+  const memberB = children.find((child) => child.delegation?.groupTurn?.member === 'executor:claude-b')!;
+  assert.notEqual(memberB.status, 'completed', 'no other card answers for Claude B');
+  assert.equal(memberB.error, providerRefusedCode);
+  assert.deepEqual(
+    ran.filter((entry) => entry.startsWith('executor:claude-b@')),
+    ['executor:claude-b@claude-b'],
+  );
+  const offer = f.workspace.store.get<ConversationMessage>('message', memberB.finalMessageId!)!;
+  assert.equal(
+    offer.systemNotice?.text,
+    '你钉选的 Claude B · claude-model 被服务方按使用政策拒答了，没有交给其他执行器。要不要换个执行器重发？',
+  );
+  assert.deepEqual(offer.systemNotice?.switchExecutor, { from: 'claude-b' });
+  // The role member's card was routing's choice: after its refusal another vendor answered its turn.
+  const role = children.find((child) => child.delegation?.groupTurn?.member === 'role:code-review')!;
+  assert.equal(role.status, 'completed');
+  const roleRuns = role.runIds.map((id) => f.controller.run(id)!);
+  assert.equal(roleRuns.length, 2);
+  assert.equal(roleRuns[0]!.errorCode, providerRefusedCode);
+  assert.equal(roleRuns[1]!.relay?.reason, 'content');
+  assert.notEqual(roleRuns[1]!.route.runtimeId, roleRuns[0]!.route.runtimeId);
+  const final = f.workspace.store.get<ConversationMessage>('message', root.finalMessageId!)!;
+  assert.equal(final.systemNotice?.text, '群聊：收到 1 个回复，1 个没有完成。');
+});
+
 test('the group record names who wrote a reply: another card that answered in a member’s turn is named', async (t) => {
   const f = fixture(t);
   const folder = join(f.directory, 'repo');
@@ -730,7 +813,8 @@ test('the group record names who wrote a reply: another card that answered in a 
     (await f.workspace.send(conversation.id, { ...message, content: '第一条' })).workflow.id,
   );
   assert.equal(first.status, 'completed');
-  // Claude B's reply came from Claude's card, as a provider's policy refusal hands a turn on and records it.
+  // Claude B's reply came from Claude's card, as a provider's policy refusal handed a member card's turn on before
+  // 2026-12-08; such replies stay in old chats.
   const turnB = f.workspace.store
     .conversationWorkflows(conversation.id)
     .find(

@@ -2,7 +2,7 @@ import { subscriptionPlan } from './subscription-plan.ts';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import type { RuntimeSnapshot, RuntimeTarget } from '../shared/types.js';
-import { spawnTarget, terminateProcess, redactError } from './adapters/process.js';
+import { captureTarget, spawnTarget, terminateProcess, redactError } from './adapters/process.js';
 import { grokBillingIdentity, readGrokAutoTopup, readGrokBillingSupplement } from './grok-billing-supplement.ts';
 
 type Quota = RuntimeSnapshot['quota'];
@@ -81,6 +81,61 @@ export function grokBillingQuota(payload: unknown, observedAt = new Date().toISO
           : undefined,
     ...(Number.isFinite(prepaid) && prepaid >= 0 ? { grokCredits: { extraUsd: prepaid / 100, autoTopup: null } } : {}),
   };
+}
+
+/**
+ * Grok Build 2.x `grok usage --json`, recorded on 2.0.15 as
+ * `{ status: 'ok', plan, period, usedPercent, resetsAt, payAsYouGo: { mode }, partialFailure }`. Only a reply that says
+ * `ok` with a percentage counts; anything else leaves the allowance unknown.
+ */
+export function grokUsageQuota(payload: unknown, observedAt = new Date().toISOString()): Quota {
+  const reply = object(payload);
+  const usedPercent = number(reply.usedPercent) && reply.usedPercent <= 100 ? reply.usedPercent : null;
+  if (reply.status !== 'ok' || usedPercent === null) return unknown('Grok 未返回此账号的用量比例，剩余额度未知。');
+  const resetsAt = timestamp(reply.resetsAt);
+  const period = typeof reply.period === 'string' ? reply.period.toUpperCase() : '';
+  return {
+    status: 'known',
+    source: 'Grok CLI usage',
+    observedAt,
+    grokBilling: { isUnifiedBillingUser: null, percentSource: 'cli-reported' },
+    subscription: subscriptionPlan(reply.plan, 'Grok CLI usage --json', observedAt),
+    windows: [
+      {
+        id: 'included',
+        label: /DAY/.test(period)
+          ? '每日额度'
+          : /WEEK/.test(period)
+            ? '每周额度'
+            : /MONTH/.test(period)
+              ? '每月额度'
+              : '订阅额度',
+        usedPercent,
+        resetsAt,
+      },
+    ],
+    note: resetsAt ? undefined : 'Grok 已报告额度比例，但未报告有效重置时间。',
+  };
+}
+
+/** Grok Build 2.x: the plan's limit through `grok usage --json`; no session, prompt or login. */
+export async function readGrokUsageQuota(
+  target: RuntimeTarget,
+  capture: typeof captureTarget = captureTarget,
+): Promise<Quota> {
+  try {
+    const result = await capture(target, ['usage', '--json'], { cwd: tmpdir(), timeoutMs: 20_000 });
+    if (result.diagnostic === 'authentication-required')
+      return unknown('Grok 额度读取需要有效的订阅登录，剩余额度未知。', 'error');
+    return grokUsageQuota(JSON.parse(result.stdout));
+  } catch (error) {
+    return unknown(
+      redactError(error) === 'runtime-timeout'
+        ? 'Grok 额度读取超时，剩余额度未知。'
+        : '暂时无法读取 Grok 额度，剩余额度未知。',
+      'error',
+    );
+  }
 }
 
 type Dependencies = {

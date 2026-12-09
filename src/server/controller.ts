@@ -4997,20 +4997,25 @@ export class Controller extends EventEmitter {
    * Claude Code and Cursor's Claude models. Ordinary automatic routing makes the choice, so user pins, the executor
    * checklist, project permissions and the pin-only rule for billed API cards all hold. At most
    * `maxRefusalVendors` vendors per turn; minors, images and resumed sessions are never relayed, and a writing
-   * run that already used tools is not repeated elsewhere.
+   * run that already used tools is not repeated elsewhere. A task the user picked an executor, card or model for
+   * stops instead, naming the card that refused, so the user can pick another (`switchFrom`).
    */
   refusalRelay(
     input: RunInput,
     previous: RunRecord,
-  ): { input: RunInput; label: string; notice: string } | { stopped: string; details: string } | undefined {
+  ):
+    | { input: RunInput; label: string; notice: string }
+    | { stopped: string; details: string; switchFrom?: string }
+    | undefined {
     // A route the user confirmed before it ran is not switched behind their back.
     if (input.resumeRunId || input.confirmedRoute || input.hybrid) return undefined;
-    // The user's own pin moves on too (owner decision, 2026-10-30); the chat says it was their choice that refused.
-    const pinned =
-      !input.relayReason &&
-      !input.routeRule &&
-      input.automaticExecutorSelection !== true &&
-      !!(input.runtimeId || input.provider || input.model);
+    const named = !input.relayReason && !input.routeRule && !!(input.runtimeId || input.provider || input.model);
+    // Past the user's own picks this is a routine's or a mode's executor, which may fail over: the note names it.
+    const pinned = named && input.automaticExecutorSelection !== true;
+    // The user's own pick is not moved to another vendor (owner decision, 2026-12-08, replacing 2026-10-30's).
+    // A model picked alone leaves the card automatic but is still a pick, as in contentRelay.
+    const picked =
+      named && input.allowExecutorFallback === false && (input.automaticExecutorSelection !== true || !!input.model);
     if (input.attachments?.some((file) => file.kind === 'image')) return undefined;
     if (!refusedForContent(previous)) return undefined;
     if ([input.prompt, input.routingPrompt, input.userInput].some((text) => !!text && involvesMinors.test(text)))
@@ -5039,6 +5044,12 @@ export class Controller extends EventEmitter {
     const tried = new Set(chain.map(vendor));
     const order = [...chain].reverse();
     const details = order.map((run) => `${label(run)}: ${reason(run)}`).join('\n');
+    if (picked)
+      return {
+        stopped: `你钉选的 ${label(previous)} 被服务方按使用政策拒答了，没有交给其他执行器。要不要换个执行器重发？`,
+        details,
+        switchFrom: previous.route.runtimeId,
+      };
     const stop = () => ({
       stopped:
         chain.length > 1
@@ -6772,6 +6783,7 @@ export class Controller extends EventEmitter {
           }
         },
         target: target.provider === 'cursor' ? { ...target, accountFingerprint: run.route.accountFingerprint } : target,
+        runtimeVersion: this.snapshots.find((snapshot) => snapshot.id === target.id)?.version,
         input: executionInput,
         trustedProject,
         ...(agentBridge ? { agentBridge } : {}),

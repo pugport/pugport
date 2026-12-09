@@ -23,6 +23,8 @@ export function ConversationBackground({
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [details, setDetails] = useState<Record<string, string>>({});
   const [now, setNow] = useState(Date.now());
+  // This state belongs to one conversation: Workspace keys the component by conversation id, so another conversation
+  // mounts afresh. No reset effect: one ran after the first paint and undid a click that came before it.
   const root = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const jobs = new Map<string, BackgroundWork & { owner?: string }>();
@@ -44,12 +46,6 @@ export function ConversationBackground({
   }
   const visible = [...jobs.values()].filter((job) => job.status === 'running' || !hidden.has(job.key));
   const running = visible.some((job) => job.status === 'running');
-  useEffect(() => {
-    setHidden(new Set());
-    setExpanded(new Set());
-    setDetails({});
-    setOpen(false);
-  }, [conversationId]);
   useEffect(() => {
     if (!open || !running) return;
     const timer = setInterval(() => setNow(Date.now()), 1000);
