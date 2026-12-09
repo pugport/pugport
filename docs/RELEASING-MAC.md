@@ -48,9 +48,10 @@ and ad-hoc otherwise.
    `latest.json`; `latest.json.sig` remains for app versions that read only that name.
 7. Builds this Mac's [optional runtime](OPTIONAL-RUNTIMES.md) archives into `release/runtimes/darwin-<arch>/`, checks
    each against the pin the app ships and that every native library in it finds what it links. With `--upload` they go
-   up before the app archive: one the download host already serves is only read back and checked, a missing one is
-   uploaded to `runtimes/<runtime>/<version>/<sha256>.tar.gz` with immutable cache headers and then read back from the
-   public URL and checked.
+   up before the release commit and tag, so a failure leaves the version unchanged: Wrangler asks the bucket whether
+   each one exists, a missing one is uploaded to `runtimes/<runtime>/<version>/<sha256>.tar.gz` with immutable cache
+   headers, and every one is read back through the public domain and checked (see
+   [optional runtimes](OPTIONAL-RUNTIMES.md#releases)).
 
 The signing key comes from `PUGPORT_UPDATE_SIGNING_KEY` or defaults to
 `~/.pugport-release/update-signing-key.pem`; it must be an Ed25519 private key that derives the public key the app

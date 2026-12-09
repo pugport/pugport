@@ -8,6 +8,7 @@ import {
   buildRuntimeArchives,
   checkRuntimePins,
   downloadPublic,
+  RuntimePublishError,
   runtimeUploadMetadata,
   uploadRuntimeArchives,
 } from './runtime-archives.mjs';
@@ -86,6 +87,7 @@ export async function uploadRelease({ client, bucket, version, files, runtimes =
   }
   await uploadRuntimeArchives({
     archives: runtimes,
+    exists: (runtime) => client.head(bucket, runtime.key),
     put: (runtime) =>
       client.upload(
         bucket,
@@ -104,7 +106,7 @@ export async function uploadRelease({ client, bucket, version, files, runtimes =
 }
 
 async function s3Transport(config) {
-  const { S3Client, GetObjectCommand, CopyObjectCommand } = await import('@aws-sdk/client-s3');
+  const { S3Client, GetObjectCommand, HeadObjectCommand, CopyObjectCommand } = await import('@aws-sdk/client-s3');
   const { Upload } = await import('@aws-sdk/lib-storage');
   const client = new S3Client(config);
   return {
@@ -115,6 +117,15 @@ async function s3Transport(config) {
         return await result.Body.transformToString();
       } catch (error) {
         if (error.name === 'NoSuchKey') return undefined;
+        throw error;
+      }
+    },
+    async head(Bucket, Key) {
+      try {
+        await client.send(new HeadObjectCommand({ Bucket, Key }));
+        return true;
+      } catch (error) {
+        if (error.name === 'NotFound' || error.$metadata?.httpStatusCode === 404) return false;
         throw error;
       }
     },
@@ -179,7 +190,9 @@ async function main() {
     try {
       client = await s3Transport(upload);
       await uploadRelease({ client, bucket: upload.bucket, version, files, runtimes });
-    } catch {
+    } catch (error) {
+      // A runtime that does not check out names only public URLs and keys; show it as is.
+      if (error instanceof RuntimePublishError) throw error;
       // SDK errors may contain request details. Never print credential-bearing diagnostics.
       throw new Error(
         'Upload stopped. Check remote version, network access and bucket permissions; no credentials were logged.',

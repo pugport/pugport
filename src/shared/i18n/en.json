@@ -10865,5 +10865,9 @@
   "）校验未通过：下载的文件和这个版本的 PugPort 要求的不一致，已丢弃，请重试。": ") failed its check: the download differs from what this version of PugPort requires and was discarded. Try again.",
   "）校验未通过：文件格式不对，已丢弃。": ") failed its check: the file has the wrong format and was discarded.",
   "，请检查网络后重试。": ". Check the network and try again.",
-  "，请稍后重试。": ". Try again later."
+  "，请稍后重试。": ". Try again later.",
+  "{0} 运行库的文件不完整或无法加载（可能被安全软件隔离），已标记为重新下载，请再试一次。": "The {0} runtime's files are incomplete or will not load (security software may have quarantined them). It is marked for a fresh download; try again.",
+  "{0} 运行库（约 {1}）下载失败：{2}": "The {0} runtime (about {1}) did not download: {2}",
+  "运行库的文件不完整或无法加载（可能被安全软件隔离），已标记为重新下载，请再试一次。": "runtime's files are incomplete or will not load (security software may have quarantined them). It is marked for a fresh download; try again.",
+  "）下载失败：": ") did not download:"
 }

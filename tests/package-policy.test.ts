@@ -210,6 +210,9 @@ test('packages omit source maps, type declarations and map-only TypeScript on Ma
     '/node_modules/@anthropic-ai/sdk/src/client.ts',
     '/node_modules/zod/src/v4/index.ts',
     '/node_modules/onnxruntime-node/bin/napi-v6/darwin/arm64/libonnxruntime.1.30.0.dylib',
+    // ONNX Runtime's own install step, which PugPort never runs.
+    '/node_modules/onnxruntime-node/script/install.js',
+    '/node_modules/onnxruntime-node/script/install-utils.js',
   ];
   const kept = [
     '/dist/server/main.js',

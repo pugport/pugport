@@ -1,6 +1,6 @@
 import { track, watchMemoryWorker, isMemoryTelemetry } from './memory-telemetry.ts';
 import { Worker } from 'node:worker_threads';
-import { ensureRuntime, requireRuntime } from './optional-runtimes.ts';
+import { ensureRuntime, requireRuntime, runtimeReady } from './optional-runtimes.ts';
 import type { RuntimeId } from '../shared/optional-runtimes.ts';
 
 /*
@@ -204,9 +204,14 @@ const jobRuntimes = (type: unknown): RuntimeId[] =>
         ? ['onnxruntime']
         : [];
 
-async function call<T = number>(job: Record<string, unknown>, transfer: ArrayBuffer[] = []): Promise<T> {
+async function call<T = number>(
+  job: Record<string, unknown>,
+  transfer: ArrayBuffer[] = [],
+  signal?: AbortSignal,
+): Promise<T> {
   if (stopping) await stopping;
-  for (const runtime of jobRuntimes(job.type)) await ensureRuntime(runtime, { automatic: true });
+  // A caller that gives up (a stopped comparison) stops waiting for a first download; the download carries on.
+  for (const runtime of jobRuntimes(job.type)) await ensureRuntime(runtime, { automatic: true, signal });
   const touch = job.type !== 'provider';
   if (touch) {
     clearTimeout(idle);
@@ -280,6 +285,12 @@ async function call<T = number>(job: Record<string, unknown>, transfer: ArrayBuf
       });
       current.worker.postMessage({ ...job, id }, transfer);
     });
+  } catch (error) {
+    // The worker drops the record of a downloaded runtime that would not load; download it again at once, so the
+    // next job finds a working copy (this one's pixels went to the worker and cannot be sent twice).
+    for (const runtime of jobRuntimes(job.type))
+      if (!runtimeReady(runtime)) void ensureRuntime(runtime, { automatic: true }).catch(() => undefined);
+    throw error;
   } finally {
     end();
   }
@@ -292,10 +303,10 @@ const send = (grey: Grey) => {
 };
 
 /** Prepares the screenshot's keypoints in the worker; returns how many it found. */
-export function prepareQuery(key: string, grey: Grey): Promise<number> {
+export function prepareQuery(key: string, grey: Grey, signal?: AbortSignal): Promise<number> {
   const { grey: copy, transfer } = send(grey);
   queryLeases.add(key);
-  return call<number>({ type: 'query', key, grey: copy }, transfer).catch((error) => {
+  return call<number>({ type: 'query', key, grey: copy }, transfer, signal).catch((error) => {
     queryLeases.delete(key);
     armIdle();
     throw error;
@@ -303,9 +314,9 @@ export function prepareQuery(key: string, grey: Grey): Promise<number> {
 }
 
 /** Agreeing matches between the prepared screenshot and one candidate picture. */
-export function matchQuery(key: string, grey: Grey): Promise<number> {
+export function matchQuery(key: string, grey: Grey, signal?: AbortSignal): Promise<number> {
   const { grey: copy, transfer } = send(grey);
-  return call({ type: 'match', key, grey: copy }, transfer);
+  return call({ type: 'match', key, grey: copy }, transfer, signal);
 }
 
 /** Picture embeddings from the model, computed in the worker: `count` rows of normalized pixels in, vectors out. */

@@ -650,3 +650,25 @@ function mockImageWorker(t: TestContext) {
     },
   };
 }
+
+test('uninstalling a component removes the engines no other installed component uses', async (t) => {
+  const f = fixture(t);
+  const restore = configureRuntimes({ bundled: () => undefined });
+  t.after(restore);
+  const engine = (id: string) => join(f.runtime, 'engines', id);
+  for (const id of ['onnxruntime', 'opencv', 'sherpa-onnx']) {
+    fs.mkdirSync(join(engine(id), 'some-version'), { recursive: true });
+    fs.writeFileSync(join(engine(id), 'some-version', 'engine.bin'), 'synthetic');
+  }
+  install(f.runtime, 'image-search');
+  install(f.runtime, 'memory-search');
+  install(f.runtime, 'voice');
+  await f.manager.remove('image-search');
+  assert.equal(fs.existsSync(engine('opencv')), false, 'only image search used OpenCV');
+  assert.equal(fs.existsSync(engine('onnxruntime')), true, 'memory search still needs ONNX Runtime');
+  await f.manager.remove('memory-search');
+  assert.equal(fs.existsSync(engine('onnxruntime')), false);
+  assert.equal(fs.existsSync(engine('sherpa-onnx')), true, 'voice is still installed');
+  await f.manager.remove('voice');
+  assert.equal(fs.existsSync(engine('sherpa-onnx')), false);
+});

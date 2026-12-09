@@ -9,7 +9,7 @@
 //   node scripts/runtime-archives.mjs check          fail if this platform's pins do not match node_modules
 //   node scripts/runtime-archives.mjs build [dir]    write this platform's archives (default release/runtimes)
 import { execFileSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -49,6 +49,30 @@ function walk(directory, prefix = '') {
   return files;
 }
 
+/**
+ * Native libraries a runtime package carries under their own terms rather than the package's. Each must be in the
+ * archive it is listed for, and its texts (kept byte for byte in licenses/) travel with it.
+ */
+export const BUNDLED_LIBRARIES = {
+  onnxruntime: (target) =>
+    target.platform === 'win32'
+      ? [
+          {
+            path: `node_modules/onnxruntime-node/bin/napi-v6/win32/${target.arch}/DirectML.dll`,
+            component: 'Microsoft DirectML 1.15.4 (NuGet Microsoft.AI.DirectML), the DirectML provider',
+            license: 'Microsoft Software License Terms for DirectML',
+            texts: ['licenses/directml-1.15.4/LICENSE.txt', 'licenses/directml-1.15.4/ThirdPartyNotices.txt'],
+          },
+          {
+            path: `node_modules/onnxruntime-node/bin/napi-v6/win32/${target.arch}/dxcompiler.dll`,
+            component: 'DirectX Shader Compiler 1.8.2502 (commit b4711839e)',
+            license: 'University of Illinois/NCSA Open Source License (LLVM), with the notices of its own components',
+            texts: ['licenses/dxc-1.8.2502/LICENSE.TXT', 'licenses/dxc-1.8.2502/ThirdPartyNotices.txt'],
+          },
+        ]
+      : [],
+};
+
 /** The packages' files for one target, the licence texts PugPort keeps for them, and a NOTICE.txt. */
 export function runtimeFiles(root, id, target, packageDirectory) {
   const runtime = runtimeDefinition(id);
@@ -79,11 +103,16 @@ export function runtimeFiles(root, id, target, packageDirectory) {
     if (!licences.length) throw new Error(`No licence text for ${name}@${manifest.version}`);
     notes.push({ name, version: manifest.version, license: record.declaredLicense, licences });
   }
-  files.set('NOTICE.txt', Buffer.from(noticeText(runtime, target, notes)));
+  const libraries = (BUNDLED_LIBRARIES[id]?.(target) ?? []).map((library) => {
+    if (!files.has(library.path)) throw new Error(`${library.path} is listed with its licence but not in the archive`);
+    for (const text of library.texts) files.set(text, readFileSync(join(root, text)));
+    return library;
+  });
+  files.set('NOTICE.txt', Buffer.from(noticeText(runtime, target, notes, libraries)));
   return [...files].map(([path, bytes]) => ({ path, bytes }));
 }
 
-function noticeText(runtime, target, notes) {
+function noticeText(runtime, target, notes, libraries) {
   return [
     `${runtime.name} runtime for PugPort (${runtimeTargetName(target)})`,
     '',
@@ -95,6 +124,17 @@ function noticeText(runtime, target, notes) {
       (note) => `- ${note.name} ${note.version}, ${note.license}; licence text: ${note.licences.join(', ')}`,
     ),
     '',
+    ...(libraries.length
+      ? [
+          'Native libraries inside them that come under their own terms:',
+          '',
+          ...libraries.map(
+            (library) =>
+              `- ${library.path.split('/').pop()}: ${library.component}; ${library.license}; texts: ${library.texts.join(', ')}`,
+          ),
+          '',
+        ]
+      : []),
     'Each package keeps its own terms; see the licence texts listed above.',
     '',
   ].join('\n');
@@ -259,24 +299,83 @@ export function buildRuntimeArchives(root, target, directory = join(root, 'relea
   return archives;
 }
 
+/** A publishing problem whose message names only public URLs and keys, so a release script may show it as is. */
+export class RuntimePublishError extends Error {}
+
+const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
+
 /**
- * Publishes archives the download host does not already serve, then reads each one back from the public URL and
- * checks it against its pin. Archives are content-addressed, so one that is already there is never replaced.
- * `put(archive)` uploads one file to its key; `download(url)` resolves to the bytes, or undefined for a 404.
+ * Publishes the archives the bucket does not hold yet, then checks every one through the public domain against its
+ * pin. Whether an archive exists comes from the bucket (`exists`), never from the public URL: download.pugport.com
+ * caches a 404 at the edge for minutes, so a probe there before the upload would poison the check after it. The check
+ * first reads a URL with a query nobody else uses, which never meets a cached answer, then the plain URL clients use;
+ * each is retried until `readBackMs` for an object that is still on its way. Archives are content-addressed, so one
+ * that exists is never replaced; one that exists and does not match its pin stops the release.
+ * `exists(archive)` resolves to a boolean; `put(archive)` uploads one file; `download(url)` resolves to the bytes, or
+ * undefined for a 404.
  */
-export async function uploadRuntimeArchives({ archives, put, download, log = console.log }) {
+export async function uploadRuntimeArchives({
+  archives,
+  exists,
+  put,
+  download,
+  log = console.log,
+  readBackMs = 10 * 60_000,
+  retryMs = 15_000,
+  wait = sleep,
+  now = Date.now,
+}) {
   for (const archive of archives) {
-    const existing = await download(archive.url);
-    if (existing) {
-      verifyRuntimeArchive(existing, archive.pin);
-      log(`Runtime ${archive.key} is already published.`);
-      continue;
+    if (await exists(archive)) log(`Runtime ${archive.key} is already in the bucket; checking the public copy.`);
+    else {
+      log(`Uploading runtime ${archive.key}`);
+      await put(archive);
     }
-    log(`Uploading runtime ${archive.key}`);
-    await put(archive);
-    const published = await download(archive.url);
-    if (!published) throw new Error(`${archive.url} is not reachable after its upload`);
-    verifyRuntimeArchive(published, archive.pin);
+    const deadline = now() + readBackMs;
+    for (const url of [`${archive.url}?published=${randomUUID()}`, archive.url]) {
+      for (;;) {
+        const bytes = await download(url);
+        if (bytes) {
+          try {
+            verifyRuntimeArchive(bytes, archive.pin);
+          } catch (error) {
+            throw new RuntimePublishError(
+              `${url} does not match its pin (${error.message}). See "When a published runtime fails its check" in docs/OPTIONAL-RUNTIMES.md.`,
+            );
+          }
+          break;
+        }
+        if (now() >= deadline)
+          throw new RuntimePublishError(`${url} still answers 404 ${Math.round(readBackMs / 1000)} s after the upload`);
+        log(`Waiting for ${url} to be served…`);
+        await wait(retryMs);
+      }
+    }
+  }
+}
+
+/**
+ * Whether the bucket holds a key, asked through Wrangler (`r2 object get` into a scratch file). `run` resolves to
+ * { status, output } and is injected for tests.
+ */
+export async function wranglerObjectExists(bucket, key, run, wrangler) {
+  const scratch = mkdtempSync(join(tmpdir(), 'pugport-runtime-exists-'));
+  try {
+    const { status, output } = await run(wrangler[0], [
+      ...wrangler.slice(1),
+      'r2',
+      'object',
+      'get',
+      `${bucket}/${key}`,
+      '--remote',
+      '--file',
+      join(scratch, 'object'),
+    ]);
+    if (status === 0) return true;
+    if (/does not exist|NoSuchKey|\b404\b|not found/i.test(output)) return false;
+    throw new Error(`Wrangler could not tell whether ${bucket}/${key} exists (exit ${status})`);
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
   }
 }
 

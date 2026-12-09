@@ -6,6 +6,7 @@ import {
   mkdtempSync,
   readdirSync,
   realpathSync,
+  renameSync,
   rmSync,
   utimesSync,
   writeFileSync,
@@ -26,7 +27,10 @@ import {
 import {
   configureRuntimes,
   ensureRuntime,
+  loadRuntime,
+  removeRuntime,
   requireRuntime,
+  RuntimeDamaged,
   RuntimeMissing,
   runtimeRoutes,
   runtimeState,
@@ -218,7 +222,13 @@ test('another thread or process holding the lock is followed, not raced; a dead 
     mkdirSync(join(f.folder(), ...entry.path.split('/').slice(0, -1)), { recursive: true });
     writeFileSync(join(f.folder(), ...entry.path.split('/')), entry.bytes);
   }
-  writeFileSync(join(f.folder(), '.pugport-runtime.json'), JSON.stringify({ sha256: sha256(f.tar) }));
+  writeFileSync(
+    join(f.folder(), '.pugport-runtime.json'),
+    JSON.stringify({
+      sha256: sha256(f.tar),
+      files: tarEntries(f.tar).map((entry) => [entry.path, entry.bytes.length]),
+    }),
+  );
   rmSync(lock);
   await waiting;
   assert.equal(f.requests.length, 0);
@@ -300,9 +310,13 @@ test('a folder without the matching record is not loaded and is replaced by a ve
   // Left over by a download that was cut off: cleared once the next download holds the lock.
   writeFileSync(join(f.engines, '.download-old.part'), 'partial');
   mkdirSync(join(f.engines, '.staging-old'));
+  const quiet = new Date(Date.now() - 10_000);
+  for (const name of ['.download-old.part', '.staging-old']) utimesSync(join(f.engines, name), quiet, quiet);
+  // One still being written by a download that is merely slow stays.
+  writeFileSync(join(f.engines, '.download-live.part'), 'partial');
   await ensureRuntime('opencv');
   assert.deepEqual(requireRuntime<{ marker: string }>('opencv'), { marker: 'downloaded' });
-  assert.deepEqual(f.leftovers(), []);
+  assert.deepEqual(f.leftovers(), ['.download-live.part']);
 });
 
 test('an update that changes the pin downloads the new version and removes the old one', async (t) => {
@@ -415,4 +429,149 @@ test('installing a component downloads its engine first; an engine not published
     runToolInstaller(appRoot, 'memory-search'),
     /ONNX Runtime 运行库没有为这台电脑的系统（darwin-arm64）发布。/,
   );
+});
+
+test('a downloaded copy that lost a file, or will not load, is downloaded again', async (t) => {
+  const f = setup(t);
+  await ensureRuntime('opencv');
+  // An antivirus quarantined a file: the copy is incomplete, so it is not ready and the next use replaces it.
+  rmSync(join(f.folder(), 'NOTICE.txt'));
+  assert.equal(runtimeState('opencv').ready, false);
+  await ensureRuntime('opencv');
+  assert.equal(f.requests.length, 2);
+  assert.ok(existsSync(join(f.folder(), 'NOTICE.txt')));
+  // Every file there but the package will not load: its record goes, and loadRuntime downloads once more.
+  let failures = 1;
+  const restore = configureRuntimes({
+    load: (_id, folder) => {
+      if (failures-- > 0) throw new Error('dlopen failed');
+      return { loadedFrom: folder };
+    },
+  });
+  t.after(restore);
+  assert.throws(() => requireRuntime('opencv'), RuntimeDamaged);
+  assert.equal(runtimeState('opencv').ready, false, 'the record is gone');
+  failures = 1;
+  const loaded = await loadRuntime<{ loadedFrom: string }>('opencv');
+  assert.match(loaded.loadedFrom, /opencv-js$/);
+  // Not ready, so it downloads; the new copy fails to load once, so it downloads once more, then loads.
+  assert.equal(f.requests.length, 4);
+  failures = 5;
+  await assert.rejects(loadRuntime('opencv'), RuntimeDamaged, 'a second failure is reported, not looped');
+});
+
+test('a holder that lost its lock to a newer download keeps that lock and reports success when it finished', async (t) => {
+  const f = setup(t);
+  let release!: () => void;
+  const gate = new Promise<void>((done) => (release = done));
+  configureRuntimes({
+    fetch: (async () =>
+      new Response(
+        new ReadableStream<Uint8Array>({
+          async start(controller) {
+            await gate;
+            controller.enqueue(new Uint8Array(gzipSync(Buffer.from('cut off'))));
+            controller.close();
+          },
+        }),
+      )) as typeof fetch,
+  });
+  const stalled = ensureRuntime('opencv');
+  await new Promise((done) => setTimeout(done, 30));
+  // Meanwhile another download took the lock over and finished the job.
+  const lock = join(f.engines, '.lock');
+  writeFileSync(lock, JSON.stringify({ pid: process.pid, thread: 99, token: 'theirs' }));
+  for (const entry of tarEntries(f.tar)) {
+    mkdirSync(join(f.folder(), ...entry.path.split('/').slice(0, -1)), { recursive: true });
+    writeFileSync(join(f.folder(), ...entry.path.split('/')), entry.bytes);
+  }
+  writeFileSync(
+    join(f.folder(), '.pugport-runtime.json'),
+    JSON.stringify({
+      sha256: sha256(f.tar),
+      files: tarEntries(f.tar).map((entry) => [entry.path, entry.bytes.length]),
+    }),
+  );
+  release();
+  await stalled;
+  assert.equal(runtimeState('opencv').ready, true);
+  assert.ok(existsSync(lock), 'the other download’s lock stays');
+});
+
+test('a download that receives nothing for a while gives up; other errors are named', async (t) => {
+  const f = setup(t);
+  configureRuntimes({
+    stallMs: 50,
+    fetch: (async (_url: string, init?: RequestInit) =>
+      new Response(
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            init?.signal?.addEventListener('abort', () => controller.error(init.signal!.reason));
+          },
+        }),
+      )) as typeof fetch,
+  });
+  await assert.rejects(ensureRuntime('opencv'), /OpenCV 运行库（约 0\.0 MB）下载超时，请检查网络后重试。/);
+  // A slow link that keeps sending finishes, however long the whole download takes.
+  const body = gzipSync(f.tar);
+  configureRuntimes({
+    fetch: (async (_url: string, init?: RequestInit) =>
+      new Response(
+        new ReadableStream<Uint8Array>({
+          async start(controller) {
+            init?.signal?.addEventListener('abort', () => controller.error(init.signal!.reason));
+            for (let at = 0; at < body.length; at += Math.ceil(body.length / 6)) {
+              if (init?.signal?.aborted) return;
+              await new Promise((done) => setTimeout(done, 30));
+              controller.enqueue(new Uint8Array(body.subarray(at, at + Math.ceil(body.length / 6))));
+            }
+            controller.close();
+          },
+        }),
+      )) as typeof fetch,
+  });
+  await ensureRuntime('opencv');
+  assert.equal(runtimeState('opencv').ready, true);
+  rmSync(f.folder(), { recursive: true });
+  configureRuntimes({
+    fetch: (async () => {
+      throw new Error('certificate has expired');
+    }) as typeof fetch,
+  });
+  await assert.rejects(ensureRuntime('opencv'), /下载失败：certificate has expired$/);
+  assert.deepEqual(f.leftovers(), []);
+});
+
+test('the final rename waits out a briefly busy folder (Windows antivirus) and gives up after that', async (t) => {
+  const f = setup(t);
+  let busy = 2;
+  configureRuntimes({
+    rename: (from, to) => {
+      if (busy-- > 0) throw Object.assign(new Error('busy'), { code: 'EPERM' });
+      renameSync(from, to);
+    },
+  });
+  await ensureRuntime('opencv');
+  assert.equal(runtimeState('opencv').ready, true);
+  rmSync(f.folder(), { recursive: true });
+  configureRuntimes({
+    renameAttempts: 1,
+    rename: () => {
+      throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+    },
+  });
+  await assert.rejects(ensureRuntime('opencv'), /下载失败：EBUSY busy/);
+  assert.equal(existsSync(f.folder()), false);
+});
+
+test('uninstalling the last component that needs a runtime removes it; the app’s own copy stays', async (t) => {
+  const f = setup(t);
+  await ensureRuntime('opencv');
+  await removeRuntime('opencv');
+  assert.equal(existsSync(f.engines), false);
+  const bundled = join(f.appRoot, 'node_modules', '@techstark', 'opencv-js');
+  mkdirSync(bundled, { recursive: true });
+  configureRuntimes({ bundled: () => bundled });
+  await removeRuntime('opencv');
+  assert.ok(existsSync(bundled));
 });

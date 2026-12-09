@@ -14,11 +14,13 @@ import {
 } from '../scripts/optional-runtimes.mjs';
 import {
   buildRuntimeArchive,
+  RuntimePublishError,
   runtimeFiles,
   runtimeUploadMetadata,
   stalePins,
   uploadRuntimeArchives,
   verifyRuntimeArchive,
+  wranglerObjectExists,
   type RuntimeArchive,
 } from '../scripts/runtime-archives.mjs';
 import { runtimeUploadEntry, wranglerPutArgs } from '../scripts/release-mac.mjs';
@@ -102,6 +104,13 @@ function fixture(t: TestContext) {
     }),
   );
   put('licenses/onnxruntime-MIT.txt', 'MIT License, Copyright (c) Microsoft Corporation');
+  for (const text of [
+    'licenses/directml-1.15.4/LICENSE.txt',
+    'licenses/directml-1.15.4/ThirdPartyNotices.txt',
+    'licenses/dxc-1.8.2502/LICENSE.TXT',
+    'licenses/dxc-1.8.2502/ThirdPartyNotices.txt',
+  ])
+    put(text);
   for (const name of ['onnxruntime-node', 'onnxruntime-common'])
     put(`packages/${name}/package.json`, JSON.stringify({ name, version: '1.0.0', license: 'MIT' }));
   for (const path of [
@@ -115,6 +124,9 @@ function fixture(t: TestContext) {
     'bin/napi-v6/darwin/arm64/libonnxruntime.1.31.1.dylib',
     'bin/napi-v6/win32/x64/onnxruntime_binding.node',
     'bin/napi-v6/win32/x64/DirectML.dll',
+    'bin/napi-v6/win32/x64/dxcompiler.dll',
+    'script/install.js',
+    'script/install-utils.js',
     'bin/napi-v6/linux/x64/libonnxruntime.so.1',
   ])
     put(`packages/onnxruntime-node/${path}`);
@@ -139,18 +151,35 @@ test('a runtime archive holds what a bundling package would ship, the licence te
     'node_modules/onnxruntime-node/package.json',
   ]);
   assert.deepEqual(
-    paths('win32', 'x64').filter((path) => path.includes('/bin/')),
+    paths('win32', 'x64').filter((path) => path.includes('/bin/') || path.startsWith('licenses/')),
     [
+      'licenses/directml-1.15.4/LICENSE.txt',
+      'licenses/directml-1.15.4/ThirdPartyNotices.txt',
+      'licenses/dxc-1.8.2502/LICENSE.TXT',
+      'licenses/dxc-1.8.2502/ThirdPartyNotices.txt',
+      'licenses/onnxruntime-MIT.txt',
       'node_modules/onnxruntime-node/bin/napi-v6/win32/x64/DirectML.dll',
+      'node_modules/onnxruntime-node/bin/napi-v6/win32/x64/dxcompiler.dll',
       'node_modules/onnxruntime-node/bin/napi-v6/win32/x64/onnxruntime_binding.node',
     ],
   );
+  assert.ok(!paths('win32', 'x64').some((path) => path.includes('/script/')), 'install scripts stay out');
   const notice = runtimeFiles(f.base, 'onnxruntime', { platform: 'win32', arch: 'x64' }, f.directory)
     .find((file) => file.path === 'NOTICE.txt')!
     .bytes.toString();
   assert.match(notice, /ONNX Runtime runtime for PugPort \(win32-x64\)/);
   assert.match(notice, /- onnxruntime-node 1\.0\.0, MIT; licence text: licenses\/onnxruntime-MIT\.txt/);
   assert.match(notice, /https:\/\/download\.pugport\.com/);
+  assert.match(
+    notice,
+    /- DirectML\.dll: Microsoft DirectML 1\.15\.4 .*texts: licenses\/directml-1\.15\.4\/LICENSE\.txt/,
+  );
+  assert.match(
+    notice,
+    /- dxcompiler\.dll: DirectX Shader Compiler 1\.8\.2502 .*NCSA.*licenses\/dxc-1\.8\.2502\/LICENSE\.TXT/,
+  );
+  const mac = runtimeFiles(f.base, 'onnxruntime', { platform: 'darwin', arch: 'arm64' }, f.directory);
+  assert.doesNotMatch(mac.find((file) => file.path === 'NOTICE.txt')!.bytes.toString(), /DirectML/);
 
   const built = buildRuntimeArchive(f.base, 'onnxruntime', { platform: 'darwin', arch: 'arm64' }, f.directory);
   assert.deepEqual(
@@ -167,6 +196,13 @@ test('a runtime archive holds what a bundling package would ship, the licence te
   assert.notEqual(changed.sha256, built.sha256);
   assert.throws(() => verifyRuntimeArchive(changed.gzip(), pin), /does not match its pin/);
   assert.throws(() => verifyRuntimeArchive(Buffer.from('not gzip'), pin), /does not unpack/);
+
+  // A library listed with its own terms must be in the archive: a package update that renames it stops the build.
+  rmSync(join(f.directory('onnxruntime-node'), 'bin/napi-v6/win32/x64/dxcompiler.dll'));
+  assert.throws(
+    () => runtimeFiles(f.base, 'onnxruntime', { platform: 'win32', arch: 'x64' }, f.directory),
+    /dxcompiler\.dll is listed with its licence but not in the archive/,
+  );
 
   // A package with neither its own licence file nor one PugPort keeps cannot be published.
   f.put(
@@ -217,26 +253,117 @@ function archives(t: TestContext) {
   return { archive, bytes: readFileSync(file) };
 }
 
-test('publishing uploads only missing runtimes and checks every public copy against its pin', async (t) => {
-  const { archive, bytes } = archives(t);
-  const hosted = new Map<string, Buffer>();
+/**
+ * A bucket behind an edge that caches a 404 for `ttl` reads of the same URL, as download.pugport.com does for about
+ * five minutes. A query string is part of the URL, so it has its own cache entry.
+ */
+function edge(ttl = 3) {
+  const bucket = new Map<string, Buffer>();
+  const negative = new Map<string, number>();
+  const reads: string[] = [];
+  return {
+    bucket,
+    reads,
+    download: async (url: string) => {
+      reads.push(url);
+      const left = negative.get(url);
+      if (left) {
+        negative.set(url, left - 1);
+        return undefined;
+      }
+      const bytes = bucket.get(new URL(url).pathname.slice(1));
+      if (!bytes) negative.set(url, ttl);
+      return bytes;
+    },
+    exists: async (archive: RuntimeArchive) => bucket.has(archive.key),
+    put: async (archive: RuntimeArchive) => {
+      bucket.set(archive.key, readFileSync(archive.file));
+    },
+  };
+}
+const clock = () => {
+  let time = 0;
+  return { now: () => time, wait: async (ms: number) => void (time += ms) };
+};
+
+test('the first publish of a runtime survives a 404 the edge cached before the upload', async (t) => {
+  const { archive } = archives(t);
+  const host = edge();
+  // Someone (or an earlier tool) asked for the URL before it existed: the edge now answers 404 for a while.
+  assert.equal(await host.download(archive.url), undefined);
+  const before = host.reads.length;
+  const time = clock();
+  await uploadRuntimeArchives({ archives: [archive], ...host, ...time, log: () => {} });
+  assert.ok(host.bucket.has(archive.key));
+  const after = host.reads.slice(before);
+  assert.match(after[0]!, /\?published=[0-9a-f-]{36}$/, 'the first read-back uses a URL nobody asked for');
+  assert.ok(after.slice(1).every((url) => url === archive.url));
+  assert.ok(after.length > 2, 'the plain URL is retried until its cached 404 runs out');
+  assert.ok(time.now() > 0);
+});
+
+test('publishing asks the bucket whether a runtime exists and never replaces one', async (t) => {
+  const { archive } = archives(t);
+  const host = edge();
   const puts: string[] = [];
-  const download = async (url: string) => hosted.get(url);
   const put = async (item: RuntimeArchive) => {
     puts.push(item.key);
-    hosted.set(item.url, readFileSync(item.file));
+    await host.put(item);
   };
-  await uploadRuntimeArchives({ archives: [archive], put, download, log: () => {} });
-  assert.deepEqual(puts, [archive.key]);
-  await uploadRuntimeArchives({ archives: [archive], put, download, log: () => {} });
-  assert.deepEqual(puts, [archive.key], 'an archive already published is only checked');
-  hosted.set(archive.url, gzipSync(Buffer.from('something else')));
-  await assert.rejects(uploadRuntimeArchives({ archives: [archive], put, download, log: () => {} }), /does not match/);
+  await uploadRuntimeArchives({ archives: [archive], ...host, put, ...clock(), log: () => {} });
+  await uploadRuntimeArchives({ archives: [archive], ...host, put, ...clock(), log: () => {} });
+  assert.deepEqual(puts, [archive.key], 'an archive already in the bucket is only checked');
+  host.bucket.set(archive.key, gzipSync(Buffer.from('something else')));
   await assert.rejects(
-    uploadRuntimeArchives({ archives: [archive], put: async () => {}, download: async () => undefined, log: () => {} }),
-    /not reachable after its upload/,
+    uploadRuntimeArchives({ archives: [archive], ...host, put, ...clock(), log: () => {} }),
+    (error: unknown) =>
+      error instanceof RuntimePublishError &&
+      /does not match its pin/.test(error.message) &&
+      /When a published runtime fails its check/.test(error.message),
   );
-  assert.ok(bytes.length > 0);
+  assert.deepEqual(puts, [archive.key]);
+  await assert.rejects(
+    uploadRuntimeArchives({
+      archives: [archive],
+      exists: async () => false,
+      put: async () => {},
+      download: async () => undefined,
+      ...clock(),
+      readBackMs: 60_000,
+      log: () => {},
+    }),
+    (error: unknown) =>
+      error instanceof RuntimePublishError && /still answers 404 60 s after the upload/.test(error.message),
+  );
+});
+
+test('Wrangler tells whether the bucket holds a key, and an unclear answer stops the release', async () => {
+  const calls: string[][] = [];
+  const run = (status: number, output: string) => async (command: string, args: string[]) => {
+    calls.push([command, ...args]);
+    return { status, output };
+  };
+  const wrangler = ['npx', '-y', 'wrangler@4.162.0'];
+  assert.equal(await wranglerObjectExists('pugport-downloads', 'runtimes/x.tar.gz', run(0, ''), wrangler), true);
+  assert.deepEqual(calls[0]!.slice(0, 9), [
+    'npx',
+    '-y',
+    'wrangler@4.162.0',
+    'r2',
+    'object',
+    'get',
+    'pugport-downloads/runtimes/x.tar.gz',
+    '--remote',
+    '--file',
+  ]);
+  assert.equal(
+    await wranglerObjectExists('b', 'k', run(1, '✘ [ERROR] The specified key does not exist.'), wrangler),
+    false,
+  );
+  await assert.rejects(
+    wranglerObjectExists('b', 'k', run(1, 'Authentication error [code: 10000]'), wrangler),
+    /could not tell/,
+  );
 });
 
 test('a Mac release uploads runtimes with Wrangler as immutable gzip objects', (t) => {
@@ -263,6 +390,10 @@ test('a Windows release uploads runtimes after the version check and before the 
         hosted.set(`https://download.pugport.com/${args[1]}`, readFileSync(String(args[2])));
     },
     copy: async (...args: unknown[]) => calls.push(['copy', ...args]),
+    head: async (...args: unknown[]) => {
+      calls.push(['head', ...args]);
+      return hosted.has(`https://download.pugport.com/${args[1]}`);
+    },
   };
   const files = [
     { name: 'PugPort-Setup-1.2.3.exe', path: 'fake/installer' },
@@ -275,10 +406,11 @@ test('a Windows release uploads runtimes after the version check and before the 
     version: '1.2.3',
     files,
     runtimes: [archive],
-    download: async (url: string) => hosted.get(url),
+    download: async (url: string) => hosted.get(url.split('?')[0]!),
   });
-  assert.deepEqual(calls.slice(0, 3), [
+  assert.deepEqual(calls.slice(0, 4), [
     ['read', 'fake', 'windows/latest.yml'],
+    ['head', 'fake', archive.key],
     [
       'upload',
       'fake',

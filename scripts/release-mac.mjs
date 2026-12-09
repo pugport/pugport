@@ -14,6 +14,7 @@ import {
   downloadPublic,
   runtimeUploadMetadata,
   uploadRuntimeArchives,
+  wranglerObjectExists,
 } from './runtime-archives.mjs';
 
 export const DOWNLOAD_ROOT = 'https://download.pugport.com';
@@ -269,6 +270,12 @@ function sh(command, args, options = {}) {
 
 const output = (command, args) => execFileSync(command, args, { cwd: root, encoding: 'utf8' }).trim();
 
+/** Runs a command and returns its exit status and combined output instead of throwing on failure. */
+async function runCaptured(command, args) {
+  const result = spawnSync(command, args, { cwd: root, encoding: 'utf8' });
+  return { status: result.status ?? 1, output: `${result.stdout ?? ''}${result.stderr ?? ''}` };
+}
+
 async function curlDownload(url, { keep }) {
   const directory = await mkdtemp(join(tmpdir(), 'pugport-release-check-'));
   try {
@@ -433,6 +440,16 @@ async function main() {
     console.log('  latest.json signature verifies with the release public key');
     if (archive.size > MAX_UPLOAD_BYTES) console.warn('  WARNING: archive exceeds the 300 MiB Wrangler upload limit');
 
+    // 7. The runtimes the new app downloads go up before anything is recorded: a failure here leaves no release
+    // commit or tag behind, so the next run starts from the same version.
+    if (options.upload)
+      await uploadRuntimeArchives({
+        archives: runtimes,
+        exists: (runtime) => wranglerObjectExists(BUCKET, runtime.key, runCaptured, WRANGLER),
+        put: async (runtime) => sh(WRANGLER[0], wranglerPutArgs(runtimeUploadEntry(runtime))),
+        download: (url) => downloadPublic(url),
+      });
+
     // Record the version, so a tag and an upload always refer to committed source.
     if (!options.rehearsal) {
       sh('git', ['add', '--', ...VERSION_FILES]);
@@ -441,15 +458,9 @@ async function main() {
     }
     if (options.tag) sh('git', ['tag', '-a', `v${version}`, '-m', `PugPort ${version}`]);
 
-    // 8. Upload: the runtimes the new app downloads (already published ones are only checked), then the archive,
-    // the signatures and the manifest; each is read back from the public domain.
+    // 8. Upload: the archive, the signatures and the manifest; each is read back from the public domain.
     if (options.upload) {
       if (archive.size > MAX_UPLOAD_BYTES) throw new Error('Archive is too large for a Wrangler upload.');
-      await uploadRuntimeArchives({
-        archives: runtimes,
-        put: async (runtime) => sh(WRANGLER[0], wranglerPutArgs(runtimeUploadEntry(runtime))),
-        download: (url) => downloadPublic(url),
-      });
       const checked = await uploadRelease({
         plan: uploadPlan({ arch, version, directory, manifest }),
         version,

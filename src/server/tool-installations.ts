@@ -11,6 +11,8 @@ import { dirname, join, resolve, sep } from 'node:path';
 import { z } from 'zod';
 import { installableToolIds, type InstallableToolId, type ToolInstallation } from '../shared/tool-installations.ts';
 import { runToolInstaller, type InstallationProgress } from './tool-installer.ts';
+import { removeRuntime } from './optional-runtimes.ts';
+import { toolRuntimes } from '../shared/optional-runtimes.ts';
 
 type Runner = (
   tool: InstallableToolId,
@@ -212,6 +214,10 @@ export class ToolInstallations {
       const remaining = detected[tool](this.appRoot);
       if (remaining)
         throw new ComponentConflict(`此组件在 ${dirname(remaining)}，由旧版便携副本安装，PugPort 不会删除它。`);
+      // Its downloaded engines go too, unless another installed component still uses them.
+      const others = installableToolIds.filter((other) => other !== tool && detected[other](this.appRoot));
+      for (const runtime of toolRuntimes[tool])
+        if (!others.some((other) => toolRuntimes[other].includes(runtime))) await removeRuntime(runtime);
       return { removed: true };
     } catch (error) {
       if (error instanceof ComponentConflict) throw error;

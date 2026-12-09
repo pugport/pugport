@@ -80,6 +80,8 @@ export const UI_BUNDLED_PACKAGES = [
 ];
 /** TypeScript that only the omitted source maps point at; package exports select it only under a custom condition. */
 const TYPESCRIPT_SOURCE_DIRECTORIES = ['openai/src', '@anthropic-ai/sdk/src', 'zod/src'];
+/** Install and build steps of a package; PugPort never runs them (package.json allowScripts) and nothing loads them. */
+const INSTALL_ONLY_DIRECTORIES = ['onnxruntime-node/script'];
 const licenseOrManifest = /^(?:package\.json|(?:licen[cs]e|copying|copyright|notice)(?:[._-][^/]*)?)$/i;
 /** Licence and attribution texts by name (LICENSE.md, ThirdPartyNotices.md, AUTHORS, PATENTS …); they always ship. */
 export const LICENSE_TEXT = /licen[cs]e|copying|copyright|notice|third.?party|authors|patents/i;
@@ -111,7 +113,12 @@ function slimOmits(path, ui) {
   if (/^(?:dist|node_modules)\/.*\.map$/i.test(path)) return true;
   if (path.startsWith('node_modules/')) {
     if (!piPackage.test(path) && (/\.d\.[cm]?ts$/i.test(path) || developmentFile(path))) return true;
-    if (TYPESCRIPT_SOURCE_DIRECTORIES.some((directory) => path.startsWith(`node_modules/${directory}/`))) return true;
+    if (
+      [...TYPESCRIPT_SOURCE_DIRECTORIES, ...INSTALL_ONLY_DIRECTORIES].some((directory) =>
+        path.startsWith(`node_modules/${directory}/`),
+      )
+    )
+      return true;
     const bundled = UI_BUNDLED_PACKAGES.find((name) => path.startsWith(`node_modules/${name}/`));
     // The licence stays because the compiled interface still contains the package.
     if (bundled) return !licenseOrManifest.test(path.slice(`node_modules/${bundled}/`.length));

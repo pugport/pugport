@@ -71,6 +71,11 @@ type Options = {
   /** How long a lock may go without its holder touching it before another download takes over. */
   staleLockMs: number;
   pollMs: number;
+  /** How long a download may receive nothing before it is given up. */
+  stallMs: number;
+  /** Retries of the final rename while something holds the new files (Windows antivirus). */
+  renameAttempts: number;
+  rename: (from: string, to: string) => void;
   pins: ReturnType<typeof runtimePinTable>;
   /** Loads a runtime's package folder; tests stand in a fake engine here. */
   load: (id: RuntimeId, folder: string) => unknown;
@@ -91,6 +96,9 @@ const defaults = (): Options => ({
   now: Date.now,
   staleLockMs: 30_000,
   pollMs: 500,
+  stallMs: 60_000,
+  renameAttempts: 20,
+  rename: renameSync,
   pins: runtimePinTable(),
   load: (_id, folder) => ownRequire(folder),
 });
@@ -113,14 +121,24 @@ const enginesDirectory = (id: RuntimeId) => join(runtimeRoot(options.appRoot), '
 const statusFile = (id: RuntimeId) => join(enginesDirectory(id), '.status.json');
 const marker = '.pugport-runtime.json';
 
-/** The verified folder for the pinned version, if one is complete. */
+/**
+ * The verified folder for the pinned version, if it is complete: its record names this archive, and every file the
+ * archive held is still there at its size. A file removed or cut short afterwards (an antivirus quarantining a
+ * library, a disk cleaner) makes it incomplete, and the next use downloads it again.
+ */
 function downloadedFolder(id: RuntimeId): string | undefined {
   const pin = pinOf(id);
   if (!pin) return;
   const folder = join(enginesDirectory(id), runtimeFolderName(pin));
   try {
-    const recorded = JSON.parse(readFileSync(join(folder, marker), 'utf8')) as { sha256?: string };
-    return recorded.sha256 === pin.sha256 ? folder : undefined;
+    const recorded = JSON.parse(readFileSync(join(folder, marker), 'utf8')) as {
+      sha256?: string;
+      files?: Array<[string, number]>;
+    };
+    if (recorded.sha256 !== pin.sha256 || !Array.isArray(recorded.files) || !recorded.files.length) return undefined;
+    for (const [path, size] of recorded.files)
+      if (statSync(join(folder, ...path.split('/')), { throwIfNoEntry: false })?.size !== size) return undefined;
+    return folder;
   } catch {
     return undefined;
   }
@@ -148,6 +166,19 @@ export class RuntimeUnavailable extends Error {
   }
 }
 
+/** A downloaded runtime that would not load; its record is gone, so the next use downloads it again. */
+export class RuntimeDamaged extends Error {
+  constructor(
+    readonly runtime: RuntimeId,
+    options?: { cause?: unknown },
+  ) {
+    super(
+      `${nameOf(runtime)} 运行库的文件不完整或无法加载（可能被安全软件隔离），已标记为重新下载，请再试一次。`,
+      options,
+    );
+  }
+}
+
 export class RuntimeMissing extends Error {
   constructor(readonly runtime: RuntimeId) {
     super(`${nameOf(runtime)} 运行库还没有下载。`);
@@ -158,8 +189,38 @@ export class RuntimeMissing extends Error {
 export function requireRuntime<T>(id: RuntimeId): T {
   const found = source(id);
   if (!found) throw new RuntimeMissing(id);
-  // The package's own folder, by absolute path: resolution never wanders into folders above it.
-  return options.load(id, found.folder) as T;
+  try {
+    // The package's own folder, by absolute path: resolution never wanders into folders above it.
+    return options.load(id, found.folder) as T;
+  } catch (error) {
+    if (found.kind !== 'downloaded') throw error;
+    // A copy that does not load is not trusted again: drop its record so the next ensureRuntime replaces it.
+    const pin = pinOf(id);
+    if (pin) rmSync(join(enginesDirectory(id), runtimeFolderName(pin), marker), { force: true });
+    throw new RuntimeDamaged(id, { cause: error });
+  }
+}
+
+/** Ensures and loads a runtime; a downloaded copy that will not load is downloaded once more before giving up. */
+export async function loadRuntime<T>(id: RuntimeId, ensure: EnsureOptions = {}): Promise<T> {
+  await ensureRuntime(id, ensure);
+  try {
+    return requireRuntime<T>(id);
+  } catch (error) {
+    if (!(error instanceof RuntimeDamaged)) throw error;
+    await ensureRuntime(id, { ...ensure, automatic: false });
+    return requireRuntime<T>(id);
+  }
+}
+
+/**
+ * Removes a downloaded runtime when the last component that needed it is uninstalled. One that is still loaded
+ * somewhere (Windows keeps DLLs locked) may stay in part; it is then no longer complete and is downloaded again
+ * on its next use. The app's own copy is never touched.
+ */
+export async function removeRuntime(id: RuntimeId) {
+  if (options.bundled(runtimeDefinition(id).entry) || inflight.has(id)) return;
+  await rm(enginesDirectory(id), { recursive: true, force: true, maxRetries: 3 }).catch(() => undefined);
 }
 
 function readStatus(id: RuntimeId): Status | undefined {
@@ -320,17 +381,28 @@ async function download(id: RuntimeId, pin: Pin, report: (progress: Progress) =>
         );
     }
     if (handle !== undefined) {
+      const token = randomUUID();
       try {
-        writeSync(handle, JSON.stringify({ pid: process.pid, thread: threadId }));
+        writeSync(handle, JSON.stringify({ pid: process.pid, thread: threadId, token }));
       } finally {
         closeSync(handle);
       }
+      // A holder that stalled past the quiet period may have lost the lock to another download: it then neither
+      // touches nor removes a lock that is no longer its own.
+      const own = () => {
+        try {
+          return (JSON.parse(readFileSync(lock, 'utf8')) as { token?: string }).token === token;
+        } catch {
+          return false;
+        }
+      };
       const touch = () => {
+        if (!own()) return;
         try {
           const now = new Date(options.now());
           utimesSync(lock, now, now);
         } catch {
-          /* A lock someone else broke is theirs now. */
+          /* Released meanwhile. */
         }
       };
       touch();
@@ -341,7 +413,7 @@ async function download(id: RuntimeId, pin: Pin, report: (progress: Progress) =>
         return;
       } finally {
         clearInterval(heartbeat);
-        rmSync(lock, { force: true });
+        if (own()) rmSync(lock, { force: true });
       }
     }
     // Another thread or process is downloading: follow its progress until it finishes, fails or goes quiet.
@@ -417,14 +489,32 @@ function downloadError(id: RuntimeId, error: unknown): RuntimeUnavailable {
     return plain(`${name} 运行库（约 ${size}）下载失败：无法写入运行库文件夹（${code}）。`);
   if ((error as Error)?.name === 'TimeoutError')
     return plain(`${name} 运行库（约 ${size}）下载超时，请检查网络后重试。`);
-  return plain(
-    `${name} 运行库（约 ${size}）下载失败：连不上 ${new URL(options.downloadRoot).host}，请检查网络后重试。`,
-  );
+  // fetch reports a refused, unresolved or dropped connection as a TypeError with the system error as its cause.
+  const network =
+    (error instanceof TypeError && /fetch failed|terminated|network|socket/i.test(error.message)) ||
+    (!!code &&
+      /^(?:E(?:CONNREFUSED|CONNRESET|CONNABORTED|NOTFOUND|AI_AGAIN|TIMEDOUT|HOSTUNREACH|NETUNREACH|PIPE)|UND_ERR_)/.test(
+        code,
+      ));
+  if (network)
+    return plain(
+      `${name} 运行库（约 ${size}）下载失败：连不上 ${new URL(options.downloadRoot).host}，请检查网络后重试。`,
+    );
+  const cause = `${code ? `${code} ` : ''}${error instanceof Error ? error.message : String(error)}`.slice(0, 160);
+  return plain(`${name} 运行库（约 ${size}）下载失败：${cause}`);
 }
 
 async function fetchAndInstall(id: RuntimeId, pin: Pin, directory: string, report: (progress: Progress) => void) {
   const part = join(directory, `.download-${randomUUID()}.part`);
   const staging = join(directory, `.staging-${randomUUID()}`);
+  // A download may take as long as a slow link needs; one that receives nothing for a while is given up.
+  const quiet = new AbortController();
+  let stall: NodeJS.Timeout | undefined;
+  const arm = () => {
+    clearTimeout(stall);
+    stall = setTimeout(() => quiet.abort(new DOMException('No data arrived', 'TimeoutError')), options.stallMs);
+    stall.unref();
+  };
   let lastWrite = 0;
   // A few times a second at most: listeners (a component installation) save what they hear.
   const update = (phase: Progress['phase'], receivedBytes?: number, totalBytes?: number, force = false) => {
@@ -441,17 +531,19 @@ async function fetchAndInstall(id: RuntimeId, pin: Pin, directory: string, repor
   try {
     // Written before anything waits, so whoever asked sees the download start at once.
     update('downloading', 0, pin.downloadBytes, true);
-    // Holding the lock, so any other partial download or staging folder is left over from one that was cut off.
-    for (const name of readdirSync(directory))
-      if (/^\.(?:download|staging)-/.test(name))
+    // Holding the lock, so a partial download or staging folder that has been quiet that long was cut off.
+    for (const name of readdirSync(directory)) {
+      if (!/^\.(?:download|staging)-/.test(name)) continue;
+      const changed = statSync(join(directory, name), { throwIfNoEntry: false })?.mtimeMs ?? 0;
+      if (options.now() - changed > options.staleLockMs)
         await rm(join(directory, name), { recursive: true, force: true, maxRetries: 2 });
+    }
+    arm();
     let response: Response;
     try {
-      response = await options.fetch(runtimeUrl(pin, options.downloadRoot), {
-        signal: AbortSignal.timeout(15 * 60_000),
-      });
+      response = await options.fetch(runtimeUrl(pin, options.downloadRoot), { signal: quiet.signal });
     } catch (error) {
-      throw downloadError(id, error);
+      throw downloadError(id, quiet.signal.aborted ? quiet.signal.reason : error);
     }
     if (!response.ok || !response.body)
       throw new RuntimeDownloadProblem(response.status === 404 ? 'missing' : 'status', response.status);
@@ -463,6 +555,7 @@ async function fetchAndInstall(id: RuntimeId, pin: Pin, directory: string, repor
     const counter = new Transform({
       transform(chunk: Buffer, _encoding, done) {
         received += chunk.length;
+        arm();
         if (received > limit) return done(new RuntimeDownloadProblem('too-large'));
         update('downloading', received, total);
         done(null, chunk);
@@ -471,8 +564,10 @@ async function fetchAndInstall(id: RuntimeId, pin: Pin, directory: string, repor
     try {
       await pipeline(Readable.fromWeb(response.body as never), counter, createWriteStream(part, { flags: 'wx' }));
     } catch (error) {
-      throw error instanceof RuntimeDownloadProblem ? error : downloadError(id, error);
+      if (error instanceof RuntimeDownloadProblem) throw error;
+      throw downloadError(id, quiet.signal.aborted ? quiet.signal.reason : error);
     }
+    clearTimeout(stall);
     update('verifying', received, total, true);
     let archive: Buffer;
     try {
@@ -496,12 +591,19 @@ async function fetchAndInstall(id: RuntimeId, pin: Pin, directory: string, repor
       }
       writeFileSync(
         join(staging, marker),
-        JSON.stringify({ id, version: pin.version, target: pin.target, sha256: pin.sha256 }),
+        JSON.stringify({
+          id,
+          version: pin.version,
+          target: pin.target,
+          sha256: pin.sha256,
+          files: entries.map((entry) => [entry.path, entry.bytes.length]),
+        }),
       );
       const folder = join(directory, runtimeFolderName(pin));
-      // A folder without a matching marker is a damaged copy: replace it.
-      if (existsSync(folder) && !downloadedFolder(id)) rmSync(folder, { recursive: true, force: true });
-      if (!existsSync(folder)) renameSync(staging, folder);
+      // A folder without a matching, complete record is a damaged copy: replace it.
+      if (existsSync(folder) && !downloadedFolder(id))
+        await rm(folder, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+      if (!existsSync(folder)) await renameWhenFree(staging, folder);
     } catch (error) {
       throw downloadError(id, error);
     }
@@ -509,11 +611,31 @@ async function fetchAndInstall(id: RuntimeId, pin: Pin, directory: string, repor
     report({ phase: 'installing', message: `${nameOf(id)} 运行库已就绪。` });
     removeOtherVersions(id, directory, runtimeFolderName(pin));
   } catch (error) {
+    // Another download that took over a lock this one held too long may have finished the job meanwhile.
+    if (downloadedFolder(id)) return;
     const plain = downloadError(id, error);
     writeStatus(id, { phase: 'failed', error: plain.message.slice(0, 300) });
     throw plain;
   } finally {
+    clearTimeout(stall);
     await Promise.all([rm(part, { force: true }), rm(staging, { recursive: true, force: true, maxRetries: 2 })]);
+  }
+}
+
+/**
+ * Windows antivirus software opens fresh DLLs to scan them and briefly blocks renaming their folder; a few seconds
+ * of retries ride that out. Other errors, and the same ones after that, are real.
+ */
+async function renameWhenFree(from: string, to: string) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      options.rename(from, to);
+      return;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code ?? '';
+      if (!['EPERM', 'EACCES', 'EBUSY'].includes(code) || attempt >= options.renameAttempts) throw error;
+      await delay(250);
+    }
   }
 }
 

@@ -56,8 +56,9 @@ shell environment, never in Git, command arguments or logs:
 - Optional `PUGPORT_R2_BUCKET`: defaults to `pugport-downloads`.
 
 Use `npm run release:win -- --upload` only with explicit publication authorization. The script refuses a version
-that is not newer than remote `windows/latest.yml`. It first publishes the runtime archives the new app downloads (one
-already there is only read back and checked against its pin), then uploads the versioned installer and blockmap, copies the
+that is not newer than remote `windows/latest.yml`. It first publishes the runtime archives the new app downloads (it
+asks the bucket whether each exists, uploads a missing one, and reads every one back through the public domain against
+its pin; see [optional runtimes](OPTIONAL-RUNTIMES.md#releases)), then uploads the versioned installer and blockmap, copies the
 installer to `windows/PugPort-Setup.exe`, and publishes `windows/latest.yml` last. The manifest and stable installer
 use `Cache-Control: no-cache`. Installed Windows copies read `https://download.pugport.com/windows`.
 

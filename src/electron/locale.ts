@@ -41,8 +41,7 @@ export function restoreMainLocale() {
 }
 
 /** What each window's page reads its language from on Windows (src/shared/system-languages.ts). */
-export const systemLanguageArguments = (host: Pick<Host, 'platform'> = process) =>
-  systemLanguagesArgument(() => [app.getSystemLocale?.() ?? '', ...(app.getPreferredSystemLanguages?.() ?? [])], host);
+export const systemLanguageArguments = (host: Pick<Host, 'platform'> = process) => systemLanguagesArgument(app, host);
 
 /** Bumps whenever the language changes, so the tray can rebuild its menu. */
 export const localeVersion = () => version;
