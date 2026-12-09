@@ -24,6 +24,8 @@ const errors: Record<string, string> = {
   NO_ACCOUNT_DATA_HERE: '这台电脑还没有和这个账号同步，没有可清除的账号数据。',
   CLEAR_CONFIRMATION_REQUIRED: '清除前需要确认。',
   UNUPLOADED_CHANGES: '刚才又有改动没上传。请再点一次「退出并清除」，看看现在会丢失多少。',
+  SYNC_PAUSED_CHANGES:
+    '同步暂停期间，这台电脑上的对话又有改动，还没上传。为了不丢掉它们，没有退出登录，也没有删除任何东西。等同步恢复、这些改动上传后，再退出并清除；也可以只退出登录，不清除。',
   CLOUD_NOT_CONFIRMED: '刚才没能确认云端有这台电脑的数据。请再点一次「退出并清除」，看看会丢失什么。',
   CLEAR_SUPERSEDED: '之后又同步过账号，剩下的项目可能已属于那个账号，不会再删除。',
   CLEAR_RUNNING: '清除正在进行。等它结束后，再选择是否保留剩下的。',
