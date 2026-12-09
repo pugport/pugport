@@ -7,7 +7,7 @@ import {
 import type { AppState } from '../shared/types.ts';
 import { REPORT_PROBLEM_READY_CHANNEL } from './channels.ts';
 import { contextBridge, ipcRenderer } from 'electron';
-import { DIRECTORY_PICK_CHANNEL, FILES_PICK_CHANNEL } from './directory-picker.ts';
+import { DIRECTORY_PICK_CHANNEL, FILES_PICK_CHANNEL, GCLOUD_PICK_CHANNEL } from './directory-picker.ts';
 import { bindQuickChat } from './quick-chat-page.ts';
 import type { QuickChatSettings, QuickChatStatus, QuickChatConversation } from '../shared/quick-chat.ts';
 import type { AppUpdateCheckResult, MacUpdateStatus } from '../shared/app-update.ts';
@@ -141,6 +141,12 @@ if (process.isMainFrame && origin && location.origin === origin) {
       },
       pickDirectory: (): Promise<string | null> => ipcRenderer.invoke(DIRECTORY_PICK_CHANNEL),
       pickFiles: (): Promise<string[]> => ipcRenderer.invoke(FILES_PICK_CHANNEL),
+      pickGcloud: (field: 'program' | 'config'): Promise<boolean> =>
+        ipcRenderer.invoke(GCLOUD_PICK_CHANNEL, field).catch((error: unknown) => {
+          if (error instanceof Error)
+            error.message = error.message.replace(/^Error invoking remote method '[^']+': (?:Error: )?/, '');
+          throw error;
+        }),
       changePermission: (change: PermissionChange): Promise<boolean> =>
         ipcRenderer.invoke(PERMISSION_CHANGE_CHANNEL, change).catch((error: unknown) => {
           if (error instanceof Error)

@@ -1,7 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
 import { Loader2, Send } from 'lucide-react';
 import {
+  gcpConsoleLinks,
+  idleCountdown,
   remoteServerExpiry,
+  type LimaMachine,
+  type LimaView,
+  type RemoteServerBudget,
+  type RemoteServerCloud,
   type RemoteServer,
   type RemoteServerExpiry,
   type RemoteServerLive,
@@ -114,12 +120,203 @@ function LiveReadings({ live, metricsOnly = false }: { live?: RemoteServerLive; 
           })}
         </div>
       )}
-      {live?.status && (
-        <p className="remote-server-status" translate="no" title={live.status}>
-          {live.status}
-        </p>
-      )}
+      {live?.status &&
+        (live.status.includes('\n') ? (
+          <div className="remote-server-status lines" translate="no">
+            {live.status.split('\n').map((line, index) => (
+              <span key={index} title={line}>
+                {line}
+              </span>
+            ))}
+          </div>
+        ) : (
+          <p className="remote-server-status" translate="no" title={live.status}>
+            {live.status}
+          </p>
+        ))}
     </div>
+  );
+}
+
+/** Compute Engine's status words; anything else is shown as gcloud wrote it. */
+const gcpStates: Record<string, { label: string; tone: string }> = {
+  RUNNING: { label: '运行中', tone: 'running' },
+  TERMINATED: { label: '已关机', tone: 'off' },
+  STOPPED: { label: '已关机', tone: 'off' },
+  STOPPING: { label: '正在关机…', tone: 'changing' },
+  SUSPENDED: { label: '已挂起', tone: 'off' },
+  SUSPENDING: { label: '正在挂起…', tone: 'changing' },
+  PROVISIONING: { label: '正在开机…', tone: 'changing' },
+  STAGING: { label: '正在开机…', tone: 'changing' },
+  REPAIRING: { label: '正在修复…', tone: 'changing' },
+};
+
+/** The VM's power state from gcloud, its machine type and current address; a stopped VM is neutral, not an error. */
+function CloudPower({ cloud }: { cloud?: RemoteServerCloud }) {
+  if (!cloud?.status)
+    return (
+      <p className="remote-server-power" role="status">
+        <span className="plan-badge">{cloud?.reason ? '状态未知' : '正在读取状态…'}</span>
+      </p>
+    );
+  const state = gcpStates[cloud.status];
+  const detail = [cloud.machineType, cloud.ip].filter(Boolean).join(' · ');
+  return (
+    <p className="remote-server-power" role="status">
+      <span
+        className={`plan-badge remote-server-expiry instabox-state ${state?.tone ?? ''}`}
+        translate={state ? undefined : 'no'}
+        title={cloud.status}
+      >
+        {state?.label ?? cloud.status}
+      </span>
+      {(cloud.status === 'TERMINATED' || cloud.status === 'STOPPED') && <span>CPU/内存已停止计费</span>}
+      {detail && <span translate="no">{detail}</span>}
+    </p>
+  );
+}
+
+/** The `idle_min` status line as a countdown to the VM powering itself off. */
+function IdleCountdown({ status }: { status?: string }) {
+  const idle = idleCountdown(status);
+  if (!idle) return null;
+  const left = Math.max(0, idle.limit - idle.idle);
+  return (
+    <p className={`remote-server-countdown ${left <= 5 ? 'soon' : ''}`}>
+      <strong>{withNames('约 {0} 分钟后自动关机', [String(left)])}</strong>
+      <span>{withNames('已空闲 {0} / {1} 分钟', [String(idle.idle), String(idle.limit)])}</span>
+    </p>
+  );
+}
+
+const amount = (value: number, currency?: string) =>
+  `${value.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}${currency ? ` ${currency}` : ''}`;
+
+/** Gross spend from the newest budget notification against the budget, with the budget's alert levels. */
+function CloudBudget({ budget }: { budget?: RemoteServerBudget }) {
+  if (!budget) return null;
+  const spend = budget.spend;
+  const listed = budget.budgets?.find((item) => spend?.name && item.name === spend.name) ?? budget.budgets?.[0];
+  const total = spend?.budget || listed?.amount;
+  const currency = spend?.currency ?? listed?.currency;
+  const percent = spend && total ? Math.max(0, (spend.cost / total) * 100) : undefined;
+  return (
+    <div className="remote-server-budget">
+      <div className="device-resource-label quota-window-heading">
+        <span>赠金预算</span>
+        <strong>{percent === undefined ? '—' : `${percent < 10 ? percent.toFixed(1) : Math.round(percent)}%`}</strong>
+      </div>
+      <div
+        className={`device-resource-bar ${percent !== undefined && percent >= 90 ? 'danger' : ''}`}
+        role={percent === undefined ? undefined : 'progressbar'}
+        aria-label="赠金预算"
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={percent === undefined ? undefined : Math.min(100, percent)}
+      >
+        <i style={{ width: `${Math.min(100, percent ?? 0)}%` }} />
+      </div>
+      {spend ? (
+        <small translate="no">
+          {withNames('已花（毛额）{0} / {1}', [
+            amount(spend.cost, spend.currency),
+            total ? amount(total, currency) : '—',
+          ])}
+        </small>
+      ) : (
+        <small>
+          {budget.noSpend
+            ? withNames('还没收到预算通知 · 预算 {0}', [listed?.amount ? amount(listed.amount, currency) : '—'])
+            : listed?.amount
+              ? withNames('预算 {0}', [amount(listed.amount, currency)])
+              : '—'}
+        </small>
+      )}
+      {!!listed?.thresholds.length && (
+        <small>{withNames('告警档位 {0}', [listed.thresholds.map((value) => `${value}%`).join(' · ')])}</small>
+      )}
+      {spend && <small>{withNames('通知时间 {0}', [dateLabel(spend.at)])}</small>}
+      {budget.readAt && <small>{withNames('读取于 {0}', [dateLabel(budget.readAt)])}</small>}
+      {budget.reason && <small className="remote-server-reason">{budget.reason}</small>}
+    </div>
+  );
+}
+
+function CloudLinks({ server }: { server: RemoteServer & { gcp: NonNullable<RemoteServer['gcp']> } }) {
+  const links = gcpConsoleLinks(server.gcp);
+  return (
+    <p className="remote-server-links">
+      <a href={links.instance} target="_blank" rel="noreferrer">
+        实例页
+      </a>
+      {links.credits && (
+        <a href={links.credits} target="_blank" rel="noreferrer">
+          赠金
+        </a>
+      )}
+      {links.reports && (
+        <a href={links.reports} target="_blank" rel="noreferrer">
+          费用报表
+        </a>
+      )}
+    </p>
+  );
+}
+
+const limaStates: Record<string, { label: string; tone: string }> = {
+  Running: { label: '运行中', tone: 'running' },
+  Stopped: { label: '已停止', tone: '' },
+  Broken: { label: '异常', tone: 'broken' },
+};
+
+/** A Lima VM on this Mac, read with `limactl list`. */
+function LimaCard({ machine, lima }: { machine: LimaMachine; lima: LimaView }) {
+  const state = limaStates[machine.status];
+  const spec = [
+    machine.cpus !== undefined ? `${machine.cpus} CPU` : '',
+    machine.memory !== undefined ? withNames('内存 {0}', [deviceBytes(machine.memory)]) : '',
+    machine.disk !== undefined ? withNames('磁盘 {0}', [deviceBytes(machine.disk)]) : '',
+  ]
+    .filter(Boolean)
+    .join(' · ');
+  return (
+    <article className="quota-card compact-quota-card remote-server-card unknown">
+      <div className="quota-heading">
+        <h3 translate="no" title={machine.name}>
+          {machine.name}
+        </h3>
+        <span className="plan-badge" translate="no">
+          Lima
+        </span>
+        <span
+          className={`plan-badge remote-server-expiry instabox-state ${state?.tone ?? ''}`}
+          translate={state ? undefined : 'no'}
+        >
+          {state?.label ?? machine.status}
+        </span>
+      </div>
+      <div className="quota-body">
+        {spec && (
+          <p className="remote-server-spec" translate="no">
+            {spec}
+          </p>
+        )}
+        {machine.arch && (
+          <p className="quota-note" translate="no">
+            {machine.arch}
+          </p>
+        )}
+        <p className="remote-server-note">这台 Mac 上的虚拟机</p>
+        {lima.error && <p className="remote-server-reason">{lima.error}</p>}
+      </div>
+      <footer className="quota-footer">
+        <div className="quota-footer-line">
+          <time dateTime={lima.checkedAt} translate="no">
+            {dateLabel(lima.checkedAt)}
+          </time>
+        </div>
+      </footer>
+    </article>
   );
 }
 
@@ -137,6 +334,21 @@ function AccessUpgrade({ upgrade }: { upgrade: NonNullable<DeviceView['accessUpg
 }
 
 function LiveState({ server }: { server: RemoteServerView }) {
+  if (server.gcp) {
+    const cloud = server.cloud;
+    if (!cloud) return <span className="device-status">正在检查…</span>;
+    // When gcloud last answered: the state above stays from then if a later read failed.
+    return (
+      <span className="remote-server-state" title={cloud.reason}>
+        <span className="device-status">云端状态</span>
+        {cloud.readAt && (
+          <time dateTime={cloud.readAt} translate="no">
+            {dateLabel(cloud.readAt)}
+          </time>
+        )}
+      </span>
+    );
+  }
   if (server.missingSsh) return null;
   const live = server.live;
   if (!server.ssh) return null;
@@ -339,6 +551,10 @@ export function RemoteServerCard({
   }
   const expiry = remoteServerExpiry(server.expiresOn, now);
   const place = [server.provider, server.region].filter(Boolean).join(' · ');
+  const gcp = server.gcp;
+  const running = server.cloud?.status === 'RUNNING';
+  // Readings are fresh only while gcloud keeps saying it runs; after a failed read they are the last ones, dated.
+  const stale = !running || !!server.cloud?.reason;
   return (
     <article
       className={`quota-card compact-quota-card remote-server-card ${expiry.state}`}
@@ -353,7 +569,23 @@ export function RemoteServerCard({
         <span className={`plan-badge remote-server-expiry ${expiry.state}`}>{remoteServerExpiryLabel(expiry)}</span>
       </div>
       <div className="quota-body">
+        {gcp && <CloudPower cloud={server.cloud} />}
+        {gcp && device && (
+          <div className="remote-server-connection">
+            <p className="remote-server-reason">只做监控：这台云主机不作为节点使用，PugPort 不会连它。请断开节点。</p>
+            <button
+              type="button"
+              className="button secondary tiny"
+              disabled={disconnecting}
+              onClick={() => onDisconnect?.({ ...server, ssh: server.ssh! })}
+            >
+              断开
+            </button>
+          </div>
+        )}
         {server.ssh &&
+          // A Google Cloud VM is only watched: connecting would start it and keep it on.
+          !gcp &&
           onConnect &&
           (device ? (
             <div className="remote-server-connection">
@@ -421,12 +653,23 @@ export function RemoteServerCard({
             {server.purpose}
           </p>
         )}
-        {server.ssh ? (
+        {gcp && stale && server.live?.lastSeenAt && (
+          <p className="remote-server-note">{withNames('上次读数 {0}', [dateLabel(server.live.lastSeenAt)])}</p>
+        )}
+        {gcp && stale ? (
+          server.live && <LiveReadings live={{ ...server.live, online: false }} />
+        ) : server.ssh ? (
           <LiveReadings live={server.live} />
         ) : (
           <p className="remote-server-reason">没有 SSH 别名，不读实时状态</p>
         )}
-        {server.missingSsh && (
+        {gcp && !stale && server.live?.online && <IdleCountdown status={server.live.status} />}
+        {server.missingSsh && gcp && (
+          <p className="remote-server-reason">
+            {withNames('这台电脑没有 SSH 别名 {0}，只显示云端状态。', [server.missingSsh])}
+          </p>
+        )}
+        {server.missingSsh && !gcp && (
           <p className="remote-server-reason">
             {withNames(
               '这台电脑没有 SSH 别名 {0}，这台服务器也还没开通账号直连。在一台能 SSH 登录它的电脑上打开 PugPort，接入后会自动开通。',
@@ -436,9 +679,11 @@ export function RemoteServerCard({
         )}
         {device?.accessUpgrade && <AccessUpgrade upgrade={device.accessUpgrade} />}
         {device && <DeviceQuotaChips device={device} />}
-        {server.live && !server.live.online && server.live.reason && (
+        {server.live && !server.live.online && server.live.reason && (!gcp || !stale) && (
           <p className="remote-server-reason">{server.live.reason}</p>
         )}
+        {gcp && server.cloud?.reason && <p className="remote-server-reason">{server.cloud.reason}</p>}
+        {gcp && <CloudBudget budget={server.cloud?.budget} />}
         {server.credit && (
           <p className="remote-server-credit" translate="no">
             {withNames('剩余赠金 {0}', [server.credit])}
@@ -449,8 +694,9 @@ export function RemoteServerCard({
             {server.note}
           </p>
         )}
+        {gcp && <CloudLinks server={{ ...server, gcp }} />}
       </div>
-      {(expiry.state !== 'unknown' || server.ssh) && (
+      {(expiry.state !== 'unknown' || server.ssh || gcp) && (
         <footer className="quota-footer">
           <div className="quota-footer-line">
             {expiry.state !== 'unknown' && (
@@ -524,7 +770,8 @@ export function RemoteServerCards({
       !view.error &&
       !view.instabox?.machines.length &&
       !view.instabox?.error &&
-      !view.instabox?.sshManaged)
+      !view.instabox?.sshManaged &&
+      !view.lima?.machines.length)
   )
     return null;
   const servers = view.servers
@@ -588,6 +835,9 @@ export function RemoteServerCards({
               disconnecting={disconnecting}
             />
           )),
+          ...(view.lima?.machines ?? []).map((machine) => (
+            <LimaCard key={`lima-${machine.name}`} machine={machine} lima={view.lima!} />
+          )),
         ]}
       </EvenCards>
     </section>
@@ -595,8 +845,9 @@ export function RemoteServerCards({
 }
 
 /**
- * The last readings at once, then a refresh; every minute while the window is visible after that. The backend
- * checks each box at most every few minutes, so most refreshes just return what it already has.
+ * The last readings at once, then a refresh; every minute while the window is visible after that, and every 30
+ * seconds while a Google Cloud VM is listed (its power state is one light gcloud call). The backend checks each
+ * box over SSH at most every few minutes, so most refreshes just return what it already has.
  */
 export function RemoteServers({
   api,
@@ -659,6 +910,7 @@ export function RemoteServers({
   const reloadServers = useRef<() => Promise<void>>(async () => {});
   const generation = useRef(0);
   const acting = useRef(false);
+  const cloudListed = useRef(false);
   const [busy, setBusy] = useState<string>();
   const act = async (machine: InstaboxMachineView, action: 'pause' | 'resume') => {
     if (acting.current || machine.pendingAction || machine.stale) return;
@@ -717,7 +969,10 @@ export function RemoteServers({
             undefined,
             'GET',
           );
-          if (live && version === generation.current && Array.isArray(value?.servers)) setView(value);
+          if (live && version === generation.current && Array.isArray(value?.servers)) {
+            setView(value);
+            cloudListed.current = value.servers.some((server) => server.gcp);
+          }
         } catch {
           /* Keep the last reading until a request succeeds. */
         } finally {
@@ -736,9 +991,13 @@ export function RemoteServers({
     const timer = setInterval(() => {
       if (document.visibilityState === 'visible') void load(true);
     }, 60_000);
+    const cloudTimer = setInterval(() => {
+      if (cloudListed.current && document.visibilityState === 'visible') void load(true);
+    }, 30_000);
     return () => {
       live = false;
       clearInterval(timer);
+      clearInterval(cloudTimer);
     };
   }, []);
   useEffect(() => {
@@ -855,10 +1114,14 @@ export function RemoteServers({
             if (answer) void remove(server, purge);
           }}
         >
-          <label>
-            <input type="checkbox" checked={purge} onChange={(event) => setPurge(event.currentTarget.checked)} />{' '}
-            同时删除服务器上的 PugPort
-          </label>
+          {disconnect.gcp ? (
+            <p>只在这台电脑上断开，不会连这台 Google Cloud 云主机；节点留在上面。</p>
+          ) : (
+            <label>
+              <input type="checkbox" checked={purge} onChange={(event) => setPurge(event.currentTarget.checked)} />{' '}
+              同时删除服务器上的 PugPort
+            </label>
+          )}
         </ConfirmDialog>
       )}
     </>

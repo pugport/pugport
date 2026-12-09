@@ -170,7 +170,8 @@ import { MaintainerAudit } from './maintainer/audit.ts';
 import { FullSuiteRunner } from './maintainer/suite-runner.ts';
 import { maintainerRoutes } from './maintainer/routes.ts';
 import { deviceRoutes } from './devices/routes.ts';
-import { RemoteServerMonitor, remoteServerRoutes } from './remote-servers.ts';
+import { monitorOnlyAliases, RemoteServerMonitor, remoteServerRoutes } from './remote-servers.ts';
+import { cloudTools, pickedGcloudLocation } from './cloud-monitor.ts';
 import { InstaboxMonitor } from './instabox.ts';
 import { InstaboxSsh } from './instabox-ssh.ts';
 import { ServerEnrollments, serverEnrollmentRoutes } from './server-enrollments.ts';
@@ -686,6 +687,7 @@ const devices: Devices | undefined =
         isSelf: (device) => localDeviceAccess.isSelf(device),
         sshAvailable: (alias) => localDeviceAccess.sshAvailable(alias),
         beforeSsh: (alias) => instaboxSsh.assertReachable(alias),
+        monitorOnly: monitorOnlyAliases(join(dataDir, 'remote-servers.json')),
         managedKeys: new ManagedKeyFiles(join(secretsDirectory(), 'server-access')),
         ownSsh: ownSsh(),
         reservedNames: () => [
@@ -762,14 +764,23 @@ if (maintainerDesk) maintainerRoutes(app, maintainerDesk, refuseExecutors);
 // Rented cloud machines and when their trial or credit ends, as the owner lists them by hand; read over SSH.
 remoteServerRoutes(
   app,
-  new RemoteServerMonitor(join(dataDir, 'remote-servers.json'), undefined, undefined, instaboxMonitor, instaboxSsh, {
-    isSelfServer: (alias) => devices?.isSelfServer(alias) ?? false,
-    sshAvailable: (alias) => localDeviceAccess.sshAvailable(alias),
-    accountRoute: (alias) => devices?.serverReach(alias).account ?? false,
-    nodeReading: (alias, services) => devices!.serverReading(alias, services),
-    onStatus: (server, status) => account.reportServerStatus(server.name, status),
-  }),
+  new RemoteServerMonitor(
+    join(dataDir, 'remote-servers.json'),
+    undefined,
+    undefined,
+    instaboxMonitor,
+    instaboxSsh,
+    {
+      isSelfServer: (alias) => devices?.isSelfServer(alias) ?? false,
+      sshAvailable: (alias) => localDeviceAccess.sshAvailable(alias),
+      accountRoute: (alias) => devices?.serverReach(alias).account ?? false,
+      nodeReading: (alias, services) => devices!.serverReading(alias, services),
+      onStatus: (server, status) => account.reportServerStatus(server.name, status),
+    },
+    cloudTools(() => controller.settings.gcloud),
+  ),
   callerKind,
+  { get: () => controller.settings.gcloud, save: (gcloud) => controller.updateSettings({ gcloud }) },
 );
 const serverEnrollments = new ServerEnrollments(
   join(dataDir, 'remote-servers.json'),
@@ -2623,6 +2634,21 @@ process.on('message', async (message) => {
       process.send?.({
         type: 'permission-change-result',
         requestId: permission.requestId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+    return;
+  }
+  // A gcloud location the owner picked in the desktop app's own file dialog; only the parent process sends this.
+  const pick = message as { type?: string; requestId?: number; field?: unknown; path?: unknown };
+  if (pick?.type === 'gcloud-location' && Number.isSafeInteger(pick.requestId)) {
+    try {
+      controller.updateSettings({ gcloud: pickedGcloudLocation(controller.settings.gcloud, pick.field, pick.path) });
+      process.send?.({ type: 'gcloud-location-result', requestId: pick.requestId, ok: true });
+    } catch (error) {
+      process.send?.({
+        type: 'gcloud-location-result',
+        requestId: pick.requestId,
         error: error instanceof Error ? error.message : String(error),
       });
     }

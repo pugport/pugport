@@ -69,6 +69,45 @@ List your rented Linux servers in `<dataDir>/remote-servers.json`. Only `name` i
 
 Servers appear under **Remote servers** on **Usage & connections** → **Usage**, sorted by soonest expiry (`expiresOn` within 14 days is highlighted). While the page is open, PugPort polls each server with an `ssh` alias at most once every **3 minutes** using batch-mode SSH key login to read CPU, memory, root disk usage, `services` and `statusCommand` without installing anything on the server.
 
+### Google Cloud VMs: power state, budget and Lima
+
+A Compute Engine VM without a fixed address, which powers itself off when idle, is watched without waking it. Add a `gcp` block to its entry (and, for a multi-line `statusCommand`, `statusLines`, 1–20, default 1):
+
+```json
+{
+  "name": "test-vm",
+  "provider": "Google Cloud",
+  "expiresOn": "2027-03-09",
+  "ssh": "test-vm",
+  "statusCommand": "my-status",
+  "statusLines": 12,
+  "gcp": {
+    "project": "example-project-123",
+    "zone": "us-east1-b",
+    "instance": "test-vm",
+    "billingAccount": "ABCDEF-012345-6789AB",
+    "budgetLogService": "budget-guard"
+  }
+}
+```
+
+- **Power state.** While the page is open, PugPort runs `gcloud compute instances describe` about every 30 seconds and shows RUNNING, STOPPING, TERMINATED (shown as off, with CPU and memory no longer billed) and so on, with the machine type, the current external address and when gcloud last answered. If a read fails, the last answer stays.
+- **Readings only while it runs.** CPU, memory, disk, `services` and the status lines are read over SSH at most every 3 minutes, and only right after gcloud said RUNNING with an address. PugPort then connects to that address with `-o ProxyCommand=none -o HostName=<address>`, no shared or kept connection, and `StrictHostKeyChecking=yes`: the alias still gives the user, key and `HostKeyAlias`, so a `ProxyCommand` that starts the VM never runs, and the host key is checked under `HostKeyAlias`. A stopped VM is never contacted. A status line `idle_min : <idle> / <limit>` is shown as a countdown to the automatic shutdown.
+- **Budget.** With `billingAccount`, `gcloud billing budgets list` gives the budget amount and alert levels. Google Cloud has no direct spend query without a billing export, so with `budgetLogService` (a Cloud Run service in the same project that logs each budget notification as `Budget alert received: name=… cost=12.34 CAD budget=405.00 CAD …`) the newest such line is read with `gcloud logging read` every 10 minutes and shown as gross spend against the budget.
+- **Links.** The card opens the instance page and, with `billingAccount`, the credits and cost report pages in your browser.
+- **Never connected.** Such a VM gets no **Connect** button and is skipped by automatic connection: a node and its tunnel would keep it running. If it was connected before it got its `gcp` block, PugPort opens no tunnel to it any more (also not for tasks or **Check again**) and the card says so. **Disconnect** then forgets the pairing on this computer only, without contacting the VM, so the node stays installed there until you run `pugport node uninstall` on it.
+
+Everything is read-only: PugPort never starts, stops, resizes, creates or deletes anything. It uses the gcloud that is already signed in on this computer. Because `remote-servers.json` syncs with your account, the list only names the VM; which program runs as gcloud is set on each computer in **Settings** → **Devices** → **Google Cloud VMs**. These settings stay on that computer, are not synced, and only the desktop window can change them.
+
+- **gcloud location:** **Find automatically** uses the first gcloud found in the usual places: `PATH`, `~/google-cloud-sdk`, Homebrew, and a `google-cloud-sdk` next to the chosen config folder. The list also shows each gcloud found there. **Choose another location…** opens the system file dialog.
+- **Config folder** (`CLOUDSDK_CONFIG`): gcloud's default, a folder found in the usual places, or **Choose folder…** in the system file dialog.
+
+No path is ever typed in or sent by the page. On Windows, gcloud is a `.cmd` wrapper that PugPort does not run, so there only a directly runnable program picked in the file dialog is used.
+
+`gcp` and `statusLines` stay on the computer where you add them. For an entry with `gcp`, its `ssh`, `services` and `statusCommand` stay there too. Account sync never uploads them, so older PugPort versions on your other computers never see them. Those computers get the entry's name and notes only, and never SSH to it or connect it. A pull that rewrites `remote-servers.json` keeps them. To watch the VM from another computer, add the whole entry there.
+
+On a Mac with [Lima](https://lima-vm.io) installed, the section also lists this Mac's Lima VMs (`limactl list --json`: name, state, CPUs, memory, disk). Without `limactl`, and on Windows and Linux, there is no Lima card.
+
 ### What the Connect flow installs
 
 When run as root or with passwordless sudo, Connect also installs `build-essential` and `python3` with `apt-get` and enables user linger.

@@ -338,17 +338,19 @@ test('live cards show CPU, memory and disk like device cards; offline keeps the 
 
 test('remote servers load the last readings, then refresh every minute while visible, keeping them on failure', async () => {
   let tick!: () => void;
+  let cloudTick!: () => void;
   const document = { visibilityState: 'visible' };
   const h = uiHarness(await uiBundle('src/ui/RemoteServers.tsx'), {
     document,
     setInterval: (fn: () => void, ms: number) => {
-      assert.ok(ms === 60_000 || ms === 3000);
+      assert.ok(ms === 60_000 || ms === 30_000 || ms === 3000);
       if (ms === 60_000) tick = fn;
+      if (ms === 30_000) cloudTick = fn;
       return ms;
     },
   });
   const calls: string[] = [];
-  const view = { servers, file: 'remote-servers.json' };
+  let view: RemoteServersView = { servers, file: 'remote-servers.json' };
   let fail = false;
   const props = {
     now: lateEvening,
@@ -368,6 +370,10 @@ test('remote servers load the last readings, then refresh every minute while vis
   await nextTurn();
   assert.deepEqual(calls, ['GET /api/remote-servers', 'GET /api/remote-servers?refresh=1']);
   assert.deepEqual(JSON.parse(JSON.stringify(shown()!.props.view)), view);
+  // The 30-second refresh is only for a listed Google Cloud VM's power state.
+  cloudTick();
+  await nextTurn();
+  assert.equal(calls.length, 2);
   document.visibilityState = 'hidden';
   tick();
   assert.equal(calls.length, 2);
@@ -377,5 +383,18 @@ test('remote servers load the last readings, then refresh every minute while vis
   await nextTurn();
   assert.equal(calls.length, 3);
   assert.deepEqual(JSON.parse(JSON.stringify(shown()!.props.view)), view);
+  fail = false;
+  view = {
+    servers: [{ name: 'test-vm', gcp: { project: 'example-project-123', zone: 'us-east1-b', instance: 'test-vm' } }],
+    file: 'remote-servers.json',
+  };
+  tick();
+  await nextTurn();
+  cloudTick();
+  await nextTurn();
+  assert.equal(calls.length, 5);
+  document.visibilityState = 'hidden';
+  cloudTick();
+  assert.equal(calls.length, 5);
   h.unmount();
 });

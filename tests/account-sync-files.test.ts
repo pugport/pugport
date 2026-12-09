@@ -18,6 +18,8 @@ import { fakeHost } from './helpers/fake-host.ts';
 import { Devices } from '../src/server/devices/service.ts';
 import type { StoredDevice } from '../src/server/devices/store.ts';
 import { appDatabase } from './helpers/app-database.ts';
+import { filterSyncValue } from '../src/shared/account-sync.ts';
+import type { RemoteServer } from '../src/shared/remote-servers.ts';
 
 const config = { url: 'https://synthetic.invalid', publishableKey: 'sb_publishable_synthetic' };
 const paired = (name: string): StoredDevice => ({
@@ -33,7 +35,7 @@ function computer(
   t: TestContext,
   remote: MemorySyncRemote,
   entries: StoredDevice[] = [],
-  servers: { name: string; ssh?: string }[] = [],
+  servers: RemoteServer[] = [],
 ) {
   const dir = mkdtempSync(join(tmpdir(), 'sync-files-test-'));
   const file = join(dir, 'devices.json');
@@ -694,4 +696,89 @@ test('an account access key syncs beside the token: the next computer gets it, n
   await cycle(a, b);
   assert.equal(remote.secrets.has(JSON.stringify(['server-node', server.id])), false);
   assert.deepEqual(b.devices.store.current().devices, []);
+});
+
+test('a watched VM keeps gcp, statusLines and how it is reached on this computer; other entries sync as before', async (t) => {
+  const remote = new MemorySyncRemote();
+  // Synthetic ids only.
+  const gcp = { project: 'example-project-123', zone: 'us-east1-b', instance: 'test-vm' };
+  const reach = { ssh: 'vm', statusCommand: 'my-status' };
+  const box = { name: 'box', ssh: 'box', services: ['nginx'], statusCommand: 'uptime', statusLines: 2, credit: '$5' };
+  const a = computer(t, remote, [], [{ name: 'vm', credit: 'CA$100', ...reach, gcp, statusLines: 12 }, box]);
+  const b = computer(t, remote);
+  await enable(a);
+  await enable(b);
+  await cycle(a, b);
+  // PugPort 0.1.5 accepts exactly these fields in a synced server; any other one stops its whole pull.
+  const accepted = new Set(['name', 'enrollmentDisabled', 'provider', 'region', 'spec', 'purpose', 'expiresOn']);
+  for (const field of ['credit', 'note', 'ssh', 'services', 'statusCommand']) accepted.add(field);
+  const uploaded = () => [...remote.records.values()].filter((record) => record.kind === 'remote-server');
+  assert.equal(uploaded().length, 2);
+  for (const record of uploaded())
+    assert.deepEqual(
+      Object.keys(record.body.value).filter((field) => !accepted.has(field)),
+      [],
+    );
+  const body = (name: string) => uploaded().find((record) => record.body.value.name === name)!.body.value;
+  // The VM goes up as a name and notes only: no other computer can reach it, so none can wake it.
+  assert.deepEqual(body('vm'), { name: 'vm', credit: 'CA$100' });
+  // An ordinary server syncs as before (statusLines aside).
+  assert.deepEqual(body('box'), {
+    name: 'box',
+    ssh: 'box',
+    services: ['nginx'],
+    statusCommand: 'uptime',
+    credit: '$5',
+  });
+  const listed = (peer: ReturnType<typeof computer>) =>
+    JSON.parse(readFileSync(peer.serversFile, 'utf8')).servers.sort((x: RemoteServer, y: RemoteServer) =>
+      x.name.localeCompare(y.name),
+    );
+  assert.deepEqual(listed(b), [
+    { name: 'box', ssh: 'box', services: ['nginx'], statusCommand: 'uptime', credit: '$5' },
+    { name: 'vm', credit: 'CA$100' },
+  ]);
+
+  // Another computer changes a shared field, and even tries to give the VM an alias: the pull rewrites this
+  // computer's list, keeps its own fields and its own way in, and the other computer's alias never lands here.
+  writeFileSync(
+    b.serversFile,
+    JSON.stringify({
+      servers: [
+        { name: 'vm', credit: 'CA$80', ssh: 'other-alias', services: ['other'] },
+        { name: 'box', ssh: 'box', services: ['nginx'], statusCommand: 'uptime', credit: '$4' },
+      ],
+    }),
+  );
+  await cycle(b, a);
+  assert.deepEqual(listed(a), [
+    { ...box, credit: '$4' },
+    { name: 'vm', credit: 'CA$80', ...reach, gcp, statusLines: 12 },
+  ]);
+  // Its upload went back to a name-only entry once this computer sent the VM again.
+  await cycle(a, b);
+  assert.deepEqual(body('vm'), { name: 'vm', credit: 'CA$80' });
+
+  // Changing only this computer's own fields uploads nothing and changes nothing elsewhere.
+  const newest = () => Math.max(...uploaded().map((record) => record.seq));
+  const before = newest();
+  writeFileSync(
+    a.serversFile,
+    JSON.stringify({
+      servers: [
+        { name: 'vm', credit: 'CA$80', ssh: 'vm-2', gcp: { ...gcp, instance: 'other-vm' }, statusLines: 3 },
+        { ...box, credit: '$4', statusLines: 5 },
+      ],
+    }),
+  );
+  await cycle(a, b);
+  assert.equal(newest(), before);
+  assert.deepEqual(listed(b)[1], { name: 'vm', credit: 'CA$80' });
+  assert.equal(listed(a)[1].gcp.instance, 'other-vm');
+  assert.equal(listed(a)[1].ssh, 'vm-2');
+
+  // A record that still carries them (from a client without this rule) never brings them in, either way.
+  const way = { ...reach, services: ['docker'] };
+  assert.deepEqual(filterSyncValue('remote-server', { name: 'vm', gcp, statusLines: 2, ...way }), { name: 'vm' });
+  assert.deepEqual(filterSyncValue('remote-server', { name: 'box', statusLines: 2, ...way }), { name: 'box', ...way });
 });

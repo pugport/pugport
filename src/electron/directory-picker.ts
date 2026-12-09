@@ -2,6 +2,7 @@ import type { BrowserWindow, IpcMainInvokeEvent, OpenDialogOptions, OpenDialogRe
 
 export const DIRECTORY_PICK_CHANNEL = 'combo-runner:pick-directory';
 export const FILES_PICK_CHANNEL = 'combo-runner:pick-files';
+export const GCLOUD_PICK_CHANNEL = 'combo-runner:pick-gcloud';
 
 export function ownedMainFrame(
   event: Pick<IpcMainInvokeEvent, 'sender' | 'senderFrame'>,
@@ -79,5 +80,42 @@ export function createFilesPicker(
       .finally(() => pending.delete(owner));
     pending.set(owner, result);
     return result;
+  };
+}
+
+/**
+ * Settings → Devices → Google Cloud: the owner picks gcloud (a program) or its config folder in the system's own
+ * file dialog, and this process hands the picked path to the backend. The page only says which of the two; a path
+ * never comes from the page or from any web request.
+ */
+export function createGcloudPicker(
+  getWindow: () => BrowserWindow | undefined,
+  origin: string,
+  show: (window: BrowserWindow, options: OpenDialogOptions) => Promise<OpenDialogReturnValue>,
+  save: (field: 'program' | 'config', path: string) => Promise<void>,
+) {
+  let pending: Promise<boolean> | undefined;
+  return (event: IpcMainInvokeEvent, field: unknown): Promise<boolean> => {
+    const window = getWindow();
+    if (!ownedMainFrame(event, window, origin)) return Promise.reject(new Error('只允许由本应用主窗口发起。'));
+    if (field !== 'program' && field !== 'config') return Promise.reject(new Error('Unknown gcloud setting.'));
+    if (pending) return pending;
+    const owner = window!;
+    pending = (async () => {
+      if (owner.isDestroyed()) return false;
+      const selection = await show(
+        owner,
+        field === 'program'
+          ? { title: '选择 gcloud 程序', properties: ['openFile', 'showHiddenFiles'] }
+          : { title: '选择 gcloud 配置目录', properties: ['openDirectory', 'showHiddenFiles'] },
+      );
+      const path = selection.canceled ? undefined : selection.filePaths[0];
+      if (owner.isDestroyed() || !path) return false;
+      await save(field, path);
+      return true;
+    })().finally(() => {
+      pending = undefined;
+    });
+    return pending;
   };
 }

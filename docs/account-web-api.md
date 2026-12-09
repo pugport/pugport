@@ -44,7 +44,7 @@ Count without downloading: `HEAD` with `Prefer: count=exact` and read the total 
 | `project`             | A project, without its local path, MCP servers or approved commands.                 |
 | `memory`              | A memory entry.                                                                      |
 | `settings`            | Only the allowlisted keys in `syncSettingsKeys` (`src/shared/account-sync.ts`).      |
-| `remote-server`       | A rented server: `name`, `provider`, `region`, `spec`, `purpose`, `expiresOn`, `credit` (free text), `note`, `ssh` (an SSH config alias, not an address), `services`, `statusCommand`. |
+| `remote-server`       | A rented server: `name`, `provider`, `region`, `spec`, `purpose`, `expiresOn`, `credit` (free text), `note`, `ssh` (an SSH config alias, not an address), `services`, `statusCommand`. The `gcp` block and `statusLines` stay on each computer and are never uploaded; for an entry with `gcp`, neither are `ssh`, `services` and `statusCommand`. |
 | `server-node`         | A paired server node: `name`, `address`, `peerId`, `pairedAt`, `tunnel`, `hostname`, `platform`, `folders`. No `token` or `access`. |
 | `api-provider`        | An API card: `id`, `card` (provider, base URL, model, budget), `excluded`, `models`. No `key`. |
 

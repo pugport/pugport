@@ -123,6 +123,8 @@ export type ComboRunnerDesktop = {
   setTheme?(theme: 'system' | 'light' | 'dark'): Promise<void>;
   pickDirectory(): Promise<string | null>;
   pickFiles?(): Promise<string[]>;
+  /** Opens the system file dialog for gcloud or its config folder; the desktop process saves the pick. */
+  pickGcloud?(field: 'program' | 'config'): Promise<boolean>;
   changePermission?(change: PermissionChange): Promise<boolean>;
   /** Reads, or with a value sets, whether PugPort starts at sign-in. */
   launchAtLogin?(value?: boolean): Promise<boolean>;

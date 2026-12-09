@@ -58,6 +58,16 @@ export const localLaneKeys = [
 ] as const;
 // hybridRoute names cards of this computer: another computer picks its own pair.
 export const localConversationKeys = ['modWorkspaceId', 'modApproval', 'hybridRoute'] as const;
+/**
+ * Fields of a remote-servers.json entry that stay on this computer. PugPort 0.1.5 and older reject a synced server
+ * with a field they do not know, which stops their whole pull, so these never go up; a pull keeps them in the file.
+ */
+export const localRemoteServerKeys = ['gcp', 'statusLines'] as const;
+/**
+ * For a watched Google Cloud VM (an entry with `gcp`), how it is reached stays here too: another computer does not
+ * know it is a VM that must never be woken, so it gets the name and notes only and never SSHes to it or enrolls it.
+ */
+export const watchedRemoteServerKeys = ['ssh', 'services', 'statusCommand'] as const;
 
 // Equivalent to toWellFormed().replaceAll('\u0000', '�'), with the project's ES2022 typings.
 function normalizeSyncStrings(value: unknown): unknown {
@@ -77,6 +87,10 @@ export function filterSyncValue(kind: string, source: SyncValue): SyncValue {
     return Object.fromEntries(syncSettingsKeys.filter((k) => Object.hasOwn(value, k)).map((k) => [k, value[k]]));
   if (kind === 'project') for (const key of localProjectKeys) delete value[key];
   if (kind === 'conversation') for (const key of localConversationKeys) delete value[key];
+  if (kind === 'remote-server') {
+    if (value.gcp !== undefined) for (const key of watchedRemoteServerKeys) delete value[key];
+    for (const key of localRemoteServerKeys) delete value[key];
+  }
   if (kind === 'conversation' && value.lane && typeof value.lane === 'object') {
     const lane = value.lane as SyncValue;
     for (const key of localLaneKeys) delete lane[key];

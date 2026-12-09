@@ -118,7 +118,9 @@ export class ServerEnrollments {
     const boxes = await this.instaboxSsh?.decorate(await this.instaboxSsh.monitor.fresh());
     const machineIds = new Set(boxes?.machines.map((box) => box.machineId));
     const candidates = view.servers
-      .filter((s) => s.ssh && !s.enrollmentDisabled && !machineIds.has(s.name))
+      // A Google Cloud VM is only watched: connecting goes through its alias, which may start it, and the tunnel
+      // would keep it from powering itself off when idle.
+      .filter((s) => s.ssh && !s.gcp && !s.enrollmentDisabled && !machineIds.has(s.name))
       .map((s) => ({ name: s.name, ssh: s.ssh!, machineId: undefined as string | undefined }));
     for (const box of boxes?.machines ?? []) {
       if (
@@ -228,6 +230,7 @@ export class ServerEnrollments {
   async start(name: string, machineId?: string, auto = false): Promise<ServerEnrollment> {
     this.required();
     const server = await this.server(name, machineId);
+    if ('gcp' in server && server.gcp) throw new Error('Google Cloud 云主机只做监控，不接入：接入会让它一直开机。');
     await this.instaboxSsh?.assertReachable(server.ssh);
     if (!auto) await this.optOut(server.name, false);
     const nameProblem = deviceNameProblem(server.ssh);
@@ -327,6 +330,7 @@ export class ServerEnrollments {
   }
   async disconnect(name: string, purge: boolean, machineId?: string): Promise<DevicesView & { note?: string }> {
     const server = await this.server(name, machineId);
+    if ('gcp' in server && server.gcp) return this.forgetWatched(server);
     if (this.devices?.serverReach?.(server.ssh).ownSsh === false)
       throw new Error(
         '断开要在服务器上卸载 PugPort 节点，这需要一台有完整 SSH 权限（自己的 SSH 配置）的电脑。这台电脑只通过账号直连使用它，没有做任何改动。',
@@ -368,6 +372,24 @@ export class ServerEnrollments {
     } finally {
       this.active.delete(server.ssh);
     }
+  }
+  /**
+   * A Google Cloud VM that is only watched, paired before it was marked so: its alias may start the VM, so nothing
+   * goes to it (no revoke, no uninstall over SSH; Devices opens no tunnel to it) and the pairing is forgotten here.
+   */
+  private async forgetWatched(server: { name: string; ssh: string }): Promise<DevicesView & { note?: string }> {
+    const devices = this.required();
+    const view = await devices.view();
+    const enrolledId = await devices.enrolledServerDevice(server.name);
+    const device =
+      view.devices.find((item) => item.id === enrolledId) ??
+      view.devices.find((item) => item.tunnel?.ssh === server.ssh);
+    if (!device) return view;
+    const result = await devices.remove(device.id);
+    return {
+      ...result,
+      note: '已在这台电脑上断开。PugPort 没有连这台 Google Cloud 云主机，节点还装在上面：等它开着时，可以在上面运行 pugport node uninstall。',
+    };
   }
 }
 

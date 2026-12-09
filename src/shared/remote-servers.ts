@@ -22,9 +22,68 @@ export type RemoteServer = {
   ssh?: string;
   /** systemd service names or patterns (actions.runner.*) whose state is shown. */
   services?: string[];
-  /** A short read-only command on the box; the first line of its output is shown. */
+  /** A short read-only command on the box; the first `statusLines` lines of its output are shown. */
   statusCommand?: string;
+  /** How many lines of the status command's output to show; absent means 1. */
+  statusLines?: number;
+  /** A Google Cloud VM: its power state is read with this computer's gcloud, and SSH only while it runs. */
+  gcp?: RemoteServerGcp;
 };
+
+/**
+ * Where a Compute Engine VM lives. These are arguments to this computer's own gcloud, never a program or a path:
+ * which gcloud runs is set on each computer (Settings), because this list is synced with the account.
+ */
+export type RemoteServerGcp = {
+  project: string;
+  zone: string;
+  instance: string;
+  /** For the budget amount and alert thresholds, and the console's credits and cost report pages. */
+  billingAccount?: string;
+  /** A Cloud Run service in the same project that logs each budget notification ("Budget alert received: …"). */
+  budgetLogService?: string;
+};
+
+/** What gcloud last said about a VM; every value stays from the last answer when a read fails. */
+export type RemoteServerCloud = {
+  /** When gcloud was last asked. */
+  checkedAt: string;
+  /** When gcloud last answered. */
+  readAt?: string;
+  /** Compute Engine's status: RUNNING, STOPPING, TERMINATED, SUSPENDED and so on. */
+  status?: string;
+  machineType?: string;
+  /** The current external address; it changes after each stop. */
+  ip?: string;
+  /** Why the last read failed, in plain words. */
+  reason?: string;
+  budget?: RemoteServerBudget;
+};
+
+export type RemoteServerBudget = {
+  checkedAt: string;
+  /** When both reads last succeeded; what is shown stays from then while a read fails. */
+  readAt?: string;
+  reason?: string;
+  /** The account's budgets as `gcloud billing budgets list` last read them. */
+  budgets?: { name: string; amount?: number; currency?: string; thresholds: number[] }[];
+  /** The newest budget notification the log service received: gross spend so far against the budget. */
+  spend?: { name?: string; cost: number; budget: number; currency: string; at: string };
+  /** The log was read and has no notification yet. */
+  noSpend?: boolean;
+};
+
+/** A Lima VM on this Mac, as `limactl list --json` reports it. */
+export type LimaMachine = {
+  name: string;
+  status: string;
+  cpus?: number;
+  memory?: number;
+  disk?: number;
+  arch?: string;
+};
+
+export type LimaView = { machines: LimaMachine[]; checkedAt: string; error?: string };
 
 /** What the last SSH check read; the readings stay from the last success when a check fails. */
 export type RemoteServerLive = {
@@ -44,7 +103,11 @@ export type RemoteServerLive = {
   status?: string;
 };
 
-export type RemoteServerView = RemoteServer & { live?: RemoteServerLive; missingSsh?: string };
+export type RemoteServerView = RemoteServer & {
+  live?: RemoteServerLive;
+  missingSsh?: string;
+  cloud?: RemoteServerCloud;
+};
 
 export type InstaboxMachineView = {
   source: 'instabox';
@@ -80,7 +143,43 @@ export type RemoteServersView = {
   error?: string;
   /** Where in the file the first problem is, such as servers.1.expiresOn. */
   errorAt?: string;
+  /** Lima VMs on this Mac; absent on other systems and where limactl is not installed. */
+  lima?: LimaView;
 };
+
+/** This computer's gcloud, for Settings: never synced, changed only from the desktop window. */
+export type GcloudSetup = {
+  /** The chosen program; absent means the first one found. */
+  path?: string;
+  /** The chosen config folder (CLOUDSDK_CONFIG); absent means gcloud's own default. */
+  configDir?: string;
+  /** The program that runs, chosen or found; absent when there is none. */
+  found?: string;
+  /** Programs and config folders found in the usual places (and the current choice), picked by id. */
+  programs: { id: string; path: string }[];
+  configs: { id: string; path: string }[];
+  /** Some listed server has a `gcp` block. */
+  needed: boolean;
+};
+
+/** The Cloud Console pages for a VM, built from the listed ids only. */
+export function gcpConsoleLinks(gcp: RemoteServerGcp): { instance: string; credits?: string; reports?: string } {
+  const id = encodeURIComponent;
+  const billing = gcp.billingAccount ? `https://console.cloud.google.com/billing/${id(gcp.billingAccount)}` : undefined;
+  return {
+    instance: `https://console.cloud.google.com/compute/instancesDetail/zones/${id(gcp.zone)}/instances/${id(gcp.instance)}?project=${id(gcp.project)}`,
+    ...(billing ? { credits: `${billing}/credits`, reports: `${billing}/reports` } : {}),
+  };
+}
+
+/** A status line `idle_min : <idle> / <limit>`: minutes idle so far and the idle limit before it powers off. */
+export function idleCountdown(status: string | undefined): { idle: number; limit: number } | undefined {
+  for (const line of status?.split('\n') ?? []) {
+    const match = /^idle_min\s*:\s*(\d{1,5})\s*\/\s*(\d{1,5})\b/.exec(line.trim());
+    if (match && Number(match[2]) > 0) return { idle: Number(match[1]), limit: Number(match[2]) };
+  }
+  return undefined;
+}
 
 /** Expiries this close are highlighted. */
 export const remoteServerSoonDays = 14;
