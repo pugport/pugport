@@ -3,6 +3,8 @@ import { test } from 'node:test';
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, join, resolve, sep } from 'node:path';
+import { pipeline, Transform, type Readable } from 'node:stream';
+import { setTimeout as delay } from 'node:timers/promises';
 import { createRequire } from 'node:module';
 import { build } from 'esbuild';
 import express from 'express';
@@ -137,13 +139,40 @@ void startInterfaceLanguage().then(()=>createRoot(document.getElementById('root'
       platform: 'browser',
       loader: { '.woff2': 'dataurl', '.png': 'dataurl' },
     });
+    // Each upload's bytes are kept as they stream in, so the content route below serves memory and reads no files.
+    const uploaded = new Map<string, { bytes: Buffer; type: string }>();
+    const saveStream = workspace.attachments.saveStream.bind(workspace.attachments);
+    t.mock.method(
+      workspace.attachments,
+      'saveStream',
+      async (conversationId: string, input: Parameters<typeof saveStream>[1], body: Readable) => {
+        const chunks: Buffer[] = [];
+        const copy = new Transform({
+          transform(chunk: Buffer, _encoding, done) {
+            chunks.push(chunk);
+            done(null, chunk);
+          },
+        });
+        pipeline(body, copy, () => {});
+        const attachment = await saveStream(conversationId, input, copy);
+        uploaded.set(attachment.id, { bytes: Buffer.concat(chunks), type: input.mimeType });
+        return attachment;
+      },
+    );
     const app = express();
     attachmentUploadRoute(app, workspace.attachments);
     app.use(express.json({ limit: '2mb' }));
     app.get('/api/conversations/:id', (req, res) => res.json(workspace.conversation(req.params.id)));
-    app.get('/api/conversations/:id/attachments/:attachmentId/content', (req, res) =>
-      res.sendFile(workspace.attachments.get(req.params.id, req.params.attachmentId).path),
-    );
+    app.get('/api/conversations/:id/attachments/:attachmentId/content', async (req, res) => {
+      const file = uploaded.get(req.params.attachmentId);
+      if (!file) return void res.status(404).end();
+      // Over a real link a picture's size arrives before its last byte. The first part goes out at once and the rest
+      // later, so the viewer shows the picture's size while it is still loading, as it does for a slow download.
+      res.type(file.type);
+      res.write(file.bytes.subarray(0, 4096));
+      await delay(1500);
+      res.end(file.bytes.subarray(4096));
+    });
     const schema = z.object({
       content: z.string(),
       attachmentIds: z.array(z.string()).optional(),
@@ -182,14 +211,18 @@ void startInterfaceLanguage().then(()=>createRoot(document.getElementById('root'
 const assert=require('node:assert/strict'),fs=require('node:fs/promises'),path=require('node:path');
 const {app,BrowserWindow}=require('electron');
 app.setPath('userData',path.join(__dirname,'profile'));app.disableHardwareAcceleration();
+// Each wait lasts until its condition, up to 30 s and never past one deadline for the run (the test stops it at 120 s).
+// Every wait is timed and printed as it ends, so a step that became slow shows even when the run passes, and a run
+// stopped at the time limit still shows how far it got. Page calls give up at the deadline and name their code.
+const started=Date.now(),deadline=started+105000;
 app.whenReady().then(async()=>{
  let win;
  try{
   win=new BrowserWindow({show:false,width:1280,height:900,webPreferences:{contextIsolation:true,nodeIntegration:false,sandbox:true,offscreen:true,backgroundThrottling:false}});
   win.webContents.session.webRequest.onBeforeRequest((details,cb)=>cb({cancel:!details.url.startsWith(${JSON.stringify(base)})&&!details.url.startsWith('blob:')&&!details.url.startsWith('data:')}));
-  const evaluate=code=>win.webContents.executeJavaScript(code);
+  const evaluate=code=>{let timer;return Promise.race([win.webContents.executeJavaScript(code),new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('No result by the run deadline ('+Math.round((Date.now()-started)/1000)+' s in): '+code.slice(0,200))),Math.max(0,deadline-Date.now()));})]).finally(()=>clearTimeout(timer));};
   const frame=()=>evaluate('new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))');
-  const wait=async expression=>{for(let i=0;i<220;i++){if(await evaluate(expression))return;await new Promise(r=>setTimeout(r,25));}throw Error('Timed out: '+expression+'; notices '+await evaluate('JSON.stringify(window.notices)'));};
+  const wait=async expression=>{const begun=Date.now(),end=Math.min(begun+30000,deadline);try{for(;;){if(await evaluate(expression))return;if(Date.now()>end)throw Error('Timed out after '+Math.round((Date.now()-begun)/1000)+' s ('+Math.round((Date.now()-started)/1000)+' s in): '+expression+'; notices '+await evaluate('JSON.stringify(window.notices)'));await new Promise(r=>setTimeout(r,25));}}finally{console.log('STEP '+JSON.stringify({step:expression,ms:Date.now()-begun}));}};
   const click=async selector=>{await evaluate('document.querySelector('+JSON.stringify(selector)+').click()');await frame();};
   const label=async(text,scope='.image-markup-toolbar')=>{await evaluate('(()=>{const b=[...document.querySelectorAll('+JSON.stringify(scope+' button')+')].find(b=>b.getAttribute("aria-label")==='+JSON.stringify(text)+'||b.textContent.trim()==='+JSON.stringify(text)+');if(!b)throw Error("Missing button: "+'+JSON.stringify(text)+');b.click();})()');await frame();};
   const key=async(key,ctrl=false)=>{await evaluate('window.key('+JSON.stringify(key)+','+ctrl+')');await frame();};
@@ -224,7 +257,7 @@ app.whenReady().then(async()=>{
    await wait('fetch("/fixture/captures").then(r=>r.json()).then(c=>c.length>0)');await evaluate('window.refresh()');await wait('document.querySelectorAll(".message-attachment-link").length===2');
    assert.equal(await evaluate('!!document.querySelector(".image-viewer")||!!document.querySelector(".quote-editor")'),false);
    // The user-message attachment opens the same editor, using the stored original.
-   await click('.message-attachment-link');await wait('document.querySelector(".image-viewer img")?.naturalWidth>0');await click('.image-viewer img');await wait('!!document.querySelector(".image-markup-toolbar")');await key('Escape');await click('.image-viewer-close');
+   await click('.message-attachment-link');await wait('document.querySelector(".image-viewer img")?.naturalWidth>0');await click('.image-viewer img');await wait('!!document.querySelector(".image-markup-toolbar") && document.querySelector(".image-markup img")?.complete && document.querySelector(".image-markup img").naturalWidth>0');await key('Escape');await click('.image-viewer-close');
    assert.deepEqual(await evaluate('window.errors'),[]);
   }
  }catch(error){console.error(error.stack||String(error));process.exitCode=1;}finally{win?.destroy();app.exit(process.exitCode||0);}
@@ -255,6 +288,15 @@ app.whenReady().then(async()=>{
       assert.equal(code, 0, output);
     } finally {
       clearTimeout(timer);
+      // Each wait is printed as it ends, so a run stopped at the time limit still shows how far it got.
+      const steps = [...output.matchAll(/^STEP (.*)$/gm)].map(
+        (line) => JSON.parse(line[1]!) as { step: string; ms: number },
+      );
+      const slowest = [...steps].sort((a, b) => b.ms - a.ms);
+      const over = slowest.filter(({ ms }) => ms > 5000);
+      t.diagnostic(
+        `${steps.length} waits; slowest ${(over.length ? over : slowest.slice(0, 1)).map(({ step, ms }) => `${ms} ms: ${step}`).join(' | ') || 'none'}`,
+      );
     }
     const delivered = captures.find((input) => input.prompt.includes('标记 1（圆圈，红色）'));
     assert.ok(delivered, 'The real workspace dispatch reaches the mock executor.');
