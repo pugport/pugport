@@ -21,10 +21,28 @@ test(
   // The body waits on about 24 process launches in a row (9 discovery helpers, the fixture CLI each helper starts, and 6
   // runs), so its time follows how long Windows takes to start a process. About 24 s at 0.7 s per launch; with 1.8 s
   // more per launch it took 52.6 s, too close to the earlier 60 s. 90 s covers about 3.5 s more per launch. Individual
-  // HTTP requests and workflow waits remain bounded independently below, and cleanup bounds its own waits.
+  // Cleanup bounds its own waits.
   { timeout: 90_000 },
   async (t) => {
     const started = Date.now();
+    // Each request and state wait lasts until its answer or condition, up to one deadline for the whole body. Separate
+    // limits per step (once 5 s per request) failed a passing run when a loaded runner held one answer back; the
+    // deadline only catches a hang, leaves cleanup its time within the test limit, and names the step that was waiting.
+    const deadline = started + 75_000;
+    const timeLeft = (step: string) => {
+      const left = deadline - Date.now();
+      if (left <= 0) throw new Error(`Out of time (${Math.round((Date.now() - started) / 1000)} s) before ${step}`);
+      return AbortSignal.timeout(left);
+    };
+    const answer = async (step: string, sent: Promise<Response>) => {
+      try {
+        return await sent;
+      } catch (error) {
+        if ((error as Error).name !== 'TimeoutError') throw error;
+        throw new Error(`No answer to ${step} by the deadline, ${Math.round((Date.now() - started) / 1000)} s in`);
+      }
+    };
+    let bodyFinished = false;
     const sourceRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
     const directory = realpathSync.native(mkdtempSync(join(tmpdir(), 'one-for-all-http-'))),
       // Development keeps its data in ".data"; files served from there must still load.
@@ -193,6 +211,8 @@ await import(${JSON.stringify(pathToFileURL(join(sourceRoot, 'src/server/main.ts
       } finally {
         // A failed shutdown is the likelier cause of a folder that cannot be removed, so it is reported first.
         t.diagnostic(`body ${cleanupStarted - started} ms, cleanup ${Date.now() - cleanupStarted} ms`);
+        // A step that failed or ran out of time is easier to explain with what the backend printed meanwhile.
+        if (!bodyFinished) t.diagnostic(`Backend output:\n${output.slice(-4000)}`);
         assert.deepEqual(
           problems,
           [],
@@ -217,12 +237,16 @@ await import(${JSON.stringify(pathToFileURL(join(sourceRoot, 'src/server/main.ts
     const baseUrl = `http://127.0.0.1:${port}`;
     const session = { token };
     const request = async <T>(path: string, body?: unknown, method = body === undefined ? 'GET' : 'POST') => {
-      const response = await fetch(baseUrl + path, {
-        method,
-        headers: { 'Content-Type': 'application/json', 'x-agent-token': session.token, 'x-pugport-owner': owner },
-        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-        signal: AbortSignal.timeout(5000),
-      });
+      const step = `${method} ${path}`;
+      const response = await answer(
+        step,
+        fetch(baseUrl + path, {
+          method,
+          headers: { 'Content-Type': 'application/json', 'x-agent-token': session.token, 'x-pugport-owner': owner },
+          ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+          signal: timeLeft(step),
+        }),
+      );
       const value = await response.json();
       assert.equal(response.status >= 200 && response.status < 300, true, JSON.stringify(value));
       return value as T;
@@ -230,7 +254,6 @@ await import(${JSON.stringify(pathToFileURL(join(sourceRoot, 'src/server/main.ts
     const getState = () => request<AppState>('/api/state');
     const waitState = async (predicate: (state: AppState) => boolean, readState = getState) => {
       let last: AppState | undefined;
-      const deadline = Date.now() + 25_000;
       while (Date.now() < deadline) {
         const state = await readState();
         last = state;
@@ -272,12 +295,15 @@ await import(${JSON.stringify(pathToFileURL(join(sourceRoot, 'src/server/main.ts
       await request('/api/settings', { notifyOnFinish: 'never' }, 'PATCH');
       assert.equal((await getState()).settings.globalInstructions, instructions);
       for (const invalid of ['x'.repeat(4001), 42, null, ['instructions']]) {
-        const response = await fetch(baseUrl + '/api/settings', {
-          method: 'PATCH',
-          headers: { 'Content-Type': 'application/json', 'x-agent-token': session.token, 'x-pugport-owner': owner },
-          body: JSON.stringify({ globalInstructions: invalid }),
-          signal: AbortSignal.timeout(5000),
-        });
+        const response = await answer(
+          'PATCH /api/settings (invalid)',
+          fetch(baseUrl + '/api/settings', {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json', 'x-agent-token': session.token, 'x-pugport-owner': owner },
+            body: JSON.stringify({ globalInstructions: invalid }),
+            signal: timeLeft('PATCH /api/settings (invalid)'),
+          }),
+        );
         assert.equal(response.status, 400);
         await response.json();
         assert.equal((await getState()).settings.globalInstructions, instructions);
@@ -289,12 +315,15 @@ await import(${JSON.stringify(pathToFileURL(join(sourceRoot, 'src/server/main.ts
     const project = (await getState()).projects!.find((project) => project.id === conversation.projectId)!;
     await t.test('HTTP cannot grant trust or widen caller settings; narrowing remains allowed', async () => {
       const refused = async (endpoint: string, body: unknown) => {
-        const response = await fetch(baseUrl + endpoint, {
-          method: 'PATCH',
-          headers: { 'Content-Type': 'application/json', 'x-agent-token': session.token, 'x-pugport-owner': owner },
-          body: JSON.stringify(body),
-          signal: AbortSignal.timeout(5000),
-        });
+        const response = await answer(
+          `PATCH ${endpoint} (refused)`,
+          fetch(baseUrl + endpoint, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json', 'x-agent-token': session.token, 'x-pugport-owner': owner },
+            body: JSON.stringify(body),
+            signal: timeLeft(`PATCH ${endpoint} (refused)`),
+          }),
+        );
         assert.equal(response.status, 400, await response.text());
       };
       await refused(`/api/projects/${project.id}`, { trusted: true });
@@ -314,12 +343,15 @@ await import(${JSON.stringify(pathToFileURL(join(sourceRoot, 'src/server/main.ts
     assert.equal(memory.exportEnabled, true);
     assert.equal(memory.cliEnabled, false);
     assert.equal(existsSync(join(project.path, 'AGENTS.md')), false);
-    const invalidMemorySetting = await fetch(baseUrl + memoryEndpoint, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json', 'x-agent-token': session.token, 'x-pugport-owner': owner },
-      body: JSON.stringify({ cliEnabled: true, injected: true }),
-      signal: AbortSignal.timeout(5000),
-    });
+    const invalidMemorySetting = await answer(
+      `PATCH ${memoryEndpoint} (invalid)`,
+      fetch(baseUrl + memoryEndpoint, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', 'x-agent-token': session.token, 'x-pugport-owner': owner },
+        body: JSON.stringify({ cliEnabled: true, injected: true }),
+        signal: timeLeft(`PATCH ${memoryEndpoint} (invalid)`),
+      }),
+    );
     assert.equal(invalidMemorySetting.status, 400);
     assert.equal(existsSync(join(project.path, 'AGENTS.md')), false);
     const enrolled = await request<LocalMemorySettings>(memoryEndpoint, { cliEnabled: true }, 'PATCH');
@@ -424,17 +456,21 @@ await import(${JSON.stringify(pathToFileURL(join(sourceRoot, 'src/server/main.ts
     await request('/api/settings', { decisionMode: 'auto', toolApprovalMode: 'auto' }, 'PATCH');
     // Attachments arrive as raw bytes with the name in a header, exactly as the composer sends them.
     const upload = async <T>(name: string, mimeType: string, bytes: Buffer) => {
-      const response = await fetch(baseUrl + `/api/conversations/${conversation.id}/attachments`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': mimeType,
-          'x-attachment-name': encodeURIComponent(name),
-          'x-agent-token': session.token,
-          'x-pugport-owner': owner,
-        },
-        body: new Uint8Array(bytes),
-        signal: AbortSignal.timeout(5000),
-      });
+      const step = `POST attachment ${name}`;
+      const response = await answer(
+        step,
+        fetch(baseUrl + `/api/conversations/${conversation.id}/attachments`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': mimeType,
+            'x-attachment-name': encodeURIComponent(name),
+            'x-agent-token': session.token,
+            'x-pugport-owner': owner,
+          },
+          body: new Uint8Array(bytes),
+          signal: timeLeft(step),
+        }),
+      );
       const value = await response.json();
       assert.equal(response.status >= 200 && response.status < 300, true, JSON.stringify(value));
       return value as T;
@@ -559,5 +595,6 @@ await import(${JSON.stringify(pathToFileURL(join(sourceRoot, 'src/server/main.ts
       const launches = existsSync(httpThreadHelpers) ? readFileSync(httpThreadHelpers, 'utf8').trim().split('\n') : [];
       assert.deepEqual(launches, [], `Discovery helpers launched from the HTTP thread:\n${launches.join('\n')}`);
     }
+    bodyFinished = true;
   },
 );
