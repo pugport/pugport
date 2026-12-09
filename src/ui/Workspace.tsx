@@ -1018,9 +1018,11 @@ export function ProjectTrustControl({
           disabled={disabled}
           onChange={(event) => onChange(event.target.checked)}
         />
-        信任此项目（Codex 不使用沙箱）
+        信任此项目（可写自动任务不经询问执行）
       </label>
-      <p>在你自己的项目里，测试可以开端口、联网；别人的文字和只读任务不受影响</p>
+      <p>
+        在你自己的项目里，可写自动任务可直接运行命令与改文件（命令行无沙箱）；网页结果、别人的文字和只读任务仍受限制
+      </p>
     </div>
   );
 }
@@ -1711,7 +1713,57 @@ export function WorkflowTrace({
     !['queued', 'running', 'waiting-approval'].includes(latest.status)
       ? [...latest.events].reverse().find((event) => event.data?.kind === 'native-denied')
       : undefined;
-  const denialReason = typeof denied?.data?.reason === 'string' ? denied.data.reason : '额外权限请求';
+  const deniedTarget = state.targets.find((target) => target.id === latest?.route.runtimeId);
+  const deniedProvider =
+    typeof denied?.data?.provider === 'string'
+      ? denied.data.provider
+      : (latest?.account?.provider ?? deniedTarget?.provider);
+  const deniedProviderName =
+    deniedProvider === 'claude'
+      ? 'Claude'
+      : deniedProvider === 'grok'
+        ? 'Grok'
+        : deniedProvider === 'pi'
+          ? 'Pi'
+          : deniedProvider === 'cursor'
+            ? 'Cursor'
+            : deniedProvider === 'codex'
+              ? 'Codex'
+              : deniedProvider === 'gemini'
+                ? 'Gemini'
+                : deniedProvider === 'antigravity'
+                  ? 'Antigravity'
+                  : deniedTarget?.label || '执行器';
+  const denialReason =
+    (typeof denied?.data?.detail === 'string' && denied.data.detail) ||
+    (typeof denied?.data?.reason === 'string' && denied.data.reason !== 'permission'
+      ? denied.data.reason
+      : '额外权限请求');
+  const deniedPolicy = typeof denied?.data?.blockedByPolicy === 'string' ? denied.data.blockedByPolicy : undefined;
+  const deniedSecret = deniedPolicy === 'secret';
+  const deniedWebDriven =
+    deniedPolicy === 'web-driven' || Boolean(latest?.events.some((event) => event.data?.kind === 'web-driven-turn'));
+  const workflowProject = state.projects?.find((item) => item.id === workflow.projectId);
+  const canTrustDeniedProject =
+    !!denied &&
+    !deniedSecret &&
+    !deniedWebDriven &&
+    !continuation &&
+    !readOnly &&
+    !workflow.input.untrustedContent &&
+    !workflow.input.untrustedQuotesOnly &&
+    !!workflowProject &&
+    workflowProject.scope !== 'chat' &&
+    workflowProject.trusted !== true &&
+    Boolean(desktopBridge()?.changePermission);
+  const canRerunAsk =
+    !!denied &&
+    !deniedSecret &&
+    !continuation &&
+    !readOnly &&
+    !workflow.input.untrustedContent &&
+    !workflow.input.untrustedQuotesOnly &&
+    workflow.input.permissionOrigin?.source !== 'privacy';
   const deviceTask = !!workflow.input.deviceId && !workflow.delegation;
   const canRerunWrite =
     readOnly &&
@@ -1778,6 +1830,22 @@ export function WorkflowTrace({
       setPending(false);
     }
   }
+  async function trustDeniedProject() {
+    if (!workflowProject || pendingRef.current) return;
+    pendingRef.current = true;
+    setPending(true);
+    try {
+      const change = desktopBridge()?.changePermission;
+      if (!change) throw new Error('请在桌面应用中修改权限。');
+      if (await change({ kind: 'project', id: workflowProject.id, trusted: true }))
+        notify({ tone: 'success', message: '已信任此项目；可重新发送或继续任务。' });
+    } catch (error) {
+      notify({ tone: 'error', message: errorText(error) });
+    } finally {
+      pendingRef.current = false;
+      setPending(false);
+    }
+  }
   if (workflow.deletedAt) return null;
   const presentation = !stage && !continuation ? state.conversationPresentations?.[workflow.id] : undefined;
   return (
@@ -1825,17 +1893,38 @@ export function WorkflowTrace({
       )}
       {denied && (
         <div className="workflow-read-only" role="status">
-          <p>{`Codex 自动模式拒绝了额外权限：${denialReason}`}</p>
-          {!continuation && (
-            <button
-              type="button"
-              className="button tiny secondary"
-              disabled={pending}
-              onClick={() => void action('rerun-ask')}
-            >
-              {pending ? <Loader2 size={12} className="spinning" /> : <RefreshCw size={12} />}
-              按逐次确认重跑
-            </button>
+          <p>
+            {deniedSecret
+              ? `${deniedProviderName} 拒绝访问受保护的路径：${denialReason}`
+              : `${deniedProviderName} 自动模式拒绝了额外权限：${denialReason}`}
+          </p>
+          {deniedWebDriven && !deniedSecret && (
+            <p>此对话含网页内容，信任项目的完全访问本轮不生效；可按逐次确认重跑或新建对话。</p>
+          )}
+          {(canTrustDeniedProject || canRerunAsk) && (
+            <div className="workflow-actions">
+              {canTrustDeniedProject && (
+                <button
+                  type="button"
+                  className="button tiny secondary"
+                  disabled={pending}
+                  onClick={() => void trustDeniedProject()}
+                >
+                  信任此项目
+                </button>
+              )}
+              {canRerunAsk && (
+                <button
+                  type="button"
+                  className="button tiny secondary"
+                  disabled={pending}
+                  onClick={() => void action('rerun-ask')}
+                >
+                  {pending ? <Loader2 size={12} className="spinning" /> : <RefreshCw size={12} />}
+                  按逐次确认重跑
+                </button>
+              )}
+            </div>
           )}
         </div>
       )}
@@ -3964,6 +4053,7 @@ export function ConversationWorkspace({
   );
   const hasModSurface = modLayout.hasSurface;
   const modWorkspace = modLayout.main === 'mod' || (modsAllowed && !!modBinding && !modHidden && !experience.view);
+  const traceCovers = !modWorkspace && traceOpen;
   const pinLayout = pinRailLayout(modWorkspace ? 0 : pinGutter, pins.length);
   const modMetadata =
     experience.view?.manifest ??
@@ -4876,8 +4966,8 @@ export function ConversationWorkspace({
             }
             onSideChat={conversation?.incognito ? undefined : (text, messageId) => openSideChat(text, messageId)}
           />
-          <div className="conversation-composer-wrap" hidden={!modWorkspace && traceOpen}>
-            {!following && messages.length > 0 && (
+          <div className="conversation-composer-wrap" hidden={traceCovers && ownApprovals.length === 0}>
+            {!traceCovers && !following && messages.length > 0 && (
               <button
                 className="scroll-latest icon-button"
                 onClick={() => {
@@ -4896,7 +4986,7 @@ export function ConversationWorkspace({
                 ))}
               </div>
             )}
-            {conversation && (
+            {!traceCovers && conversation && (
               <ConversationQueue
                 key={conversation.id}
                 conversation={conversation}
@@ -4917,7 +5007,7 @@ export function ConversationWorkspace({
                 }}
               />
             )}
-            {conversation && (
+            {!traceCovers && conversation && (
               <BackgroundTasks
                 tasks={state.backgroundTasks}
                 conversationId={conversation.id}
@@ -4926,7 +5016,7 @@ export function ConversationWorkspace({
                 onClose={(id) => backgroundTask(id, 'close')}
               />
             )}
-            {tasteTest && (
+            {!traceCovers && tasteTest && (
               <TasteTestCard
                 key={tasteTest.id}
                 test={tasteTest}
@@ -4949,14 +5039,16 @@ export function ConversationWorkspace({
                 }}
               />
             )}
-            {currentGrokSync?.result && (
+            {!traceCovers && currentGrokSync?.result && (
               <p className="memory-meta" role="status">
                 已同步。继续输入任务会携带近期记录；不会接管原 CLI 进程。
               </p>
             )}
-            {onOpenSettings && !conversation?.incognito && <LayaFirstUseNotice onOpenSettings={onOpenSettings} />}
-            <ConversationTaskDock workflows={workflows} state={displayState} />
-            <div className="composer-anchor">
+            {!traceCovers && onOpenSettings && !conversation?.incognito && (
+              <LayaFirstUseNotice onOpenSettings={onOpenSettings} />
+            )}
+            {!traceCovers && <ConversationTaskDock workflows={workflows} state={displayState} />}
+            <div className="composer-anchor" hidden={traceCovers}>
               {slashOpen && (
                 <SlashCommands
                   incognito={conversation?.incognito}
@@ -6033,9 +6125,9 @@ export function ConversationWorkspace({
                 </div>
               </form>
             </div>
-            <ConversationTaskDock workflows={workflows} state={displayState} stats />
+            {!traceCovers && <ConversationTaskDock workflows={workflows} state={displayState} stats />}
             {/* Persistent hints only describe confirmation and read-only mode. */}
-            {hint && (
+            {!traceCovers && hint && (
               <div className="composer-caption">
                 <span className="composer-shortcuts">{hint}</span>
               </div>

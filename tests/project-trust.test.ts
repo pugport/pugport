@@ -85,8 +85,11 @@ test('project trust toggle renders its label, explanation, off/on and disabled s
   const render = (trusted: boolean, disabled = false) =>
     renderToStaticMarkup(createElement(ProjectTrustControl, { trusted, disabled, onChange() {} }));
   const off = render(false);
-  assert.match(off, /信任此项目（Codex 不使用沙箱）/);
-  assert.match(off, /在你自己的项目里，测试可以开端口、联网；别人的文字和只读任务不受影响/);
+  assert.match(off, /信任此项目（可写自动任务不经询问执行）/);
+  assert.match(
+    off,
+    /在你自己的项目里，可写自动任务可直接运行命令与改文件（命令行无沙箱）；网页结果、别人的文字和只读任务仍受限制/,
+  );
   assert.match(off, /type="checkbox"/);
   assert.doesNotMatch(off, /checked=""/);
   assert.match(render(true), /checked=""/);

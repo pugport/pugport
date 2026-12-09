@@ -35,11 +35,19 @@ import {
   auditPermissionConfig,
   auditStartupPhase,
 } from './execution-audit.ts';
-import { deviceFullAccess } from './device-access.ts';
+import { deviceFullAccess, trustedFullAccess } from './device-access.ts';
 import { safeToolEventText, toolEventDetails } from '../../shared/tool-event-data.ts';
 import { discoverNativeInHelper } from '../native-discovery-client.ts';
 import { deferredBridgeToolNames } from '../../shared/bridge-catalog.ts';
 import { appDirs } from '../platform/dirs.ts';
+import { attachmentDirectory } from '../attachments.ts';
+import {
+  envProtectedReadPaths,
+  expandToolPath,
+  isPathWithinAllowedRoots,
+  isProtectedPathSync,
+  isSafeSearchPattern,
+} from '../platform/path-scope.mjs';
 
 type ObjectValue = Record<string, unknown>;
 const object = (value: unknown): ObjectValue =>
@@ -344,12 +352,30 @@ export function claudeNativeToolMode(target: RuntimeTarget | undefined, input: R
     : undefined;
 }
 
-export function claudeSecretRule(path: string): string | undefined {
+export function claudeSecretRule(path: string, tool: 'Edit' | 'Read' = 'Edit'): string | undefined {
   if (/[*?\[\]{}!]/.test(path)) return undefined;
   const normalized = path.replace(/\\/g, '/');
   const absolute = normalized.replace(/^([A-Za-z]):\//, (_, drive: string) => `/${drive.toLowerCase()}/`);
   if (!absolute.startsWith('/')) return undefined;
-  return `Edit(/${absolute.replace(/\/$/, '')}/**)`;
+  return `${tool}(/${absolute.replace(/\/$/, '')}/**)`;
+}
+
+export function claudeExpectedPermissionMode(
+  ctx: Pick<ExecuteContext, 'approvalMode' | 'input' | 'target' | 'trustedProject'>,
+): 'manual' | 'dontAsk' | 'bypassPermissions' | 'auto' {
+  const automatic = ctx.approvalMode === 'auto';
+  const hybridCloud = ctx.input.hybrid?.role === 'cloud' && !ctx.input.untrustedContent;
+  if (hybridCloud || !automatic) return 'manual';
+  if (
+    ctx.input.untrustedContent ||
+    claudeNativeToolMode(ctx.target, ctx.input) === 'none' ||
+    ctx.input.permissionMode === 'read-only'
+  )
+    return 'dontAsk';
+  if (!trustedFullAccess(ctx)) return 'auto';
+  // Never bypass permissions if the host's secrets path contains glob characters that prevent encoding its deny rule.
+  if (!claudeSecretRule(appDirs().secrets, 'Read')) return 'auto';
+  return 'bypassPermissions';
 }
 
 /** Keeps user, project and local settings files out of a Hybrid cloud run, with slash commands and skills. */
@@ -388,9 +414,9 @@ export function claudeExecutionArgs(ctx: ExecuteContext, mcpConfigPath?: string)
     '--include-partial-messages',
     '--replay-user-messages',
     '--permission-mode',
-    // The cloud side of a Hybrid turn has nothing to approve: its only tools are the pre-approved PugPort ones,
-    // and anything else that would prompt is denied. This also lets models without an automatic mode take it.
-    hybridCloud ? 'manual' : automatic && deviceFullAccess(ctx) ? 'bypassPermissions' : automatic ? 'auto' : 'manual',
+    // The cloud side of a Hybrid turn has nothing to approve; read-only/toolless runs use deterministic dontAsk;
+    // trusted writable auto runs bypass the classifier while keeping explicit secret deny rules in --settings.
+    claudeExpectedPermissionMode(ctx),
     '--permission-prompts',
     automatic || hybridCloud ? 'none' : 'host',
   ];
@@ -434,21 +460,55 @@ export function claudeExecutionArgs(ctx: ExecuteContext, mcpConfigPath?: string)
       throw new Error('Invalid memory directory.');
   }
   const deny = [
-    '~/.ssh/**',
-    '~/.codex/**',
-    '~/.agents/**',
-    '~/.claude/skills/**',
-    '~/.claude/plugins/**',
-    '~/.claude/.credentials.json',
-    '~/.claude.json',
-    '~/.claude/settings.json',
-    '~/.claude/settings.local.json',
-    '~/.config/gh/**',
-    '~/.git-credentials',
-    '~/.pugport/**',
-  ].map((path) => `Edit(${path})`);
-  const secrets = claudeSecretRule(appDirs().secrets);
-  if (secrets) deny.push(secrets);
+    ...[
+      '~/.ssh/**',
+      '~/.gnupg/**',
+      '~/.aws/**',
+      '~/.azure/**',
+      '~/.kube/**',
+      '~/.codex/**',
+      '~/.agents/**',
+      '~/.claude/skills/**',
+      '~/.claude/plugins/**',
+      '~/.claude/.credentials.json',
+      '~/.claude.json',
+      '~/.claude/settings.json',
+      '~/.claude/settings.local.json',
+      '~/.config/gh/**',
+      '~/.config/gcloud/**',
+      '~/.docker/config.json',
+      '~/.netrc',
+      '~/.npmrc',
+      '~/.git-credentials',
+      '~/.grok/**',
+      '~/.cursor/**',
+      '~/.pugport/**',
+    ].map((path) => `Edit(${path})`),
+    ...[
+      '~/.ssh/**',
+      '~/.gnupg/**',
+      '~/.aws/**',
+      '~/.azure/**',
+      '~/.kube/**',
+      '~/.codex/auth.json',
+      '~/.claude/.credentials.json',
+      '~/.config/gh/**',
+      '~/.config/gcloud/**',
+      '~/.docker/config.json',
+      '~/.netrc',
+      '~/.npmrc',
+      '~/.git-credentials',
+      '~/.grok/**',
+      '~/.cursor/**',
+      '~/.pugport/**',
+    ].map((path) => `Read(${path})`),
+  ];
+  for (const folder of envProtectedReadPaths([appDirs().secrets])) {
+    for (const tool of ['Edit', 'Read'] as const) {
+      const rule = claudeSecretRule(folder, tool);
+      if (rule) deny.push(rule);
+    }
+  }
   for (const folder of [
     ...(process.env.CLAUDE_CONFIG_DIR
       ? [join(process.env.CLAUDE_CONFIG_DIR, 'skills'), join(process.env.CLAUDE_CONFIG_DIR, 'plugins')]
@@ -465,6 +525,7 @@ export function claudeExecutionArgs(ctx: ExecuteContext, mcpConfigPath?: string)
       permissions: { deny },
     }),
   );
+  const readOnlyDontAsk = automatic && ctx.input.permissionMode === 'read-only';
   if (ctx.input.permissionMode === 'read-only' || ctx.input.prohibitCommands === true)
     args.push(
       '--tools',
@@ -483,7 +544,10 @@ export function claudeExecutionArgs(ctx: ExecuteContext, mcpConfigPath?: string)
           ['web_search', 'web_fetch'].includes(name),
       )
       .map((name) => 'mcp__pugport__' + name);
-    args.push('--mcp-config', mcpConfigPath, '--allowedTools', [...agentBridgeTools, ...extensionTools].join(','));
+    const allowedTools = [...(readOnlyDontAsk ? ['Read', 'Glob', 'Grep'] : []), ...agentBridgeTools, ...extensionTools];
+    args.push('--mcp-config', mcpConfigPath, '--allowedTools', allowedTools.join(','));
+  } else if (readOnlyDontAsk) {
+    args.push('--allowedTools', 'Read,Glob,Grep');
   }
   return args;
 }
@@ -1073,7 +1137,19 @@ export function createClaudeAdapter(overrides: Partial<Dependencies> = {}): Adap
         // The last root message's occupancy, re-sent with the window once a result reports it.
         let lastContextUsage: { usage: Record<string, unknown>; messageId?: string; model: string } | undefined;
         const reportedDenials = new Set<string>();
-        const toolCalls = new Map<string, { name: string; background: boolean }>();
+        const toolCalls = new Map<string, { name: string; background: boolean; path?: string }>();
+        const isSecretDenied = (toolName: string, input: ObjectValue, callId?: string): boolean => {
+          const candidate =
+            text(input.file_path) || text(input.path) || (callId ? toolCalls.get(callId)?.path : undefined);
+          if (!candidate) return false;
+          try {
+            const expanded = expandToolPath(candidate, ctx.input.projectPath);
+            const mode = ['Edit', 'Write', 'NotebookEdit'].includes(toolName) ? 'write' : 'read';
+            return isProtectedPathSync(expanded, mode, [appDirs().secrets]);
+          } catch {
+            return false;
+          }
+        };
         const emitTool = (
           id: string,
           name: string,
@@ -1396,6 +1472,7 @@ export function createClaudeAdapter(overrides: Partial<Dependencies> = {}): Adap
                   return;
                 }
                 const tool = text(request.tool_name) || 'Tool';
+                const toolInput = object(request.input);
                 const description = approvalPreview(request.input);
                 const automatic = ctx.approvalMode === 'auto';
                 const commandDenied =
@@ -1406,14 +1483,34 @@ export function createClaudeAdapter(overrides: Partial<Dependencies> = {}): Adap
                       : ['Read', 'Glob', 'Grep']
                   ).includes(tool) &&
                   !tool.startsWith('mcp__pugport__');
+                // In ask mode, read-only inspections inside the project or PugPort attachments run without prompting.
+                const inScopeRead =
+                  !automatic &&
+                  !commandDenied &&
+                  ['Read', 'Glob', 'Grep'].includes(tool) &&
+                  (() => {
+                    if (
+                      (tool === 'Glob' || tool === 'Grep') &&
+                      (!isSafeSearchPattern(toolInput.pattern) || !isSafeSearchPattern(toolInput.glob))
+                    )
+                      return Promise.resolve(false);
+                    const candidate =
+                      tool === 'Read' ? text(toolInput.file_path) : text(toolInput.path) || ctx.input.projectPath;
+                    return candidate
+                      ? isPathWithinAllowedRoots(
+                          candidate,
+                          ctx.input.projectPath,
+                          ctx.dataDir ? [attachmentDirectory(ctx.dataDir)] : [],
+                          [appDirs().secrets],
+                        )
+                      : Promise.resolve(false);
+                  })();
                 const allowed =
                   automatic || commandDenied
                     ? false
-                    : await ctx.approve(
-                        tool,
-                        description,
-                        approvalKey(tool, object(request.input), ctx.input.projectPath),
-                      );
+                    : (await inScopeRead)
+                      ? true
+                      : await ctx.approve(tool, description, approvalKey(tool, toolInput, ctx.input.projectPath));
                 if (ctx.signal.aborted || settled) return;
                 if (automatic)
                   ctx.emit({
@@ -1422,6 +1519,10 @@ export function createClaudeAdapter(overrides: Partial<Dependencies> = {}): Adap
                     text: permissionReason(`Claude ${tool} 请求人工确认；自动模式已拒绝此额外授权。`),
                     data: {
                       approvalMode: 'auto',
+                      kind: 'native-denied',
+                      provider: 'claude',
+                      reason: permissionReason(`Claude ${tool} 请求人工确认`),
+                      ...(ctx.input.webDriven ? { blockedByPolicy: 'web-driven' } : {}),
                       decision: 'deny',
                       source: 'Claude native permission request',
                       nativeMethod: 'control_request/can_use_tool',
@@ -1489,31 +1590,63 @@ export function createClaudeAdapter(overrides: Partial<Dependencies> = {}): Adap
               fail(new Error('runtime-permission-or-sandbox-error'));
               return;
             }
+            const expectedMode = claudeExpectedPermissionMode(ctx);
             if (
               ctx.approvalMode === 'auto' &&
               ctx.input.hybrid?.role !== 'cloud' &&
               typeof packet.permissionMode === 'string' &&
-              packet.permissionMode !== (deviceFullAccess(ctx) ? 'bypassPermissions' : 'auto')
+              packet.permissionMode !== expectedMode
             ) {
-              ctx.emit({
-                at: new Date().toISOString(),
-                type: 'status',
-                text: 'Claude 当前账户、模型或原生设置未启用自动审批，已停止执行；请检查 CLI 的 auto 模式支持情况。',
-              });
-              fail(new Error('runtime-permission-or-sandbox-error'));
+              // Managed policies or root environments may disable bypassPermissions; fall back cleanly to auto on local
+              // trusted projects instead of hard-failing, while keeping device writes and manual downgrades strict.
+              if (expectedMode === 'bypassPermissions' && !deviceFullAccess(ctx) && packet.permissionMode === 'auto') {
+                ctx.emit({
+                  at: new Date().toISOString(),
+                  type: 'status',
+                  text: '环境策略禁用了完全放行，本次已回退为 Claude 自动审批模式。',
+                  data: { source: 'pugport', kind: 'permission-fallback', observedPermissionMode: 'auto' },
+                });
+              } else {
+                const reason =
+                  expectedMode === 'dontAsk'
+                    ? 'Claude 当前版本或原生设置未接受只读无提示模式'
+                    : 'Claude 当前账户、模型或原生设置未启用自动审批';
+                ctx.emit({
+                  at: new Date().toISOString(),
+                  type: 'status',
+                  text: `${reason}，已停止执行；请检查 CLI 的权限模式支持情况。`,
+                  data: {
+                    kind: 'native-denied',
+                    provider: 'claude',
+                    decision: 'deny',
+                    approvalMode: 'auto',
+                    reason,
+                  },
+                });
+                fail(new Error('runtime-permission-or-sandbox-error'));
+              }
             }
           } else if (packet.type === 'system' && packet.subtype === 'permission_denied') {
             const id = text(packet.tool_use_id);
             if (id) reportedDenials.add(id);
             const reason = text(packet.decision_reason) || text(packet.message) || '原生权限策略拒绝此操作';
+            const reasonType = text(packet.decision_reason_type);
+            const toolName = text(packet.tool_name);
+            const secretBlocked =
+              reasonType === 'rule' && isSecretDenied(toolName, object(packet.tool_input), id || undefined);
+            const blockedByPolicy = secretBlocked ? 'secret' : ctx.input.webDriven ? 'web-driven' : undefined;
             ctx.emit({
               at: new Date().toISOString(),
               type: 'status',
               text: permissionReason(`Claude ${text(packet.tool_name) || '工具'} 已拒绝：${reason}`),
               data: {
+                kind: 'native-denied',
+                provider: 'claude',
+                reason: permissionReason(reason),
+                ...(blockedByPolicy ? { blockedByPolicy } : {}),
                 decision: 'deny',
                 source: 'Claude native permission policy',
-                reasonType: permissionReason(text(packet.decision_reason_type)),
+                reasonType: permissionReason(reasonType),
                 nativeMethod: 'system/permission_denied',
                 ...(id ? { toolCallId: safeToolEventText(id, 512) } : {}),
                 ...(text(packet.tool_name) ? { nativeTool: safeToolEventText(text(packet.tool_name), 256) } : {}),
@@ -1589,7 +1722,12 @@ export function createClaudeAdapter(overrides: Partial<Dependencies> = {}): Adap
                         type: 'status',
                         data: { taskList: object(block.input).todos },
                       });
-                    toolCalls.set(id, { name, background: object(block.input).run_in_background === true });
+                    const rawInput = object(block.input);
+                    toolCalls.set(id, {
+                      name,
+                      background: rawInput.run_in_background === true,
+                      path: text(rawInput.file_path) || text(rawInput.path) || undefined,
+                    });
                     emitTool(id, name, 'inProgress', false, toolEventDetails({ input: block.input }));
                   } else emitTool('', name.slice(0, 256), 'unknown');
                 }
@@ -1674,21 +1812,26 @@ export function createClaudeAdapter(overrides: Partial<Dependencies> = {}): Adap
             }
             for (const value of Array.isArray(packet.permission_denials) ? packet.permission_denials : []) {
               const denial = object(value),
-                id = text(denial.tool_use_id);
+                id = text(denial.tool_use_id),
+                toolName = text(denial.tool_name);
               if (id && reportedDenials.has(id)) continue;
               if (id) reportedDenials.add(id);
+              const secretBlocked = isSecretDenied(toolName, object(denial.tool_input), id || undefined);
+              const blockedByPolicy = secretBlocked ? 'secret' : ctx.input.webDriven ? 'web-driven' : undefined;
               ctx.emit({
                 at: new Date().toISOString(),
                 type: 'status',
-                text: permissionReason(
-                  `Claude ${text(denial.tool_name) || '工具'} 被原生权限策略拒绝，CLI 未提供具体理由。`,
-                ),
+                text: permissionReason(`Claude ${toolName || '工具'} 被原生权限策略拒绝，CLI 未提供具体理由。`),
                 data: {
+                  kind: 'native-denied',
+                  provider: 'claude',
+                  reason: permissionReason(`Claude ${toolName || '工具'} 被原生权限策略拒绝`),
+                  ...(blockedByPolicy ? { blockedByPolicy } : {}),
                   decision: 'deny',
                   source: 'Claude native result.permission_denials',
                   nativeMethod: 'result/permission_denials',
                   ...(id ? { toolCallId: safeToolEventText(id, 512) } : {}),
-                  ...(text(denial.tool_name) ? { nativeTool: safeToolEventText(text(denial.tool_name), 256) } : {}),
+                  ...(toolName ? { nativeTool: safeToolEventText(toolName, 256) } : {}),
                 },
               });
             }

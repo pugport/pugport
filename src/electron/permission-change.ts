@@ -9,13 +9,30 @@ export function createPermissionChange(
   show: (window: BrowserWindow, options: MessageBoxOptions) => Promise<MessageBoxReturnValue>,
   request: (change: PermissionChange, apply: boolean, expected?: string) => Promise<string>,
 ) {
-  let pending = false;
+  let pendingDialog = false;
+  const pendingApprovals = new Set<string>();
   return async (event: IpcMainInvokeEvent, value: unknown): Promise<boolean> => {
     const window = getWindow();
     if (!ownedMainFrame(event, window, origin)) throw new Error('权限修改仅允许由本应用主窗口发起。');
-    if (pending) return false;
     const change = permissionChangeSchema.parse(value);
-    pending = true;
+    if (change.kind === 'approval') {
+      if (pendingApprovals.has(change.id)) return false;
+      pendingApprovals.add(change.id);
+      let description = '';
+      try {
+        description = await request(change, false);
+        if (!description) {
+          if (!ownedMainFrame(event, window, origin)) return false;
+          await request(change, true, description);
+          return true;
+        }
+      } finally {
+        pendingApprovals.delete(change.id);
+      }
+      // Unexpected non-empty description: fall through to the modal dialog path so the server stays authoritative.
+    }
+    if (pendingDialog) return false;
+    pendingDialog = true;
     try {
       const description = await request(change, false);
       if (!description) {
@@ -44,7 +61,7 @@ export function createPermissionChange(
       await request(change, true, description);
       return true;
     } finally {
-      pending = false;
+      pendingDialog = false;
     }
   };
 }

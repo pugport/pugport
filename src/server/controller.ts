@@ -6477,10 +6477,11 @@ export class Controller extends EventEmitter {
           },
         });
       const trustedProject = this.projectTrusted(input);
-      // Codex full access, Pi's automatic commands or a device's bypass: the turns whose sandbox PugPort leaves open.
+      // Codex full access, Claude/Grok/Pi trusted auto turns, or a device's bypass: turns PugPort leaves open.
       const unnarrowedTarget =
         target.provider === 'codex' ||
-        (target.provider === 'pi' && run.toolApprovalMode === 'auto') ||
+        ((target.provider === 'pi' || target.provider === 'claude' || target.provider === 'grok') &&
+          run.toolApprovalMode === 'auto') ||
         input.permissionOrigin?.source === 'device';
       const agentBridge = this.issueBridgeToken(
         run,
@@ -6520,6 +6521,11 @@ export class Controller extends EventEmitter {
       // Network and Git folders are decided here for this run only; nothing a request carries is trusted.
       const { network: _network, gitWritePaths: _gitWritePaths, ...plain } = hinted;
       const fullAccess = target.provider === 'codex' && codexFullAccess({ input: plain, trustedProject });
+      const cliBypass =
+        (target.provider === 'claude' || target.provider === 'grok') &&
+        run.toolApprovalMode === 'auto' &&
+        !(target.provider === 'claude' && run.nativeToolMode === 'none') &&
+        trustedCommandTurn(plain, trustedProject);
       const piAutomatic = target.provider === 'pi' && run.toolApprovalMode === 'auto';
       // The same decision the Pi adapter makes before letting its shell run.
       const piCommands = piAutomatic && trustedCommandTurn(plain, trustedProject);
@@ -6739,8 +6745,8 @@ export class Controller extends EventEmitter {
               : mayWrite && !piAutomatic
                 ? 'on'
                 : 'off',
-          // Pi with commands in a trusted project is as open as Codex full access: network and Git through its shell.
-          fullAccess: fullAccess || piCommands,
+          // Pi with commands and Claude/Grok bypass in a trusted project are as open as Codex full access.
+          fullAccess: fullAccess || cliBypass || piCommands,
           enforced: target.provider === 'codex' && !fullAccess,
           pi: piAutomatic && !piCommands,
         }),
@@ -7502,7 +7508,8 @@ export class Controller extends EventEmitter {
         signal.removeEventListener('abort', cancel);
         this.approvals.delete(id);
         recordApproval(status);
-        if (!signal.aborted) run.status = 'running';
+        const stillWaiting = [...this.approvals.values()].some((item) => item.value.runId === run.id);
+        if (!signal.aborted && !stillWaiting && run.status === 'waiting-approval') run.status = 'running';
         if (!this.closed) this.store.saveRun(run);
         this.broadcast();
         if (status === 'expired') options?.onExpired?.();

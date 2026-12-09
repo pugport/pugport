@@ -33,7 +33,7 @@ import {
 import { grokUnified, grokUnifiedShell, grokUnifiedToolDenylist } from '../../shared/grok-build.ts';
 import { safeToolEventText, toolEventCaptureLimit, toolEventDetails } from '../../shared/tool-event-data.ts';
 import { auditNativeProcess, auditUnmappedSessionUpdate, auditPermissionConfig } from './execution-audit.ts';
-import { deviceFullAccess } from './device-access.ts';
+import { trustedFullAccess } from './device-access.ts';
 import { discoverNativeInHelper } from '../native-discovery-client.ts';
 
 type ObjectValue = Record<string, unknown>;
@@ -149,8 +149,7 @@ const grokToollessArgs = (version?: string) => [
 ];
 
 export function grokExecutionArgs(ctx: ExecuteContext, promptFile: string, sessionId: string): string[] {
-  // Native auto classifies tool calls; headless calls it cannot allow are denied,
-  // not presented as interactive prompts. Only a device's write task on this computer bypasses it.
+  // Native auto classifies tool calls; trusted writable turns (local or device) bypass the classifier.
   const args = [
     '--prompt-file',
     promptFile,
@@ -158,7 +157,7 @@ export function grokExecutionArgs(ctx: ExecuteContext, promptFile: string, sessi
     'streaming-messages-json',
     '--include-partial-messages',
     '--permission-mode',
-    ctx.approvalMode === 'auto' ? (deviceFullAccess(ctx) ? 'bypassPermissions' : 'auto') : 'dontAsk',
+    ctx.approvalMode === 'auto' ? (trustedFullAccess(ctx) ? 'bypassPermissions' : 'auto') : 'dontAsk',
     '--no-subagents',
   ];
   if (ctx.route.model) args.push('--model', ctx.route.model);
@@ -397,7 +396,9 @@ export function createGrokAdapter(overrides: Partial<Dependencies> = {}): Adapte
           type: 'status',
           text:
             ctx.approvalMode === 'auto'
-              ? 'Grok 自动运行：由原生 auto 模式判断操作；不能自动放行的操作会被拒绝并返回模型，不等待人工确认。'
+              ? trustedFullAccess(ctx)
+                ? 'Grok 在可信项目里以原生完全放行模式运行，不等待人工确认。'
+                : 'Grok 自动运行：由原生 auto 模式判断操作；不能自动放行的操作会被拒绝并返回模型，不等待人工确认。'
               : 'Grok 使用 dontAsk：仅执行 CLI 已许可的操作，其余操作会被拒绝；当前无界面协议不支持逐次确认。',
         });
         await new Promise<void>((resolve, reject) => {

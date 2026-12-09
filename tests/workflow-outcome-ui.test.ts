@@ -117,9 +117,22 @@ test('only the latest ended run exposes one native-denied notice and approval re
   const render = (task: Workflow, runs: RunRecord[]) =>
     renderToStaticMarkup(createElement(WorkflowTrace, { ...actions, workflow: task, state: appState([task], runs) }));
   const html = render(workflow(), [run('a'), denied]);
-  assert.match(html, /Codex 自动模式拒绝了额外权限：Synthetic network permission/);
+  assert.match(html, /执行器 自动模式拒绝了额外权限：Synthetic network permission/);
   assert.equal(html.split('按逐次确认重跑').length - 1, 1);
   assert.doesNotMatch(html, /First request/);
+  const codexDenied = run('b', {
+    events: [
+      {
+        at: stamp,
+        type: 'status',
+        data: { kind: 'native-denied', provider: 'codex', reason: 'Synthetic network permission' },
+      },
+    ],
+  });
+  assert.match(
+    render(workflow(), [run('a'), codexDenied]),
+    /Codex 自动模式拒绝了额外权限：Synthetic network permission/,
+  );
   for (const status of [
     'queued',
     'planning',
@@ -128,7 +141,7 @@ test('only the latest ended run exposes one native-denied notice and approval re
     'waiting-resource',
     'waiting-confirmation',
   ] as const) {
-    assert.doesNotMatch(render(workflow({ status }), [denied]), /Codex 自动模式拒绝了额外权限|按逐次确认重跑/);
+    assert.doesNotMatch(render(workflow({ status }), [denied]), /自动模式拒绝了额外权限|按逐次确认重跑/);
   }
   for (const runs of [
     [],

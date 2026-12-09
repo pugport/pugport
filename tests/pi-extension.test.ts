@@ -587,7 +587,13 @@ test('Pi auto mode denies external and linked paths, shell and unknown tools wit
     assert.equal(unknown?.block, true);
     assert.match(unknown?.reason, /无法验证此工具/);
     assert.equal(confirmations, 0);
-    assert.deepEqual(notifications, ['pugport-command-untrusted:bash', 'pugport-command-untrusted:powershell']);
+    assert.deepEqual(notifications, [
+      'pugport-outside-denied:',
+      'pugport-outside-denied:',
+      'pugport-outside-denied:',
+      'pugport-command-untrusted:bash',
+      'pugport-command-untrusted:powershell',
+    ]);
   } finally {
     await cleanup(root);
   }

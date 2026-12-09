@@ -8,7 +8,7 @@ import { safeToolEventText, toolEventDetails } from '../../shared/tool-event-dat
 import { redactToolDiagnostic } from '../tool-diagnostics.ts';
 import { StartupTail, redactError, runtimeError, type spawnTarget, type terminateProcess } from './process.js';
 import { auditNativeProcess, auditUnmappedSessionUpdate, auditPermissionConfig } from './execution-audit.ts';
-import { deviceFullAccess } from './device-access.ts';
+import { trustedFullAccess } from './device-access.ts';
 import { grokBuildBalanceFailure, grokBuildBillingMessage } from '../grok-billing-failure.ts';
 import { grokUnified } from '../../shared/grok-build.ts';
 
@@ -110,7 +110,7 @@ const grokPermissionMode = (ctx: ExecuteContext) =>
   hostGated(ctx)
     ? 'default'
     : ctx.approvalMode === 'auto'
-      ? deviceFullAccess(ctx)
+      ? trustedFullAccess(ctx)
         ? 'bypassPermissions'
         : 'auto'
       : 'dontAsk';
@@ -183,7 +183,7 @@ export function grokAcpMcpServers(ctx: ExecuteContext): ObjectValue[] {
 export function grokAcpSessionMeta(ctx: ExecuteContext): ObjectValue {
   const readOnly = ctx.input.permissionMode === 'read-only' || !!ctx.input.untrustedContent;
   // ACP's own switch for skipping the classifier; it must agree with the bypass in the profile and arguments.
-  const bypass = ctx.approvalMode === 'auto' && deviceFullAccess(ctx);
+  const bypass = ctx.approvalMode === 'auto' && !hostGated(ctx) && trustedFullAccess(ctx);
   return {
     yoloMode: bypass,
     autoMode: ctx.approvalMode === 'auto' && !hostGated(ctx) && !bypass,
@@ -517,6 +517,9 @@ export async function executeGrokAcp(ctx: ExecuteContext, deps: Dependencies): P
           (deniedBy === 'host' ? 'PugPort 拒绝了超出本任务范围的操作。' : 'Grok 原生权限策略拒绝了操作。') +
           (detail ? ` ${detail}` : ''),
         data: {
+          kind: 'native-denied',
+          provider: 'grok',
+          ...(ctx.input.webDriven ? { blockedByPolicy: 'web-driven' } : {}),
           executionBlocked: true,
           deniedBy,
           reason: 'permission',

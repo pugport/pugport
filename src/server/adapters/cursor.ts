@@ -1,4 +1,7 @@
 import { executorImage } from '../attachment-image.ts';
+import { attachmentDirectory } from '../attachments.ts';
+import { appDirs } from '../platform/dirs.ts';
+import { isPathWithinAllowedRoots, isSafeSearchPattern } from '../platform/path-scope.mjs';
 import { deferredBridgeToolNames } from '../../shared/bridge-catalog.ts';
 import { createHash } from 'node:crypto';
 import { readFile, stat } from 'node:fs/promises';
@@ -1032,12 +1035,40 @@ async function execute(ctx: ExecuteContext, deps: Dependencies): Promise<Execute
           : object(object(tool._meta)['x.ai/tool']).name;
       const deferredTool =
         hostTool && deferredBridgeToolNames.some((name) => `mcp__pugport__${name}` === nativeToolName);
+      // In ask mode, read/search calls whose explicit path(s) stay inside the project or PugPort attachments run
+      // without popping up a confirmation card. Fetch and missing/out-of-scope/protected paths still prompt.
+      const inScopeRead = async () => {
+        if (ctx.approvalMode === 'auto' || !['read', 'search'].includes(kind)) return false;
+        const locations = Array.isArray(tool.locations)
+          ? tool.locations.map((entry) => text(object(entry).path)).filter(Boolean)
+          : [];
+        const raw = object(tool.rawInput);
+        if (
+          !isSafeSearchPattern(raw.glob_pattern) ||
+          !isSafeSearchPattern(raw.pattern) ||
+          !isSafeSearchPattern(raw.glob)
+        )
+          return false;
+        const inputPaths = ['path', 'file_path', 'filePath', 'directory', 'target_directory']
+          .map((field) => text(raw[field]))
+          .filter(Boolean);
+        const candidates = [...new Set([...locations, ...inputPaths])];
+        if (!candidates.length) return false;
+        const extraRoots = ctx.dataDir ? [attachmentDirectory(ctx.dataDir)] : [];
+        const protectedRoots = [appDirs().secrets];
+        for (const candidate of candidates) {
+          if (!(await isPathWithinAllowedRoots(candidate, ctx.input.projectPath, extraRoots, protectedRoots)))
+            return false;
+        }
+        return true;
+      };
       const permitted = !readOnly || ['read', 'search', 'fetch'].includes(kind) || hostTool;
       const granted =
         permitted &&
         !!once &&
         (deferredTool ||
           ctx.approvalMode === 'auto' ||
+          (await inScopeRead()) ||
           (await approve(
             ctx,
             clean(text(tool.title) || `Cursor ${kind || 'tool'}`),

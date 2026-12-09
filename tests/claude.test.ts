@@ -836,15 +836,16 @@ test('Claude uses advertised effort capabilities and preserves native launcher s
   assert.ok(!args.includes('--dangerously-skip-permissions'));
 });
 
-test('Claude automatic mode uses native classifier, no host prompts, and retains the read-only tools', () => {
+test('Claude automatic mode uses deterministic dontAsk for read-only and native auto for untrusted writes', () => {
   for (const permissionMode of ['read-only', 'workspace-write'] as const) {
     const ctx = context({ approvalMode: 'auto' });
     ctx.input.permissionMode = permissionMode;
     const args = claudeExecutionArgs(ctx);
-    assert.equal(args[args.indexOf('--permission-mode') + 1], 'auto');
+    assert.equal(args[args.indexOf('--permission-mode') + 1], permissionMode === 'read-only' ? 'dontAsk' : 'auto');
     assert.equal(args[args.indexOf('--permission-prompts') + 1], 'none');
     assert.equal(args.includes('--permission-prompt-tool'), false);
     assert.equal(args.includes('Read,Glob,Grep'), permissionMode === 'read-only');
+    if (permissionMode === 'read-only') assert.equal(args[args.indexOf('--allowedTools') + 1], 'Read,Glob,Grep');
     assert.equal(args.includes('--dangerously-skip-permissions'), false);
     assert.equal(args.includes('bypassPermissions'), false);
   }
@@ -853,7 +854,7 @@ test('Claude automatic mode uses native classifier, no host prompts, and retains
   assert.equal(ask[ask.indexOf('--permission-prompts') + 1], 'host');
 });
 
-test('Claude bypasses its classifier only for a device write task on this computer', () => {
+test('Claude bypasses its classifier for trusted writable automatic turns while enforcing secret deny rules', () => {
   const mode = (change: (ctx: ReturnType<typeof context>) => void) => {
     const ctx = context({ approvalMode: 'auto' });
     ctx.trustedProject = true;
@@ -869,20 +870,38 @@ test('Claude bypasses its classifier only for a device write task on this comput
   );
   assert.equal(
     mode((ctx) => (ctx.input.permissionOrigin = { mode: 'workspace-write', source: 'user' })),
-    'auto',
+    'bypassPermissions',
   );
   assert.equal(
     mode((ctx) => (ctx.input.permissionMode = 'read-only')),
-    'auto',
+    'dontAsk',
   );
   assert.equal(
     mode((ctx) => (ctx.trustedProject = false)),
     'auto',
   );
   assert.equal(
+    mode((ctx) => (ctx.input.webDriven = true)),
+    'auto',
+  );
+  assert.equal(
+    mode((ctx) => (ctx.input.prohibitCommands = true)),
+    'auto',
+  );
+  assert.equal(
     mode((ctx) => (ctx.approvalMode = 'ask')),
     'manual',
   );
+  const trustedArgs = claudeExecutionArgs({
+    ...context({ approvalMode: 'auto' }),
+    trustedProject: true,
+    input: { ...context().input, permissionMode: 'workspace-write' },
+  });
+  const deny = JSON.parse(trustedArgs[trustedArgs.indexOf('--settings') + 1]!).permissions.deny as string[];
+  assert.ok(deny.includes('Read(~/.ssh/**)'));
+  assert.ok(deny.includes('Read(~/.pugport/**)'));
+  assert.ok(deny.includes('Edit(~/.ssh/**)'));
+  assert.ok(deny.includes('Edit(~/.pugport/**)'));
 });
 
 test('Claude scoped host MCP permits swarm diagnostics and communication without widening native read-only tools', () => {
@@ -910,7 +929,7 @@ test('Claude simple chat disables tools and MCP while preserving settings, permi
         assert.ok(args.includes('--strict-mcp-config'));
         for (const flag of ['--mcp-config', '--allowedTools', '--safe-mode', '--settings', '--setting-sources'])
           assert.ok(!args.includes(flag), flag);
-        assert.equal(value('--permission-mode'), approvalMode === 'auto' ? 'auto' : 'manual');
+        assert.equal(value('--permission-mode'), approvalMode === 'auto' ? 'dontAsk' : 'manual');
         assert.equal(value('--permission-prompts'), approvalMode === 'auto' ? 'none' : 'host');
         assert.equal(value('--model'), ctx.route.model);
         assert.equal(value('--effort'), ctx.route.effort);
@@ -1586,7 +1605,7 @@ test('Claude streams once, forwards approval denials, restores a session, and em
       send({
         type: 'control_request',
         request_id: 'approval-1',
-        request: { subtype: 'can_use_tool', tool_name: 'Read', input: { file_path: 'README.md' } },
+        request: { subtype: 'can_use_tool', tool_name: 'Read', input: { file_path: '../outside.md' } },
       });
     }
     if (packet.type === 'control_response') {
@@ -1620,7 +1639,7 @@ test('Claude streams once, forwards approval denials, restores a session, and em
   assert.equal(result.output, 'Hello');
   assert.equal(result.nativeSessionId, 'session-1');
   assert.equal((permissionResponse?.response as Record<string, unknown>)?.behavior, 'deny');
-  assert.match(promptDescription, /README\.md/);
+  assert.match(promptDescription, /outside\.md/);
   assert.ok(args.includes('--resume'));
   assert.equal(events.filter((event) => event.type === 'text').length, 1);
   assert.equal(events.find((event) => event.type === 'usage')?.data?.cumulative, true);
@@ -1652,7 +1671,7 @@ test('Claude sends structured keys only for supported commands and file edits an
       input: { file_path },
       key: undefined,
     })),
-    { tool: 'Read', input: { file_path: join(process.cwd(), 'src/a.ts') }, key: undefined },
+    { tool: 'Read', input: { file_path: join(process.cwd(), '../outside.ts') }, key: undefined },
   ];
   let index = 0;
   const keys: Array<ApprovalKey | undefined> = [];
@@ -1913,9 +1932,15 @@ test('Claude native automatic denials surface sanitized reasons and do not dupli
     }
   });
   const adapter = createClaudeAdapter({ spawn: async () => child, terminate: async () => undefined });
-  await adapter.execute(context({ approvalMode: 'auto', emit: (event) => events.push(event) }));
+  const ctx = context({ approvalMode: 'auto', emit: (event) => events.push(event) });
+  ctx.input.permissionMode = 'workspace-write';
+  await adapter.execute(ctx);
   const denied = events.filter((event) => event.data?.decision === 'deny');
   assert.equal(denied.length, 2);
+  assert.equal(denied[0]?.data?.kind, 'native-denied');
+  assert.equal(denied[0]?.data?.provider, 'claude');
+  assert.equal(denied[1]?.data?.kind, 'native-denied');
+  assert.equal(denied[1]?.data?.provider, 'claude');
   assert.match(denied[0]?.text ?? '', /Blocked destructive operation/);
   assert.equal(denied[0]?.data?.reasonType, 'classifier');
   assert.equal(denied[0]?.data?.toolCallId, 'denied-1');
@@ -2140,11 +2165,12 @@ test('Claude refuses a native downgrade from requested auto to manual instead of
     if (packet.type === 'user') send({ type: 'system', subtype: 'init', permissionMode: 'default' });
   });
   const adapter = createClaudeAdapter({ spawn: async () => child, terminate: async () => undefined });
-  await assert.rejects(
-    adapter.execute(context({ approvalMode: 'auto', emit: (event) => events.push(event) })),
-    /runtime-permission-or-sandbox-error/,
-  );
-  assert.match(events.find((event) => event.type === 'status' && !event.data?.kind)?.text ?? '', /未启用自动审批/);
+  const ctx = context({ approvalMode: 'auto', emit: (event) => events.push(event) });
+  ctx.input.permissionMode = 'workspace-write';
+  await assert.rejects(adapter.execute(ctx), /runtime-permission-or-sandbox-error/);
+  const denied = events.find((event) => event.data?.kind === 'native-denied');
+  assert.equal(denied?.data?.provider, 'claude');
+  assert.match(denied?.text ?? '', /未启用自动审批/);
 });
 
 test('Claude accepts the bypass it requested for a device write and still refuses a downgrade to auto', async () => {

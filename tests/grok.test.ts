@@ -202,7 +202,7 @@ test('Grok automatic mode delegates to native auto without expanding the read-on
   assert.equal(manual[manual.indexOf('--permission-mode') + 1], 'dontAsk');
 });
 
-test('Grok bypasses its classifier only for a device write task on this computer', () => {
+test('Grok bypasses its classifier for trusted writable automatic turns and keeps restricted turns narrowed', () => {
   const mode = (change: (context: ExecuteContext) => void) => {
     const context = ctx();
     context.approvalMode = 'auto';
@@ -226,10 +226,18 @@ test('Grok bypasses its classifier only for a device write task on this computer
   );
   assert.equal(
     mode((context) => (context.input.permissionOrigin = { mode: 'workspace-write', source: 'user' })),
-    'auto',
+    'bypassPermissions',
   );
   assert.equal(
     mode((context) => (context.trustedProject = false)),
+    'auto',
+  );
+  assert.equal(
+    mode((context) => (context.input.webDriven = true)),
+    'auto',
+  );
+  assert.equal(
+    mode((context) => (context.input.prohibitCommands = true)),
     'auto',
   );
   assert.equal(

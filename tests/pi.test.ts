@@ -1503,7 +1503,9 @@ test('Pi auto mode passes host policy, retains tool events and never forwards un
   );
   assert.ok(!JSON.stringify(events).includes('SECRET_TOOL_INPUT'));
   assert.ok(
-    events.some((event) => event.type === 'status' && event.text?.includes('需要 shell 的任务请使用 Codex 原生执行器')),
+    events.some(
+      (event) => event.type === 'status' && event.text?.includes('需要 shell 的任务请信任此项目或使用原生执行器'),
+    ),
   );
 });
 
