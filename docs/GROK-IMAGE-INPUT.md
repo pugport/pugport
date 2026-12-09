@@ -26,8 +26,8 @@ four-quadrant image correctly, with the same setup and one model request to
 Grok Build **2.0.15** also answers the handshake with `promptCapabilities.image=true`, and a 32×32 synthetic
 picture sent by PugPort's own client was read. It drops a picture under 512 pixels with an `image_dropped`
 `_x.ai/session_notification` whose kind is in `sessionUpdate`; PugPort reads that kind too, so the turn ends with the
-reason, as on 1.x. A 2.x task that must have no tools, or that writes without commands, runs headless and takes no
-pictures; see [Grok Build 2.x](GROK-BUILD-2.md).
+reason, as on 1.x. A 2.x task that must have no tools, that writes without commands, or that is read-only without
+PugPort's bridge runs headless and takes no pictures; see [Grok Build 2.x](GROK-BUILD-2.md).
 
 Discovery uses what the CLI itself reports. The ACP handshake that discovery
 already runs once per new version (`initialize`, then `_x.ai/interject`) also

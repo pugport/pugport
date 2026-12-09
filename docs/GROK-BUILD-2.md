@@ -49,11 +49,19 @@ limits its own flags and modes give, and PugPort uses ACP on 2.x only where thos
 
 - **A task with no tool limit** (it may write and run commands) runs in the default agent mode. It gets steering,
   pictures and PugPort's tools.
-- **A read-only task, fact checks included,** starts with `--mode ask`. PugPort sends no prompt unless `session/new`
-  (or `session/load` on a resume) reports `currentModeId: ask`. In the recorded fact check, ask mode refused a write
-  and `echo`, while a PugPort MCP tool and a 32×32 picture worked.
-- **A task that must have no tools** (other people's words), or **a write task without commands**, runs headless.
-  There the tool lists were recorded to hold, and steering and pictures are not offered.
+- **A read-only task whose MCP calls PugPort decides** starts with `--mode ask`. These are tasks with PugPort's
+  bridge, fact checks included, in permission mode `default`, so every MCP call is asked of PugPort.
+  - PugPort sends no prompt until the session is in ask mode. It reads the mode from the `session/new` or
+    `session/load` reply. If that isn't `ask`, it sends `session/set_mode ask` and waits for the `current_mode_update`
+    that 2.0.15 sends in answer. A restored session is set back to ask this way.
+  - A `current_mode_update` that leaves ask during the run cancels it.
+  - In the recorded fact check, ask mode refused a write and `echo`, while a PugPort MCP tool and a 32×32 picture
+    worked. Ask mode did not stop `search_tool` and `use_tool`; only PugPort's answer to the permission request
+    decides an MCP call there.
+- **Other limited tasks run headless,** where the tool lists were recorded to hold, without steering or pictures:
+  - a task that must have no tools (other people's words);
+  - a write task without commands;
+  - a read-only task without PugPort's bridge, including a read-only task without commands that isn't a fact check.
 
 `--no-subagents` stands in for the profile's `Agent` denial; that it takes effect on 2.x's daemon route was not
 checked.
@@ -72,8 +80,11 @@ Windows answers the same way is not known.
   under `auto` was recorded, and it only wrote a new file and ran `echo`.
 - **Calls to a user's MCP server** in a headless run: only the tool lists were recorded, with a server configured
   but not running.
-- **Steering in send-now mode** (`interrupt`), **resuming an ACP session** (`session/load`; its mode check is tested
-  only against the `session/new` reply's shape), and **`--no-subagents` taking effect** over ACP.
+- **Steering in send-now mode** (`interrupt`), **resuming an ACP session** (`session/load`; its mode handling is
+  tested against the `session/new` reply's shape and the recorded `session/set_mode` answer), and **`--no-subagents`
+  taking effect** over ACP.
+- **The tool list of an ACP session in ask mode**, and ask mode under permission modes other than `default`. A read-only
+  ACP task always runs in `default`, the recorded case.
 - **Windows.**
 - **Moving a Cursor CLI** with `cursor-agent update --channel grok`. Only the `cursor-agent` that the 2.0 installer
   created was recorded.

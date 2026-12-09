@@ -335,7 +335,7 @@ export function createGrokAdapter(overrides: Partial<Dependencies> = {}): Adapte
           ctx.registerSteer?.(undefined, {
             state: 'unsupported',
             reason: unified
-              ? 'Grok Build 2.x 的 ACP 会话不保留 PugPort 的工具限制，不能用工具或不能执行命令的任务只用无界面执行。'
+              ? 'Grok Build 2.x 的 ACP 会话不保留 PugPort 的工具限制，这个任务的限制只在无界面执行里有保证。'
               : '当前 Grok CLI 的 ACP 协议未提供插话方法。',
           });
           ctx.emit({
