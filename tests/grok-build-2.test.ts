@@ -4,13 +4,15 @@ import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { readFileSync } from 'node:fs';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
-import type { ExecuteContext, RunEvent, RuntimeTarget } from '../src/shared/types.ts';
+import type { ExecuteContext, RunAttachment, RunEvent, RuntimeTarget } from '../src/shared/types.ts';
 import { createGrokAdapter, grokExecutionArgs, grokModels } from '../src/server/adapters/grok.ts';
 import { executeGrokAcp, grokAcpArgs, grokToolDenylist } from '../src/server/adapters/grok-acp.ts';
 import { createCursorAdapter, cursorIsGrokBuild } from '../src/server/adapters/cursor.ts';
 import { grokUsageQuota, readGrokUsageQuota } from '../src/server/grok-quota.ts';
 import { grokUnified, grokUnifiedToolDenylist } from '../src/shared/grok-build.ts';
 import { activityCategory } from '../src/shared/activity-vocabulary.ts';
+import { redactError, runtimeError } from '../src/server/adapters/process.ts';
+import { runFailureText } from '../src/shared/system-notices.ts';
 
 // Replays of Grok Build 2.0.15 recorded on 2026-12-09 (docs/GROK-BUILD-2.md), with paths, account and host replaced.
 // Nothing here starts a CLI or reaches a provider.
@@ -57,6 +59,29 @@ const context = (events: RunEvent[], patch: Partial<ExecuteContext['input']> = {
   approve: async () => false,
 });
 const flag = (args: string[], name: string) => args[args.indexOf(name) + 1];
+/**
+ * A command line as its flags with their values, in any order. The prompt file's and the session's own values are left
+ * out: they differ per run. What remains is what a probe recorded and what PugPort must send.
+ */
+const flagGroups = (args: readonly string[]) => {
+  const groups: string[] = [];
+  for (const arg of args)
+    if (arg.startsWith('--')) groups.push(arg);
+    else if (!['--prompt-file', '--session-id'].includes(groups.at(-1) ?? '')) groups[groups.length - 1] += ` ${arg}`;
+  return groups.sort();
+};
+/** PugPort's headless arguments for a task, in the permission mode the probe was recorded in. */
+const headlessAsRecorded = (recorded: string[], input: Partial<ExecuteContext['input']>) =>
+  flagGroups(
+    grokExecutionArgs(
+      {
+        ...context([], input),
+        ...(flag(recorded, '--permission-mode') === 'auto' ? { approvalMode: 'auto' as const } : {}),
+      },
+      '/prompt.txt',
+      'session',
+    ),
+  );
 
 test('Grok Build 2.x is told apart by its version or its [unified] mark; 1.x and Cursor’s date versions are not', async () => {
   assert.equal(recordedVersion, '2.0.15');
@@ -200,6 +225,13 @@ test('2.x tool limits use the names 2.0.15 knows; 1.x keeps its arguments exactl
   );
   assert.deepEqual(readOnly, [...run('1.0.106', {}), '--disallowed-tools', 'search_tool,use_tool']);
   assert.equal(run('1.0.106', {}).includes('--disallowed-tools'), false);
+  // Every other flag of these probes is what PugPort sends too.
+  for (const [name, input] of [
+    ['init-toolless-2x-final', { untrustedContent: true }],
+    ['init-nocommands-2x-final', { permissionMode: 'workspace-write', prohibitCommands: true }],
+    ['init-readonly-2x-final', {}],
+  ] as const)
+    assert.deepEqual(headlessAsRecorded(probes[name]!.args, input), flagGroups(probes[name]!.args), name);
 });
 
 test('the recorded 2.x headless stream gives the same events: Cursor-named tools, answer and usage', async () => {
@@ -708,6 +740,50 @@ test(
   },
 );
 
+test('on 2.x a fact check without PugPort tools, or a picture on a task kept headless, says why and what to change', async () => {
+  const spawned: string[][] = [];
+  const adapter = createGrokAdapter({
+    spawn: async (_target, args) => {
+      spawned.push(args);
+      throw new Error('nothing may start');
+    },
+    targetPath: async (_target, file) => file,
+    terminate: async () => undefined,
+  });
+  // A fact check never runs headless. Without the bridge it stops with its own code, not "incompatible", which would
+  // tell the user to update the CLI and count toward the card's cooldown.
+  await assert.rejects(
+    adapter.execute(context([], { permissionMode: 'read-only', prohibitCommands: true, factCheck: true })),
+    (error: Error) => error.message === 'grok-fact-check-without-tools',
+  );
+  assert.equal(redactError(new Error('grok-fact-check-without-tools')), 'grok-fact-check-without-tools');
+  assert.match(runFailureText['grok-fact-check-without-tools']!, /要接上 PugPort 工具才能做事实核查.*重启 PugPort/);
+  const picture: RunAttachment = {
+    id: 'image-1',
+    kind: 'image',
+    name: 'shape.png',
+    mimeType: 'image/png',
+    size: 1,
+    path: '/fixture/shape.png',
+  };
+  for (const [patch, detail] of [
+    [{ permissionMode: 'read-only' }, /只读任务要接上 PugPort 工具才能收图片.*允许写入后再发/],
+    [{ permissionMode: 'read-only', prohibitCommands: true }, /不允许运行命令.*去掉不许运行命令的要求/],
+    [{ permissionMode: 'workspace-write', prohibitCommands: true }, /不允许运行命令.*去掉不许运行命令的要求/],
+    [{ permissionMode: 'read-only', untrustedContent: true }, /别人写的内容.*换一个能看图的执行器/],
+  ] as const) {
+    const error = await adapter.execute(context([], { ...patch, attachments: [picture] })).then(
+      () => undefined,
+      (failure: Error) => failure,
+    );
+    // The code stays, so another executor may still read the picture; the reason rides along as the detail the
+    // controller keeps and the failure notice shows.
+    assert.equal(error?.message, 'runtime-image-input-unavailable', JSON.stringify(patch));
+    assert.match(runtimeError(error, { prompt: 'Synthetic task' }).detail ?? '', detail, JSON.stringify(patch));
+  }
+  assert.deepEqual(spawned, [], 'nothing was started');
+});
+
 test('2.x resumes a headless session by id, and an MCP server configured in Grok is out of reach of limited runs', async () => {
   const events: RunEvent[] = [];
   const process = child();
@@ -743,14 +819,14 @@ test('2.x resumes a headless session by id, and an MCP server configured in Grok
   assert.deepEqual(meta(mcp['mcp-default']!.tools), ['search_tool', 'use_tool']);
   for (const name of ['mcp-readonly-2x', 'mcp-toolless-2x', 'mcp-nocommands-2x'])
     assert.deepEqual(meta(mcp[name]!.tools), [], name);
-  const args = (input: Partial<ExecuteContext['input']>) =>
-    flag(grokExecutionArgs(context([], input), '/prompt.txt', 'session'), '--disallowed-tools');
-  assert.equal(args({}), flag(mcp['mcp-readonly-2x']!.args, '--disallowed-tools'));
-  assert.equal(args({ untrustedContent: true }), flag(mcp['mcp-toolless-2x']!.args, '--disallowed-tools'));
-  assert.equal(
-    args({ permissionMode: 'workspace-write', prohibitCommands: true }),
-    flag(mcp['mcp-nocommands-2x']!.args, '--disallowed-tools'),
-  );
+  // What PugPort sends for each is the whole recorded command line, every limit included, not the denylist alone.
+  for (const [name, input] of [
+    ['mcp-default', { permissionMode: 'workspace-write' }],
+    ['mcp-readonly-2x', {}],
+    ['mcp-toolless-2x', { untrustedContent: true }],
+    ['mcp-nocommands-2x', { permissionMode: 'workspace-write', prohibitCommands: true }],
+  ] as const)
+    assert.deepEqual(headlessAsRecorded(mcp[name]!.args, input), flagGroups(mcp[name]!.args), name);
 });
 
 test('a cursor-agent that is Grok Build 2.x says so and is neither routed to nor counted as a second allowance', async () => {

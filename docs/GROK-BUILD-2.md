@@ -63,6 +63,22 @@ limits its own flags and modes give, and PugPort uses ACP on 2.x only where thos
   - a write task without commands;
   - a read-only task without PugPort's bridge, including a read-only task without commands that isn't a fact check.
 
+What a user sees when a task can't have ACP on 2.x:
+
+- **A fact check without PugPort's bridge** doesn't run: a fact check never runs headless. It stops before Grok
+  starts, with its own code (`grok-fact-check-without-tools`), and the fact-check card says, translated, that Grok
+  Build 2.x needs PugPort tools for a fact check, and to restart PugPort and ask again. It used to surface as
+  `runtime-protocol-incompatible`, which told the user to update the CLI and counted toward the card's cooldown.
+- **A picture on a task that runs headless** fails `runtime-image-input-unavailable` before anything starts, since a
+  headless run takes no picture. This is a change: before ACP on 2.x, a 2.x card offered no pictures, so routing
+  sent a task with one elsewhere. It now offers them, as its handshake does, and a task kept headless that gets a
+  picture fails. The failure's details say why and what to change, by case:
+  - other people's words: choose an executor that can read images;
+  - a task without commands, read-only or not: send it without that request, or choose another executor;
+  - a read-only task without the bridge: choose another executor, or allow writing.
+
+  The code is the same as before, so where PugPort may hand the picture to another executor, it still does.
+
 `--no-subagents` stands in for the profile's `Agent` denial; that it takes effect on 2.x's daemon route was not
 checked.
 
@@ -72,7 +88,7 @@ Nothing here was recorded on Windows. The changes add no platform branch, and no
 platform: arguments, the stream and ACP parsers, the session id, ask mode and `grok usage --json`. Whether 2.x on
 Windows answers the same way is not known.
 
-## Not recorded
+## Still not covered
 
 - **Third-party models:** the Free plan listed only `grok-4.7`. Claude, GPT and Gemini ids from a 2.x listing are
   still pooled as paid by `grokModels`, as before.
@@ -80,11 +96,11 @@ Windows answers the same way is not known.
   under `auto` was recorded, and it only wrote a new file and ran `echo`.
 - **Calls to a user's MCP server** in a headless run: only the tool lists were recorded, with a server configured
   but not running.
-- **Steering in send-now mode** (`interrupt`), **resuming an ACP session** (`session/load`; its mode handling is
-  tested against the `session/new` reply's shape and the recorded `session/set_mode` answer), and **`--no-subagents`
-  taking effect** over ACP.
+- **A real 2.x `session/load` reply.** No ACP session was resumed. The restored-session test replays the
+  `session/new` reply under the `session/load` name, with the recorded `session/set_mode` answer.
+- **Steering in send-now mode** (`interrupt`), and **`--no-subagents` taking effect** over ACP.
 - **The tool list of an ACP session in ask mode**, and ask mode under permission modes other than `default`. A read-only
   ACP task always runs in `default`, the recorded case.
-- **Windows.**
+- **Windows.** Nothing was recorded there; see [Windows](#windows).
 - **Moving a Cursor CLI** with `cursor-agent update --channel grok`. Only the `cursor-agent` that the 2.0 installer
   created was recorded.

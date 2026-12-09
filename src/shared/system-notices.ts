@@ -52,6 +52,15 @@ export const systemNoticeText = {
   videoUnsupported: '这个执行器暂不支持视频生成。换一个文字或图片模型后再试。',
 } as const;
 
+/**
+ * A run's error for a failure PugPort explains in full, said in place of the bare code: what happened and what to do.
+ * A fact check shows it as the reason it did not finish.
+ */
+export const runFailureText: Readonly<Record<string, string>> = {
+  'grok-fact-check-without-tools':
+    'Grok Build 2.x 要接上 PugPort 工具才能做事实核查，这一轮没有接上，所以没有核查。重启 PugPort 后再问一次。',
+};
+
 const failureByCode: Record<string, string> = {
   'provider-retired': systemNoticeText.retired,
   'privacy-text-only': systemNoticeText.privacy,

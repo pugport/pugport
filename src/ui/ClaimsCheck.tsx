@@ -1,5 +1,6 @@
 import { AlertCircle, Check, CircleHelp, Minus, X } from 'lucide-react';
 import type { RunRecord, Workflow, WorkflowStep } from '../shared/types';
+import { translateInterfaceText } from './i18n';
 
 type Claim = { claim: string; evidence?: string; status?: 'verified' | 'unverified' | 'false'; note?: string };
 
@@ -67,7 +68,8 @@ export function FactCheck({ result }: { result: NonNullable<NonNullable<Workflow
       </summary>
       {result.reason && (
         <p className="claims-title" translate="no">
-          {result.reason}
+          {/* PugPort's own reasons are translated; a reason an executor wrote stays as written. */}
+          {translateInterfaceText(result.reason)}
         </p>
       )}
       <ul>

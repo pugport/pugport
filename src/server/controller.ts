@@ -180,6 +180,7 @@ import {
   isRemovedGoogleCliLaunch,
 } from './adapters/process.ts';
 import { imageInputErrors } from '../shared/image-errors.ts';
+import { runFailureText } from '../shared/system-notices.ts';
 import { supportsImageInput } from '../shared/image-input.ts';
 import { TaskJudge } from './task-judgment.ts';
 import { LayaRuntime } from './laya-runtime.ts';
@@ -7107,7 +7108,7 @@ export class Controller extends EventEmitter {
         : withToolDenials(
             observedGrokBuildBalanceFailure(run)
               ? grokBuildBillingMessage
-              : (imageInputErrors[run.errorCode] ?? run.errorCode),
+              : (imageInputErrors[run.errorCode] ?? runFailureText[run.errorCode] ?? run.errorCode),
           );
       emit({
         at: now(),
