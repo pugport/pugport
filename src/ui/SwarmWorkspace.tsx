@@ -10,6 +10,7 @@ import type {
   Workflow,
   Project,
 } from '../shared/types';
+import { canUseConversationCollaboration } from '../shared/conversation-collaboration';
 import { delegationRoleLabels } from '../shared/delegation';
 import {
   swarmAgents,
@@ -34,20 +35,13 @@ import { CreateChildDialog } from './CreateChildDialog';
 import { ChildWorkspaceStatus } from './ChildWorkspaceStatus';
 import { shownMentionName } from './Mentions';
 import { shownName, translateInterfaceText, withNames } from './i18n';
+import { PugPackClusterSprite } from './pug-pack/PugPixelAvatars';
 
-function canShowSwarmMemberPanel(
+export function canShowSwarmMemberPanel(
   project?: Pick<Project, 'id' | 'scope' | 'removedAt'>,
-  conversation?: Pick<Conversation, 'projectId' | 'deletedAt' | 'closedAt'>,
+  conversation?: Pick<Conversation, 'projectId' | 'deletedAt' | 'closedAt' | 'collaborationEnabled'>,
 ) {
-  return !!(
-    project &&
-    conversation &&
-    project.id === conversation.projectId &&
-    project.scope !== 'chat' &&
-    !project.removedAt &&
-    !conversation.deletedAt &&
-    !conversation.closedAt
-  );
+  return canUseConversationCollaboration(project, conversation);
 }
 
 export type SwarmMemberView = {
@@ -83,7 +77,7 @@ const activeStatuses = [
   'waiting-approval',
 ];
 /** How a member is doing, in four states the eye can tell apart at a glance. */
-function memberState(member: SwarmMemberView): 'running' | 'waiting' | 'done' | 'stopped' {
+export function memberState(member: SwarmMemberView): 'running' | 'waiting' | 'done' | 'stopped' {
   const status = member.workflow.status;
   if (['planning', 'running', 'waiting-approval'].includes(status)) return 'running';
   if (activeStatuses.includes(status)) return 'waiting';
@@ -381,10 +375,71 @@ export async function sendSwarmMessage(api: Api, workflowId: string, text: strin
   return reply;
 }
 
-type HistoryItem =
+export type SwarmFanOutResult = {
+  sent: number;
+  queued: number;
+  skippedExternal: number;
+  failed: Array<{ memberId: string; role: string; error: string }>;
+};
+
+/** Sequential Wave 2 `@all` fan-out across non-archived, non-external pack members. */
+export async function sendSwarmFanOut(
+  api: Api,
+  members: readonly SwarmMemberView[],
+  text: string,
+): Promise<SwarmFanOutResult> {
+  if (!text.trim() || text.length > 8000) throw new Error('消息不能为空或超过 8000 字。');
+  let sent = 0;
+  let queued = 0;
+  let skippedExternal = 0;
+  const failed: Array<{ memberId: string; role: string; error: string }> = [];
+  for (const member of members) {
+    if (member.workflow.archivedAt || member.workflow.deletedAt) continue;
+    if (member.workflow.delegation?.agent?.externalAgentId) {
+      skippedExternal++;
+      continue;
+    }
+    try {
+      const reply = await sendSwarmMessage(api, member.workflow.id, text);
+      if (reply.delivery === 'delivered') sent++;
+      else queued++;
+    } catch (cause) {
+      failed.push({ memberId: member.id, role: member.role, error: errorText(cause) });
+    }
+  }
+  return { sent, queued, skippedExternal, failed };
+}
+
+export type HistoryItem =
   | { kind: 'message'; key: string; at: string; message: ConversationMessage }
   | { kind: 'member'; key: string; at: string; message: SwarmMessage }
   | { kind: 'peer'; key: string; at: string; message: SwarmCommunication };
+
+export function swarmMemberHistoryItems(
+  selected: SwarmMemberView | undefined,
+  messages: readonly ConversationMessage[],
+  memberMessages: readonly SwarmMessage[],
+  communications: readonly SwarmCommunication[],
+): HistoryItem[] {
+  const peer = selected
+    ? communications.filter((message) => message.from === selected.id || message.to === selected.id)
+    : [];
+  return [
+    ...messages.map((message) => ({
+      kind: 'message' as const,
+      key: `message:${message.id}`,
+      at: message.createdAt,
+      message,
+    })),
+    ...memberMessages.map((message) => ({
+      kind: 'member' as const,
+      key: `member:${message.id}`,
+      at: message.createdAt,
+      message,
+    })),
+    ...peer.map((message) => ({ kind: 'peer' as const, key: `peer:${message.id}`, at: message.at, message })),
+  ].sort((a, b) => a.at.localeCompare(b.at) || a.key.localeCompare(b.key));
+}
 
 /**
  * A member-to-member message as it appears inside the conversation, like a line in a group chat. `from` and `to` are
@@ -604,6 +659,7 @@ export function SwarmWorkspaceView({
   onContinue,
   onDeliver,
   memberActionPending = false,
+  onOpenPack,
 }: {
   members: SwarmMemberView[];
   communications: SwarmCommunication[];
@@ -638,6 +694,8 @@ export function SwarmWorkspaceView({
   onContinue?: () => void;
   onDeliver?: () => void;
   memberActionPending?: boolean;
+  /** Optional Wave 2B callback to switch the main canvas to the 4-tab Pug Pack dashboard. */
+  onOpenPack?: () => void;
 }) {
   const selected = members.find((member) => member.id === selectedId);
   const [detailsPreferences, setDetailsPreferences] = useState(readSwarmDetails);
@@ -662,24 +720,7 @@ export function SwarmWorkspaceView({
   const selection = selected?.id;
   const working = members.filter((member) => memberState(member) === 'running').length;
   const roleOf = (id: string) => members.find((member) => member.id === id)?.role ?? id;
-  const peer = selected
-    ? communications.filter((message) => message.from === selected.id || message.to === selected.id)
-    : [];
-  const history: HistoryItem[] = [
-    ...messages.map((message) => ({
-      kind: 'message' as const,
-      key: `message:${message.id}`,
-      at: message.createdAt,
-      message,
-    })),
-    ...memberMessages.map((message) => ({
-      kind: 'member' as const,
-      key: `member:${message.id}`,
-      at: message.createdAt,
-      message,
-    })),
-    ...peer.map((message) => ({ kind: 'peer' as const, key: `peer:${message.id}`, at: message.at, message })),
-  ].sort((a, b) => a.at.localeCompare(b.at) || a.key.localeCompare(b.key));
+  const history = swarmMemberHistoryItems(selected, messages, memberMessages, communications);
   const saveReading = () => {
     const node = historyRef.current;
     if (!node || !selection) return;
@@ -924,6 +965,12 @@ export function SwarmWorkspaceView({
                   )}
                 </span>
               )}
+              {onOpenPack && (
+                <button type="button" className="pug-pack-open-btn" onClick={onOpenPack}>
+                  <PugPackClusterSprite scale={1} decorative />
+                  <span>打开狗群看板</span>
+                </button>
+              )}
               {error && (
                 <span className="swarm-error" role="alert">
                   {error}
@@ -1047,6 +1094,10 @@ export function SwarmWorkspaceView({
           )}
           {selected.workflow.archivedAt ? (
             <p role="status">此子代理已归档。请在子代理菜单中恢复后再继续。</p>
+          ) : selected.workflow.delegation?.agent?.externalAgentId ? (
+            <p className="pug-member-nudge-disabled" role="status">
+              外部智能体暂不支持在狗群中直接留言，请在其原对话中跟进。
+            </p>
           ) : (
             <form
               className="swarm-member-composer"
@@ -1094,32 +1145,28 @@ export function SwarmWorkspaceView({
   );
 }
 
-export function SwarmWorkspace({
+export function useSwarmWorkspaceState({
   state,
   conversation,
   api,
   reload,
   notify,
-  onInspect,
   onLines,
-  onExample,
   selectedMemberId,
   onSelectMember,
   draftSession,
+  active = true,
 }: {
   state: AppState;
   conversation: Conversation;
   api: Api;
   reload: () => Promise<unknown>;
   notify: (notice: Notice) => void;
-  onInspect: (runId: string) => void;
-  /** Member-to-member messages, for the conversation to show in line like a group chat. */
   onLines?: (lines: SwarmChatLine[]) => void;
-  onExample?: (text: string) => void;
-  /** A sidebar tree owns selection while the existing member sheet handles records and messages. */
   selectedMemberId?: string;
   onSelectMember?: (id?: string) => void;
   draftSession?: { current: Record<string, string> };
+  active?: boolean;
 }) {
   const [workflows, setWorkflows] = useState<Workflow[]>([]);
   const [archivedRuns, setArchivedRuns] = useState<RunRecord[]>([]);
@@ -1127,11 +1174,9 @@ export function SwarmWorkspace({
   const [memberMessages, setMemberMessages] = useState<SwarmMessage[]>([]);
   const [localSelectedId, setSelectedId] = useState<string>();
   const selectedId = onSelectMember ? selectedMemberId : localSelectedId;
-  const projectAllowed = canShowSwarmMemberPanel(
-    state.projects?.find((project) => project.id === conversation.projectId),
-    conversation,
-  );
-  const visible = projectAllowed && (!onSelectMember || Boolean(selectedMemberId));
+  const project = state.projects?.find((item) => item.id === conversation.projectId);
+  const projectAllowed = canShowSwarmMemberPanel(project, conversation);
+  const visible = active && projectAllowed && (!onSelectMember || Boolean(selectedMemberId));
   const [loading, setLoading] = useState(true),
     [error, setError] = useState<string>();
   const [drafts, setDrafts] = useState<Record<string, string>>(() => draftSession?.current ?? {});
@@ -1163,15 +1208,12 @@ export function SwarmWorkspace({
     return figure && savedTimeText(figure.savedMs);
   }, [members, runs]);
   const selected = members.find((member) => member.id === selectedId);
-  // Executors and replies come from the family record, read even before anyone is picked so the list can show them.
   const recordSource = selected ?? members.find((member) => !member.parentId);
   const recordWorkflowId = recordSource?.workflow.id;
   const recordConversationId = recordSource?.workflow.conversationId;
   const selectionKey = selected?.id;
   const treeIdentity = workflows.map((task) => task.id).join(',');
   const activityIdentity = workflows.map((task) => `${task.id}:${task.status}:${task.runIds.join(',')}`).join('|');
-  // The live state stream says when this conversation's tasks change; the swarm record is re-read then rather
-  // than on a short timer, so new members and finished ones show up as they happen.
   const liveIdentity = (state.workflows ?? [])
     .filter((task) => task.conversationId === conversation.id)
     .map((task) => `${task.id}:${task.status}:${task.runIds.length}`)
@@ -1186,7 +1228,6 @@ export function SwarmWorkspace({
   report.current = onLines;
   useEffect(() => {
     report.current?.(lines);
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- the identity string covers every visible change
   }, [linesIdentity, conversation.id]);
 
   useEffect(() => {
@@ -1279,7 +1320,6 @@ export function SwarmWorkspace({
         ]);
         if (!alive) return;
         const allowed = new Set(workflows.map((task) => task.id));
-        // Keep exact replies from the family archive alongside the full conversation history.
         setMessages([
           ...new Map(
             [...history.messages, ...(record.messages ?? [])].map((message) => [message.id, message]),
@@ -1310,21 +1350,19 @@ export function SwarmWorkspace({
     };
   }, [api, conversation.id, recordWorkflowId, recordConversationId, treeIdentity, activityIdentity, revision, visible]);
 
-  const send = async () => {
-    if (!selected || sendingRef.current) return;
-    const member = selected,
-      text = drafts[member.id] ?? '',
-      owner = conversation.id;
+  const sendToMember = async (target: SwarmMemberView, text: string) => {
+    if (sendingRef.current) return false;
+    const owner = conversation.id;
     const request = Symbol('swarm-message');
     sendingRef.current = request;
     setSending(true);
     setDelivery(undefined);
     try {
-      const result = await sendSwarmMessage(api, member.workflow.id, text);
-      if (session.current !== owner || sendingRef.current !== request) return;
+      const result = await sendSwarmMessage(api, target.workflow.id, text);
+      if (session.current !== owner || sendingRef.current !== request) return false;
       const label = result.delivery === 'delivered' ? '已送达所选成员。' : '消息已排队，成员下次执行时会接收。';
-      setDrafts((current) => (current[member.id] === text ? { ...current, [member.id]: '' } : current));
-      setDelivery({ memberId: member.id, text: label });
+      setDrafts((current) => (current[target.id] === text ? { ...current, [target.id]: '' } : current));
+      setDelivery({ memberId: target.id, text: label });
       notify({ tone: 'success', message: label });
       setRevision((value) => value + 1);
       try {
@@ -1333,12 +1371,14 @@ export function SwarmWorkspace({
         if (session.current === owner && sendingRef.current === request)
           notify({ tone: 'error', message: `${label}工作台状态刷新失败：${errorText(refreshError)}` });
       }
+      return true;
     } catch (cause) {
       if (session.current === owner && sendingRef.current === request) {
         const message = errorText(cause);
-        setDelivery({ memberId: member.id, text: message });
+        setDelivery({ memberId: target.id, text: message });
         notify({ tone: 'error', message });
       }
+      return false;
     } finally {
       if (sendingRef.current === request) {
         sendingRef.current = undefined;
@@ -1346,11 +1386,56 @@ export function SwarmWorkspace({
       }
     }
   };
-  const cancel = async () => {
-    if (!selected || cancelling) return;
+
+  const send = async () => {
+    if (!selected) return;
+    await sendToMember(selected, drafts[selected.id] ?? '');
+  };
+
+  const fanOutAll = async (text: string): Promise<SwarmFanOutResult | undefined> => {
+    if (sendingRef.current) return undefined;
+    const owner = conversation.id;
+    const request = Symbol('swarm-fanout');
+    sendingRef.current = request;
+    setSending(true);
+    try {
+      const result = await sendSwarmFanOut(api, members, text);
+      if (session.current !== owner || sendingRef.current !== request) return result;
+      const totalOk = result.sent + result.queued;
+      if (totalOk > 0) {
+        const parts = [
+          result.sent ? `已送达 ${result.sent} 位` : '',
+          result.queued ? `已排队 ${result.queued} 位` : '',
+          result.skippedExternal ? `跳过 ${result.skippedExternal} 位外部智能体` : '',
+          result.failed.length ? `${result.failed.length} 位发送失败` : '',
+        ].filter(Boolean);
+        notify({ tone: result.failed.length ? 'error' : 'success', message: parts.join(' · ') });
+        setRevision((value) => value + 1);
+        await reload().catch(() => undefined);
+      } else if (result.failed.length) {
+        notify({ tone: 'error', message: result.failed[0]!.error });
+      } else {
+        notify({ tone: 'error', message: '没有可接收留言的成员。' });
+      }
+      return result;
+    } catch (cause) {
+      if (session.current === owner && sendingRef.current === request) {
+        notify({ tone: 'error', message: errorText(cause) });
+      }
+      return undefined;
+    } finally {
+      if (sendingRef.current === request) {
+        sendingRef.current = undefined;
+        if (session.current === owner) setSending(false);
+      }
+    }
+  };
+
+  const cancelMember = async (target: SwarmMemberView | undefined = selected) => {
+    if (!target || cancelling) return;
     setCancelling(true);
     try {
-      await api(`/api/workflows/${encodeURIComponent(selected.workflow.id)}/cancel`, {});
+      await api(`/api/workflows/${encodeURIComponent(target.workflow.id)}/cancel`, {});
       setRevision((value) => value + 1);
       await reload();
     } catch (cause) {
@@ -1359,11 +1444,12 @@ export function SwarmWorkspace({
       setCancelling(false);
     }
   };
-  const memberAction = async (action: 'continue' | 'delivery') => {
-    if (!selected || memberActionRequest.current) return;
+
+  const memberAction = async (action: 'continue' | 'delivery', target: SwarmMemberView | undefined = selected) => {
+    if (!target || memberActionRequest.current) return;
     const request = Symbol(action),
       owner = conversation.id,
-      workflowId = selected.workflow.id;
+      workflowId = target.workflow.id;
     memberActionRequest.current = request;
     setMemberActionPending(true);
     try {
@@ -1386,20 +1472,101 @@ export function SwarmWorkspace({
       }
     }
   };
-  if (!projectAllowed) return null;
+
+  const select = (id?: string) => {
+    if (onSelectMember) onSelectMember(id);
+    else setSelectedId(id);
+    setDelivery(undefined);
+  };
+
+  return {
+    project,
+    projectAllowed,
+    workflows,
+    runs,
+    messages,
+    memberMessages,
+    members,
+    plan,
+    saved,
+    selected,
+    selectionKey,
+    communications,
+    loading,
+    error,
+    sending,
+    drafts,
+    setDraft: (memberId: string, text: string) => setDrafts((current) => ({ ...current, [memberId]: text })),
+    delivery,
+    cancelling,
+    childParent,
+    setChildParent,
+    memberActionPending,
+    select,
+    refresh: () => setRevision((value) => value + 1),
+    send,
+    sendToMember,
+    fanOutAll,
+    cancel: cancelMember,
+    memberAction,
+  };
+}
+
+export function SwarmWorkspace({
+  state,
+  conversation,
+  api,
+  reload,
+  notify,
+  onInspect,
+  onLines,
+  onExample,
+  selectedMemberId,
+  onSelectMember,
+  draftSession,
+  onOpenPack,
+}: {
+  state: AppState;
+  conversation: Conversation;
+  api: Api;
+  reload: () => Promise<unknown>;
+  notify: (notice: Notice) => void;
+  onInspect: (runId: string) => void;
+  /** Member-to-member messages, for the conversation to show in line like a group chat. */
+  onLines?: (lines: SwarmChatLine[]) => void;
+  onExample?: (text: string) => void;
+  /** A sidebar tree owns selection while the existing member sheet handles records and messages. */
+  selectedMemberId?: string;
+  onSelectMember?: (id?: string) => void;
+  draftSession?: { current: Record<string, string> };
+  /** Optional Wave 2B hook to open the 4-tab Pug Pack dashboard from the inline strip. */
+  onOpenPack?: () => void;
+}) {
+  const swarm = useSwarmWorkspaceState({
+    state,
+    conversation,
+    api,
+    reload,
+    notify,
+    onLines,
+    selectedMemberId,
+    onSelectMember,
+    draftSession,
+  });
+  if (!swarm.projectAllowed) return null;
+  const { selected, selectionKey } = swarm;
   return (
     <SwarmWorkspaceView
       childDialog={
-        childParent?.conversationId === conversation.id && (
+        swarm.childParent?.conversationId === conversation.id && (
           <CreateChildDialog
-            parent={childParent}
+            parent={swarm.childParent}
             api={api}
             notify={notify}
-            onClose={() => setChildParent(undefined)}
+            onClose={() => swarm.setChildParent(undefined)}
             onCreated={(workflow) => {
-              setRevision((value) => value + 1);
-              if (onSelectMember) onSelectMember(workflow.id);
-              else setSelectedId(workflow.id);
+              swarm.refresh();
+              swarm.select(workflow.id);
               void reload().catch((cause) =>
                 notify({ tone: 'error', message: `子任务已创建，但列表刷新失败：${errorText(cause)}` }),
               );
@@ -1407,44 +1574,53 @@ export function SwarmWorkspace({
           />
         )
       }
-      members={members}
-      communications={communications}
-      plan={plan}
-      saved={saved}
+      members={swarm.members}
+      communications={swarm.communications}
+      plan={swarm.plan}
+      saved={swarm.saved}
       selectedId={selectionKey}
-      messages={selected ? swarmMemberMessages(selected, messages) : []}
+      messages={selected ? swarmMemberMessages(selected, swarm.messages) : []}
       memberMessages={
         selected
-          ? memberMessages.filter(
+          ? swarm.memberMessages.filter(
               (message) => message.source === 'human' && selected.workflowIds.includes(message.toWorkflowId),
             )
           : []
       }
-      loading={loading}
-      error={error}
-      sending={sending}
-      draft={selectionKey ? (drafts[selectionKey] ?? '') : ''}
-      delivery={delivery && delivery.memberId === selectionKey ? delivery.text : undefined}
-      state={{ ...state, runs }}
-      onSelect={(id) => {
-        if (onSelectMember) onSelectMember(id);
-        else setSelectedId(id);
-        setDelivery(undefined);
-      }}
-      onRefresh={() => setRevision((value) => value + 1)}
+      loading={swarm.loading}
+      error={swarm.error}
+      sending={swarm.sending}
+      draft={selectionKey ? (swarm.drafts[selectionKey] ?? '') : ''}
+      delivery={swarm.delivery && swarm.delivery.memberId === selectionKey ? swarm.delivery.text : undefined}
+      state={{ ...state, runs: swarm.runs }}
+      onSelect={swarm.select}
+      onRefresh={swarm.refresh}
       onDraft={(text) => {
-        if (selectionKey) setDrafts((current) => ({ ...current, [selectionKey]: text }));
+        if (selectionKey) swarm.setDraft(selectionKey, text);
       }}
-      onSend={() => void send()}
+      onSend={() => void swarm.send()}
       onInspect={onInspect}
       onExample={onExample}
       detailsOnly={Boolean(onSelectMember)}
-      onCancel={onSelectMember ? () => void cancel() : undefined}
-      onCreateChild={selected ? () => setChildParent(selected.workflow) : undefined}
-      onContinue={selected ? () => void memberAction('continue') : undefined}
-      onDeliver={selected ? () => void memberAction('delivery') : undefined}
-      memberActionPending={memberActionPending}
-      cancelling={cancelling}
+      onCancel={onSelectMember ? () => void swarm.cancel() : undefined}
+      onCreateChild={selected ? () => swarm.setChildParent(selected.workflow) : undefined}
+      onContinue={selected ? () => void swarm.memberAction('continue') : undefined}
+      onDeliver={selected ? () => void swarm.memberAction('delivery') : undefined}
+      memberActionPending={swarm.memberActionPending}
+      cancelling={swarm.cancelling}
+      onOpenPack={onOpenPack}
     />
   );
 }
+
+export {
+  PugPackDashboard,
+  PugPackDashboardView,
+  PugPackOpenButton,
+  PugPackSidebarPill,
+  PugPackTemplatePicker,
+  activatePugPackTemplate,
+  getPugPackTemplates,
+  pugPackActiveCount,
+} from './pug-pack';
+export type { PugPackDashboardProps, PugPackTab, PugPackTemplate } from './pug-pack';

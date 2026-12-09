@@ -1,3 +1,5 @@
+@import './pug-pack/pug-pack.css';
+
 /* Avatars: one CJK character or a few letters, tinted by name so a member is recognisable everywhere. */
 .avatar {
   --avatar-size: 26px;
