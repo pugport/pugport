@@ -212,16 +212,17 @@ const assert=require('node:assert/strict'),fs=require('node:fs/promises'),path=r
 const {app,BrowserWindow}=require('electron');
 app.setPath('userData',path.join(__dirname,'profile'));app.disableHardwareAcceleration();
 // Each wait lasts until its condition, up to 30 s and never past one deadline for the run (the test stops it at 120 s).
-// Every wait is timed and reported, so a step that became slow shows even when the run passes.
-const started=Date.now(),deadline=started+105000,steps=[];
+// Every wait is timed and printed as it ends, so a step that became slow shows even when the run passes, and a run
+// stopped at the time limit still shows how far it got. Page calls give up at the deadline and name their code.
+const started=Date.now(),deadline=started+105000;
 app.whenReady().then(async()=>{
  let win;
  try{
   win=new BrowserWindow({show:false,width:1280,height:900,webPreferences:{contextIsolation:true,nodeIntegration:false,sandbox:true,offscreen:true,backgroundThrottling:false}});
   win.webContents.session.webRequest.onBeforeRequest((details,cb)=>cb({cancel:!details.url.startsWith(${JSON.stringify(base)})&&!details.url.startsWith('blob:')&&!details.url.startsWith('data:')}));
-  const evaluate=code=>win.webContents.executeJavaScript(code);
+  const evaluate=code=>{let timer;return Promise.race([win.webContents.executeJavaScript(code),new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('No result by the run deadline ('+Math.round((Date.now()-started)/1000)+' s in): '+code.slice(0,200))),Math.max(0,deadline-Date.now()));})]).finally(()=>clearTimeout(timer));};
   const frame=()=>evaluate('new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))');
-  const wait=async expression=>{const begun=Date.now(),end=Math.min(begun+30000,deadline);try{for(;;){if(await evaluate(expression))return;if(Date.now()>end)throw Error('Timed out after '+Math.round((Date.now()-begun)/1000)+' s ('+Math.round((Date.now()-started)/1000)+' s in): '+expression+'; notices '+await evaluate('JSON.stringify(window.notices)'));await new Promise(r=>setTimeout(r,25));}}finally{steps.push({step:expression,ms:Date.now()-begun});}};
+  const wait=async expression=>{const begun=Date.now(),end=Math.min(begun+30000,deadline);try{for(;;){if(await evaluate(expression))return;if(Date.now()>end)throw Error('Timed out after '+Math.round((Date.now()-begun)/1000)+' s ('+Math.round((Date.now()-started)/1000)+' s in): '+expression+'; notices '+await evaluate('JSON.stringify(window.notices)'));await new Promise(r=>setTimeout(r,25));}}finally{console.log('STEP '+JSON.stringify({step:expression,ms:Date.now()-begun}));}};
   const click=async selector=>{await evaluate('document.querySelector('+JSON.stringify(selector)+').click()');await frame();};
   const label=async(text,scope='.image-markup-toolbar')=>{await evaluate('(()=>{const b=[...document.querySelectorAll('+JSON.stringify(scope+' button')+')].find(b=>b.getAttribute("aria-label")==='+JSON.stringify(text)+'||b.textContent.trim()==='+JSON.stringify(text)+');if(!b)throw Error("Missing button: "+'+JSON.stringify(text)+');b.click();})()');await frame();};
   const key=async(key,ctrl=false)=>{await evaluate('window.key('+JSON.stringify(key)+','+ctrl+')');await frame();};
@@ -256,10 +257,10 @@ app.whenReady().then(async()=>{
    await wait('fetch("/fixture/captures").then(r=>r.json()).then(c=>c.length>0)');await evaluate('window.refresh()');await wait('document.querySelectorAll(".message-attachment-link").length===2');
    assert.equal(await evaluate('!!document.querySelector(".image-viewer")||!!document.querySelector(".quote-editor")'),false);
    // The user-message attachment opens the same editor, using the stored original.
-   await click('.message-attachment-link');await wait('document.querySelector(".image-viewer img")?.naturalWidth>0');await click('.image-viewer img');await wait('!!document.querySelector(".image-markup-toolbar")');await key('Escape');await click('.image-viewer-close');
+   await click('.message-attachment-link');await wait('document.querySelector(".image-viewer img")?.naturalWidth>0');await click('.image-viewer img');await wait('!!document.querySelector(".image-markup-toolbar") && document.querySelector(".image-markup img")?.complete && document.querySelector(".image-markup img").naturalWidth>0');await key('Escape');await click('.image-viewer-close');
    assert.deepEqual(await evaluate('window.errors'),[]);
   }
- }catch(error){console.error(error.stack||String(error));process.exitCode=1;}finally{console.log('STEPS '+JSON.stringify(steps));win?.destroy();app.exit(process.exitCode||0);}
+ }catch(error){console.error(error.stack||String(error));process.exitCode=1;}finally{win?.destroy();app.exit(process.exitCode||0);}
 });`,
     );
     const require = createRequire(import.meta.url),
@@ -287,7 +288,10 @@ app.whenReady().then(async()=>{
       assert.equal(code, 0, output);
     } finally {
       clearTimeout(timer);
-      const steps = JSON.parse(/^STEPS (.*)$/m.exec(output)?.[1] ?? '[]') as { step: string; ms: number }[];
+      // Each wait is printed as it ends, so a run stopped at the time limit still shows how far it got.
+      const steps = [...output.matchAll(/^STEP (.*)$/gm)].map(
+        (line) => JSON.parse(line[1]!) as { step: string; ms: number },
+      );
       const slowest = [...steps].sort((a, b) => b.ms - a.ms);
       const over = slowest.filter(({ ms }) => ms > 5000);
       t.diagnostic(
