@@ -277,6 +277,7 @@ export function TrajectoryPanel({
   const [protocolLimit, setProtocolLimit] = useState(100);
   const [highlightedKey, setHighlightedKey] = useState<string>();
   const [anchorMissing, setAnchorMissing] = useState(false);
+  const [pendingScroll, setPendingScroll] = useState<{ key: string; nonce: number }>();
   const panelRef = useRef<HTMLElement>(null);
   const handledFocusNonce = useRef<number | undefined>(undefined);
   const isExpanded = (row: Row) => expanded.has(row.key);
@@ -288,6 +289,7 @@ export function TrajectoryPanel({
     setProtocolLimit(100);
     setHighlightedKey(undefined);
     setAnchorMissing(false);
+    setPendingScroll(undefined);
     handledFocusNonce.current = undefined;
   }, [run.id]);
   useEffect(() => {
@@ -300,11 +302,15 @@ export function TrajectoryPanel({
     if (!targetRow) {
       setHighlightedKey(undefined);
       setAnchorMissing(true);
+      setPendingScroll(undefined);
       return;
     }
     setAnchorMissing(false);
     setFilter('all');
-    if (isProtocolTrajectoryRow(targetRow)) setProtocolOpen(true);
+    if (isProtocolTrajectoryRow(targetRow)) {
+      setProtocolOpen(true);
+      setProtocolLimit((current) => Math.max(current, trajectory.rows.length));
+    }
     setLimit((current) => Math.max(current, trajectory.rows.length));
     setExpanded((current) => {
       const next = new Set(current);
@@ -312,14 +318,21 @@ export function TrajectoryPanel({
       return next;
     });
     setHighlightedKey(targetRow.key);
+    setPendingScroll({ key: targetRow.key, nonce: focusRowRequest.nonce });
+  }, [focusRowRequest?.key, focusRowRequest?.nonce, trajectory.rows]);
+  useEffect(() => {
+    if (!pendingScroll) return;
     const escapedKey =
       typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
-        ? CSS.escape(targetRow.key)
-        : targetRow.key.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+        ? CSS.escape(pendingScroll.key)
+        : pendingScroll.key.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
     const el = panelRef.current?.querySelector?.(`[data-trajectory-row-key="${escapedKey}"]`) as
       HTMLElement | null | undefined;
-    el?.scrollIntoView?.({ block: 'center' });
-  }, [focusRowRequest?.key, focusRowRequest?.nonce]);
+    if (el) {
+      el.scrollIntoView?.({ block: 'center' });
+      setPendingScroll(undefined);
+    }
+  }, [pendingScroll, highlightedKey, filter, limit, protocolOpen, protocolLimit]);
   useEffect(() => {
     const select = () => {
       const key = takeTurnInspection(run.id);

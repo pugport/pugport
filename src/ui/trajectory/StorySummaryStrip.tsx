@@ -2,7 +2,7 @@ import { useMemo } from 'react';
 import { ChevronRight, GitBranch } from 'lucide-react';
 import { deriveStoryTrajectory, type StoryTrajectory } from '../../shared/story-trajectory';
 import type { RunEvent, RunRecord, Workflow } from '../../shared/types';
-import { withNames } from '../i18n';
+import { translateInterfaceText, withNames } from '../i18n';
 
 export type StorySummaryStripProps = {
   story?: StoryTrajectory;
@@ -50,15 +50,13 @@ export function StorySummaryStrip({
       className="story-summary-strip"
       data-status={tone}
       aria-expanded={expanded}
-      aria-label={withNames('查看执行故事轨迹：{0}', [story.summary.compactText])}
+      aria-label={withNames('查看执行故事轨迹：{0}', [translateInterfaceText(story.summary.compactText)])}
       data-names
       onClick={() => onOpenStory?.(story.runId)}
     >
       <GitBranch size={13} className="story-summary-strip-icon" aria-hidden="true" />
       <span className="story-summary-strip-dot" data-status={tone} aria-hidden="true" />
-      <span className="story-summary-strip-text" translate="no">
-        {story.summary.compactText}
-      </span>
+      <span className="story-summary-strip-text">{story.summary.compactText}</span>
       <ChevronRight size={13} className="story-summary-strip-chevron" aria-hidden="true" />
     </button>
   );

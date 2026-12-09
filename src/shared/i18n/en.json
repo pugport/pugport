@@ -11228,5 +11228,21 @@
   "项目自动笔记（会话开始时冻结）：": "Project auto notes (frozen at session start):",
   "项目自动笔记（会话开始时冻结）： {0}": "Project auto notes (frozen at session start): {0}",
   "）并记录可回滚日志": ") and log it for rollback",
-  "）生成答复": ") generated a reply"
+  "）生成答复": ") generated a reply",
+  "USER.md 缺少受保护的区块标记，为保护手写内容已拒绝覆写。": "USER.md is missing its protected block markers, so overwriting was blocked to preserve hand-written content.",
+  "任务未完成": "Task didn't finish",
+  "保存记忆条目失败。": "Failed to save memory entry.",
+  "只读模式或委派子任务禁止写入个人记忆。": "Read-only runs and delegated subtasks can't write personal memory.",
+  "当前上下文缺少项目标识，无法按项目范围检索历史记忆。": "Project ID is missing in this context, so project-scoped recall can't run.",
+  "当前对话不存在或已关闭，禁止检索历史记忆。": "This conversation doesn't exist or is closed, so memory recall is blocked.",
+  "当前对话状态不允许检索历史记忆。": "This conversation's state doesn't allow memory recall.",
+  "无法验证当前对话状态，禁止检索历史记忆。": "Couldn't verify this conversation's state, so memory recall is blocked.",
+  "步骤执行中": "Step running",
+  "步骤执行失败": "Step failed",
+  "步骤等待中": "Step waiting",
+  "清空记忆失败。": "Failed to clear memory.",
+  "记忆回滚日志已损坏，为防止覆盖历史记录与条目编号，已拒绝写入。": "The memory rollback log is corrupted, so writing was blocked to protect history and entry IDs.",
+  "记忆回滚日志已损坏，无法自动撤销。": "The memory rollback log is corrupted and can't be undone automatically.",
+  "记忆回滚日志已损坏，请先修复后再保存个人指令。": "The memory rollback log is corrupted. Repair it before saving personal instructions.",
+  "记忆回滚日志已损坏，请先修复后再清空记忆。": "The memory rollback log is corrupted. Repair it before clearing memory."
 }

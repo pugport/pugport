@@ -15,11 +15,14 @@ import {
 import {
   PersonalMemoryService,
   availableMemoryTools,
+  buildMemoryCallerContext,
   callMemoryTool,
+  checkMemoryCallerAllowed,
   detectUntrustedOverlap,
   registerMemoryRoutes,
   validateMemoryWriteContent,
 } from '../src/server/personal-memory.ts';
+import type { RunRecord, Workflow } from '../src/shared/types.ts';
 import { SessionRecallIndex } from '../src/server/session-recall.ts';
 import { WorkspaceStore } from '../src/server/workspace-store.ts';
 import { removeTreeOptions } from './helpers/temp-dir.ts';
@@ -448,4 +451,288 @@ test('HTTP routes expose overview, instructions update, entries, undo, clear, an
 
   const missingProject = await fetch(`${base}/api/memory/overview?projectId=../../etc/passwd`);
   assert.equal(missingProject.status, 404);
+});
+
+test('Finding #1: read-only runs/delegations are blocked and JSON-quoted credentials are rejected', async (t) => {
+  const dir = makeTempDir(t);
+  const service = new PersonalMemoryService(dir);
+  const db = new DatabaseSync(':memory:');
+  db.exec('CREATE TABLE runs (id TEXT PRIMARY KEY, started_at TEXT, value TEXT)');
+  const store = new WorkspaceStore(db);
+  t.after(() => db.close());
+
+  const stamp = '2026-12-09T10:00:00Z';
+  store.save('project', 'p1', '', { id: 'p1', name: 'Repo', path: dir, scope: 'project', createdAt: stamp });
+  store.save('conversation', 'c1', 'p1', {
+    id: 'c1',
+    projectId: 'p1',
+    title: 'Normal chat',
+    createdAt: stamp,
+    updatedAt: stamp,
+  });
+  store.save('message', 'm1', 'c1', {
+    id: 'm1',
+    conversationId: 'c1',
+    role: 'user',
+    content: 'Inspect repo',
+    createdAt: stamp,
+  });
+
+  // Read-only workflow input / run permissionMode must block mutating memory tool
+  const readOnlyWf: Workflow = {
+    id: 'wf-ro',
+    conversationId: 'c1',
+    projectId: 'p1',
+    userMessageId: 'm1',
+    input: {
+      content: 'Inspect repo',
+      mode: 'chat',
+      permissionMode: 'read-only',
+      executionPolicy: 'cli-first',
+    },
+    status: 'running',
+    phase: 'execute',
+    plan: [],
+    runIds: ['run-ro'],
+    memoryRevision: 1,
+    memoryExcerpt: '',
+    createdAt: stamp,
+    updatedAt: stamp,
+  };
+  store.save('workflow', 'wf-ro', 'c1', readOnlyWf);
+  const readOnlyRun: RunRecord = {
+    id: 'run-ro',
+    workflowId: 'wf-ro',
+    prompt: 'Inspect repo',
+    projectPath: dir,
+    kind: 'routine',
+    status: 'running',
+    startedAt: stamp,
+    output: '',
+    permissionMode: 'read-only',
+    route: { runtimeId: 'claude', model: 'sonnet', kind: 'routine', reasons: [], warnings: [] },
+    events: [],
+  };
+  const roCtx = buildMemoryCallerContext(store, readOnlyRun);
+  assert.equal(roCtx.permissionMode, 'read-only');
+  assert.equal(checkMemoryCallerAllowed(roCtx).ok, false);
+  assert.deepEqual(availableMemoryTools(roCtx), []);
+
+  // Delegated worker/scout workflow must also be blocked even when workspace-write
+  const delegatedWf: Workflow = {
+    ...readOnlyWf,
+    id: 'wf-del',
+    input: { ...readOnlyWf.input, permissionMode: 'workspace-write' },
+    delegation: { parentId: 'wf-root', role: 'scout', requestId: 'req-1' },
+  };
+  store.save('workflow', 'wf-del', 'c1', delegatedWf);
+  const delCtx = buildMemoryCallerContext(store, {
+    ...readOnlyRun,
+    id: 'run-del',
+    workflowId: 'wf-del',
+    permissionMode: 'workspace-write',
+  });
+  assert.equal(delCtx.delegated, true);
+  assert.equal(checkMemoryCallerAllowed(delCtx).ok, false);
+  assert.deepEqual(availableMemoryTools(delCtx), []);
+
+  // JSON-quoted credentials must be rejected by SECRET_PATTERNS
+  for (const jsonSecret of [
+    'Use config {"password": "hunter2"} for login',
+    'Config {"api_key": "synthetic-key-val"}',
+    "Headers {'authorization': 'synthetic-auth'}",
+  ]) {
+    const check = validateMemoryWriteContent(jsonSecret);
+    assert.equal(check.ok, false, `must reject JSON-quoted credential: ${jsonSecret}`);
+    assert.equal(check.code, 'secret_detected');
+    const write = await callMemoryTool(
+      service,
+      { conversationId: 'c1', permissionOriginSource: 'user', permissionMode: 'workspace-write' },
+      { action: 'add', target: 'memory', content: jsonSecret },
+    );
+    assert.equal(write.ok, false);
+    assert.equal(write.code, 'secret_detected');
+  }
+});
+
+test('Finding #2: cross-project clear preserves other project logs, corrupt meta fails closed, meta error rolls back file, malformed USER.md refuses overwrite', (t) => {
+  const dir = makeTempDir(t);
+  const projectFiles = new Map<string, string>();
+  const service = new PersonalMemoryService(dir, {
+    projectMemory: {
+      read: (projectId) => projectFiles.get(projectId) ?? '',
+      write: (projectId, content) => {
+        projectFiles.set(projectId, content);
+      },
+    },
+  });
+
+  // (a) Cross-project rollback preservation
+  const addA = service.applyToolMutation(
+    { conversationId: 'c-a', projectId: 'proj-a', projectScope: 'project', permissionOriginSource: 'user' },
+    { action: 'add', target: 'project', content: 'Project A fact' },
+  );
+  const addB = service.applyToolMutation(
+    { conversationId: 'c-b', projectId: 'proj-b', projectScope: 'project', permissionOriginSource: 'user' },
+    { action: 'add', target: 'project', content: 'Project B fact' },
+  );
+  const addMem = service.applyToolMutation(
+    { conversationId: 'c-a', projectId: 'proj-a', projectScope: 'project', permissionOriginSource: 'user' },
+    { action: 'add', target: 'memory', content: 'General fact' },
+  );
+  assert.equal(addA.ok && addB.ok && addMem.ok, true);
+
+  service.clearAgentMemory(undefined, 'proj-a');
+  assert.equal(service.readFile('memory').entries.length, 0);
+  assert.equal(service.readFile('project', 'proj-a').entries.length, 0);
+  assert.equal(service.readFile('project', 'proj-b').entries.length, 1);
+  assert.equal(service.rollbackLog().length, 1);
+  assert.equal(service.rollbackLog()[0]!.projectId, 'proj-b');
+  // Undo of Project B still works after clearing Project A
+  assert.equal(service.undoWrite(addB.ok ? addB.rollback.id : '').ok, true);
+  assert.equal(service.readFile('project', 'proj-b').entries.length, 0);
+
+  // (b) Corrupt rollback-log.json fails closed & never resurrects cleared legacy globalInstructions
+  const legacy = 'Old legacy global instruction';
+  service.migrateGlobalInstructions(legacy);
+  service.updateUserOwnerBlock('');
+  const metaPath = join(service.memoryDir, 'rollback-log.json');
+  writeFileSync(metaPath, '{corrupted json', 'utf8');
+
+  assert.deepEqual(service.migrateGlobalInstructions(legacy), { migrated: false, verified: false });
+  const snapWhileCorrupt = service.loadSessionSnapshot({
+    conversationId: 'c-corrupt',
+    projectScope: 'chat',
+    globalInstructions: legacy,
+  });
+  assert.equal(snapWhileCorrupt.userOwnerBlock, '');
+  const writeWhileCorrupt = service.applyToolMutation(
+    { conversationId: 'c-corrupt', permissionOriginSource: 'user' },
+    { action: 'add', target: 'memory', content: 'Should fail closed' },
+  );
+  assert.equal(writeWhileCorrupt.ok, false);
+  assert.equal(writeWhileCorrupt.code, 'malformed_file');
+  assert.throws(() => service.updateUserOwnerBlock('Blocked while corrupt'), /回滚日志已损坏/);
+  assert.throws(() => service.clearAgentMemory('memory'), /回滚日志已损坏/);
+
+  // Removing corrupt meta while USER.md exists on disk still never resurrects cleared legacy text
+  rmSync(metaPath, { force: true });
+  const snapAfterRemoveMeta = service.loadSessionSnapshot({
+    conversationId: 'c-no-meta',
+    projectScope: 'chat',
+    globalInstructions: legacy,
+  });
+  assert.equal(snapAfterRemoveMeta.userOwnerBlock, '');
+
+  // (c) Meta persistence failure restores prior markdown file atomically
+  const beforeMemoryRaw = service.readFile('memory').raw;
+  const origWriteMeta = (service as unknown as { writeMeta: (state: unknown) => void }).writeMeta;
+  (service as unknown as { writeMeta: (state: unknown) => void }).writeMeta = () => {
+    throw new Error('simulated disk full');
+  };
+  assert.throws(
+    () =>
+      service.applyToolMutation(
+        { conversationId: 'c-atomic', permissionOriginSource: 'user' },
+        { action: 'add', target: 'memory', content: 'Should roll back on meta failure' },
+      ),
+    /simulated disk full/,
+  );
+  (service as unknown as { writeMeta: (state: unknown) => void }).writeMeta = origWriteMeta;
+  assert.equal(service.readFile('memory').raw, beforeMemoryRaw);
+
+  // (d) updateUserOwnerBlock refuses to overwrite malformedDelimiters USER.md
+  const userPath = join(service.memoryDir, 'USER.md');
+  writeFileSync(userPath, 'Hand-edited prose without delimiters', 'utf8');
+  assert.throws(() => service.updateUserOwnerBlock('Overwrite attempt'), /区块标记/);
+  assert.equal(readFileSync(userPath, 'utf8'), 'Hand-edited prose without delimiters');
+});
+
+test('Findings #4a & #8a: GET /api/memory/recall fails closed on ineligible chats and PUT user-instructions keeps active frozen snapshots', async (t) => {
+  const dir = makeTempDir(t);
+  const db = new DatabaseSync(':memory:');
+  db.exec('CREATE TABLE runs (id TEXT PRIMARY KEY, started_at TEXT, value TEXT)');
+  const store = new WorkspaceStore(db);
+  const recall = new SessionRecallIndex(':memory:');
+  const memory = new PersonalMemoryService(dir);
+  t.after(() => {
+    recall.close();
+    db.close();
+  });
+
+  const stamp = '2026-12-09T10:00:00Z';
+  const saveConv = (id: string, patch: Record<string, unknown>) => {
+    store.save('conversation', id, 'p1', {
+      id,
+      projectId: 'p1',
+      title: id,
+      createdAt: stamp,
+      updatedAt: stamp,
+      ...patch,
+    });
+  };
+  saveConv('normal-chat', {});
+  saveConv('deleted-chat', { deletedAt: stamp });
+  saveConv('closed-chat', { closedAt: stamp });
+  saveConv('memoff-chat', { memory: 'off' });
+  saveConv('side-chat', { sideChat: { parentConversationId: 'normal-chat', context: '' } });
+  saveConv('untrusted-chat', { untrustedContent: true });
+  saveConv('external-chat', {});
+  store.save('external-conversation', 'external-chat', 'p1', { id: 'external-chat', externalAgentId: 'slack' });
+
+  store.save('message', 'm-normal', 'normal-chat', {
+    id: 'm-normal',
+    conversationId: 'normal-chat',
+    role: 'user',
+    content: 'Secret-free searchable Montreal coffee note',
+    createdAt: stamp,
+  });
+
+  // Prime an active frozen snapshot before updating instructions via HTTP
+  memory.updateUserOwnerBlock('Initial instructions');
+  const activeBefore = memory.loadSessionSnapshot({ conversationId: 'active-conv', projectScope: 'chat' });
+  assert.match(activeBefore.promptPrefix, /Initial instructions/);
+
+  const app = express();
+  app.use(express.json());
+  registerMemoryRoutes(app, { memory, recall, store });
+  const server = createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const port = (server.address() as { port: number }).port;
+  const base = `http://127.0.0.1:${port}`;
+
+  // #8a: PUT user-instructions must NOT invalidate active frozen snapshots
+  const putRes = await fetch(`${base}/api/memory/user-instructions`, {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ content: 'Updated instructions for next session' }),
+  });
+  assert.equal(putRes.status, 200);
+  const activeAfter = memory.loadSessionSnapshot({ conversationId: 'active-conv', projectScope: 'chat' });
+  assert.equal(activeAfter.promptPrefix, activeBefore.promptPrefix);
+  const nextSession = memory.loadSessionSnapshot({ conversationId: 'new-conv', projectScope: 'chat' });
+  assert.match(nextSession.promptPrefix, /Updated instructions for next session/);
+
+  // #4a: All ineligible / unknown conversationIds fail closed (403) without syncing or searching
+  for (const badId of [
+    'unknown-conv',
+    'deleted-chat',
+    'closed-chat',
+    'memoff-chat',
+    'side-chat',
+    'untrusted-chat',
+    'external-chat',
+    '',
+  ]) {
+    const res = await fetch(`${base}/api/memory/recall?q=Montreal&conversationId=${encodeURIComponent(badId)}`);
+    assert.equal(res.status, 403, `expected 403 for conversationId=${badId || '(empty)'}`);
+  }
+  // Eligible conversation succeeds
+  saveConv('caller-chat', {});
+  const okRes = await fetch(`${base}/api/memory/recall?q=Montreal&conversationId=caller-chat`);
+  assert.equal(okRes.status, 200);
+  const okBody = (await okRes.json()) as { ok: boolean; hits: unknown[] };
+  assert.equal(okBody.ok, true);
+  assert.equal(okBody.hits.length, 1);
 });

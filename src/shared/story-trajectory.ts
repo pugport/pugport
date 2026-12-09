@@ -48,6 +48,8 @@ export type StoryStep = {
   actionSummary: string;
   /** Human-readable Output / Outcome block for step inspector. */
   outputSummary: string;
+  /** Strictly structural/generic status summary safe for default (non-raw) exports; never carries raw tool payloads. */
+  exportOutputSummary?: string;
   status: StoryStepStatus;
   startedAt?: string;
   endedAt?: string;
@@ -151,7 +153,17 @@ function normalizeDisplayPath(rawPath: string, projectPath?: string): string {
   return redactHomePaths(clean);
 }
 
-/** Replace macOS, Linux and Windows home directory prefixes with `~/` without OS branching. */
+function canonicalRawPathKey(rawPath: string, projectPath?: string): string {
+  const clean = rawPath.replace(/\\/g, '/').trim().replace(/\/+$/, '');
+  if (!clean) return '';
+  const root = projectPath?.replace(/\\/g, '/').replace(/\/+$/, '');
+  if (root && !clean.startsWith('/') && !/^[A-Za-z]:\//.test(clean) && !clean.startsWith('~')) {
+    return `${root}/${clean}`;
+  }
+  return clean;
+}
+
+/** Replace macOS, Linux and Windows home directory prefixes (including JSON-escaped backslashes) with `~` without OS branching. */
 export function redactHomePaths(text: string, extraHomeDirs: readonly string[] = []): string {
   let out = text;
   for (const dir of extraHomeDirs) {
@@ -159,11 +171,15 @@ export function redactHomePaths(text: string, extraHomeDirs: readonly string[] =
     if (!trimmed) continue;
     const slashForm = trimmed.replace(/\\/g, '/');
     const backslashForm = trimmed.replace(/\//g, '\\');
-    out = out.split(slashForm).join('~').split(backslashForm).join('~');
+    const jsonEscapedBackslashForm = backslashForm.replace(/\\/g, '\\\\');
+    out = out.split(jsonEscapedBackslashForm).join('~').split(slashForm).join('~').split(backslashForm).join('~');
   }
   return out
     .replace(/(?:\/Users|\/home)\/[^/\s"'`<>|,;)\]]+(?=[\\/]|$|[\s"'`<>|,;)\]])/g, '~')
-    .replace(/[A-Za-z]:[\\/]Users[\\/][^\\/\s"'`<>|,;)\]]+(?=[\\/]|$|[\s"'`<>|,;)\]])/gi, '~');
+    .replace(
+      /[A-Za-z]:(?:\\\\|[\\/])Users(?:\\\\|[\\/])[^\\/\s"'`<>|,;)\]]+(?=(?:\\\\|[\\/])|$|[\s"'`<>|,;)\]])/gi,
+      '~',
+    );
 }
 
 /**
@@ -175,7 +191,7 @@ export function redactExportText(raw: string, options: { homeDirs?: readonly str
   const noSecrets = safe
     .replace(/\bAKIA[A-Z0-9]{16}\b/g, '[redacted]')
     .replace(/\bAIza[0-9A-Za-z_-]{20,}\b/g, '[redacted]')
-    .replace(/\bhttps?:\/\/[^\s/@:]+:[^\s/@]+@([^\s/]+)/gi, 'https://[redacted]@$1')
+    .replace(/\b(https?:\/\/)[^\s/@:]+:[^\s/@]+@([^\s/]+)/gi, '$1[redacted]@$2')
     .replace(
       /(["']?(?:x-api-key|authorization|cookie|set-cookie|client_secret|private_key)["']?\s*[:=]\s*)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s,;]+)/gi,
       '$1[redacted]',
@@ -249,14 +265,23 @@ function classifyToolKind(toolName: string, args: Record<string, unknown>): Stor
   return 'run';
 }
 
+function nonEmptyStringList(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return value
+    .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+    .map((s) => s.trim());
+}
+
 function parseRowToolDetails(row: TrajectoryRow): {
   args: Record<string, unknown>;
   result: unknown;
   command?: string;
   /** Trusted checkpoint/journal ID from PugPort host observations ONLY (never from untrusted native CLI output). */
   checkpointId?: string;
+  /** Trusted host operation IDs from PugPort structuredContent.operationIds, if emitted. */
+  operationIds: string[];
 } {
-  if (!row.detail) return { args: {}, result: undefined };
+  if (!row.detail) return { args: {}, result: undefined, operationIds: [] };
   try {
     const parsed = JSON.parse(row.detail) as Record<string, unknown>;
     const pugportSide = asObject(parsed.pugport);
@@ -265,6 +290,7 @@ function parseRowToolDetails(row: TrajectoryRow): {
       pugportSide.input !== undefined ||
       pugportSide.result !== undefined ||
       pugportSide.output !== undefined ||
+      pugportSide.structuredContent !== undefined ||
       pugportSide.journal !== undefined ||
       pugportSide.checkpointId !== undefined;
     const side = hasPugportPayload ? pugportSide : asObject(parsed.native);
@@ -272,20 +298,31 @@ function parseRowToolDetails(row: TrajectoryRow): {
     const args = Object.keys(asObject(rawArgs.tool_input)).length ? asObject(rawArgs.tool_input) : rawArgs;
     const result = side.result ?? side.output;
     const command = asString(side.command) || asString(args.command) || asString(args.cmd) || undefined;
-    // Only trust checkpoint/journal identifiers emitted by PugPort's own host tool layer, never raw native CLI output.
+    // Only trust checkpoint/journal/operation identifiers emitted by PugPort's own host tool layer, never raw native CLI output.
     const pugportResult = asObject(pugportSide.result ?? pugportSide.output);
-    const explicitCheckpoint =
-      row.source === 'pugport' || row.source === 'linked'
-        ? asString(pugportSide.checkpointId) ||
-          asString(pugportResult.checkpointId) ||
-          asString(pugportSide.journal) ||
-          asString(pugportResult.journalId) ||
-          asString(asObject(pugportResult.journal).id) ||
-          undefined
-        : undefined;
-    return { args, result, command, checkpointId: explicitCheckpoint };
+    const pugportStructured = asObject(pugportResult.structuredContent ?? pugportSide.structuredContent);
+    const isTrustedHostRow = row.source === 'pugport' || row.source === 'linked';
+    const operationIds = isTrustedHostRow
+      ? [
+          ...nonEmptyStringList(pugportStructured.operationIds),
+          ...nonEmptyStringList(pugportResult.operationIds),
+          ...nonEmptyStringList(pugportSide.operationIds),
+        ]
+      : [];
+    const explicitCheckpoint = isTrustedHostRow
+      ? asString(pugportSide.checkpointId) ||
+        asString(pugportResult.checkpointId) ||
+        asString(pugportStructured.checkpointId) ||
+        asString(pugportSide.journal) ||
+        asString(pugportResult.journalId) ||
+        asString(pugportStructured.journalId) ||
+        asString(asObject(pugportResult.journal).id) ||
+        operationIds[0] ||
+        undefined
+      : undefined;
+    return { args, result, command, checkpointId: explicitCheckpoint, operationIds };
   } catch {
-    return { args: {}, result: undefined };
+    return { args: {}, result: undefined, operationIds: [] };
   }
 }
 
@@ -338,6 +375,7 @@ function extractUrls(args: Record<string, unknown>, result: unknown): string[] {
 
 function lookupCheckpoint(
   path: string,
+  canonicalKey: string,
   toolCallId: string | undefined,
   explicitCheckpoint: string | undefined,
   checkpointsByPath?: ReadonlyMap<string, string> | Readonly<Record<string, string>>,
@@ -345,10 +383,14 @@ function lookupCheckpoint(
   if (explicitCheckpoint) return explicitCheckpoint;
   if (!checkpointsByPath) return undefined;
   if (checkpointsByPath instanceof Map) {
-    return checkpointsByPath.get(path) ?? (toolCallId ? checkpointsByPath.get(toolCallId) : undefined);
+    return (
+      checkpointsByPath.get(path) ??
+      checkpointsByPath.get(canonicalKey) ??
+      (toolCallId ? checkpointsByPath.get(toolCallId) : undefined)
+    );
   }
   const record = checkpointsByPath as Readonly<Record<string, string>>;
-  return record[path] ?? (toolCallId ? record[toolCallId] : undefined);
+  return record[path] ?? record[canonicalKey] ?? (toolCallId ? record[toolCallId] : undefined);
 }
 
 function mapStepStatus(status: TrajectoryRow['status']): StoryStepStatus {
@@ -471,7 +513,7 @@ function buildStepDescriptions(
   command: string | undefined,
   row: TrajectoryRow,
   projectPath: string,
-): { title: string; inputSummary: string; actionSummary: string; outputSummary: string } {
+): { title: string; inputSummary: string; actionSummary: string; outputSummary: string; exportOutputSummary: string } {
   const paths = extractPaths(args).map((p) => normalizeDisplayPath(p, projectPath));
   const query = asString(args.query) || asString(args.pattern) || asString(args.q);
   const url = asString(args.url);
@@ -480,23 +522,28 @@ function buildStepDescriptions(
 
   if (kind === 'read') {
     if (toolName.toLowerCase().includes('recall')) {
+      const genericOutput = row.status === 'failed' ? '检索失败' : '已返回相关历史片段';
       return {
         title: query ? `检索历史记忆「${shortSnippet(query, 36)}」` : '检索过往对话记忆',
         inputSummary: query ? `检索关键词：${shortSnippet(query, 120)}` : '按需检索过往非隐身对话',
         actionSummary: '使用本地 FTS5 索引查找相关历史片段（最多 5 条）',
-        outputSummary: outcome || (row.status === 'failed' ? '检索失败' : '已返回相关历史片段'),
+        outputSummary: outcome || genericOutput,
+        exportOutputSummary: genericOutput,
       };
     }
+    const genericOutput = row.status === 'failed' ? '读取失败' : '读取完成';
     return {
       title: targetName ? `读取 ${targetName}` : `查看资料（${toolName}）`,
       inputSummary: paths.length
         ? `目标路径：${paths.slice(0, 3).join('、')}`
         : shortSnippet(row.argumentPreview, 160) || '读取工作区信息',
       actionSummary: `调用 ${toolName} 读取内容`,
-      outputSummary: outcome || (row.status === 'failed' ? '读取失败' : '读取完成'),
+      outputSummary: outcome || genericOutput,
+      exportOutputSummary: genericOutput,
     };
   }
   if (kind === 'search') {
+    const genericOutput = row.status === 'failed' ? '搜索失败' : '已获取参考结果';
     const label = query
       ? `搜索「${shortSnippet(query, 36)}」`
       : url
@@ -510,59 +557,69 @@ function buildStepDescriptions(
           ? `网址：${shortSnippet(url, 140)}`
           : shortSnippet(row.argumentPreview, 160) || '执行检索',
       actionSummary: `调用 ${toolName} 搜集参考来源`,
-      outputSummary: outcome || (row.status === 'failed' ? '搜索失败' : '已获取参考结果'),
+      outputSummary: outcome || genericOutput,
+      exportOutputSummary: genericOutput,
     };
   }
   if (kind === 'edit') {
     if (toolName.toLowerCase() === 'memory') {
       const action = asString(args.action) || 'update';
       const content = shortSnippet(asString(args.content), 80);
+      const genericOutput = row.status === 'failed' ? '记忆写入被安全守卫或容量上限拦截' : '记忆已更新，可一键撤销';
       return {
         title: action === 'remove' ? '移除一条精选记忆' : content ? `更新记忆：${content}` : '更新精选记忆',
         inputSummary: content || `条目编号：${asString(args.entry_id) || '未指定'}`,
         actionSummary: `执行记忆工具（${action}）并记录可回滚日志`,
-        outputSummary:
-          outcome || (row.status === 'failed' ? '记忆写入被安全守卫或容量上限拦截' : '记忆已更新，可一键撤销'),
+        outputSummary: outcome || genericOutput,
+        exportOutputSummary: genericOutput,
       };
     }
     const isDelete = toolName.toLowerCase().includes('recycle') || toolName.toLowerCase().includes('delete');
+    const genericOutput = row.status === 'failed' ? '修改未成功' : '已写入变更';
     return {
       title: targetName ? `${isDelete ? '移至废纸篓' : '修改'} ${targetName}` : `修改文件（${toolName}）`,
       inputSummary: paths.length
         ? `目标文件：${paths.slice(0, 4).join('、')}`
         : shortSnippet(row.argumentPreview, 160) || '更新工作区文件',
       actionSummary: `调用 ${toolName} 应用变更`,
-      outputSummary: outcome || (row.status === 'failed' ? '修改未成功' : '已写入变更'),
+      outputSummary: outcome || genericOutput,
+      exportOutputSummary: genericOutput,
     };
   }
   if (kind === 'ask') {
     const question = shortSnippet(asString(args.question) || asString(args.prompt) || row.text, 120);
+    const genericOutput = row.status === 'failed' ? '确认未通过或已取消' : '已收到确认';
     return {
       title: '向你确认问题',
       inputSummary: question || '等待你的确认或补充信息',
       actionSummary: `通过 ${toolName} 暂停并询问用户`,
-      outputSummary: outcome || (row.status === 'failed' ? '确认未通过或已取消' : '已收到确认'),
+      outputSummary: outcome || genericOutput,
+      exportOutputSummary: genericOutput,
     };
   }
   if (kind === 'delegate') {
     const target = asString(args.agent) || asString(args.role) || asString(args.name) || '子任务成员';
     const taskBrief = shortSnippet(asString(args.task) || asString(args.prompt) || asString(args.message), 140);
+    const genericOutput = row.status === 'failed' ? '子任务委派失败' : '已提交协作任务';
     return {
       title: `委派给 ${shortSnippet(target, 32)}`,
       inputSummary: taskBrief || shortSnippet(row.argumentPreview, 160) || '分配独立子任务',
       actionSummary: `调用 ${toolName} 协调协作任务`,
-      outputSummary: outcome || (row.status === 'failed' ? '子任务委派失败' : '已提交协作任务'),
+      outputSummary: outcome || genericOutput,
+      exportOutputSummary: genericOutput,
     };
   }
   // 'run'
   const cmdText = command ? shortSnippet(command, 56) : '';
+  const genericOutput = row.status === 'failed' ? '执行返回错误' : '执行完成';
   return {
     title: cmdText ? `运行 ${cmdText}` : `执行 ${toolName}`,
     inputSummary: command
       ? `命令：${shortSnippet(command, 160)}`
       : shortSnippet(row.argumentPreview, 160) || `调用 ${toolName}`,
     actionSummary: `运行 ${toolName} 检查或执行操作`,
-    outputSummary: outcome || (row.status === 'failed' ? '执行返回错误' : '执行完成'),
+    outputSummary: outcome || genericOutput,
+    exportOutputSummary: genericOutput,
   };
 }
 
@@ -595,7 +652,7 @@ export function deriveStoryTrajectory(input: DeriveStoryInput): StoryTrajectory 
 
   for (const row of trajectory.rows) {
     if (row.lane === 'tools') {
-      const { args, result, command, checkpointId: explicitCheckpoint } = parseRowToolDetails(row);
+      const { args, result, command, checkpointId: explicitCheckpoint, operationIds } = parseRowToolDetails(row);
       const kind = classifyToolKind(row.label, args);
       const rawPaths = extractPaths(args);
       const stepSources: StorySource[] = [];
@@ -603,11 +660,12 @@ export function deriveStoryTrajectory(input: DeriveStoryInput): StoryTrajectory 
 
       if (kind === 'search') {
         for (const url of extractUrls(args, result)) {
+          const redactedUrl = redactExportText(url, { limit: 300 });
           const src: StorySource = {
             id: `src:${sourceMap.size + stepSources.length + 1}`,
             kind: 'web',
-            label: url.replace(/^https?:\/\//i, '').slice(0, 64),
-            location: redactExportText(url, { limit: 300 }),
+            label: redactedUrl.replace(/^https?:\/\//i, '').slice(0, 64),
+            location: redactedUrl,
             auditRowKey: row.key,
           };
           stepSources.push(src);
@@ -644,8 +702,8 @@ export function deriveStoryTrajectory(input: DeriveStoryInput): StoryTrajectory 
         }
       }
 
-      let stepCheckpoint: string | undefined = explicitCheckpoint;
-      if (kind === 'edit') {
+      let stepCheckpoint: string | undefined = row.status === 'failed' ? undefined : explicitCheckpoint;
+      if (kind === 'edit' && row.status !== 'failed') {
         const lower = row.label.toLowerCase();
         const action: StoryFileChange['action'] =
           lower.includes('recycle') || lower.includes('delete')
@@ -655,20 +713,29 @@ export function deriveStoryTrajectory(input: DeriveStoryInput): StoryTrajectory 
               : lower.includes('create') || lower === 'write' || lower === 'write_file'
                 ? 'created'
                 : 'modified';
-        for (const rawPath of rawPaths) {
+        for (let pathIdx = 0; pathIdx < rawPaths.length; pathIdx++) {
+          const rawPath = rawPaths[pathIdx]!;
+          const canonicalKey = canonicalRawPathKey(rawPath, effectiveRun.projectPath);
           const display = normalizeDisplayPath(rawPath, effectiveRun.projectPath);
+          if (!canonicalKey || !display) continue;
           stepFilePaths.push(display);
-          // Only attach a single-path host checkpoint or explicit per-path checkpointsByPath entry.
-          const scopedExplicit = rawPaths.length === 1 ? explicitCheckpoint : undefined;
+          // Attach per-path host operationId (1:1) or single-path checkpoint/explicit checkpointsByPath entry.
+          const scopedExplicit =
+            operationIds.length === rawPaths.length
+              ? operationIds[pathIdx]
+              : rawPaths.length === 1
+                ? explicitCheckpoint
+                : undefined;
           const cp = lookupCheckpoint(
             rawPath,
+            canonicalKey,
             row.toolCallId ?? row.nativeToolId,
             scopedExplicit,
             input.checkpointsByPath,
           );
           if (cp && !stepCheckpoint) stepCheckpoint = cp;
-          const existing = fileChangeMap.get(display);
-          fileChangeMap.set(display, {
+          const existing = fileChangeMap.get(canonicalKey);
+          fileChangeMap.set(canonicalKey, {
             path: rawPath,
             displayPath: display,
             action: existing?.action ?? action,
@@ -688,6 +755,7 @@ export function deriveStoryTrajectory(input: DeriveStoryInput): StoryTrajectory 
         inputSummary: desc.inputSummary,
         actionSummary: desc.actionSummary,
         outputSummary: desc.outputSummary,
+        exportOutputSummary: desc.exportOutputSummary,
         status: mapStepStatus(row.status),
         startedAt: row.startedAt,
         endedAt: row.endedAt,
@@ -701,6 +769,8 @@ export function deriveStoryTrajectory(input: DeriveStoryInput): StoryTrajectory 
         rawAuditDetail: row.detail ? redactExportText(row.detail, { limit: 8000 }) : undefined,
       });
     } else if (row.lane === 'status' && row.label === 'Approval') {
+      const approvalOutcome =
+        row.status === 'failed' ? '已拒绝或取消' : row.status === 'completed' ? '已授权继续执行' : '等待审批中';
       steps.push({
         id: `step-${steps.length + 1}`,
         index: steps.length + 1,
@@ -713,8 +783,8 @@ export function deriveStoryTrajectory(input: DeriveStoryInput): StoryTrajectory 
               : '等待你的操作审批',
         inputSummary: shortSnippet(row.text, 160) || '请求执行受限操作',
         actionSummary: '触发 PugPort 权限确认闸门',
-        outputSummary:
-          row.status === 'failed' ? '已拒绝或取消' : row.status === 'completed' ? '已授权继续执行' : '等待审批中',
+        outputSummary: approvalOutcome,
+        exportOutputSummary: approvalOutcome,
         status: mapStepStatus(row.status),
         startedAt: row.startedAt,
         endedAt: row.endedAt,
@@ -728,12 +798,13 @@ export function deriveStoryTrajectory(input: DeriveStoryInput): StoryTrajectory 
 
   // Merge host-measured file changes (verified by PugPort snapshots).
   for (const measuredPath of effectiveRun.measuredFileChanges?.paths ?? []) {
+    const canonicalKey = canonicalRawPathKey(measuredPath, effectiveRun.projectPath);
     const display = normalizeDisplayPath(measuredPath, effectiveRun.projectPath);
-    if (!display) continue;
-    const existing = fileChangeMap.get(display);
-    const cp = lookupCheckpoint(measuredPath, undefined, undefined, input.checkpointsByPath);
-    fileChangeMap.set(display, {
-      path: measuredPath,
+    if (!canonicalKey || !display) continue;
+    const existing = fileChangeMap.get(canonicalKey);
+    const cp = lookupCheckpoint(measuredPath, canonicalKey, undefined, undefined, input.checkpointsByPath);
+    fileChangeMap.set(canonicalKey, {
+      path: existing?.path ?? measuredPath,
       displayPath: display,
       action: existing?.action ?? 'modified',
       checkpointId: existing?.checkpointId ?? cp,
@@ -776,6 +847,7 @@ export function deriveStoryTrajectory(input: DeriveStoryInput): StoryTrajectory 
         answerStatus === 'failed'
           ? shortSnippet(effectiveRun.error || finalAnswer || '执行失败', 200)
           : shortSnippet(finalAnswer, 200) || '回复已生成',
+      exportOutputSummary: answerStatus === 'failed' ? '任务未完成' : '回复已生成',
       status: answerStatus,
       startedAt: lastReply?.startedAt ?? effectiveRun.endedAt,
       endedAt: lastReply?.endedAt ?? effectiveRun.endedAt,
@@ -844,6 +916,29 @@ const kindBadgeMarkdown: Record<StoryStepKind, string> = {
   answer: '回复',
 };
 
+function defaultExportOutputSummary(step: StoryStep): string {
+  if (step.exportOutputSummary) return step.exportOutputSummary;
+  if (step.status === 'failed') return '步骤执行失败';
+  if (step.status === 'running') return '步骤执行中';
+  if (step.status === 'pending') return '步骤等待中';
+  switch (step.kind) {
+    case 'read':
+      return '读取完成';
+    case 'search':
+      return '已获取参考结果';
+    case 'edit':
+      return '已写入变更';
+    case 'ask':
+      return '已收到确认';
+    case 'delegate':
+      return '已提交协作任务';
+    case 'answer':
+      return '回复已生成';
+    default:
+      return '执行完成';
+  }
+}
+
 /**
  * Export Story Trajectory as clean, automatically redacted Markdown.
  * Raw tool payloads are omitted unless `includeRawToolPayloads: true` is explicitly opted in.
@@ -879,7 +974,7 @@ export function exportStoryMarkdown(story: StoryTrajectory, options: StoryExport
     lines.push('');
     lines.push(`- **输入**：${redact(step.inputSummary)}`);
     lines.push(`- **动作**：${redact(step.actionSummary)}`);
-    lines.push(`- **输出**：${redact(step.outputSummary)}`);
+    lines.push(`- **输出**：${redact(includeRaw ? step.outputSummary : defaultExportOutputSummary(step))}`);
     if (includeRaw && step.rawAuditDetail) {
       lines.push('');
       lines.push('<details><summary>原始工具记录（已脱敏）</summary>');
@@ -957,7 +1052,7 @@ export function exportStoryShareGPT(story: StoryTrajectory, options: StoryExport
       });
       conversations.push({
         from: 'observation',
-        value: redact(step.outputSummary),
+        value: redact(defaultExportOutputSummary(step)),
       });
     }
   }

@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { createTranslator } from '../src/shared/i18n/index.ts';
+import enTable from '../src/shared/i18n/en.json' with { type: 'json' };
 import {
   USER_MEMORY_AGENT_CAP,
   GENERAL_MEMORY_CAP,
@@ -114,7 +116,7 @@ test('MemoryWriteToast renders inline 已记住 + 撤销 action and transitions 
   h.unmount();
 });
 
-test('CuratedMemoryPanel displays meters, rollback log, and incognito notice', () => {
+test('CuratedMemoryPanel displays meters & rollback log normally, hides stored memory in incognito, and syncs ownerDraft safely', async () => {
   const overview: MemoryOverview = {
     user: {
       target: 'user',
@@ -147,7 +149,22 @@ test('CuratedMemoryPanel displays meters, rollback log, and incognito notice', (
     migratedFromGlobalInstructions: true,
     memoryDir: '/tmp/memory',
   };
-  const html = renderToStaticMarkup(
+  const normalHtml = renderToStaticMarkup(
+    createElement(CuratedMemoryPanel, {
+      overview,
+      incognito: false,
+      onSaveOwnerInstructions() {},
+      onUndoRollback() {},
+    }),
+  );
+  assert.match(normalHtml, /Always reply in concise Chinese/);
+  assert.match(normalHtml, /27 \/ 1400/);
+  assert.match(normalHtml, /25 \/ 2200/);
+  assert.match(normalHtml, /最近记忆变更（最多保留 50 条）/);
+  assert.match(normalHtml, /Uses PugPort daily/);
+
+  // #8c: In incognito mode, stored personal instructions/entries/rollback log are NOT rendered
+  const incogHtml = renderToStaticMarkup(
     createElement(CuratedMemoryPanel, {
       overview,
       incognito: true,
@@ -155,12 +172,37 @@ test('CuratedMemoryPanel displays meters, rollback log, and incognito notice', (
       onUndoRollback() {},
     }),
   );
-  assert.match(html, /当前处于隐身对话/);
-  assert.match(html, /Always reply in concise Chinese/);
-  assert.match(html, /27 \/ 1400/);
-  assert.match(html, /25 \/ 2200/);
-  assert.match(html, /最近记忆变更（最多保留 50 条）/);
-  assert.match(html, /Uses PugPort daily/);
+  assert.match(incogHtml, /当前处于隐身对话/);
+  assert.doesNotMatch(incogHtml, /Always reply in concise Chinese/);
+  assert.doesNotMatch(incogHtml, /Prefers metric units/);
+  assert.doesNotMatch(incogHtml, /Uses PugPort daily/);
+
+  // #8b: ownerDraft syncs when server updates ownerBlock while clean, but preserves user edits when dirty
+  const bundle = await uiBundle('src/ui/memory/CuratedMemoryPanel.tsx');
+  const h = uiHarness(bundle);
+  let tree = h.render('CuratedMemoryPanel', { overview, onSaveOwnerInstructions() {} });
+  assert.equal(findNode(tree, (n) => n.type === 'textarea')!.props.value, 'Always reply in concise Chinese.');
+
+  const updatedOverview: MemoryOverview = {
+    ...overview,
+    user: { ...overview.user, ownerBlock: 'Server refreshed instructions.' },
+  };
+  h.render('CuratedMemoryPanel', { overview: updatedOverview, onSaveOwnerInstructions() {} });
+  await nextTurn();
+  tree = h.render('CuratedMemoryPanel', { overview: updatedOverview, onSaveOwnerInstructions() {} });
+  assert.equal(findNode(tree, (n) => n.type === 'textarea')!.props.value, 'Server refreshed instructions.');
+
+  // User types a dirty edit; subsequent server refresh must NOT clobber the unsaved draft
+  findNode(tree, (n) => n.type === 'textarea')!.props.onChange({ target: { value: 'Unsaved local draft' } });
+  const anotherUpdate: MemoryOverview = {
+    ...overview,
+    user: { ...overview.user, ownerBlock: 'Another server update.' },
+  };
+  h.render('CuratedMemoryPanel', { overview: anotherUpdate, onSaveOwnerInstructions() {} });
+  await nextTurn();
+  tree = h.render('CuratedMemoryPanel', { overview: anotherUpdate, onSaveOwnerInstructions() {} });
+  assert.equal(findNode(tree, (n) => n.type === 'textarea')!.props.value, 'Unsaved local draft');
+  h.unmount();
 });
 
 test('RecallResultsCard renders source chats and hides empty/blocked recall results', () => {
@@ -308,4 +350,140 @@ test('ConversationTrace defaults to Story View and "Locate in Audit View" anchor
     true,
   );
   h.unmount();
+});
+
+test('Findings #6a/d & #9b/d: Story i18n translates without translate=no, raw toggle resets on run switch, filename is redacted, and listbox supports arrow/Home/End keys', async () => {
+  const withCp = sampleRunWithEdit(true);
+  const storyA = deriveStoryTrajectory(withCp);
+  const storyB = deriveStoryTrajectory({
+    run: { ...withCp.run, id: 'run-ui-2' },
+    workflow: withCp.workflow,
+  });
+
+  // #9b: StorySummaryStrip & StoryTrajectoryView do not block i18n with translate="no" on Chinese summary/step text
+  const stripHtml = renderToStaticMarkup(createElement(StorySummaryStrip, { story: storyA }));
+  assert.doesNotMatch(stripHtml, /story-summary-strip-text"[^>]*translate="no"/);
+  const translateEn = createTranslator(enTable as Record<string, string>);
+  const translatedSummary = translateEn(storyA.summary.compactText);
+  assert.ok(
+    translatedSummary && !/[\u4e00-\u9fff]/.test(translatedSummary),
+    `expected English summary, got ${translatedSummary}`,
+  );
+
+  const exported: Array<{ format: string; fileName: string; includeRawToolPayloads: boolean }> = [];
+  const bundle = await uiBundle('src/ui/trajectory/StoryTrajectoryView.tsx');
+  const h = uiHarness(bundle);
+  let tree = h.render('StoryTrajectoryView', {
+    story: storyA,
+    conversationTitle: 'Fix /Users/alice/secret token=sk-live1234567890abcdef',
+    onExport: (payload: { format: string; fileName: string; includeRawToolPayloads: boolean }) =>
+      exported.push(payload),
+  });
+
+  // #9d: Keyboard navigation on role="listbox" (Home -> End -> ArrowUp -> ArrowDown)
+  const listbox = findNode(tree, (n) => n.props.role === 'listbox')!;
+  listbox.props.onKeyDown({ key: 'Home', preventDefault() {} });
+  tree = h.render('StoryTrajectoryView', {
+    story: storyA,
+    conversationTitle: 'Fix /Users/alice/secret token=sk-live1234567890abcdef',
+    onExport: (payload: { format: string; fileName: string; includeRawToolPayloads: boolean }) =>
+      exported.push(payload),
+  });
+  assert.equal(
+    findNode(tree, (n) => n.props.role === 'option' && n.props['data-kind'] === 'input')!.props['aria-selected'],
+    true,
+  );
+
+  findNode(tree, (n) => n.props.role === 'listbox')!.props.onKeyDown({ key: 'End', preventDefault() {} });
+  tree = h.render('StoryTrajectoryView', {
+    story: storyA,
+    conversationTitle: 'Fix /Users/alice/secret token=sk-live1234567890abcdef',
+    onExport: (payload: { format: string; fileName: string; includeRawToolPayloads: boolean }) =>
+      exported.push(payload),
+  });
+  assert.equal(
+    findNode(tree, (n) => n.props.role === 'option' && n.props['data-kind'] === 'answer')!.props['aria-selected'],
+    true,
+  );
+
+  findNode(tree, (n) => n.props.role === 'listbox')!.props.onKeyDown({ key: 'ArrowUp', preventDefault() {} });
+  tree = h.render('StoryTrajectoryView', {
+    story: storyA,
+    conversationTitle: 'Fix /Users/alice/secret token=sk-live1234567890abcdef',
+    onExport: (payload: { format: string; fileName: string; includeRawToolPayloads: boolean }) =>
+      exported.push(payload),
+  });
+  assert.equal(
+    findNode(tree, (n) => n.props.role === 'option' && n.props['data-kind'] === 'edit')!.props['aria-selected'],
+    true,
+  );
+
+  // #6a & #6d: Opt in to raw payloads, switch to storyB -> includeRawPayloads resets to false, and filename is redacted
+  findNode(tree, (n) => n.type === 'button' && text(n).includes('导出故事'))!.props.onClick();
+  tree = h.render('StoryTrajectoryView', {
+    story: storyA,
+    conversationTitle: 'Fix /Users/alice/secret token=sk-live1234567890abcdef',
+    onExport: (payload: { format: string; fileName: string; includeRawToolPayloads: boolean }) =>
+      exported.push(payload),
+  });
+  findNode(tree, (n) => n.type === 'input' && n.props.type === 'checkbox')!.props.onChange({
+    target: { checked: true },
+  });
+  tree = h.render('StoryTrajectoryView', {
+    story: storyA,
+    conversationTitle: 'Fix /Users/alice/secret token=sk-live1234567890abcdef',
+    onExport: (payload: { format: string; fileName: string; includeRawToolPayloads: boolean }) =>
+      exported.push(payload),
+  });
+  assert.equal(findNode(tree, (n) => n.type === 'input' && n.props.type === 'checkbox')!.props.checked, true);
+
+  // Switch runId to storyB
+  h.render('StoryTrajectoryView', {
+    story: storyB,
+    conversationTitle: 'Fix /Users/alice/secret token=sk-live1234567890abcdef',
+    onExport: (payload: { format: string; fileName: string; includeRawToolPayloads: boolean }) =>
+      exported.push(payload),
+  });
+  await nextTurn();
+  tree = h.render('StoryTrajectoryView', {
+    story: storyB,
+    conversationTitle: 'Fix /Users/alice/secret token=sk-live1234567890abcdef',
+    onExport: (payload: { format: string; fileName: string; includeRawToolPayloads: boolean }) =>
+      exported.push(payload),
+  });
+  assert.equal(findNode(tree, (n) => n.type === 'input' && n.props.type === 'checkbox')!.props.checked, false);
+
+  findNode(tree, (n) => n.type === 'button' && text(n) === '导出 Markdown 故事')!.props.onClick();
+  await nextTurn();
+  assert.equal(exported.length, 1);
+  assert.equal(exported[0]!.includeRawToolPayloads, false);
+  assert.doesNotMatch(exported[0]!.fileName, /alice|sk-live1234567890abcdef/);
+  h.unmount();
+
+  // #9c: TrajectoryPanel raises protocolLimit past 100 when anchoring to a protocol row > 100
+  const protocolEvents = Array.from({ length: 115 }, (_, idx) => ({
+    seq: idx + 1,
+    at: new Date(Date.parse(stamp) + idx * 100).toISOString(),
+    type: 'status' as const,
+    data: { message: `Protocol tick ${idx + 1}`, native: true, kind: 'protocol', phase: 'stream' },
+  }));
+  const protoRun: RunRecord = { ...withCp.run, id: 'run-proto-115', events: protocolEvents };
+  const trajBundle = await uiBundle('src/ui/Trajectory.tsx');
+  const th = uiHarness(trajBundle);
+  const { deriveTrajectory } = await import('../src/shared/trajectory.ts');
+  const protoRows = deriveTrajectory(protoRun).rows;
+  const deepTarget = protoRows.at(-1)!;
+  th.render('TrajectoryPanel', {
+    run: protoRun,
+    focusRowRequest: { key: deepTarget.key, nonce: 1 },
+  });
+  await nextTurn();
+  const trajTree = th.render('TrajectoryPanel', {
+    run: protoRun,
+    focusRowRequest: { key: deepTarget.key, nonce: 1 },
+  });
+  const highlighted = findNode(trajTree, (n) => n.props['data-trajectory-row-key'] === deepTarget.key);
+  assert.ok(highlighted, 'deep protocol row past 100 must be rendered after raising protocolLimit');
+  assert.match(String(highlighted!.props.className), /trajectory-row-highlighted/);
+  th.unmount();
 });

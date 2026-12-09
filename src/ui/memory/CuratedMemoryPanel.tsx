@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { RotateCcw, Trash2 } from 'lucide-react';
 import {
   USER_MEMORY_OWNER_CAP,
@@ -126,9 +126,18 @@ export function CuratedMemoryPanel({
   onClearAgentMemory,
 }: CuratedMemoryPanelProps) {
   const [ownerDraft, setOwnerDraft] = useState(overview.user.ownerBlock);
+  const lastSyncedOwner = useRef(overview.user.ownerBlock);
   const [saving, setSaving] = useState(false);
   const [statusMessage, setStatusMessage] = useState('');
   const [undoingId, setUndoingId] = useState<string>();
+
+  useEffect(() => {
+    const previousSynced = lastSyncedOwner.current;
+    if (overview.user.ownerBlock !== previousSynced) {
+      lastSyncedOwner.current = overview.user.ownerBlock;
+      setOwnerDraft((current) => (current === previousSynced ? overview.user.ownerBlock : current));
+    }
+  }, [overview.user.ownerBlock]);
 
   const ownerChanged = ownerDraft !== overview.user.ownerBlock;
   const ownerTooLong = ownerDraft.length > USER_MEMORY_OWNER_CAP;
@@ -161,13 +170,18 @@ export function CuratedMemoryPanel({
     }
   };
 
-  return (
-    <div className="curated-memory-panel">
-      {incognito && (
+  if (incognito) {
+    return (
+      <div className="curated-memory-panel">
         <p className="curated-memory-incognito" role="status">
           当前处于隐身对话：不会读取、写入或检索任何个人与历史记忆。
         </p>
-      )}
+      </div>
+    );
+  }
+
+  return (
+    <div className="curated-memory-panel">
       <section className="curated-memory-card" aria-label="我写的个人指令">
         <div className="curated-memory-card-head">
           <div>

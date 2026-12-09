@@ -1,5 +1,5 @@
-import { mkdirSync, rmSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { lstatSync, mkdirSync, realpathSync, rmSync } from 'node:fs';
+import { basename, dirname, join, relative } from 'node:path';
 import { DatabaseSync, type StatementSync } from 'node:sqlite';
 import { z } from 'zod';
 import type { BridgeCatalogTool } from '../shared/bridge-catalog.ts';
@@ -8,8 +8,9 @@ import { safeToolEventText } from '../shared/tool-event-data.ts';
 import type { Conversation, ConversationMessage, RunRecord, Workflow } from '../shared/types.ts';
 import { notThirdParty, type WorkspaceStore } from './workspace-store.ts';
 
-/** Bump schema version whenever tokenization or table structure changes so derived indexes rebuild cleanly. */
-const SCHEMA_VERSION = 2;
+/** Bump schema version whenever tokenization, privacy masking, or table structure changes so derived indexes rebuild cleanly. */
+const SCHEMA_VERSION = 3;
+const LOCAL_TURN_MASKED_TITLE = '对话';
 const MIN_SQLITE_VERSION = [3, 43, 0] as const;
 const MAX_DOC_TEXT_CHARS = 32_000;
 const MAX_INDEX_TOKENS = 4096;
@@ -169,8 +170,96 @@ function foldForMatch(text: string): { folded: string; offsets: number[] } {
   return { folded, offsets };
 }
 
+function sliceCodePointsWithinUtf16(
+  codePoints: readonly string[],
+  startCp: number,
+  maxUtf16: number,
+): { text: string; endCp: number } {
+  if (maxUtf16 <= 0 || startCp >= codePoints.length) return { text: '', endCp: startCp };
+  let used = 0;
+  let endCp = startCp;
+  while (endCp < codePoints.length) {
+    const ch = codePoints[endCp]!;
+    if (used + ch.length > maxUtf16) break;
+    used += ch.length;
+    endCp++;
+  }
+  return { text: codePoints.slice(startCp, endCp).join(''), endCp };
+}
+
+function isSqliteCorruptionError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const err = error as { errcode?: number; errstr?: string; code?: string; message?: string };
+  // SQLite SQLITE_CORRUPT (11) and SQLITE_NOTADB (26)
+  if (err.errcode === 11 || err.errcode === 26) return true;
+  const combined = `${err.errstr ?? ''} ${err.code ?? ''} ${err.message ?? ''}`;
+  return /SQLITE_CORRUPT|SQLITE_NOTADB|database disk image is malformed|file is not a database|malformed database schema/i.test(
+    combined,
+  );
+}
+
 /**
- * Extract a clean redacted snippet around the first query term match, bounded by maxChars code points.
+ * Validate that the recall SQLite path (and optional parent dataDir/memory root) does not traverse symlinks or junctions.
+ */
+function assertSafeSqlitePath(dbPath: string, dataDir?: string): string {
+  const parent = dirname(dbPath);
+  const fileName = basename(dbPath);
+  if (fileName.includes('/') || fileName.includes('\\') || fileName === '..' || fileName === '.') {
+    throw new Error('Invalid recall database file name.');
+  }
+  if (dataDir) {
+    mkdirSync(dataDir, { recursive: true });
+    const realRoot = realpathSync.native(dataDir);
+    const memoryDir = join(realRoot, 'memory');
+    const dirInfo = lstatSync(memoryDir, { throwIfNoEntry: false });
+    if (dirInfo) {
+      if (
+        dirInfo.isSymbolicLink() ||
+        relative(realRoot, realpathSync.native(memoryDir)) !== relative(realRoot, memoryDir)
+      ) {
+        throw new Error('Recall memory directory must stay inside the data directory without symlinks.');
+      }
+    } else {
+      mkdirSync(memoryDir, { recursive: true });
+    }
+    const target = join(memoryDir, fileName);
+    for (const suffix of ['', '-wal', '-shm']) {
+      const candidate = `${target}${suffix}`;
+      const info = lstatSync(candidate, { throwIfNoEntry: false });
+      if (
+        info &&
+        (info.isSymbolicLink() || relative(memoryDir, realpathSync.native(candidate)) !== `${fileName}${suffix}`)
+      ) {
+        throw new Error('Recall index file must not be a symlink outside the memory directory.');
+      }
+    }
+    return target;
+  }
+
+  const parentInfo = lstatSync(parent, { throwIfNoEntry: false });
+  if (parentInfo?.isSymbolicLink()) {
+    throw new Error('Recall index parent directory must not be a symlink.');
+  }
+  if (!parentInfo) {
+    mkdirSync(parent, { recursive: true });
+  }
+  const realParent = realpathSync.native(parent);
+  for (const suffix of ['', '-wal', '-shm']) {
+    const candidate = join(realParent, `${fileName}${suffix}`);
+    const info = lstatSync(candidate, { throwIfNoEntry: false });
+    if (
+      info &&
+      (info.isSymbolicLink() || relative(realParent, realpathSync.native(candidate)) !== `${fileName}${suffix}`)
+    ) {
+      throw new Error('Recall index file must not be a symlink outside its directory.');
+    }
+  }
+  return join(realParent, fileName);
+}
+
+/**
+ * Extract a clean redacted snippet around the first query term match, strictly bounded by maxChars UTF-16 code units
+ * without splitting surrogate pairs.
  */
 export function extractRecallSnippet(rawText: string, terms: readonly string[], maxChars: number): string {
   const safe = safeToolEventText(rawText, MAX_DOC_TEXT_CHARS).replace(/\s+/g, ' ').trim();
@@ -193,30 +282,38 @@ export function extractRecallSnippet(rawText: string, terms: readonly string[], 
 
   const originStart = matchIndex >= 0 ? (offsets[matchIndex] ?? 0) : 0;
   const codePoints = [...safe];
+  const utf16Starts: number[] = new Array(codePoints.length + 1);
+  utf16Starts[0] = 0;
   let matchCp = 0;
-  let seenUtf16 = 0;
   for (let i = 0; i < codePoints.length; i++) {
-    if (seenUtf16 >= originStart) {
-      matchCp = i;
-      break;
-    }
-    seenUtf16 += codePoints[i]!.length;
+    if (utf16Starts[i]! <= originStart) matchCp = i;
+    utf16Starts[i + 1] = utf16Starts[i]! + codePoints[i]!.length;
+  }
+  const totalUtf16 = utf16Starts[codePoints.length]!;
+
+  const leadUtf16 = Math.floor(maxChars * 0.35);
+  let startCp = matchCp;
+  while (startCp > 0 && utf16Starts[matchCp]! - utf16Starts[startCp - 1]! <= leadUtf16) {
+    startCp--;
+  }
+  // If near the tail of the string, pull startCp left so we fill up to maxChars without clipping the end.
+  while (startCp > 0 && totalUtf16 - utf16Starts[startCp - 1]! <= Math.max(0, maxChars - 1)) {
+    startCp--;
   }
 
-  const budget = Math.max(24, maxChars);
-  const lead = Math.floor(budget * 0.35);
-  let startCp = Math.max(0, matchCp - lead);
-  let endCp = Math.min(codePoints.length, startCp + budget);
-  if (endCp === codePoints.length) {
-    startCp = Math.max(0, endCp - budget);
-  }
   const prefix = startCp > 0 ? '…' : '';
-  const suffix = endCp < codePoints.length ? '…' : '';
-  const innerBudget = Math.max(10, budget - prefix.length - suffix.length);
-  const windowText = codePoints
-    .slice(startCp, startCp + innerBudget)
-    .join('')
-    .trim();
+  const remainingFromStart = totalUtf16 - utf16Starts[startCp]!;
+  const needsSuffix = prefix.length + remainingFromStart > maxChars;
+  const suffix = needsSuffix && maxChars >= prefix.length + 2 ? '…' : '';
+  const innerBudget = Math.max(0, maxChars - prefix.length - suffix.length);
+  if (innerBudget <= 0) {
+    return sliceCodePointsWithinUtf16(codePoints, 0, maxChars).text.trim();
+  }
+  const { text } = sliceCodePointsWithinUtf16(codePoints, startCp, innerBudget);
+  const windowText = text.trim();
+  if (!windowText) {
+    return sliceCodePointsWithinUtf16(codePoints, 0, maxChars).text.trim();
+  }
   return `${prefix}${windowText}${suffix}`;
 }
 
@@ -233,32 +330,55 @@ export class SessionRecallIndex {
   private stmtDeleteDoc!: StatementSync;
   private stmtAllMessageIds!: StatementSync;
 
-  constructor(private readonly dbPath: string = ':memory:') {
+  private readonly dbPath: string;
+
+  constructor(dbPath: string = ':memory:') {
     this.isMemory = dbPath === ':memory:';
-    if (!this.isMemory) {
-      mkdirSync(dirname(dbPath), { recursive: true });
-    }
+    this.dbPath = this.isMemory ? ':memory:' : assertSafeSqlitePath(dbPath);
     this.db = this.openAndInit();
     this.prepareStatements();
   }
 
   static forDataDir(dataDir: string): SessionRecallIndex {
-    return new SessionRecallIndex(join(dataDir, 'memory', 'recall-fts5.sqlite'));
+    const safePath = assertSafeSqlitePath(join(dataDir, 'memory', 'recall-fts5.sqlite'), dataDir);
+    return new SessionRecallIndex(safePath);
   }
 
   private openAndInit(): DatabaseSync {
+    let db: DatabaseSync | undefined;
     try {
-      const db = new DatabaseSync(this.dbPath);
+      db = new DatabaseSync(this.dbPath);
       this.initializeSchema(db);
       return db;
     } catch (error) {
-      if (this.isMemory) throw error;
+      if (db?.isOpen) {
+        try {
+          db.close();
+        } catch {
+          // Ignore close failure during recovery.
+        }
+      }
+      if (this.isMemory || !isSqliteCorruptionError(error)) {
+        throw error;
+      }
+      assertSafeSqlitePath(this.dbPath);
       rmSync(this.dbPath, { force: true });
       rmSync(`${this.dbPath}-wal`, { force: true });
       rmSync(`${this.dbPath}-shm`, { force: true });
-      const db = new DatabaseSync(this.dbPath);
-      this.initializeSchema(db);
-      return db;
+      const rebuilt = new DatabaseSync(this.dbPath);
+      try {
+        this.initializeSchema(rebuilt);
+        return rebuilt;
+      } catch (rebuildError) {
+        if (rebuilt.isOpen) {
+          try {
+            rebuilt.close();
+          } catch {
+            // Ignore close failure.
+          }
+        }
+        throw rebuildError;
+      }
     }
   }
 
@@ -342,25 +462,28 @@ export class SessionRecallIndex {
     createdAt: string;
     updatedAt?: string;
     text: string;
+    /** Set false to prevent auto-filled conversation titles (e.g. from localTurn chats) from entering FTS5. */
+    indexTitle?: boolean;
   }): void {
     const safeText = safeToolEventText(doc.text, MAX_DOC_TEXT_CHARS).trim();
     if (!safeText) {
       this.deleteMessage(doc.messageId);
       return;
     }
+    const storedTitle = doc.indexTitle === false ? LOCAL_TURN_MASKED_TITLE : doc.conversationTitle;
     const existing = this.stmtFindDoc.get(doc.messageId) as
       { id: number; text: string; conversation_title: string; project_id: string } | undefined;
     const updatedAt = doc.updatedAt ?? doc.createdAt;
     if (
       existing &&
       existing.text === safeText &&
-      existing.conversation_title === doc.conversationTitle &&
+      existing.conversation_title === storedTitle &&
       existing.project_id === doc.projectId
     ) {
       return;
     }
     const tokens = tokenizeTextForFts(safeText);
-    const titleTokens = tokenizeTextForFts(doc.conversationTitle);
+    const titleTokens = doc.indexTitle === false ? '' : tokenizeTextForFts(storedTitle);
     const combinedTokens = [titleTokens, tokens].filter(Boolean).join(' ');
 
     this.db.exec('BEGIN');
@@ -369,7 +492,7 @@ export class SessionRecallIndex {
         this.stmtDeleteFts.run(existing.id);
         this.stmtUpdateDoc.run(
           doc.conversationId,
-          doc.conversationTitle,
+          storedTitle,
           doc.projectId,
           doc.role,
           doc.createdAt,
@@ -384,7 +507,7 @@ export class SessionRecallIndex {
         const result = this.stmtInsertDoc.run(
           doc.messageId,
           doc.conversationId,
-          doc.conversationTitle,
+          storedTitle,
           doc.projectId,
           doc.role,
           doc.createdAt,
@@ -463,6 +586,7 @@ export class SessionRecallIndex {
       createdAt: string;
       updatedAt: string;
       content: string;
+      hasLocalTurn: number;
     };
 
     const rows = store.db
@@ -475,13 +599,20 @@ export class SessionRecallIndex {
            json_extract(message.value, '$.role') AS role,
            COALESCE(json_extract(message.value, '$.createdAt'), message.updated_at) AS createdAt,
            message.updated_at AS updatedAt,
-           COALESCE(json_extract(message.value, '$.content'), '') AS content
+           COALESCE(json_extract(message.value, '$.content'), '') AS content,
+           EXISTS (
+             SELECT 1 FROM workspace_records lwf
+             WHERE lwf.kind = 'workflow'
+               AND lwf.owner = conversation.id
+               AND json_extract(lwf.value, '$.localTurn') IS NOT NULL
+           ) AS hasLocalTurn
          FROM workspace_records message
          JOIN workspace_records conversation
            ON conversation.kind = 'conversation' AND conversation.id = message.owner
          WHERE message.kind = 'message'
            AND json_extract(message.value, '$.role') IN ('user', 'assistant')
            AND json_extract(message.value, '$.replacedBy') IS NULL
+           AND json_extract(message.value, '$.webSearch') IS NULL
            AND COALESCE(json_extract(message.value, '$.systemNotice'), 0) = 0
            AND COALESCE(json_extract(message.value, '$.untrustedContent'), 0) = 0
            AND COALESCE(json_extract(conversation.value, '$.incognito'), 0) = 0
@@ -496,7 +627,11 @@ export class SessionRecallIndex {
            AND NOT EXISTS (
              SELECT 1 FROM workspace_records wf
              WHERE wf.kind = 'workflow'
-               AND wf.id = json_extract(message.value, '$.workflowId')
+               AND wf.owner = conversation.id
+               AND (
+                 wf.id = json_extract(message.value, '$.workflowId')
+                 OR json_extract(wf.value, '$.userMessageId') = message.id
+               )
                AND (
                  json_extract(wf.value, '$.localTurn') IS NOT NULL
                  OR COALESCE(json_extract(wf.value, '$.input.untrustedContent'), 0) <> 0
@@ -521,12 +656,14 @@ export class SessionRecallIndex {
       if (convUntrusted) continue;
 
       liveIds.add(row.messageId);
+      const hasLocalTurn = Boolean(row.hasLocalTurn);
+      const effectiveTitle = hasLocalTurn ? LOCAL_TURN_MASKED_TITLE : row.conversationTitle;
       const existing = this.stmtCheckFresh.get(row.messageId) as
         { updated_at: string; conversation_title: string; project_id: string } | undefined;
       if (
         existing &&
         existing.updated_at === row.updatedAt &&
-        existing.conversation_title === row.conversationTitle &&
+        existing.conversation_title === effectiveTitle &&
         existing.project_id === row.projectId
       ) {
         continue;
@@ -534,12 +671,13 @@ export class SessionRecallIndex {
       this.upsertMessage({
         messageId: row.messageId,
         conversationId: row.conversationId,
-        conversationTitle: row.conversationTitle,
+        conversationTitle: effectiveTitle,
         projectId: row.projectId,
         role: row.role,
         createdAt: row.createdAt,
         updatedAt: row.updatedAt,
         text: row.content,
+        indexTitle: !hasLocalTurn,
       });
       indexed++;
     }
@@ -663,8 +801,13 @@ export class SessionRecallIndex {
       );
       const excerpt = extractRecallSnippet(row.text, parsed.highlightTerms, Math.min(remaining, perHitCap));
       if (!excerpt) continue;
+      const hitChars = headerOverhead + excerpt.length;
+      if (totalChars + hitChars > maxChars) {
+        capped = true;
+        break;
+      }
       seenMessages.add(row.message_id);
-      totalChars += headerOverhead + excerpt.length;
+      totalChars += hitChars;
       hits.push({
         conversationId: row.conversation_id,
         conversationTitle: safeTitle,
@@ -682,7 +825,7 @@ export class SessionRecallIndex {
       ok: true,
       query: query.trim(),
       hits,
-      totalChars: Math.min(totalChars, maxChars),
+      totalChars,
       capped: capped || rows.length > hits.length,
     };
   }
@@ -834,6 +977,14 @@ export async function callRecallTool(
       hits: [],
     };
   }
+  if (parsed.data.scope === 'project' && !context.projectId) {
+    return {
+      ok: false,
+      code: 'unavailable',
+      message: '当前上下文缺少项目标识，无法按项目范围检索历史记忆。',
+      hits: [],
+    };
+  }
   if (options.store) {
     index.syncFromStore(options.store);
   }
@@ -849,31 +1000,101 @@ export async function callRecallTool(
 
   if (local.ok && !local.hits.length && options.externalBackend) {
     try {
-      const externalHits = (await options.externalBackend.search(parsed.data.query, { limit, projectId })).slice(
-        0,
-        limit,
-      );
+      const externalHits = await options.externalBackend.search(parsed.data.query, { limit: limit * 2, projectId });
       if (externalHits.length) {
         const bounded: RecallHit[] = [];
         let total = 0;
+        let eligibleCount = 0;
         for (const hit of externalHits) {
-          const safeTitle = safeToolEventText(hit.conversationTitle, 80);
+          if (context.conversationId && hit.conversationId === context.conversationId) continue;
+          if (projectId && hit.projectId && hit.projectId !== projectId) continue;
+          let titleSource = hit.conversationTitle;
+          if (options.store) {
+            if (!hit.conversationId) continue;
+            const conv = options.store.get<Conversation>('conversation', hit.conversationId);
+            if (
+              !conv ||
+              conv.deletedAt ||
+              conv.incognito ||
+              conv.memory === 'off' ||
+              conv.sideChat ||
+              conv.untrustedContent ||
+              options.store.untrustedConversation(conv.id) ||
+              !!options.store.get('external-conversation', conv.id)
+            ) {
+              continue;
+            }
+            if (projectId && conv.projectId !== projectId) continue;
+            const hasLocalTurn = Boolean(
+              options.store.db
+                .prepare(
+                  `SELECT 1 FROM workspace_records
+                   WHERE kind = 'workflow' AND owner = ? AND json_extract(value, '$.localTurn') IS NOT NULL
+                   LIMIT 1`,
+                )
+                .get(conv.id),
+            );
+            if (hasLocalTurn) titleSource = LOCAL_TURN_MASKED_TITLE;
+            if (hit.messageId) {
+              const msg = options.store.get<ConversationMessage>('message', hit.messageId);
+              if (msg) {
+                if (
+                  msg.conversationId !== conv.id ||
+                  msg.replacedBy ||
+                  msg.systemNotice ||
+                  msg.untrustedContent ||
+                  msg.webSearch ||
+                  msg.externalAgent ||
+                  msg.externalRequest ||
+                  msg.device ||
+                  msg.importedFrom ||
+                  msg.combinedFrom
+                ) {
+                  continue;
+                }
+                const blockedWf = options.store.db
+                  .prepare(
+                    `SELECT 1 FROM workspace_records wf
+                     WHERE wf.kind = 'workflow'
+                       AND wf.owner = ?
+                       AND (wf.id = ? OR json_extract(wf.value, '$.userMessageId') = ?)
+                       AND (
+                         json_extract(wf.value, '$.localTurn') IS NOT NULL
+                         OR COALESCE(json_extract(wf.value, '$.input.untrustedContent'), 0) <> 0
+                       )
+                     LIMIT 1`,
+                  )
+                  .get(conv.id, msg.workflowId ?? '', msg.id);
+                if (blockedWf) continue;
+              }
+            }
+          } else if (projectId && !hit.projectId) {
+            continue;
+          }
+          eligibleCount++;
+          if (bounded.length >= limit) continue;
+          const safeTitle = safeToolEventText(titleSource, 80);
           const date = hit.date.slice(0, 10);
           const overhead = safeTitle.length + date.length + 12;
           const remaining = RECALL_MAX_CHARS - total - overhead;
-          if (remaining < 40) break;
-          const excerpt = safeToolEventText(hit.excerpt, remaining).slice(0, remaining);
-          total += overhead + excerpt.length;
+          if (remaining < 40) continue;
+          const excerpt = extractRecallSnippet(hit.excerpt, [], remaining);
+          if (!excerpt) continue;
+          const hitChars = overhead + excerpt.length;
+          if (total + hitChars > RECALL_MAX_CHARS) continue;
+          total += hitChars;
           bounded.push({ ...hit, conversationTitle: safeTitle, date, excerpt });
         }
-        return {
-          ok: true,
-          query: parsed.data.query.trim(),
-          hits: bounded,
-          totalChars: Math.min(total, RECALL_MAX_CHARS),
-          capped: externalHits.length > bounded.length,
-          externalBackend: options.externalBackend.name,
-        };
+        if (bounded.length) {
+          return {
+            ok: true,
+            query: parsed.data.query.trim(),
+            hits: bounded,
+            totalChars: total,
+            capped: eligibleCount > bounded.length,
+            externalBackend: options.externalBackend.name,
+          };
+        }
       }
     } catch {
       // External backend failures never block local recall.

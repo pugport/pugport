@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import {
   ArrowRight,
   ChevronLeft,
@@ -21,6 +21,7 @@ import {
   exportStoryMarkdown,
   exportStoryShareGPT,
   formatStoryDuration,
+  redactExportText,
   type StoryFileChange,
   type StoryStep,
   type StoryStepKind,
@@ -144,8 +145,11 @@ export function StoryTrajectoryView({
   const [exportStatus, setExportStatus] = useState('');
   const [undoingCheckpoint, setUndoingCheckpoint] = useState<string>();
 
+  const nodeRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
+
   useEffect(() => {
     setSelectedNode(story.steps[0]?.id ?? 'routing');
+    setIncludeRawPayloads(false);
     setExportStatus('');
   }, [story.runId]);
 
@@ -161,10 +165,42 @@ export function StoryTrajectoryView({
     if (next) setSelectedNode(next);
   };
 
+  const selectAndFocusNode = (nodeId: string) => {
+    setSelectedNode(nodeId);
+    nodeRefs.current.get(nodeId)?.focus();
+  };
+
+  const handleListboxKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (!orderedNodeIds.length) return;
+    if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      const next = orderedNodeIds[Math.min(orderedNodeIds.length - 1, activeIndex + 1)];
+      if (next) selectAndFocusNode(next);
+    } else if (event.key === 'ArrowUp') {
+      event.preventDefault();
+      const prev = orderedNodeIds[Math.max(0, activeIndex - 1)];
+      if (prev) selectAndFocusNode(prev);
+    } else if (event.key === 'Home') {
+      event.preventDefault();
+      const first = orderedNodeIds[0];
+      if (first) selectAndFocusNode(first);
+    } else if (event.key === 'End') {
+      event.preventDefault();
+      const last = orderedNodeIds[orderedNodeIds.length - 1];
+      if (last) selectAndFocusNode(last);
+    }
+  };
+
+  const setNodeRef = (id: string) => (el: HTMLButtonElement | null) => {
+    if (el) nodeRefs.current.set(id, el);
+    else nodeRefs.current.delete(id);
+  };
+
   const handleExport = async (format: 'md' | 'sharegpt') => {
     const exportedAt = new Date().toISOString();
     const dateStamp = exportedAt.slice(0, 10);
-    const slug = safeFileSlug(conversationTitle, story.runId);
+    const safeTitle = conversationTitle ? redactExportText(conversationTitle, { limit: 120 }) : undefined;
+    const slug = safeFileSlug(safeTitle, story.runId);
     const payload: StoryExportPayload =
       format === 'md'
         ? {
@@ -272,9 +308,7 @@ export function StoryTrajectoryView({
       {/* Calm summary metrics + action bar */}
       <header className="story-header">
         <div className="story-metrics">
-          <strong className="story-compact-summary" translate="no">
-            {story.summary.compactText}
-          </strong>
+          <strong className="story-compact-summary">{story.summary.compactText}</strong>
           {story.incomplete && <span className="story-pill is-warning">记录可能不完整</span>}
         </div>
         <div className="story-actions">
@@ -373,10 +407,12 @@ export function StoryTrajectoryView({
             </div>
           </div>
 
-          <div role="listbox" aria-label="轨迹步骤">
+          <div role="listbox" aria-label="轨迹步骤" onKeyDown={handleListboxKeyDown}>
             <button
+              ref={setNodeRef('input')}
               type="button"
               role="option"
+              tabIndex={selectedNode === 'input' ? 0 : -1}
               className="story-node-item"
               data-kind="input"
               aria-selected={selectedNode === 'input'}
@@ -387,15 +423,21 @@ export function StoryTrajectoryView({
               </span>
               <span className="story-node-copy">
                 <span className="story-node-title">任务输入</span>
-                <span className="story-node-sub" translate="no">
-                  {story.userPrompt ? story.userPrompt.slice(0, 48) : '当前对话请求'}
-                </span>
+                {story.userPrompt ? (
+                  <span className="story-node-sub" translate="no">
+                    {story.userPrompt.slice(0, 48)}
+                  </span>
+                ) : (
+                  <span className="story-node-sub">当前对话请求</span>
+                )}
               </span>
             </button>
 
             <button
+              ref={setNodeRef('routing')}
               type="button"
               role="option"
+              tabIndex={selectedNode === 'routing' ? 0 : -1}
               className="story-node-item"
               data-kind="routing"
               aria-selected={selectedNode === 'routing'}
@@ -417,9 +459,11 @@ export function StoryTrajectoryView({
               const dur = formatStoryDuration(step.durationMs);
               return (
                 <button
+                  ref={setNodeRef(step.id)}
                   type="button"
                   role="option"
                   key={step.id}
+                  tabIndex={selectedNode === step.id ? 0 : -1}
                   className="story-node-item"
                   data-kind={step.kind}
                   data-status={step.status}
@@ -430,8 +474,8 @@ export function StoryTrajectoryView({
                     <StepKindIcon kind={step.kind} />
                   </span>
                   <span className="story-node-copy">
-                    <span className="story-node-title" translate="no">
-                      {step.index}. {step.title}
+                    <span className="story-node-title">
+                      <span translate="no">{step.index}.</span> <span>{step.title}</span>
                     </span>
                     <span className="story-node-sub">
                       <span>{kindLabels[step.kind]}</span>
@@ -456,7 +500,7 @@ export function StoryTrajectoryView({
               <div className="story-io-grid">
                 <section className="story-io-block">
                   <h5>输入内容</h5>
-                  <p translate="no">{story.userPrompt || '当前对话消息'}</p>
+                  {story.userPrompt ? <p translate="no">{story.userPrompt}</p> : <p>当前对话消息</p>}
                 </section>
                 <section className="story-io-block">
                   <h5>下一步流转</h5>
@@ -473,7 +517,7 @@ export function StoryTrajectoryView({
               <div className="story-io-grid">
                 <section className="story-io-block">
                   <h5>输入</h5>
-                  <p translate="no">{story.userPrompt || '当前对话消息'}</p>
+                  {story.userPrompt ? <p translate="no">{story.userPrompt}</p> : <p>当前对话消息</p>}
                 </section>
                 <section className="story-io-block">
                   <h5>路由判断</h5>
@@ -519,8 +563,8 @@ export function StoryTrajectoryView({
                 <span className="story-kind-tag" data-kind={selectedStep.kind}>
                   {kindLabels[selectedStep.kind]}
                 </span>
-                <h4 translate="no">
-                  {selectedStep.index}. {selectedStep.title}
+                <h4>
+                  <span translate="no">{selectedStep.index}.</span> <span>{selectedStep.title}</span>
                 </h4>
                 <span className="story-status-tag" data-status={selectedStep.status}>
                   {statusLabels[selectedStep.status]}
@@ -530,15 +574,17 @@ export function StoryTrajectoryView({
               <div className="story-io-grid">
                 <section className="story-io-block">
                   <h5>输入</h5>
-                  <p translate="no">{selectedStep.inputSummary}</p>
+                  <p>{selectedStep.inputSummary}</p>
                 </section>
                 <section className="story-io-block">
                   <h5>执行动作</h5>
-                  <p translate="no">{selectedStep.actionSummary}</p>
+                  <p>{selectedStep.actionSummary}</p>
                 </section>
                 <section className="story-io-block">
                   <h5>输出</h5>
-                  <p translate="no">{selectedStep.outputSummary}</p>
+                  <p translate={selectedStep.kind === 'answer' && story.finalAnswer ? 'no' : undefined}>
+                    {selectedStep.outputSummary}
+                  </p>
                 </section>
               </div>
 
@@ -614,7 +660,7 @@ export function StoryTrajectoryView({
                         {source.location}
                       </button>
                     ) : (
-                      <span className="story-source-link" translate="no">
+                      <span className="story-source-link" translate={source.kind === 'memory' ? undefined : 'no'}>
                         {source.label}
                       </span>
                     )}
@@ -629,7 +675,7 @@ export function StoryTrajectoryView({
               <h4>{withNames('文件变更（{0}）', [String(story.fileChanges.length)])}</h4>
               <ul className="story-file-list">
                 {story.fileChanges.map((change) => (
-                  <li key={change.displayPath} className="story-file-row">
+                  <li key={change.path} className="story-file-row">
                     <FileCode2 size={13} aria-hidden="true" />
                     <span className="story-file-path" translate="no">
                       {change.displayPath}

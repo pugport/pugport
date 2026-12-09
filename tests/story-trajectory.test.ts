@@ -281,3 +281,141 @@ test('exportStoryMarkdown and exportStoryShareGPT redact home paths & secrets an
   // Honest summary formatting omits zero counts and unreported cost
   assert.equal(formatStorySummaryStrip({ stepCount: 1, sourceCount: 0, fileChangeCount: 0 }), '1 步');
 });
+
+test('Findings #6 & #7: default exports omit raw tool outcomes, URL creds & JSON Windows paths are redacted, distinct home files never share checkpoints, failed edits excluded, host operationIds honored', () => {
+  const run: RunRecord = {
+    id: 'run-reg-67',
+    workflowId: 'wf-reg-67',
+    userInput: 'Search docs and edit files',
+    prompt: 'Prompt',
+    projectPath: '/work/repo',
+    kind: 'routine',
+    status: 'completed',
+    startedAt: at(0),
+    endedAt: at(20),
+    output: 'Done.',
+    route: { runtimeId: 'claude', model: 'sonnet', kind: 'routine', reasons: [], warnings: [] },
+    events: [
+      {
+        seq: 1,
+        at: at(1),
+        type: 'tool',
+        data: {
+          tool: 'read_file',
+          toolCallId: 'call-r1',
+          status: 'completed',
+          arguments: { path: 'C:\\Users\\alice\\secret-file.txt' },
+          result: 'RAW_OUTCOME_LEAK_SENTINEL_12345 private file text',
+        },
+      },
+      {
+        seq: 2,
+        at: at(2),
+        type: 'tool',
+        data: {
+          tool: 'web_search',
+          toolCallId: 'call-s1',
+          status: 'completed',
+          arguments: { query: 'auth docs' },
+          result: { urls: ['https://alice:hunter2@docs.example.com/private/guide'] },
+        },
+      },
+      // Two distinct home-directory files that both redact to ~/notes.md
+      {
+        seq: 3,
+        at: at(4),
+        type: 'tool',
+        data: {
+          source: 'pugport',
+          tool: 'edit_file',
+          toolCallId: 'call-e-alice',
+          status: 'completed',
+          arguments: { path: '/Users/alice/notes.md' },
+          result: { status: 'ok', checkpointId: 'cp-alice-only' },
+        },
+      },
+      {
+        seq: 4,
+        at: at(5),
+        type: 'tool',
+        data: {
+          source: 'pugport',
+          tool: 'edit_file',
+          toolCallId: 'call-e-bob',
+          status: 'completed',
+          arguments: { path: '/Users/bob/notes.md' },
+          result: { status: 'ok' },
+        },
+      },
+      // Failed edit must NOT appear in fileChanges
+      {
+        seq: 5,
+        at: at(6),
+        type: 'tool',
+        data: {
+          source: 'pugport',
+          tool: 'edit_file',
+          toolCallId: 'call-e-failed',
+          status: 'failed',
+          arguments: { path: '/work/repo/failed-edit.ts' },
+          result: { error: 'permission denied' },
+        },
+      },
+      // PugPort host file operation with structuredContent.operationIds
+      {
+        seq: 6,
+        at: at(8),
+        type: 'tool',
+        data: {
+          source: 'pugport',
+          tool: 'recycle_files',
+          toolCallId: 'call-recycle',
+          status: 'completed',
+          arguments: { paths: ['/work/repo/old-draft.md'] },
+          result: {
+            structuredContent: { status: 'completed', operationIds: ['op-recycle-99'] },
+          },
+        },
+      },
+    ],
+  };
+
+  const story = deriveStoryTrajectory({ run });
+
+  // #6(a): Default exports MUST NOT leak raw row.outcome text
+  const mdDefault = exportStoryMarkdown(story, { exportedAt: '2026-12-09T10:10:00Z' });
+  const sgptDefault = JSON.stringify(exportStoryShareGPT(story, { exportedAt: '2026-12-09T10:10:00Z' }));
+  assert.doesNotMatch(mdDefault, /RAW_OUTCOME_LEAK_SENTINEL_12345/);
+  assert.doesNotMatch(sgptDefault, /RAW_OUTCOME_LEAK_SENTINEL_12345/);
+
+  // #6(b): URL credentials redacted BEFORE stripping scheme for source.label
+  const webSource = story.sources.find((s) => s.kind === 'web');
+  assert.ok(webSource);
+  assert.doesNotMatch(webSource.label, /alice|hunter2/);
+  assert.doesNotMatch(webSource.location, /alice|hunter2/);
+  assert.doesNotMatch(mdDefault, /hunter2/);
+
+  // #6(c): JSON-escaped Windows paths redacted in rawAuditDetail
+  const readStep = story.steps[0]!;
+  assert.ok(readStep.rawAuditDetail);
+  assert.doesNotMatch(readStep.rawAuditDetail, /alice/i);
+  assert.match(readStep.rawAuditDetail, /~\\\\secret-file\.txt|~\//);
+
+  // #7(a): Distinct /Users/alice/notes.md and /Users/bob/notes.md do not collide or share checkpointId
+  const aliceChange = story.fileChanges.find((c) => c.path === '/Users/alice/notes.md');
+  const bobChange = story.fileChanges.find((c) => c.path === '/Users/bob/notes.md');
+  assert.ok(aliceChange && bobChange);
+  assert.equal(aliceChange.checkpointId, 'cp-alice-only');
+  assert.equal(bobChange.checkpointId, undefined);
+
+  // #7(b): Failed edit is excluded from fileChanges
+  assert.equal(
+    story.fileChanges.some((c) => c.path.includes('failed-edit.ts')),
+    false,
+  );
+
+  // #7(c): Host structuredContent.operationIds recognized as checkpointId
+  const recycleChange = story.fileChanges.find((c) => c.path === '/work/repo/old-draft.md');
+  assert.ok(recycleChange);
+  assert.equal(recycleChange.checkpointId, 'op-recycle-99');
+});

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -301,4 +301,336 @@ test('external recall backend fallback works cleanly and corrupted disk index re
   );
   assert.equal(failRes.ok, true);
   assert.equal(failRes.hits.length, 0);
+});
+
+test('Finding #3: excludes userMessageId-linked localTurn/untrusted workflows, assistant webSearch messages, and localTurn auto-titles', (t) => {
+  const db = new DatabaseSync(':memory:');
+  db.exec('CREATE TABLE runs (id TEXT PRIMARY KEY, started_at TEXT, value TEXT)');
+  const store = new WorkspaceStore(db);
+  const index = new SessionRecallIndex(':memory:');
+  t.after(() => {
+    index.close();
+    db.close();
+  });
+
+  const stamp = '2026-12-09T10:00:00Z';
+
+  // (a) Retried/relinked user message owned by an earlier localTurn workflow via userMessageId,
+  // even when message.workflowId points to a later normal workflow
+  store.save('conversation', 'c-relinked', 'p1', {
+    id: 'c-relinked',
+    projectId: 'p1',
+    title: 'LOCAL_SECRET_TITLE_TOKEN auto-filled from localTurn',
+    createdAt: stamp,
+    updatedAt: stamp,
+  });
+  store.save('workflow', 'wf-local-old', 'c-relinked', {
+    id: 'wf-local-old',
+    conversationId: 'c-relinked',
+    projectId: 'p1',
+    userMessageId: 'msg-relinked-local',
+    localTurn: 'ollama-qwen',
+    createdAt: stamp,
+    updatedAt: stamp,
+  });
+  store.save('workflow', 'wf-normal-new', 'c-relinked', {
+    id: 'wf-normal-new',
+    conversationId: 'c-relinked',
+    projectId: 'p1',
+    userMessageId: 'msg-later-normal',
+    createdAt: stamp,
+    updatedAt: stamp,
+  });
+  store.save('message', 'msg-relinked-local', 'c-relinked', {
+    id: 'msg-relinked-local',
+    conversationId: 'c-relinked',
+    role: 'user',
+    workflowId: 'wf-normal-new',
+    content: 'LOCAL_RELINKED_SECRET_PAYLOAD must never enter FTS5',
+    createdAt: stamp,
+  });
+  // Later normal turn in the same conversation IS indexed, but its title must be masked so LOCAL_SECRET_TITLE_TOKEN never leaks
+  store.save('message', 'msg-later-normal', 'c-relinked', {
+    id: 'msg-later-normal',
+    conversationId: 'c-relinked',
+    role: 'user',
+    workflowId: 'wf-normal-new',
+    content: 'Ordinary cloud follow-up about espresso grinder calibration',
+    createdAt: stamp,
+  });
+
+  // (a2) Retried user message owned by an earlier input.untrustedContent workflow via userMessageId
+  store.save('conversation', 'c-untrusted-relink', 'p1', {
+    id: 'c-untrusted-relink',
+    projectId: 'p1',
+    title: 'Normal title',
+    createdAt: stamp,
+    updatedAt: stamp,
+  });
+  store.save('workflow', 'wf-untrusted-old', 'c-untrusted-relink', {
+    id: 'wf-untrusted-old',
+    conversationId: 'c-untrusted-relink',
+    projectId: 'p1',
+    userMessageId: 'msg-untrusted-relinked',
+    input: { untrustedContent: true },
+    createdAt: stamp,
+    updatedAt: stamp,
+  });
+  store.save('message', 'msg-untrusted-relinked', 'c-untrusted-relink', {
+    id: 'msg-untrusted-relinked',
+    conversationId: 'c-untrusted-relink',
+    role: 'user',
+    content: 'UNTRUSTED_RELINKED_SNIPPET should never enter FTS5',
+    createdAt: stamp,
+  });
+
+  // (b) Completed webSearch assistant reply with no workflowId
+  store.save('conversation', 'c-websearch', 'p1', {
+    id: 'c-websearch',
+    projectId: 'p1',
+    title: 'Web lookup chat',
+    createdAt: stamp,
+    updatedAt: stamp,
+  });
+  store.save('message', 'msg-websearch-reply', 'c-websearch', {
+    id: 'msg-websearch-reply',
+    conversationId: 'c-websearch',
+    role: 'assistant',
+    content: 'WEBSEARCH_THIRD_PARTY_CONTENT scraped from random site',
+    webSearch: { status: 'completed', query: 'random' },
+    createdAt: stamp,
+  });
+
+  index.syncFromStore(store);
+
+  assert.equal(index.search('LOCAL_RELINKED_SECRET_PAYLOAD').hits.length, 0);
+  assert.equal(index.search('UNTRUSTED_RELINKED_SNIPPET').hits.length, 0);
+  assert.equal(index.search('WEBSEARCH_THIRD_PARTY_CONTENT').hits.length, 0);
+  assert.equal(index.search('LOCAL_SECRET_TITLE_TOKEN').hits.length, 0);
+
+  const normalFollowUp = index.search('espresso grinder');
+  assert.equal(normalFollowUp.ok, true);
+  assert.equal(normalFollowUp.hits.length, 1);
+  assert.equal(normalFollowUp.hits[0]!.conversationTitle, '对话');
+  assert.doesNotMatch(normalFollowUp.hits[0]!.conversationTitle, /LOCAL_SECRET_TITLE_TOKEN/);
+});
+
+test('Findings #4b & #4c: project scope without projectId fails closed and external backend hits are filtered against store & current chat', async (t) => {
+  const db = new DatabaseSync(':memory:');
+  db.exec('CREATE TABLE runs (id TEXT PRIMARY KEY, started_at TEXT, value TEXT)');
+  const store = new WorkspaceStore(db);
+  const index = new SessionRecallIndex(':memory:');
+  t.after(() => {
+    index.close();
+    db.close();
+  });
+
+  const stamp = '2026-12-09T10:00:00Z';
+  const saveConv = (id: string, projectId: string, patch: Record<string, unknown> = {}) => {
+    store.save('conversation', id, projectId, {
+      id,
+      projectId,
+      title: `Title ${id}`,
+      createdAt: stamp,
+      updatedAt: stamp,
+      ...patch,
+    });
+  };
+  saveConv('current-chat', 'p1');
+  saveConv('incog-chat', 'p1', { incognito: true });
+  saveConv('deleted-chat', 'p1', { deletedAt: stamp });
+  saveConv('memoff-chat', 'p1', { memory: 'off' });
+  saveConv('other-proj-chat', 'p2');
+  saveConv('eligible-chat', 'p1');
+
+  // #4b: scope='project' without context.projectId must fail closed
+  const noProject = await callRecallTool(
+    index,
+    { conversationId: 'current-chat', permissionOriginSource: 'user' },
+    { query: 'topic', scope: 'project' },
+    { store },
+  );
+  assert.equal(noProject.ok, false);
+  assert.equal(noProject.code, 'unavailable');
+
+  // #4c: external backend hits are filtered for current conversation, project scope, and store eligibility
+  const filtered = await callRecallTool(
+    index,
+    { conversationId: 'current-chat', projectId: 'p1', permissionOriginSource: 'user' },
+    { query: 'obscure-token', scope: 'project' },
+    {
+      store,
+      externalBackend: {
+        name: 'hindsight',
+        async search() {
+          return [
+            {
+              conversationId: 'current-chat',
+              conversationTitle: 'Current',
+              projectId: 'p1',
+              messageId: 'm-cur',
+              role: 'assistant',
+              date: '2026-12-09',
+              createdAt: stamp,
+              excerpt: 'Must exclude current conversation hit.',
+              score: 10,
+            },
+            {
+              conversationId: 'incog-chat',
+              conversationTitle: 'Incog',
+              projectId: 'p1',
+              messageId: 'm-incog',
+              role: 'assistant',
+              date: '2026-12-09',
+              createdAt: stamp,
+              excerpt: 'Must exclude incognito hit.',
+              score: 9,
+            },
+            {
+              conversationId: 'deleted-chat',
+              conversationTitle: 'Deleted',
+              projectId: 'p1',
+              messageId: 'm-del',
+              role: 'assistant',
+              date: '2026-12-09',
+              createdAt: stamp,
+              excerpt: 'Must exclude deleted hit.',
+              score: 8,
+            },
+            {
+              conversationId: 'memoff-chat',
+              conversationTitle: 'MemOff',
+              projectId: 'p1',
+              messageId: 'm-off',
+              role: 'assistant',
+              date: '2026-12-09',
+              createdAt: stamp,
+              excerpt: 'Must exclude memory-off hit.',
+              score: 7,
+            },
+            {
+              conversationId: 'other-proj-chat',
+              conversationTitle: 'Other Proj',
+              projectId: 'p2',
+              messageId: 'm-p2',
+              role: 'assistant',
+              date: '2026-12-09',
+              createdAt: stamp,
+              excerpt: 'Must exclude other project hit.',
+              score: 6,
+            },
+            {
+              conversationId: 'purged-nonexistent-chat',
+              conversationTitle: 'Purged',
+              projectId: 'p1',
+              messageId: 'm-purged',
+              role: 'assistant',
+              date: '2026-12-09',
+              createdAt: stamp,
+              excerpt: 'Must exclude purged conversation hit.',
+              score: 5,
+            },
+            {
+              conversationId: 'eligible-chat',
+              conversationTitle: 'Eligible Chat',
+              projectId: 'p1',
+              messageId: 'm-ok',
+              role: 'assistant',
+              date: '2026-12-09',
+              createdAt: stamp,
+              excerpt: 'Eligible project p1 remote memory hit.',
+              score: 4,
+            },
+          ];
+        },
+      },
+    },
+  );
+  assert.equal(filtered.ok, true);
+  assert.equal(filtered.hits.length, 1);
+  assert.equal(filtered.hits[0]!.conversationId, 'eligible-chat');
+});
+
+test('Findings #5 & #9a: symlink guard rejects symlinked DB/memory dir, non-corrupt open errors do not unlink DB, and emoji-heavy hits stay within 1500 UTF-16 chars', (t) => {
+  // #5: Symlink guard on forDataDir
+  const dir = mkdtempSync(join(tmpdir(), 'pugport-recall-symlink-'));
+  t.after(() => rmSync(dir, removeTreeOptions));
+  const outside = join(dir, 'outside');
+  mkdirSync(outside, { recursive: true });
+  const dataDirA = join(dir, 'data-a');
+  mkdirSync(dataDirA, { recursive: true });
+  symlinkSync(outside, join(dataDirA, 'memory'));
+  assert.throws(() => SessionRecallIndex.forDataDir(dataDirA), /symlink/i);
+
+  const dataDirB = join(dir, 'data-b');
+  mkdirSync(join(dataDirB, 'memory'), { recursive: true });
+  const outsideDb = join(outside, 'fake.sqlite');
+  writeFileSync(outsideDb, '', 'utf8');
+  symlinkSync(outsideDb, join(dataDirB, 'memory', 'recall-fts5.sqlite'));
+  assert.throws(() => SessionRecallIndex.forDataDir(dataDirB), /symlink/i);
+
+  // #5: Non-corruption error (read-only DB triggering SQLITE_READONLY on schema migration) must NOT unlink existing DB
+  const dataDirC = join(dir, 'data-c');
+  const validIdx = SessionRecallIndex.forDataDir(dataDirC);
+  validIdx.upsertMessage({
+    messageId: 'm-live',
+    conversationId: 'c-live',
+    conversationTitle: 'Live',
+    projectId: 'p1',
+    role: 'user',
+    createdAt: '2026-12-09T10:00:00Z',
+    text: 'Preserved live indexed message',
+  });
+  validIdx.close();
+  const dbFile = join(dataDirC, 'memory', 'recall-fts5.sqlite');
+  const downgrade = new DatabaseSync(dbFile);
+  downgrade.exec('PRAGMA user_version = 1');
+  downgrade.close();
+  const restorePerms = () => {
+    for (const candidate of [dbFile, `${dbFile}-wal`, `${dbFile}-shm`]) {
+      try {
+        if (existsSync(candidate)) chmodSync(candidate, 0o644);
+      } catch {
+        /* ignore */
+      }
+    }
+  };
+  chmodSync(dbFile, 0o444);
+  t.after(restorePerms);
+  assert.throws(() => SessionRecallIndex.forDataDir(dataDirC));
+  assert.equal(existsSync(dbFile), true, 'non-corruption error must NOT unlink the SQLite file');
+  restorePerms();
+  const restoreVersion = new DatabaseSync(dbFile);
+  restoreVersion.exec('PRAGMA user_version = 3');
+  restoreVersion.close();
+  const reopened = SessionRecallIndex.forDataDir(dataDirC);
+  t.after(() => reopened.close());
+  assert.equal(reopened.search('Preserved live').hits.length, 1);
+
+  // #9a: Emoji-heavy hits strictly stay <= RECALL_MAX_CHARS UTF-16 code units with exact totalChars and no broken surrogates
+  const emojiIdx = new SessionRecallIndex(':memory:');
+  t.after(() => emojiIdx.close());
+  for (let i = 0; i < 6; i++) {
+    emojiIdx.upsertMessage({
+      messageId: `emoji-${i}`,
+      conversationId: `conv-emoji-${i}`,
+      conversationTitle: `Emoji chat ${i}`,
+      projectId: 'p1',
+      role: 'user',
+      createdAt: `2026-12-0${i + 1}T10:00:00Z`,
+      text: `RecallTarget ${i} ` + '🐶🎉🚀✨'.repeat(220),
+    });
+  }
+  const emojiRes = emojiIdx.search('RecallTarget', { limit: RECALL_MAX_HITS, maxChars: RECALL_MAX_CHARS });
+  assert.equal(emojiRes.ok, true);
+  assert.ok(emojiRes.hits.length > 0);
+  const actualTotal = emojiRes.hits.reduce(
+    (sum, hit) => sum + hit.conversationTitle.length + hit.date.length + 12 + hit.excerpt.length,
+    0,
+  );
+  assert.equal(emojiRes.totalChars, actualTotal);
+  assert.ok(actualTotal <= RECALL_MAX_CHARS, `expected actual UTF-16 total ${actualTotal} <= ${RECALL_MAX_CHARS}`);
+  for (const hit of emojiRes.hits) {
+    assert.doesNotThrow(() => encodeURIComponent(hit.excerpt), 'snippet must never split surrogate pairs');
+  }
 });
