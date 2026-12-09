@@ -287,9 +287,13 @@ export class ScheduledTasks {
       model: value.model,
       effort: value.effort,
       lateLimitHours: value.lateLimitHours,
-      botId: value.botId !== undefined ? value.botId : routine.botId,
-      agentPresetId: value.agentPresetId !== undefined ? value.agentPresetId : routine.agentPresetId,
-      toolApprovalMode: value.toolApprovalMode !== undefined ? value.toolApprovalMode : routine.toolApprovalMode,
+      botId: Object.prototype.hasOwnProperty.call(input, 'botId') ? value.botId : routine.botId,
+      agentPresetId: Object.prototype.hasOwnProperty.call(input, 'agentPresetId')
+        ? value.agentPresetId
+        : routine.agentPresetId,
+      toolApprovalMode: Object.prototype.hasOwnProperty.call(input, 'toolApprovalMode')
+        ? value.toolApprovalMode
+        : routine.toolApprovalMode,
       nextRunAt: changed ? nextRunAt(value.schedule, this.now()) : routine.nextRunAt,
       timeZone: changed ? this.zone() : routine.timeZone,
     });

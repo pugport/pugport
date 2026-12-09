@@ -193,9 +193,10 @@ export class BotsService {
     if (trimmedId) {
       const project = this.deps.store.get<Project>('project', trimmedId);
       if (project && !project.removedAt && project.path) {
-        return { projectId: project.id, projectPath: trimmedPath ?? project.path };
-      }
-      if (!trimmedPath) {
+        if (!trimmedPath || trimmedPath === project.path) {
+          return { projectId: project.id, projectPath: project.path };
+        }
+      } else if (!trimmedPath) {
         throw new BotError(422, 'project_required', '所选项目不存在或已移除，请重新选择。');
       }
     }
@@ -203,7 +204,7 @@ export class BotsService {
       const matched = this.deps.store
         .list<Project>('project', undefined, 10_000)
         .find((project) => !project.removedAt && project.path === trimmedPath);
-      return { projectId: matched?.id ?? trimmedId, projectPath: trimmedPath };
+      return { projectId: matched?.id, projectPath: trimmedPath };
     }
     return {};
   }
@@ -317,10 +318,11 @@ export class BotsService {
         preset?.permissionMode === 'read-only' ||
         template?.access === 'read-only' ||
         template?.access === 'draft-only';
+      const requireConfirmation = bot.requireConfirmation ?? template?.requireConfirmation ?? false;
       return {
         agentPresetId: preset ? preset.id : undefined,
         permissionMode: readOnly ? 'read-only' : 'workspace-write',
-        ...(bot.requireConfirmation || template?.requireConfirmation ? { toolApprovalMode: 'ask' as const } : {}),
+        ...(requireConfirmation ? { toolApprovalMode: 'ask' as const } : {}),
       };
     };
   }
@@ -798,14 +800,13 @@ export class BotsService {
 
     let resolvedProject: { projectId?: string; projectPath?: string } | undefined;
     if (parsed.projectId !== undefined || parsed.projectPath !== undefined) {
-      if (parsed.projectId === null && parsed.projectPath === null) {
+      const nextId = parsed.projectId || undefined;
+      const nextPath = parsed.projectPath || undefined;
+      if (!nextId && !nextPath) {
         next.projectId = undefined;
         resolvedProject = { projectId: undefined, projectPath: undefined };
       } else {
-        resolvedProject = this.resolveProject(
-          parsed.projectId === null ? undefined : (parsed.projectId ?? next.projectId),
-          parsed.projectPath === null ? undefined : parsed.projectPath,
-        );
+        resolvedProject = this.resolveProject(nextId, nextPath);
         next.projectId = resolvedProject.projectId;
       }
     }

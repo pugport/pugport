@@ -332,10 +332,30 @@ test('creating from templates enforces connector stubs, permission ceilings, con
   f.setWorkflowStatus(runResult.workflowId!, 'completed');
   assert.equal((await bots.get(organizer.id)).status, 'idle');
 
-  // Switching a writable Bot to a read-only AgentPreset clamps its permissionMode back to read-only.
+  // Turning off requireConfirmation clears routine.toolApprovalMode and launchPolicy's 'ask' override.
+  const withoutConfirm = await bots.update(organizer.id, { requireConfirmation: false });
+  assert.equal(withoutConfirm.requireConfirmation, false);
+  assert.equal(f.scheduledTasks.get(organizer.routineId!).toolApprovalMode, undefined);
+  const runWithoutConfirm = await bots.runNow(organizer.id);
+  assert.equal(f.sent[1]!.input.toolApprovalMode, undefined);
+  f.setWorkflowStatus(runWithoutConfirm.workflowId!, 'completed');
+
+  // Updating only projectPath drops stale projectId; clearing only projectPath clears both projectId and projectPath.
+  const altFolder = process.platform === 'win32' ? 'C:/synthetic-desktop' : '/synthetic-desktop';
+  const moved = await bots.update(organizer.id, { projectPath: altFolder });
+  assert.equal(moved.projectPath, altFolder);
+  assert.equal(moved.projectId, undefined);
+  assert.equal(f.scheduledTasks.get(organizer.routineId!).projectPath, altFolder);
+
+  // Switching a writable Bot to a read-only AgentPreset clamps its permissionMode back to read-only,
+  // and clearing only projectPath clears both projectPath and projectId.
   const narrowed = await bots.update(organizer.id, { presetId: 'investigation', permissionMode: 'workspace-write' });
   assert.equal(narrowed.permissionMode, 'read-only');
   assert.equal(f.scheduledTasks.get(organizer.routineId!).permissionMode, 'read-only');
+  const cleared = await bots.update(organizer.id, { projectPath: null });
+  assert.equal(cleared.projectId, undefined);
+  assert.equal(cleared.projectPath, undefined);
+  assert.equal(f.scheduledTasks.get(organizer.routineId!).projectPath, undefined);
 
   // Watch & Track template creates an interval read-only scheduled Bot cleanly.
   const watcher = await bots.create({ templateId: 'watch-and-track' });
