@@ -668,6 +668,39 @@
   font-weight: 500;
 }
 
+.pug-mention-pill.unavailable {
+  opacity: 0.72;
+  cursor: default;
+}
+
+.pug-board-load-earlier {
+  align-self: center;
+  padding: 4px 12px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.pug-board-load-earlier:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.pug-board-retry-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: var(--danger-soft);
+  color: var(--danger);
+  font-size: 12px;
+}
+
 :root[data-theme='dark'] .pug-mention-pill {
   background: var(--pug-pill-dark, var(--surface-3));
 }
@@ -1006,7 +1039,7 @@
   display: inline-block;
   width: 18px;
   height: 0;
-  border-top: 2px solid var(--border-strong);
+  border-top: 2px solid var(--faint);
 }
 
 .pug-graph-legend-line.depends {
@@ -1057,7 +1090,7 @@
 
 .pug-graph-edge-delegation {
   fill: none;
-  stroke: var(--border-strong);
+  stroke: var(--faint);
   stroke-width: 1.5;
 }
 

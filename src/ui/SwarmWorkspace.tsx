@@ -50,6 +50,8 @@ export type SwarmMemberView = {
   workflowIds: string[];
   parentId?: string;
   depth: number;
+  /** Immutable timestamp when this logical member first joined (earliest workflow in `workflowIds`). */
+  joinedAt: string;
   /** Role and executor are ready to show as written (translate="no"): PugPort's own names are already translated. */
   role: string;
   task: string;
@@ -80,7 +82,7 @@ const activeStatuses = [
 export function memberState(member: SwarmMemberView): 'running' | 'waiting' | 'done' | 'stopped' {
   const status = member.workflow.status;
   if (['planning', 'running', 'waiting-approval'].includes(status)) return 'running';
-  if (activeStatuses.includes(status)) return 'waiting';
+  if (activeStatuses.includes(status) || (status === 'blocked' && member.workflow.waitingOn)) return 'waiting';
   if (status === 'completed') return 'done';
   return 'stopped';
 }
@@ -125,12 +127,18 @@ export function swarmMembers(workflows: Workflow[], runs: RunRecord[], targets: 
       shownName(
         run.account?.label ?? targets.find((target) => target.id === run.route.runtimeId)?.label ?? run.route.runtimeId,
       );
+    const joinedAt =
+      history
+        .map((task) => task.createdAt)
+        .filter(Boolean)
+        .sort()[0] ?? original.createdAt;
     return {
       id,
       workflow,
       workflowIds,
       parentId,
       depth,
+      joinedAt,
       role: memberRole(original),
       task: original.input.intentText ?? original.input.content,
       executor: run
@@ -168,7 +176,69 @@ export type SwarmPlanRow = Pick<TaskListItem, 'id' | 'title' | 'kind'> & { state
 export type SwarmPlanView = { scope: string; rows: SwarmPlanRow[]; done: number };
 
 /** The current swarm: the first root in the member order (an active one, else the newest). */
-const currentRoot = (members: SwarmMemberView[]) => members.find((member) => !member.parentId);
+export const currentRoot = (members: readonly SwarmMemberView[]) => members.find((member) => !member.parentId);
+
+/** Members belonging strictly to the active/latest root family (excludes older unrelated packs in the same chat). */
+export function currentSwarmFamily(members: readonly SwarmMemberView[]): SwarmMemberView[] {
+  const root = currentRoot(members);
+  if (!root) return [];
+  const family = new Set<string>([root.id]);
+  for (let grew = true; grew;) {
+    grew = false;
+    for (const member of members) {
+      if (member.parentId && family.has(member.parentId) && !family.has(member.id)) {
+        family.add(member.id);
+        grew = true;
+      }
+    }
+  }
+  return members.filter((member) => family.has(member.id));
+}
+
+export type SwarmMessageIneligibleReason = 'archived' | 'deleted' | 'external' | 'stopped' | 'root-stopped';
+
+/** Mirrors server `deliverSwarmMessage` eligibility rules so UI controls never invite rejected sends. */
+export function swarmMessageIneligibleReason(
+  member: SwarmMemberView,
+  members: readonly SwarmMemberView[],
+): SwarmMessageIneligibleReason | undefined {
+  const workflow = member.workflow;
+  if (workflow.deletedAt) return 'deleted';
+  if (workflow.archivedAt) return 'archived';
+  if (workflow.delegation?.agent?.externalAgentId) return 'external';
+  if (workflow.stopped || workflow.status === 'cancelled') return 'stopped';
+  const byId = new Map(members.map((item) => [item.id, item]));
+  const seen = new Set<string>([member.id]);
+  let root: SwarmMemberView = member;
+  while (root.parentId && byId.has(root.parentId) && !seen.has(root.parentId)) {
+    seen.add(root.parentId);
+    root = byId.get(root.parentId)!;
+  }
+  if (
+    root.id !== member.id &&
+    (root.workflow.deletedAt || root.workflow.stopped || root.workflow.status === 'cancelled')
+  )
+    return 'root-stopped';
+  return undefined;
+}
+
+export function canSendSwarmMessageToMember(member: SwarmMemberView, members: readonly SwarmMemberView[]): boolean {
+  return swarmMessageIneligibleReason(member, members) === undefined;
+}
+
+export function swarmIneligibleReasonText(reason: SwarmMessageIneligibleReason): string {
+  switch (reason) {
+    case 'archived':
+      return '此子代理已归档。请在子代理菜单中恢复后再继续。';
+    case 'external':
+      return '外部智能体暂不支持在狗群中直接留言，请在其原对话中跟进。';
+    case 'root-stopped':
+      return '当前狗群主任务已停止，不能直接留言，请显式续接任务。';
+    case 'deleted':
+    case 'stopped':
+      return '任务已停止或删除，不能直接留言，请显式续接任务。';
+  }
+}
 
 /**
  * The coordinator's task list for the current swarm, each item with the state and executor of the member working on
@@ -379,24 +449,40 @@ export type SwarmFanOutResult = {
   sent: number;
   queued: number;
   skippedExternal: number;
+  skippedIneligible: number;
+  aborted?: boolean;
   failed: Array<{ memberId: string; role: string; error: string }>;
 };
 
-/** Sequential Wave 2 `@all` fan-out across non-archived, non-external pack members. */
+/** Sequential Wave 2 `@all` fan-out across eligible members of the active pack family. */
 export async function sendSwarmFanOut(
   api: Api,
   members: readonly SwarmMemberView[],
   text: string,
+  options?: {
+    /** Pass all family members for root-status checks when retrying a subset of targets. */
+    family?: readonly SwarmMemberView[];
+    /** Checked before each network call; stops cleanly when the conversation or collaboration state changes. */
+    shouldContinue?: () => boolean;
+  },
 ): Promise<SwarmFanOutResult> {
   if (!text.trim() || text.length > 8000) throw new Error('消息不能为空或超过 8000 字。');
+  const family = options?.family ?? members;
   let sent = 0;
   let queued = 0;
   let skippedExternal = 0;
+  let skippedIneligible = 0;
+  let aborted = false;
   const failed: Array<{ memberId: string; role: string; error: string }> = [];
   for (const member of members) {
-    if (member.workflow.archivedAt || member.workflow.deletedAt) continue;
-    if (member.workflow.delegation?.agent?.externalAgentId) {
-      skippedExternal++;
+    if (options?.shouldContinue && !options.shouldContinue()) {
+      aborted = true;
+      break;
+    }
+    const ineligible = swarmMessageIneligibleReason(member, family);
+    if (ineligible) {
+      if (ineligible === 'external') skippedExternal++;
+      else skippedIneligible++;
       continue;
     }
     try {
@@ -407,7 +493,7 @@ export async function sendSwarmFanOut(
       failed.push({ memberId: member.id, role: member.role, error: errorText(cause) });
     }
   }
-  return { sent, queued, skippedExternal, failed };
+  return { sent, queued, skippedExternal, skippedIneligible, ...(aborted ? { aborted: true } : {}), failed };
 }
 
 export type HistoryItem =
@@ -1092,50 +1178,54 @@ export function SwarmWorkspaceView({
               · 点击查看
             </button>
           )}
-          {selected.workflow.archivedAt ? (
-            <p role="status">此子代理已归档。请在子代理菜单中恢复后再继续。</p>
-          ) : selected.workflow.delegation?.agent?.externalAgentId ? (
-            <p className="pug-member-nudge-disabled" role="status">
-              外部智能体暂不支持在狗群中直接留言，请在其原对话中跟进。
-            </p>
-          ) : (
-            <form
-              className="swarm-member-composer"
-              onSubmit={(event) => {
-                event.preventDefault();
-                if (!sending && draft.trim()) onSend();
-              }}
-            >
-              <textarea
-                aria-label={withNames('给 {0} 留言', [selected.role])}
-                placeholder={withNames(
-                  memberState(selected) === 'running'
-                    ? '单独跟 {0} 说…它正在干活，会在当前任务里收到'
-                    : '单独跟 {0} 说…它下次开始干活时会收到',
-                  [selected.role],
-                )}
-                data-names
-                value={draft}
-                maxLength={8000}
-                onChange={(event) => onDraft(event.target.value)}
-                onKeyDown={(event) => {
-                  if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
-                    event.preventDefault();
-                    if (!sending && draft.trim()) onSend();
-                  }
+          {(() => {
+            const ineligible = swarmMessageIneligibleReason(selected, members);
+            if (ineligible) {
+              return (
+                <p className={ineligible === 'archived' ? undefined : 'pug-member-nudge-disabled'} role="status">
+                  {swarmIneligibleReasonText(ineligible)}
+                </p>
+              );
+            }
+            return (
+              <form
+                className="swarm-member-composer"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  if (!sending && draft.trim()) onSend();
                 }}
-              />
-              <button
-                type="submit"
-                className="send-button"
-                disabled={sending || !draft.trim()}
-                aria-label="发送成员消息"
               >
-                <ArrowUp size={17} />
-              </button>
-              {delivery && <p role="status">{delivery}</p>}
-            </form>
-          )}
+                <textarea
+                  aria-label={withNames('给 {0} 留言', [selected.role])}
+                  placeholder={withNames(
+                    memberState(selected) === 'running'
+                      ? '单独跟 {0} 说…它正在干活，会在当前任务里收到'
+                      : '单独跟 {0} 说…它下次开始干活时会收到',
+                    [selected.role],
+                  )}
+                  data-names
+                  value={draft}
+                  maxLength={8000}
+                  onChange={(event) => onDraft(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+                      event.preventDefault();
+                      if (!sending && draft.trim()) onSend();
+                    }
+                  }}
+                />
+                <button
+                  type="submit"
+                  className="send-button"
+                  disabled={sending || !draft.trim()}
+                  aria-label="发送成员消息"
+                >
+                  <ArrowUp size={17} />
+                </button>
+                {delivery && <p role="status">{delivery}</p>}
+              </form>
+            );
+          })()}
         </SideSheet>
       )}
       {detail && (
@@ -1194,6 +1284,8 @@ export function useSwarmWorkspaceState({
   const sendingRef = useRef<symbol | undefined>(undefined);
   const session = useRef(conversation.id);
   session.current = conversation.id;
+  const projectAllowedRef = useRef(projectAllowed);
+  projectAllowedRef.current = projectAllowed;
   const runs = useMemo(() => swarmRunRecords(archivedRuns, state.runs), [archivedRuns, state.runs]);
   const members = useMemo(
     () =>
@@ -1202,6 +1294,7 @@ export function useSwarmWorkspaceState({
       ),
     [workflows, runs, state.targets, selectedId],
   );
+  const familyMembers = useMemo(() => currentSwarmFamily(members), [members]);
   const plan = useMemo(() => swarmPlan(workflows, members), [workflows, members]);
   const saved = useMemo(() => {
     const figure = swarmSavedTime(members, runs);
@@ -1244,6 +1337,23 @@ export function useSwarmWorkspaceState({
     setDelivery(undefined);
     setSending(false);
   }, [api, conversation.id]);
+  // Disabling collaboration on an ordinary chat immediately clears cached pack state so stale members cannot be acted on.
+  useEffect(() => {
+    if (projectAllowed) return;
+    sendingRef.current = undefined;
+    memberActionRequest.current = undefined;
+    setMemberActionPending(false);
+    setChildParent(undefined);
+    setWorkflows([]);
+    setArchivedRuns([]);
+    setMessages([]);
+    setMemberMessages([]);
+    setSelectedId(undefined);
+    setDelivery(undefined);
+    setError(undefined);
+    setSending(false);
+    setLoading(false);
+  }, [projectAllowed]);
   useEffect(() => {
     if (!visible) return;
     let alive = true,
@@ -1350,30 +1460,36 @@ export function useSwarmWorkspaceState({
     };
   }, [api, conversation.id, recordWorkflowId, recordConversationId, treeIdentity, activityIdentity, revision, visible]);
 
-  const sendToMember = async (target: SwarmMemberView, text: string) => {
-    if (sendingRef.current) return false;
+  const sendToMember = async (
+    target: SwarmMemberView,
+    text: string,
+    options?: { draftSlot?: string; submittedDraft?: string },
+  ) => {
+    if (!projectAllowedRef.current || sendingRef.current) return false;
     const owner = conversation.id;
+    const slot = options?.draftSlot ?? target.id;
+    const submitted = options?.submittedDraft ?? text;
     const request = Symbol('swarm-message');
     sendingRef.current = request;
     setSending(true);
     setDelivery(undefined);
     try {
       const result = await sendSwarmMessage(api, target.workflow.id, text);
-      if (session.current !== owner || sendingRef.current !== request) return false;
+      if (!projectAllowedRef.current || session.current !== owner || sendingRef.current !== request) return false;
       const label = result.delivery === 'delivered' ? '已送达所选成员。' : '消息已排队，成员下次执行时会接收。';
-      setDrafts((current) => (current[target.id] === text ? { ...current, [target.id]: '' } : current));
+      setDrafts((current) => (current[slot] === submitted ? { ...current, [slot]: '' } : current));
       setDelivery({ memberId: target.id, text: label });
       notify({ tone: 'success', message: label });
       setRevision((value) => value + 1);
       try {
         await reload();
       } catch (refreshError) {
-        if (session.current === owner && sendingRef.current === request)
+        if (projectAllowedRef.current && session.current === owner && sendingRef.current === request)
           notify({ tone: 'error', message: `${label}工作台状态刷新失败：${errorText(refreshError)}` });
       }
       return true;
     } catch (cause) {
-      if (session.current === owner && sendingRef.current === request) {
+      if (projectAllowedRef.current && session.current === owner && sendingRef.current === request) {
         const message = errorText(cause);
         setDelivery({ memberId: target.id, text: message });
         notify({ tone: 'error', message });
@@ -1392,17 +1508,30 @@ export function useSwarmWorkspaceState({
     await sendToMember(selected, drafts[selected.id] ?? '');
   };
 
-  const fanOutAll = async (text: string): Promise<SwarmFanOutResult | undefined> => {
-    if (sendingRef.current) return undefined;
+  const fanOutAll = async (
+    text: string,
+    options?: { draftSlot?: string; submittedDraft?: string; targets?: readonly SwarmMemberView[] },
+  ): Promise<SwarmFanOutResult | undefined> => {
+    if (!projectAllowedRef.current || sendingRef.current) return undefined;
     const owner = conversation.id;
     const request = Symbol('swarm-fanout');
     sendingRef.current = request;
     setSending(true);
     try {
-      const result = await sendSwarmFanOut(api, members, text);
-      if (session.current !== owner || sendingRef.current !== request) return result;
+      const scopeTargets = options?.targets ?? familyMembers;
+      const result = await sendSwarmFanOut(api, scopeTargets, text, {
+        family: familyMembers,
+        shouldContinue: () => projectAllowedRef.current && session.current === owner && sendingRef.current === request,
+      });
+      if (!projectAllowedRef.current || session.current !== owner || sendingRef.current !== request || result.aborted)
+        return undefined;
       const totalOk = result.sent + result.queued;
       if (totalOk > 0) {
+        if (result.failed.length === 0 && options?.draftSlot !== undefined) {
+          const slot = options.draftSlot;
+          const submitted = options.submittedDraft ?? text;
+          setDrafts((current) => (current[slot] === submitted ? { ...current, [slot]: '' } : current));
+        }
         const parts = [
           result.sent ? `已送达 ${result.sent} 位` : '',
           result.queued ? `已排队 ${result.queued} 位` : '',
@@ -1419,7 +1548,7 @@ export function useSwarmWorkspaceState({
       }
       return result;
     } catch (cause) {
-      if (session.current === owner && sendingRef.current === request) {
+      if (projectAllowedRef.current && session.current === owner && sendingRef.current === request) {
         notify({ tone: 'error', message: errorText(cause) });
       }
       return undefined;
@@ -1487,6 +1616,7 @@ export function useSwarmWorkspaceState({
     messages,
     memberMessages,
     members,
+    familyMembers,
     plan,
     saved,
     selected,

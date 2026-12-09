@@ -1,10 +1,7 @@
 import type { ReactNode } from 'react';
-import type { AppState, Conversation, ConversationMessage, Project, RunRecord, Workflow } from '../../shared/types';
-import type { SwarmMessage } from '../../shared/swarm';
+import type { AppState, Conversation, Workflow } from '../../shared/types';
 import type { Api, Notice } from '../Workspace';
-import type { SwarmCommunication, SwarmMemberView, SwarmPlanView } from '../SwarmWorkspace';
-import type { PugAssignment } from './pug-roster';
-import type { PugStatusTone } from './PugPixelAvatars';
+import { memberState, type SwarmFanOutResult, type SwarmMemberView } from '../SwarmWorkspace';
 import type { PugPackTemplate } from './pug-pack-templates';
 
 export type PugPackTab = 'overview' | 'board' | 'members' | 'graph';
@@ -18,13 +15,7 @@ export const PUG_ACTIVE_STATUSES: ReadonlyArray<Workflow['status']> = [
   'waiting-approval',
 ];
 
-export function pugMemberTone(member: SwarmMemberView): PugStatusTone {
-  const status = member.workflow.status;
-  if (status === 'planning' || status === 'running' || status === 'waiting-approval') return 'running';
-  if (PUG_ACTIVE_STATUSES.includes(status)) return 'waiting';
-  if (status === 'completed') return 'done';
-  return 'stopped';
-}
+export const pugMemberTone = memberState;
 
 /** Backend rejects `swarm-message` for external web/handoff agents; UI must disable nudging them. */
 export function isExternalSwarmMember(member: SwarmMemberView): boolean {
@@ -57,30 +48,7 @@ export type PugPackBoardMilestone = {
 
 export type PugPackBoardEntry = PugPackBoardMessage | PugPackBoardMilestone;
 
-export type PugPackFanOutResult = {
-  sent: number;
-  queued: number;
-  skippedExternal: number;
-  failed: Array<{ memberId: string; role: string; error: string }>;
-};
-
-export type PugPackSharedProps = {
-  conversation: Conversation;
-  project?: Project;
-  state: AppState;
-  runs: RunRecord[];
-  workflows: Workflow[];
-  members: SwarmMemberView[];
-  roster: ReadonlyMap<string, PugAssignment>;
-  plan?: SwarmPlanView;
-  saved?: string;
-  communications: SwarmCommunication[];
-  memberMessages: SwarmMessage[];
-  allMessages: ConversationMessage[];
-  loading: boolean;
-  error?: string;
-  onInspect: (runId: string) => void;
-};
+export type PugPackFanOutResult = SwarmFanOutResult;
 
 export type PugPackDashboardProps = {
   state: AppState;

@@ -116,6 +116,8 @@ export type PugRosterInput = {
   id: string;
   depth?: number;
   parentId?: string;
+  /** Immutable timestamp when this logical member first joined; prevents continuations from shifting collar order. */
+  joinedAt?: string;
   role?: string;
   workflow?: Pick<Workflow, 'delegation' | 'agentPreset' | 'createdAt'>;
 };
@@ -204,17 +206,14 @@ export function collarRingForArchetype(archetype: PugArchetypeId): readonly stri
 
 /**
  * Assigns archetypes, tile colors, and collision-rotated collars across a pack.
- * Sorting by depth -> createdAt -> id ensures existing members keep their collar as new members join.
+ * Sorting strictly by immutable `joinedAt` (falling back to `workflow.createdAt`) then `id` ensures existing members
+ * keep their collar even when continuations run or new members join at another depth.
  */
 export function assignPugRoster(members: readonly PugRosterInput[]): Map<string, PugAssignment> {
   const ordered = [...members].sort((a, b) => {
-    const depthA = a.depth ?? (a.parentId ? 1 : 0);
-    const depthB = b.depth ?? (b.parentId ? 1 : 0);
-    return (
-      depthA - depthB ||
-      (a.workflow?.createdAt ?? '').localeCompare(b.workflow?.createdAt ?? '') ||
-      a.id.localeCompare(b.id)
-    );
+    const joinedA = a.joinedAt ?? a.workflow?.createdAt ?? '';
+    const joinedB = b.joinedAt ?? b.workflow?.createdAt ?? '';
+    return joinedA.localeCompare(joinedB) || a.id.localeCompare(b.id);
   });
 
   const counts = new Map<PugArchetypeId, number>();

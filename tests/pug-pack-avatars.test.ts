@@ -148,6 +148,28 @@ test('pug-roster: same-archetype collisions rotate through 6 distinct collars st
   for (const member of members) {
     assert.equal(expanded.get(member.id)!.collar, roster.get(member.id)!.collar);
   }
+
+  // Continuations (newer workflow.createdAt) and newly joined depth-1 members never shift an earlier depth-2 member's collar.
+  const depthTwoEarlier: PugRosterInput = {
+    id: 'deep-early',
+    depth: 2,
+    parentId: 'c1',
+    joinedAt: '2026-12-09T00:01:00Z',
+    role: '调研员 A',
+    workflow: { createdAt: '2026-12-09T00:10:00Z' },
+  };
+  const depthOneLater: PugRosterInput = {
+    id: 'shallow-late',
+    depth: 1,
+    parentId: 'root',
+    joinedAt: '2026-12-09T00:05:00Z',
+    role: '调研员 B',
+    workflow: { createdAt: '2026-12-09T00:05:00Z' },
+  };
+  const beforeLate = assignPugRoster([depthTwoEarlier]);
+  const afterLate = assignPugRoster([depthTwoEarlier, depthOneLater]);
+  assert.equal(afterLate.get('deep-early')!.collar, beforeLate.get('deep-early')!.collar);
+  assert.notEqual(afterLate.get('shallow-late')!.collar, afterLate.get('deep-early')!.collar);
 });
 
 test('pixel SVG invariants: strict 16x16 grids, crispEdges pure rects, RLE merged, <=12 colors, dark-mode mask', () => {

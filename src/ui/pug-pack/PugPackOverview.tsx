@@ -189,6 +189,7 @@ export function PugPackOverview({
   onOpenMember,
   onInspect,
   onPickTemplate,
+  templateDisabled = false,
 }: {
   conversation: Conversation;
   project?: Project;
@@ -202,6 +203,7 @@ export function PugPackOverview({
   onOpenMember: (memberId: string) => void;
   onInspect: (runId: string) => void;
   onPickTemplate?: (template: PugPackTemplate) => void;
+  templateDisabled?: boolean;
 }) {
   const root = members.find((member) => !member.parentId) ?? members[0];
   const active = members.filter((member) => {
@@ -228,7 +230,11 @@ export function PugPackOverview({
     if (!loading && onPickTemplate)
       return (
         <div className="pug-overview" data-conversation-id={conversation.id}>
-          <PugPackTemplatePicker projectScope={project?.scope} onPickTemplate={onPickTemplate} />
+          <PugPackTemplatePicker
+            projectScope={project?.scope}
+            disabled={templateDisabled}
+            onPickTemplate={onPickTemplate}
+          />
         </div>
       );
     return (

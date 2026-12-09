@@ -1,5 +1,6 @@
 import { useId, useMemo, useState } from 'react';
 import type { SwarmCommunication, SwarmMemberView } from '../SwarmWorkspace';
+import { translateInterfaceText, withNames } from '../i18n';
 import { PugAvatarTile } from './PugPixelAvatars';
 import { pugMemberTone } from './pug-pack-types';
 import type { PugAssignment } from './pug-roster';
@@ -264,7 +265,7 @@ export function computePugGraphLayout(
     }
   }
 
-  // Message edges, one per direction with a count.
+  // Message edges, one per direction with a count; reciprocal pairs offset opposite directions so curves & counts never collide.
   const messageCounts = new Map<string, { from: string; to: string; count: number }>();
   for (const message of communications) {
     if (message.from === message.to) continue;
@@ -273,7 +274,11 @@ export function computePugGraphLayout(
     if (entry) entry.count++;
     else messageCounts.set(key, { from: message.from, to: message.to, count: 1 });
   }
-  for (const { from, to, count } of messageCounts.values()) addEdge('message', from, to, -12, count);
+  for (const { from, to, count } of messageCounts.values()) {
+    const hasReverse = messageCounts.has(`${to}->${from}`);
+    const offset = hasReverse ? (from < to ? -16 : 16) : -12;
+    addEdge('message', from, to, offset, count);
+  }
 
   const all = [...nodes, ...overflow];
   const baseHeight = all.length ? Math.max(...all.map((box) => box.y + box.height)) : 0;
@@ -293,7 +298,7 @@ const edgeClass: Record<PugGraphEdgeKind, string> = {
   message: 'pug-graph-edge-message',
 };
 const arrowFill: Record<PugGraphEdgeKind, string> = {
-  delegation: 'var(--border-strong)',
+  delegation: 'var(--faint)',
   depends: 'var(--warning)',
   message: 'var(--accent-text)',
 };
@@ -327,6 +332,25 @@ export function PugPackGraph({
       return next;
     });
   const markerId = (kind: PugGraphEdgeKind) => `${markerPrefix}-arrow-${kind}`;
+
+  const roleById = useMemo(() => new Map(members.map((member) => [member.id, member.role])), [members]);
+  const dependsByNode = useMemo(() => {
+    const map = new Map<string, string[]>();
+    for (const edge of layout.edges) {
+      if (edge.kind !== 'depends') continue;
+      const fromRole = roleById.get(edge.from);
+      if (fromRole) map.set(edge.to, [...(map.get(edge.to) ?? []), fromRole]);
+    }
+    return map;
+  }, [layout.edges, roleById]);
+  const nodeAriaLabel = (node: PugGraphNode) => {
+    const parts = [withNames('{0} · {1}', [node.member.role, translateInterfaceText(node.member.status)])];
+    const parentRole = node.member.parentId ? roleById.get(node.member.parentId) : undefined;
+    if (parentRole) parts.push(withNames('上级 {0}', [parentRole]));
+    const deps = dependsByNode.get(node.id);
+    if (deps?.length) parts.push(withNames('依赖 {0}', [deps.join('、')]));
+    return parts.join(' · ');
+  };
 
   if (!members.length) return <p className="pug-empty-note">狗群里还没有成员</p>;
 
@@ -407,6 +431,8 @@ export function PugPackGraph({
                 className={selected ? 'pug-graph-node selected' : 'pug-graph-node'}
                 style={{ left: node.x, top: node.y }}
                 aria-pressed={selected}
+                aria-label={nodeAriaLabel(node)}
+                data-names
                 onClick={() => onSelectMember(node.id)}
               >
                 <PugAvatarTile

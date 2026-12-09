@@ -5,12 +5,21 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import type { AppState, Conversation, ConversationMessage, Project, RunRecord, Workflow } from '../src/shared/types.ts';
 import type { SwarmMessage } from '../src/shared/swarm.ts';
 import type { Api } from '../src/ui/Workspace.tsx';
-import { canShowSwarmMemberPanel, sendSwarmFanOut, swarmMembers } from '../src/ui/SwarmWorkspace.tsx';
 import {
+  canShowSwarmMemberPanel,
+  currentSwarmFamily,
+  memberState,
+  sendSwarmFanOut,
+  swarmMembers,
+  swarmMessageIneligibleReason,
+} from '../src/ui/SwarmWorkspace.tsx';
+import {
+  BOARD_PAGE_SIZE,
   GRAPH_MAX_DEPTH,
   GRAPH_NODE_HEIGHT,
   GRAPH_NODE_WIDTH,
   GRAPH_SIBLING_LIMIT,
+  PugPackBoard,
   PugPackDashboardView,
   PugPackOpenButton,
   PugPackSidebarPill,
@@ -18,6 +27,7 @@ import {
   assignPugRoster,
   buildPugBoardTimeline,
   computePugGraphLayout,
+  countActiveDescendants,
   getPugPackTemplates,
   parseBoardTarget,
 } from '../src/ui/pug-pack/index.ts';
@@ -111,9 +121,10 @@ test('everyday templates hide Code Review in ordinary chats and prefill without 
     calls.push({ path, body, method });
     return {} as T;
   };
-  await activatePugPackTemplate({
+  const activatedChat = await activatePugPackTemplate({
     api,
     conversationId: 'chat-42',
+    projectScope: 'chat',
     template: chatTemplates[0]!,
     onPrefill: (prompt) => {
       prefilled = prompt;
@@ -122,11 +133,46 @@ test('everyday templates hide Code Review in ordinary chats and prefill without 
       reloaded = true;
     },
   });
+  assert.equal(activatedChat, true);
   assert.deepEqual(calls, [
-    { path: '/api/conversations/chat-42', body: { collaborationEnabled: true, swarm: true }, method: 'PATCH' },
+    {
+      path: '/api/conversations/chat-42/work/settings',
+      body: { collaborationEnabled: true, childWorkspaceMode: 'snapshot' },
+      method: 'PATCH',
+    },
   ]);
   assert.equal(prefilled, chatTemplates[0]!.prompt);
   assert.equal(reloaded, true);
+
+  // Project scope activates swarm via PATCH /api/conversations/:id, and stale conversation switches abort before prefill.
+  calls.length = 0;
+  prefilled = '';
+  const activatedProject = await activatePugPackTemplate({
+    api,
+    conversationId: 'proj-chat-7',
+    projectScope: 'project',
+    template: projectTemplates[4]!,
+    onPrefill: (prompt) => {
+      prefilled = prompt;
+    },
+  });
+  assert.equal(activatedProject, true);
+  assert.deepEqual(calls, [{ path: '/api/conversations/proj-chat-7', body: { swarm: true }, method: 'PATCH' }]);
+  assert.equal(prefilled, projectTemplates[4]!.prompt);
+
+  prefilled = '';
+  const stale = await activatePugPackTemplate({
+    api,
+    conversationId: 'chat-stale',
+    projectScope: 'chat',
+    template: chatTemplates[0]!,
+    onPrefill: (prompt) => {
+      prefilled = prompt;
+    },
+    isCurrent: () => false,
+  });
+  assert.equal(stale, false);
+  assert.equal(prefilled, '', 'switching chats mid-PATCH never prefills into another chat');
 });
 
 test('canShowSwarmMemberPanel unlocks ordinary chats only when collaborationEnabled is true', async () => {
@@ -231,10 +277,27 @@ test('board timeline orders messages chronologically with #seq, deduplicates ids
     ],
   );
 
-  // Target parsing supports @all, @全体成员, and @member role matching.
-  assert.deepEqual(parseBoardTarget('@all Please wrap up', members), { target: 'all', body: 'Please wrap up' });
-  assert.deepEqual(parseBoardTarget('@全体成员 汇总进度', members), { target: 'all', body: '汇总进度' });
-  assert.deepEqual(parseBoardTarget('@研究员 补上来源', members), { target: 'res', body: '补上来源' });
+  // Target parsing supports @all, @全体成员, zh-TW @全體成員, @member, bare @all, and detects unknown/ambiguous mentions.
+  assert.deepEqual(parseBoardTarget('@all Please wrap up', members), { kind: 'all', body: 'Please wrap up' });
+  assert.deepEqual(parseBoardTarget('@all', members), { kind: 'all', body: '' });
+  assert.deepEqual(parseBoardTarget('@全体成员 汇总进度', members), { kind: 'all', body: '汇总进度' });
+  assert.deepEqual(parseBoardTarget('@全體成員 匯總進度', members), { kind: 'all', body: '匯總進度' });
+  assert.deepEqual(parseBoardTarget('@研究员 补上来源', members), {
+    kind: 'member',
+    memberId: 'res',
+    body: '补上来源',
+  });
+  assert.deepEqual(parseBoardTarget('@Missing hello', members), { kind: 'unknown', token: 'Missing', body: 'hello' });
+
+  const dupA = makeWorkflow('dup-a', {
+    delegation: { parentId: 'root', requestId: 'da', role: 'worker', agent: { label: '研究员' } },
+  });
+  const dupMembers = swarmMembers([root, researcher, dupA], [], []);
+  const ambiguous = parseBoardTarget('@研究员 check', dupMembers);
+  assert.equal(ambiguous?.kind, 'ambiguous');
+  if (ambiguous?.kind === 'ambiguous') {
+    assert.equal(ambiguous.candidates.length, 2);
+  }
 });
 
 test('sequential @all fan-out skips external agents and reports partial failures cleanly', async () => {
@@ -478,9 +541,24 @@ test('interactive dashboard switches to Members on graph node click and opts ord
   await nextTurn();
   assert.equal(calls.length, 1);
   assert.equal(calls[0]!.method, 'PATCH');
-  assert.deepEqual(JSON.parse(JSON.stringify(calls[0]!.body)), { collaborationEnabled: true, swarm: true });
+  assert.equal(calls[0]!.path, '/api/conversations/conv-pack/work/settings');
+  assert.deepEqual(JSON.parse(JSON.stringify(calls[0]!.body)), {
+    collaborationEnabled: true,
+    childWorkspaceMode: 'snapshot',
+  });
   assert.equal(prefilled, chatTemplate.prompt, 'prefills composer without auto-sending');
   assert.equal(returnedToChat, true);
+
+  // Incognito ordinary chats are excluded from onboarding (server rejects collaboration settings on incognito chats).
+  const incognitoTree = h.render('PugPackDashboard', {
+    state: { projects: [chatProject], targets: [], runs: [], workflows: [] } as unknown as AppState,
+    conversation: { ...freshChat, incognito: true },
+    api,
+    reload: async () => {},
+    notify() {},
+    onInspect() {},
+  });
+  assert.equal(incognitoTree, null);
   h.unmount();
 
   // Clicking a graph node in PugPackDashboardView selects that member and switches tab to 'members'.
@@ -529,4 +607,374 @@ test('interactive dashboard switches to Members on graph node click and opts ord
   assert.equal(pickedMember, 'worker');
   assert.equal(activeTab, 'members');
   h2.unmount();
+});
+
+test('two-root conversation scopes dashboard & @all strictly to the active root family and never wakes old packs', async () => {
+  const oldRoot = makeWorkflow('old-root', { status: 'completed', createdAt: '2026-12-09T10:00:00.000Z' });
+  const oldChild = makeWorkflow('old-child', {
+    status: 'completed',
+    createdAt: '2026-12-09T10:01:00.000Z',
+    delegation: { parentId: 'old-root', requestId: 'o1', role: 'scout', agent: { label: '旧研究员' } },
+  });
+  const newRoot = makeWorkflow('new-root', { status: 'running', createdAt: '2026-12-09T12:00:00.000Z' });
+  const newChild = makeWorkflow('new-child', {
+    status: 'running',
+    createdAt: '2026-12-09T12:01:00.000Z',
+    delegation: { parentId: 'new-root', requestId: 'n1', role: 'worker', agent: { label: '新策划师' } },
+  });
+  const allMembers = swarmMembers([oldRoot, oldChild, newRoot, newChild], [], []);
+  const activeFamily = currentSwarmFamily(allMembers);
+  assert.deepEqual(
+    activeFamily.map((member) => member.id),
+    ['new-root', 'new-child'],
+  );
+
+  // Connected PugPackDashboard exposes and broadcasts strictly to the active family, and preserves separate board/member draft slots.
+  const sentPaths: string[] = [];
+  const api: Api = async <T>(path: string) => {
+    if (path.endsWith('/swarm')) return { workflows: [oldRoot, oldChild, newRoot, newChild], messages: [] } as T;
+    if (path.endsWith('/execution-record')) return { workflow: newRoot, runs: [], relatedRuns: [], messages: [] } as T;
+    if (path.endsWith('/swarm-message')) {
+      sentPaths.push(path);
+      return { ok: true, delivery: 'delivered', workflowId: path.split('/')[3] } as T;
+    }
+    return { messages: [] } as T;
+  };
+  const h = uiHarness(await uiBundle('src/ui/pug-pack/PugPackDashboard.tsx'));
+  const props = {
+    state: { projects: [chatProject], targets: [], runs: [], workflows: [] } as unknown as AppState,
+    conversation,
+    api,
+    reload: async () => {},
+    notify() {},
+    onInspect() {},
+  };
+  h.render('PugPackDashboard', props);
+  await nextTurn();
+  let view = h.render('PugPackDashboard', props);
+  assert.deepEqual(
+    Array.from(view.props.members, (member: { id: string }) => member.id),
+    ['new-root', 'new-child'],
+  );
+  // Lifted boardTarget survives tab switches and board sends do not wipe an unrelated member draft slot.
+  view.props.onBoardTargetChange('new-child');
+  view.props.onMemberDraft('new-child', 'Same text');
+  view.props.onBoardDraft('Same text');
+  view.props.onTabChange('members');
+  view.props.onTabChange('board');
+  view = h.render('PugPackDashboard', props);
+  assert.equal(view.props.boardTarget, 'new-child');
+  await view.props.onSendBoardMember(view.props.members[1], 'Same text', 'Same text');
+  view = h.render('PugPackDashboard', props);
+  assert.equal(view.props.boardDraft, '');
+  view.props.onSelectMember('new-child');
+  view = h.render('PugPackDashboard', props);
+  assert.equal(view.props.memberDraft, 'Same text', 'board send clears only the board draft slot');
+
+  sentPaths.length = 0;
+  await view.props.onSendAll('Update for current pack only', 'Update for current pack only');
+  assert.deepEqual(sentPaths, ['/api/workflows/new-root/swarm-message', '/api/workflows/new-child/swarm-message']);
+
+  // Turning collaborationEnabled off clears loaded members immediately so stale members cannot be acted on.
+  const disabledView = h.render('PugPackDashboard', {
+    ...props,
+    conversation: { ...conversation, collaborationEnabled: false },
+  });
+  await nextTurn();
+  const afterDisable = h.render('PugPackDashboard', {
+    ...props,
+    conversation: { ...conversation, collaborationEnabled: false },
+  });
+  assert.equal(disabledView.props.members.length, 0);
+  assert.equal(afterDisable.props.members.length, 0);
+  h.unmount();
+});
+
+test('eligibility rules, editable board textarea, stopped roots, waiting blocked, continuations, paging, graph offsets, and stop scope', async () => {
+  // 1. Shared eligibility excludes stopped/cancelled members, external agents, and children of a stopped root.
+  const stoppedRoot = makeWorkflow('s-root', { status: 'cancelled', stopped: true });
+  const childOfStopped = makeWorkflow('s-child', {
+    status: 'completed',
+    delegation: { parentId: 's-root', requestId: 'sc1', role: 'worker', agent: { label: '助手' } },
+  });
+  const stoppedFamily = swarmMembers([stoppedRoot, childOfStopped], [], []);
+  assert.equal(swarmMessageIneligibleReason(stoppedFamily[0]!, stoppedFamily), 'stopped');
+  assert.equal(swarmMessageIneligibleReason(stoppedFamily[1]!, stoppedFamily), 'root-stopped');
+
+  const fanCalls: string[] = [];
+  const fanRes = await sendSwarmFanOut(
+    async <T>(path: string) => {
+      fanCalls.push(path);
+      return { ok: true, delivery: 'delivered', workflowId: 'x' } as T;
+    },
+    stoppedFamily,
+    'Hello',
+  );
+  assert.equal(fanCalls.length, 0);
+  assert.equal(fanRes.skippedIneligible, 2);
+
+  // 2. Waiting blocked (waitingOn) classifies as 'waiting', not failed milestone; continuations keep immutable joinedAt.
+  const root = makeWorkflow('root', { createdAt: '2026-12-09T12:00:00.000Z' });
+  const waitingBlocked = makeWorkflow('wb', {
+    status: 'blocked',
+    waitingOn: { kind: 'media-analysis', jobId: 'j1', done: 1, total: 3 },
+    createdAt: '2026-12-09T12:01:00.000Z',
+    delegation: { parentId: 'root', requestId: 'wb1', role: 'scout', agent: { label: '侦察员' } },
+  });
+  const firstRun = makeWorkflow('cont-1', {
+    status: 'completed',
+    createdAt: '2026-12-09T12:02:00.000Z',
+    delegation: { parentId: 'root', requestId: 'c1', role: 'worker', agent: { label: '撰稿员' } },
+  });
+  const secondRun = makeWorkflow('cont-2', {
+    parentWorkflowId: 'cont-1',
+    status: 'running',
+    createdAt: '2026-12-09T12:15:00.000Z',
+    delegation: { parentId: 'root', requestId: 'c1', role: 'worker', agent: { label: '撰稿员' } },
+  });
+  const ext = makeWorkflow('ext', {
+    createdAt: '2026-12-09T12:03:00.000Z',
+    delegation: {
+      parentId: 'root',
+      requestId: 'e1',
+      role: 'scout',
+      agent: { label: 'Grok', externalAgentId: 'grok-bot' },
+    },
+  });
+  const members = swarmMembers([root, waitingBlocked, firstRun, secondRun, ext], [], []);
+  const wbMember = members.find((member) => member.id === 'wb')!;
+  const contMember = members.find((member) => member.id === 'cont-1')!;
+  assert.equal(memberState(wbMember), 'waiting');
+  assert.equal(contMember.joinedAt, '2026-12-09T12:02:00.000Z', 'continuation preserves original join timestamp');
+
+  const timeline = buildPugBoardTimeline(
+    members,
+    [
+      {
+        id: 'archived-msg',
+        rootWorkflowId: 'root',
+        source: 'human',
+        toWorkflowId: 'gone-member',
+        text: 'Old note',
+        createdAt: '2026-12-09T12:04:00.000Z',
+        status: 'delivered',
+      },
+    ],
+    [],
+  );
+  assert.ok(
+    !timeline.some((entry) => entry.kind === 'milestone' && entry.memberId === 'wb' && entry.event === 'failed'),
+  );
+  const contJoin = timeline.find(
+    (entry) => entry.kind === 'milestone' && entry.memberId === 'cont-1' && entry.event === 'joined',
+  );
+  assert.equal(contJoin?.at, '2026-12-09T12:02:00.000Z');
+
+  // 3. Board textarea stays editable when typing @External or @Unknown (only submit is disabled), and unavailable pills render as <span>.
+  const roster = assignPugRoster(members);
+  const extBoardHtml = renderToStaticMarkup(
+    createElement(PugPackBoard, {
+      members,
+      roster,
+      timeline,
+      memberMessages: [],
+      communications: [],
+      loading: false,
+      sending: false,
+      draft: '@Grok hello',
+      onDraft() {},
+      onSelectMember() {},
+      onSendMember: async () => true,
+      onSendAll: async () => undefined,
+    }),
+  );
+  assert.doesNotMatch(extBoardHtml, /<textarea[^>]*disabled/, 'typing @External never locks the board textarea');
+  assert.match(extBoardHtml, /<button type="submit"[^>]*disabled=""/);
+  assert.match(extBoardHtml, /<span class="pug-mention-pill unavailable"/);
+
+  // @all disables submit when every member is external.
+  const onlyExternalHtml = renderToStaticMarkup(
+    createElement(PugPackBoard, {
+      members: [members.find((member) => member.id === 'ext')!],
+      roster,
+      memberMessages: [],
+      communications: [],
+      loading: false,
+      sending: false,
+      target: 'all',
+      draft: 'Hello everyone',
+      onDraft() {},
+      onSelectMember() {},
+      onSendMember: async () => true,
+      onSendAll: async () => undefined,
+    }),
+  );
+  assert.match(onlyExternalHtml, /<button type="submit"[^>]*disabled=""/);
+  assert.match(onlyExternalHtml, /没有可接收留言的成员/);
+
+  // 4. Board pages long histories with a "加载更早记录" button.
+  const manyMsgs: SwarmMessage[] = Array.from({ length: BOARD_PAGE_SIZE + 5 }, (_, idx) => ({
+    id: `bm-${String(idx).padStart(3, '0')}`,
+    rootWorkflowId: 'root',
+    source: 'human',
+    toWorkflowId: 'root',
+    text: `Message ${idx}`,
+    createdAt: `2026-12-09T12:05:${String(idx % 60).padStart(2, '0')}.${String(idx).padStart(3, '0')}Z`,
+    status: 'delivered',
+  }));
+  const pagedHtml = renderToStaticMarkup(
+    createElement(PugPackBoard, {
+      members: [members[0]!],
+      roster,
+      memberMessages: manyMsgs,
+      communications: [],
+      loading: false,
+      sending: false,
+      draft: '',
+      onDraft() {},
+      onSelectMember() {},
+      onSendMember: async () => true,
+      onSendAll: async () => undefined,
+    }),
+  );
+  assert.match(pagedHtml, /加载更早记录（还有 5 条）/);
+
+  // 5. Graph offsets reciprocal message edges so a->b and b->a never collide, and stop button names active descendants.
+  const layout = computePugGraphLayout(members, [
+    { id: 'ab', from: 'root', to: 'wb', text: 'a', at: baseAt, runId: 'r' },
+    { id: 'ba', from: 'wb', to: 'root', text: 'b', at: baseAt, runId: 'r' },
+  ]);
+  const ab = layout.edges.find((edge) => edge.kind === 'message' && edge.from === 'root' && edge.to === 'wb')!;
+  const ba = layout.edges.find((edge) => edge.kind === 'message' && edge.from === 'wb' && edge.to === 'root')!;
+  assert.notEqual(ab.mid.x, ba.mid.x, 'reciprocal message edge midpoints do not overlap');
+
+  assert.equal(countActiveDescendants('root', members), 3);
+  const stopBranchHtml = renderToStaticMarkup(
+    createElement(PugPackDashboardView, {
+      conversation,
+      project: chatProject,
+      runs: [],
+      workflows: [root, waitingBlocked, firstRun, secondRun, ext],
+      members,
+      roster,
+      communications: [],
+      memberMessages: [],
+      messages: [],
+      loading: false,
+      tab: 'members',
+      onTabChange() {},
+      selectedId: 'root',
+      onSelectMember() {},
+      sending: false,
+      boardDraft: '',
+      onBoardDraft() {},
+      memberDraft: '',
+      onMemberDraft() {},
+      onSendMember: async () => true,
+      onSendAll: async () => undefined,
+      onInspect() {},
+      onRefresh() {},
+      onCancel() {},
+    }),
+  );
+  assert.match(stopBranchHtml, /停止此成员及 3 位下级/);
+});
+
+test('partial @all failure preserves draft and retries only failed members; template activation matches server contract', async () => {
+  const root = makeWorkflow('root');
+  const a = makeWorkflow('a', {
+    delegation: { parentId: 'root', requestId: 'a', role: 'scout', agent: { label: '研究员' } },
+  });
+  const b = makeWorkflow('b', {
+    delegation: { parentId: 'root', requestId: 'b', role: 'worker', agent: { label: '分析师' } },
+  });
+  const members = swarmMembers([root, a, b], [], []);
+  const roster = assignPugRoster(members);
+
+  const sentSubsets: Array<string[] | undefined> = [];
+  const h = uiHarness(await uiBundle('src/ui/pug-pack/PugPackBoard.tsx'));
+  let draftValue = 'Sync check';
+  let attempt = 0;
+  const renderBoard = () =>
+    h.render('PugPackBoard', {
+      members,
+      roster,
+      memberMessages: [],
+      communications: [],
+      loading: false,
+      sending: false,
+      target: 'all',
+      draft: draftValue,
+      onDraft: (next: string) => {
+        draftValue = next;
+      },
+      onSelectMember() {},
+      onSendMember: async () => true,
+      onSendAll: async (_text: string, _submitted: string, subset?: readonly { id: string }[]) => {
+        attempt++;
+        sentSubsets.push(subset?.map((item) => item.id));
+        if (attempt === 1) {
+          return {
+            sent: 2,
+            queued: 0,
+            skippedExternal: 0,
+            skippedIneligible: 0,
+            failed: [{ memberId: 'b', role: '分析师', error: 'temporary timeout' }],
+          };
+        }
+        draftValue = '';
+        return { sent: 1, queued: 0, skippedExternal: 0, skippedIneligible: 0, failed: [] };
+      },
+    });
+
+  let tree = renderBoard();
+  const form = findNode(tree, (node) => node.type === 'form');
+  assert.ok(form);
+  form!.props.onSubmit({ preventDefault() {} });
+  await nextTurn();
+  assert.equal(draftValue, 'Sync check', 'partial failure preserves draft for targeted retry');
+
+  tree = renderBoard();
+  const retryBtn = findNode(tree, (node) => node.type === 'button' && node.props.children === '仅重试失败成员');
+  assert.ok(retryBtn, 'renders targeted retry button for failed members');
+  retryBtn!.props.onClick();
+  await nextTurn();
+  assert.deepEqual(sentSubsets, [undefined, ['b']], 'second send retries ONLY the failed member');
+  assert.equal(draftValue, '');
+  h.unmount();
+
+  // Verify real ConversationActions.setSwarm rejects scope='chat' while ordinary-chat template uses /work/settings instead.
+  const { ConversationActions } = await import('../src/server/conversation-actions.ts');
+  const saved: Record<string, unknown> = {};
+  const fakeWorkspace = {
+    store: {
+      get: (kind: string, id: string) =>
+        kind === 'conversation'
+          ? { ...conversation, id, collaborationEnabled: false, swarm: false }
+          : kind === 'project'
+            ? chatProject
+            : undefined,
+      save: (_kind: string, _id: string, _owner: string, value: unknown) => {
+        saved.value = value;
+      },
+    },
+    notifyConversationChanged() {},
+  };
+  const actions = new ConversationActions(fakeWorkspace as never);
+  assert.throws(() => actions.setSwarm(conversation.id, true), /只有项目对话可以开启蜂群模式/);
+  const routesHit: string[] = [];
+  await activatePugPackTemplate({
+    api: async <T>(path: string, body?: unknown) => {
+      routesHit.push(path);
+      if (path.endsWith(`/api/conversations/${conversation.id}`)) {
+        actions.setSwarm(conversation.id, Boolean((body as { swarm?: boolean })?.swarm));
+      }
+      return {} as T;
+    },
+    conversationId: conversation.id,
+    projectScope: chatProject.scope,
+    template: getPugPackTemplates('chat')[0]!,
+    onPrefill() {},
+  });
+  assert.deepEqual(routesHit, [`/api/conversations/${conversation.id}/work/settings`]);
 });

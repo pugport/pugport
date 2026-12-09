@@ -12,12 +12,7 @@ import { CreateChildDialog } from '../CreateChildDialog';
 import { PugAvatarTile, PugPackClusterSprite } from './PugPixelAvatars';
 import { assignPugRoster, type PugAssignment } from './pug-roster';
 import { activatePugPackTemplate, type PugPackTemplate } from './pug-pack-templates';
-import {
-  PUG_ACTIVE_STATUSES,
-  type PugPackDashboardProps,
-  type PugPackFanOutResult,
-  type PugPackTab,
-} from './pug-pack-types';
+import { pugMemberTone, type PugPackDashboardProps, type PugPackFanOutResult, type PugPackTab } from './pug-pack-types';
 import { PugPackOverview, PugPackTemplatePicker } from './PugPackOverview';
 import { PugPackGraph } from './PugPackGraph';
 import { PugPackBoard, buildPugBoardTimeline } from './PugPackBoard';
@@ -32,9 +27,12 @@ const tabs: ReadonlyArray<{ id: PugPackTab; label: string }> = [
   { id: 'graph', label: '关系图' },
 ];
 
-/** Members still working or waiting their turn; finished, stopped and archived ones do not count. */
+/** Members still working or waiting their turn (including `blocked && waitingOn`); finished/stopped do not count. */
 export function pugPackActiveCount(members: readonly SwarmMemberView[]): number {
-  return members.filter((member) => PUG_ACTIVE_STATUSES.includes(member.workflow.status)).length;
+  return members.filter((member) => {
+    const tone = pugMemberTone(member);
+    return tone === 'running' || tone === 'waiting';
+  }).length;
 }
 
 const memberCountText = (count: number) => (count === 1 ? '1 位成员' : `${count} 位成员`);
@@ -111,16 +109,24 @@ export type PugPackDashboardViewProps = {
   onTabChange: (tab: PugPackTab) => void;
   selectedId?: string;
   onSelectMember: (id: string) => void;
+  boardTarget?: 'all' | string;
+  onBoardTargetChange?: (target: 'all' | string) => void;
   sending: boolean;
   boardDraft: string;
   onBoardDraft: (text: string) => void;
   memberDraft: string;
   onMemberDraft: (memberId: string, text: string) => void;
   delivery?: { memberId: string; text: string };
-  onSendMember: (member: SwarmMemberView, text: string) => Promise<boolean>;
-  onSendAll: (text: string) => Promise<PugPackFanOutResult | undefined>;
+  onSendMember: (member: SwarmMemberView, text: string, submittedDraft?: string) => Promise<boolean>;
+  onSendBoardMember?: (member: SwarmMemberView, text: string, submittedDraft: string) => Promise<boolean>;
+  onSendAll: (
+    text: string,
+    submittedDraft?: string,
+    subset?: readonly SwarmMemberView[],
+  ) => Promise<PugPackFanOutResult | undefined>;
   onInspect: (runId: string) => void;
-  onPickTemplate: (template: PugPackTemplate) => void;
+  onPickTemplate?: (template: PugPackTemplate) => void;
+  templateDisabled?: boolean;
   onRefresh: () => void;
   onBackToChat?: () => void;
   headerExtra?: ReactNode;
@@ -150,9 +156,11 @@ export function PugPackDashboardView(props: PugPackDashboardViewProps) {
     headerExtra,
   } = props;
   const activeCount = pugPackActiveCount(members);
-  const boardCount = buildPugBoardTimeline(members, props.memberMessages, props.communications).filter(
-    (entry) => entry.kind === 'message',
-  ).length;
+  const timeline = useMemo(
+    () => buildPugBoardTimeline(members, props.memberMessages, props.communications),
+    [members, props.memberMessages, props.communications],
+  );
+  const boardCount = useMemo(() => timeline.filter((entry) => entry.kind === 'message').length, [timeline]);
   const counts: Partial<Record<PugPackTab, number>> = { board: boardCount, members: members.length };
   const selected = members.find((member) => member.id === selectedId) ?? members[0];
   const openMember = (id: string) => {
@@ -238,22 +246,34 @@ export function PugPackDashboardView(props: PugPackDashboardViewProps) {
               onOpenMember={openMember}
               onInspect={props.onInspect}
               onPickTemplate={props.onPickTemplate}
+              templateDisabled={props.templateDisabled}
             />
-          ) : empty ? (
-            <PugPackTemplatePicker projectScope={project?.scope} onPickTemplate={props.onPickTemplate} />
+          ) : empty && props.onPickTemplate ? (
+            <PugPackTemplatePicker
+              projectScope={project?.scope}
+              disabled={props.templateDisabled}
+              onPickTemplate={props.onPickTemplate}
+            />
           ) : tab === 'board' ? (
             <PugPackBoard
               members={members}
               roster={roster}
+              timeline={timeline}
               memberMessages={props.memberMessages}
               communications={props.communications}
               loading={loading}
               sending={props.sending}
               draft={props.boardDraft}
+              target={props.boardTarget}
+              onTargetChange={props.onBoardTargetChange}
               onDraft={props.onBoardDraft}
               onSelectMember={openMember}
-              onSendMember={props.onSendMember}
-              onSendAll={props.onSendAll}
+              onSendMember={(member, text, submittedDraft) =>
+                props.onSendBoardMember
+                  ? props.onSendBoardMember(member, text, submittedDraft)
+                  : props.onSendMember(member, text, submittedDraft)
+              }
+              onSendAll={(text, submittedDraft, subset) => props.onSendAll(text, submittedDraft, subset)}
             />
           ) : tab === 'members' ? (
             <PugPackMembers
@@ -300,7 +320,7 @@ export function PugPackDashboardView(props: PugPackDashboardViewProps) {
 /** Key for the board composer's draft in the shared draft store, so an unsent board message also holds UI updates. */
 const boardDraftKey = '\u0000pug-board';
 
-/** The pack dashboard connected to the conversation's live swarm records. */
+/** The pack dashboard connected to the conversation's live swarm records (scoped to the active/latest pack family). */
 export function PugPackDashboard({
   state,
   conversation,
@@ -316,11 +336,57 @@ export function PugPackDashboard({
   headerExtra,
 }: PugPackDashboardProps) {
   const [tab, setTab] = useState<PugPackTab>(initialTab);
+  const [boardTarget, setBoardTarget] = useState<'all' | string>();
+  const [templatePending, setTemplatePending] = useState(false);
+  const templateLockRef = useRef(false);
+  const conversationRef = useRef(conversation.id);
+  conversationRef.current = conversation.id;
+
   const swarm = useSwarmWorkspaceState({ state, conversation, api, reload, notify });
+
+  useEffect(() => {
+    setBoardTarget(undefined);
+    templateLockRef.current = false;
+    setTemplatePending(false);
+  }, [conversation.id]);
+
+  // Scope the dashboard strictly to the current root pack family so historical packs in the same chat stay isolated.
+  const activeMembers = useMemo(
+    () => (swarm.projectAllowed ? swarm.familyMembers : []),
+    [swarm.projectAllowed, swarm.familyMembers],
+  );
+  const activeMemberIds = useMemo(() => new Set(activeMembers.map((member) => member.id)), [activeMembers]);
+  const activeWorkflowIds = useMemo(
+    () => new Set(activeMembers.flatMap((member) => member.workflowIds)),
+    [activeMembers],
+  );
+  const activeWorkflows = useMemo(
+    () => (swarm.projectAllowed ? swarm.workflows.filter((task) => activeWorkflowIds.has(task.id)) : []),
+    [swarm.projectAllowed, swarm.workflows, activeWorkflowIds],
+  );
+  const activeCommunications = useMemo(
+    () =>
+      swarm.projectAllowed
+        ? swarm.communications.filter((item) => activeMemberIds.has(item.from) && activeMemberIds.has(item.to))
+        : [],
+    [swarm.projectAllowed, swarm.communications, activeMemberIds],
+  );
+  const activeMemberMessages = useMemo(
+    () => (swarm.projectAllowed ? swarm.memberMessages.filter((item) => activeWorkflowIds.has(item.toWorkflowId)) : []),
+    [swarm.projectAllowed, swarm.memberMessages, activeWorkflowIds],
+  );
+  const activeMessages = useMemo(
+    () =>
+      swarm.projectAllowed
+        ? swarm.messages.filter((item) => !item.workflowId || activeWorkflowIds.has(item.workflowId))
+        : [],
+    [swarm.projectAllowed, swarm.messages, activeWorkflowIds],
+  );
+
   // Pick the member the dashboard was opened for once it has loaded; later choices are the user's.
   const initialSelection = useRef(initialMemberId);
   const pendingInitial = Boolean(
-    initialSelection.current && swarm.members.some((member) => member.id === initialSelection.current),
+    initialSelection.current && activeMembers.some((member) => member.id === initialSelection.current),
   );
   useEffect(() => {
     const id = initialSelection.current;
@@ -328,22 +394,48 @@ export function PugPackDashboard({
     initialSelection.current = undefined;
     swarm.select(id);
   }, [pendingInitial]);
-  const roster = useMemo(() => assignPugRoster(swarm.members), [swarm.members]);
-  const selected = swarm.selected ?? swarm.members[0];
 
-  const pickTemplate = (template: PugPackTemplate) => {
-    if (onPickTemplate) return onPickTemplate(template);
-    if (!onPrefillComposer) return;
-    void activatePugPackTemplate({
-      api,
-      conversationId: conversation.id,
-      template,
-      onPrefill: onPrefillComposer,
-      reload,
-    })
-      .then(() => onBackToChat?.())
-      .catch((cause) => notify({ tone: 'error', message: errorText(cause) }));
-  };
+  useEffect(() => {
+    if (boardTarget && boardTarget !== 'all' && !activeMemberIds.has(boardTarget)) {
+      setBoardTarget(undefined);
+    }
+  }, [boardTarget, activeMemberIds]);
+
+  const roster = useMemo(() => assignPugRoster(activeMembers), [activeMembers]);
+  const selected = activeMembers.find((member) => member.id === swarm.selectionKey) ?? activeMembers[0];
+
+  const hasTemplateHandler = Boolean(onPickTemplate || onPrefillComposer);
+  const pickTemplate = hasTemplateHandler
+    ? (template: PugPackTemplate) => {
+        if (onPickTemplate) return onPickTemplate(template);
+        if (!onPrefillComposer || templateLockRef.current) return;
+        const ownerId = conversation.id;
+        templateLockRef.current = true;
+        setTemplatePending(true);
+        void activatePugPackTemplate({
+          api,
+          conversationId: ownerId,
+          projectScope: swarm.project?.scope,
+          childWorkspaceMode: conversation.childWorkspaceMode,
+          template,
+          onPrefill: onPrefillComposer,
+          reload,
+          isCurrent: () => conversationRef.current === ownerId,
+        })
+          .then((stillCurrent) => {
+            if (stillCurrent && conversationRef.current === ownerId) onBackToChat?.();
+          })
+          .catch((cause) => {
+            if (conversationRef.current === ownerId) notify({ tone: 'error', message: errorText(cause) });
+          })
+          .finally(() => {
+            if (conversationRef.current === ownerId) {
+              templateLockRef.current = false;
+              setTemplatePending(false);
+            }
+          });
+      }
+    : undefined;
 
   const projectUsable = Boolean(
     swarm.project &&
@@ -352,48 +444,65 @@ export function PugPackDashboard({
     !conversation.deletedAt &&
     !conversation.closedAt,
   );
-  const canShowOnboarding = projectUsable && swarm.project?.scope === 'chat' && !conversation.collaborationEnabled;
+  const canShowOnboarding =
+    projectUsable && swarm.project?.scope === 'chat' && !conversation.collaborationEnabled && !conversation.incognito;
+
   if (!swarm.projectAllowed && !canShowOnboarding) return null;
   return (
     <PugPackDashboardView
       conversation={conversation}
       project={swarm.project}
-      state={{ ...state, runs: swarm.runs }}
-      runs={swarm.runs}
-      workflows={swarm.workflows}
-      members={swarm.members}
+      state={{ ...state, runs: swarm.projectAllowed ? swarm.runs : [] }}
+      runs={swarm.projectAllowed ? swarm.runs : []}
+      workflows={activeWorkflows}
+      members={activeMembers}
       roster={roster}
-      plan={swarm.plan}
-      saved={swarm.saved}
-      communications={swarm.communications}
-      memberMessages={swarm.memberMessages}
-      messages={swarm.messages}
+      plan={swarm.projectAllowed ? swarm.plan : undefined}
+      saved={swarm.projectAllowed ? swarm.saved : undefined}
+      communications={activeCommunications}
+      memberMessages={activeMemberMessages}
+      messages={activeMessages}
       loading={swarm.projectAllowed ? swarm.loading : false}
-      error={swarm.error}
+      error={swarm.projectAllowed ? swarm.error : undefined}
       tab={tab}
       onTabChange={setTab}
       selectedId={selected?.id}
       onSelectMember={swarm.select}
+      boardTarget={boardTarget}
+      onBoardTargetChange={setBoardTarget}
       sending={swarm.sending}
       boardDraft={swarm.drafts[boardDraftKey] ?? ''}
       onBoardDraft={(text) => swarm.setDraft(boardDraftKey, text)}
       memberDraft={selected ? (swarm.drafts[selected.id] ?? '') : ''}
       onMemberDraft={swarm.setDraft}
       delivery={swarm.delivery}
-      onSendMember={swarm.sendToMember}
-      onSendAll={swarm.fanOutAll}
+      onSendMember={(member, text, submittedDraft) =>
+        swarm.sendToMember(member, text, { draftSlot: member.id, submittedDraft: submittedDraft ?? text })
+      }
+      onSendBoardMember={(member, text, submittedDraft) =>
+        swarm.sendToMember(member, text, { draftSlot: boardDraftKey, submittedDraft })
+      }
+      onSendAll={(text, submittedDraft, subset) =>
+        swarm.fanOutAll(text, {
+          draftSlot: boardDraftKey,
+          submittedDraft: submittedDraft ?? text,
+          ...(subset ? { targets: subset } : {}),
+        })
+      }
       onInspect={onInspect}
       onPickTemplate={pickTemplate}
+      templateDisabled={templatePending || !hasTemplateHandler}
       onRefresh={swarm.refresh}
       onBackToChat={onBackToChat}
       headerExtra={headerExtra}
-      onCreateChild={(member) => swarm.setChildParent(member.workflow)}
-      onCancel={(member) => void swarm.cancel(member)}
+      onCreateChild={swarm.projectAllowed ? (member) => swarm.setChildParent(member.workflow) : undefined}
+      onCancel={swarm.projectAllowed ? (member) => void swarm.cancel(member) : undefined}
       cancelling={swarm.cancelling}
-      onContinue={(member) => void swarm.memberAction('continue', member)}
-      onDeliver={(member) => void swarm.memberAction('delivery', member)}
+      onContinue={swarm.projectAllowed ? (member) => void swarm.memberAction('continue', member) : undefined}
+      onDeliver={swarm.projectAllowed ? (member) => void swarm.memberAction('delivery', member) : undefined}
       memberActionPending={swarm.memberActionPending}
       childDialog={
+        swarm.projectAllowed &&
         swarm.childParent?.conversationId === conversation.id && (
           <CreateChildDialog
             parent={swarm.childParent}

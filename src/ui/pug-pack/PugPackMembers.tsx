@@ -4,8 +4,10 @@ import type { AppState, ConversationMessage, RunRecord } from '../../shared/type
 import type { SwarmMessage } from '../../shared/swarm';
 import {
   swarmContentPreview,
+  swarmIneligibleReasonText,
   swarmMemberHistoryItems,
   swarmMemberMessages,
+  swarmMessageIneligibleReason,
   type HistoryItem,
   type SwarmCommunication,
   type SwarmMemberView,
@@ -16,10 +18,10 @@ import { TrajectoryDetailDialog } from '../Trajectory';
 import { WorkflowElapsed, workflowElapsed } from '../WorkflowElapsed';
 import { renderMarkdown } from '../markdown';
 import { canCancelWorkflow } from '../queue-utils';
-import { currentLocale, withNames } from '../i18n';
+import { currentLocale, translateInterfaceText, withNames } from '../i18n';
 import { PugAvatarTile, PugPixelSprite } from './PugPixelAvatars';
 import { PUG_ARCHETYPES, type PugAssignment } from './pug-roster';
-import { isExternalSwarmMember, pugMemberTone } from './pug-pack-types';
+import { pugMemberTone } from './pug-pack-types';
 
 const assignmentOf = (roster: ReadonlyMap<string, PugAssignment>, id: string) =>
   roster.get(id) ?? {
@@ -28,6 +30,24 @@ const assignmentOf = (roster: ReadonlyMap<string, PugAssignment>, id: string) =>
     tileLight: undefined,
     tileDark: undefined,
   };
+
+/** Counts active/waiting descendants that cancelling `memberId` will also cancel recursively. */
+export function countActiveDescendants(memberId: string, members: readonly SwarmMemberView[]): number {
+  const visited = new Set<string>([memberId]);
+  const queue = [memberId];
+  let active = 0;
+  while (queue.length) {
+    const parent = queue.shift()!;
+    for (const member of members) {
+      if (member.parentId !== parent || visited.has(member.id)) continue;
+      visited.add(member.id);
+      queue.push(member.id);
+      const tone = pugMemberTone(member);
+      if (tone === 'running' || tone === 'waiting') active++;
+    }
+  }
+  return active;
+}
 
 function HistoryBody({ text }: { text: string }) {
   const [open, setOpen] = useState(false);
@@ -126,6 +146,7 @@ export function PugPackMembers({
   const firstInput = selectedMessages.find((message) => message.role === 'user')?.id;
   const latestReply = selectedMessages.filter((message) => message.role === 'assistant').at(-1)?.id;
   const recruits = members.filter((member) => member.parentId === selected.id);
+  const activeDescendants = countActiveDescendants(selected.id, members);
   const assignment = assignmentOf(roster, selected.id);
   const workflow = selected.workflow;
   const started = Boolean(workflowElapsed(workflow, runs, Date.now()));
@@ -135,6 +156,7 @@ export function PugPackMembers({
     !workflow.archivedAt &&
     workflow.status !== 'cancelled' &&
     !workflow.deletedAt;
+  const ineligibleReason = swarmMessageIneligibleReason(selected, members);
 
   const article = (item: HistoryItem) => {
     const { title, text, tone } =
@@ -183,7 +205,7 @@ export function PugPackMembers({
   };
 
   const send = () => {
-    if (!sending && draft.trim()) onSendMember(selected, draft);
+    if (!sending && !ineligibleReason && draft.trim()) onSendMember(selected, draft);
   };
 
   return (
@@ -203,7 +225,7 @@ export function PugPackMembers({
                 type="button"
                 className="pug-team-item"
                 aria-pressed={isSelected}
-                aria-label={withNames('{0} · {1}', [member.role, member.status])}
+                aria-label={withNames('{0} · {1}', [member.role, translateInterfaceText(member.status)])}
                 title={`${member.role}\n${swarmContentPreview(member.task)}`}
                 data-names
                 onClick={() => onSelect(member.id)}
@@ -269,8 +291,8 @@ export function PugPackMembers({
           )}
           <ChildWorkspaceStatus
             workflow={workflow}
-            onContinue={workflow.archivedAt || !onContinue ? undefined : () => onContinue?.(selected)}
-            onDeliver={workflow.archivedAt || !onDeliver ? undefined : () => onDeliver?.(selected)}
+            onContinue={workflow.archivedAt || !onContinue ? undefined : () => onContinue(selected)}
+            onDeliver={workflow.archivedAt || !onDeliver ? undefined : () => onDeliver(selected)}
             pending={memberActionPending}
           />
           {recruits.length > 0 && (
@@ -300,7 +322,7 @@ export function PugPackMembers({
               </button>
             )}
             {canCreateChild && (
-              <button type="button" className="button tiny quiet" onClick={() => onCreateChild?.(selected)}>
+              <button type="button" className="button tiny quiet" onClick={() => onCreateChild(selected)}>
                 <GitBranch size={13} aria-hidden="true" />
                 创建子代理
               </button>
@@ -310,9 +332,10 @@ export function PugPackMembers({
                 type="button"
                 className="button tiny quiet"
                 disabled={cancelling}
-                onClick={() => onCancel?.(selected)}
+                title={activeDescendants > 0 ? '停止此成员会同时停止仍在运行的下级成员' : undefined}
+                onClick={() => onCancel(selected)}
               >
-                停止此成员
+                {activeDescendants > 0 ? `停止此成员及 ${activeDescendants} 位下级` : '停止此成员'}
               </button>
             )}
           </div>
@@ -326,20 +349,20 @@ export function PugPackMembers({
               </p>
             )}
           </div>
-          {workflow.archivedAt ? (
-            <p className="pug-member-nudge-disabled" role="status">
-              此子代理已归档。请在子代理菜单中恢复后再继续。
-            </p>
-          ) : isExternalSwarmMember(selected) ? (
+          {ineligibleReason === 'external' ? (
             <form className="swarm-member-composer" onSubmit={(event) => event.preventDefault()}>
               <textarea aria-label={withNames('给 {0} 留言', [selected.role])} data-names value="" disabled readOnly />
               <button type="submit" className="send-button" disabled aria-label="发送成员消息">
                 <ArrowUp size={17} />
               </button>
               <p className="pug-member-nudge-disabled" role="status">
-                外部智能体暂不支持在狗群中直接留言，请在其原对话中跟进。
+                {swarmIneligibleReasonText('external')}
               </p>
             </form>
+          ) : ineligibleReason ? (
+            <p className="pug-member-nudge-disabled" role="status">
+              {swarmIneligibleReasonText(ineligibleReason)}
+            </p>
           ) : (
             <form
               className="swarm-member-composer"

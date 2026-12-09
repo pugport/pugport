@@ -46,12 +46,17 @@ export {
   type PugPackBoardMilestone,
   type PugPackDashboardProps,
   type PugPackFanOutResult,
-  type PugPackSharedProps,
   type PugPackTab,
 } from './pug-pack-types';
 export { PugPackOverview, PugPackTemplatePicker } from './PugPackOverview';
-export { PugPackBoard, buildPugBoardTimeline, parseBoardTarget } from './PugPackBoard';
-export { PugPackMembers } from './PugPackMembers';
+export {
+  BOARD_PAGE_SIZE,
+  PugPackBoard,
+  buildPugBoardTimeline,
+  parseBoardTarget,
+  type ParsedBoardTarget,
+} from './PugPackBoard';
+export { PugPackMembers, countActiveDescendants } from './PugPackMembers';
 export {
   GRAPH_COLUMN_GAP,
   GRAPH_MAX_DEPTH,

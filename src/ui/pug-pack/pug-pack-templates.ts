@@ -1,4 +1,5 @@
-import type { Project } from '../../shared/types';
+import type { Conversation, Project } from '../../shared/types';
+import { translateInterfaceText } from '../i18n';
 import type { PugArchetypeId } from './pug-roster';
 
 export type PugPackTemplateScope = 'chat' | 'project';
@@ -69,30 +70,44 @@ export function getPugPackTemplates(projectScope?: Project['scope']): readonly P
 }
 
 /**
- * Enables collaboration + Pack mode on the conversation and prefills the composer with the template prompt.
+ * Enables collaboration (ordinary chats via `/work/settings`, keeping `swarm` off per server rules) or swarm mode
+ * (project chats via `PATCH /api/conversations/:id`), then prefills the composer with the localized prompt.
  * Never auto-sends so the user can fill in their exact topic first.
  */
 export async function activatePugPackTemplate({
   api,
   conversationId,
+  projectScope,
+  childWorkspaceMode,
   template,
   onPrefill,
   reload,
+  isCurrent,
 }: {
   api: Api;
   conversationId: string;
+  projectScope?: Project['scope'];
+  childWorkspaceMode?: Conversation['childWorkspaceMode'];
   template: PugPackTemplate;
   onPrefill: (prompt: string) => void;
   reload?: () => Promise<unknown>;
-}): Promise<void> {
-  await api(
-    `/api/conversations/${encodeURIComponent(conversationId)}`,
-    {
-      collaborationEnabled: true,
-      swarm: true,
-    },
-    'PATCH',
-  );
-  onPrefill(template.prompt);
+  isCurrent?: () => boolean;
+}): Promise<boolean> {
+  const encodedId = encodeURIComponent(conversationId);
+  if (projectScope === 'chat') {
+    await api(
+      `/api/conversations/${encodedId}/work/settings`,
+      {
+        collaborationEnabled: true,
+        childWorkspaceMode: childWorkspaceMode ?? 'snapshot',
+      },
+      'PATCH',
+    );
+  } else {
+    await api(`/api/conversations/${encodedId}`, { swarm: true }, 'PATCH');
+  }
+  if (isCurrent && !isCurrent()) return false;
+  onPrefill(translateInterfaceText(template.prompt));
   if (reload) await reload();
+  return !isCurrent || isCurrent();
 }

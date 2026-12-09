@@ -1,18 +1,25 @@
-import { useState, type CSSProperties } from 'react';
+import { memo, useEffect, useMemo, useState, type CSSProperties } from 'react';
 import { ArrowUp } from 'lucide-react';
 import type { SwarmMessage } from '../../shared/swarm';
-import { swarmContentPreview, type SwarmCommunication, type SwarmMemberView } from '../SwarmWorkspace';
+import {
+  swarmContentPreview,
+  swarmIneligibleReasonText,
+  swarmMessageIneligibleReason,
+  type SwarmCommunication,
+  type SwarmMemberView,
+} from '../SwarmWorkspace';
 import { renderMarkdown } from '../markdown';
 import { currentLocale } from '../i18n';
 import { PugAvatarTile, PugPackClusterSprite, PugPixelSprite } from './PugPixelAvatars';
 import type { PugAssignment } from './pug-roster';
-import {
-  isExternalSwarmMember,
-  type PugPackBoardEntry,
-  type PugPackBoardMessage,
-  type PugPackBoardMilestone,
-  type PugPackFanOutResult,
+import type {
+  PugPackBoardEntry,
+  PugPackBoardMessage,
+  PugPackBoardMilestone,
+  PugPackFanOutResult,
 } from './pug-pack-types';
+
+export const BOARD_PAGE_SIZE = 50;
 
 const failedStatuses = new Set(['failed', 'cancelled', 'interrupted', 'blocked']);
 const byTimeThenId = (a: { at: string; id: string }, b: { at: string; id: string }) =>
@@ -70,40 +77,71 @@ export function buildPugBoardTimeline(
   for (const member of members) {
     const base = { kind: 'milestone' as const, memberId: member.id, memberLabel: member.role };
     if (member.depth > 0)
-      milestones.push({ ...base, id: `joined:${member.id}`, at: member.workflow.createdAt, event: 'joined' });
+      milestones.push({
+        ...base,
+        id: `joined:${member.id}`,
+        at: member.joinedAt || member.workflow.createdAt,
+        event: 'joined',
+      });
     const endedAt = member.run?.endedAt ?? member.workflow.updatedAt;
     if (member.workflow.status === 'completed')
       milestones.push({ ...base, id: `done:${member.id}`, at: endedAt, event: 'done' });
-    else if (failedStatuses.has(member.workflow.status))
+    else if (
+      failedStatuses.has(member.workflow.status) &&
+      !(member.workflow.status === 'blocked' && member.workflow.waitingOn)
+    )
       milestones.push({ ...base, id: `failed:${member.id}`, at: endedAt, event: 'failed' });
   }
   return [...numbered, ...milestones].sort(byTimeThenId);
 }
 
-/** `@全体成员 …` / `@all …` or `@<member name> …` at the start of the draft picks who it goes to. */
-export function parseBoardTarget(
-  text: string,
-  members: readonly SwarmMemberView[],
-): { target: 'all' | string; body: string } | undefined {
+export type ParsedBoardTarget =
+  | { kind: 'all'; body: string }
+  | { kind: 'member'; memberId: string; body: string }
+  | { kind: 'ambiguous'; token: string; candidates: SwarmMemberView[]; body: string }
+  | { kind: 'unknown'; token: string; body: string };
+
+const allMentionPattern = /^@(?:all|全体成员|全體成員)(?=\s|$)/iu;
+
+/**
+ * Leading `@all` / `@全体成员` / `@全體成員` or `@<member name>` selects the target.
+ * Unmatched or ambiguous leading `@...` mentions are returned explicitly instead of falling back to another member.
+ */
+export function parseBoardTarget(text: string, members: readonly SwarmMemberView[]): ParsedBoardTarget | undefined {
   if (!text.startsWith('@')) return undefined;
+  const allMatch = allMentionPattern.exec(text);
+  if (allMatch) {
+    return { kind: 'all', body: text.slice(allMatch[0].length).trim() };
+  }
   const lower = text.toLowerCase();
-  const after = (name: string) => {
+  const matchPrefix = (name: string): string | undefined => {
     const prefix = `@${name.toLowerCase()}`;
-    return lower.startsWith(prefix) && /\s/.test(text.charAt(prefix.length))
-      ? text.slice(prefix.length).trim()
-      : undefined;
+    if (!lower.startsWith(prefix)) return undefined;
+    if (text.length === prefix.length) return '';
+    return /\s/.test(text.charAt(prefix.length)) ? text.slice(prefix.length).trim() : undefined;
   };
-  for (const name of ['all', '全体成员']) {
-    const body = after(name);
-    if (body !== undefined) return { target: 'all', body };
+
+  // Group by normalized role name and check longest names first ("Codex · 本机" before "Codex").
+  const byRole = new Map<string, SwarmMemberView[]>();
+  for (const member of members) {
+    const role = member.role.trim();
+    if (!role) continue;
+    const key = role.toLowerCase();
+    byRole.set(key, [...(byRole.get(key) ?? []), member]);
   }
-  // Longest names first, so "Codex · 本机" wins over "Codex".
-  const named = [...members].filter((member) => member.role.trim()).sort((a, b) => b.role.length - a.role.length);
-  for (const member of named) {
-    const body = after(member.role);
-    if (body !== undefined) return { target: member.id, body };
+  const roleKeys = [...byRole.keys()].sort((a, b) => b.length - a.length);
+  for (const key of roleKeys) {
+    const candidates = byRole.get(key)!;
+    const body = matchPrefix(candidates[0]!.role.trim());
+    if (body === undefined) continue;
+    if (candidates.length === 1) return { kind: 'member', memberId: candidates[0]!.id, body };
+    return { kind: 'ambiguous', token: candidates[0]!.role.trim(), candidates, body };
   }
-  return undefined;
+
+  const spaceAt = text.search(/\s/);
+  const token = (spaceAt === -1 ? text.slice(1) : text.slice(1, spaceAt)).trim();
+  const body = spaceAt === -1 ? '' : text.slice(spaceAt).trim();
+  return { kind: 'unknown', token, body };
 }
 
 const fallbackAssignment = (roster: ReadonlyMap<string, PugAssignment>, id?: string) =>
@@ -121,8 +159,6 @@ const pillStyle = (assignment?: PugAssignment) =>
 
 const shortTime = (at: string) =>
   new Date(at).toLocaleTimeString(currentLocale(), { hour: '2-digit', minute: '2-digit' });
-
-const externalNote = '外部智能体暂不支持在狗群中直接留言，请在其原对话中跟进。';
 
 function BoardBody({ id, text }: { id: string; text: string }) {
   const [open, setOpen] = useState(false);
@@ -152,12 +188,32 @@ function BoardBody({ id, text }: { id: string; text: string }) {
   );
 }
 
-function Milestone({ entry, onSelectMember }: { entry: PugPackBoardMilestone; onSelectMember: (id: string) => void }) {
+function Milestone({
+  entry,
+  availableIds,
+  onSelectMember,
+}: {
+  entry: PugPackBoardMilestone;
+  availableIds: ReadonlySet<string>;
+  onSelectMember: (id: string) => void;
+}) {
+  const clickable = availableIds.has(entry.memberId);
   return (
     <div className={`pug-board-milestone ${entry.event}`} data-board-entry={entry.id}>
-      <button type="button" className="pug-board-sender" translate="no" onClick={() => onSelectMember(entry.memberId)}>
-        {entry.memberLabel}
-      </button>
+      {clickable ? (
+        <button
+          type="button"
+          className="pug-board-sender"
+          translate="no"
+          onClick={() => onSelectMember(entry.memberId)}
+        >
+          {entry.memberLabel}
+        </button>
+      ) : (
+        <span className="pug-board-sender" translate="no">
+          {entry.memberLabel}
+        </span>
+      )}
       <span>{entry.event === 'joined' ? '加入了狗群' : entry.event === 'done' ? '完成了任务' : '未能完成任务'}</span>
       <time dateTime={entry.at}>{shortTime(entry.at)}</time>
     </div>
@@ -167,14 +223,18 @@ function Milestone({ entry, onSelectMember }: { entry: PugPackBoardMilestone; on
 function BoardMessage({
   entry,
   roster,
+  availableIds,
   onSelectMember,
 }: {
   entry: PugPackBoardMessage;
   roster: ReadonlyMap<string, PugAssignment>;
+  availableIds: ReadonlySet<string>;
   onSelectMember: (id: string) => void;
 }) {
   const sender = entry.source === 'agent' ? fallbackAssignment(roster, entry.fromMemberId) : undefined;
   const fromMemberId = entry.fromMemberId;
+  const fromClickable = Boolean(fromMemberId && availableIds.has(fromMemberId));
+  const toClickable = availableIds.has(entry.toMemberId);
   return (
     <article className={`pug-board-message ${entry.source}`} data-board-entry={entry.id}>
       {sender ? (
@@ -192,7 +252,7 @@ function BoardMessage({
       )}
       <div className="pug-board-msg-main">
         <header className="pug-board-msg-head">
-          {fromMemberId ? (
+          {fromClickable && fromMemberId ? (
             <button
               type="button"
               className="pug-board-sender"
@@ -202,17 +262,25 @@ function BoardMessage({
               {entry.fromLabel}
             </button>
           ) : (
-            <strong className="pug-board-sender">{entry.fromLabel}</strong>
+            <strong className="pug-board-sender" translate={entry.source === 'agent' ? 'no' : undefined}>
+              {entry.fromLabel}
+            </strong>
           )}
           <span className="pug-board-seq">{`#${entry.seq}`}</span>
-          <button
-            type="button"
-            className="pug-mention-pill"
-            style={pillStyle(roster.get(entry.toMemberId))}
-            onClick={() => onSelectMember(entry.toMemberId)}
-          >
-            <span translate="no">@{entry.toLabel}</span>
-          </button>
+          {toClickable ? (
+            <button
+              type="button"
+              className="pug-mention-pill"
+              style={pillStyle(roster.get(entry.toMemberId))}
+              onClick={() => onSelectMember(entry.toMemberId)}
+            >
+              <span translate="no">@{entry.toLabel}</span>
+            </button>
+          ) : (
+            <span className="pug-mention-pill unavailable" style={pillStyle(roster.get(entry.toMemberId))}>
+              <span translate="no">@{entry.toLabel}</span>
+            </span>
+          )}
           <time className="pug-board-msg-time" dateTime={entry.at}>
             {shortTime(entry.at)}
           </time>
@@ -228,15 +296,64 @@ function BoardMessage({
   );
 }
 
+const BoardStream = memo(function BoardStream({
+  entries,
+  hiddenCount,
+  roster,
+  availableIds,
+  loading,
+  onLoadEarlier,
+  onSelectMember,
+}: {
+  entries: readonly PugPackBoardEntry[];
+  hiddenCount: number;
+  roster: ReadonlyMap<string, PugAssignment>;
+  availableIds: ReadonlySet<string>;
+  loading: boolean;
+  onLoadEarlier: () => void;
+  onSelectMember: (id: string) => void;
+}) {
+  return (
+    <div className="pug-board-stream" aria-label="留言板" aria-live="polite">
+      {hiddenCount > 0 && (
+        <button type="button" className="pug-board-load-earlier" onClick={onLoadEarlier}>
+          {`加载更早记录（还有 ${hiddenCount} 条）`}
+        </button>
+      )}
+      {entries.map((entry) =>
+        entry.kind === 'milestone' ? (
+          <Milestone key={entry.id} entry={entry} availableIds={availableIds} onSelectMember={onSelectMember} />
+        ) : (
+          <BoardMessage
+            key={entry.id}
+            entry={entry}
+            roster={roster}
+            availableIds={availableIds}
+            onSelectMember={onSelectMember}
+          />
+        ),
+      )}
+      {!entries.length && (
+        <p className="pug-empty-note">
+          {loading ? '正在读取留言板…' : '还没有留言。你的留言和成员之间互发的消息都会按时间出现在这里。'}
+        </p>
+      )}
+    </div>
+  );
+});
+
 /** Tab 2: the shared board — everything said in the pack, in order, with a composer to @ one member or everyone. */
 export function PugPackBoard({
   members,
   roster,
+  timeline: providedTimeline,
   memberMessages,
   communications,
   loading,
   sending,
   draft,
+  target: controlledTarget,
+  onTargetChange,
   onDraft,
   onSelectMember,
   onSendMember,
@@ -244,59 +361,142 @@ export function PugPackBoard({
 }: {
   members: readonly SwarmMemberView[];
   roster: ReadonlyMap<string, PugAssignment>;
+  /** Precomputed memoized timeline from the dashboard; falls back to computing locally when used standalone. */
+  timeline?: readonly PugPackBoardEntry[];
   memberMessages: readonly SwarmMessage[];
   communications: readonly SwarmCommunication[];
   loading: boolean;
   sending: boolean;
   draft: string;
+  target?: 'all' | string;
+  onTargetChange?: (target: 'all' | string) => void;
   onDraft: (text: string) => void;
   onSelectMember: (id: string) => void;
-  onSendMember: (member: SwarmMemberView, text: string) => Promise<boolean>;
-  onSendAll: (text: string) => Promise<PugPackFanOutResult | undefined>;
+  onSendMember: (member: SwarmMemberView, text: string, submittedDraft: string) => Promise<boolean>;
+  onSendAll: (
+    text: string,
+    submittedDraft: string,
+    subset?: readonly SwarmMemberView[],
+  ) => Promise<PugPackFanOutResult | undefined>;
 }) {
-  const timeline = buildPugBoardTimeline(members, memberMessages, communications);
+  const timeline = useMemo(
+    () => providedTimeline ?? buildPugBoardTimeline(members, memberMessages, communications),
+    [providedTimeline, members, memberMessages, communications],
+  );
+  const availableIds = useMemo(() => new Set(members.map((member) => member.id)), [members]);
+  const [visibleLimit, setVisibleLimit] = useState(BOARD_PAGE_SIZE);
+  const [localPicked, setLocalPicked] = useState<'all' | string>();
+  const [failedRetry, setFailedRetry] = useState<{
+    draft: string;
+    body: string;
+    failed: Array<{ memberId: string; role: string; error: string }>;
+  }>();
+
+  const picked = controlledTarget ?? localPicked;
+  const setPicked = (next: 'all' | string) => {
+    if (onTargetChange) onTargetChange(next);
+    else setLocalPicked(next);
+  };
+
+  useEffect(() => {
+    if (failedRetry && failedRetry.draft !== draft) setFailedRetry(undefined);
+  }, [draft, failedRetry]);
+
   const lead = members.find((member) => member.depth === 0) ?? members[0];
-  const [picked, setPicked] = useState<'all' | string>();
   const parsed = parseBoardTarget(draft, members);
-  const chosen =
-    parsed?.target ?? (picked === 'all' || members.some((member) => member.id === picked) ? picked : lead?.id);
-  const target = chosen === 'all' ? undefined : members.find((member) => member.id === chosen);
+  const effectivePicked = picked === 'all' || members.some((member) => member.id === picked) ? picked : lead?.id;
+  const chosen: 'all' | string | undefined =
+    parsed?.kind === 'all' ? 'all' : parsed?.kind === 'member' ? parsed.memberId : parsed ? undefined : effectivePicked;
+
+  const targetMember = chosen && chosen !== 'all' ? members.find((member) => member.id === chosen) : undefined;
   const body = parsed ? parsed.body : draft;
-  const externalTarget = Boolean(target && isExternalSwarmMember(target));
-  const externalCount = members.filter(isExternalSwarmMember).length;
-  const canSend = !sending && !externalTarget && Boolean(body.trim()) && (chosen === 'all' || Boolean(target));
+  const targetIneligible = targetMember ? swarmMessageIneligibleReason(targetMember, members) : undefined;
+  const eligibleMembers = useMemo(
+    () => members.filter((member) => swarmMessageIneligibleReason(member, members) === undefined),
+    [members],
+  );
+  const externalCount = useMemo(
+    () => members.filter((member) => swarmMessageIneligibleReason(member, members) === 'external').length,
+    [members],
+  );
+  const otherIneligibleCount = members.length - eligibleMembers.length - externalCount;
+
+  const mentionError =
+    parsed?.kind === 'ambiguous'
+      ? '有多个同名成员，请点击上方按钮选择发送对象。'
+      : parsed?.kind === 'unknown'
+        ? '未找到对应成员，请检查 @ 名称或点击上方按钮选择发送对象。'
+        : undefined;
+
+  const allUnavailable = chosen === 'all' && eligibleMembers.length === 0;
+  const canSend =
+    !sending &&
+    !mentionError &&
+    !targetIneligible &&
+    !allUnavailable &&
+    Boolean(body.trim()) &&
+    (chosen === 'all' || Boolean(targetMember));
+
   const chooseTarget = (next: 'all' | string) => {
     setPicked(next);
+    setFailedRetry(undefined);
     if (parsed) onDraft(parsed.body);
   };
 
   const submit = async () => {
     if (!canSend) return;
-    const ok =
-      chosen === 'all'
-        ? await onSendAll(body).then((result) => Boolean(result && result.sent + result.queued > 0))
-        : target
-          ? await onSendMember(target, body)
-          : false;
-    if (ok) onDraft('');
+    const submittedDraft = draft;
+    if (chosen === 'all') {
+      const result = await onSendAll(body, submittedDraft);
+      if (!result) return;
+      if (result.failed.length > 0 && result.sent + result.queued > 0) {
+        setFailedRetry({ draft: submittedDraft, body, failed: result.failed });
+      } else {
+        setFailedRetry(undefined);
+      }
+      return;
+    }
+    if (targetMember) {
+      setFailedRetry(undefined);
+      await onSendMember(targetMember, body, submittedDraft);
+    }
   };
+
+  const retryFailed = async () => {
+    if (!failedRetry || sending) return;
+    const subset = failedRetry.failed
+      .map((item) => members.find((member) => member.id === item.memberId))
+      .filter((member): member is SwarmMemberView => Boolean(member));
+    if (!subset.length) {
+      setFailedRetry(undefined);
+      return;
+    }
+    const result = await onSendAll(failedRetry.body, failedRetry.draft, subset);
+    if (!result) return;
+    if (result.failed.length > 0) {
+      setFailedRetry({ draft: failedRetry.draft, body: failedRetry.body, failed: result.failed });
+    } else {
+      setFailedRetry(undefined);
+    }
+  };
+
+  const hiddenCount = Math.max(0, timeline.length - visibleLimit);
+  const visibleEntries = useMemo(
+    () => (hiddenCount > 0 ? timeline.slice(hiddenCount) : timeline),
+    [timeline, hiddenCount],
+  );
 
   return (
     <div className="pug-board-wrap">
-      <div className="pug-board-stream" aria-label="留言板" aria-live="polite">
-        {timeline.map((entry) =>
-          entry.kind === 'milestone' ? (
-            <Milestone key={entry.id} entry={entry} onSelectMember={onSelectMember} />
-          ) : (
-            <BoardMessage key={entry.id} entry={entry} roster={roster} onSelectMember={onSelectMember} />
-          ),
-        )}
-        {!timeline.length && (
-          <p className="pug-empty-note">
-            {loading ? '正在读取留言板…' : '还没有留言。你的留言和成员之间互发的消息都会按时间出现在这里。'}
-          </p>
-        )}
-      </div>
+      <BoardStream
+        entries={visibleEntries}
+        hiddenCount={hiddenCount}
+        roster={roster}
+        availableIds={availableIds}
+        loading={loading}
+        onLoadEarlier={() => setVisibleLimit((value) => value + BOARD_PAGE_SIZE)}
+        onSelectMember={onSelectMember}
+      />
       <form
         className="pug-board-composer"
         onSubmit={(event) => {
@@ -342,7 +542,7 @@ export function PugPackBoard({
             }
             value={draft}
             maxLength={8000}
-            disabled={externalTarget || !members.length}
+            disabled={!members.length}
             onChange={(event) => onDraft(event.target.value)}
             onKeyDown={(event) => {
               if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
@@ -355,13 +555,39 @@ export function PugPackBoard({
             <ArrowUp size={17} />
           </button>
         </div>
-        {externalTarget ? (
+        {mentionError ? (
           <p className="pug-board-composer-note" role="status">
-            {externalNote}
+            {mentionError}
           </p>
-        ) : chosen === 'all' && externalCount > 0 ? (
-          <p className="pug-board-composer-note">{`将跳过 ${externalCount} 位外部智能体`}</p>
+        ) : targetIneligible ? (
+          <p className="pug-board-composer-note" role="status">
+            {swarmIneligibleReasonText(targetIneligible)}
+          </p>
+        ) : allUnavailable ? (
+          <p className="pug-board-composer-note" role="status">
+            没有可接收留言的成员。
+          </p>
+        ) : chosen === 'all' && (externalCount > 0 || otherIneligibleCount > 0) ? (
+          <p className="pug-board-composer-note">
+            {[
+              externalCount > 0 ? `将跳过 ${externalCount} 位外部智能体` : '',
+              otherIneligibleCount > 0 ? `将跳过 ${otherIneligibleCount} 位已停止成员` : '',
+            ]
+              .filter(Boolean)
+              .join(' · ')}
+          </p>
         ) : null}
+        {failedRetry && failedRetry.failed.length > 0 && (
+          <div className="pug-board-retry-bar" role="status">
+            <span>
+              部分发送失败：
+              <span translate="no">{failedRetry.failed.map((item) => item.role).join('、')}</span>
+            </span>
+            <button type="button" className="button tiny quiet" disabled={sending} onClick={() => void retryFailed()}>
+              仅重试失败成员
+            </button>
+          </div>
+        )}
       </form>
     </div>
   );
