@@ -189,6 +189,7 @@ export async function verificationSnapshot(
       ancestorPaths.push(join(dirname(directory), 'node_modules'), join(dirname(directory), 'package.json'));
       const parent = dirname(directory);
       const ancestor = watch(parent, { persistent: false }, (event, file) => {
+        if (changed) return;
         if (!file) changed = true;
         else if (['node_modules', 'package.json'].includes(file.toString()) && !directoryNotice(event, parent, file))
           changed = true;
@@ -198,6 +199,8 @@ export async function verificationSnapshot(
     }
     for (const directory of roots) {
       const watcher = watch(directory, { recursive: true, persistent: false }, (event, file) => {
+        // An install can send thousands of notices; once one counts, the rest need no file check.
+        if (changed) return;
         if (!file) changed = true;
         else if (
           file.toString().replace(/\\/g, '/').split('/')[0] !== '.git' &&
