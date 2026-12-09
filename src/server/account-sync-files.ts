@@ -107,9 +107,36 @@ export class AccountSyncFiles {
    * enrolled server nodes with their tokens and access keys; Slack or GitHub hosting that pointed at a removed node is
    * cleared. Keyless cards (local model servers), personal pairs and remote server names stay. Needs no sync state.
    */
-  async removeAccountItems(): Promise<{ apiCards: number; nodes: number }> {
+  /**
+   * How many API cards (with a key or not) and enrolled server nodes this computer syncs, for the online check before
+   * clearing. Reads no API key, so it never opens the system keychain.
+   */
+  async syncedCounts(): Promise<{ apiCards: number; nodes: number }> {
+    const devices = await this.devices.reload();
+    return {
+      apiCards: (await this.api?.count()) ?? 0,
+      nodes: devices.devices.filter((device) => device.enrolledServer).length,
+    };
+  }
+  /** What removeAccountItems takes now: API cards that carry a key, and enrolled server nodes. Needs no account. */
+  async accountTargets(): Promise<{ apiCards: string[]; nodes: string[] }> {
     const cards = (await this.api?.read()) ?? [];
-    const leaving = cards.filter((card) => typeof card.value.key === 'string' && !!card.value.key);
+    const devices = await this.devices.reload();
+    return {
+      apiCards: cards.filter((card) => typeof card.value.key === 'string' && !!card.value.key).map((card) => card.id),
+      nodes: devices.devices.filter((device) => device.enrolledServer).map((device) => device.id),
+    };
+  }
+  async removeAccountItems(targets?: {
+    apiCards: string[];
+    nodes: string[];
+  }): Promise<{ apiCards: number; nodes: number }> {
+    const cards = (await this.api?.read()) ?? [];
+    // With targets (recorded when the account was forgotten), only those: a key added here since stays.
+    const leaving = cards.filter(
+      (card) =>
+        typeof card.value.key === 'string' && !!card.value.key && (!targets || targets.apiCards.includes(card.id)),
+    );
     if (leaving.length)
       await this.api!.write(
         cards.filter((card) => !leaving.includes(card)),
@@ -117,8 +144,10 @@ export class AccountSyncFiles {
       );
     let nodes = 0;
     await this.devices.update((data) => {
-      nodes = data.devices.filter((device) => device.enrolledServer).length;
-      data.devices = data.devices.filter((device) => !device.enrolledServer);
+      const going = (device: StoredDevice) =>
+        !!device.enrolledServer && (!targets || targets.nodes.includes(device.id));
+      nodes = data.devices.filter(going).length;
+      data.devices = data.devices.filter((device) => !going(device));
       if (data.slackHost && !data.devices.some((d) => d.id === data.slackHost)) delete data.slackHost;
       if (data.githubHost && data.githubHost !== 'self' && !data.devices.some((d) => d.id === data.githubHost))
         delete data.githubHost;

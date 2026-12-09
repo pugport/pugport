@@ -1,6 +1,13 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { Cloud, CloudOff, RefreshCw, AlertCircle, CheckCircle2, Clock } from 'lucide-react';
-import type { AccountCleared, AccountClearPreview, AccountItems, AccountView } from '../shared/account-ui';
+import type {
+  AccountCleared,
+  AccountClearPending,
+  AccountClearPreview,
+  AccountCloudKind,
+  AccountItems,
+  AccountView,
+} from '../shared/account-ui';
 import type { AppState } from '../shared/types';
 import type { Api, Notice } from './Workspace';
 import { SettingsGroup, SettingsRow } from './SettingsRow';
@@ -13,10 +20,12 @@ const dismissedKey = 'pugport-account-welcome-dismissed';
 const supportedProviders: Record<string, string> = { codex: 'Codex', claude: 'Claude', grok: 'Grok', cursor: 'Cursor' };
 const errors: Record<string, string> = {
   ACCOUNT_SESSION_CHANGED: '账号已更改，请重新确认。',
-  TASKS_RUNNING: '有任务正在运行。先停止它们，再退出并清除。',
+  TASKS_RUNNING: '有任务正在运行。先停止它们，再清除这台电脑上的账号数据。',
   NO_ACCOUNT_DATA_HERE: '这台电脑还没有和这个账号同步，没有可清除的账号数据。',
   CLEAR_CONFIRMATION_REQUIRED: '清除前需要确认。',
   UNUPLOADED_CHANGES: '刚才又有改动没上传。请再点一次「退出并清除」，看看现在会丢失多少。',
+  CLOUD_NOT_CONFIRMED: '刚才没能确认云端有这台电脑的数据。请再点一次「退出并清除」，看看会丢失什么。',
+  CLEAR_SUPERSEDED: '之后又同步过账号，剩下的项目可能已属于那个账号，不会再删除。',
   SESSION_EXPIRED: '登录已过期，请重新登录。',
   REFRESH_REJECTED: '登录已过期，请重新登录。',
   UPGRADE_FAILED: '云端数据升级没有完成，会自动重试。',
@@ -109,12 +118,85 @@ function ClearedNotice({ cleared }: { cleared: AccountCleared }) {
       )}
       {cleared.failed.length > 0 && (
         <p className="inline-error">
-          {withNames('这些没能清除：{0}。可以重新登录这个账号，再退出并清除一次。', [
+          {withNames('这些没能清除：{0}。下次启动时会自动再试，账号设置里会一直显示进度。', [
             cleared.failed.map((step) => translateInterfaceText(clearSteps[step] ?? step)).join('、'),
           ])}
         </p>
       )}
     </div>
+  );
+}
+/** For the confirmation when the cloud could not be confirmed online to hold what is on this computer. */
+const cloudKindText: Record<AccountCloudKind, string> = {
+  chats: '{0} 个对话',
+  messages: '{0} 条消息',
+  folders: '{0} 个文件夹',
+  projects: '{0} 个项目',
+  memories: '{0} 份项目记忆',
+  apiCards: '{0} 张 API 卡片',
+  nodes: '{0} 台服务器节点',
+};
+const cloudReasons: Record<'offline' | 'error' | 'reset' | 'behind', string> = {
+  offline:
+    '现在连不上云端，没法确认云端有这台电脑上的对话、API 卡片和服务器节点。清除后，云端没有的部分找不回。可以先联网，再退出并清除。',
+  error: '云端的回答没法核对，没法确认云端有这台电脑上的数据。清除后，云端没有的部分找不回。',
+  reset:
+    '云端数据在另一台电脑上删除过，或已经重新开始：这台电脑上的数据不在现在的云端里。清除后找不回。可以先登录同步一次，再退出并清除。',
+  behind: '云端比这台电脑少了下面这些。清除后，它们找不回：',
+};
+/**
+ * A clearing that did not finish: it is tried again at each start until it does (up to a limit), and this stays on
+ * show meanwhile. The owner can try again now, or keep what is left on this computer.
+ */
+function ClearPendingNotice({
+  pending,
+  setup,
+  busy,
+  onRetry,
+  onKeep,
+}: {
+  pending: AccountClearPending;
+  setup: AccountView['setup'];
+  busy: boolean;
+  onRetry: () => void;
+  onKeep: () => void;
+}) {
+  const left = [
+    pending.left.chats ? withNames('{0} 个对话', [String(pending.left.chats)]) : '',
+    pending.left.apiCards ? withNames('{0} 张 API 卡片', [String(pending.left.apiCards)]) : '',
+    pending.left.nodes ? withNames('{0} 台服务器节点', [String(pending.left.nodes)]) : '',
+    pending.left.backups ? withNames('{0} 个同步前的备份', [String(pending.left.backups)]) : '',
+  ].filter(Boolean);
+  return (
+    <section className="account-setup" role="status" aria-label="清除没有完成" data-account-clear-pending data-names>
+      <h3>清除没有完成</h3>
+      <p>
+        {pending.stopped === 'signed-in'
+          ? '之后又同步过账号，剩下的项目可能已经属于那个账号，所以不会再删除。需要的话请手动处理。'
+          : pending.stopped === 'retries'
+            ? withNames('已经试了 {0} 次，暂时停止自动重试。', [String(pending.attempts)])
+            : withNames('试了 {0} 次还没完成，下次启动时会自动再试。', [String(pending.attempts)])}
+      </p>
+      {left.length > 0 && <p>{withNames('还在这台电脑上：{0}。', [left.join('、')])}</p>}
+      {pending.failed.length > 0 && (
+        <p className="quiet-text">
+          {withNames('上次没能清除：{0}。', [
+            pending.failed.map((step) => translateInterfaceText(clearSteps[step] ?? step)).join('、'),
+          ])}
+        </p>
+      )}
+      {setup === 'clearing' && <p className="quiet-text">同步要等清除完成，或你选择保留剩下的项目之后才开始。</p>}
+      <div className="account-setup-actions">
+        {pending.stopped !== 'signed-in' && (
+          <button className="button secondary" data-account-clear-retry disabled={busy} onClick={onRetry}>
+            再试一次
+          </button>
+        )}
+        <button className="button secondary" data-account-clear-keep disabled={busy} onClick={onKeep}>
+          保留剩下的
+        </button>
+      </div>
+    </section>
   );
 }
 const expiredErrors = ['SESSION_EXPIRED', 'REFRESH_REJECTED'];
@@ -136,6 +218,7 @@ function syncState(view: AccountView, merging: boolean): { tone: SyncTone; text:
     return merging ? { tone: 'busy', text: '正在合并并上传…' } : { tone: 'wait', text: '等待确认合并' };
   if (view.setup === 'waiting-upgrade') return { tone: 'wait', text: '等待另一台电脑' };
   if (view.setup === 'upgrading') return { tone: 'busy', text: '正在升级云端数据…' };
+  if (view.setup === 'clearing') return { tone: 'wait', text: '等清除完成后再同步' };
   if (view.setup !== 'ready') return { tone: 'busy', text: '正在准备…' };
   if (view.sync === 'idle') return { tone: 'ok', text: '已同步' };
   if (view.sync === 'off') return { tone: 'wait', text: '等待设置' };
@@ -391,11 +474,58 @@ export function AccountSettings({
         !live())
     )
       return;
+    const cloud = preview.cloud;
+    if (
+      !cloud.confirmed &&
+      (!(await confirmDialog({
+        title: '没能确认云端有这台电脑的数据',
+        summary: cloudReasons[cloud.reason],
+        points:
+          cloud.reason === 'behind'
+            ? (Object.entries(cloud.missing ?? {}) as [AccountCloudKind, number][])
+                .filter(([, count]) => count > 0)
+                .map(([kind, count]) => withNames(cloudKindText[kind], [String(count)]))
+            : [],
+        action: '仍然清除',
+        tone: 'danger',
+      })) ||
+        !live())
+    )
+      return;
     await perform('sign-out', {
       clearLocalData: true,
       confirmed: true,
       ...(preview.unuploaded ? { acceptUnuploaded: preview.unuploaded } : {}),
+      ...(!cloud.confirmed ? { acceptUnconfirmed: true } : {}),
     });
+  };
+  const retryClearing = async () => {
+    const current = generation.current;
+    if (
+      (await confirmDialog({
+        title: '再试一次清除？',
+        summary: '只删除这次清除开始时记下的项目；之后在这台电脑上新建的对话、新加的 Key 不会动。',
+        action: '再试一次',
+        tone: 'danger',
+      })) &&
+      mounted.current &&
+      current === generation.current
+    )
+      await perform('clear-retry', { confirmed: true });
+  };
+  const keepLeft = async () => {
+    const current = generation.current;
+    if (
+      (await confirmDialog({
+        title: '保留剩下的项目？',
+        summary:
+          '剩下的对话、API 卡片和服务器节点会留在这台电脑上，当作这台电脑自己的数据；之后登录账号时，会询问是否合并到账号。',
+        action: '保留',
+      })) &&
+      mounted.current &&
+      current === generation.current
+    )
+      await perform('clear-dismiss', { confirmed: true });
   };
   const leaving = view.merge?.accountChange ? leavingItems(view.merge.leaving) : [];
   const merge = async () => {
@@ -436,6 +566,15 @@ export function AccountSettings({
       {view.auth.memoryOnly && <p className="quiet-text">系统密钥库不可用。关闭应用后需要重新登录。</p>}
       <SettingsGroup>
         {view.auth.phase === 'signed-out' && view.cleared && <ClearedNotice cleared={view.cleared} />}
+        {view.clearPending && (
+          <ClearPendingNotice
+            pending={view.clearPending}
+            setup={view.setup}
+            busy={busy}
+            onRetry={() => void retryClearing()}
+            onKeep={() => void keepLeft()}
+          />
+        )}
         {view.auth.phase === 'signed-out' ? (
           <SettingsRow
             title="PugPort 账号"

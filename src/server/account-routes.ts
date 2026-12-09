@@ -26,6 +26,8 @@ export function accountRoutes(app: Express, account: AccountService) {
         clearLocalData: z.literal(true).optional(),
         confirmed: z.literal(true).optional(),
         acceptUnuploaded: z.number().int().min(0).max(1_000_000_000).optional(),
+        // The owner chose to clear although the cloud could not be confirmed online to hold this computer's data.
+        acceptUnconfirmed: z.literal(true).optional(),
       })
       .strict()
       .parse(req.body ?? {});
@@ -36,7 +38,21 @@ export function accountRoutes(app: Express, account: AccountService) {
     return account.signOut({
       clearLocalData: true,
       ...(body.acceptUnuploaded !== undefined ? { acceptUnuploaded: body.acceptUnuploaded } : {}),
+      ...(body.acceptUnconfirmed ? { acceptUnconfirmed: true } : {}),
     });
+  });
+  // A clearing that did not finish: try again now (it deletes only what it recorded), or keep what is left.
+  post('clear-retry', (req) => {
+    z.object({ confirmed: z.literal(true) })
+      .strict()
+      .parse(req.body ?? {});
+    return account.retryClearing();
+  });
+  post('clear-dismiss', (req) => {
+    z.object({ confirmed: z.literal(true) })
+      .strict()
+      .parse(req.body ?? {});
+    return account.dismissClearing();
   });
   post('clear-preview', (req) => {
     account.assertSession(req.body?.sessionId);

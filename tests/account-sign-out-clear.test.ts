@@ -65,6 +65,14 @@ function fixture(t: TestContext) {
             cards.splice(cards.indexOf(entry), 1);
             await store?.remove(entry.id);
           }
+        // A card that arrives from the cloud is added, with its key.
+        for (const item of desired) {
+          const { key, ...value } = item.value as ApiSyncRecord['value'] & { key?: string };
+          const existing = cards.find((entry) => entry.id === item.id);
+          if (existing) existing.value = value;
+          else cards.push({ id: item.id, value });
+          if (typeof key === 'string') await store?.save(item.id, key);
+        }
       },
     },
     {
@@ -73,7 +81,12 @@ function fixture(t: TestContext) {
       remove: async (id) => void keys.delete(id),
     },
   );
-  const state = { busy: false, pruned: 0, syncedWhenChatsWent: undefined as boolean | undefined };
+  const state = { busy: false, pruned: 0, syncedWhenChatsWent: undefined as boolean | undefined, failChats: 0 };
+  const chatIds = () =>
+    workspace
+      .list<{ id: string; incognito?: boolean }>('conversation', undefined, Number.MAX_SAFE_INTEGER)
+      .filter((item) => !item.incognito)
+      .map((item) => item.id);
   // A launch: a new service on the same database, files and cloud.
   const launch = () =>
     new AccountService({
@@ -87,14 +100,16 @@ function fixture(t: TestContext) {
       assertIdle: () => {
         if (state.busy) throw Error('有任务正在运行');
       },
-      clearChats: async () => {
+      chatIds,
+      clearChats: async (only) => {
         state.syncedWhenChatsWent = !!db.prepare("SELECT 1 FROM sqlite_master WHERE name='sync_state'").get()
           ? !!db.prepare('SELECT 1 FROM sync_state').get()
           : false;
-        const ids = workspace
-          .list<{ id: string; incognito?: boolean }>('conversation', undefined, Number.MAX_SAFE_INTEGER)
-          .filter((item) => !item.incognito)
-          .map((item) => item.id);
+        if (state.failChats > 0) {
+          state.failChats--;
+          throw Error('chat folder locked');
+        }
+        const ids = chatIds().filter((id) => !only || only.includes(id));
         for (const id of ids) workspace.deleteRecord('conversation', id);
         return { deleted: ids.length, left: 0 };
       },
@@ -182,7 +197,8 @@ test('signing out with “also clear” removes exactly this account’s data, o
   f.workspace.save('conversation', 'private', '', { id: 'private', title: 'Incognito', incognito: true });
   await f.sync();
   assert.equal(f.backups().length, 1);
-  // Nothing below needs the network.
+  // Only the check before clearing reads the cloud (it confirms the cloud holds this computer's data); clearing itself
+  // needs no network.
   const offline = async () => {
     throw new Error('OFFLINE');
   };
@@ -377,12 +393,366 @@ test('changes the cloud does not have yet are refused until the owner accepts lo
   };
   f.workspace.save('conversation', 'late', '', { id: 'late', title: 'Written offline' });
   await (f.service as unknown as { engine: SyncEngine }).engine.syncNow();
-  assert.deepEqual(f.service.clearPreview(), { unuploaded: 1, files: 1, imported: 1 });
+  // The chat written offline is also what the online check finds missing in the cloud.
+  assert.deepEqual(await f.service.clearPreview(), {
+    unuploaded: 1,
+    files: 1,
+    imported: 1,
+    cloud: { confirmed: false, reason: 'behind', missing: { chats: 1 } },
+  });
   await assert.rejects(f.service.signOut({ clearLocalData: true }), /UNUPLOADED_CHANGES/);
+  await assert.rejects(f.service.signOut({ clearLocalData: true, acceptUnuploaded: 1 }), /CLOUD_NOT_CONFIRMED/);
   assert.equal(f.service.view().auth.phase, 'signed-in');
   assert.ok(f.workspace.get('conversation', 'late'));
   assert.equal(f.keys.get('api-paid'), 'sk-synthetic-paid');
-  const view = await f.service.signOut({ clearLocalData: true, acceptUnuploaded: 1 });
+  const view = await f.service.signOut({ clearLocalData: true, acceptUnuploaded: 1, acceptUnconfirmed: true });
   assert.equal(view.cleared?.chats, 2);
   assert.equal(f.workspace.get('conversation', 'late'), undefined);
+});
+
+test('before clearing, the cloud is checked online to hold this computer’s data; when it cannot be, the owner chooses', async (t) => {
+  const f = fixture(t);
+  await f.signIn();
+  f.workspace.save('conversation', 'chat', '', { id: 'chat', title: 'Synthetic chat' });
+  await f.sync();
+  assert.deepEqual((await f.service.clearPreview()).cloud, { confirmed: true });
+  // Offline: the outbox is empty, but nothing shows the cloud has a copy.
+  f.remote.online = false;
+  assert.deepEqual((await f.service.clearPreview()).cloud, { confirmed: false, reason: 'offline' });
+  await assert.rejects(f.service.signOut({ clearLocalData: true }), /CLOUD_NOT_CONFIRMED/);
+  f.remote.online = true;
+  // The cloud is behind: a chat this computer synced is no longer there.
+  const record = f.remote.records.get(JSON.stringify(['conversation', 'chat']))!;
+  f.remote.records.delete(JSON.stringify(['conversation', 'chat']));
+  assert.deepEqual((await f.service.clearPreview()).cloud, {
+    confirmed: false,
+    reason: 'behind',
+    missing: { chats: 1 },
+  });
+  await assert.rejects(f.service.signOut({ clearLocalData: true }), /CLOUD_NOT_CONFIRMED/);
+  f.remote.records.set(JSON.stringify(['conversation', 'chat']), record);
+  // The keyed card is missing from the cloud; the keyless card that is there does not hide it.
+  const paid = f.remote.records.get(JSON.stringify(['api-provider', 'api-paid']))!;
+  f.remote.records.delete(JSON.stringify(['api-provider', 'api-paid']));
+  assert.deepEqual((await f.service.clearPreview()).cloud, {
+    confirmed: false,
+    reason: 'behind',
+    missing: { apiCards: 1 },
+  });
+  f.remote.records.set(JSON.stringify(['api-provider', 'api-paid']), paid);
+  assert.deepEqual((await f.service.clearPreview()).cloud, { confirmed: true });
+  // Nothing was deleted by the refusals, and this computer stays signed in.
+  assert.equal(f.service.view().auth.phase, 'signed-in');
+  assert.ok(f.workspace.get('conversation', 'chat'));
+  assert.equal(f.keys.get('api-paid'), 'sk-synthetic-paid');
+  // The cloud was deleted on another computer: a new generation, so this computer's data is not in it.
+  const generation = f.remote.generation;
+  await f.remote.deleteMyCloudData();
+  assert.notEqual(f.remote.generation, generation);
+  assert.deepEqual((await f.service.clearPreview()).cloud, { confirmed: false, reason: 'reset' });
+  await assert.rejects(f.service.signOut({ clearLocalData: true }), /CLOUD_NOT_CONFIRMED/);
+  // The owner chose to clear anyway.
+  const view = await f.service.signOut({ clearLocalData: true, acceptUnconfirmed: true });
+  assert.equal(view.auth.phase, 'signed-out');
+  assert.equal(view.cleared?.chats, 1);
+  assert.equal(f.workspace.get('conversation', 'chat'), undefined);
+});
+
+test('a clearing step that fails is tried again at each start, only on what it recorded, until it finishes', async (t) => {
+  const f = fixture(t);
+  await f.signIn();
+  f.workspace.save('conversation', 'chat', '', { id: 'chat', title: 'Synthetic chat' });
+  await f.sync();
+  f.state.failChats = 2;
+  let view = await f.service.signOut({ clearLocalData: true });
+  assert.deepEqual(view.cleared?.failed, ['chats']);
+  // Keys and nodes went; the chat stays for now, and Settings says so until it goes.
+  assert.equal(f.keys.has('api-paid'), false);
+  assert.deepEqual(f.nodes(), [personal.id]);
+  assert.ok(f.workspace.get('conversation', 'chat'));
+  assert.deepEqual(view.clearPending, {
+    attempts: 1,
+    failed: ['chats'],
+    left: { chats: 1, apiCards: 0, nodes: 0, backups: 0 },
+  });
+  // Made here after the sign-out: a new chat and a new key. A retry does not touch them.
+  f.workspace.save('conversation', 'later', '', { id: 'later', title: 'Started while signed out' });
+  f.cards.push(card('api-later', 'deepseek'));
+  f.keys.set('api-later', 'sk-synthetic-later');
+  // Next start: tried again, fails again.
+  await (await f.relaunch()).resumeClearing();
+  assert.equal(f.service.view().clearPending?.attempts, 2);
+  // A sign-in meanwhile does not sync: it waits for the clearing.
+  await f.session();
+  assert.equal(f.service.view().setup, 'clearing');
+  assert.equal(f.cloudChat('later'), undefined, 'nothing went to the cloud');
+  // The start after that: it finishes, and only what it recorded went.
+  await f.relaunch();
+  await f.service.resumeClearing();
+  view = f.service.view();
+  assert.equal(view.clearPending, undefined);
+  assert.equal(f.workspace.get('account-clear', 'pending'), undefined);
+  assert.equal(f.workspace.get('conversation', 'chat'), undefined);
+  assert.ok(f.workspace.get('conversation', 'later'));
+  assert.equal(f.keys.get('api-later'), 'sk-synthetic-later');
+  // The cloud copy of the cleared chat is untouched.
+  assert.equal(f.cloudChat('chat')?.deleted, false);
+});
+
+test('retries stop after the limit; the owner can try again or keep what is left, and a waiting sign-in then syncs', async (t) => {
+  const { maxClearAttempts } = await import('../src/server/account-service.ts');
+  const f = fixture(t);
+  await f.signIn();
+  f.workspace.save('conversation', 'chat', '', { id: 'chat', title: 'Synthetic chat' });
+  await f.sync();
+  f.state.failChats = 1000;
+  await f.service.signOut({ clearLocalData: true });
+  for (let start = 2; start <= maxClearAttempts + 2; start++) await (await f.relaunch()).resumeClearing();
+  const pending = f.service.view().clearPending!;
+  assert.equal(pending.attempts, maxClearAttempts);
+  assert.equal(pending.stopped, 'retries');
+  // The owner's "try again" runs one more attempt even after the limit.
+  f.state.failChats = 0;
+  await f.service.signOut();
+  await f.session();
+  assert.equal(f.service.view().setup, 'clearing');
+  await f.service.retryClearing();
+  assert.equal(f.service.view().clearPending, undefined);
+  assert.equal(f.workspace.get('conversation', 'chat'), undefined);
+  // The waiting sign-in goes on once the clearing has finished.
+  for (let i = 0; i < 50 && f.service.view().setup !== 'ready' && f.service.view().setup !== 'merge'; i++)
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  if (f.service.view().setup === 'merge') await f.service.merge(true, false);
+  assert.equal(f.service.view().setup, 'ready');
+});
+
+test('keeping what is left ends the clearing; the next sign-in asks before merging it', async (t) => {
+  const f = fixture(t);
+  await f.signIn();
+  f.workspace.save('conversation', 'chat', '', { id: 'chat', title: 'Synthetic chat' });
+  await f.sync();
+  f.state.failChats = 1000;
+  await f.service.signOut({ clearLocalData: true });
+  await f.session();
+  assert.equal(f.service.view().setup, 'clearing');
+  f.service.dismissClearing();
+  assert.equal(f.service.view().clearPending, undefined);
+  assert.equal(f.workspace.get('account-clear', 'pending'), undefined);
+  for (let i = 0; i < 50 && f.service.view().setup !== 'merge'; i++)
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  // The chat stayed; the sign-in now asks before anything of this computer's goes to the cloud.
+  assert.equal(f.service.view().setup, 'merge');
+  assert.ok(f.workspace.get('conversation', 'chat'));
+});
+
+/** One computer for the two-account tests: its own database, files and key store; the clouds are shared. */
+function computer(t: TestContext, clouds: Map<string, MemorySyncRemote>) {
+  const dir = mkdtempSync(join(tmpdir(), 'account-clear-order-'));
+  const db = new DatabaseSync(join(dir, 'studio.sqlite'));
+  const workspace = new WorkspaceStore(db, { recoverInterrupted: false });
+  const serversFile = join(dir, 'remote-servers.json');
+  const devicesFile = join(dir, 'devices.json');
+  writeFileSync(serversFile, JSON.stringify({ servers: [] }));
+  writeFileSync(devicesFile, JSON.stringify({ version: 1, devices: [] }));
+  const cards: ApiSyncRecord[] = [];
+  const keys = new Map<string, string>();
+  const api = new AccountSyncApi(
+    {
+      readSyncedApiCards: async (store) =>
+        cards.map((entry) => {
+          const key = store?.read(entry.id);
+          return { id: entry.id, value: { ...entry.value, ...(key ? { key } : {}) } };
+        }),
+      applySyncedApiCards: async (desired, _expected, store) => {
+        for (const entry of [...cards])
+          if (!desired.some((item) => item.id === entry.id)) {
+            cards.splice(cards.indexOf(entry), 1);
+            await store?.remove(entry.id);
+          }
+        for (const item of desired) {
+          const { key, ...value } = item.value as ApiSyncRecord['value'] & { key?: string };
+          const existing = cards.find((entry) => entry.id === item.id);
+          if (existing) existing.value = value;
+          else cards.push({ id: item.id, value });
+          if (typeof key === 'string') await store?.save(item.id, key);
+        }
+      },
+    },
+    {
+      read: (id) => keys.get(id),
+      save: async (id, key) => void keys.set(id, key),
+      remove: async (id) => void keys.delete(id),
+    },
+  );
+  const files = () => new AccountSyncFiles(new DeviceStore(devicesFile), serversFile, () => {}, api);
+  const chatIds = () =>
+    workspace
+      .list<{ id: string; incognito?: boolean }>('conversation', undefined, Number.MAX_SAFE_INTEGER)
+      .filter((item) => !item.incognito)
+      .map((item) => item.id);
+  const launch = (withFiles: boolean) =>
+    new AccountService({
+      workspace,
+      directory: dir,
+      secretsDirectory: join(dir, 'secrets'),
+      config,
+      desktop: true,
+      remote: (session) => clouds.get(session.userId)!,
+      ...(withFiles ? { files: files() } : {}),
+      chatIds,
+      clearChats: async (only) => {
+        const ids = chatIds().filter((id) => !only || only.includes(id));
+        for (const id of ids) workspace.deleteRecord('conversation', id);
+        return { deleted: ids.length, left: 0 };
+      },
+    });
+  const c = { service: launch(true) };
+  t.after(async () => {
+    await c.service.close();
+    db.close();
+    rmSync(dir, removeTreeOptions);
+  });
+  const session = (userId: string) =>
+    c.service.handleMainMessage({
+      type: 'account-session',
+      session: {
+        userId,
+        email: `${userId}@example.invalid`,
+        accessToken: 'synthetic-access',
+        expiresAt: Date.now() + 3600000,
+      },
+    });
+  const ready = async () => {
+    for (let i = 0; i < 100 && !['ready', 'merge'].includes(c.service.view().setup); i++)
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    if (c.service.view().setup === 'merge') await c.service.merge(true, true);
+    assert.equal(c.service.view().setup, 'ready');
+  };
+  const sync = async () => {
+    await (c.service as unknown as { engine: SyncEngine }).engine.syncNow();
+    assert.equal(c.service.view().sync, 'idle');
+  };
+  return {
+    get service() {
+      return c.service;
+    },
+    relaunch: async (withFiles: boolean) => {
+      await c.service.close();
+      c.service = launch(withFiles);
+      return c.service;
+    },
+    files,
+    session,
+    ready,
+    sync,
+    workspace,
+    cards,
+    keys,
+    nodes: () => (JSON.parse(readFileSync(devicesFile, 'utf8')).devices as { id: string }[]).map((d) => d.id),
+    addNode: (node: typeof enrolled) => writeFileSync(devicesFile, JSON.stringify({ version: 1, devices: [node] })),
+  };
+}
+
+for (const order of ['files first', 'sign-in first'] as const)
+  test(`a resumed clearing and the sync files set up at launch (${order}): the new account keeps its data, the old one's stays gone`, async (t) => {
+    const clouds = new Map([
+      ['alice', new MemorySyncRemote(undefined, 'alice')],
+      ['bob', new MemorySyncRemote(undefined, 'bob')],
+    ]);
+    // Bob's data, from another computer.
+    const other = computer(t, clouds);
+    await other.session('bob');
+    await other.ready();
+    other.workspace.save('conversation', 'chat-bob', '', { id: 'chat-bob', title: 'Bob' });
+    other.cards.push(card('api-bob', 'deepseek'));
+    other.keys.set('api-bob', 'sk-synthetic-bob');
+    await other.sync();
+    await other.sync();
+    // This computer synced Alice, then her clearing was cut short right after the account was forgotten.
+    const here = computer(t, clouds);
+    here.addNode(enrolled);
+    await here.session('alice');
+    await here.ready();
+    here.workspace.save('conversation', 'chat-alice', '', { id: 'chat-alice', title: 'Alice' });
+    here.cards.push(card('api-alice', 'deepseek'));
+    here.keys.set('api-alice', 'sk-synthetic-alice');
+    await here.sync();
+    await here.sync();
+    const targets = { chats: ['chat-alice'], ...(await here.files().accountTargets()) };
+    await here.service.signOut();
+    (here.service as unknown as { local: SyncStore }).local.forgetAccount('alice', targets);
+    // The next launch, where the API card and device files are set up after the service starts.
+    const service = await here.relaunch(false);
+    let signedIn: Promise<void>;
+    if (order === 'files first') {
+      service.setSyncFiles(here.files());
+      void service.resumeClearing();
+      signedIn = here.session('bob');
+    } else {
+      // Bob's stored sign-in arrives before the files: the clearing waits for them, and the sign-in for the clearing.
+      signedIn = here.session('bob');
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      assert.equal(here.keys.get('api-alice'), 'sk-synthetic-alice', 'nothing removed without the files');
+      service.setSyncFiles(here.files());
+    }
+    await signedIn;
+    await here.ready();
+    await here.sync();
+    await here.sync();
+    // Alice's items are gone from this computer and did not go to Bob's cloud.
+    assert.equal(here.workspace.get('conversation', 'chat-alice'), undefined);
+    assert.equal(here.keys.has('api-alice'), false);
+    assert.deepEqual(here.nodes(), []);
+    const bob = clouds.get('bob')!;
+    assert.equal(bob.records.get(JSON.stringify(['conversation', 'chat-alice'])), undefined);
+    assert.equal(bob.records.get(JSON.stringify(['api-provider', 'api-alice'])), undefined);
+    assert.equal(bob.records.get(JSON.stringify(['server-node', enrolled.id])), undefined);
+    // Bob's data came down and stayed: the clearing finished before his sync began.
+    assert.ok(here.workspace.get('conversation', 'chat-bob'));
+    assert.equal(here.keys.get('api-bob'), 'sk-synthetic-bob');
+    // Alice's cloud copy is untouched.
+    assert.equal(clouds.get('alice')!.records.get(JSON.stringify(['conversation', 'chat-alice']))?.deleted, false);
+    assert.equal(here.service.view().clearPending, undefined);
+  });
+
+test('a clearing found next to an account that already synced here deletes nothing more and does not hold its sync', async (t) => {
+  const f = fixture(t);
+  await f.signIn();
+  f.workspace.save('conversation', 'chat', '', { id: 'chat', title: 'Synthetic chat' });
+  await f.sync();
+  // A record of an unfinished clearing next to a sync baseline (as an older version could leave it).
+  const local = (f.service as unknown as { local: SyncStore }).local;
+  local.updateClearing({
+    account: 'old',
+    backups: [],
+    startedAt: '2026-01-01T00:00:00.000Z',
+    targets: { chats: ['chat'], apiCards: ['api-paid'], nodes: [] },
+  });
+  await f.service.signOut();
+  await (await f.relaunch()).resumeClearing();
+  assert.ok(f.workspace.get('conversation', 'chat'));
+  assert.equal(f.keys.get('api-paid'), 'sk-synthetic-paid');
+  assert.equal(f.service.view().clearPending?.stopped, 'signed-in');
+  await assert.rejects(f.service.retryClearing(), /CLEAR_SUPERSEDED/);
+  await f.session();
+  if (f.service.view().setup === 'merge') await f.service.merge(true, false);
+  assert.equal(f.service.view().setup, 'ready');
+  f.service.dismissClearing();
+  assert.equal(f.service.view().clearPending, undefined);
+});
+
+test('trying a clearing again waits until no task runs', async (t) => {
+  const f = fixture(t);
+  await f.signIn();
+  f.workspace.save('conversation', 'chat', '', { id: 'chat', title: 'Synthetic chat' });
+  await f.sync();
+  f.state.failChats = 1;
+  await f.service.signOut({ clearLocalData: true });
+  f.state.busy = true;
+  await assert.rejects(f.service.retryClearing(), /TASKS_RUNNING/);
+  assert.ok(f.workspace.get('conversation', 'chat'));
+  f.state.busy = false;
+  await f.service.retryClearing();
+  assert.equal(f.workspace.get('conversation', 'chat'), undefined);
+  assert.equal(f.service.view().clearPending, undefined);
 });

@@ -268,7 +268,8 @@ const account = new AccountService({
     workspace.assertAppIdle();
     if (controller.active.size) throw Error('TASKS_RUNNING');
   },
-  clearChats: () => workspace.clearAccountChats(),
+  clearChats: (ids) => workspace.clearAccountChats(ids),
+  chatIds: () => workspace.accountChatIds(),
   pruneAccessFiles: () => devices?.pruneAccessFiles() ?? Promise.resolve(),
 });
 controller.accountView = () => account.view();
