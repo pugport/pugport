@@ -891,6 +891,8 @@ export type ExecuteContext = {
   commandDenied?: () => boolean;
   approvalMode?: 'auto' | 'ask';
   target: RuntimeTarget;
+  /** The CLI version this card's last discovery reported; an adapter picks version-specific arguments with it. */
+  runtimeVersion?: string;
   input: RunInput;
   route: RouteDecision;
   nativeSessionId?: string;

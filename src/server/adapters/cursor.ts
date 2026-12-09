@@ -40,6 +40,7 @@ import {
 import { auditNativeProcess, auditUnmappedSessionUpdate } from './execution-audit.ts';
 import { hostBridgeToolNames } from './host-bridge.ts';
 import { discoverNativeInHelper } from '../native-discovery-client.ts';
+import { grokUnified } from '../../shared/grok-build.ts';
 
 type Row = Record<string, unknown>;
 const object = (value: unknown): Row =>
@@ -411,6 +412,8 @@ class CursorRpc {
   }
 }
 
+export const cursorIsGrokBuild =
+  '这个 cursor-agent 已是 Grok Build 2.x，与 Grok CLI 是同一个程序和账号。请用 Grok 执行器，Cursor 执行器不再单独计算它的额度。';
 async function status(target: RuntimeTarget, deps: Dependencies): Promise<Row> {
   const result = await deps.capture(target, ['status', '--format', 'json'], {
     env: memberEnvironment(target),
@@ -511,6 +514,15 @@ async function discoverMetadata(
       if (/^[a-zA-Z0-9._-]{1,100}$/.test(version)) snapshot.version = version;
       snapshot.subscription = subscriptionPlan(info.subscriptionTier, 'Cursor CLI about.subscriptionTier');
       aboutEmail = text(info.userEmail).trim().toLowerCase();
+    }
+    // Grok Build 2.x installs itself as cursor-agent too (about.cliVersion 2.0.15): the Grok executor's program and
+    // account. This card stays out of routing and usage, so one allowance is not counted twice.
+    if (grokUnified(snapshot.version)) {
+      snapshot.status = 'error';
+      snapshot.note = cursorIsGrokBuild;
+      snapshot.accountFingerprint = undefined;
+      snapshot.subscription = undefined;
+      return { snapshot, usageIdentity };
     }
     rpc = new CursorRpc(
       await deps.spawn(target, ['--model', 'auto', '--mode', 'ask', 'acp'], { env }),
