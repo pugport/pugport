@@ -39,7 +39,7 @@ export function mediaModelKind(id: string, metadata?: unknown): MediaModelInfo['
   const name = id.slice(id.lastIndexOf('/') + 1);
   if (/^(?:sora|veo)(?:-|$)|grok-imagine-video|(?:^|-)video(?:-|$)/i.test(name)) return 'video';
   if (
-    /^(?:gpt-image-|chatgpt-image|dall-e-|imagen-)|grok-imagine-image|grok-\d+(?:\.\d+)?-image|-image(?:-preview|-generation)?(?:-\d+)?$/i.test(
+    /^(?:gpt-image-|chatgpt-image|dall-e-|imagen-)|grok-imagine-image|grok-\d+(?:\.\d+)?-image|-image(?:-preview|-generation)?(?:-\d+)?$|(?:^|-)nano-banana(?:-|$)/i.test(
       name,
     )
   )
