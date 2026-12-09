@@ -3,7 +3,14 @@ import { lstatSync, realpathSync } from 'node:fs';
 import { lstat, mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import type { ZodError } from 'zod';
-import { MOD_PACKAGE_MAX_BYTES, modManifestSchema, type ModManifest } from '../shared/mods-manifest.ts';
+import {
+  MOD_CSS_MAX_BYTES,
+  MOD_HTML_MAX_BYTES,
+  MOD_JS_MAX_BYTES,
+  MOD_PACKAGE_MAX_BYTES,
+  modManifestSchema,
+  type ModManifest,
+} from '../shared/mods-manifest.ts';
 import { trustedDirectory } from './platform/trusted-path.ts';
 
 /**
@@ -15,13 +22,36 @@ export function formatIssues(error: ZodError): string[] {
   return error.issues.map((issue) => `${issue.path.map(String).join('.') || 'manifest'}: ${issue.message}`);
 }
 
-export function modWarnings(manifest: ModManifest): string[] {
+const MOD_WARN_THRESHOLD = 0.85;
+const MOD_ENTRY_LIMITS = { html: MOD_HTML_MAX_BYTES, css: MOD_CSS_MAX_BYTES, js: MOD_JS_MAX_BYTES } as const;
+
+export function modWarnings(manifest: ModManifest, packageBytes?: number): string[] {
   if (manifest.schemaVersion !== 2) return [];
-  return Object.entries(manifest.ui?.entries ?? {}).flatMap(([key, entry]) =>
-    /\son[a-z]+\s*=/i.test(entry.html)
-      ? [`warn: ui.entries.${key}.html: inline event handler — not executed in the Mod frame`]
-      : [],
+  const warnings: string[] = [];
+  const referenced = new Set(
+    Object.values(manifest.contributions ?? {}).flatMap((item) => (item?.kind === 'web' ? [item.entry] : [])),
   );
+  for (const [key, entry] of Object.entries(manifest.ui?.entries ?? {})) {
+    if (/\son[a-z]+\s*=/i.test(entry.html))
+      warnings.push(`warn: ui.entries.${key}.html: inline event handler — not executed in the Mod frame`);
+    if (!referenced.has(key)) warnings.push(`warn: ui.entries.${key}: entry is not referenced by any contribution`);
+    for (const kind of ['html', 'css', 'js'] as const) {
+      const text = entry[kind];
+      if (text === undefined) continue;
+      const used = Buffer.byteLength(text);
+      const limit = MOD_ENTRY_LIMITS[kind];
+      if (used >= Math.ceil(limit * MOD_WARN_THRESHOLD))
+        warnings.push(
+          `warn: ui.entries.${key}.${kind}: ${used} of ${limit} bytes (${Math.round((used / limit) * 100)}% of limit)`,
+        );
+    }
+  }
+  const total = packageBytes ?? Buffer.byteLength(`${JSON.stringify(manifest, null, 2)}\n`);
+  if (total >= Math.ceil(MOD_PACKAGE_MAX_BYTES * MOD_WARN_THRESHOLD))
+    warnings.push(
+      `warn: package: ${total} of ${MOD_PACKAGE_MAX_BYTES} bytes (${Math.round((total / MOD_PACKAGE_MAX_BYTES) * 100)}% of 1 MiB limit)`,
+    );
+  return warnings;
 }
 
 /** The package is invalid; `issues` carry field paths such as `state.keys: …`. */
@@ -120,7 +150,7 @@ export async function packModDirectory(dir: string, options: { dev?: boolean } =
     bytes,
     sha256: createHash('sha256').update(content).digest('hex'),
     manifest: parsed.data,
-    warnings: modWarnings(parsed.data),
+    warnings: modWarnings(parsed.data, bytes),
     /** The author's manifest.json as read, for writing a dev version bump back. */
     source: manifest,
     sourcePath,

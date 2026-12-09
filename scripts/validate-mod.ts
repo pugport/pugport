@@ -37,7 +37,7 @@ export async function validateModFile(path: string): Promise<ModValidation> {
     else {
       result.ok = true;
       result.manifest = parsed.data;
-      result.warnings = modWarnings(parsed.data);
+      result.warnings = modWarnings(parsed.data, result.bytes);
     }
   } catch (error) {
     result.issues.push(error instanceof Error ? error.message : String(error));

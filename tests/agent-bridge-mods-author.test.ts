@@ -75,6 +75,7 @@ test('mod_load packs, installs and binds the reading-notes Mod; the Store sees a
   assert.equal(value.id, 'example.reading-notes');
   assert.equal(value.version, '3.0.0');
   assert.equal(value.sha256, expected.sha256);
+  assert.equal(value.packageBytes, expected.bytes);
   assert.deepEqual(value.permissions, ['chat:read', 'composer:draft']);
   const conversation = chat.f.workspace.store.get<Conversation>('conversation', chat.conversation.id)!;
   assert.deepEqual(
@@ -113,6 +114,12 @@ test('an undeclared state key returns its field path and installs nothing', asyn
   assert.equal(chat.f.workspace.store.get<ModeInstallation>('mode-installation', 'example.reading-notes'), undefined);
   assert.equal(chat.f.workspace.modes.catalog().catalog.length, 0);
   assert.equal(chat.f.workspace.modWorkspaces.get(chat.record!.id)!.lastLoad?.ok, false);
+  // A validation failure does not start the 10-second cooldown: fixing the manifest loads right away.
+  chat.write();
+  const fixed = await chat.call('mod_load');
+  assert.equal(fixed.error, false, fixed.text);
+  assert.equal(fixed.json().loaded, true);
+  assert.match((await chat.call('mod_load')).text, /at most once every 10 seconds/);
 });
 
 test('mod_load refuses an installed id owned by another Mod without inheriting grants or upgrading chats', async (t) => {

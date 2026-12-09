@@ -42,6 +42,7 @@ export type ModLoadResult = {
   version?: string;
   sha256?: string;
   bytes?: number;
+  packageBytes?: number;
   warnings: string[];
   issues?: string[];
   permissions?: ModPermission[];
@@ -208,7 +209,6 @@ export class ModWorkspaces {
       throw new Error(
         `mod_load runs at most once every 10 seconds; try again in ${Math.ceil((loadInterval - (now - last)) / 1000)} s.`,
       );
-    this.lastLoad.set(record.id, now);
     const notes: string[] = [];
     const fail = (issues: string[]): ModLoadResult => {
       this.recordLoad(record.id, { ok: false, issues });
@@ -240,6 +240,8 @@ export class ModWorkspaces {
           : error.message,
       ]);
     }
+    // Only a valid import starts the cooldown; fixing a manifest typo retries right away.
+    this.lastLoad.set(record.id, now);
     if (options.bump === 'patch') await saveDevVersion(packed);
     const permissions = normalizeModManifest(manifest).permissions ?? [];
     let needsApproval: ModPermission[] | undefined;
@@ -292,6 +294,7 @@ export class ModWorkspaces {
       version: manifest.version,
       sha256: packed.sha256,
       bytes: packed.bytes,
+      packageBytes: packed.bytes,
       warnings: packed.warnings,
       permissions,
       ...(needsApproval ? { needsApproval } : {}),

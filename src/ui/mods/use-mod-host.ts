@@ -73,6 +73,26 @@ const bridgeError = (error: unknown) =>
     ? error
     : new ModBridgeError(publicCodes[error instanceof Error ? error.message : ''] ?? 'E_UNAVAILABLE');
 
+function browserOneShotSpeaker(): ModHostContext['speak'] {
+  if (typeof speechSynthesis === 'undefined' || typeof SpeechSynthesisUtterance === 'undefined') return undefined;
+  return {
+    speak(text, language, rate) {
+      const utterance = new SpeechSynthesisUtterance(text);
+      utterance.lang = language;
+      utterance.rate = rate;
+      const wanted = language.toLowerCase();
+      const prefix = wanted.split('-')[0]!;
+      const voices = speechSynthesis.getVoices();
+      const voice =
+        voices.find((item) => item.lang.toLowerCase() === wanted) ??
+        voices.find((item) => item.lang.toLowerCase().startsWith(prefix));
+      if (voice) utterance.voice = voice;
+      speechSynthesis.speak(utterance);
+    },
+    cancel: () => speechSynthesis.cancel(),
+  };
+}
+
 /** Only this adapter sees host models. The bridge receives an explicit, bounded projection. */
 export function useModHost(input: Input): ModHostContext | undefined {
   const latest = useRef(input);
@@ -169,6 +189,7 @@ export function useModHost(input: Input): ModHostContext | undefined {
         if (isCurrent()) latest.current.toggleChat?.();
       },
       notify: (title, message) => latest.current.notify(title, message),
+      speak: browserOneShotSpeaker(),
       granted: () => (isCurrent() ? (latest.current.view?.granted ?? []) : []),
       runModel: async (run) => {
         if (!isCurrent() || !latest.current.runModel) throw new ModBridgeError('E_UNAVAILABLE');

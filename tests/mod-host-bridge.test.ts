@@ -808,3 +808,81 @@ test('reminders require declaration without approval, validate input, and keep n
   assert.equal((await f.port.request('reminder.get')).error.code, 'E_UNAVAILABLE');
   f.bridge.detach();
 });
+
+test('ui.speak works without permissions, enforces bounds and rate limits, and cancels on hide, detach or voice', async () => {
+  const f = fixture([]);
+  const events: string[] = [];
+  let voiceStarts = 0;
+  f.context.speak = {
+    speak: (text, language, rate) => events.push(`speak:${language}:${rate}:${text}`),
+    cancel: () => events.push('cancel'),
+  };
+  f.context.voice = {
+    status: async () => ({ provider: 'local', available: true, gptLive: { available: false } }),
+    start: async (_options, emit) => {
+      voiceStarts++;
+      let stopped = false;
+      return {
+        id: 'voice-1',
+        provider: () => 'local' as const,
+        speak: () => undefined,
+        interrupt: () => undefined,
+        instruct: () => undefined,
+        stop: (reason) => {
+          if (stopped) return;
+          stopped = true;
+          emit({ sessionId: 'voice-1', seq: 1, kind: 'state', state: 'stopped', provider: 'local', reason });
+        },
+      };
+    },
+  };
+  // Works with zero declared permissions and cancels prior speech before starting the next.
+  assert.deepEqual(
+    (await f.port.request('ui.speak', { text: 'comfortable', language: 'en-US', rate: 0.75 })).result,
+    {},
+  );
+  assert.deepEqual((await f.port.request('ui.speak', { text: 'schedule' })).result, {});
+  assert.deepEqual(events, ['cancel', 'speak:en-US:0.75:comfortable', 'cancel', 'speak:en-US:1:schedule']);
+  assert.equal(voiceStarts, 0, 'ui.speak never starts a voice session');
+
+  // Input validation: empty, over 300 chars, out-of-range rate.
+  assert.equal((await f.port.request('ui.speak', { text: '   ' })).error.code, 'E_INVALID');
+  assert.equal((await f.port.request('ui.speak', { text: 'a'.repeat(301) })).error.code, 'E_INVALID');
+  assert.equal((await f.port.request('ui.speak', { text: 'hello', rate: 0.4 })).error.code, 'E_INVALID');
+  assert.equal((await f.port.request('ui.speak', { text: 'hello', rate: 1.3 })).error.code, 'E_INVALID');
+
+  // Hiding cancels playback and refuses new calls until visible again.
+  events.length = 0;
+  f.bridge.emit('visibility', { visible: false });
+  assert.deepEqual(events, ['cancel']);
+  assert.equal((await f.port.request('ui.speak', { text: 'hidden' })).error.code, 'E_UNAVAILABLE');
+  f.bridge.emit('visibility', { visible: true });
+
+  // Rate limit: 10 per 10 seconds per Mod ID (2 already used above -> 8 more succeed, 11th hits E_LIMIT).
+  for (let i = 0; i < 8; i++) {
+    assert.deepEqual((await f.port.request('ui.speak', { text: `word ${i}` })).result, {});
+  }
+  assert.equal((await f.port.request('ui.speak', { text: 'too many' })).error.code, 'E_LIMIT');
+
+  // Detaching cancels active playback.
+  events.length = 0;
+  f.bridge.detach();
+  assert.deepEqual(events, ['cancel']);
+
+  // Active voice session rejects ui.speak and cancels any prior one-shot playback.
+  const fv = fixture(['voice:session']);
+  fv.context.granted = () => ['voice:session'];
+  const vEvents: string[] = [];
+  fv.context.speak = {
+    speak: (text) => vEvents.push(`speak:${text}`),
+    cancel: () => vEvents.push('cancel'),
+  };
+  fv.context.voice = f.context.voice;
+  assert.deepEqual((await fv.port.request('ui.speak', { text: 'before voice' })).result, {});
+  vEvents.length = 0;
+  assert.equal((await fv.port.request('voice.start', { provider: 'local' })).result.sessionId, 'voice-1');
+  assert.deepEqual(vEvents, ['cancel'], 'starting a voice session cancels one-shot playback');
+  assert.equal((await fv.port.request('ui.speak', { text: 'during voice' })).error.code, 'E_UNAVAILABLE');
+  await fv.port.request('voice.stop', { sessionId: 'voice-1' });
+  fv.bridge.detach();
+});

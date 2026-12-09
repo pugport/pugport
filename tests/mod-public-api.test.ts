@@ -113,6 +113,7 @@ test('public author types match bridge payloads and shim calls, events and error
   await api.ui.chat({ open: true });
   await api.ui.setDirty(true);
   await api.ui.notify('Saved');
+  await api.ui.speak({ text: 'comfortable', language: 'en-US', rate: 0.8 });
   await api.model.run({ prompt: 'Correct this sentence.', saveTo: 'feedback', format: 'json' });
   await api.model.cancel({ runId: 'run' });
   await api.model.run({ prompt: 'Detailed correction', tier: 'strong' });
@@ -147,6 +148,7 @@ test('public author types match bridge payloads and shim calls, events and error
       ['ui.chat', { open: true }],
       ['ui.setDirty', { dirty: true }],
       ['ui.notify', { message: 'Saved' }],
+      ['ui.speak', { text: 'comfortable', language: 'en-US', rate: 0.8 }],
       ['model.run', { prompt: 'Correct this sentence.', saveTo: 'feedback', format: 'json' }],
       ['model.cancel', { runId: 'run' }],
       ['model.run', { prompt: 'Detailed correction', tier: 'strong' }],

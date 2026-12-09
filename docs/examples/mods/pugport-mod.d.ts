@@ -147,6 +147,8 @@ declare global {
       chat(input: { open: boolean }): Promise<Record<string, never>>;
       setDirty(dirty: boolean): Promise<Record<string, never>>;
       notify(message: string): Promise<Record<string, never>>;
+      /** One-shot local pronunciation playback while visible; no microphone or permission needed. */
+      speak(input: { text: string; language?: string; rate?: number }): Promise<Record<string, never>>;
     };
     model: {
       run(input: {

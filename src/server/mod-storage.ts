@@ -10,6 +10,11 @@ import {
   type ModStorageItem,
 } from '../shared/mod-data.ts';
 
+/** Page byte budget (JSON-escaped UTF-8) kept below the 600 KiB bridge reply ceiling. */
+export const MOD_STORAGE_LIST_MAX_BYTES = 512 * 1024;
+const MOD_STORAGE_LIST_ITEM_OVERHEAD = 64;
+const MOD_STORAGE_LIST_ENVELOPE_BYTES = 32;
+
 export class ModStorageError extends Error {
   readonly status: number;
   constructor(readonly code: 'E_INVALID' | 'E_LIMIT') {
@@ -74,10 +79,23 @@ export class ModStorage {
         ORDER BY key LIMIT ?`,
       )
       .all(modId, input.collection, after, prefix, `${prefix}\u{10FFFF}`, limit + 1) as Row[];
-    const page = rows.slice(0, limit);
+    // Cap each page by JSON-escaped UTF-8 bytes so large quote-heavy values stay under the 600 KiB bridge limit.
+    const page: Row[] = [];
+    let pageBytes = MOD_STORAGE_LIST_ENVELOPE_BYTES;
+    for (const row of rows) {
+      if (page.length >= limit) break;
+      const itemBytes =
+        Buffer.byteLength(JSON.stringify(row.key)) +
+        Buffer.byteLength(JSON.stringify(row.value)) +
+        Buffer.byteLength(JSON.stringify(row.updated_at)) +
+        MOD_STORAGE_LIST_ITEM_OVERHEAD;
+      if (page.length > 0 && pageBytes + itemBytes > MOD_STORAGE_LIST_MAX_BYTES) break;
+      page.push(row);
+      pageBytes += itemBytes;
+    }
     return {
       items: page.map((row) => ({ key: row.key, value: row.value, updatedAt: row.updated_at })),
-      ...(rows.length > limit ? { cursor: encodeCursor(input.collection, page.at(-1)!.key) } : {}),
+      ...(rows.length > page.length && page.length ? { cursor: encodeCursor(input.collection, page.at(-1)!.key) } : {}),
     };
   }
 
