@@ -103,7 +103,7 @@ Known gap: built-in tools declare an `inputSchema` with `additionalProperties: f
 | --- | --- | --- |
 | Claude Code | [`adapters/claude.ts`](../src/server/adapters/claude.ts) `createClaudeAdapter()` | `claude -p` with `stream-json`; approval mode maps to `--permission-mode`; untrusted content runs with no tools |
 | Codex CLI | [`adapters/codex.ts`](../src/server/adapters/codex.ts) `createCodexAdapter()` | `codex app-server` with PugPort's bridge as an MCP server; shell off when commands are prohibited |
-| Grok CLI | [`adapters/grok.ts`](../src/server/adapters/grok.ts), [`adapters/grok-acp.ts`](../src/server/adapters/grok-acp.ts) | ACP session for steering, images and fact checks; tool deny list. Grok Build 2.x runs headless only, with its own tool names ([Grok Build 2.x](GROK-BUILD-2.md)) |
+| Grok CLI | [`adapters/grok.ts`](../src/server/adapters/grok.ts), [`adapters/grok-acp.ts`](../src/server/adapters/grok-acp.ts) | ACP session for steering, images and fact checks; tool deny list. On Grok Build 2.x a read-only ACP session must open in ask mode, and a task with no tools or no commands runs headless ([Grok Build 2.x](GROK-BUILD-2.md)) |
 | Cursor CLI | [`adapters/cursor.ts`](../src/server/adapters/cursor.ts) `createCursorAdapter()` | ACP; read-only runs use Cursor's ask mode |
 | API models | [`adapters/pi.ts`](../src/server/adapters/pi.ts) `createPiAdapter()` | Pi in RPC mode with isolated keys and a permission extension |
 | All of them | [`adapters/process.ts`](../src/server/adapters/process.ts) `spawnTarget()`, [`adapters/execution-audit.ts`](../src/server/adapters/execution-audit.ts) | The single place processes start; redacted audit of requested and observed permission settings |

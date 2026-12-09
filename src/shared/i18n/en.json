@@ -10817,6 +10817,7 @@
   "选择 gcloud 配置目录": "Choose the gcloud config folder",
   "选择其他位置…": "Choose another location…",
   "选择文件夹…": "Choose folder…",
+  "Grok Build 2.x 的 ACP 会话不保留 PugPort 的工具限制，不能用工具或不能执行命令的任务只用无界面执行。": "Grok Build 2.x ACP sessions don't keep PugPort's tool limits, so a task that may use no tools or run no commands runs headless only.",
   "{0} 运行库下载失败。": "The {0} runtime did not download.",
   "{0} 运行库已就绪。": "The {0} runtime is ready.",
   "{0} 运行库无法保存到 {1}（{2}）。": "The {0} runtime cannot be saved to {1} ({2}).",
@@ -10878,8 +10879,6 @@
   "{0} 运行库无法加载（{1}）。重新下载一次后仍然如此，不会再自动下载；可在设置 › 组件里重试。": "The {0} runtime will not load ({1}). It still failed after one fresh download, so it will not download again on its own; retry from Settings › Components.",
   "运行库无法加载（": "runtime will not load (",
   "）。重新下载一次后仍然如此，不会再自动下载；可在设置 › 组件里重试。": "). It still failed after one fresh download, so it will not download again on its own; retry from Settings › Components.",
-  "Grok Build 2.x 只用无界面执行，暂不支持插话、图片输入、PugPort 工具和 Grok 事实核查。": "Grok Build 2.x runs headless only. Steering, image input, PugPort tools and Grok fact checks aren't available yet.",
-  "Grok Build 2.x 的 ACP 会话不保留 PugPort 的工具限制，PugPort 只用它的无界面执行。": "Grok Build 2.x ACP sessions don't keep PugPort's tool limits, so PugPort runs it headless only.",
   "Grok 未返回此账号的用量比例，剩余额度未知。": "Grok didn't report a usage percentage for this account, so the remaining allowance is unknown.",
   "这个 cursor-agent 已是 Grok Build 2.x，与 Grok CLI 是同一个程序和账号。请用 Grok 执行器，Cursor 执行器不再单独计算它的额度。": "This cursor-agent is now Grok Build 2.x, the same program and account as the Grok CLI. Use the Grok executor; the Cursor executor no longer counts its allowance separately.",
   "这个本地文件不在 PugPort 的附件文件夹或这次的项目文件夹里，没有打开。": "This local file is not in PugPort's attachments folder or this run's project folder, so it was not opened."
