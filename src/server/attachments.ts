@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdirSync, realpathSync, statSync, unlinkSync, openSync, readSync, closeSync } from 'node:fs';
-import { open, rename, unlink } from 'node:fs/promises';
+import { open, readFile, rename, unlink } from 'node:fs/promises';
 import type { Readable } from 'node:stream';
 import { attachmentDimensions } from './attachment-image.ts';
 import { attachmentLimits } from '../shared/attachments.ts';
@@ -8,6 +8,7 @@ export { attachmentLimits } from '../shared/attachments.ts';
 import { extname, join, relative, isAbsolute, sep } from 'node:path';
 import type { Attachment, Conversation, Project, RunAttachment } from '../shared/types.ts';
 import type { WorkspaceStore } from './workspace-store.ts';
+import { heifPhoto, heifToJpeg, type JpegConverter } from './platform/heif.ts';
 
 type SavedFile = { fileName: string; sha256: string; size: number; mimeType: string; width?: number; height?: number };
 type SavedAttachment = Attachment & SavedFile & { conversationId: string; fitted?: SavedFile };
@@ -40,6 +41,8 @@ export class Attachments {
   constructor(
     readonly dataDir: string,
     readonly store: WorkspaceStore,
+    /** macOS: HEIC and HEIF photos become JPEG pictures on this computer; elsewhere they stay files. */
+    private readonly toJpeg: JpegConverter | undefined = heifToJpeg(),
   ) {
     this.directory = join(dataDir, 'attachments');
   }
@@ -97,9 +100,12 @@ export class Attachments {
     const root = this.root(),
       id = randomUUID(),
       suffix = extname(input.name).toLowerCase();
-    const fileName = id + (/^\.[a-z0-9]{1,12}$/.test(suffix) ? suffix : '.bin');
-    const temporary = join(root, id + '.tmp'),
-      destination = join(root, fileName);
+    let fileName = id + (/^\.[a-z0-9]{1,12}$/.test(suffix) ? suffix : '.bin');
+    let destination = join(root, fileName);
+    const temporary = join(root, id + '.tmp');
+    let name = input.name,
+      digest: string | undefined,
+      fitted: SavedFile | undefined;
     const file = await open(temporary, 'wx', 0o600);
     const hash = createHash('sha256');
     let size = 0,
@@ -126,6 +132,31 @@ export class Attachments {
         await file.close();
       }
       if (!size) throw new AttachmentUploadError('附件为空，请重新复制或改用拖入。');
+      // An iPhone or AirDrop photo: on macOS it becomes a JPEG here, so an executor that reads pictures can see it.
+      if (!original && this.toJpeg && heifPhoto(header)) {
+        const jpeg = join(root, `${id}.jpg`);
+        try {
+          await this.toJpeg(temporary, jpeg);
+          const bytes = await readFile(jpeg);
+          if (!bytes.length || bytes.length > attachmentLimits.fileBytes || !imageType(bytes.subarray(0, 32)))
+            throw new Error('not a usable JPEG');
+          await rename(jpeg, temporary);
+          size = bytes.length;
+          header = bytes.subarray(0, 32);
+          digest = createHash('sha256').update(bytes).digest('hex');
+          fileName = `${id}.jpg`;
+          destination = join(root, fileName);
+          name = `${input.name.replace(/\.(?:heic|heif|hif)$/i, '')}.jpg`;
+          this.store.save('attachment-upload', id, conversationId, {
+            fileName: id + '.tmp',
+            destinationFileName: fileName,
+            conversationId,
+          });
+        } catch {
+          // sips could not read it: the photo stays a file, as on other systems.
+          await unlink(jpeg).catch(() => undefined);
+        }
+      }
       const mimeType = imageType(header);
       if ((['image/png', 'image/jpeg', 'image/webp', 'image/gif'].includes(input.mimeType) || original) && !mimeType)
         throw new AttachmentUploadError('附件不是有效的图片，请使用 PNG、JPEG、WebP 或 GIF。');
@@ -149,18 +180,32 @@ export class Attachments {
       // Closing an incognito conversation during an upload must not resurrect its files.
       const saved: SavedFile = {
         fileName,
-        sha256: hash.digest('hex'),
+        sha256: digest ?? hash.digest('hex'),
         size,
         mimeType: mimeType || 'application/octet-stream',
         ...dimensions,
       };
       await rename(temporary, destination);
+      // The desktop window makes a smaller copy of a large picture itself, but it cannot read HEIC: make it here.
+      if (
+        digest &&
+        (size > attachmentLimits.fittedBytes ||
+          Math.max(dimensions.width ?? 0, dimensions.height ?? 0) > attachmentLimits.fittedLongEdge)
+      )
+        fitted = await this.fittedJpeg(root, destination);
       this.validate(conversationId, input.name);
       const latest = input.originalId ? this.getRow(conversationId, input.originalId) : undefined;
       if (latest?.fitted) return publicValue(latest);
       const row: SavedAttachment = latest
         ? { ...latest, fitted: saved }
-        : { ...saved, id, name: input.name, kind: mimeType ? 'image' : 'file', conversationId };
+        : {
+            ...saved,
+            id,
+            name,
+            kind: mimeType ? 'image' : 'file',
+            conversationId,
+            ...(fitted ? { fitted } : {}),
+          };
       if (latest) {
         // Forks reference the same immutable original and must share its one companion, too.
         this.store.db
@@ -175,12 +220,37 @@ export class Attachments {
       await unlink(temporary).catch((error: NodeJS.ErrnoException) => {
         if (error.code !== 'ENOENT') throw error;
       });
-      if (!committed)
+      if (!committed) {
         await unlink(destination).catch((error: NodeJS.ErrnoException) => {
           if (error.code !== 'ENOENT') throw error;
         });
+        if (fitted) await unlink(join(root, fitted.fileName)).catch(() => undefined);
+      }
       if (this.store.db.isOpen)
         this.store.db.prepare("DELETE FROM workspace_records WHERE kind='attachment-upload' AND id=?").run(id);
+    }
+  }
+  /** A JPEG of at most the fitted long edge beside a converted photo; none when sips cannot make one small enough. */
+  private async fittedJpeg(root: string, source: string): Promise<SavedFile | undefined> {
+    const fileName = `${randomUUID()}.jpg`,
+      path = join(root, fileName);
+    try {
+      await this.toJpeg!(source, path, attachmentLimits.fittedLongEdge);
+      const bytes = await readFile(path);
+      if (!imageType(bytes.subarray(0, 32)) || bytes.length > attachmentLimits.fittedBytes)
+        throw new Error('too large');
+      const { width, height } = await attachmentDimensions(path, 'image/jpeg');
+      return {
+        fileName,
+        sha256: createHash('sha256').update(bytes).digest('hex'),
+        size: bytes.length,
+        mimeType: 'image/jpeg',
+        width,
+        height,
+      };
+    } catch {
+      await unlink(path).catch(() => undefined);
+      return undefined;
     }
   }
   private getRow(conversationId: string, id: string): SavedAttachment {

@@ -1,3 +1,4 @@
+import { withoutLocalTurns } from './local-turn.ts';
 import type { Conversation, ConversationMessage, MessageInput, Workflow } from '../shared/types.ts';
 import { webSearchCommand, type WebSearchResponse } from '../shared/web-search.ts';
 import { explicitSearchQuery } from '../shared/search-intent.ts';
@@ -143,7 +144,12 @@ export class ConversationWebSearch {
     const message = store.addMessage(conversationId, 'user', input.content);
     const searchQuery = quotedQuery
       ? compactSearchQuery(quotedQuery)
-      : resolveSearchQuery(query, store.contextMessages(conversationId, message.id, 6), quotes).searchQuery;
+      : resolveSearchQuery(
+          query,
+          // The search service is outside this computer: turns kept on a local model stay out of the query.
+          withoutLocalTurns(store, store.contextMessages(conversationId, message.id, 6)),
+          quotes,
+        ).searchQuery;
     const status = 'running';
     const reply = store.addMessage(conversationId, 'assistant', `正在搜索：${escape(searchQuery)}…`);
     message.clientMessageId = input.clientMessageId;
@@ -273,8 +279,10 @@ export class ConversationWebSearch {
           const query = reply.webSearch!.query || message.content.trim();
           const quotes = searchQuotes(message.quotes) ?? [];
           const question = quotedContent(query, quotes);
-          const context = this.workspace.store
-            .contextMessages(conversationId, message.id, 6)
+          const context = withoutLocalTurns(
+            this.workspace.store,
+            this.workspace.store.contextMessages(conversationId, message.id, 6),
+          )
             .filter(
               (item) =>
                 item.id !== message.id &&

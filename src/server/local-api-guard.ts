@@ -80,6 +80,8 @@ const fileTokenWrites: [string, RegExp][] = [
   ['POST', /^\/api\/projects$/],
   ['POST', /^\/api\/conversations$/],
   ['POST', /^\/api\/conversations\/[^/]+\/messages$/],
+  // Files the user dragged into the pugport terminal chat or named with `ask --file`; executors are refused (main.ts).
+  ['POST', /^\/api\/conversations\/[^/]+\/attachments$/],
   ['POST', /^\/api\/workflows\/[^/]+\/cancel$/],
   ['POST', /^\/api\/workspace\/refresh$/],
   ['POST', /^\/api\/node\/pairing$/],

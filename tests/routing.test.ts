@@ -1533,7 +1533,7 @@ test('an API card sends a picture only to a model whose catalog reads images', (
   assert.equal(route(visual, [glm], settings, new Set(), timestamp).model, 'zhipu/glm-5v');
   assert.throws(
     () => route({ ...visual, runtimeId: 'zhipu', model: 'zhipu/glm-5.3' }, [glm], settings, new Set(), timestamp),
-    /模型不支持图片输入/,
+    /模型 GLM 不能读取图片。不会自动换成别的模型或执行器。/,
   );
   // Without a picture the text model stays available.
   assert.equal(

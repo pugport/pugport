@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
 import type { ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import express from 'express';
 import { TerminalChat, conversationTitle } from '../src/cli/chat.ts';
@@ -18,6 +20,9 @@ import { terminalCommandRoutes } from '../src/server/terminal-command.ts';
 import type { RunRecord, RuntimeSnapshot, RuntimeTarget, Workflow } from '../src/shared/types.ts';
 import { findNode, nextTurn, uiBundle, uiHarness } from './helpers/ui-harness.ts';
 import { listenForFetch } from './helpers/fetch-port.ts';
+import { fakeHost } from './helpers/fake-host.ts';
+import { removeTreeOptions } from './helpers/temp-dir.ts';
+import { terminalTyped } from './helpers/terminal-typed.ts';
 
 const plain = new Theme(false);
 const colored = new Theme(true, 'dark', 'truecolor');
@@ -281,6 +286,16 @@ async function fakeChatBackend(
       images: (extra.images ?? []).map((path) => ({ path, mimeType: 'image/png' })),
     });
   });
+  const uploads: { name: string; bytes: string; token?: string }[] = [];
+  app.post('/api/conversations/c1/attachments', async (req, res) => {
+    let bytes = '';
+    for await (const chunk of req) bytes += chunk;
+    const name = decodeURIComponent(req.header('x-attachment-name') ?? '');
+    uploads.push({ name, bytes, token: req.header('x-agent-token') });
+    res
+      .status(201)
+      .json({ id: `att-${uploads.length}`, name, mimeType: 'application/octet-stream', size: 1, kind: 'file' });
+  });
   app.post('/api/conversations/c0/messages', (req, res) =>
     res.status(201).json({ message: { id: 'm9', role: 'user', content: req.body.content } }),
   );
@@ -361,7 +376,7 @@ async function fakeChatBackend(
     server.close();
   });
   t.after(publishSessionToken(token, (server.address() as AddressInfo).port));
-  return { port: (server.address() as AddressInfo).port, posts, token, resultReads: () => resultReads };
+  return { port: (server.address() as AddressInfo).port, posts, token, uploads, resultReads: () => resultReads };
 }
 
 test('terminal chat: sends through automatic routing, streams the reply with who answered, Ctrl+C on idle exits', async (t) => {
@@ -424,6 +439,180 @@ test('terminal chat: sends through automatic routing, streams the reply with who
   await until(() => terminal.screen.includes('正在打开 PugPort 桌面应用'), 'the /open note');
   assert.deepEqual(opened, ['open']);
 
+  terminal.type('\x03');
+  assert.equal(await finished, 0);
+});
+
+test(
+  'terminal chat: a dragged file waits above the editor, /remove or Backspace drops one, Enter sends the rest',
+  {
+    // Terminal types a dragged file as a POSIX path; the chat takes files on macOS only.
+    skip: process.platform === 'win32' && 'terminal paths are POSIX paths',
+  },
+  async (t) => {
+    const dir = realpathSync.native(mkdtempSync(join(tmpdir(), 'pugport-tui-files-')));
+    t.after(() => rmSync(dir, removeTreeOptions));
+    writeFileSync(join(dir, 'shot one.png'), 'synthetic picture');
+    writeFileSync(join(dir, 'plan.pdf'), '%PDF-1.4 synthetic');
+    const backend = await fakeChatBackend(t);
+    const terminal = new FakeTerminal(140, 40);
+    const chat = new TerminalChat(
+      { cwd: dir, write: false, resume: false },
+      {
+        client: new PugPortClient(backend.port),
+        theme: new Theme(false),
+        openDesktop: () => true,
+        terminal,
+        renderer: (term): TUI => new TuiMainScreen(term),
+        host: fakeHost('darwin'),
+      },
+    );
+    t.after(() => chat.quit());
+    const finished = chat.run();
+    await until(() => terminal.screen.includes('额度 Claude 60%'), 'the quota from the first state');
+    const type = (text: string) => {
+      for (const key of text) terminal.type(key);
+    };
+    const escaped = (name: string) => terminalTyped(`${dir}/${name}`);
+    // A path typed key by key is words: it is never attached.
+    type(`cat ${dir}/plan.pdf | head`);
+    await new Promise((done) => setTimeout(done, 100));
+    assert.doesNotMatch(terminal.screen, /附件：/);
+    for (let index = 0; index < `cat ${dir}/plan.pdf | head`.length; index++) terminal.type('\x7f');
+    // A drop arrives as one paste (bracketed), or in a terminal without bracketed paste as one burst.
+    terminal.type(`\x1b[200~${escaped('shot one.png')} \x1b[201~`);
+    await until(() => terminal.screen.includes('附件：shot one.png'), 'the first file');
+    terminal.type(`${dir}/plan.pdf `);
+    await until(() => terminal.screen.includes('附件：1. shot one.png、2. plan.pdf'), 'both files');
+    // Backspace on the empty editor gives the last file's path back to the editor, as text.
+    terminal.type('\x7f');
+    await until(() => terminal.screen.includes('去掉了 plan.pdf，路径放回了输入框'), 'the Backspace removal');
+    type(' stays text; what is in the picture?');
+    terminal.type('\r');
+    await until(() => terminal.screen.includes('Final hello from Claude.'), 'the answer');
+
+    assert.deepEqual(
+      backend.posts.map((post) => post.url),
+      ['/api/projects', '/api/conversations', '/api/conversations/c1/attachments', '/api/conversations/c1/messages'],
+    );
+    assert.deepEqual(backend.posts[0]!.body, { path: dir });
+    assert.deepEqual(backend.uploads, [{ name: 'shot one.png', bytes: 'synthetic picture', token: backend.token }]);
+    const message = backend.posts[3]!.body;
+    assert.match(message.content, /\/plan\.pdf +stays text; what is in the picture\?$/, 'the given-back path is text');
+    assert.deepEqual(message.attachmentIds, ['att-1']);
+    assert.match(terminal.screen, /what is in the picture\?\s+附件：shot one\.png/);
+    terminal.type('\x03');
+    assert.equal(await finished, 0);
+  },
+);
+
+test(
+  'terminal chat: /remove gives a dropped file back to the editor as its path',
+  { skip: process.platform === 'win32' && 'terminal paths are POSIX paths' },
+  async (t) => {
+    const dir = realpathSync.native(mkdtempSync(join(tmpdir(), 'pugport-tui-files-')));
+    t.after(() => rmSync(dir, removeTreeOptions));
+    writeFileSync(join(dir, 'plan.pdf'), '%PDF-1.4 synthetic');
+    const backend = await fakeChatBackend(t);
+    const terminal = new FakeTerminal(140, 40);
+    const chat = new TerminalChat(
+      { cwd: dir, write: false, resume: false },
+      {
+        client: new PugPortClient(backend.port),
+        theme: new Theme(false),
+        openDesktop: () => true,
+        terminal,
+        renderer: (term): TUI => new TuiMainScreen(term),
+        host: fakeHost('darwin'),
+      },
+    );
+    t.after(() => chat.quit());
+    const finished = chat.run();
+    await until(() => terminal.screen.includes('额度 Claude 60%'), 'the quota from the first state');
+    terminal.type(`\x1b[200~'${dir}/plan.pdf'\x1b[201~`);
+    await until(() => terminal.screen.includes('附件：plan.pdf'), 'the file');
+    for (const key of '/remove 1') terminal.type(key);
+    terminal.type('\x1b');
+    terminal.type('\r');
+    await until(() => terminal.screen.includes('去掉了 plan.pdf，路径放回了输入框；没有待发的附件了。'), 'the note');
+    // The path is back as it was dropped, quotes and all, as text.
+    for (const key of ' please') terminal.type(key);
+    terminal.type('\r');
+    await until(() => backend.posts.some((post) => post.url === '/api/conversations/c1/messages'), 'the message');
+    const message = backend.posts.find((post) => post.url === '/api/conversations/c1/messages')!.body;
+    assert.match(message.content, new RegExp(`^'${dir.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/plan\\.pdf' +please$`));
+    assert.equal(message.attachmentIds, undefined);
+    assert.deepEqual(backend.uploads, []);
+    await until(() => terminal.screen.includes('Final hello from Claude.'), 'the answer');
+    terminal.type('\x03');
+    assert.equal(await finished, 0);
+  },
+);
+
+test(
+  'terminal chat: a dropped file that cannot go (empty, too large, one too many) comes back as its path',
+  { skip: process.platform === 'win32' && 'terminal paths are POSIX paths' },
+  async (t) => {
+    const dir = realpathSync.native(mkdtempSync(join(tmpdir(), 'pugport-tui-files-')));
+    t.after(() => rmSync(dir, removeTreeOptions));
+    writeFileSync(join(dir, 'empty.txt'), '');
+    const backend = await fakeChatBackend(t);
+    const terminal = new FakeTerminal(140, 40);
+    const chat = new TerminalChat(
+      { cwd: dir, write: false, resume: false },
+      {
+        client: new PugPortClient(backend.port),
+        theme: new Theme(false),
+        openDesktop: () => true,
+        terminal,
+        renderer: (term): TUI => new TuiMainScreen(term),
+        host: fakeHost('darwin'),
+      },
+    );
+    t.after(() => chat.quit());
+    const finished = chat.run();
+    await until(() => terminal.screen.includes('额度 Claude 60%'), 'the quota from the first state');
+    terminal.type(`\x1b[200~${dir}/empty.txt\x1b[201~`);
+    await until(() => terminal.screen.includes('没有附上：empty.txt 是空文件。路径放回了输入框。'), 'the refusal');
+    for (const key of ' was empty') terminal.type(key);
+    terminal.type('\r');
+    await until(() => backend.posts.some((post) => post.url === '/api/conversations/c1/messages'), 'the message');
+    const message = backend.posts.find((post) => post.url === '/api/conversations/c1/messages')!.body;
+    assert.match(message.content, /\/empty\.txt +was empty$/);
+    assert.equal(message.attachmentIds, undefined);
+    assert.deepEqual(backend.uploads, []);
+    await until(() => terminal.screen.includes('Final hello from Claude.'), 'the answer');
+    terminal.type('\x03');
+    assert.equal(await finished, 0);
+  },
+);
+
+test('terminal chat on Windows and Linux: a path in the message stays text, as before', async (t) => {
+  const dir = realpathSync.native(mkdtempSync(join(tmpdir(), 'pugport-tui-files-')));
+  t.after(() => rmSync(dir, removeTreeOptions));
+  writeFileSync(join(dir, 'plan.pdf'), '%PDF-1.4 synthetic');
+  const backend = await fakeChatBackend(t);
+  const terminal = new FakeTerminal(140, 40);
+  const chat = new TerminalChat(
+    { cwd: dir, write: false, resume: false },
+    {
+      client: new PugPortClient(backend.port),
+      theme: new Theme(false),
+      openDesktop: () => true,
+      terminal,
+      renderer: (term): TUI => new TuiMainScreen(term),
+      host: fakeHost('linux'),
+    },
+  );
+  t.after(() => chat.quit());
+  const finished = chat.run();
+  await until(() => terminal.screen.includes('额度 Claude 60%'), 'the quota from the first state');
+  for (const key of `${dir}/plan.pdf what is it`) terminal.type(key);
+  terminal.type('\r');
+  await until(() => terminal.screen.includes('Final hello from Claude.'), 'the answer');
+  assert.deepEqual(backend.uploads, []);
+  assert.equal(backend.posts.at(-1)!.body.content, `${dir}/plan.pdf what is it`);
+  assert.equal(backend.posts.at(-1)!.body.attachmentIds, undefined);
   terminal.type('\x03');
   assert.equal(await finished, 0);
 });

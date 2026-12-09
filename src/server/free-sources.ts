@@ -7,8 +7,11 @@ import type { RuntimeTarget } from '../shared/types.ts';
 import { currentHost, type Host } from './platform/host.ts';
 import { localModelCard, localModelEntry, type ReportedLimits } from './platform/local-models.ts';
 
-/** A local card on macOS also keeps the token limits its server reported for the model. */
-export type FreeModel = { id: string; name: string } & ReportedLimits;
+/**
+ * A local card on macOS also keeps the token limits its server reported for the model, and whether the server said
+ * the model reads images.
+ */
+export type FreeModel = { id: string; name: string; imageInput?: true } & ReportedLimits;
 export type FreeProbe = {
   models: FreeModel[];
   retiredIds?: string[];
@@ -165,14 +168,28 @@ export async function probeFreeSource(
         if (discovery === 'openrouter' && !item.architecture?.output_modalities?.includes('text')) continue;
         if (discovery === 'xai' && !item.output_modalities?.includes('text')) continue;
       }
+      // oMLX also lists its embedding, reranker, speech and document-conversion models by kind; none of them chats.
+      if (serverLimits && typeof item.model_type === 'string' && nonChatModelTypes.has(item.model_type)) continue;
       const contextWindow = serverLimits ? tokenCount(item.max_model_len) : undefined;
-      models.push({ id, name: id, ...(contextWindow ? { contextWindow } : {}) });
+      // oMLX lists each model's kind; "vlm" is a model it serves with image input.
+      const vision = serverLimits && item.model_type === 'vlm';
+      models.push({
+        id,
+        name: id,
+        ...(contextWindow ? { contextWindow } : {}),
+        ...(vision ? { imageInput: true } : {}),
+      });
       if (models.length === (paid ? 4000 : 200)) break;
     }
     if (serverLimits && models.length) {
       const status = await statusLimits(base, headers, signal, fetchImpl);
       for (const model of models) Object.assign(model, status.get(model.id));
     }
+    if (localModelCard(target, host) && models.length)
+      for (const id of await serverVision(preset.id, base, models, headers, fetchImpl)) {
+        const model = models.find((item) => item.id === id);
+        if (model) model.imageInput = true;
+      }
     return {
       models,
       ...(paid ? { retiredIds } : {}),
@@ -182,6 +199,17 @@ export async function probeFreeSource(
     return { models: [], error: 'runtime-network-error' };
   }
 }
+
+// oMLX 0.8.5 ModelType (omlx/model_discovery.py) plus its built-in MarkItDown converter.
+const nonChatModelTypes = new Set([
+  'embedding',
+  'reranker',
+  'audio_stt',
+  'audio_tts',
+  'audio_sts',
+  'decision',
+  'markitdown',
+]);
 
 const tokenCount = (value: unknown) =>
   typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : undefined;
@@ -210,6 +238,73 @@ async function statusLimits(
   return limits;
 }
 
+/**
+ * The models Ollama or LM Studio say read images. Their model lists carry no such field, so each has its own call;
+ * a model the server says nothing about, or a call that fails, stays text-only.
+ */
+const visionBudget = { callMs: 1500, totalMs: 6000, concurrent: 8 };
+
+async function serverVision(
+  preset: string,
+  base: string,
+  models: readonly FreeModel[],
+  headers: Record<string, string>,
+  fetchImpl: typeof fetch,
+): Promise<string[]> {
+  const root = base.replace(/\/v1$/, '');
+  // Each call has its own short budget, so one slow answer costs only itself.
+  const read = async (path: string, init: RequestInit = {}) => {
+    const response = await fetchImpl(`${root}${path}`, {
+      headers,
+      signal: AbortSignal.timeout(visionBudget.callMs),
+      redirect: 'error',
+      ...init,
+    });
+    return response.ok ? response.json() : undefined;
+  };
+  try {
+    if (preset === 'ollama') {
+      // https://github.com/ollama/ollama/blob/main/docs/api.md#show-model-information, a few at a time; a model not
+      // asked before the deadline stays text-only until the next probe.
+      const queue = models.slice(0, 64).map(({ id }) => id);
+      const deadline = Date.now() + visionBudget.totalMs;
+      const found: string[] = [];
+      const ask = async () => {
+        for (let id = queue.shift(); id !== undefined && Date.now() < deadline; id = queue.shift()) {
+          const body = await read('/api/show', {
+            method: 'POST',
+            headers: { ...headers, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ model: id }),
+          }).catch(() => undefined);
+          if (Array.isArray(body?.capabilities) && body.capabilities.includes('vision')) found.push(id);
+        }
+      };
+      await Promise.all(Array.from({ length: visionBudget.concurrent }, ask));
+      return found;
+    }
+    if (preset === 'lmstudio') {
+      // https://lmstudio.ai/docs/developer/rest/list, then the older https://lmstudio.ai/docs/developer/rest/endpoints
+      const listed = await read('/api/v1/models').catch(() => undefined);
+      if (Array.isArray(listed?.models))
+        return listed.models.flatMap((item: Record<string, any>) =>
+          item?.capabilities?.vision === true
+            ? [
+                item.key,
+                ...(Array.isArray(item.loaded_instances) ? item.loaded_instances.map((one: any) => one?.id) : []),
+              ]
+            : [],
+        );
+      const older = await read('/api/v0/models');
+      return Array.isArray(older?.data)
+        ? older.data.flatMap((item: Record<string, any>) => (item?.type === 'vlm' ? [item.id] : []))
+        : [];
+    }
+  } catch {
+    /* No answer means no images. */
+  }
+  return [];
+}
+
 export function freeModelsJson(target: RuntimeTarget, models: FreeModel[], host: Host = currentHost()) {
   const preset = apiPreset(target.apiProvider);
   if (preset?.tier !== 'free' || !preset.endpoint) throw new Error('未知免费来源。');
@@ -219,7 +314,7 @@ export function freeModelsJson(target: RuntimeTarget, models: FreeModel[], host:
         baseUrl: validateFreeBaseUrl(target.apiBaseUrl ?? preset.endpoint.baseUrl),
         api: preset.endpoint.api,
         apiKey: preset.local ? 'local' : '$PUGPORT_SOURCE_KEY',
-        models: models.map(({ id, name, contextWindow, maxTokens }) => ({
+        models: models.map(({ id, name, contextWindow, maxTokens, imageInput }) => ({
           id,
           name,
           reasoning: false,
@@ -227,7 +322,7 @@ export function freeModelsJson(target: RuntimeTarget, models: FreeModel[], host:
           cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
           contextWindow: 32768,
           maxTokens: 4096,
-          ...localModelEntry(target, { contextWindow, maxTokens }, host),
+          ...localModelEntry(target, { contextWindow, maxTokens, imageInput }, host),
         })),
       },
     },

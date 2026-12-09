@@ -528,12 +528,16 @@ export function createPiAdapter(overrides: Partial<Dependencies> = {}): Adapter 
               };
             return result;
           }
+          // Only a local card on macOS learns from its server which models read images; the others stay unmarked.
+          const vision = probe.models.some((model) => model.imageInput);
           result.models = probe.models.map((model) => ({
             id: `${preset.runtimeProvider}/${model.id}`,
             label: model.name,
             efforts: ['off'],
             price: { input: 0, output: 0 },
+            ...(vision ? { imageInput: model.imageInput === true } : {}),
           }));
+          if (vision) result.capabilities.imageInput = true;
           if (!target.enabled) return result;
           syncFreeSourceConfig(target, probe.models, deps.host);
         }
@@ -1061,8 +1065,16 @@ export function createPiAdapter(overrides: Partial<Dependencies> = {}): Adapter 
         const selected = models.find((model) => model.id === ctx.route.model);
         if (!selected) throw new Error('authentication-required');
         // The live catalog wins over the routed snapshot: never send pixels to a model that no longer reads them.
-        if (selected.imageInput === false && ctx.input.attachments?.some((file) => file.kind === 'image'))
-          throw new Error('runtime-image-input-unavailable');
+        const pictures = ctx.input.attachments?.some((file) => file.kind === 'image');
+        if (selected.imageInput === false && pictures) throw new Error('runtime-image-input-unavailable');
+        // A local server can load a vision model as a text model when the vision load fails (oMLX then lists it as
+        // "llm"), and would drop the pictures without a word: ask it again right before they go.
+        if (pictures && localModelCard(ctx.target, deps.host)) {
+          const id = ctx.route.model.slice(ctx.route.model.indexOf('/') + 1);
+          const live = await deps.probe(ctx.target, undefined, undefined, deps.host).catch(() => undefined);
+          if (live && !live.error && !live.models.some((model) => model.id === id && model.imageInput))
+            throw new Error('runtime-image-input-unavailable');
+        }
         modelAudit('set_model', 'requested');
         const selectedModel = object(await channel.request('set_model', modelParts(ctx.route.model)));
         modelAudit('set_model', 'response', { model: selectedModel });

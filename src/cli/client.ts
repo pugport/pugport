@@ -31,7 +31,7 @@ export function backendPort(env: NodeJS.ProcessEnv = process.env) {
   return Number.isSafeInteger(port) && port > 0 && port < 65536 ? port : 4317;
 }
 
-type RequestOptions = { signal?: AbortSignal; timeoutMs?: number };
+type RequestOptions = { signal?: AbortSignal; timeoutMs?: number; headers?: Record<string, string> };
 export type ServerEvent = { event: string; data: string };
 
 export class PugPortClient {
@@ -81,6 +81,24 @@ export class PugPortClient {
   delete<T>(path: string, options: RequestOptions = {}) {
     return this.request<T>('DELETE', path, undefined, options);
   }
+  /**
+   * One file the user named, uploaded to a conversation as a drop into the desktop composer is; with `original`, the
+   * smaller copy of that picture, as the composer uploads it too.
+   */
+  upload<T>(
+    conversationId: string,
+    name: string,
+    bytes: Uint8Array,
+    options: RequestOptions & { original?: string } = {},
+  ) {
+    const { original, ...rest } = options;
+    return this.request<T>(
+      'POST',
+      `/api/conversations/${encodeURIComponent(conversationId)}/attachments${original ? `?original=${encodeURIComponent(original)}` : ''}`,
+      bytes,
+      { timeoutMs: 120_000, ...rest, headers: { 'x-attachment-name': encodeURIComponent(name) } },
+    );
+  }
 
   /**
    * The session header from the session file, or none: the request still goes out, so a stopped desktop reads as
@@ -109,14 +127,16 @@ export class PugPortClient {
     ]);
     const headers: Record<string, string> = await this.session(base);
     if (process.env.PUGPORT_EXECUTOR === '1') headers['x-pugport-executor'] = '1';
-    if (method === 'POST') headers['content-type'] = 'application/json';
+    const raw = body instanceof Uint8Array;
+    if (method === 'POST') headers['content-type'] = raw ? 'application/octet-stream' : 'application/json';
+    Object.assign(headers, options.headers);
     let response: Response;
     try {
       response = await fetch(`${base}${path}`, {
         method,
         headers,
         signal,
-        ...(method === 'POST' ? { body: JSON.stringify(body ?? {}) } : {}),
+        ...(method === 'POST' ? { body: raw ? new Uint8Array(body) : JSON.stringify(body ?? {}) } : {}),
       });
     } catch (error) {
       if (options.signal?.aborted) throw options.signal.reason ?? error;

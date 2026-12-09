@@ -171,7 +171,7 @@ test('on macOS a local OpenAI-style probe reads limits from /models/status, then
   assert.deepEqual(broken, { models: [{ id: 'still-listed', name: 'still-listed' }] });
 });
 
-test('hosted sources, Ollama and every other system make the same single request as before', async () => {
+test('hosted sources and every other system make the same single request as before', async () => {
   const hosted = recordingFetch({
     'https://models.example.invalid/v1/models': json({ data: [{ id: 'hosted', max_model_len: 131072 }] }),
   });
@@ -183,7 +183,8 @@ test('hosted sources, Ollama and every other system make the same single request
   assert.deepEqual((await probeFreeSource(card('ollama'), undefined, ollama.fetchImpl, mac)).models, [
     { id: 'tagged', name: 'tagged' },
   ]);
-  assert.deepEqual(ollama.urls, ['http://127.0.0.1:11434/api/tags']);
+  // Ollama's list says nothing about images, so on macOS each model is asked once (see local-vision.test.ts).
+  assert.deepEqual(ollama.urls, ['http://127.0.0.1:11434/api/tags', 'http://127.0.0.1:11434/api/show']);
   for (const host of others) {
     for (const target of [card('omlx'), card('lmstudio', 'http://127.0.0.1:8000/v1'), loopbackCustom]) {
       const { urls, fetchImpl } = recordingFetch({

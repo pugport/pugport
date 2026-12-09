@@ -72,7 +72,7 @@ import {
 } from './core-runtime';
 import { RunAccountSummary } from './RunAccountSummary';
 import { PrivacyGateSettings } from './HybridMode';
-import { LocalServerSettings } from './LocalServers';
+import { LocalModelSettings, LocalServerSettings } from './LocalServers';
 import { CardName } from './CardName';
 import type { SettingsCategory } from './settings-categories';
 import { AppSection, SettingsFolder } from './AppSettings';
@@ -2003,6 +2003,9 @@ function SettingsPage({
                 </span>
               </label>
             </section>
+            {(state.app?.localModelSources || state.apiProviders?.some((provider) => provider.local)) && (
+              <LocalModelSettings state={state} api={api} reload={reload} notify={notify} />
+            )}
             {state.app?.localModelSources && (
               <LocalServerSettings
                 settings={form}

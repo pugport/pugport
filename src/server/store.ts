@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { runOutputTail } from '../shared/run-output.ts';
 import type { RunEvent, RunRecord, RuntimeTarget, Settings } from '../shared/types.ts';
 import type { ResponseLatencySample } from './response-latency.ts';
+import { WalCheckpointer } from './wal-checkpointer.ts';
 
 /** Broadcast summaries keep only this many trailing characters of a finished run's output. */
 export const runSummaryOutputChars = 1000;
@@ -50,11 +51,19 @@ export class Store {
   runRevisionOf(id: string) {
     return this.runRevisions.get(id) ?? 0;
   }
-  constructor(readonly directory: string) {
+  private readonly checkpointer?: WalCheckpointer;
+  /** `backgroundCheckpoints`: the app's store, whose WAL flushes must stay off the backend's main thread. */
+  constructor(
+    readonly directory: string,
+    options: { backgroundCheckpoints?: boolean } = {},
+  ) {
     mkdirSync(directory, { recursive: true });
-    this.db = new DatabaseSync(join(directory, 'studio.sqlite'));
+    const file = join(directory, 'studio.sqlite');
+    this.db = new DatabaseSync(file);
+    this.db.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=5000');
+    if (options.backgroundCheckpoints) this.checkpointer = WalCheckpointer.start(this.db, file);
     this.db.exec(
-      "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=5000; CREATE TABLE IF NOT EXISTS config (key TEXT PRIMARY KEY, value TEXT NOT NULL); CREATE TABLE IF NOT EXISTS runs (id TEXT PRIMARY KEY, started_at TEXT NOT NULL, value TEXT NOT NULL); CREATE INDEX IF NOT EXISTS runs_started ON runs(started_at); CREATE INDEX IF NOT EXISTS runs_status ON runs(json_extract(value,'$.status')); CREATE INDEX IF NOT EXISTS runs_workflow ON runs(json_extract(value,'$.workflowId'));",
+      "CREATE TABLE IF NOT EXISTS config (key TEXT PRIMARY KEY, value TEXT NOT NULL); CREATE TABLE IF NOT EXISTS runs (id TEXT PRIMARY KEY, started_at TEXT NOT NULL, value TEXT NOT NULL); CREATE INDEX IF NOT EXISTS runs_started ON runs(started_at); CREATE INDEX IF NOT EXISTS runs_status ON runs(json_extract(value,'$.status')); CREATE INDEX IF NOT EXISTS runs_workflow ON runs(json_extract(value,'$.workflowId'));",
     );
     this.db.exec(
       'CREATE TABLE IF NOT EXISTS run_audit_events (run_id TEXT NOT NULL, seq INTEGER NOT NULL, value TEXT NOT NULL, PRIMARY KEY(run_id,seq));',
@@ -431,6 +440,7 @@ export class Store {
     return run;
   }
   close() {
+    this.checkpointer?.close();
     this.db.close();
   }
 }

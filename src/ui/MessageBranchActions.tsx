@@ -2,6 +2,13 @@ import { useRef, useState } from 'react';
 import { GitBranch, Loader2, Pencil, RotateCcw } from 'lucide-react';
 import type { Conversation, ConversationMessage } from '../shared/types';
 import type { Api, Notify } from './Workspace';
+import { composerRoute } from './composer-memory';
+
+/** A resend goes the way the composer is set now, not the way the earlier attempt went. */
+const resendBody = (conversationId: string) => {
+  const selection = composerRoute(conversationId);
+  return selection ? { selection } : {};
+};
 
 type Props = {
   message: ConversationMessage;
@@ -33,7 +40,11 @@ export function MessageBranchActions({
         const conversation = await api<Conversation>(`${base}/fork`, { messageId: message.id }, 'POST');
         onConversation(conversation);
       } else {
-        await api(`${base}/messages/${encodeURIComponent(message.id)}/resend`, {}, 'POST');
+        await api(
+          `${base}/messages/${encodeURIComponent(message.id)}/resend`,
+          resendBody(message.conversationId),
+          'POST',
+        );
       }
     } catch (error) {
       notify({ tone: 'error', message: error instanceof Error ? error.message : String(error) });
@@ -94,7 +105,7 @@ export function SentMessageEditor({
     try {
       const result = await api<{ conversation: Conversation; error?: string }>(
         `/api/conversations/${encodeURIComponent(message.conversationId)}/messages/${encodeURIComponent(message.id)}/edit-and-resend`,
-        { content: text.trim() },
+        { content: text.trim(), ...resendBody(message.conversationId) },
         'POST',
       );
       onConversation(result.conversation);

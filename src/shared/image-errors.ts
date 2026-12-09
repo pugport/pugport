@@ -8,3 +8,6 @@ export const imageInputErrors: Readonly<Record<string, string>> = {
 
 /** Routing's reason when the executor the user picked cannot take the attached images. */
 export const pinnedImageInputUnavailable = '当前执行器的图片输入通道不可用。不会自动替换已指定的执行器。';
+
+/** Routing's reason when the model the user picked reads no images, though its card has one that does. */
+export const pinnedModelImageInputUnavailable = '不能读取图片。不会自动换成别的模型或执行器。';
