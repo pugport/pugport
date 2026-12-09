@@ -10882,5 +10882,7 @@
   "Grok Build 2.x 的 ACP 会话不保留 PugPort 的工具限制，PugPort 只用它的无界面执行。": "Grok Build 2.x ACP sessions don't keep PugPort's tool limits, so PugPort runs it headless only.",
   "Grok 未返回此账号的用量比例，剩余额度未知。": "Grok didn't report a usage percentage for this account, so the remaining allowance is unknown.",
   "这个 cursor-agent 已是 Grok Build 2.x，与 Grok CLI 是同一个程序和账号。请用 Grok 执行器，Cursor 执行器不再单独计算它的额度。": "This cursor-agent is now Grok Build 2.x, the same program and account as the Grok CLI. Use the Grok executor; the Cursor executor no longer counts its allowance separately.",
-  "这个本地文件不在 PugPort 的附件文件夹或这次的项目文件夹里，没有打开。": "This local file is not in PugPort's attachments folder or this run's project folder, so it was not opened."
+  "这个本地文件不在 PugPort 的附件文件夹或这次的项目文件夹里，没有打开。": "This local file is not in PugPort's attachments folder or this run's project folder, so it was not opened.",
+  "没有加载允许的文件夹以外的本地文件：{0}": "Did not load a local file outside the allowed folders: {0}",
+  "没有加载允许的文件夹以外的本地文件：": "Did not load a local file outside the allowed folders: "
 }
