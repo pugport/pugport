@@ -25,6 +25,7 @@ const flags = [
   '--agent',
   '--model',
   '--local',
+  '--file',
   '--json',
   '--timeout',
   '--port',
@@ -125,7 +126,7 @@ test('pugport --help reads in English and in Chinese with the same commands, fla
       .split('\n')
       .filter((line) => /^ {2,6}(pugport|-)/.test(line))
       .map((line) => line.replace(/["<].*$/, '').replace(/ {2,}\S.*$/, ''));
-  assert.equal(left(help['zh-CN']).length, 22);
+  assert.equal(left(help['zh-CN']).length, 23);
   assert.deepEqual(left(help.en), left(help['zh-CN']));
   assert.deepEqual(left(help['zh-TW']), left(help['zh-CN']));
 
@@ -155,7 +156,7 @@ test('/help in the chat reads in English and in Chinese with the same slash comm
   assert.match(en, /use \/model to fix the executor and model\./);
   assert.doesNotMatch(en, cjk);
   for (const text of [zh, en, hant]) {
-    assert.equal(text.split('\n').length, 10);
+    assert.equal(text.split('\n').length, 12);
     for (const command of slashCommands) assert.match(text, new RegExp(`\\n/${command.name} {2}\\S`));
     for (const key of ['Shift+Enter', 'Alt+Enter', 'Tab', 'Esc', 'Ctrl+C', 'Ctrl+D', 'PugPort', '@'])
       assert.ok(text.includes(key), key);
@@ -163,7 +164,7 @@ test('/help in the chat reads in English and in Chinese with the same slash comm
   for (const locale of all)
     assert.deepEqual(
       slashCommandsIn(locale).map((command) => command.name),
-      ['new', 'status', 'model', 'open', 'help', 'quit'],
+      ['new', 'status', 'model', 'open', 'remove', 'help', 'quit'],
     );
   assert.deepEqual(slashCommandsIn('zh-CN'), slashCommands);
   assert.equal(slashCommandsIn('en').at(-1)?.description, 'Quit');
