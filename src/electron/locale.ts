@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { createTranslator, isLocale, withSpacing, type Locale, type Translate } from '../shared/i18n/index.ts';
 import english from '../shared/i18n/en.json';
 import traditional from '../shared/i18n/zh-Hant.json';
-import { currentHost, type Host } from '../server/platform/host.ts';
+import type { Host } from '../server/platform/host.ts';
 import { systemLanguagesArgument } from '../server/platform/system-languages.ts';
 
 /*
@@ -41,7 +41,7 @@ export function restoreMainLocale() {
 }
 
 /** What each window's page reads its language from on Windows (src/shared/system-languages.ts). */
-export const systemLanguageArguments = (host: Host = currentHost()) =>
+export const systemLanguageArguments = (host: Pick<Host, 'platform'> = process) =>
   systemLanguagesArgument(() => [app.getSystemLocale?.() ?? '', ...(app.getPreferredSystemLanguages?.() ?? [])], host);
 
 /** Bumps whenever the language changes, so the tray can rebuild its menu. */
