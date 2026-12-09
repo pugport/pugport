@@ -287,12 +287,13 @@ test('linking, runtime env, managed-account guards, and unlinking never mutate t
   assert.equal(linked.externalProfile?.source, 'orca');
   assert.equal(isExternalClaudeTarget(linked), true);
 
-  // Runtime environment isolates inherited keys and sets CLAUDE_CONFIG_DIR to the exact verified Orca home.
+  // Runtime environment isolates inherited keys (including AWS_BEARER_TOKEN_BEDROCK) and sets CLAUDE_CONFIG_DIR.
   const env = nativeAccountEnvironment(
     linked,
     {
       PATH: '/usr/bin',
       ANTHROPIC_API_KEY: 'fixture-key',
+      AWS_BEARER_TOKEN_BEDROCK: 'fixture-bedrock-token',
       CLAUDE_CODE_OAUTH_TOKEN: 'fixture-token',
       CLAUDE_CONFIG_DIR: '/wrong/claude',
       OPENAI_API_KEY: 'fixture-openai-key',
@@ -302,6 +303,7 @@ test('linking, runtime env, managed-account guards, and unlinking never mutate t
   );
   assert.equal(env.CLAUDE_CONFIG_DIR, homeDir);
   assert.equal(env.ANTHROPIC_API_KEY, undefined);
+  assert.equal(env.AWS_BEARER_TOKEN_BEDROCK, undefined);
   assert.equal(env.CLAUDE_CODE_OAUTH_TOKEN, undefined);
   assert.equal(env.OPENAI_API_KEY, undefined);
   assert.equal(env.CLAUDE_CODE_GIT_BASH_PATH, '/bin/bash');

@@ -6,7 +6,9 @@ import { test, type TestContext } from 'node:test';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { currentHost, type Host } from '../src/server/platform/host.ts';
+import { createNativeAccount } from '../src/server/native-accounts.ts';
 import {
+  claudeSubscriptionCacheSize,
   clearClaudeSubscriptionCache,
   parseClaudeAuthStatusSubscription,
   readClaudeCliSubscription,
@@ -20,7 +22,12 @@ import {
 } from '../src/shared/accounts.ts';
 import type { AppState, RuntimeSnapshot, RuntimeTarget } from '../src/shared/types.ts';
 import { quotaFreshnessLabel } from '../src/ui/AccountQuotaDiagnostics.tsx';
-import { ClaudeAccountRow, ExternalClaudeProfileLinker } from '../src/ui/Executors.tsx';
+import {
+  ClaudeAccountRow,
+  CliConnectionAction,
+  ExecutorsPage,
+  ExternalClaudeProfileLinker,
+} from '../src/ui/Executors.tsx';
 import { expiringResetCredits, ResetCardExpiryBadge, ResetCreditsSummary } from '../src/ui/ResetCreditsSummary.tsx';
 import { SubscriptionSummary } from '../src/ui/SubscriptionSummary.tsx';
 import { findNode, nextTurn, text, uiBundle, uiHarness } from './helpers/ui-harness.ts';
@@ -169,6 +176,53 @@ test('readClaudeSubscription resolves macOS Keychain accounts via claude auth st
   });
   assert.equal(fallback.subscription?.label, 'Max');
 
+  // Live official profile upgrade (Pro -> Ultra) wins over stale login-time CLI `pro` when `.credentials.json` is readable.
+  const upgraded = await readClaudeSubscription(
+    baseTarget,
+    { ...auth, subscriptionType: 'pro' },
+    {
+      now: () => NOW,
+      runAuthStatus: async () => ({ ...auth, subscriptionType: 'pro' }),
+      readCredentials: async () =>
+        JSON.stringify({
+          claudeAiOauth: {
+            accessToken: 'fixture-access-token',
+            expiresAt: NOW + 3_600_000,
+            scopes: ['user:profile'],
+          },
+        }),
+      fetch: async () =>
+        Response.json({
+          account: { email: auth.email },
+          organization: {
+            uuid: auth.orgId,
+            organization_type: 'claude_max',
+            rate_limit_tier: 'default_claude_max_20x',
+          },
+        }),
+    },
+  );
+  assert.equal(upgraded.subscription?.label, 'Ultra');
+  assert.equal(upgraded.subscription?.source, 'Claude 官方账户资料');
+
+  // Managed account A MUST reject an authPayload whose configDirectory points to managed account B.
+  const dataDir = join(root, 'managed-data');
+  mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+  const managedA = await createNativeAccount(dataDir, baseTarget, 'Claude A');
+  const managedB = await createNativeAccount(dataDir, baseTarget, 'Claude B');
+  const mismatchedManaged = await readClaudeSubscription(
+    managedA,
+    { ...auth, configDirectory: managedB.accountHome },
+    {
+      now: () => NOW,
+      runAuthStatus: async () => assert.fail('must not probe mismatched managed account directory'),
+      readCredentials: async () => assert.fail('must not read another managed account credentials'),
+      fetch: async () => assert.fail('must not fetch on mismatched managed directory'),
+    },
+  );
+  assert.equal(mismatchedManaged.subscription, undefined);
+  assert.match(mismatchedManaged.note ?? '', /不一致/);
+
   // Direct `readClaudeCliSubscription` helper works on external target and rejects arbitrary accountHome without accountId.
   const direct = await readClaudeCliSubscription(externalTarget, {
     now: () => NOW,
@@ -183,14 +237,16 @@ test('readClaudeSubscription resolves macOS Keychain accounts via claude auth st
   assert.equal(direct.subscription?.label, 'Ultra');
 
   // Default native login without `CLAUDE_CONFIG_DIR` in env must NOT force CLAUDE_CONFIG_DIR (preserves macOS Keychain hash),
-  // and `loggedIn: false` must NOT be cached so a subsequent check immediately observes a fresh sign-in.
+  // prepends `target.args`, never caches `loggedIn: false`, and evicts expired entries past TTL.
   let cliCalls = 0;
   const seenEnvs: Array<string | undefined> = [];
+  const seenArgvs: string[][] = [];
+  const targetWithArgs: RuntimeTarget = { ...baseTarget, args: ['synthetic-cli.js'] };
   const fakeHost: Host = {
     ...currentHost(),
     env: { PATH: '/usr/bin', ANTHROPIC_API_KEY: 'must-be-stripped', AWS_BEARER_TOKEN_BEDROCK: 'must-be-stripped' },
     run: async (_file, args, options) => {
-      assert.deepEqual(args, ['auth', 'status', '--json']);
+      seenArgvs.push([...args]);
       assert.equal(options?.env?.ANTHROPIC_API_KEY, undefined);
       assert.equal(options?.env?.AWS_BEARER_TOKEN_BEDROCK, undefined);
       seenEnvs.push(options?.env?.CLAUDE_CONFIG_DIR);
@@ -199,13 +255,19 @@ test('readClaudeSubscription resolves macOS Keychain accounts via claude auth st
       return { stdout: JSON.stringify({ ...auth, planTier: 'max_20x' }), stderr: '' };
     },
   };
-  const firstCheck = await readClaudeCliSubscription(baseTarget, { host: fakeHost, now: () => NOW });
+  const firstCheck = await readClaudeCliSubscription(targetWithArgs, { host: fakeHost, now: () => NOW });
   assert.equal(firstCheck.loggedIn, false);
-  const secondCheck = await readClaudeCliSubscription(baseTarget, { host: fakeHost, now: () => NOW + 1000 });
+  const secondCheck = await readClaudeCliSubscription(targetWithArgs, { host: fakeHost, now: () => NOW + 1000 });
   assert.equal(secondCheck.loggedIn, true);
   assert.equal(secondCheck.subscription?.label, 'Ultra');
   assert.equal(cliCalls, 2, 'signed-out responses must not be cached');
+  assert.deepEqual(seenArgvs, [
+    ['synthetic-cli.js', 'auth', 'status', '--json'],
+    ['synthetic-cli.js', 'auth', 'status', '--json'],
+  ]);
   assert.deepEqual(seenEnvs, [undefined, undefined], 'default local login must not force CLAUDE_CONFIG_DIR');
+  assert.equal(claudeSubscriptionCacheSize(NOW + 2000), 1);
+  assert.equal(claudeSubscriptionCacheSize(NOW + 62_000), 0, 'expired entries are evicted past TTL');
 
   const symDir = join(root, 'sym-claude-dir');
   symlinkSync(homeDir, symDir, process.platform === 'win32' ? 'junction' : 'dir');
@@ -417,6 +479,101 @@ test('ClaudeAccountRow renders compact multi-account bars, badges, freshness, an
   assert.match(unseenHtml, /本机/);
   assert.match(unseenHtml, /暂无读数/);
   assert.doesNotMatch(unseenHtml, /role="progressbar"|aria-valuemin|aria-valuemax|aria-valuenow/);
+
+  // Apps-only weekly window (`seven_day_oauth_apps`) must never masquerade as account-wide weekly quota.
+  const appsOnlyHtml = renderToStaticMarkup(
+    createElement(ClaudeAccountRow, {
+      state,
+      api: async <T>() => ({}) as T,
+      reload: async () => {},
+      notify: () => {},
+      target: externalTarget,
+      snapshot: {
+        ...snapshot,
+        quota: {
+          status: 'known',
+          source: 'Claude CLI 订阅额度',
+          observedAt: new Date(NOW - 5 * 60_000).toISOString(),
+          windows: [
+            { id: 'five_hour', label: '5 小时额度', durationMinutes: 300, usedPercent: 10, resetsAt: null },
+            {
+              id: 'seven_day_oauth_apps',
+              label: 'Apps · 每周额度',
+              durationMinutes: 10080,
+              usedPercent: 88,
+              resetsAt: null,
+            },
+          ],
+        },
+      },
+      accounts: [],
+      now: NOW,
+    }),
+  );
+  assert.match(appsOnlyHtml, /剩余 90%/);
+  assert.match(appsOnlyHtml, /<span>每周额度<\/span><strong[^>]*>—<\/strong>/);
+  assert.equal((appsOnlyHtml.match(/role="progressbar"/g) ?? []).length, 1);
+
+  // Even when the Claude CLI binary is missing (`!installed`), ExecutorsPage still renders ClaudeAccountRow
+  // for linked external profiles so the user retains access to Unlink (`取消关联`).
+  const missingState = {
+    app: { platform: 'darwin' },
+    settings: {},
+    targets: [externalTarget],
+    runtimes: [{ ...snapshot, installed: false, status: 'missing' as const }],
+  } as unknown as AppState;
+  const missingHtml = renderToStaticMarkup(
+    createElement(ExecutorsPage, {
+      state: missingState,
+      api: async <T>() => ({ accounts: [], profiles: [] }) as T,
+      reload: async () => {},
+      refresh: async () => {},
+      refreshing: false,
+      notify: () => {},
+    }),
+  );
+  assert.match(missingHtml, /外部 · Orca/);
+  assert.match(missingHtml, /exec-more/);
+});
+
+test('CliConnectionAction directs signed-out external Orca profiles to Orca instead of creating a managed account', async () => {
+  const bundle = await uiBundle('src/ui/Executors.tsx');
+  const harness = uiHarness(bundle);
+  const calls: string[] = [];
+  const notices: Array<{ message: string }> = [];
+  const externalTarget: ExternalClaudeRuntimeTarget = {
+    id: 'claude-external-orca-11111111-1111-4111-8111-111111111111',
+    provider: 'claude',
+    label: 'Claude Ultra (Orca)',
+    command: process.execPath,
+    environment: 'native',
+    enabled: true,
+    accountHome: '/synthetic/orca/claude-profiles/11111111-1111-4111-8111-111111111111/home',
+  };
+  const state = {
+    app: { platform: 'darwin' },
+    settings: {},
+    targets: [externalTarget],
+    runtimes: [],
+  } as unknown as AppState;
+  const tree = harness.render('CliConnectionAction', {
+    state,
+    target: externalTarget,
+    snapshot: { id: externalTarget.id, provider: 'claude', status: 'auth-required', installed: true },
+    api: async (path: string) => {
+      calls.push(path);
+      return {};
+    },
+    reload: async () => {},
+    notify: (notice: { message: string }) => notices.push(notice),
+  });
+  const btn = findNode(tree, (node) => node.type === 'button')!;
+  btn.props.onClick();
+  await nextTurn();
+  assert.deepEqual(calls, [`/api/accounts/external-claude-profiles/${encodeURIComponent(externalTarget.id)}/check`]);
+  assert.equal(calls.includes('/api/accounts'), false, 'must never create a managed account for external profile');
+  assert.match(notices[0]?.message ?? '', /请在 Orca 中完成登录/);
+  harness.unmount();
 });
 
 test('ExternalClaudeProfileLinker offers 1-click linking and posts the selected profile without copying credentials', async () => {
@@ -458,6 +615,8 @@ test('ExternalClaudeProfileLinker offers 1-click linking and posts the selected 
   assert.match(text(tree), /外部 · 由 Orca 管理/);
   assert.match(text(tree), /与 Orca 共用额度/);
   const linkBtn = findNode(tree, (node) => node.type === 'button' && text(node).includes('关联现有配置'))!;
+  assert.equal(linkBtn.props['aria-label'], '关联 Claude · Orca');
+  assert.equal(linkBtn.props['data-names'], true);
   linkBtn.props.onClick();
   await nextTurn();
 

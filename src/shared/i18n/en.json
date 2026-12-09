@@ -10985,5 +10985,6 @@
   "重置卡 {0} 天后到期": "Reset card expires in {0}d",
   "重置卡 {0} 小时后到期": "Reset card expires in {0}h",
   "额度读数：": "Usage reading:",
-  "外部配置操作失败，请稍后重试。": "External profile action failed. Try again later."
+  "外部配置操作失败，请稍后重试。": "External profile action failed. Try again later.",
+  "关联 {0}": "Link {0}"
 }

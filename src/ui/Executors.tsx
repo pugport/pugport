@@ -292,7 +292,15 @@ export function CliConnectionAction({
     pending.current = true;
     setBusy(true);
     try {
-      if (login && !providerSpec(target.provider)?.loginArgs) {
+      if (isExternalClaudeTarget(target)) {
+        if (login) {
+          props.notify({
+            tone: 'info',
+            message: '此外部配置由 Orca 管理，请在 Orca 中完成登录后点“检查”。',
+          });
+        }
+        await props.api(`/api/accounts/external-claude-profiles/${encodeURIComponent(target.id)}/check`, {});
+      } else if (login && !providerSpec(target.provider)?.loginArgs) {
         // Antigravity: the owner signs in inside agy itself; PugPort never handles its login.
         props.notify({
           tone: 'info',
@@ -810,7 +818,11 @@ const CLAUDE_MANUAL_REDEEM_URL = 'https://claude.ai/settings/usage';
 function claudeQuotaWindow(windows: QuotaWindow[], kind: 'five_hour' | 'seven_day'): QuotaWindow | undefined {
   const shared = windows.filter((window) => !window.modelFamily && !window.modelPool);
   if (kind === 'five_hour') return shared.find((window) => window.id === 'five_hour' || window.durationMinutes === 300);
-  return shared.find((window) => window.id === 'seven_day' || window.durationMinutes === 10080);
+  // Exclude Apps-only weekly window (`seven_day_oauth_apps`) so it never masquerades as account-wide weekly quota.
+  return (
+    shared.find((window) => window.id === 'seven_day') ??
+    shared.find((window) => window.durationMinutes === 10080 && window.id !== 'seven_day_oauth_apps')
+  );
 }
 
 function claudeBarColor(usedPercent: number): string {
@@ -1498,6 +1510,8 @@ export function ExternalClaudeProfileLinker({
               <button
                 type="button"
                 className="button secondary tiny"
+                aria-label={withNames('关联 {0}', [profile.suggestedLabel])}
+                data-names
                 disabled={!!linkingId}
                 onClick={() => void linkProfile(profile.profileId, profile.suggestedLabel)}
               >
@@ -3352,7 +3366,9 @@ export function ExecutorsPage({
         </h2>
         {cli.length ? (
           cli.map((target) =>
-            snapshot(target.id)?.status === 'missing' && !snapshot(target.id)?.installed ? (
+            snapshot(target.id)?.status === 'missing' &&
+            !snapshot(target.id)?.installed &&
+            !isExternalClaudeTarget(target) ? (
               <div className="setting-row" key={target.id}>
                 <span className="setting-label" translate="no">
                   {shownName(target.label)}

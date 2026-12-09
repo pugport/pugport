@@ -323,7 +323,11 @@ export function nativeAccountEnvironment(
   if (isExternalClaudeTarget(external)) {
     const home = assertValidExternalClaudeProfileTarget(external, externalOptions);
     for (const key of Object.keys(env)) {
-      if (providerEnvironment.test(key) && !/^CLAUDE_CODE_GIT_BASH_PATH$/i.test(key)) delete env[key];
+      if (
+        (providerEnvironment.test(key) || /^AWS_BEARER_TOKEN_BEDROCK$/i.test(key)) &&
+        !/^CLAUDE_CODE_GIT_BASH_PATH$/i.test(key)
+      )
+        delete env[key];
     }
     env.CLAUDE_CONFIG_DIR = home;
     return env;
