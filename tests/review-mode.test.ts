@@ -8,6 +8,7 @@ import { desktopPermissionChange } from '../src/server/permission-change.ts';
 import { Workspace, parseReviewVerdict, userPicked } from '../src/server/workspace.ts';
 import { codexAdapter } from '../src/server/adapters/codex.ts';
 import { claudeAdapter } from '../src/server/adapters/claude.ts';
+import { RouteUnavailableError } from '../src/server/routing.ts';
 import type { ExecuteContext, MessageInput, RuntimeSnapshot, RuntimeTarget, Workflow } from '../src/shared/types.ts';
 import { removeTreeOptions } from './helpers/temp-dir.ts';
 
@@ -193,6 +194,28 @@ test('a passing review marks the task and changes nothing else', async (t) => {
   assert.equal(f.calls.find((c) => c.target.provider === 'claude')?.input.permissionMode, 'read-only');
   assert.equal(tasks(flows).length, 1);
   assert.match(readFileSync(join(f.directory, 'README.md'), 'utf8'), /^Fixed the typo\. Revision \d+\.\n$/);
+});
+
+test('a reviewer that has to wait for its executor first still has its verdict applied', async (t) => {
+  const f = fixture(t, [verdict('pass', 'All good after the wait')]);
+  // A full card turns the reviewer's first start away before any run, as a busy local model (one request at a time) or
+  // a full machine does; the reviewer waits and starts again.
+  const original = f.controller.start.bind(f.controller);
+  let refused = 0;
+  t.mock.method(f.controller, 'start', (...args: Parameters<typeof f.controller.start>) => {
+    const workflow = f.workspace.store.get<Workflow>('workflow', args[0].workflowId ?? '');
+    if (workflow?.delegation?.review && !refused) {
+      refused++;
+      return Promise.reject(new RouteUnavailableError('capacity', ['The card is busy.']));
+    }
+    return original(...args);
+  });
+  const flows = await start(f);
+  assert.equal(refused, 1);
+  const [task] = tasks(flows);
+  assert.equal(task!.review?.status, 'passed');
+  assert.equal(task!.review?.reason, 'All good after the wait');
+  assert.equal(flows.find((w) => w.delegation?.review)?.status, 'completed');
 });
 
 test('a completion claim without file evidence stays unconfirmed and cannot pass review', async (t) => {

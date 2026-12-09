@@ -5367,6 +5367,9 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
       parent.review.status !== 'reviewing'
     )
       return;
+    // No verdict yet: a reviewer turned away before its run (a busy local model takes one request at a time, a full
+    // machine) waits and comes back here when it really ends. Read as finished, its first wait read as "no verdict".
+    if (stillRunning(reviewer)) return;
     const round = parent.review.round;
     const text = reviewer.finalMessageId
       ? this.store.get<ConversationMessage>('message', reviewer.finalMessageId)?.content
