@@ -23,6 +23,16 @@ export function ConversationBackground({
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [details, setDetails] = useState<Record<string, string>>({});
   const [now, setNow] = useState(Date.now());
+  // Reset while rendering another conversation. An effect would run after the first paint, so a click on the trigger
+  // that came in between (right after mounting or switching) was undone and the list never opened.
+  const [shownFor, setShownFor] = useState(conversationId);
+  if (shownFor !== conversationId) {
+    setShownFor(conversationId);
+    setHidden(new Set());
+    setExpanded(new Set());
+    setDetails({});
+    setOpen(false);
+  }
   const root = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const jobs = new Map<string, BackgroundWork & { owner?: string }>();
@@ -44,12 +54,6 @@ export function ConversationBackground({
   }
   const visible = [...jobs.values()].filter((job) => job.status === 'running' || !hidden.has(job.key));
   const running = visible.some((job) => job.status === 'running');
-  useEffect(() => {
-    setHidden(new Set());
-    setExpanded(new Set());
-    setDetails({});
-    setOpen(false);
-  }, [conversationId]);
   useEffect(() => {
     if (!open || !running) return;
     const timer = setInterval(() => setNow(Date.now()), 1000);
