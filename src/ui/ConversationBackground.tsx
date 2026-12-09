@@ -23,16 +23,8 @@ export function ConversationBackground({
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [details, setDetails] = useState<Record<string, string>>({});
   const [now, setNow] = useState(Date.now());
-  // Reset while rendering another conversation. An effect would run after the first paint, so a click on the trigger
-  // that came in between (right after mounting or switching) was undone and the list never opened.
-  const [shownFor, setShownFor] = useState(conversationId);
-  if (shownFor !== conversationId) {
-    setShownFor(conversationId);
-    setHidden(new Set());
-    setExpanded(new Set());
-    setDetails({});
-    setOpen(false);
-  }
+  // This state belongs to one conversation: Workspace keys the component by conversation id, so another conversation
+  // mounts afresh. No reset effect: one ran after the first paint and undid a click that came before it.
   const root = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const jobs = new Map<string, BackgroundWork & { owner?: string }>();

@@ -20,28 +20,17 @@ test(
   'HTTP one-for-all creates private chats, resolves intent and requires the current route proposal before CLI execution',
   // The body waits on about 24 process launches in a row (9 discovery helpers, the fixture CLI each helper starts, and 6
   // runs), so its time follows how long Windows takes to start a process. About 24 s at 0.7 s per launch; with 1.8 s
-  // more per launch it took 52.6 s, too close to the earlier 60 s. 90 s covers about 3.5 s more per launch. Individual
-  // Cleanup bounds its own waits.
+  // more per launch it took 52.6 s, too close to the earlier 60 s. 90 s covers about 3.5 s more per launch. Requests
+  // and state waits share a deadline inside it (below), and cleanup bounds its own waits.
   { timeout: 90_000 },
   async (t) => {
     const started = Date.now();
-    // Each request and state wait lasts until its answer or condition, up to one deadline for the whole body. Separate
-    // limits per step (once 5 s per request) failed a passing run when a loaded runner held one answer back; the
-    // deadline only catches a hang, leaves cleanup its time within the test limit, and names the step that was waiting.
+    // State waits last until their condition, up to one deadline for the whole body that leaves cleanup its time within
+    // the test limit. Each request has up to 30 s (the local-memory worker's own cap on one export job) for its status
+    // and body; 5 s once failed a passing run when a loaded runner held one answer back. Every step is timed, and the
+    // slowest ones are always reported, so a request that became slow still shows even when it passes.
     const deadline = started + 75_000;
-    const timeLeft = (step: string) => {
-      const left = deadline - Date.now();
-      if (left <= 0) throw new Error(`Out of time (${Math.round((Date.now() - started) / 1000)} s) before ${step}`);
-      return AbortSignal.timeout(left);
-    };
-    const answer = async (step: string, sent: Promise<Response>) => {
-      try {
-        return await sent;
-      } catch (error) {
-        if ((error as Error).name !== 'TimeoutError') throw error;
-        throw new Error(`No answer to ${step} by the deadline, ${Math.round((Date.now() - started) / 1000)} s in`);
-      }
-    };
+    const steps: { step: string; ms: number }[] = [];
     let bodyFinished = false;
     const sourceRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
     const directory = realpathSync.native(mkdtempSync(join(tmpdir(), 'one-for-all-http-'))),
@@ -211,6 +200,11 @@ await import(${JSON.stringify(pathToFileURL(join(sourceRoot, 'src/server/main.ts
       } finally {
         // A failed shutdown is the likelier cause of a folder that cannot be removed, so it is reported first.
         t.diagnostic(`body ${cleanupStarted - started} ms, cleanup ${Date.now() - cleanupStarted} ms`);
+        const slowest = [...steps].sort((a, b) => b.ms - a.ms);
+        const over = slowest.filter(({ ms }) => ms > 5000);
+        t.diagnostic(
+          `${steps.length} requests; slowest ${(over.length ? over : slowest.slice(0, 1)).map(({ step, ms }) => `${step} ${ms} ms`).join(', ') || 'none'}`,
+        );
         // A step that failed or ran out of time is easier to explain with what the backend printed meanwhile.
         if (!bodyFinished) t.diagnostic(`Backend output:\n${output.slice(-4000)}`);
         assert.deepEqual(
@@ -236,18 +230,36 @@ await import(${JSON.stringify(pathToFileURL(join(sourceRoot, 'src/server/main.ts
     });
     const baseUrl = `http://127.0.0.1:${port}`;
     const session = { token };
+    const json = { 'Content-Type': 'application/json', 'x-agent-token': token, 'x-pugport-owner': owner };
+    /** One request, read to its end: a status or body that does not arrive in time names this step. */
+    const call = async <T>(step: string, path: string, init: RequestInit, read: (response: Response) => Promise<T>) => {
+      const begun = Date.now();
+      const left = Math.min(30_000, deadline - begun);
+      if (left <= 0) throw new Error(`Out of time (${Math.round((begun - started) / 1000)} s) before ${step}`);
+      try {
+        const response = await fetch(baseUrl + path, { ...init, signal: AbortSignal.timeout(left) });
+        return { response, value: await read(response) };
+      } catch (error) {
+        if ((error as Error).name !== 'TimeoutError') throw error;
+        throw new Error(
+          `No answer to ${step} in ${Math.round(left / 1000)} s, ${Math.round((Date.now() - started) / 1000)} s in`,
+        );
+      } finally {
+        steps.push({ step, ms: Date.now() - begun });
+      }
+    };
+    const text = (response: Response) => response.text();
     const request = async <T>(path: string, body?: unknown, method = body === undefined ? 'GET' : 'POST') => {
-      const step = `${method} ${path}`;
-      const response = await answer(
-        step,
-        fetch(baseUrl + path, {
+      const { response, value } = await call(
+        `${method} ${path}`,
+        path,
+        {
           method,
           headers: { 'Content-Type': 'application/json', 'x-agent-token': session.token, 'x-pugport-owner': owner },
           ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-          signal: timeLeft(step),
-        }),
+        },
+        (response) => response.json(),
       );
-      const value = await response.json();
       assert.equal(response.status >= 200 && response.status < 300, true, JSON.stringify(value));
       return value as T;
     };
@@ -295,17 +307,13 @@ await import(${JSON.stringify(pathToFileURL(join(sourceRoot, 'src/server/main.ts
       await request('/api/settings', { notifyOnFinish: 'never' }, 'PATCH');
       assert.equal((await getState()).settings.globalInstructions, instructions);
       for (const invalid of ['x'.repeat(4001), 42, null, ['instructions']]) {
-        const response = await answer(
+        const { response } = await call(
           'PATCH /api/settings (invalid)',
-          fetch(baseUrl + '/api/settings', {
-            method: 'PATCH',
-            headers: { 'Content-Type': 'application/json', 'x-agent-token': session.token, 'x-pugport-owner': owner },
-            body: JSON.stringify({ globalInstructions: invalid }),
-            signal: timeLeft('PATCH /api/settings (invalid)'),
-          }),
+          '/api/settings',
+          { method: 'PATCH', headers: json, body: JSON.stringify({ globalInstructions: invalid }) },
+          (response) => response.json(),
         );
         assert.equal(response.status, 400);
-        await response.json();
         assert.equal((await getState()).settings.globalInstructions, instructions);
       }
       const cleared = await request<AppState>('/api/settings', { globalInstructions: '' }, 'PATCH');
@@ -315,16 +323,13 @@ await import(${JSON.stringify(pathToFileURL(join(sourceRoot, 'src/server/main.ts
     const project = (await getState()).projects!.find((project) => project.id === conversation.projectId)!;
     await t.test('HTTP cannot grant trust or widen caller settings; narrowing remains allowed', async () => {
       const refused = async (endpoint: string, body: unknown) => {
-        const response = await answer(
+        const { response, value } = await call(
           `PATCH ${endpoint} (refused)`,
-          fetch(baseUrl + endpoint, {
-            method: 'PATCH',
-            headers: { 'Content-Type': 'application/json', 'x-agent-token': session.token, 'x-pugport-owner': owner },
-            body: JSON.stringify(body),
-            signal: timeLeft(`PATCH ${endpoint} (refused)`),
-          }),
+          endpoint,
+          { method: 'PATCH', headers: json, body: JSON.stringify(body) },
+          text,
         );
-        assert.equal(response.status, 400, await response.text());
+        assert.equal(response.status, 400, value);
       };
       await refused(`/api/projects/${project.id}`, { trusted: true });
       await request(`/api/projects/${project.id}`, { trusted: false }, 'PATCH');
@@ -343,14 +348,11 @@ await import(${JSON.stringify(pathToFileURL(join(sourceRoot, 'src/server/main.ts
     assert.equal(memory.exportEnabled, true);
     assert.equal(memory.cliEnabled, false);
     assert.equal(existsSync(join(project.path, 'AGENTS.md')), false);
-    const invalidMemorySetting = await answer(
+    const { response: invalidMemorySetting } = await call(
       `PATCH ${memoryEndpoint} (invalid)`,
-      fetch(baseUrl + memoryEndpoint, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json', 'x-agent-token': session.token, 'x-pugport-owner': owner },
-        body: JSON.stringify({ cliEnabled: true, injected: true }),
-        signal: timeLeft(`PATCH ${memoryEndpoint} (invalid)`),
-      }),
+      memoryEndpoint,
+      { method: 'PATCH', headers: json, body: JSON.stringify({ cliEnabled: true, injected: true }) },
+      text,
     );
     assert.equal(invalidMemorySetting.status, 400);
     assert.equal(existsSync(join(project.path, 'AGENTS.md')), false);
@@ -399,11 +401,12 @@ await import(${JSON.stringify(pathToFileURL(join(sourceRoot, 'src/server/main.ts
     );
     const original = waiting.workflows!.find((flow) => flow.id === review.workflow.id)!.routingReview!;
     const priorTurns = turns().length;
-    const wrong = await fetch(baseUrl + `/api/workflows/${review.workflow.id}/confirm`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'x-agent-token': session.token, 'x-pugport-owner': owner },
-      body: JSON.stringify({ proposalId: randomUUID() }),
-    });
+    const { response: wrong } = await call(
+      'POST confirm (unknown proposal)',
+      `/api/workflows/${review.workflow.id}/confirm`,
+      { method: 'POST', headers: json, body: JSON.stringify({ proposalId: randomUUID() }) },
+      text,
+    );
     assert.equal(wrong.status, 400);
     assert.equal(turns().length, priorTurns);
     await request(`/api/targets/${original.proposal.runtimeId}`, { enabled: false }, 'PATCH');
@@ -438,11 +441,12 @@ await import(${JSON.stringify(pathToFileURL(join(sourceRoot, 'src/server/main.ts
     assert.equal(updated.status, 'waiting-confirmation');
     assert.notEqual(updated.routingReview!.id, original.id);
     assert.notEqual(updated.routingReview!.proposal.runtimeId, original.proposal.runtimeId);
-    const stale = await fetch(baseUrl + `/api/workflows/${review.workflow.id}/confirm`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'x-agent-token': session.token, 'x-pugport-owner': owner },
-      body: JSON.stringify({ proposalId: original.id }),
-    });
+    const { response: stale } = await call(
+      'POST confirm (stale proposal)',
+      `/api/workflows/${review.workflow.id}/confirm`,
+      { method: 'POST', headers: json, body: JSON.stringify({ proposalId: original.id }) },
+      text,
+    );
     assert.equal(stale.status, 400);
     assert.equal(turns().length, priorTurns);
     await request(`/api/workflows/${review.workflow.id}/confirm`, { proposalId: updated.routingReview!.id });
@@ -456,10 +460,10 @@ await import(${JSON.stringify(pathToFileURL(join(sourceRoot, 'src/server/main.ts
     await request('/api/settings', { decisionMode: 'auto', toolApprovalMode: 'auto' }, 'PATCH');
     // Attachments arrive as raw bytes with the name in a header, exactly as the composer sends them.
     const upload = async <T>(name: string, mimeType: string, bytes: Buffer) => {
-      const step = `POST attachment ${name}`;
-      const response = await answer(
-        step,
-        fetch(baseUrl + `/api/conversations/${conversation.id}/attachments`, {
+      const { response, value } = await call(
+        `POST attachment ${name}`,
+        `/api/conversations/${conversation.id}/attachments`,
+        {
           method: 'POST',
           headers: {
             'Content-Type': mimeType,
@@ -468,10 +472,9 @@ await import(${JSON.stringify(pathToFileURL(join(sourceRoot, 'src/server/main.ts
             'x-pugport-owner': owner,
           },
           body: new Uint8Array(bytes),
-          signal: timeLeft(step),
-        }),
+        },
+        (response) => response.json(),
       );
-      const value = await response.json();
       assert.equal(response.status >= 200 && response.status < 300, true, JSON.stringify(value));
       return value as T;
     };
@@ -484,28 +487,41 @@ await import(${JSON.stringify(pathToFileURL(join(sourceRoot, 'src/server/main.ts
       'text/markdown',
       Buffer.from('HTTP_ATTACHMENT_TEXT\n' + 'a'.repeat(300_000)),
     );
-    const download = await fetch(baseUrl + `/api/conversations/${conversation.id}/attachments/${image.id}/content`, {
-      headers: { 'x-agent-token': token, 'x-pugport-owner': owner },
-    });
+    const { response: download, value: downloaded } = await call(
+      'GET attachment content',
+      `/api/conversations/${conversation.id}/attachments/${image.id}/content`,
+      { headers: { 'x-agent-token': token, 'x-pugport-owner': owner } },
+      (response) => response.arrayBuffer(),
+    );
     assert.equal(download.headers.get('content-type'), 'image/png');
     assert.equal(download.headers.get('x-content-type-options'), 'nosniff');
-    assert.equal(Buffer.from(await download.arrayBuffer()).toString('base64'), png);
+    assert.equal(Buffer.from(downloaded).toString('base64'), png);
     const other = await request<Conversation>('/api/conversations', {});
-    const forbidden = await fetch(baseUrl + `/api/conversations/${other.id}/attachments/${image.id}/content`, {
-      headers: { 'x-agent-token': token, 'x-pugport-owner': owner },
-    });
+    const { response: forbidden } = await call(
+      'GET attachment content from another conversation',
+      `/api/conversations/${other.id}/attachments/${image.id}/content`,
+      { headers: { 'x-agent-token': token, 'x-pugport-owner': owner } },
+      text,
+    );
     assert.equal(forbidden.status, 400);
     // Requests without a body (closing a background task) pass the JSON check; a non-JSON body never does.
-    const closed = await fetch(baseUrl + '/api/background-tasks/no-such-task', {
-      method: 'DELETE',
-      headers: { 'Content-Type': 'application/json', 'x-agent-token': session.token, 'x-pugport-owner': owner },
-    });
+    const { response: closed } = await call(
+      'DELETE background task',
+      '/api/background-tasks/no-such-task',
+      { method: 'DELETE', headers: json },
+      text,
+    );
     assert.equal(closed.status, 200);
-    const plain = await fetch(baseUrl + '/api/background-tasks/no-such-task/pause', {
-      method: 'POST',
-      headers: { 'Content-Type': 'text/plain', 'x-agent-token': session.token, 'x-pugport-owner': owner },
-      body: 'x',
-    });
+    const { response: plain } = await call(
+      'POST background task pause (plain text)',
+      '/api/background-tasks/no-such-task/pause',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain', 'x-agent-token': session.token, 'x-pugport-owner': owner },
+        body: 'x',
+      },
+      text,
+    );
     assert.equal(plain.status, 415);
     const attached = await request<{ workflow: Workflow }>(`/api/conversations/${conversation.id}/messages`, {
       content: 'Describe the image and document',
@@ -526,13 +542,14 @@ await import(${JSON.stringify(pathToFileURL(join(sourceRoot, 'src/server/main.ts
       2,
     );
     const delegationRequest = { role: 'reviewer', task: 'Review fixture output', requestId: randomUUID() };
-    const ordinaryDelegation = await fetch(baseUrl + `/api/workflows/${attached.workflow.id}/delegate`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'x-agent-token': session.token, 'x-pugport-owner': owner },
-      body: JSON.stringify(delegationRequest),
-    });
+    const { response: ordinaryDelegation, value: refusal } = await call(
+      'POST delegate (collaboration off)',
+      `/api/workflows/${attached.workflow.id}/delegate`,
+      { method: 'POST', headers: json, body: JSON.stringify(delegationRequest) },
+      text,
+    );
     assert.equal(ordinaryDelegation.status, 400);
-    assert.match(await ordinaryDelegation.text(), /请先开启这条对话的协作/);
+    assert.match(refusal, /请先开启这条对话的协作/);
     const afterRefusal = await getState();
     assert.ok(!afterRefusal.workflows?.some((flow) => flow.delegation?.parentId === attached.workflow.id));
 
@@ -586,9 +603,12 @@ await import(${JSON.stringify(pathToFileURL(join(sourceRoot, 'src/server/main.ts
     await request(`/api/conversations/${other.id}`, {}, 'DELETE');
     const afterDelete = await request<AppState>('/api/state');
     assert.ok(!afterDelete.conversations?.some((item) => item.id === other.id));
-    const deletedRead = await fetch(baseUrl + `/api/conversations/${other.id}`, {
-      headers: { 'x-agent-token': token, 'x-pugport-owner': owner },
-    });
+    const { response: deletedRead } = await call(
+      'GET deleted conversation',
+      `/api/conversations/${other.id}`,
+      { headers: { 'x-agent-token': token, 'x-pugport-owner': owner } },
+      text,
+    );
     assert.equal(deletedRead.status, 400);
     // Startup and every post-run refresh discovered the fixture CLIs without launching a helper from the HTTP thread.
     if (!compiled) {
