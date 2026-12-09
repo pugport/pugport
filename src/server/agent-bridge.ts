@@ -2792,6 +2792,7 @@ export class AgentBridge {
           ? await this.controller.localDocument(
               caller.target,
               isAbsolute(value) ? value : resolve(caller.run.projectPath, value),
+              caller.run.projectPath,
               signal,
             )
           : undefined;

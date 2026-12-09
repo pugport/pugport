@@ -34,6 +34,9 @@ function publicValue({ id, name, mimeType, size, kind }: Attachment): Attachment
   return { id, name, mimeType, size, kind };
 }
 
+/** Where PugPort keeps its private copies of attached files, under its data folder. */
+export const attachmentDirectory = (dataDir: string) => join(dataDir, 'attachments');
+
 /** Files are private copies, never references to arbitrary renderer-supplied paths. */
 export class Attachments {
   readonly directory: string;
@@ -44,7 +47,7 @@ export class Attachments {
     /** macOS: HEIC and HEIF photos become JPEG pictures on this computer; elsewhere they stay files. */
     private readonly toJpeg: JpegConverter | undefined = heifToJpeg(),
   ) {
-    this.directory = join(dataDir, 'attachments');
+    this.directory = attachmentDirectory(dataDir);
   }
   private root(): string {
     const base = realpathSync(this.dataDir),

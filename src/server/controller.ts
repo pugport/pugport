@@ -281,6 +281,7 @@ import {
   targetMayLog,
   type LocalModelPick,
 } from './platform/local-models.ts';
+import { attachmentDirectory } from './attachments.ts';
 import { localDocument, localFileContext, withLocalFiles } from './local-files.ts';
 import { hybridModeAvailable } from './platform/hybrid.ts';
 import { LocalServers, localServerAddress, type LocalServerStart, type SavedLocalServer } from './local-servers.ts';
@@ -1799,10 +1800,14 @@ export class Controller extends EventEmitter {
       return this.apiProviders();
     });
   }
-  /** read_document for a local card on macOS without PugPort's MarkItDown; undefined leaves the call as it was. */
-  localDocument(target: RuntimeTarget, path: string, signal?: AbortSignal) {
+  /**
+   * read_document for a local card on macOS without PugPort's MarkItDown; undefined leaves the call as it was. Only
+   * PugPort's attachments and the run's project folder are read.
+   */
+  localDocument(target: RuntimeTarget, path: string, projectPath: string, signal?: AbortSignal) {
     return localDocument(target, path, {
       appRoot: this.root,
+      roots: [attachmentDirectory(this.dataDir), projectPath],
       host: this.host,
       converter: this.snapshots.find((item) => item.id === target.id)?.localConverter,
       apiKey: readApiKey(target.id),
@@ -6458,6 +6463,7 @@ export class Controller extends EventEmitter {
           });
         const local = await localFileContext(target, executionInput.attachments, {
           appRoot: this.root,
+          roots: [attachmentDirectory(this.dataDir)],
           host: this.host,
           model: run.route.model,
           omlxConverter: this.snapshots.find((item) => item.id === target.id)?.localConverter,

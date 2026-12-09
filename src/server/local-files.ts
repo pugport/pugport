@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { Worker } from 'node:worker_threads';
-import { open, readFile, stat } from 'node:fs/promises';
-import { basename, dirname, extname, join } from 'node:path';
+import { open, readFile, realpath, stat } from 'node:fs/promises';
+import { basename, dirname, extname, join, resolve, sep } from 'node:path';
 import { apiLimitDefaults, apiPreset } from '../shared/api-providers.ts';
 import { attachmentLimits } from '../shared/attachments.ts';
 import type { RunAttachment, RuntimeSnapshot, RuntimeTarget } from '../shared/types.ts';
@@ -172,8 +172,40 @@ async function head(path: string, count: number) {
   }
 }
 
+/**
+ * The real path of `path` when it lies inside one of `roots`, links followed: checked as written, then as the file
+ * really is, so neither `..` nor a link inside a root reaches a file outside it. "missing" when it is not there.
+ */
+export async function insideRoots(path: string, roots: readonly string[]): Promise<string | 'missing' | undefined> {
+  const full = resolve(path);
+  for (const given of roots) {
+    let root: string;
+    try {
+      root = resolve(await realpath(given));
+    } catch {
+      continue;
+    }
+    for (const form of new Set([resolve(given), root])) {
+      if (!full.startsWith(form + sep)) continue;
+      let real: string;
+      try {
+        real = resolve(await realpath(full));
+      } catch {
+        return 'missing';
+      }
+      if (real.startsWith(root + sep)) return real;
+    }
+  }
+  return undefined;
+}
+
+/** Said when a file named to a local card's readers is outside the folders they may read. */
+export const outsideAttachments = '不在 PugPort 的附件文件夹里，没有读它。';
+
 export type LocalFileOptions = {
   appRoot: string;
+  /** The only folders whose files are read: PugPort's attachments, and for read_document the run's project. */
+  roots: readonly string[];
   /** The card's oMLX address, the MarkItDown model its server lists and the card's key, when it lists one. */
   omlx?: { baseUrl: string; model: string; apiKey?: string };
   /** The card is oMLX, whose MarkItDown the user may expose. */
@@ -186,16 +218,20 @@ export type LocalFileOptions = {
 
 /** One file the user dragged in, read on this computer: its text, or why a local model cannot read it. */
 export async function localFileText(file: RunAttachment, options: LocalFileOptions): Promise<LocalFile> {
-  const { name, path } = file;
+  const { name } = file;
   const extension = extname(name).toLowerCase();
-  const problem = (why: string): LocalFile => ({ name, path, problem: why });
+  const problem = (why: string): LocalFile => ({ name, path: file.path, problem: why });
   const cut = (text: string, more = false): LocalFile => {
     const trimmed = text.trim();
     if (!trimmed) return problem('里面没有能提取的文字（可能是扫描件或图片）。');
     return trimmed.length > options.limit || more
-      ? { name, path, text: trimmed.slice(0, options.limit), truncated: true }
-      : { name, path, text: trimmed };
+      ? { name, path: file.path, text: trimmed.slice(0, options.limit), truncated: true }
+      : { name, path: file.path, text: trimmed };
   };
+  // Every read below goes to this real path, and only inside PugPort's own folders.
+  const path = await insideRoots(file.path, options.roots);
+  if (path === 'missing') return problem('这个文件已经不在了。');
+  if (!path) return problem(outsideAttachments);
   let size: number;
   try {
     size = (await stat(path)).size;
@@ -213,7 +249,7 @@ export async function localFileText(file: RunAttachment, options: LocalFileOptio
     } catch {
       /* The other readers below may still take it. */
     }
-    const server = options.omlx ? await omlxMarkdown(options.omlx, file, options.signal) : undefined;
+    const server = options.omlx ? await omlxMarkdown(options.omlx, { name, path }, options.signal) : undefined;
     if (server && 'text' in server) return cut(server.text);
     try {
       if (builtIn.has(extension)) {
@@ -288,6 +324,8 @@ export function localContextWindow(target: RuntimeTarget, model: string | undefi
 
 export type LocalFileContextOptions = {
   appRoot: string;
+  /** PugPort's attachments folder: a run's files are read only from there. */
+  roots: readonly string[];
   host: Host;
   model?: string;
   omlxConverter?: string;
@@ -334,6 +372,7 @@ export async function localFileContext(
       left > 0
         ? await localFileText(file, {
             appRoot: options.appRoot,
+            roots: options.roots,
             omlx,
             omlxCard: target.apiProvider === 'omlx',
             mac,
@@ -380,12 +419,15 @@ export function withLocalFiles(
 /**
  * read_document for a local card on macOS when PugPort's MarkItDown is not installed: oMLX's converter, macOS's own
  * readers or the built-in Word, PowerPoint and Excel reader. Undefined leaves the call to read_document as it was.
+ * Only files in PugPort's attachments folder or the run's project folder are read; any other path is refused.
  */
 export async function localDocument(
   target: RuntimeTarget,
   path: string,
   options: {
     appRoot: string;
+    /** PugPort's attachments folder and the run's project folder. */
+    roots: readonly string[];
     host: Host;
     converter?: string;
     apiKey?: string;
@@ -401,11 +443,14 @@ export async function localDocument(
     markitdown(options.appRoot)
   )
     return undefined;
+  if ((await insideRoots(path, options.roots)) === undefined)
+    throw new Error(`${basename(path)}：不在 PugPort 的附件文件夹或这次的项目文件夹里，没有读它。`);
   const baseUrl = target.apiBaseUrl ?? apiPreset(target.apiProvider)?.endpoint?.baseUrl;
   const file = await localFileText(
     { id: '', name: basename(path), path, mimeType: '', size: 0, kind: 'file' },
     {
       appRoot: options.appRoot,
+      roots: options.roots,
       omlx:
         options.converter && baseUrl
           ? { baseUrl, model: options.converter, ...(options.apiKey ? { apiKey: options.apiKey } : {}) }
