@@ -73,6 +73,7 @@ import { webSearchAllowed } from '../shared/web-search.ts';
 import { isAbsolute, join, resolve, relative, sep } from 'node:path';
 import { modDiagnosticLine } from '../shared/mod-debug.ts';
 import { existsSync } from 'node:fs';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { safeToolEventText, safeToolEventValue } from '../shared/tool-event-data.ts';
 import {
@@ -2787,10 +2788,12 @@ export class AgentBridge {
       const action = args.action ?? 'start';
       let report: MediaAnalysisReport;
       if (action === 'start' && !Array.isArray(args.folders)) throw new Error('开始媒体分析时请选择文件夹。');
+      // On a local card only PugPort's attachments and the run's project folder are analyzed.
+      const folders = action === 'start' ? (await this.localPaths(caller, args, ['folders'])).folders : undefined;
       if (action === 'start')
         report = await this.media().start(
           {
-            ...this.recipes().options(String(args.workflow_id ?? 'builtin-gemma-fast'), args.folders as string[]),
+            ...this.recipes().options(String(args.workflow_id ?? 'builtin-gemma-fast'), folders as string[]),
             ...(args.kind != null ? { kind: args.kind as 'all' | 'images' | 'videos' } : {}),
             ...(args.max_files != null ? { maxFiles: args.max_files as number } : {}),
             ...(args.engine != null ? { engine: args.engine as 'auto' | 'gemma' | 'legacy' } : {}),
@@ -2853,7 +2856,7 @@ export class AgentBridge {
           : undefined;
       const path =
         typeof args.path === 'string' && args.path.trim()
-          ? args.path.trim()
+          ? String(await this.localPath(caller, args.path.trim()))
           : await resolveBook(caller.run.projectPath, manuscript);
       if (!isAbsolute(path)) throw new Error('path 需要绝对路径。');
       return (await checkStyle(path)).text;
@@ -2873,15 +2876,18 @@ export class AgentBridge {
       if (typeof local === 'string') return local;
       return readDocument(local ? { ...args, path: local.path } : args, caller.run.projectPath, this.appRoot, steps);
     }
-    if (name === 'test_page') return testPage(args, { readOnly: !caller.write });
+    if (name === 'test_page') return testPage(await this.localPage(caller, args), { readOnly: !caller.write });
     if (name === 'summarize_folder') return summarizeFolder(await this.localFolder(caller, args), steps);
-    if (name === 'find_duplicates') return findDuplicates(args, signal, steps);
+    if (name === 'find_duplicates')
+      return findDuplicates(await this.localPaths(caller, args, ['folders', 'folder']), signal, steps);
     if (name === 'organize_files' || name === 'undo_organize') return this.organize(caller, name, args, signal, steps);
     if (name === 'find_similar_images') {
       const workflow = caller.run.workflowId
         ? this.workspace.store.get<Workflow>('workflow', caller.run.workflowId)
         : undefined;
-      return findSimilarImages(args, this.appRoot, signal, { conversationId: workflow?.conversationId });
+      return findSimilarImages(await this.localImageSearch(caller, args), this.appRoot, signal, {
+        conversationId: workflow?.conversationId,
+      });
     }
     if (name === 'report_outcome') {
       if (!caller.reportTaskOutcome) throw new Error('report_outcome is not enabled for this run.');
@@ -3868,18 +3874,72 @@ export class AgentBridge {
   }
 
   /**
-   * On a local model card (Hybrid's local side included) a file tool's `folder` must be PugPort's attachments folder,
-   * the run's project folder or a folder inside them, links followed, as for read_document; the tool then searches the
-   * real folder checked here. Other cards' tools are unchanged; no folder given keeps the tool's own default.
+   * On a local model card (Hybrid's local side included) a path a file tool is given must be in PugPort's attachments
+   * folder or the run's project folder (either folder itself counts), links followed, as for read_document. The tool
+   * then gets the real path checked here; a relative path is taken from the project folder, so the tool never resolves
+   * one on its own (`~` included). Other cards' tools get the path as it was given.
    */
-  private async localFolder(caller: Caller, args: Record<string, unknown>): Promise<Record<string, unknown>> {
+  private async localPath(caller: Caller, given: unknown): Promise<unknown> {
     const roots = this.controller.localRoots(caller.target, caller.run.projectPath);
-    const value = typeof args.folder === 'string' ? args.folder.trim().replace(/^"(.*)"$/, '$1') : '';
-    // A relative folder is refused by the tool itself.
-    if (!roots || !value || !isAbsolute(value)) return args;
-    const real = await insideRoots(value, roots, { orRoot: true });
+    const value = typeof given === 'string' ? given.trim().replace(/^"(.*)"$/, '$1') : '';
+    if (!roots || !value) return given;
+    const full = resolve(caller.run.projectPath, value);
+    const real = await insideRoots(full, roots, { orRoot: true });
     if (real === undefined) throw new Error(outsideFolders(value));
-    return real === 'missing' ? args : { ...args, folder: real };
+    return real === 'missing' ? full : real;
+  }
+  /** The named arguments of a file tool (a path, or a list of them) checked with localPath. */
+  private async localPaths(
+    caller: Caller,
+    args: Record<string, unknown>,
+    keys: readonly string[],
+  ): Promise<Record<string, unknown>> {
+    const checked = { ...args };
+    for (const key of keys)
+      if (Array.isArray(args[key]))
+        checked[key] = await Promise.all((args[key] as unknown[]).map((item) => this.localPath(caller, item)));
+      else if (args[key] !== undefined) checked[key] = await this.localPath(caller, args[key]);
+    return checked;
+  }
+  /** On a local card: `folder` checked with localPath; no folder keeps the tool's own default (the project). */
+  private localFolder(caller: Caller, args: Record<string, unknown>) {
+    return this.localPaths(caller, args, ['folder']);
+  }
+  /**
+   * On a local card a picture search reads only PugPort's folders: the reference picture and the folders are checked,
+   * and with no folder it looks in the project and attachments folders instead of the user's usual picture places.
+   */
+  private async localImageSearch(caller: Caller, args: Record<string, unknown>) {
+    const roots = this.controller.localRoots(caller.target, caller.run.projectPath);
+    if (!roots) return args;
+    const checked = await this.localPaths(caller, args, ['image', 'folders', 'folder']);
+    const named = (Array.isArray(checked.folders) && checked.folders.length) || typeof checked.folder === 'string';
+    return named ? checked : { ...checked, folders: roots.filter((root) => existsSync(root)) };
+  }
+  /** On a local card a page test opens a file only from PugPort's folders; http(s) pages on this computer as before. */
+  private async localPage(caller: Caller, args: Record<string, unknown>) {
+    const roots = this.controller.localRoots(caller.target, caller.run.projectPath);
+    let url: URL;
+    try {
+      if (!roots || typeof args.url !== 'string') return args;
+      url = new URL(args.url.trim());
+    } catch {
+      return args;
+    }
+    if (url.protocol !== 'file:') return args;
+    let path: string;
+    try {
+      path = fileURLToPath(url);
+    } catch {
+      throw new Error(outsideFolders(args.url));
+    }
+    const real = await insideRoots(path, roots);
+    if (real === undefined) throw new Error(outsideFolders(path));
+    if (real === 'missing') return args;
+    const page = pathToFileURL(real);
+    page.search = url.search;
+    page.hash = url.hash;
+    return { ...args, url: page.href };
   }
 
   private async organize(

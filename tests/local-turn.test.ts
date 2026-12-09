@@ -3,6 +3,7 @@ import { test, type TestContext } from 'node:test';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, sep } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import type {
   ConversationMessage,
   ExecuteContext,
@@ -831,5 +832,91 @@ test('on a local turn find_files, search_text and summarize_folder search only P
       assert.match(text, /：不在 PugPort 的附件文件夹或这次的项目文件夹里，没有读它。/, folder);
       assert.doesNotMatch(text, /SYNTHETIC-OUTSIDE-SECRET|secret\.txt/, folder);
     }
+  assert.deepEqual(f.cloudCalls, []);
+});
+
+test('on a local turn page tests, media, duplicates, picture search and style checks stay in PugPort’s folders', async (t) => {
+  const f = await fixture(t);
+  // A fiction conversation, so the style check is offered too.
+  const callerOf = f.controller.agentBridgeCaller.bind(f.controller);
+  t.mock.method(f.controller, 'agentBridgeCaller', (token: string) => {
+    const caller = callerOf(token);
+    return caller && { ...caller, fiction: true };
+  });
+  const files = (folder: string, text: string) => {
+    writeFileSync(join(folder, 'page.html'), `<title>${text}</title>`);
+    writeFileSync(join(folder, 'chapter.md'), `${text}。`);
+    writeFileSync(join(folder, 'photo.png'), '');
+  };
+  files(f.folder, '项目里的一章');
+  // Stands in for ~/.ssh or ~/Pictures: a folder elsewhere, one reached by `..`, a link out and a sibling folder.
+  const outside = realpathSync.native(mkdtempSync(join(tmpdir(), 'pugport-local-turn-outside-')));
+  t.after(() => rmSync(outside, removeTreeOptions));
+  const above = [f.folder, '..', 'outside'].join(sep);
+  const sibling = `${f.folder}-sibling`;
+  for (const folder of [outside, above, sibling]) {
+    mkdirSync(folder, { recursive: true });
+    files(folder, 'SYNTHETIC-OUTSIDE-SECRET');
+  }
+  symlinkSync(outside, join(f.folder, 'link-out'));
+  const refused = [outside, above, join(f.folder, 'link-out'), sibling];
+  const results = new Map<string, Record<string, string>>();
+  let tools: string[] = [];
+  let organize = '';
+  let notLocal = '';
+  t.mock.method(piAdapter, 'execute', async (ctx: ExecuteContext) => {
+    const call = async (name: string, args: Record<string, unknown>) =>
+      ((await f.tool(ctx, 'tools/call', { name, arguments: args })).content as { text: string }[])
+        .map((part) => part.text)
+        .join('');
+    tools = ((await f.tool(ctx, 'tools/list')).tools as { name: string }[]).map((tool) => tool.name);
+    organize = await call('organize_files', { moves: [{ from: join(f.folder, 'chapter.md'), to: outside + sep }] });
+    for (const folder of refused)
+      results.set(folder, {
+        test_page: await call('test_page', { url: pathToFileURL(join(folder, 'page.html')).href, steps: [] }),
+        analyze_media: await call('analyze_media', { action: 'start', folders: [folder] }),
+        find_duplicates: await call('find_duplicates', { folders: [folder] }),
+        find_similar_images: await call('find_similar_images', { text: 'a page', folders: [folder] }),
+        reference: await call('find_similar_images', { image: join(folder, 'photo.png') }),
+        check_style: await call('check_style', { path: join(folder, 'chapter.md') }),
+      });
+    results.set(f.folder, {
+      find_duplicates: await call('find_duplicates', { folders: [f.folder] }),
+      check_style: await call('check_style', { path: join(f.folder, 'chapter.md') }),
+      test_page: await call('test_page', { url: pathToFileURL(join(f.folder, 'page.html')).href, steps: [] }),
+    });
+    // A card that is not local keeps its tools as they were.
+    const asCloud = t.mock.method(f.controller, 'localRoots', () => undefined);
+    notLocal = await call('find_duplicates', { folders: [outside] });
+    asCloud.mock.restore();
+    return { output: 'Local answer.' };
+  });
+  const flow = await f.settled(
+    (await f.workspace.send(f.conversation.id, { ...picked, content: 'Check the chapter.' })).workflow.id,
+  );
+  assert.equal(flow.status, 'completed', flow.error ?? flow.status);
+  assert.equal(flow.localTurn, 'local');
+  const refusal = /：不在 PugPort 的附件文件夹或这次的项目文件夹里，没有读它。/;
+  for (const folder of refused)
+    for (const [tool, text] of Object.entries(results.get(folder)!)) {
+      assert.match(text, refusal, `${tool} ${folder}`);
+      assert.doesNotMatch(text, /SYNTHETIC-OUTSIDE-SECRET/, `${tool} ${folder}`);
+    }
+  // In the project the tools work as before (the page test may still need the desktop window).
+  for (const [tool, text] of Object.entries(results.get(f.folder)!)) assert.doesNotMatch(text, refusal, tool);
+  assert.match(results.get(f.folder)!.check_style!, /项目里的一章|字/);
+  // A read-only local run is offered no tool that moves or deletes files, and cannot call one.
+  for (const name of ['organize_files', 'undo_organize', 'recycle_files']) assert.ok(!tools.includes(name), name);
+  assert.ok(tools.includes('check_style') && tools.includes('find_duplicates'));
+  assert.doesNotMatch(organize, refusal);
+  assert.match(organize, /只读|不能/);
+  assert.doesNotMatch(notLocal, refusal);
+  assert.equal(
+    f.controller.localRoots(
+      f.controller.targets.find((target) => target.id === 'local')!,
+      f.folder,
+    )?.length,
+    2,
+  );
   assert.deepEqual(f.cloudCalls, []);
 });
