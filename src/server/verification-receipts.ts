@@ -9,6 +9,7 @@ import { pathToFileURL } from 'node:url';
 import type { RunRecord, RuntimeTarget } from '../shared/types.ts';
 import type { VerificationEvidenceReceipt } from '../shared/run-evidence.ts';
 import { verificationSandbox, type ManagedCheckout } from './platform/verification-sandbox.ts';
+import { folderTimeNotice } from './platform/watch-notice.ts';
 
 type Result = NonNullable<RunRecord['verification']>;
 /** An execution result; `refusedWrite` moves into its receipt. */
@@ -176,15 +177,29 @@ export async function verificationSnapshot(
       if (dependencies) roots.add(dependencies);
       if (directory === dirname(directory)) break;
       ancestorPaths.push(join(dirname(directory), 'node_modules'), join(dirname(directory), 'package.json'));
-      const ancestor = watch(dirname(directory), { persistent: false }, (_event, file) => {
-        if (!file || ['node_modules', 'package.json'].includes(file.toString())) changed = true;
+      const parent = dirname(directory);
+      const ancestor = watch(parent, { persistent: false }, (event, file) => {
+        if (changed) return;
+        if (!file) changed = true;
+        else if (
+          ['node_modules', 'package.json'].includes(file.toString()) &&
+          !folderTimeNotice(event, parent, file.toString())
+        )
+          changed = true;
       });
       ancestor.on('error', () => (changed = true));
       watchers.push(ancestor);
     }
     for (const directory of roots) {
-      const watcher = watch(directory, { recursive: true, persistent: false }, (_event, file) => {
-        if (!file || file.toString().replace(/\\/g, '/').split('/')[0] !== '.git') changed = true;
+      const watcher = watch(directory, { recursive: true, persistent: false }, (event, file) => {
+        // An install can send thousands of notices; once one counts, the rest need no file check.
+        if (changed) return;
+        if (!file) changed = true;
+        else if (
+          file.toString().replace(/\\/g, '/').split('/')[0] !== '.git' &&
+          !folderTimeNotice(event, directory, file.toString())
+        )
+          changed = true;
       });
       watcher.on('error', () => (changed = true));
       watchers.push(watcher);
