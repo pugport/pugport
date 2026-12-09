@@ -8,6 +8,7 @@ import { desktopPermissionChange } from '../src/server/permission-change.ts';
 import { Workspace, parseReviewVerdict, userPicked } from '../src/server/workspace.ts';
 import { codexAdapter } from '../src/server/adapters/codex.ts';
 import { claudeAdapter } from '../src/server/adapters/claude.ts';
+import { RouteUnavailableError } from '../src/server/routing.ts';
 import type { ExecuteContext, MessageInput, RuntimeSnapshot, RuntimeTarget, Workflow } from '../src/shared/types.ts';
 import { removeTreeOptions } from './helpers/temp-dir.ts';
 
@@ -193,6 +194,54 @@ test('a passing review marks the task and changes nothing else', async (t) => {
   assert.equal(f.calls.find((c) => c.target.provider === 'claude')?.input.permissionMode, 'read-only');
   assert.equal(tasks(flows).length, 1);
   assert.match(readFileSync(join(f.directory, 'README.md'), 'utf8'), /^Fixed the typo\. Revision \d+\.\n$/);
+});
+
+test('a reviewer that has to wait for its executor first still has its verdict applied', async (t) => {
+  const f = fixture(t, [verdict('pass', 'All good after the wait')]);
+  // A full card turns the reviewer's first start away before any run, as a busy local model (one request at a time) or
+  // a full machine does; the reviewer waits and starts again.
+  const original = f.controller.start.bind(f.controller);
+  let refused = 0;
+  t.mock.method(f.controller, 'start', (...args: Parameters<typeof f.controller.start>) => {
+    const workflow = f.workspace.store.get<Workflow>('workflow', args[0].workflowId ?? '');
+    if (workflow?.delegation?.review && !refused) {
+      refused++;
+      return Promise.reject(new RouteUnavailableError('capacity', ['The card is busy.']));
+    }
+    return original(...args);
+  });
+  const flows = await start(f);
+  assert.equal(refused, 1);
+  const [task] = tasks(flows);
+  assert.equal(task!.review?.status, 'passed');
+  assert.equal(task!.review?.reason, 'All good after the wait');
+  assert.equal(flows.find((w) => w.delegation?.review)?.status, 'completed');
+});
+
+test('a reviewer cancelled while it waits for its executor ends the review instead of leaving it open', async (t) => {
+  const f = fixture(t, [verdict('pass')]);
+  // The reviewer's card stays busy, so the reviewer waits in the queue.
+  const original = f.controller.start.bind(f.controller);
+  t.mock.method(f.controller, 'start', (...args: Parameters<typeof f.controller.start>) =>
+    f.workspace.store.get<Workflow>('workflow', args[0].workflowId ?? '')?.delegation?.review
+      ? Promise.reject(new RouteUnavailableError('capacity', ['The card is busy.']))
+      : original(...args),
+  );
+  const project = await f.workspace.createProject(f.directory);
+  const conversation = f.workspace.createConversation(project.id);
+  await f.workspace.send(conversation.id, input);
+  let reviewer: Workflow | undefined;
+  for (let i = 0; i < 600 && reviewer?.status !== 'waiting-resource'; i++) {
+    await f.workspace.tickQueue();
+    reviewer = f.workspace.store.workflows(conversation.id).find((w) => w.delegation?.review);
+    await new Promise((resolveWait) => setTimeout(resolveWait, 10));
+  }
+  assert.equal(reviewer?.status, 'waiting-resource');
+  assert.equal(tasks(f.workspace.store.workflows(conversation.id))[0]!.review?.status, 'reviewing');
+  f.workspace.cancel(reviewer!.id);
+  const flows = await settle(f.workspace, conversation.id);
+  assert.equal(tasks(flows)[0]!.review?.status, 'stopped');
+  assert.equal(flows.find((w) => w.delegation?.review)?.status, 'cancelled');
 });
 
 test('a completion claim without file evidence stays unconfirmed and cannot pass review', async (t) => {

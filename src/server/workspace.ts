@@ -2539,17 +2539,20 @@ ${report.text}`,
     };
   }
   private evaluateQueue(force: boolean) {
-    this.settleFactChecks();
+    this.settleReviews();
     const queued = this.store.queuedWorkflows();
     if (!queued.length && !this.waiters.size && !this.pendingWorkspaceDeliveries.size) return Promise.resolve();
     return busyAsyncStep('workspace-queue', () => this.evaluateQueueImpl(force, queued));
   }
-  private settleFactChecks() {
+  /**
+   * A review whose reviewer has ended gets its outcome, however it ended: a reviewer cancelled while it queued never
+   * reaches the run loop's own review step. Fact checks also time out.
+   */
+  private settleReviews() {
     const rows = this.store.db
       .prepare(
         `SELECT value FROM workspace_records WHERE kind='workflow'
-      AND json_extract(value,'$.review.status')='reviewing'
-      AND json_extract(value,'$.review.factCheck') IS NOT NULL`,
+      AND json_extract(value,'$.review.status')='reviewing'`,
       )
       .all() as { value: string }[];
     for (const row of rows) {
@@ -2558,6 +2561,8 @@ ${report.text}`,
       const child = parent.review?.reviewerId && this.store.get<Workflow>('workflow', parent.review.reviewerId);
       if (child && !stillRunning(child)) {
         void this.applyReview(child).catch(() => undefined);
+      } else if (!parent.review?.factCheck) {
+        continue;
       } else if (!child || this.clock() - Date.parse(child.createdAt) >= 10 * 60_000) {
         parent.review = {
           ...parent.review!,
@@ -5367,6 +5372,9 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
       parent.review.status !== 'reviewing'
     )
       return;
+    // No verdict yet: a reviewer turned away before its run (a busy local model takes one request at a time, a full
+    // machine) waits and comes back here when it really ends. Read as finished, its first wait read as "no verdict".
+    if (stillRunning(reviewer)) return;
     const round = parent.review.round;
     const text = reviewer.finalMessageId
       ? this.store.get<ConversationMessage>('message', reviewer.finalMessageId)?.content
