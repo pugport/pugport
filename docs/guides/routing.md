@@ -136,8 +136,11 @@ What the turn would otherwise send elsewhere either runs on the picked local car
   nothing relays it to another card (the 2026-10-30 rule that moves a refused pin does not apply here).
 - Review runs on the same local model instead of a reviewer from another provider. Parts the model hands out with
   `delegate` run on it too; naming another card is refused with the reason.
-- No web search: `/搜索`, asking DeepSeek to search, `web_search` and `web_fetch` are refused or not offered. Tools that
-  start other models (`run_judge`, lanes, messages to other chats, schedules, pull request watches) are not offered.
+- No cloud web search: PugPort's DeepSeek search (`web_search`, `web_fetch`) is never offered. With Settings › Local
+  models › 本机搜索 off (the default), `/搜索` and asking to search are refused too. With it on (macOS only), they go to
+  the local model, which can use [local web search](../LOCAL-WEB-SEARCH.md): only a short query it writes leaves this
+  computer. Tools
+  that start other models (`run_judge`, lanes, messages to other chats, schedules, pull request watches) are not offered.
 - Calling an outside agent or a device (picked, `@@name`, or in plain words), an online card or the free relay in the
   same message is refused before anything is handed over.
 - Laya cloud routing, the router training upload, Hindsight, memory tidying, pin summaries, folder sorting and executor
@@ -145,7 +148,8 @@ What the turn would otherwise send elsewhere either runs on the picked local car
   never starts. A side chat opened from it runs on the same card; one put on an online card gets the main chat without
   the local turns.
 - Tools that reach other machines (external MCP servers, connectors, GitHub, remote servers, installed extensions) stay
-  available unless Settings › Local models › 本机轮也关掉联网工具 is on. The message box and the run record say which.
+  available unless Settings › Local models › 本机轮也关掉联网工具 is on; that switch turns local web search off for these
+  turns as well. The message box and the run record say which.
 
 Later turns of the same chat that go to an online model are not given the local turns: the conversation context, the
 history copy executors read (`history.jsonl`, `handoff.md`), the project work log, history search results and search

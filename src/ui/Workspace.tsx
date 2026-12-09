@@ -250,6 +250,7 @@ import {
 } from '../shared/system-notices';
 import { SteeringProgress } from './SteeringProgress';
 import {
+  composerLocalPick,
   localModelValue,
   ollamaCloudModel,
   readLocalModelValue,
@@ -535,7 +536,7 @@ export function WorkspaceExecutionFields({
   inheritProjectRouting = false,
   projectRoutingLabel,
 }: {
-  state: Pick<AppState, 'targets' | 'runtimes'> & Partial<Pick<AppState, 'apiProviders' | 'settings'>>;
+  state: Pick<AppState, 'targets' | 'runtimes'> & Partial<Pick<AppState, 'apiProviders' | 'settings' | 'app'>>;
   policy: MessageInput['executionPolicy'];
   selection: string;
   model: string;
@@ -720,7 +721,9 @@ export function WorkspaceExecutionFields({
         <p className="composer-menu-hint local-turn-hint" data-local-turn>
           {state.settings?.localTurnOfflineTools
             ? '这一轮的模型全部在本机：不用线上模型、不联网搜索，联网工具也已关掉。'
-            : '这一轮的模型全部在本机：不用线上模型、不联网搜索；MCP、连接器和 GitHub 这类联网工具仍可用。'}
+            : state.app?.localModelSources && state.settings?.localWebSearch
+              ? '这一轮的模型全部在本机：不用线上模型；本机搜索已打开，只有搜索关键词会发给搜索引擎。MCP、连接器和 GitHub 这类联网工具仍可用。'
+              : '这一轮的模型全部在本机：不用线上模型、不联网搜索；MCP、连接器和 GitHub 这类联网工具仍可用。'}
         </p>
       )}
     </>
@@ -3313,8 +3316,11 @@ export function ConversationWorkspace({
     .map(translateInterfaceText)
     .join(' · ');
   const execution = workspaceExecutionSelection(state, policy, runtimeId);
+  // With a local model picked, /search stays a local turn: the server refuses it, or with 本机搜索 on the local model
+  // searches by keywords. It never goes to PugPort's cloud search.
   const directSearch =
     webSearchCommand(content) !== undefined &&
+    !composerLocalPick(state, runtimeId, model, conversation?.workMode) &&
     !(
       draft.called?.length ||
       draft.freeChain ||

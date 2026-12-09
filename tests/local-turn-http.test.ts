@@ -164,5 +164,45 @@ await import(${JSON.stringify(pathToFileURL(join(sourceRoot, 'src/server/main.ts
       'nothing was saved, handed over or queued',
     );
     assert.equal((state.workflows ?? []).filter((flow) => flow.conversationId === conversation.id).length, 0);
+    // With 本机搜索 on, a search asked of the local pick goes to the local model as its own turn: PugPort's cloud
+    // search (which has no key here and would refuse) is never called. Held until tomorrow, so nothing starts.
+    const patch = async (body: unknown) =>
+      (
+        await fetch(`http://127.0.0.1:${port}/api/settings`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json', 'x-agent-token': token, 'x-pugport-owner': owner },
+          body: JSON.stringify(body),
+          signal: AbortSignal.timeout(15_000),
+        })
+      ).status;
+    assert.equal(await patch({ localWebSearch: true }), 200);
+    if (process.platform !== 'darwin') {
+      // 本机搜索 is macOS only: elsewhere the switch changes nothing and the search stays refused.
+      const refusedHere = await send('/搜索 合同模板 2026');
+      assert.equal(refusedHere.status, 400);
+      assert.match(JSON.stringify(refusedHere.body), /这一轮只用本机模型，不能联网搜索/);
+    } else {
+      const held = { notBefore: new Date(Date.now() + 86_400_000).toISOString() };
+      const searched = await call(`/api/conversations/${conversation.id}/messages`, {
+        content: '/搜索 合同模板 2026',
+        mode: 'chat',
+        runtimeId: 'api-ollama',
+        schedule: held,
+      });
+      assert.equal(searched.status, 201, JSON.stringify(searched.body));
+      const after = (await call('/api/state')).body as AppState;
+      const sent = (after.conversationMessages ?? []).find(
+        (message: ConversationMessage) =>
+          message.conversationId === conversation.id && message.content === '/搜索 合同模板 2026',
+      );
+      assert.ok(sent?.workflowId && !sent.webSearch, JSON.stringify(sent));
+      const flow = (after.workflows ?? []).find((item) => item.id === sent.workflowId);
+      assert.equal(flow?.localTurn, 'api-ollama', 'kept on the local card');
+    }
+    // Local turns kept away from online tools never search, even with the switch on.
+    assert.equal(await patch({ localTurnOfflineTools: true }), 200);
+    const offline = await send('/搜索 合同模板 2027');
+    assert.equal(offline.status, 400);
+    assert.match(JSON.stringify(offline.body), /这一轮只用本机模型，不能联网搜索/);
   },
 );

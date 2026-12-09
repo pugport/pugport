@@ -22,6 +22,7 @@ import { distillationInput } from '../src/server/memory-distillation.ts';
 import { exportConversationMemory } from '../src/server/local-memory.ts';
 import { readFileSync } from 'node:fs';
 import { localTurnRefusal } from '../src/server/local-turn.ts';
+import { composerLocalPick } from '../src/shared/local-models.ts';
 import { systemNoticeText } from '../src/shared/system-notices.ts';
 import { ExternalAgents } from '../src/server/external-agents/service.ts';
 import { Workspace } from '../src/server/workspace.ts';
@@ -624,7 +625,13 @@ test('a message on a local card that asks for a search or an outside agent is re
   const base = { allowExecutorFallback: false, runtimeId: 'local' };
   const context = { searchRequested: false, localCard: isLocal };
   assert.equal(localTurnRefusal(base, context), undefined);
-  assert.match(localTurnRefusal(base, { ...context, searchRequested: true })!, /不能联网搜索/);
+  assert.match(localTurnRefusal(base, { ...context, searchRequested: true })!, /不能联网搜索.*打开「本机搜索」/);
+  // With 本机搜索 on, the search goes to the local model (keywords only); what else would leave is still refused.
+  assert.equal(localTurnRefusal(base, { ...context, searchRequested: true, localSearch: true }), undefined);
+  assert.match(
+    localTurnRefusal(base, { ...context, searchRequested: true, localSearch: true, externalAgentId: 'chatgpt' })!,
+    /这一轮只用本机模型/,
+  );
   for (const extra of [
     { externalAgentId: 'chatgpt' },
     { deviceId: 'box' },
@@ -682,6 +689,26 @@ test('an outside agent named in plain words is recognised without anything being
     )!,
     /消息里叫了“Muse”/,
   );
+});
+
+test('the composer sends even a /search with a local pick, so the server keeps it on this computer', () => {
+  const state = {
+    apiProviders: [
+      { targetId: 'ollama', onThisComputer: true },
+      { targetId: 'synced', onThisComputer: false },
+    ],
+    targets: [{ id: 'ollama', apiProvider: 'ollama' }, { id: 'synced', apiProvider: 'ollama' }, { id: 'codex' }],
+  };
+  assert.equal(composerLocalPick(state, 'ollama', 'pugport-ollama/llama3'), true);
+  for (const [why, picked] of [
+    ['automatic', composerLocalPick(state, '', '')],
+    ['online CLI', composerLocalPick(state, 'codex', '')],
+    ['a card at another computer', composerLocalPick(state, 'synced', 'pugport-ollama/llama3')],
+    ['an Ollama cloud model', composerLocalPick(state, 'ollama', 'pugport-ollama/gemma4:cloud')],
+    ['group chat', composerLocalPick(state, 'ollama', 'pugport-ollama/llama3', 'group')],
+    ['Hybrid chat', composerLocalPick(state, 'ollama', 'pugport-ollama/llama3', 'hybrid')],
+  ] as const)
+    assert.equal(picked, false, why);
 });
 
 test('a file on a local turn is read on this computer into the local prompt, and only from PugPort’s folders', async (t) => {

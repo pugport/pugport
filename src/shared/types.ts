@@ -665,6 +665,13 @@ export type Settings = {
   routePreferencesEnabled?: boolean;
   /** Writable tasks may move files inside the project to the Recycle Bin without asking; on unless turned off. */
   recycleWithoutAsking?: boolean;
+  /**
+   * A turn on a local model may search the web on this computer: only the keywords go to a search engine (the
+   * owner's SearXNG, or Wikipedia) and pages are read here. Off unless the owner turns it on.
+   */
+  localWebSearch?: boolean;
+  /** The owner's SearXNG address for local web search; empty or absent looks on this computer (ports 8888, 8080). */
+  localSearchUrl?: string;
   /** Hybrid privacy gate: overrides of the default action per category. Stays on this computer. */
   privacyPolicy?: import('./privacy-gate.ts').StoredPrivacyPolicy;
   /**

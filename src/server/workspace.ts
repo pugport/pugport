@@ -9497,7 +9497,9 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
                 type: 'status',
                 text: this.controller.settings.localTurnOfflineTools
                   ? `这一轮只用本机模型 ${local.label}：不联网搜索，复核和子任务也在本机完成；线上路由、记忆整理、其他执行器和联网工具都不会用到。`
-                  : `这一轮只用本机模型 ${local.label}：不联网搜索，复核和子任务也在本机完成；线上路由、记忆整理和其他执行器都不会用到。MCP、连接器和 GitHub 这类联网工具仍可用。`,
+                  : this.controller.localSearchEnabled(true)
+                    ? `这一轮只用本机模型 ${local.label}：本机搜索已打开，只有搜索关键词会发给搜索引擎；复核和子任务也在本机完成，线上路由、记忆整理和其他执行器都不会用到。MCP、连接器和 GitHub 这类联网工具仍可用。`
+                    : `这一轮只用本机模型 ${local.label}：不联网搜索，复核和子任务也在本机完成；线上路由、记忆整理和其他执行器都不会用到。MCP、连接器和 GitHub 这类联网工具仍可用。`,
                 data: { source: 'pugport', localTurn: true },
               });
             if (toolEvidence?.runs.length)
