@@ -51,7 +51,11 @@ export function cleanSteps(value: unknown): Step[] {
   });
 }
 
-export async function testPage(args: Record<string, unknown>, options: { readOnly?: boolean } = {}): Promise<string> {
+export async function testPage(
+  args: Record<string, unknown>,
+  /** fileRoots: a local model card's test reads files only from these folders. */
+  options: { readOnly?: boolean; fileRoots?: readonly string[] } = {},
+): Promise<string> {
   const url = typeof args.url === 'string' ? args.url.trim() : '';
   if (!url) throw new Error('请用 url 给出要测试的本机页面地址，例如 http://localhost:5173/。');
   if (!localPageUrl(url)) throw new Error('只能测试本机页面（localhost、127.0.0.1 或本地文件）。');
@@ -69,7 +73,12 @@ export async function testPage(args: Record<string, unknown>, options: { readOnl
     process.send!({
       type: 'page-test',
       requestId,
-      request: { url, steps, viewport: args.viewport === 'mobile' ? 'mobile' : 'desktop' },
+      request: {
+        url,
+        steps,
+        viewport: args.viewport === 'mobile' ? 'mobile' : 'desktop',
+        ...(options.fileRoots ? { fileRoots: [...options.fileRoots] } : {}),
+      },
     });
   });
   return describe(url, result);

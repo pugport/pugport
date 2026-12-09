@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { pathToFileURL } from 'node:url';
 import { electronModule } from './helpers/electron-harness.ts';
 import { removeTreeOptions } from './helpers/temp-dir.ts';
 
@@ -167,5 +168,62 @@ test('redirects and page navigation cannot gain private-app access or continue e
     }
   } finally {
     rmSync(root, removeTreeOptions);
+  }
+});
+
+test('a local model card’s page test reads files only from the folders it is given', async () => {
+  const data = realpathSync.native(mkdtempSync(join(tmpdir(), 'comborunner-page-roots-')));
+  const project = join(data, 'project');
+  const outside = join(data, 'outside');
+  for (const folder of [project, outside]) mkdirSync(folder);
+  writeFileSync(join(project, 'index.html'), '<title>project page</title>');
+  writeFileSync(join(outside, 'secret.html'), 'SYNTHETIC-OUTSIDE-SECRET');
+  symlinkSync(outside, join(project, 'link-out'));
+  const page = pathToFileURL(join(project, 'index.html')).href;
+  const secret = pathToFileURL(join(outside, 'secret.html')).href;
+  const fileRoots = [project];
+  try {
+    // A page outside is not opened at all.
+    const refused = await fixture();
+    const result = await refused.run({ url: secret, steps: [], fileRoots }, data, appPort);
+    assert.match(result.error, /不在 PugPort 的附件文件夹或这次的项目文件夹里/);
+    assert.equal(refused.stats().created, 0);
+    // A page inside opens; what it loads from elsewhere is refused, files beside it and local servers are not.
+    const f = await fixture();
+    assert.equal((await f.run({ url: page, steps: [], fileRoots }, data, appPort)).error, undefined);
+    for (const url of [
+      secret,
+      pathToFileURL(join(project, 'link-out', 'secret.html')).href,
+      `${pathToFileURL(project).href}/../outside/secret.html`,
+      'file://elsewhere/share/secret.html',
+    ])
+      assert.equal(f.blocked(url), true, url);
+    assert.equal(f.blocked(pathToFileURL(join(project, 'style.css')).href), false);
+    assert.equal(f.blocked('http://localhost:5173/app.js'), false);
+    // A navigation, a redirect or a frame that moves to a file elsewhere is stopped.
+    for (const event of ['will-navigate', 'will-redirect', 'will-frame-navigate']) {
+      let prevented = false;
+      const preventDefault = () => {
+        prevented = true;
+      };
+      const g = await fixture((contents) =>
+        event === 'will-frame-navigate'
+          ? contents.emit(event, { url: secret, preventDefault })
+          : contents.emit(event, { preventDefault }, secret),
+      );
+      const moved = await g.run(
+        { url: page, steps: [{ action: 'expect_text', text: 'ready' }], fileRoots },
+        data,
+        appPort,
+      );
+      assert.equal(prevented, true, event);
+      assert.match(moved.error, /已拦截/, event);
+    }
+    // Any other card's page test is unchanged.
+    const other = await fixture();
+    await other.run({ url: page, steps: [] }, data, appPort);
+    assert.equal(other.blocked(secret), false);
+  } finally {
+    rmSync(data, removeTreeOptions);
   }
 });

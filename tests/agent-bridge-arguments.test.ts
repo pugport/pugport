@@ -33,6 +33,8 @@ function fixture(t: TestContext, project = true) {
   const controller = Object.assign(new EventEmitter(), {
     dataDir: '.',
     agentBridgeCaller: () => caller,
+    // Not a local model card: tool paths are not limited to PugPort's folders.
+    localRoots: () => undefined,
     returnExecution: () => async () => {},
     broadcast: () => {},
     recordRunEvent: (_id: string, event: { type: string; data?: Record<string, unknown> }) => events.push(event),

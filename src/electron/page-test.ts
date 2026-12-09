@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { isAppPageRequest, localPageUrl } from '../shared/local-page.ts';
+import { fileOutsideRoots, pageTestRoots } from './page-test-roots.ts';
 
 /*
  * Page tests for executors (the test_page tool): a hidden window with its own throwaway storage — never the
@@ -20,7 +21,13 @@ export type PageStep =
   | { action: 'expect_no_text'; text: string }
   | { action: 'expect_title'; text: string }
   | { action: 'screenshot'; name?: string };
-export type PageTestRequest = { url: string; steps: PageStep[]; viewport?: 'desktop' | 'mobile' };
+export type PageTestRequest = {
+  url: string;
+  steps: PageStep[];
+  viewport?: 'desktop' | 'mobile';
+  /** A local model card's test: files only from these folders (the page, its frames, redirects and resources). */
+  fileRoots?: string[];
+};
 export type PageTestResult = {
   steps: Array<{ step: string; ok: boolean; detail?: string; check: boolean }>;
   screenshots: string[];
@@ -95,6 +102,9 @@ export async function runPageTest(request: PageTestRequest, dataDir: string, app
   if (!Number.isSafeInteger(appPort) || appPort < 1 || appPort > 65535)
     return { ...result, error: '无法确认应用后台地址，未打开测试页面。' };
   if (isAppPageRequest(request.url, appPort)) return { ...result, error: '页面测试不能访问 PugPort 本身。' };
+  const fileRoots = pageTestRoots(request.fileRoots);
+  if (fileOutsideRoots(request.url, fileRoots))
+    return { ...result, error: '这个本地文件不在 PugPort 的附件文件夹或这次的项目文件夹里，没有打开。' };
   const mobile = request.viewport === 'mobile';
   const window = new BrowserWindow({
     width: mobile ? 390 : 1280,
@@ -114,16 +124,20 @@ export async function runPageTest(request: PageTestRequest, dataDir: string, app
   contents.session.setPermissionCheckHandler(() => false);
   // Includes redirects, frames, fetch and WebSocket requests from the isolated session.
   contents.session.webRequest.onBeforeRequest((details, callback) => {
-    callback({ cancel: isAppPageRequest(details.url, appPort) });
+    callback({ cancel: isAppPageRequest(details.url, appPort) || fileOutsideRoots(details.url, fileRoots) });
   });
   const restrictNavigation = (event: { preventDefault(): void }, url: string) => {
-    if (!localPageUrl(url) || isAppPageRequest(url, appPort)) {
+    if (!localPageUrl(url) || isAppPageRequest(url, appPort) || fileOutsideRoots(url, fileRoots)) {
       event.preventDefault();
       result.error = '页面跳转到不允许测试的地址，已拦截。';
     }
   };
   contents.on('will-navigate', restrictNavigation);
   contents.on('will-redirect', restrictNavigation);
+  // A frame's own navigations (a main-frame one is checked above too).
+  contents.on('will-frame-navigate', (details: { url: string; preventDefault(): void }) => {
+    if (fileOutsideRoots(details.url, fileRoots)) restrictNavigation(details, details.url);
+  });
   contents.setWindowOpenHandler(() => ({ action: 'deny' }));
   contents.on('console-message', (event) => {
     const details = event as unknown as { level?: string; message?: string };
