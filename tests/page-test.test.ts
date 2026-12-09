@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { isAppPageRequest, localPageUrl } from '../src/shared/local-page.ts';
-import { cleanSteps, describe, testPage } from '../src/server/page-test-client.ts';
+import { cleanSteps, describe, handlePageTestReply, testPage } from '../src/server/page-test-client.ts';
 
 test('page tests open pages on this computer only', () => {
   for (const url of [
@@ -102,4 +102,30 @@ test('the report counts actions done apart from checks passed', () => {
     }),
     /这次没有检查项/,
   );
+});
+
+test('a page test carries the folders it may read files from only when it is given them', async () => {
+  const sent: { request: Record<string, unknown>; requestId: number }[] = [];
+  const original = process.send;
+  process.send = ((message: { request: Record<string, unknown>; requestId: number }) => {
+    sent.push(message);
+    // The desktop window answers at once.
+    queueMicrotask(() =>
+      handlePageTestReply({
+        type: 'page-test-result',
+        requestId: message.requestId,
+        result: { steps: [], screenshots: [], consoleErrors: [], title: 'fixture' },
+      }),
+    );
+    return true;
+  }) as typeof process.send;
+  try {
+    const steps = [{ action: 'expect_text', text: 'ready' }];
+    await testPage({ url: 'file:///project/index.html', steps }, { fileRoots: ['/data/attachments', '/project'] });
+    await testPage({ url: 'http://localhost:5173/', steps });
+  } finally {
+    process.send = original;
+  }
+  assert.deepEqual(sent[0]!.request.fileRoots, ['/data/attachments', '/project']);
+  assert.equal('fileRoots' in sent[1]!.request, false);
 });

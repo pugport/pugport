@@ -43,7 +43,7 @@ test('repo and worktree projects recycle and organize ordinary files without exe
       export const recyclablePaths=(...args)=>globalThis.fixtureRecyclablePaths(...args);
       export async function moveToRecycleBin(project,paths) { globalThis.fixtureEffects.push(paths); return {moved:paths,failed:[]}; }`,
       './workspace.ts': `export const scopeWarning=()=>''; export const workspaceDeliveryComplete=()=>true;`,
-      './image-search.ts': `export const findSimilarImages=()=>{};`,
+      './image-search.ts': `export const findSimilarImages=()=>{}; export const previousReference=()=>undefined;`,
       './media-analysis.ts': `export class MediaAnalysisManager {}`,
       './extensions.ts': `export const extensions={bridgeTools:()=>[],handles:()=>false};`,
     },
@@ -153,7 +153,7 @@ test('the direct recycle tool shares protected physical-root guards while ordina
         export const recyclablePaths = (...args) => globalThis.fixtureRecyclablePaths(...args);
         export async function moveToRecycleBin(project, paths) { globalThis.fixtureEffects.push(paths); return {moved:paths,failed:[]}; }`,
         './workspace.ts': `export const scopeWarning = () => ''; export const workspaceDeliveryComplete = () => true;`,
-        './image-search.ts': `export const findSimilarImages = () => { throw new Error('unused'); };`,
+        './image-search.ts': `export const findSimilarImages = () => { throw new Error('unused'); }; export const previousReference = () => undefined;`,
         './media-analysis.ts': `export class MediaAnalysisManager { constructor() { throw new Error('Media analysis is outside this recycle fixture.'); } }`,
         './extensions.ts': `export const extensions = { bridgeTools: () => [], handles: () => false };`,
       },

@@ -100,7 +100,7 @@ import { MediaWorkflowStore } from './media-workflows.ts';
 import { mediaEngineTitle } from './media-analysis-display.ts';
 import { canRecoverMediaJob } from './media-recovery-policy.ts';
 import { checkStyle, resolveBook } from './style-check.ts';
-import { findSimilarImages } from './image-search.ts';
+import { findSimilarImages, previousReference } from './image-search.ts';
 import { testPage } from './page-test-client.ts';
 import { desktopWork } from './node/role.ts';
 import { extensions } from './extensions.ts';
@@ -2876,7 +2876,11 @@ export class AgentBridge {
       if (typeof local === 'string') return local;
       return readDocument(local ? { ...args, path: local.path } : args, caller.run.projectPath, this.appRoot, steps);
     }
-    if (name === 'test_page') return testPage(await this.localPage(caller, args), { readOnly: !caller.write });
+    if (name === 'test_page')
+      return testPage(await this.localPage(caller, args), {
+        readOnly: !caller.write,
+        fileRoots: this.controller.localRoots(caller.target, caller.run.projectPath),
+      });
     if (name === 'summarize_folder') return summarizeFolder(await this.localFolder(caller, args), steps);
     if (name === 'find_duplicates')
       return findDuplicates(await this.localPaths(caller, args, ['folders', 'folder']), signal, steps);
@@ -2885,9 +2889,14 @@ export class AgentBridge {
       const workflow = caller.run.workflowId
         ? this.workspace.store.get<Workflow>('workflow', caller.run.workflowId)
         : undefined;
-      return findSimilarImages(await this.localImageSearch(caller, args), this.appRoot, signal, {
-        conversationId: workflow?.conversationId,
-      });
+      return findSimilarImages(
+        await this.localImageSearch(caller, args, workflow?.conversationId),
+        this.appRoot,
+        signal,
+        {
+          conversationId: workflow?.conversationId,
+        },
+      );
     }
     if (name === 'report_outcome') {
       if (!caller.reportTaskOutcome) throw new Error('report_outcome is not enabled for this run.');
@@ -3907,14 +3916,24 @@ export class AgentBridge {
   }
   /**
    * On a local card a picture search reads only PugPort's folders: the reference picture and the folders are checked,
-   * and with no folder it looks in the project and attachments folders instead of the user's usual picture places.
+   * and the tool always gets one explicit `folders` list, so it never falls back to the user's usual picture places or
+   * to an earlier search's folders. With no usable folder it looks in the project and attachments folders. A follow-up
+   * that reuses the conversation's last picture has that picture checked too.
    */
-  private async localImageSearch(caller: Caller, args: Record<string, unknown>) {
+  private async localImageSearch(caller: Caller, args: Record<string, unknown>, conversationId?: string) {
     const roots = this.controller.localRoots(caller.target, caller.run.projectPath);
     if (!roots) return args;
-    const checked = await this.localPaths(caller, args, ['image', 'folders', 'folder']);
-    const named = (Array.isArray(checked.folders) && checked.folders.length) || typeof checked.folder === 'string';
-    return named ? checked : { ...checked, folders: roots.filter((root) => existsSync(root)) };
+    const { folder, ...checked } = await this.localPaths(caller, args, ['image', 'folders', 'folder']);
+    // The folders the tool itself would take: `folders`, else `folder`, keeping only text that is not blank.
+    const given = checked.folders ?? folder;
+    const named = (Array.isArray(given) ? given : [given]).filter(
+      (item): item is string => typeof item === 'string' && !!item.trim(),
+    );
+    const own = roots.filter((root) => existsSync(root));
+    const reuses = !args.image && !args.text && !args.contains && !args.from && !args.to;
+    const earlier = reuses && conversationId ? previousReference(conversationId) : undefined;
+    if (earlier) await this.localPath(caller, earlier);
+    return { ...checked, folders: named.length ? named : own.length ? own : [caller.run.projectPath] };
   }
   /** On a local card a page test opens a file only from PugPort's folders; http(s) pages on this computer as before. */
   private async localPage(caller: Caller, args: Record<string, unknown>) {

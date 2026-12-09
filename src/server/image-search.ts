@@ -1390,6 +1390,10 @@ function searchFor(conversationId: string): Search | undefined {
   loadSearches();
   return searches.get(conversationId);
 }
+/** The reference picture a follow-up search in this conversation would reuse (none for a description-only search). */
+export function previousReference(conversationId: string): string | undefined {
+  return searchFor(conversationId)?.memory.params.reference || undefined;
+}
 
 /** A picture the user attached is shown by the attachment URL the interface already loads. */
 function previewUrl(conversationId: string, reference: string): string | undefined {
