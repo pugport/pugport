@@ -170,6 +170,8 @@ export function grokExecutionArgs(ctx: ExecuteContext, promptFile: string, sessi
       '--deny',
       'MCPTool',
       '--disable-web-search',
+      // 2.0.15 keeps search_tool and use_tool after `--tools Read,Grep`, and `--deny MCPTool` names no tool there.
+      ...(grokUnified(ctx.runtimeVersion) ? ['--disallowed-tools', 'search_tool,use_tool'] : []),
     );
   } else if (ctx.input.prohibitCommands === true) {
     args.push(
@@ -221,6 +223,9 @@ export function createGrokAdapter(overrides: Partial<Dependencies> = {}): Adapte
         ]);
         snapshot.installed = true;
         snapshot.version = /\b\d+\.\d+\.\d+(?:[-+][a-zA-Z0-9.-]+)?\b/.exec(version.stdout)?.[0];
+        // `grok 2.0.15 (…) [unified]`: the marker decides even if a unified build's number does not.
+        if (snapshot.version && /\[unified\]/.test(version.stdout) && !grokUnified(snapshot.version))
+          snapshot.version += '+unified';
         // What this version's own handshake reported; the exact-version exception only covers a CLI not yet probed.
         snapshot.capabilities.imageInput =
           !!snapshot.version &&

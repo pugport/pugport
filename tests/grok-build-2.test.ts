@@ -10,6 +10,7 @@ import { executeGrokAcp, grokAcpImageSupport, grokToolDenylist } from '../src/se
 import { createCursorAdapter, cursorIsGrokBuild } from '../src/server/adapters/cursor.ts';
 import { grokUsageQuota, readGrokUsageQuota } from '../src/server/grok-quota.ts';
 import { grokUnified, grokUnifiedToolDenylist } from '../src/shared/grok-build.ts';
+import { activityCategory } from '../src/shared/activity-vocabulary.ts';
 
 // Replays of Grok Build 2.0.15 recorded on 2026-12-09 (docs/GROK-BUILD-2.md), with paths, account and host replaced.
 // Nothing here starts a CLI or reaches a provider.
@@ -21,7 +22,7 @@ const jsonLines = (name: string) =>
     .map((line) => JSON.parse(line) as Record<string, any>);
 const probes = JSON.parse(fixture('tool-lists.json')) as Record<
   string,
-  { args: string[]; tools: string[] | null; stderr: string }
+  { args: string[]; tools: string[] | null; permissionMode?: string; stderr: string }
 >;
 const recordedVersion = /\b\d+\.\d+\.\d+\b/.exec(fixture('version.txt'))![0];
 const target: RuntimeTarget = {
@@ -57,11 +58,38 @@ const context = (events: RunEvent[], patch: Partial<ExecuteContext['input']> = {
 });
 const flag = (args: string[], name: string) => args[args.indexOf(name) + 1];
 
-test('Grok Build 2.x is told apart by its version; 1.x and Cursor’s date versions are not', () => {
+test('Grok Build 2.x is told apart by its version or its [unified] mark; 1.x and Cursor’s date versions are not', async () => {
   assert.equal(recordedVersion, '2.0.15');
+  assert.match(fixture('version.txt'), /\[unified\]/);
   assert.equal(grokUnified(recordedVersion), true);
   for (const version of ['1.0.106', '1.0.46', '2026.12.04-3564be9', '2026.10.01-fixture', 'fixture', undefined])
     assert.equal(grokUnified(version), false, String(version));
+  // A unified build whose number alone would not say so is still handled as 2.x, through to execution.
+  const versions = ['grok 1.9.0 (fixture) [unified]', 'grok 1.9.0 (fixture)'];
+  const discovered = [];
+  for (const line of versions) {
+    const adapter = createGrokAdapter({
+      capture: async (_target, args) => ({
+        stdout: args[0] === '--version' ? `${line}\n` : fixture('models.txt'),
+        exitCode: 0,
+      }),
+      spawn: async () => {
+        throw new Error('no handshake in this check');
+      },
+      terminate: async () => undefined,
+      quota: async () => grokUsageQuota({}),
+      usage: async () => grokUsageQuota({}),
+      handshakeTimeoutMs: 1,
+    });
+    discovered.push((await adapter.discover(target).catch(() => undefined))?.version);
+  }
+  assert.deepEqual(
+    discovered.map((version) => [version, grokUnified(version)]),
+    [
+      ['1.9.0+unified', true],
+      ['1.9.0', false],
+    ],
+  );
 });
 
 test('a 2.x card is discovered from its own answers: Cursor sign-in, no effort levels, usage, headless only', async () => {
@@ -160,9 +188,18 @@ test('2.x tool limits use the names 2.0.15 knows; 1.x keeps its arguments exactl
       'Bash,Agent,MCPTool,search_tool,use_tool',
     );
   }
-  // Read-only needs no denylist: `--tools Read,Grep` still maps on 2.0.15, which then had no shell to run.
-  assert.deepEqual(run(recordedVersion, {}), run('1.0.106', {}));
+  // Read-only: `--tools Read,Grep` still maps on 2.0.15, but leaves the MCP meta-tools, which a run then called;
+  // `--deny MCPTool` names no tool there. On 2.x the meta-tools are removed by name.
   assert.deepEqual(probes['headless-legacy-readonly']!.tools, ['read_file', 'grep', 'search_tool', 'use_tool']);
+  assert.deepEqual(probes['init-readonly-2x-final']!.tools, ['read_file', 'grep']);
+  assert.equal(probes['init-readonly-2x-final']!.stderr, '');
+  const readOnly = run(recordedVersion, {});
+  assert.equal(
+    flag(readOnly, '--disallowed-tools'),
+    flag(probes['init-readonly-2x-final']!.args, '--disallowed-tools'),
+  );
+  assert.deepEqual(readOnly, [...run('1.0.106', {}), '--disallowed-tools', 'search_tool,use_tool']);
+  assert.equal(run('1.0.106', {}).includes('--disallowed-tools'), false);
 });
 
 test('the recorded 2.x headless stream gives the same events: Cursor-named tools, answer and usage', async () => {
@@ -198,6 +235,41 @@ test('the recorded 2.x headless stream gives the same events: Cursor-named tools
   assert.equal(usage?.inputTokens, 208);
   assert.equal(usage?.outputTokens, 152);
   assert.equal(usage?.cacheReadTokens, 27648);
+});
+
+test('a recorded 2.x write task under auto writes and runs its command, and shows as edits and commands', async () => {
+  // `auto` comes back as `default` in 2.0.15's init line, in every recorded auto run.
+  assert.equal(probes['headless-legacy-auto-write']!.permissionMode, 'default');
+  assert.equal(flag(probes['headless-legacy-auto-write']!.args, '--permission-mode'), 'auto');
+  const events: RunEvent[] = [];
+  const process = child();
+  process.stdin.on('finish', () => {
+    (process.stdout as PassThrough).write(fixture('headless-auto-write.jsonl'));
+    process.emit('close', 0);
+  });
+  const adapter = createGrokAdapter({
+    spawn: async () => process,
+    targetPath: async (_target, file) => file,
+    terminate: async () => undefined,
+  });
+  const ctx = { ...context(events, { permissionMode: 'workspace-write' as const }), approvalMode: 'auto' as const };
+  const result = await adapter.execute(ctx);
+  assert.match(result.output, /done$/);
+  const done = events.filter(
+    (event) => event.type === 'tool' && event.data?.kind === 'nativeToolCall' && event.data?.status !== 'inProgress',
+  );
+  assert.deepEqual(
+    done.map((event) => [event.data?.tool, event.data?.status]),
+    [
+      ['write', 'completed'],
+      ['run_terminal_command', 'unknown'],
+    ],
+    'neither call waited for an approval or was refused',
+  );
+  assert.deepEqual(
+    ['write', 'search_replace', 'run_terminal_command', 'read_file', 'grep'].map((name) => activityCategory(name)),
+    ['write', 'edit', 'command', 'read', 'search'],
+  );
 });
 
 test('2.x keeps neither PugPort’s ACP session id nor its profile, so a 2.x run goes headless before ACP starts', async () => {

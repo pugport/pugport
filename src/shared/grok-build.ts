@@ -4,8 +4,10 @@
  * "names no tool, so they remove nothing" (recorded 2026-12-09; docs/GROK-BUILD-2.md).
  */
 export const grokUnified = (version: unknown): boolean =>
-  // A one- or two-digit major, so a Cursor CLI's date version (2026.12.04-…) is never taken for one.
-  typeof version === 'string' && Number(/^(\d{1,2})\.\d+\.\d+(?!\d)/.exec(version)?.[1]) >= 2;
+  typeof version === 'string' &&
+  // Discovery adds `+unified` when `--version` says `[unified]`. Otherwise a one- or two-digit major of 2 or more, so a
+  // Cursor CLI's date version (2026.12.04-…) is never taken for one.
+  (/\+unified$/.test(version) || Number(/^(\d{1,2})\.\d+\.\d+(?!\d)/.exec(version)?.[1]) >= 2);
 /** grokToolDenylist in 2.x names: with it, 2.0.15 reports an empty tool list. */
 export const grokUnifiedToolDenylist = [
   'Agent',

@@ -23,7 +23,7 @@ export const activityVocabulary = {
     '修改了文件',
     'Editing files',
     'Edited files',
-    ['edit', 'MultiEdit', 'apply_patch', 'fileChange', 'file_change', 'NotebookEdit', 'edit_file'],
+    ['edit', 'MultiEdit', 'apply_patch', 'fileChange', 'file_change', 'NotebookEdit', 'edit_file', 'search_replace'],
   ],
   command: [
     '正在运行命令',
@@ -40,6 +40,7 @@ export const activityVocabulary = {
       'commandExecution',
       'command_execution',
       'run_shell_command',
+      'run_terminal_command',
       'shell',
       'run_code',
     ],
