@@ -123,13 +123,13 @@ export function BotDetailView({
   onOpenExternalSettings,
 }: BotDetailViewProps) {
   const roles = presets ?? builtinAgentPresets;
-  const [pendingBotId, setPendingBotId] = useState<string | null>(null);
-  const pendingBotIdRef = useRef<string | null>(null);
+  const [pendingBotIds, setPendingBotIds] = useState<ReadonlySet<string>>(() => new Set());
+  const pendingBotIdsRef = useRef<Set<string>>(new Set());
   const [localErrorState, setLocalErrorState] = useState<{ botId: string; message: string } | null>(null);
   const botIdRef = useRef(bot.id);
   botIdRef.current = bot.id;
   const skipNameSaveRef = useRef(false);
-  const locked = !!busy || pendingBotId === bot.id;
+  const locked = !!busy || pendingBotIds.has(bot.id);
 
   const [name, setName] = useState(bot.name);
   const [schedule, setSchedule] = useState<RoutineSchedule>(bot.schedule ?? defaultSchedule);
@@ -157,9 +157,9 @@ export function BotDetailView({
 
   async function act(work: () => Promise<void> | void) {
     const originId = bot.id;
-    if (pendingBotIdRef.current === originId || busy) return;
-    pendingBotIdRef.current = originId;
-    setPendingBotId(originId);
+    if (pendingBotIdsRef.current.has(originId) || busy) return;
+    pendingBotIdsRef.current.add(originId);
+    setPendingBotIds(new Set(pendingBotIdsRef.current));
     setLocalErrorState((prev) => (prev?.botId === originId ? null : prev));
     try {
       await work();
@@ -168,10 +168,8 @@ export function BotDetailView({
         setLocalErrorState({ botId: originId, message: errorText(failure) });
       }
     } finally {
-      if (pendingBotIdRef.current === originId) {
-        pendingBotIdRef.current = null;
-        setPendingBotId(null);
-      }
+      pendingBotIdsRef.current.delete(originId);
+      setPendingBotIds(new Set(pendingBotIdsRef.current));
     }
   }
   const patch = (value: BotUpdateInput) => act(() => onPatch(value));

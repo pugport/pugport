@@ -11019,9 +11019,6 @@
   "上一次运行还没结束，请稍后再试。": "The previous run hasn't finished yet. Try again shortly.",
   "外部智能体暂不可用。": "External agents aren't available right now.",
   "定时与外部 Bot 仅支持投递到对话。": "Scheduled and external Bots can only deliver to chats.",
-  "无法停用外部智能体。": "Couldn't disable the external agent.",
-  "无法更新外部智能体。": "Couldn't update the external agent.",
-  "无法配置外部智能体。": "Couldn't configure the external agent.",
   "结果保存在日常或项目对话中。": "Results are saved in a general or project chat.",
   "该 Bot 已绑定其他定时任务。": "This Bot is already bound to another scheduled task."
 }

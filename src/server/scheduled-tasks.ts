@@ -491,6 +491,8 @@ export class ScheduledTasks {
       return this.save(current);
     };
     try {
+      // Snapshot initial Bot policy before any async project/conversation awaits so mid-launch widening cannot escalate.
+      const initialPolicy = routine.botId ? this.botLaunchPolicy?.(routine) : undefined;
       if (routine.projectId) {
         const bound = this.workspace.store.get<Project>('project', routine.projectId);
         if (!bound || bound.removedAt || this.workspace.store.get('project-purge', routine.projectId))
@@ -550,18 +552,27 @@ export class ScheduledTasks {
         record.status = 'cancelled';
         return persist();
       }
-      const botPolicy = fresh.botId ? this.botLaunchPolicy?.(fresh) : undefined;
-      const untrusted = botPolicy?.untrustedContent === true;
+      const freshPolicy = fresh.botId ? this.botLaunchPolicy?.(fresh) : undefined;
+      const untrusted = initialPolicy?.untrustedContent === true || freshPolicy?.untrustedContent === true;
       const effectivePermission: 'read-only' | 'workspace-write' =
         untrusted ||
         routine.permissionMode === 'read-only' ||
         fresh.permissionMode === 'read-only' ||
-        botPolicy?.permissionMode === 'read-only'
+        initialPolicy?.permissionMode === 'read-only' ||
+        freshPolicy?.permissionMode === 'read-only'
           ? 'read-only'
           : 'workspace-write';
-      const effectivePresetId = botPolicy?.agentPresetId ?? fresh.agentPresetId ?? routine.agentPresetId;
+      // When freshPolicy explicitly supplies agentPresetId (including undefined for a deleted custom preset),
+      // respect it instead of falling back to a stale deleted routine.agentPresetId.
+      const effectivePresetId =
+        freshPolicy !== undefined && Object.prototype.hasOwnProperty.call(freshPolicy, 'agentPresetId')
+          ? freshPolicy.agentPresetId
+          : (fresh.agentPresetId ?? routine.agentPresetId);
       const effectiveApproval: 'ask' | undefined =
-        routine.toolApprovalMode === 'ask' || fresh.toolApprovalMode === 'ask' || botPolicy?.toolApprovalMode === 'ask'
+        routine.toolApprovalMode === 'ask' ||
+        fresh.toolApprovalMode === 'ask' ||
+        initialPolicy?.toolApprovalMode === 'ask' ||
+        freshPolicy?.toolApprovalMode === 'ask'
           ? 'ask'
           : undefined;
       const input: MessageInput = {

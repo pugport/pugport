@@ -19,8 +19,6 @@ export type RoutineInput = {
   effort?: string;
   /** Hours late after which a missed run is skipped; absent = DEFAULT_ROUTINE_LATE_HOURS. */
   lateLimitHours?: number;
-  /** Optional Bot record attached outward to this routine (service-owned; zero parallel scheduler). */
-  botId?: string;
   /** Optional AgentPreset ID applied on launch; roles can only narrow permissions, never widen them. */
   agentPresetId?: string;
   /** Narrow-only tool approval override; only 'ask' is permitted so global 'ask' can never be weakened. */
@@ -40,6 +38,8 @@ export type RoutineRun = {
 };
 export type Routine = RoutineInput & {
   id: string;
+  /** Optional Bot record attached outward via ScheduledTasks.attachBot() (service-owned; never in public RoutineInput). */
+  botId?: string;
   enabled: boolean;
   createdAt: string;
   lastRunAt?: string;

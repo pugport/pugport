@@ -18,6 +18,7 @@ import type { Conversation, MessageInput, Project, RunRecord, Workflow } from '.
 import { BotError, BotsService } from '../src/server/bots.ts';
 import { botRoutes } from '../src/server/bot-routes.ts';
 import { ConversationAutomation } from '../src/server/conversation-automation.ts';
+import { invalidExternalAgentConfigMessage } from '../src/server/external-agents/config.ts';
 import { ExternalEvents } from '../src/server/external-events.ts';
 import { Inbox } from '../src/server/inbox.ts';
 import { ScheduledTasks } from '../src/server/scheduled-tasks.ts';
@@ -687,7 +688,7 @@ test('TOCTOU downgrade during pending launch, narrow-only toolApprovalMode, serv
       schedule: { type: 'daily', time: '09:00' },
       permissionMode: 'read-only',
       botId: 'bot:fake',
-    }),
+    } as unknown as Parameters<typeof f.scheduledTasks.create>[0]),
   );
   assert.throws(() =>
     f.scheduledTasks.create({
@@ -748,6 +749,18 @@ test('TOCTOU downgrade during pending launch, narrow-only toolApprovalMode, serv
   });
   const syncedOther = await bots.get(`bot:routine:${other.id}`);
   assert.equal(syncedOther.projectId, p2.id);
+
+  // Renaming a Bot does NOT clear routine-level toolApprovalMode: 'ask' set via the routine API.
+  f.scheduledTasks.update(other.id, {
+    name: other.name,
+    prompt: other.prompt,
+    schedule: other.schedule,
+    permissionMode: 'read-only',
+    projectPath: movedPath,
+    toolApprovalMode: 'ask',
+  });
+  await bots.update(`bot:routine:${other.id}`, { name: 'Renamed Post-Startup' });
+  assert.equal(f.scheduledTasks.get(other.id).toolApprovalMode, 'ask');
 });
 
 test('external Bot privacy filtering, disable-before-delete atomicity, deleted-preset pause, and invalid delivery/avatar rejection', async (t) => {
@@ -794,10 +807,11 @@ test('external Bot privacy filtering, disable-before-delete atomicity, deleted-p
     now: () => new Date('2026-12-09T12:00:00Z'),
   });
 
-  // Deleted, archived, and incognito conversations MUST NOT leak external agent messages or needs-user badges.
+  // Deleted, archived, closed, and incognito conversations MUST NOT leak external agent messages or needs-user badges.
   for (const [id, extra] of [
     ['conv-deleted', { deletedAt: '2026-12-09T11:00:00Z' }],
     ['conv-archived', { archivedAt: '2026-12-09T11:00:00Z' }],
+    ['conv-closed', { closedAt: '2026-12-09T11:00:00Z' }],
     ['conv-incognito', { incognito: true }],
   ] as const) {
     f.store.save('conversation', id, 'general', { id, projectId: 'general', title: id, ...extra });
@@ -821,11 +835,24 @@ test('external Bot privacy filtering, disable-before-delete atomicity, deleted-p
   assert.equal(grokView.status, 'idle');
   assert.equal(grokView.recentRuns.length, 0);
 
-  // If disabling the backing external agent fails, remove() rejects and preserves the Bot (no hidden active agent).
+  // Invalid external-agents.json MUST NOT delete the user's external Bot during reconcile()/list().
+  const savedGrok = structuredClone(f.externalState.get('grok-bot')!);
+  f.externalState.set('grok-bot', {
+    ...savedGrok,
+    added: false,
+    enabled: false,
+    available: false,
+    reason: invalidExternalAgentConfigMessage.replace(/。$/, ''),
+  });
+  assert.ok((await bots.list()).some((item) => item.id === 'bot:external:grok-bot'));
+  f.externalState.set('grok-bot', savedGrok);
+
+  // If disabling the backing external agent fails with an unexpected I/O error, remove() rethrows (HTTP 500, not 422)
+  // and preserves the Bot (no hidden active agent).
   failDisable = true;
   await assert.rejects(
     bots.remove('bot:external:grok-bot'),
-    (error: unknown) => error instanceof BotError && error.status === 422,
+    (error: unknown) => error instanceof Error && !(error instanceof BotError),
   );
   assert.equal((await bots.get('bot:external:grok-bot')).enabled, true);
   failDisable = false;
@@ -846,9 +873,12 @@ test('external Bot privacy filtering, disable-before-delete atomicity, deleted-p
     (error: unknown) => error instanceof BotError && error.status === 422,
   );
 
-  // Pausing a Bot whose custom preset was later deleted still succeeds cleanly.
+  // Pausing or running a Bot whose custom preset was later deleted succeeds cleanly without falling back to the deleted preset ID.
   const withCustom = await bots.create({ templateId: 'morning-brief', presetId: 'custom-writer', enabled: true });
   customPresets = [];
+  await bots.runNow(withCustom.id);
+  assert.equal(f.sent.at(-1)!.input.agentPresetId, undefined);
+  assert.equal(f.sent.at(-1)!.input.permissionMode, 'read-only');
   const pausedAfterPresetDelete = await bots.setEnabled(withCustom.id, false);
   assert.equal(pausedAfterPresetDelete.enabled, false);
   assert.equal(pausedAfterPresetDelete.status, 'paused');
@@ -979,6 +1009,30 @@ test('Slack Q&A Bot enforces single-speaker forceUntrusted, spares owner DMs whe
   await gateway.start();
   for (let i = 0; i < 40 && !socket; i++) await new Promise((resolve) => setTimeout(resolve, 10));
   socket!.emit('message', { data: JSON.stringify({ type: 'hello' }) });
+
+  // 0. An unmatched event admitted on CLATER BEFORE any Bot exists is persisted as { botId: null }
+  // and MUST NOT be retroactively claimed when a Bot is later created on CLATER.
+  socket!.emit('message', {
+    data: JSON.stringify({
+      envelope_id: 'env-early',
+      type: 'events_api',
+      payload: {
+        event_id: 'EvBeforeBot',
+        event: {
+          type: 'app_mention',
+          user: 'USTRANGER',
+          channel: 'CLATER',
+          ts: '1700000005.000100',
+          text: '<@UBOT> earlier ask before bot existed',
+        },
+      },
+    }),
+  });
+  for (let i = 0; i < 40 && events.list().length < 1; i++) await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(events.list().length, 1);
+  const laterBot = await bots.create({ templateId: 'team-slack-qa', slackChannel: 'CLATER', enabled: true });
+  assert.equal((await bots.get(laterBot.id)).status, 'idle');
+  assert.equal((await bots.get(laterBot.id)).recentRuns.length, 0);
 
   // 1. Default paused Slack Q&A Bot (slackChannel: '') MUST NOT drop owner DMs!
   const defaultBot = await bots.create({ templateId: 'team-slack-qa', enabled: false });

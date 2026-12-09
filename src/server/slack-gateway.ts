@@ -189,6 +189,12 @@ const pairingAlphabet = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
 const pairingLifetimeMs = 10 * 60 * 1000;
 const refusalCooldownMs = 10 * 60 * 1000;
 
+/** Stored per Slack ExternalEvent so later Bot creation never retroactively claims earlier unmatched events. */
+export type SlackEventBotRecord = {
+  botId: string | null;
+  match?: SlackBotMatch;
+};
+
 interface Incoming {
   eventKey?: string;
   user: string;
@@ -857,6 +863,13 @@ export class SlackGateway {
     }
   }
 
+  private savedEventBot(eventId: string): SlackBotMatch | undefined {
+    const raw = this.options.events?.store.get<SlackEventBotRecord | SlackBotMatch>('slack-event-bot', eventId);
+    if (!raw) return undefined;
+    if ('match' in raw || raw.botId === null) return (raw as SlackEventBotRecord).match;
+    return 'enabled' in raw ? (raw as SlackBotMatch) : undefined;
+  }
+
   private async answer(message: Incoming, key: string, thread: Thread, session: AbortSignal, ack?: PendingAck) {
     const threadTs = message.threadTs ?? message.ts;
     const text = slackText[message.lang];
@@ -900,11 +913,7 @@ export class SlackGateway {
         throw error;
       }
       if (session.aborted) return;
-      const intakeMatch =
-        message.botMatch ??
-        (message.eventKey
-          ? this.options.events?.store.get<SlackBotMatch>('slack-event-bot', message.eventKey)
-          : undefined);
+      const intakeMatch = message.botMatch ?? (message.eventKey ? this.savedEventBot(message.eventKey) : undefined);
       const config = await this.options.store.read();
       const liveMatch = this.bots?.resolve({ channel: message.channel, user: message.user, dm: message.dm });
       if (intakeMatch) {
@@ -1111,7 +1120,14 @@ export class SlackGateway {
     });
     if (!fresh) return;
     message.eventKey = e.id;
-    if (message.botMatch) events.store.save('slack-event-bot', e.id, e.id, message.botMatch);
+    events.store.save(
+      'slack-event-bot',
+      e.id,
+      e.id,
+      (message.botMatch
+        ? { botId: message.botMatch.botId, match: message.botMatch }
+        : { botId: null }) satisfies SlackEventBotRecord,
+    );
     if (e.verdict === 'ignore') return;
     if (e.verdict === 'digest') {
       events.receipt(e.id, 'noted', '');
@@ -1196,7 +1212,7 @@ export class SlackGateway {
       }
       recent.push(this.now());
       this.recent.set(e.senderId, recent);
-      const savedBot = events!.store.get<SlackBotMatch>('slack-event-bot', id);
+      const savedBot = this.savedEventBot(id);
       this.queue({
         eventKey: id,
         user: e.senderId,
@@ -1264,7 +1280,7 @@ export class SlackGateway {
         ) {
           if (e.dispatching) this.finishEvent(e.id, '没做成：任务启动结果未确认，请在 PugPort 查看');
           else {
-            const savedBot = this.options.events!.store.get<SlackBotMatch>('slack-event-bot', e.id);
+            const savedBot = this.savedEventBot(e.id);
             this.queue({
               eventKey: e.id,
               user: e.senderId,

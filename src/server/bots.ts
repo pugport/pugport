@@ -24,10 +24,17 @@ import { externalAgentIds, type ExternalAgentId, type ExternalAgentView } from '
 import type { Routine, RoutineInput } from '../shared/scheduled-tasks.ts';
 import type { SlackBotBinding, SlackGatewayView } from '../shared/slack-gateway.ts';
 import type { ConversationMessage, Project, Workflow } from '../shared/types.ts';
+import { invalidExternalAgentConfigMessage } from './external-agents/config.ts';
 import type { ExternalAgents } from './external-agents/service.ts';
 import type { ExternalEvent, ExternalEvents } from './external-events.ts';
 import { routineScheduleSchema, type BotLaunchPolicy, type ScheduledTasks } from './scheduled-tasks.ts';
-import type { SlackBotDispatchRecord, SlackBotMatch, SlackBotResolver, SlackGateway } from './slack-gateway.ts';
+import type {
+  SlackBotDispatchRecord,
+  SlackBotMatch,
+  SlackBotResolver,
+  SlackEventBotRecord,
+  SlackGateway,
+} from './slack-gateway.ts';
 import type { WorkspaceStore } from './workspace-store.ts';
 
 const BOT_KIND = 'bot';
@@ -127,6 +134,13 @@ export interface BotsDependencies {
   slackGateway?: Pick<SlackGateway, 'view'> & Partial<Pick<SlackGateway, 'setBots'>>;
   externalEvents?: Pick<ExternalEvents, 'list'>;
   now?: () => Date;
+}
+
+const invalidExternalConfigReason = invalidExternalAgentConfigMessage.replace(/。$/, '');
+
+function isKnownExternalValidationError(error: unknown): error is Error {
+  if (!(error instanceof Error)) return false;
+  return error.message === invalidExternalAgentConfigMessage || error.message === '开启前要先确认风险提示。';
 }
 
 /**
@@ -336,7 +350,8 @@ export class BotsService {
       }
       if (bot.trigger === 'external' && bot.external && this.deps.externalAgents) {
         const agent = externalById.get(bot.external);
-        if (!agent || (!agent.added && !agent.enabled)) {
+        const configInvalid = !!agent?.reason && agent.reason === invalidExternalConfigReason;
+        if (!configInvalid && (!agent || (!agent.added && !agent.enabled))) {
           this.deps.store.deleteRecord(BOT_KIND, bot.id);
         }
       }
@@ -351,11 +366,15 @@ export class BotsService {
       if (!bot) return undefined;
       const template = findBotTemplate(bot.templateId);
       const preset = this.presets().find((item) => item.id === bot.presetId);
-      // Missing deleted custom preset falls back conservatively to read-only.
+      const routinePreset = routine.agentPresetId
+        ? this.presets().find((item) => item.id === routine.agentPresetId)
+        : undefined;
+      // Missing deleted custom preset or read-only routine preset falls back conservatively to read-only.
       const readOnly =
         routine.permissionMode === 'read-only' ||
         !preset ||
         preset.permissionMode === 'read-only' ||
+        routinePreset?.permissionMode === 'read-only' ||
         template?.access === 'read-only' ||
         template?.access === 'draft-only';
       const requireConfirmation = bot.requireConfirmation ?? template?.requireConfirmation ?? false;
@@ -412,6 +431,7 @@ export class BotsService {
              AND json_extract(m.value, '$.externalAgent.agentId') = ?
              AND json_extract(c.value, '$.deletedAt') IS NULL
              AND json_extract(c.value, '$.archivedAt') IS NULL
+             AND json_extract(c.value, '$.closedAt') IS NULL
              AND COALESCE(json_extract(c.value, '$.incognito'), 0) = 0
            ORDER BY m.updated_at DESC
            LIMIT 20`,
@@ -431,7 +451,7 @@ export class BotsService {
       slackView?: SlackGatewayView;
       slackChannelOwners: Map<string, string>;
       slackEvents: readonly ExternalEvent[];
-      slackEventBotIds: Map<string, string>;
+      slackEventBotIds: Map<string, string | null>;
     },
   ): BotView {
     const routine = context.routinesByBotId.get(bot.id);
@@ -480,10 +500,10 @@ export class BotsService {
       }
       const normalizedChannel = (bot.slackChannel ?? '').trim();
       for (const event of context.slackEvents) {
-        const recordedBotId = context.slackEventBotIds.get(event.id);
         let belongs = false;
-        if (recordedBotId) {
-          belongs = recordedBotId === bot.id;
+        if (context.slackEventBotIds.has(event.id)) {
+          const recordedBotId = context.slackEventBotIds.get(event.id);
+          belongs = recordedBotId !== null && recordedBotId === bot.id;
         } else if (normalizedChannel) {
           belongs = event.channel === normalizedChannel;
         } else if (event.scope !== 'dm') {
@@ -625,10 +645,10 @@ export class BotsService {
       }
     }
     const slackEvents = (this.deps.externalEvents?.list() ?? []).filter((event) => event.source === 'slack');
-    const slackEventBotIds = new Map<string, string>();
+    const slackEventBotIds = new Map<string, string | null>();
     for (const event of slackEvents) {
-      const saved = this.deps.store.get<SlackBotMatch>(SLACK_EVENT_BOT_KIND, event.id);
-      if (saved?.botId) slackEventBotIds.set(event.id, saved.botId);
+      const saved = this.deps.store.get<SlackEventBotRecord | SlackBotMatch>(SLACK_EVENT_BOT_KIND, event.id);
+      if (saved) slackEventBotIds.set(event.id, saved.botId ?? null);
     }
     return { routinesByBotId, externalById, slackView, slackChannelOwners, slackEvents, slackEventBotIds };
   }
@@ -753,7 +773,8 @@ export class BotsService {
       try {
         this.deps.externalAgents.update(external, { added: true, enabled: enable });
       } catch (error) {
-        throw new BotError(422, 'invalid_input', error instanceof Error ? error.message : '无法配置外部智能体。');
+        if (isKnownExternalValidationError(error)) throw new BotError(422, 'invalid_input', error.message);
+        throw error;
       }
       // Clear tombstone only after backing external agent update succeeds.
       this.clearTombstone(botId);
@@ -944,7 +965,10 @@ export class BotsService {
             effort: parsed.effort === null ? undefined : (parsed.effort ?? routine.effort),
             lateLimitHours: routine.lateLimitHours,
             agentPresetId: preset ? preset.id : undefined,
-            toolApprovalMode: next.requireConfirmation ? 'ask' : undefined,
+            // Only overwrite routine.toolApprovalMode when requireConfirmation was explicitly patched.
+            ...(parsed.requireConfirmation !== undefined
+              ? { toolApprovalMode: next.requireConfirmation ? ('ask' as const) : undefined }
+              : {}),
           });
         } catch (error) {
           throw new BotError(422, 'invalid_input', error instanceof Error ? error.message : '无法更新定时任务。');
@@ -962,7 +986,8 @@ export class BotsService {
         try {
           this.deps.externalAgents.update(next.external, { enabled: parsed.enabled });
         } catch (error) {
-          throw new BotError(422, 'invalid_input', error instanceof Error ? error.message : '无法更新外部智能体。');
+          if (isKnownExternalValidationError(error)) throw new BotError(422, 'invalid_input', error.message);
+          throw error;
         }
       }
       if (parsed.enabled !== undefined) next.enabled = parsed.enabled;
@@ -992,7 +1017,8 @@ export class BotsService {
       try {
         this.deps.externalAgents.update(bot.external, { enabled: false });
       } catch (error) {
-        throw new BotError(422, 'invalid_input', error instanceof Error ? error.message : '无法停用外部智能体。');
+        if (isKnownExternalValidationError(error)) throw new BotError(422, 'invalid_input', error.message);
+        throw error;
       }
     }
     this.writeTombstone(id);
