@@ -57,6 +57,102 @@ export function resetCardSuggestion(runtime: RuntimeSnapshot, now: number) {
     ? `额度快用完了，有 1 张重置卡（${days} 天后到期），可以在详情里用一张`
     : `额度快用完了，有 ${count} 张重置卡（最早 ${days} 天后到期），可以在详情里用一张`;
 }
+const DAY_MS = 86_400_000;
+const HOUR_MS = 3_600_000;
+const DEFAULT_EXPIRY_WARNING_DAYS = 3;
+
+export type ExpiringResetCreditInfo = {
+  count: number;
+  earliestExpiresAt: string;
+  hoursLeft: number;
+  daysLeft: number;
+};
+
+/**
+ * Finds available full reset cards expiring within `withinDays` (default 3 days, strictly > 0).
+ * Pure display helper: never triggers or enables automatic redemption.
+ */
+export function expiringResetCredits(
+  credits: ResetCredits | undefined,
+  now: number,
+  withinDays = DEFAULT_EXPIRY_WARNING_DAYS,
+): ExpiringResetCreditInfo | undefined {
+  if (!credits?.details?.length) return undefined;
+  const maxMs = withinDays * DAY_MS;
+  const soon = credits.details.filter((card) => {
+    if (card.kind !== 'full' || card.status !== 'available' || !card.expiresAt) return false;
+    const remaining = Date.parse(card.expiresAt) - now;
+    return Number.isFinite(remaining) && remaining > 0 && remaining <= maxMs;
+  });
+  if (!soon.length) return undefined;
+  soon.sort((a, b) => Date.parse(a.expiresAt!) - Date.parse(b.expiresAt!));
+  const earliestExpiresAt = soon[0]!.expiresAt!;
+  const remainingMs = Date.parse(earliestExpiresAt) - now;
+  const hoursLeft = Math.max(1, Math.ceil(remainingMs / HOUR_MS));
+  const daysLeft = Math.max(1, Math.ceil(remainingMs / DAY_MS));
+  return { count: soon.length, earliestExpiresAt, hoursLeft, daysLeft };
+}
+
+function expiryCountdownText(info: ExpiringResetCreditInfo): string {
+  if (info.hoursLeft <= 1) return '重置卡 1 小时内到期';
+  if (info.hoursLeft <= 24) return `重置卡 ${info.hoursLeft} 小时后到期`;
+  return `重置卡 ${info.daysLeft} 天后到期`;
+}
+
+/**
+ * Gentle expiry badge shown when a reset card expires within <= 3 days, paired with a manual
+ * "去兑换" link. Must be placed outside any parent `<button>` element.
+ */
+export function ResetCardExpiryBadge({
+  credits,
+  now,
+  redeemHref,
+  withinDays = DEFAULT_EXPIRY_WARNING_DAYS,
+}: {
+  credits?: ResetCredits;
+  now: number;
+  /** Manual redemption URL opened in a new tab; never auto-redeems. */
+  redeemHref?: string;
+  withinDays?: number;
+}) {
+  const info = expiringResetCredits(credits, now, withinDays);
+  if (!info) return null;
+  return (
+    <span
+      className="reset-expiry-warning"
+      title={date(info.earliestExpiresAt)}
+      style={{
+        display: 'inline-flex',
+        alignItems: 'center',
+        gap: 6,
+        padding: '2px 8px',
+        borderRadius: 999,
+        fontSize: 11.5,
+        fontWeight: 500,
+        color: 'var(--warning)',
+        background: 'color-mix(in srgb, var(--warning) 14%, transparent)',
+      }}
+    >
+      <span>{expiryCountdownText(info)}</span>
+      {redeemHref && (
+        <a
+          href={redeemHref}
+          target="_blank"
+          rel="noopener noreferrer"
+          style={{
+            color: 'inherit',
+            textDecoration: 'underline',
+            textUnderlineOffset: 2,
+            fontWeight: 600,
+          }}
+        >
+          去兑换
+        </a>
+      )}
+    </span>
+  );
+}
+
 export function ResetCreditsSummary({
   credits,
   now: fixedNow,
@@ -64,6 +160,7 @@ export function ResetCreditsSummary({
   fingerprint,
   accountLabel,
   autoUseResetCards = false,
+  manualRedeemUrl,
 }: {
   credits?: ResetCredits;
   now?: number;
@@ -71,6 +168,8 @@ export function ResetCreditsSummary({
   fingerprint?: string;
   accountLabel?: string;
   autoUseResetCards?: boolean;
+  /** Optional manual redemption link shown on cards expiring within 3 days; never auto-redeems. */
+  manualRedeemUrl?: string;
 }) {
   const [confirm, setConfirm] = useState<string>(),
     [busy, setBusy] = useState(false),
@@ -148,6 +247,13 @@ export function ResetCreditsSummary({
         const status = { available: '可用', consumed: '已使用', expired: '已过期', unknown: '状态未报告' }[card.status];
         const enabled =
           !!runtimeId && !!fingerprint && !!card.key && card.kind === 'full' && card.status === 'available' && !stale;
+        const remainingMs = card.expiresAt ? Date.parse(card.expiresAt) - now : NaN;
+        const expiringSoon =
+          card.kind === 'full' &&
+          card.status === 'available' &&
+          Number.isFinite(remainingMs) &&
+          remainingMs > 0 &&
+          remainingMs <= DEFAULT_EXPIRY_WARNING_DAYS * DAY_MS;
         return (
           <article className="benefit-row" key={card.key ?? index}>
             <div className="benefit-row-main">
@@ -155,6 +261,38 @@ export function ResetCreditsSummary({
                 <strong>{card.kind === 'full' ? '完整额度重置' : '重置类型未识别'}</strong>
                 <div className="benefit-expiry" title={date(card.expiresAt)}>
                   {shortDate(card.expiresAt)}到期{status === '可用' ? '' : ` · ${status}`}
+                  {expiringSoon && (
+                    <span
+                      style={{
+                        marginLeft: 6,
+                        padding: '1px 6px',
+                        borderRadius: 999,
+                        fontSize: 11,
+                        fontWeight: 500,
+                        color: 'var(--warning)',
+                        background: 'color-mix(in srgb, var(--warning) 14%, transparent)',
+                      }}
+                    >
+                      即将到期
+                    </span>
+                  )}
+                  {expiringSoon && manualRedeemUrl && (
+                    <a
+                      href={manualRedeemUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      style={{
+                        marginLeft: 6,
+                        color: 'var(--warning)',
+                        textDecoration: 'underline',
+                        textUnderlineOffset: 2,
+                        fontSize: 11.5,
+                        fontWeight: 500,
+                      }}
+                    >
+                      去兑换
+                    </a>
+                  )}
                 </div>
               </div>
               {runtimeId && (

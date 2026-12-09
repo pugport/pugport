@@ -58,16 +58,36 @@ const percentLabels = {
   unknown: '比例来源未报告',
 };
 
+/**
+ * Live quota freshness label relative to `now`.
+ * Always returns `"暂无读数"` when no verified observation timestamp exists (never fakes a reading).
+ */
+export function quotaFreshnessLabel(observedAt: string | null | undefined, now: number): string {
+  if (!observedAt) return '暂无读数';
+  const parsed = Date.parse(observedAt);
+  if (!Number.isFinite(parsed)) return '暂无读数';
+  const elapsedMs = Math.max(0, now - parsed);
+  const minutes = Math.floor(elapsedMs / 60_000);
+  if (minutes < 1) return '截至刚刚';
+  if (minutes < 60) return `截至 ${minutes} 分钟前`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `截至 ${hours} 小时前`;
+  const days = Math.floor(hours / 24);
+  return `截至 ${days} 天前`;
+}
+
 export function AccountQuotaDiagnostics({
   account,
   now,
   hideBilling = false,
   billingOnly = false,
+  externalNotice,
 }: {
   account: Account;
   now: number;
   hideBilling?: boolean;
   billingOnly?: boolean;
+  externalNotice?: string;
 }) {
   const failure = account.lastRequestFailure ?? account.availability?.billingFailure;
   const conflict = quotaRequestConflict(account);
@@ -75,9 +95,10 @@ export function AccountQuotaDiagnostics({
   const retry = Date.parse(account.availability?.retryAt ?? '');
   const cooling = blocked && (!Number.isFinite(retry) || retry > now);
   const billing = account.quota.grokBilling;
-  if ((account.provider !== 'grok' || hideBilling) && !account.availability && !failure) return null;
+  if ((account.provider !== 'grok' || hideBilling) && !account.availability && !failure && !externalNotice) return null;
   return (
     <div className={`account-quota-diagnostics ${conflict ? 'quota-conflict' : ''}`}>
+      {externalNotice && <p className="quota-note">{externalNotice}</p>}
       {account.provider === 'grok' && !hideBilling && (
         <>
           <p>
