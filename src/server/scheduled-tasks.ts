@@ -35,6 +35,9 @@ export const routineSchema = z
     model: optionalText,
     effort: optionalText,
     lateLimitHours: z.number().int().min(1).max(168).optional(),
+    botId: z.string().trim().min(1).max(160).optional(),
+    agentPresetId: z.string().trim().min(1).max(80).optional(),
+    toolApprovalMode: z.enum(['auto', 'ask']).optional(),
   })
   .strict()
   .superRefine((value, ctx) => {
@@ -117,6 +120,13 @@ type RoutineWorkspace = Pick<
   'store' | 'controller' | 'createProject' | 'createConversation' | 'createGeneralConversation' | 'send' | 'cancel'
 >;
 
+export type BotLaunchPolicy = {
+  agentPresetId?: string;
+  permissionMode?: 'read-only' | 'workspace-write';
+  toolApprovalMode?: 'auto' | 'ask';
+  untrustedContent?: boolean;
+};
+
 export class ScheduledTasks {
   private launching = new Map<string, Promise<Routine>>();
   private cancelled = new Set<string>();
@@ -131,6 +141,8 @@ export class ScheduledTasks {
   ) {}
 
   backgroundTick?: () => Promise<void>;
+  /** Optional policy hook supplied by BotsService; may only keep or narrow permissions, never widen them. */
+  botLaunchPolicy?: (routine: Routine) => BotLaunchPolicy | undefined;
   start() {
     if (this.timer || this.closed) return;
     const tick = () => void this.tick().catch((error) => console.error('Scheduled tasks:', error));
@@ -275,9 +287,20 @@ export class ScheduledTasks {
       model: value.model,
       effort: value.effort,
       lateLimitHours: value.lateLimitHours,
+      botId: value.botId !== undefined ? value.botId : routine.botId,
+      agentPresetId: value.agentPresetId !== undefined ? value.agentPresetId : routine.agentPresetId,
+      toolApprovalMode: value.toolApprovalMode !== undefined ? value.toolApprovalMode : routine.toolApprovalMode,
       nextRunAt: changed ? nextRunAt(value.schedule, this.now()) : routine.nextRunAt,
       timeZone: changed ? this.zone() : routine.timeZone,
     });
+  }
+  /** Links or detaches an outward Bot ID without altering schedule, history, or enabled state. */
+  attachBot(id: string, botId: string | undefined) {
+    const routine = this.get(id);
+    if (routine.botId === botId) return routine;
+    if (botId === undefined) delete routine.botId;
+    else routine.botId = botId;
+    return this.save(routine);
   }
   setEnabled(id: string, enabled: boolean) {
     const routine = this.get(id);
@@ -499,15 +522,31 @@ export class ScheduledTasks {
         record.status = 'cancelled';
         return persist();
       }
+      const botPolicy = routine.botId ? this.botLaunchPolicy?.(routine) : undefined;
+      const untrusted = botPolicy?.untrustedContent === true;
+      const effectivePermission: 'read-only' | 'workspace-write' =
+        untrusted || routine.permissionMode === 'read-only' || botPolicy?.permissionMode === 'read-only'
+          ? 'read-only'
+          : 'workspace-write';
+      const effectivePresetId = botPolicy?.agentPresetId ?? routine.agentPresetId;
+      const effectiveApproval =
+        routine.toolApprovalMode === 'ask' || botPolicy?.toolApprovalMode === 'ask'
+          ? 'ask'
+          : (routine.toolApprovalMode ?? botPolicy?.toolApprovalMode);
       const input: MessageInput = {
         content: routine.prompt,
         mode: 'chat',
-        permissionMode: routine.permissionMode,
-        explicitWrite: routine.permissionMode === 'workspace-write',
+        permissionMode: effectivePermission,
+        explicitWrite: effectivePermission === 'workspace-write',
         executionPolicy: 'cli-first',
         runtimeId: routine.executor || undefined,
         model: routine.model || undefined,
         effort: routine.effort || undefined,
+        ...(effectivePresetId ? { agentPresetId: effectivePresetId } : {}),
+        ...(effectiveApproval ? { toolApprovalMode: effectiveApproval } : {}),
+        ...(untrusted ? { untrustedContent: true } : {}),
+        // Bot-bound scheduled runs carry backgroundTrigger so AGENTS.md's non-recursion rule always applies.
+        ...(routine.botId ? { backgroundTrigger: { kind: 'schedule' as const, id: routine.id } } : {}),
         routineId: routine.id,
         queue: true,
       };

@@ -5,6 +5,16 @@ export interface SlackPairedUser {
   id: string;
   name?: string;
   pairedAt: string;
+  /** Optional Bot record attached outward to this paired user. */
+  botId?: string;
+}
+
+/** Outward Bot binding attached to the Slack gateway (channel-scoped or default). */
+export interface SlackBotBinding {
+  botId: string;
+  /** Optional Slack channel ID; absent or empty applies to paired mentions without a narrower match. */
+  channel?: string;
+  enabled: boolean;
 }
 
 /** What the page may see: token hints only, never the tokens themselves. */
@@ -21,6 +31,10 @@ export interface SlackGatewayView {
   activeTasks: number;
   /** Another PugPort (a device node) runs Slack, so this one does not connect. */
   hostedBy?: string;
+  /** Optional default Bot ID attached outward to this Slack gateway. */
+  botId?: string;
+  /** Optional Bot bindings attached outward to this Slack gateway. */
+  botBindings?: SlackBotBinding[];
 }
 
 export interface SlackPairingCode {
