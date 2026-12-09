@@ -10601,7 +10601,6 @@
   "Google Cloud 云主机只做监控，不接入：接入会让它一直开机。": "A Google Cloud VM is only monitored, not connected: connecting would keep it running.",
   "gcloud 位置": "gcloud location",
   "gcloud 没有登录或登录已过期。": "gcloud is not signed in, or its sign-in has expired.",
-  "gcloud 登录信息所在的文件夹；留空用 gcloud 自己的默认位置。": "The folder with gcloud's sign-in. Leave it empty to use gcloud's own default.",
   "gcloud 的账号没有读取权限。": "gcloud's account can't read this.",
   "gcloud 读取失败": "gcloud read failed",
   "gcloud 读取超时": "gcloud read timed out",
@@ -10625,7 +10624,6 @@
   "正在开机…": "Starting…",
   "正在挂起…": "Suspending…",
   "正在读取状态…": "Reading status…",
-  "没找到 gcloud。填它的完整路径，例如 …/google-cloud-sdk/bin/gcloud。": "gcloud wasn't found. Enter its full path, such as …/google-cloud-sdk/bin/gcloud.",
   "没有保存，请重试。": "Not saved. Try again.",
   "状态未知": "Status unknown",
   "磁盘 {0}": "Disk {0}",
@@ -10645,5 +10643,13 @@
   "只做监控：这台云主机不作为节点使用，PugPort 不会连它。请断开节点。": "Monitor only: this VM isn't used as a node, and PugPort won't connect to it. Disconnect the node.",
   "只在这台电脑上断开，不会连这台 Google Cloud 云主机；节点留在上面。": "Disconnects on this computer only. PugPort won't connect to this Google Cloud VM, so the node stays on it.",
   "已在这台电脑上断开。PugPort 没有连这台 Google Cloud 云主机，节点还装在上面：等它开着时，可以在上面运行 pugport node uninstall。": "Disconnected on this computer. PugPort didn't connect to this Google Cloud VM, so the node is still installed on it. While it's running, you can run pugport node uninstall on it.",
-  "读取于 {0}": "Read {0}"
+  "读取于 {0}": "Read {0}",
+  "gcloud 登录信息所在的文件夹；默认用 gcloud 自己的位置。": "The folder with gcloud's sign-in. By default, gcloud's own folder is used.",
+  "只允许由本应用主窗口发起。": "Only the PugPort main window can do this.",
+  "没找到 gcloud。先选配置目录（旁边的 google-cloud-sdk 会被找到），或选择它所在的位置。": "gcloud wasn't found. Choose the config folder first (a google-cloud-sdk next to it is found), or choose where gcloud is.",
+  "这个选项已经不在了，请刷新后再选。": "This option is no longer available. Refresh and choose again.",
+  "选择 gcloud 程序": "Choose the gcloud program",
+  "选择 gcloud 配置目录": "Choose the gcloud config folder",
+  "选择其他位置…": "Choose another location…",
+  "选择文件夹…": "Choose folder…"
 }

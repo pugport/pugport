@@ -170,7 +170,7 @@ import { FullSuiteRunner } from './maintainer/suite-runner.ts';
 import { maintainerRoutes } from './maintainer/routes.ts';
 import { deviceRoutes } from './devices/routes.ts';
 import { monitorOnlyAliases, RemoteServerMonitor, remoteServerRoutes } from './remote-servers.ts';
-import { cloudTools } from './cloud-monitor.ts';
+import { cloudTools, pickedGcloudLocation } from './cloud-monitor.ts';
 import { InstaboxMonitor } from './instabox.ts';
 import { InstaboxSsh } from './instabox-ssh.ts';
 import { ServerEnrollments, serverEnrollmentRoutes } from './server-enrollments.ts';
@@ -2595,6 +2595,21 @@ process.on('message', async (message) => {
       process.send?.({
         type: 'permission-change-result',
         requestId: permission.requestId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+    return;
+  }
+  // A gcloud location the owner picked in the desktop app's own file dialog; only the parent process sends this.
+  const pick = message as { type?: string; requestId?: number; field?: unknown; path?: unknown };
+  if (pick?.type === 'gcloud-location' && Number.isSafeInteger(pick.requestId)) {
+    try {
+      controller.updateSettings({ gcloud: pickedGcloudLocation(controller.settings.gcloud, pick.field, pick.path) });
+      process.send?.({ type: 'gcloud-location-result', requestId: pick.requestId, ok: true });
+    } catch (error) {
+      process.send?.({
+        type: 'gcloud-location-result',
+        requestId: pick.requestId,
         error: error instanceof Error ? error.message : String(error),
       });
     }

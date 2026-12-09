@@ -13,15 +13,25 @@ import {
   parseInstance,
   parseLima,
   parseSpend,
+  pickedGcloudLocation,
   spendArgs,
   type CloudTools,
 } from '../src/server/cloud-monitor.ts';
-import { findGcloud, findLimactl } from '../src/server/platform/cloud-tools.ts';
+import {
+  findGcloud,
+  findLimactl,
+  gcloudPrograms,
+  pickedGcloudConfig,
+  pickedGcloudProgram,
+} from '../src/server/platform/cloud-tools.ts';
+import { createGcloudPicker } from '../src/electron/directory-picker.ts';
+import type { BrowserWindow, IpcMainInvokeEvent, OpenDialogOptions, OpenDialogReturnValue } from 'electron';
 import {
   budgetCheckIntervalMs,
   cloudCheckIntervalMs,
   parseProbe,
   probeScript,
+  gcloudChoices,
   monitorOnlyAliases,
   readRemoteServers,
   remoteCheckIntervalMs,
@@ -34,7 +44,12 @@ import { ServerEnrollments } from '../src/server/server-enrollments.ts';
 import { Devices } from '../src/server/devices/service.ts';
 import { SshTunnels } from '../src/server/devices/ssh-tunnel.ts';
 import { ManagedKeyFiles } from '../src/server/devices/managed-access.ts';
-import { gcpConsoleLinks, idleCountdown, type RemoteServersView } from '../src/shared/remote-servers.ts';
+import {
+  gcpConsoleLinks,
+  idleCountdown,
+  type GcloudSetup,
+  type RemoteServersView,
+} from '../src/shared/remote-servers.ts';
 import { RemoteServerCards } from '../src/ui/RemoteServers.tsx';
 import type { DeviceView } from '../src/shared/devices.ts';
 import { findNode, nextTurn, uiBundle, uiHarness } from './helpers/ui-harness.ts';
@@ -236,11 +251,11 @@ test('gcloud runs from this computer only: the Settings path or one found locall
       return { stdout: '[]', stderr: '' };
     },
   });
-  assert.equal(findGcloud(undefined, host), '/opt/sdk/bin/gcloud');
-  assert.equal(findGcloud('/Users/fixture/tools/gcloud', host), '/Users/fixture/tools/gcloud');
+  assert.equal(findGcloud(undefined, undefined, host), '/opt/sdk/bin/gcloud');
+  assert.equal(findGcloud('/Users/fixture/tools/gcloud', undefined, host), '/Users/fixture/tools/gcloud');
   // A configured location that is not a program finds nothing, rather than quietly running another gcloud.
-  assert.equal(findGcloud('/Users/fixture/tools/readme', host), undefined);
-  assert.equal(findGcloud('relative/gcloud', host), undefined);
+  assert.equal(findGcloud('/Users/fixture/tools/readme', undefined, host), undefined);
+  assert.equal(findGcloud('relative/gcloud', undefined, host), undefined);
 
   let location: { path?: string; configDir?: string } | undefined = { configDir: '/Users/fixture/.gcloud-test' };
   const tools = cloudTools(() => location, host);
@@ -261,7 +276,140 @@ test('gcloud runs from this computer only: the Settings path or one found locall
     env: { PATH: 'C:\\sdk\\bin' },
     fs: fakeTree({ 'C:\\sdk\\bin\\gcloud.cmd': 'exec' }),
   });
-  assert.equal(findGcloud(undefined, windows), undefined);
+  assert.equal(findGcloud(undefined, undefined, windows), undefined);
+});
+
+test('Settings offers the gcloud programs and config folders found here, by id, including an SDK beside the config', () => {
+  const host = fakeHost('darwin', {
+    env: { PATH: '/usr/bin' },
+    fs: fakeTree({
+      '/opt/homebrew/bin/gcloud': { link: '/opt/homebrew/Caskroom/gcloud' },
+      '/opt/homebrew/Caskroom/gcloud': 'exec',
+      '/Users/fixture/google-cloud-sdk/bin/gcloud': 'exec',
+      '/Users/fixture/ops/google-cloud-sdk/bin/gcloud': 'exec',
+      '/Users/fixture/ops/.gcloud': 'dir',
+      '/Users/fixture/.config/gcloud': 'dir',
+    }),
+  });
+  assert.deepEqual(gcloudPrograms(undefined, host), [
+    '/Users/fixture/google-cloud-sdk/bin/gcloud',
+    '/opt/homebrew/bin/gcloud',
+  ]);
+  const setup = gcloudChoices({ configDir: '/Users/fixture/ops/.gcloud' }, true, host);
+  assert.deepEqual(
+    setup.programs.map((item) => item.path),
+    [
+      '/Users/fixture/google-cloud-sdk/bin/gcloud',
+      '/opt/homebrew/bin/gcloud',
+      '/Users/fixture/ops/google-cloud-sdk/bin/gcloud',
+    ],
+  );
+  assert.deepEqual(
+    setup.configs.map((item) => item.path),
+    ['/Users/fixture/ops/.gcloud', '/Users/fixture/.config/gcloud'],
+  );
+  for (const item of [...setup.programs, ...setup.configs]) assert.match(item.id, /^[0-9a-f]{16}$/);
+  assert.equal(setup.found, '/Users/fixture/google-cloud-sdk/bin/gcloud');
+  // With only the SDK beside the chosen config folder, that is the one found automatically.
+  const beside = fakeHost('darwin', {
+    fs: fakeTree({ '/Users/fixture/ops/google-cloud-sdk/bin/gcloud': 'exec', '/Users/fixture/ops/.gcloud': 'dir' }),
+  });
+  assert.equal(
+    gcloudChoices({ configDir: '/Users/fixture/ops/.gcloud' }, true, beside).found,
+    '/Users/fixture/ops/google-cloud-sdk/bin/gcloud',
+  );
+  assert.equal(gcloudChoices(undefined, true, beside).found, undefined);
+});
+
+test('a location from the file dialog is resolved, must be absolute and of the right kind, and anything else is refused', () => {
+  const host = fakeHost('darwin', {
+    fs: fakeTree({
+      '/Users/fixture/ops/google-cloud-sdk/bin/gcloud': 'exec',
+      '/Users/fixture/bin/gcloud': { link: '/Users/fixture/ops/google-cloud-sdk/bin/gcloud' },
+      '/Users/fixture/ops/readme': 'file',
+      '/Users/fixture/ops/gcloud.cmd': 'exec',
+      '/Users/fixture/ops/.gcloud': 'dir',
+      '/Users/fixture/ops/link-to-config': { link: '/Users/fixture/ops/.gcloud' },
+      // A relative name that would resolve against the working folder.
+      '.gcloud': 'dir',
+      gcloud: 'exec',
+    }),
+  });
+  assert.equal(
+    pickedGcloudProgram('/Users/fixture/ops/google-cloud-sdk/bin/gcloud', host),
+    '/Users/fixture/ops/google-cloud-sdk/bin/gcloud',
+  );
+  // A link is stored as the program it points to.
+  assert.equal(
+    pickedGcloudProgram('/Users/fixture/bin/gcloud', host),
+    '/Users/fixture/ops/google-cloud-sdk/bin/gcloud',
+  );
+  for (const path of [
+    'gcloud',
+    '../ops/google-cloud-sdk/bin/gcloud',
+    '/Users/fixture/ops/readme',
+    '/Users/fixture/ops/gcloud.cmd',
+    '/Users/fixture/ops/.gcloud',
+    '/Users/fixture/missing',
+    '/Users/fixture/ops/google-cloud-sdk/bin/gcloud\n',
+    42,
+  ])
+    assert.equal(pickedGcloudProgram(path, host), undefined, String(path));
+  assert.equal(pickedGcloudConfig('/Users/fixture/ops/.gcloud', host), '/Users/fixture/ops/.gcloud');
+  assert.equal(pickedGcloudConfig('/Users/fixture/ops/link-to-config', host), '/Users/fixture/ops/.gcloud');
+  for (const path of ['.gcloud', '/Users/fixture/ops/readme', '/Users/fixture/missing', undefined])
+    assert.equal(pickedGcloudConfig(path, host), undefined, String(path));
+
+  // The desktop process's message: the settings change only for a valid pick of a known kind.
+  const current = { configDir: '/Users/fixture/ops/.gcloud' };
+  assert.deepEqual(pickedGcloudLocation(current, 'program', '/Users/fixture/bin/gcloud', host), {
+    configDir: '/Users/fixture/ops/.gcloud',
+    path: '/Users/fixture/ops/google-cloud-sdk/bin/gcloud',
+  });
+  assert.deepEqual(pickedGcloudLocation(undefined, 'config', '/Users/fixture/ops/link-to-config', host), {
+    configDir: '/Users/fixture/ops/.gcloud',
+  });
+  assert.throws(() => pickedGcloudLocation(current, 'program', '/Users/fixture/ops/readme', host), /不是可以直接运行/);
+  assert.throws(() => pickedGcloudLocation(current, 'config', '/Users/fixture/ops/readme', host), /找不到这个配置目录/);
+  assert.throws(() => pickedGcloudLocation(current, 'path', '/Users/fixture/bin/gcloud', host), /Unknown/);
+});
+
+test('the desktop picker asks the system file dialog, only for the app page, and hands only the picked path on', async () => {
+  const frame = { url: 'http://127.0.0.1:4317/' };
+  const contents = { mainFrame: frame };
+  const window = { webContents: contents, isDestroyed: () => false } as unknown as BrowserWindow;
+  const event = { sender: contents, senderFrame: frame } as unknown as IpcMainInvokeEvent;
+  const saved: [string, string][] = [];
+  const dialogs: OpenDialogOptions[] = [];
+  let answer: OpenDialogReturnValue = { canceled: false, filePaths: ['/Users/fixture/ops/.gcloud'] };
+  const pick = createGcloudPicker(
+    () => window,
+    'http://127.0.0.1:4317',
+    async (_owner, options) => {
+      dialogs.push(options);
+      return answer;
+    },
+    async (field, path) => {
+      saved.push([field, path]);
+    },
+  );
+  assert.equal(await pick(event, 'config'), true);
+  assert.deepEqual(saved, [['config', '/Users/fixture/ops/.gcloud']]);
+  assert.deepEqual(dialogs[0]!.properties, ['openDirectory', 'showHiddenFiles']);
+  answer = { canceled: false, filePaths: ['/Users/fixture/ops/google-cloud-sdk/bin/gcloud'] };
+  assert.equal(await pick(event, 'program'), true);
+  assert.deepEqual(dialogs[1]!.properties, ['openFile', 'showHiddenFiles']);
+  assert.deepEqual(saved[1], ['program', '/Users/fixture/ops/google-cloud-sdk/bin/gcloud']);
+  answer = { canceled: true, filePaths: ['/ignored'] };
+  assert.equal(await pick(event, 'program'), false);
+  assert.equal(saved.length, 2);
+  // Another page, another frame, or an unknown field: no dialog, nothing saved.
+  const other = { sender: contents, senderFrame: { url: 'https://example.test/' } } as unknown as IpcMainInvokeEvent;
+  await assert.rejects(pick(other, 'program'));
+  await assert.rejects(pick({ sender: {}, senderFrame: frame } as unknown as IpcMainInvokeEvent, 'program'));
+  await assert.rejects(pick(event, '/bin/sh'));
+  assert.equal(dialogs.length, 3);
+  assert.equal(saved.length, 2);
 });
 
 test('Lima is a Mac-only section: limactl is never looked for on Windows or Linux', async () => {
@@ -780,12 +928,17 @@ test('which aliases are watched comes from the list, and a half-saved list keeps
 });
 
 type Handler = (req: unknown, res: unknown) => Promise<void>;
-function routes(monitor: RemoteServerMonitor, caller: 'other' | 'executor', saved: object[]) {
+function routes(
+  monitor: RemoteServerMonitor,
+  caller: 'other' | 'executor',
+  saved: object[],
+  initial?: { path?: string; configDir?: string },
+) {
   const table = new Map<string, Handler>();
   const app = new Proxy({} as Record<string, unknown>, {
     get: (_target, method: string) => (path: string, handler: Handler) => table.set(`${method} ${path}`, handler),
   });
-  let location: { path?: string; configDir?: string } | undefined;
+  let location = initial;
   remoteServerRoutes(app as never, monitor, async () => caller, {
     get: () => location,
     save: (value) => {
@@ -813,32 +966,41 @@ function routes(monitor: RemoteServerMonitor, caller: 'other' | 'executor', save
   };
 }
 
-test('only the desktop window can say where gcloud is; executors and bad locations are refused', async () => {
+test('the gcloud route takes no path at all: only the desktop window, and only an id of something found here', async () => {
   const directory = mkdtempSync(join(tmpdir(), 'pugport-gcloud-setting-'));
   const file = join(directory, 'remote-servers.json');
   writeFileSync(file, JSON.stringify({ servers: [{ name: 'test-vm', gcp }] }));
   const monitor = new RemoteServerMonitor(file);
   try {
     const saved: object[] = [];
-    const executor = routes(monitor, 'executor', saved);
-    assert.equal((await executor('put', '/api/remote-servers/gcloud', { path: '/bin/sh' })).status, 403);
-    assert.equal(((await executor('get', '/api/remote-servers/gcloud')).body as { needed: boolean }).needed, true);
-    const desktop = routes(monitor, 'other', saved);
-    assert.equal(
-      (await desktop('put', '/api/remote-servers/gcloud', { path: join(directory, 'missing') })).status,
-      400,
-    );
-    assert.equal(
-      (await desktop('put', '/api/remote-servers/gcloud', { configDir: join(directory, 'missing') })).status,
-      400,
-    );
-    assert.equal((await desktop('put', '/api/remote-servers/gcloud', { path: 'gcloud' })).status, 400);
-    await assert.rejects(desktop('put', '/api/remote-servers/gcloud', { path: '', extra: 'x' }));
+    // The folder chosen earlier (in the file dialog) is offered back as a choice.
+    const chosen = { configDir: directory };
+    const executor = routes(monitor, 'executor', saved, chosen);
+    assert.equal((await executor('put', '/api/remote-servers/gcloud', { config: 'default' })).status, 403);
+    const listed = (await executor('get', '/api/remote-servers/gcloud')).body as GcloudSetup;
+    assert.equal(listed.needed, true);
+    const folder = listed.configs.find((item) => item.path === directory)!;
+    assert.ok(folder);
+    const desktop = routes(monitor, 'other', saved, chosen);
+    // A path, or any field but the two ids, is refused before anything looks at the disk.
+    for (const body of [
+      { path: '/bin/sh' },
+      { configDir: directory },
+      { program: '/bin/sh' },
+      { config: directory },
+      { program: 'auto', extra: 'x' },
+    ])
+      await assert.rejects(desktop('put', '/api/remote-servers/gcloud', body), JSON.stringify(body));
+    assert.equal((await desktop('put', '/api/remote-servers/gcloud', { program: 'f'.repeat(16) })).status, 400);
     assert.deepEqual(saved, []);
-    const ok = await desktop('put', '/api/remote-servers/gcloud', { path: '', configDir: directory });
-    assert.equal(ok.status, 200);
-    assert.deepEqual(saved, [{ configDir: directory }]);
-    assert.equal((ok.body as { configDir?: string }).configDir, directory);
+    const back = await desktop('put', '/api/remote-servers/gcloud', { config: 'default', program: 'auto' });
+    assert.equal(back.status, 200);
+    assert.deepEqual(saved, [{}]);
+    const again = await desktop('put', '/api/remote-servers/gcloud', { config: folder.id });
+    assert.equal(again.status, 400, 'the folder is no longer chosen, so it is no longer offered');
+    const kept = routes(monitor, 'other', saved, chosen);
+    assert.equal((await kept('put', '/api/remote-servers/gcloud', { config: folder.id })).status, 200);
+    assert.deepEqual(saved.at(-1), { configDir: directory });
   } finally {
     rmSync(directory, removeTreeOptions);
   }
@@ -1049,4 +1211,61 @@ test('Lima VMs are cards of their own; without them nothing is added', () => {
   assert.match(html, /4 CPU · 内存 8 GB · 磁盘 100 GB/);
   assert.equal(cards({ file: 'f', servers: [], lima: { checkedAt: '2026-12-08T20:00:00Z', machines: [] } }), '');
   assert.equal(cards({ file: 'f', servers: [] }), '');
+});
+
+test('Settings picks gcloud from what was found, by id, and other places only through the desktop file dialog', async () => {
+  const setup: GcloudSetup = {
+    found: '/Users/fixture/google-cloud-sdk/bin/gcloud',
+    programs: [{ id: 'a'.repeat(16), path: '/Users/fixture/google-cloud-sdk/bin/gcloud' }],
+    configs: [{ id: 'b'.repeat(16), path: '/Users/fixture/.config/gcloud' }],
+    needed: true,
+  };
+  const calls: { method: string; body?: unknown }[] = [];
+  const picks: string[] = [];
+  const bridge = {
+    pickDirectory: async () => null,
+    pickGcloud: async (field: string) => {
+      picks.push(field);
+      return true;
+    },
+  };
+  const h = uiHarness(await uiBundle('src/ui/GcloudSettings.tsx'), {
+    window: {
+      addEventListener() {},
+      removeEventListener() {},
+      matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
+      comboRunnerDesktop: bridge,
+    },
+  });
+  const props = {
+    api: async (_path: string, body: unknown, method: string) => {
+      calls.push({ method, body });
+      return setup;
+    },
+  };
+  h.render('GcloudSettings', props);
+  await nextTurn();
+  const tree = h.render('GcloudSettings', props);
+  const selects = [] as any[];
+  findNode(tree, (node) => {
+    if (node.type === 'select') selects.push(node);
+    return false;
+  });
+  assert.equal(selects.length, 2);
+  selects[0].props.onChange({ target: { value: 'a'.repeat(16) } });
+  await nextTurn();
+  assert.equal(
+    JSON.stringify(calls.filter((call) => call.method === 'PUT')),
+    JSON.stringify([{ method: 'PUT', body: { program: 'a'.repeat(16) } }]),
+  );
+  const button = findNode(h.render('GcloudSettings', props), (node) => node.type === 'button')!;
+  button.props.onClick();
+  await nextTurn();
+  assert.deepEqual(picks, ['program']);
+  // No input box: nothing in the page takes a typed path.
+  assert.equal(
+    findNode(h.render('GcloudSettings', props), (node) => node.type === 'input'),
+    undefined,
+  );
+  h.unmount();
 });

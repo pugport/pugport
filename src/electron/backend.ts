@@ -149,6 +149,26 @@ export class OwnedBackend {
       this.permissionRequests.delete(requestId);
     }
   }
+  /** A gcloud program or config folder picked in this process's own file dialog; never from the page. */
+  async setGcloudLocation(field: 'program' | 'config', path: string): Promise<void> {
+    const child = this.child;
+    if (!child?.connected || this.state.phase !== 'ready') throw new Error('本地后台不可用。');
+    const requestId = ++this.sequence;
+    try {
+      await bounded(
+        new Promise<string>((resolve, reject) => {
+          this.permissionRequests.set(requestId, { resolve, reject });
+          child.send({ type: 'gcloud-location', requestId, field, path }, (error) => {
+            if (error) reject(error);
+          });
+        }),
+        10000,
+        '没有保存，请重试。',
+      );
+    } finally {
+      this.permissionRequests.delete(requestId);
+    }
+  }
   constructor(private readonly options: Options) {
     this.exitPromise = new Promise((done) => {
       this.exitResolve = done;
@@ -329,6 +349,12 @@ export class OwnedBackend {
     if (message.type === 'session' && typeof message.token === 'string') {
       this.sessionToken = message.token;
       this.sessionOwner = typeof message.owner === 'string' ? message.owner : undefined;
+      return;
+    }
+    if (message.type === 'gcloud-location-result' && typeof message.requestId === 'number') {
+      const request = this.permissionRequests.get(message.requestId);
+      if (message.ok === true) request?.resolve('');
+      else request?.reject(new Error(String(message.error ?? '没有保存，请重试。')));
       return;
     }
     if (message.type === 'permission-change-result' && typeof message.requestId === 'number') {

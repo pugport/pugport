@@ -149,10 +149,15 @@ export type RemoteServersView = {
 
 /** This computer's gcloud, for Settings: never synced, changed only from the desktop window. */
 export type GcloudSetup = {
+  /** The chosen program; absent means the first one found. */
   path?: string;
+  /** The chosen config folder (CLOUDSDK_CONFIG); absent means gcloud's own default. */
   configDir?: string;
-  /** The program that runs, configured or found; absent when there is none. */
+  /** The program that runs, chosen or found; absent when there is none. */
   found?: string;
+  /** Programs and config folders found in the usual places (and the current choice), picked by id. */
+  programs: { id: string; path: string }[];
+  configs: { id: string; path: string }[];
   /** Some listed server has a `gcp` block. */
   needed: boolean;
 };

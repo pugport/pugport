@@ -1,7 +1,7 @@
 import { uncheckedSpawn as spawn } from './platform/test-process.ts';
 import { readFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
 import { readFileSync, statSync } from 'node:fs';
-import { isAbsolute } from 'node:path';
 import type { Express, Request } from 'express';
 import type { InstaboxMonitor } from './instabox.ts';
 import { instaboxActionSchema } from './instabox.ts';
@@ -33,16 +33,32 @@ import {
   type CloudTools,
   type GcloudLocation,
 } from './cloud-monitor.ts';
-import { findGcloud } from './platform/cloud-tools.ts';
-import { isDirectExecutable } from './platform/executables.ts';
+import { findGcloud, gcloudConfigs, gcloudPrograms } from './platform/cloud-tools.ts';
+import { currentHost, type Host } from './platform/host.ts';
 
-const isDirectory = (path: string) => {
-  try {
-    return statSync(path).isDirectory();
-  } catch {
-    return false;
-  }
-};
+const choiceId = (path: string) => createHash('sha256').update(path).digest('hex').slice(0, 16);
+
+/**
+ * This computer's gcloud for Settings: the choice, the program that runs, and the programs and config folders found
+ * in the usual places, each with an id. Settings picks by id; a location elsewhere comes only from the desktop app's
+ * own file dialog, so no web request ever names a path.
+ */
+export function gcloudChoices(location: GcloudLocation | undefined, needed: boolean, host: Host = currentHost()) {
+  const configDir = location?.configDir;
+  const programs = gcloudPrograms(configDir, host);
+  if (location?.path && !programs.includes(location.path)) programs.unshift(location.path);
+  const configs = gcloudConfigs(host);
+  if (configDir && !configs.includes(configDir)) configs.unshift(configDir);
+  const found = findGcloud(location?.path, configDir, host);
+  return {
+    ...(location?.path ? { path: location.path } : {}),
+    ...(configDir ? { configDir } : {}),
+    ...(found ? { found } : {}),
+    programs: programs.map((path) => ({ id: choiceId(path), path })),
+    configs: configs.map((path) => ({ id: choiceId(path), path })),
+    needed,
+  } satisfies GcloudSetup;
+}
 
 const text = (max: number) => z.string().trim().min(1).max(max);
 export const serverSchema = z
@@ -432,13 +448,10 @@ export class RemoteServerMonitor {
   /** This computer's gcloud, for Settings. */
   async gcloudSetup(location: GcloudLocation | undefined): Promise<GcloudSetup> {
     const view = await readRemoteServers(this.file);
-    const found = findGcloud(location?.path);
-    return {
-      ...(location?.path ? { path: location.path } : {}),
-      ...(location?.configDir ? { configDir: location.configDir } : {}),
-      ...(found ? { found } : {}),
-      needed: view.servers.some((server) => server.gcp),
-    };
+    return gcloudChoices(
+      location,
+      view.servers.some((server) => server.gcp),
+    );
   }
 
   private report(server: RemoteServer, status: Parameters<NonNullable<RemoteServerAccess['onStatus']>>[1]) {
@@ -608,27 +621,30 @@ export function remoteServerRoutes(
       res.status(404).json({ error: 'Not available here.' });
       return;
     }
-    const place = z
-      .string()
-      .trim()
-      .max(1000)
-      .regex(/^[^\0\r\n]*$/)
-      .optional()
-      .transform((value) => value || undefined);
-    const input = z.object({ path: place, configDir: place }).strict().parse(req.body);
-    if (input.path && !(isAbsolute(input.path) && isDirectExecutable(input.path))) {
-      res.status(400).json({ error: '这个位置不是可以直接运行的 gcloud。' });
-      return;
+    // An id of something found here, or automatic / gcloud's default; never a path.
+    const choice = z.string().regex(/^(?:auto|default|[0-9a-f]{16})$/);
+    const input = z.object({ program: choice.optional(), config: choice.optional() }).strict().parse(req.body);
+    const current = gcloud.get();
+    const next: GcloudLocation = {
+      ...(current?.path ? { path: current.path } : {}),
+      ...(current?.configDir ? { configDir: current.configDir } : {}),
+    };
+    const gone = () => res.status(400).json({ error: '这个选项已经不在了，请刷新后再选。' });
+    if (input.config === 'default') delete next.configDir;
+    else if (input.config) {
+      const match = (await monitor.gcloudSetup(next)).configs.find((item) => item.id === input.config);
+      if (!match) return void gone();
+      next.configDir = match.path;
     }
-    if (input.configDir && !(isAbsolute(input.configDir) && isDirectory(input.configDir))) {
-      res.status(400).json({ error: '找不到这个配置目录。' });
-      return;
+    if (input.program === 'auto') delete next.path;
+    else if (input.program) {
+      // Programs next to the config folder depend on it, so they are looked up with the folder just chosen.
+      const match = (await monitor.gcloudSetup(next)).programs.find((item) => item.id === input.program);
+      if (!match) return void gone();
+      next.path = match.path;
     }
-    gcloud.save({
-      ...(input.path ? { path: input.path } : {}),
-      ...(input.configDir ? { configDir: input.configDir } : {}),
-    });
-    res.json(await monitor.gcloudSetup(gcloud.get()));
+    gcloud.save(next);
+    res.json(await monitor.gcloudSetup(next));
   });
   app.post('/api/remote-servers/instabox/action', async (req, res) => {
     if (!(await fromDesktop(req, res))) return;

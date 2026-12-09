@@ -19,6 +19,7 @@ import {
 } from 'electron';
 import { attachSessionHeader, backendRequest, setSessionOwner, setSessionToken } from './session-header.ts';
 import { createPermissionChange } from './permission-change.ts';
+import { createGcloudPicker, GCLOUD_PICK_CHANNEL } from './directory-picker.ts';
 import { PERMISSION_CHANGE_CHANNEL } from '../shared/permission-change.ts';
 import { join, resolve } from 'node:path';
 import { appendFileSync, mkdirSync, readFileSync } from 'node:fs';
@@ -554,6 +555,15 @@ else {
           origin,
           (window, options) => dialog.showMessageBox(window, options),
           (change, apply, expected) => backend!.changePermission(change, apply, expected),
+        ),
+      );
+      ipcMain.handle(
+        GCLOUD_PICK_CHANNEL,
+        createGcloudPicker(
+          () => desktop?.window,
+          origin,
+          (window, options) => dialog.showOpenDialog(window, options),
+          (field, path) => backend!.setGcloudLocation(field, path),
         ),
       );
       try {

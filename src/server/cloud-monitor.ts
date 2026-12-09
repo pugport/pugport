@@ -2,7 +2,7 @@ import { z } from 'zod';
 import type { LimaMachine, RemoteServerBudget, RemoteServerGcp } from '../shared/remote-servers.ts';
 import { currentHost, type Host } from './platform/host.ts';
 import { cliEnvironment } from './platform/executables.ts';
-import { findGcloud, findLimactl } from './platform/cloud-tools.ts';
+import { findGcloud, findLimactl, pickedGcloudConfig, pickedGcloudProgram } from './platform/cloud-tools.ts';
 
 /*
  * Read-only views of cloud machines: a Compute Engine VM's power state, budget and spend through this computer's
@@ -179,6 +179,33 @@ export function parseLima(stdout: string): LimaMachine[] {
     });
 }
 
+/**
+ * This computer's gcloud settings after a pick in the desktop app's own file dialog (sent by the desktop process,
+ * never by a web request): the real path of a directly runnable program, or of a folder; anything else is refused.
+ */
+export function pickedGcloudLocation(
+  current: GcloudLocation | undefined,
+  field: unknown,
+  path: unknown,
+  host: Host = currentHost(),
+): GcloudLocation {
+  const next: GcloudLocation = {
+    ...(current?.path ? { path: current.path } : {}),
+    ...(current?.configDir ? { configDir: current.configDir } : {}),
+  };
+  if (field === 'program') {
+    const real = pickedGcloudProgram(path, host);
+    if (!real) throw new Error('这个位置不是可以直接运行的 gcloud。');
+    return { ...next, path: real };
+  }
+  if (field === 'config') {
+    const real = pickedGcloudConfig(path, host);
+    if (!real) throw new Error('找不到这个配置目录。');
+    return { ...next, configDir: real };
+  }
+  throw new Error('Unknown gcloud setting.');
+}
+
 /** Runs this computer's gcloud with the given arguments and returns its output; no gcloud rejects with ENOENT. */
 export type GcloudRun = (args: string[]) => Promise<string>;
 export type GcloudLocation = { path?: string; configDir?: string };
@@ -199,7 +226,7 @@ export function cloudTools(location: () => GcloudLocation | undefined, host: Hos
   return {
     gcloud: async (args) => {
       const { path, configDir } = location() ?? {};
-      const file = findGcloud(path, host);
+      const file = findGcloud(path, configDir, host);
       if (!file) throw Object.assign(new Error('gcloud not found'), { code: 'ENOENT' });
       return run(file, args, {
         ...cliEnvironment(file, host.env, host),

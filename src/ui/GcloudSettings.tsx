@@ -1,49 +1,46 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import type { GcloudSetup } from '../shared/remote-servers';
 import type { Api } from './Workspace';
+import { desktopBridge } from './desktop';
 import { withNames } from './i18n';
 
 /**
  * This computer's gcloud for the remote server list's Google Cloud VMs. Shown once a listed server has a `gcp` block
- * (or something is already set). Both values stay on this computer; only the desktop window can change them.
+ * (or something is already chosen). Both stay on this computer; only the desktop window can change them. A choice is
+ * one of what PugPort found, by id; another location comes from the system's own file dialog, never typed in.
  */
 export function GcloudSettings({ api }: { api: Api }) {
   const [setup, setSetup] = useState<GcloudSetup>();
-  const [path, setPath] = useState('');
-  const [configDir, setConfigDir] = useState('');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string>();
-  const show = (value: GcloudSetup) => {
-    setSetup(value);
-    setPath(value.path ?? '');
-    setConfigDir(value.configDir ?? '');
-  };
+  const load = useCallback(
+    () =>
+      api<GcloudSetup>('/api/remote-servers/gcloud', undefined, 'GET').then((value) => {
+        if (value && typeof value.needed === 'boolean' && Array.isArray(value.programs)) setSetup(value);
+      }),
+    [api],
+  );
   useEffect(() => {
-    let live = true;
-    api<GcloudSetup>('/api/remote-servers/gcloud', undefined, 'GET')
-      .then((value) => {
-        if (live && value && typeof value.needed === 'boolean') show(value);
-      })
-      .catch(() => undefined);
-    return () => {
-      live = false;
-    };
-  }, [api]);
+    void load().catch(() => undefined);
+  }, [load]);
   if (!setup || (!setup.needed && !setup.path && !setup.configDir)) return null;
-  const changed = path.trim() !== (setup.path ?? '') || configDir.trim() !== (setup.configDir ?? '');
-  const save = async () => {
+  const run = async (work: () => Promise<unknown>) => {
     setSaving(true);
     setError(undefined);
     try {
-      show(
-        await api<GcloudSetup>('/api/remote-servers/gcloud', { path: path.trim(), configDir: configDir.trim() }, 'PUT'),
-      );
+      await work();
+      await load();
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : '没有保存，请重试。');
     } finally {
       setSaving(false);
     }
   };
+  const choose = (body: { program?: string; config?: string }) =>
+    void run(() => api<GcloudSetup>('/api/remote-servers/gcloud', body, 'PUT'));
+  const pick = desktopBridge()?.pickGcloud;
+  const program = setup.programs.find((item) => item.path === setup.path)?.id ?? 'auto';
+  const config = setup.configs.find((item) => item.path === setup.configDir)?.id ?? 'default';
   return (
     <section className="panel settings-section">
       <div className="section-title">
@@ -55,40 +52,69 @@ export function GcloudSettings({ api }: { api: Api }) {
       </p>
       <label className="field">
         <span>gcloud 位置</span>
-        <input
-          value={path}
-          placeholder="自动查找"
-          spellCheck={false}
-          translate="no"
-          onChange={(event) => setPath(event.target.value)}
-        />
+        <select
+          aria-label="gcloud 位置"
+          value={program}
+          disabled={saving}
+          onChange={(event) => choose({ program: event.target.value })}
+        >
+          <option value="auto">自动查找</option>
+          {setup.programs.map((item) => (
+            <option key={item.id} value={item.id} translate="no">
+              {item.path}
+            </option>
+          ))}
+        </select>
         <small translate={setup.found ? 'no' : undefined}>
           {setup.found
             ? withNames('正在使用 {0}', [setup.found])
-            : '没找到 gcloud。填它的完整路径，例如 …/google-cloud-sdk/bin/gcloud。'}
+            : '没找到 gcloud。先选配置目录（旁边的 google-cloud-sdk 会被找到），或选择它所在的位置。'}
         </small>
       </label>
+      {pick && (
+        <button
+          type="button"
+          className="button secondary tiny"
+          disabled={saving}
+          onClick={() => void run(() => pick('program'))}
+        >
+          选择其他位置…
+        </button>
+      )}
       <label className="field">
         <span>
           配置目录 <span className="field-en">CLOUDSDK_CONFIG</span>
         </span>
-        <input
-          value={configDir}
-          placeholder="gcloud 默认位置"
-          spellCheck={false}
-          translate="no"
-          onChange={(event) => setConfigDir(event.target.value)}
-        />
-        <small>gcloud 登录信息所在的文件夹；留空用 gcloud 自己的默认位置。</small>
+        <select
+          aria-label="配置目录"
+          value={config}
+          disabled={saving}
+          onChange={(event) => choose({ config: event.target.value })}
+        >
+          <option value="default">gcloud 默认位置</option>
+          {setup.configs.map((item) => (
+            <option key={item.id} value={item.id} translate="no">
+              {item.path}
+            </option>
+          ))}
+        </select>
+        <small>gcloud 登录信息所在的文件夹；默认用 gcloud 自己的位置。</small>
       </label>
+      {pick && (
+        <button
+          type="button"
+          className="button secondary tiny"
+          disabled={saving}
+          onClick={() => void run(() => pick('config'))}
+        >
+          选择文件夹…
+        </button>
+      )}
       {error && (
         <p className="inline-error" role="alert">
           {error}
         </p>
       )}
-      <button type="button" className="button secondary" disabled={saving || !changed} onClick={() => void save()}>
-        保存
-      </button>
     </section>
   );
 }
