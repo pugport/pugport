@@ -42,6 +42,11 @@ bot check; public SearXNG instances mostly block automated clients, so PugPort n
 
 - Only to a run on a local model card, and only while the switch is on (turning it off withdraws the tools from a
   running turn).
+- A turn you keep on this computer by picking a local model in the message box never gets PugPort's cloud search.
+  With this switch off it gets no search at all: `/搜索` or "search for…" is refused with the reason. With it on, such a
+  request goes to the local model as its own turn, and the message box and the run record say that only search keywords
+  go to a search engine.
+- Not for those turns while **本机轮也关掉联网工具** (Settings → Local models) is on: a search engine is another machine.
 - Not when the request or a project rule says not to go online ("不要联网", "Do not use web search").
 - Never in Hybrid mode, on either side: the cloud side must not see page text the privacy gate has not read, and the
   local side only reads this computer. The cloud side keeps its own search.

@@ -26,7 +26,7 @@ export function LocalWebSearchSettings({
   reload,
   notify,
 }: {
-  settings: Pick<Settings, 'localWebSearch' | 'localSearchUrl'>;
+  settings: Pick<Settings, 'localWebSearch' | 'localSearchUrl' | 'localTurnOfflineTools'>;
   api: Api;
   reload: () => Promise<void>;
   notify: (notice: Notice) => void;
@@ -73,6 +73,11 @@ export function LocalWebSearchSettings({
           <span />
         </span>
       </label>
+      {on && settings.localTurnOfflineTools === true && (
+        <p className="quiet-text" role="status" data-local-search-offline>
+          「本机轮也关掉联网工具」打开时，只选本地模型的这一轮不搜索。
+        </p>
+      )}
       {on && (
         <>
           <label className="field">

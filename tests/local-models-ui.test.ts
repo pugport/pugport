@@ -126,6 +126,23 @@ test('the composer lists cloud and local choices apart, with the models turned o
     text(findNode(pinned, (node) => node.props?.['data-local-turn'] !== undefined)),
     /这一轮的模型全部在本机：不用线上模型、不联网搜索；MCP、连接器和 GitHub 这类联网工具仍可用。/,
   );
+  // With 本机搜索 on, the line says what leaves: only search keywords; with online tools off too, nothing is searched.
+  const searching = (settings: Record<string, unknown>) =>
+    text(
+      findNode(
+        harness.render('WorkspaceExecutionFields', {
+          state: { ...state, settings: { ...state.settings, ...settings } },
+          policy: 'cli-first',
+          selection: 'omlx',
+          model: qwen.model,
+          onSelection() {},
+          onModel() {},
+        }),
+        (node) => node.props?.['data-local-turn'] !== undefined,
+      ),
+    );
+  assert.match(searching({ localWebSearch: true }), /本机搜索已打开，只有搜索关键词会发给搜索引擎/);
+  assert.match(searching({ localWebSearch: true, localTurnOfflineTools: true }), /不联网搜索，联网工具也已关掉/);
   // A model not turned on is still the card in the list, with its model in the model chip.
   assert.equal(
     findNode(render('omlx', 'pugport-omlx/other'), (node) => node.props?.ariaLabel === '任务执行器')!.props.value,
@@ -195,6 +212,15 @@ test('Settings lists the local cards and their models; turning one on shows it i
   await new Promise((resolve) => setImmediate(resolve));
   assert.deepEqual(calls, [['/api/settings', { localModelsShown: [] }, 'PATCH']]);
 
+  // 本机搜索 sits in this section, with these settings (its own test covers the switch, off by default).
+  assert.match(text(tree), /除非打开下面的「本机搜索」，也不联网搜索/);
+  const search = findNode(
+    tree,
+    (node) => typeof node.type === 'function' && /^LocalWebSearchSettings/.test((node.type as () => void).name),
+  );
+  assert.ok(search, 'the 本机搜索 switch is in Settings › Local models');
+  assert.equal(search.props.settings, props.state.settings);
+  assert.equal(search.props.settings.localWebSearch, undefined, 'never turned on');
   const offline = all(
     tree,
     (node) => node.type === 'input' && node.props['data-local-offline-tools'] !== undefined,

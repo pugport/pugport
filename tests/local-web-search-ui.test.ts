@@ -50,5 +50,9 @@ test('Settings: local search is off by default, says only keywords leave, and na
   status = { engine: 'wikipedia' };
   tree = await render({ localWebSearch: true });
   assert.match(text(tree), /没找到 SearXNG，现在只搜维基百科/);
+  assert.doesNotMatch(text(tree), /「本机轮也关掉联网工具」打开时/);
+  // On, but local turns are kept away from online tools: Settings says those turns do not search.
+  tree = await render({ localWebSearch: true, localTurnOfflineTools: true });
+  assert.match(text(tree), /「本机轮也关掉联网工具」打开时，只选本地模型的这一轮不搜索。/);
   harness.unmount();
 });

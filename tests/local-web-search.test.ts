@@ -259,8 +259,16 @@ test('searches are bounded: keyword length, per turn and per day, results, reads
   await assert.rejects(dailyService.search('next', { query: 'q' }), /今天的本机搜索已经用满/);
 });
 
-function bridgeFixture(t: TestContext) {
-  const state = { granted: true, switchOn: true, calls: [] as unknown[] };
+function bridgeFixture(
+  t: TestContext,
+  options: { service?: LocalWebSearch; localOnly?: boolean; content?: string; switchOn?: boolean } = {},
+) {
+  const state = {
+    granted: true,
+    switchOn: options.switchOn ?? true,
+    offlineTools: false,
+    calls: [] as unknown[],
+  };
   t.mock.method(extensions, 'bridgeTools', () => []);
   const controller = Object.assign(new EventEmitter(), {
     dataDir: testDirectory(),
@@ -268,9 +276,13 @@ function bridgeFixture(t: TestContext) {
       get localWebSearch() {
         return state.switchOn;
       },
+      get localTurnOfflineTools() {
+        return state.offlineTools;
+      },
     },
+    localSearchEnabled: Controller.prototype.localSearchEnabled,
     webSearch: { available: () => false },
-    localWebSearch: {
+    localWebSearch: options.service ?? {
       search: async (runId: string, args: unknown) => {
         state.calls.push({ runId, args });
         return { query: 'q', engine: 'searxng', results: [], pages: [] };
@@ -285,6 +297,7 @@ function bridgeFixture(t: TestContext) {
       child: false,
       recycle: false,
       localWebSearch: state.granted,
+      ...(options.localOnly ? { localOnly: true } : {}),
       signal: new AbortController().signal,
     }),
     searchCancellation: () => [],
@@ -295,7 +308,12 @@ function bridgeFixture(t: TestContext) {
     store: {
       get: (kind: string, id: string) =>
         kind === 'workflow'
-          ? { id, projectId: 'project', conversationId: 'chat', input: { content: 'Find the release date' } }
+          ? {
+              id,
+              projectId: 'project',
+              conversationId: 'chat',
+              input: { content: options.content ?? 'Find the release date' },
+            }
           : kind === 'project'
             ? { id: 'project', rules: [] }
             : undefined,
@@ -352,6 +370,7 @@ test('a run gets local search only on a local model card with the switch on, nev
       target?: RuntimeTarget;
       host?: Host;
       input?: Partial<RunInput>;
+      settings?: Partial<Settings>;
     } = {},
   ) => {
     const controller = Object.create(Controller.prototype) as {
@@ -367,7 +386,7 @@ test('a run gets local search only on a local model card with the switch on, nev
       ): { token: string; extraTools?: string[] } | undefined;
     };
     controller.agentBridgeUrl = 'http://127.0.0.1:1/mcp';
-    controller.settings = { localWebSearch: options.on ?? true };
+    controller.settings = options.settings ?? { localWebSearch: options.on ?? true };
     controller.webSearch = { available: () => options.cloudSearch === true };
     controller.bridgeTokens = new Map();
     controller.host = options.host ?? currentHost();
@@ -418,4 +437,80 @@ test('a run gets local search only on a local model card with the switch on, nev
   // Where PugPort's cloud search is offered anyway, the run gets that one, not both.
   const both = grant({ cloudSearch: true });
   assert.deepEqual([both.cloud, both.local], [true, false]);
+  // A turn kept on this computer (a local model picked in the message box) never gets cloud search: with the switch
+  // on it gets this keyword-only search, even where cloud search is set up; off by default, it gets no search at all.
+  const localTurn = { localOnly: true } as const;
+  const kept = grant({ cloudSearch: true, input: localTurn });
+  assert.deepEqual([kept.cloud, kept.local], [false, true]);
+  assert.ok(!kept.tools.includes('web_search') && !kept.tools.includes('web_fetch'));
+  assert.ok(kept.tools.includes('local_web_search'));
+  for (const [why, refused] of [
+    ['never turned on', grant({ cloudSearch: true, input: localTurn, settings: {} })],
+    ['switch off', grant({ cloudSearch: true, input: localTurn, on: false })],
+    [
+      'online tools off for local turns',
+      grant({ cloudSearch: true, input: localTurn, settings: { localWebSearch: true, localTurnOfflineTools: true } }),
+    ],
+  ] as const) {
+    assert.deepEqual([refused.cloud, refused.local], [false, false], why);
+    assert.ok(!refused.tools.some((name) => /web_(search|fetch|read)/.test(name)), why);
+  }
+});
+
+test('an all-local turn with the switch on sends only the search keywords, never the conversation', async (t) => {
+  const net = network({
+    'http://127.0.0.1:8888/config': searxngConfig,
+    'http://127.0.0.1:8888/search': json({
+      results: [{ title: 'Release notes', url: 'https://one.example/notes', content: 'Version 4' }],
+    }),
+    'https://one.example/robots.txt': { status: 404 },
+    'https://one.example/notes': html(article('Version 4 shipped in March.')),
+  });
+  const secret = 'Contract HT-4471 for Synthetic Client, account 6011-0000';
+  const f = bridgeFixture(t, {
+    service: new LocalWebSearch(() => ({}), net.deps),
+    localOnly: true,
+    content: `${secret}. When did version 4 ship?`,
+  });
+  assert.ok((await f.names()).includes('local_web_search'));
+  const called = await f.request('tools/call', {
+    name: 'local_web_search',
+    arguments: { query: 'version 4 release date', read: 1 },
+  });
+  assert.notEqual(called.body.result.isError, true);
+  assert.match(called.body.result.content[0]!.text, /Version 4 shipped in March/);
+  const search = net.requests.find((request) => request.url.pathname === '/search')!;
+  assert.deepEqual(
+    [...search.url.searchParams],
+    [
+      ['q', 'version 4 release date'],
+      ['format', 'json'],
+    ],
+  );
+  // Nothing of the conversation leaves: not in any address, query or header sent anywhere.
+  for (const request of net.requests) {
+    const sent = `${request.url.href} ${JSON.stringify([...request.headers])}`;
+    for (const part of ['HT-4471', 'Synthetic Client', '6011', 'When did']) assert.ok(!sent.includes(part), sent);
+    assert.equal(request.headers.get('cookie'), null);
+  }
+  assert.deepEqual([...new Set(net.requests.map((request) => request.url.host))].sort(), [
+    '127.0.0.1:8888',
+    'one.example',
+  ]);
+});
+
+test('an all-local turn with the switch off, or with online tools off, never searches', async (t) => {
+  const net = network({ 'http://127.0.0.1:8888/config': searxngConfig });
+  const service = new LocalWebSearch(() => ({}), net.deps);
+  const off = bridgeFixture(t, { service, localOnly: true, switchOn: false });
+  assert.ok(!(await off.names()).some((name) => name.startsWith('local_web')));
+  const refused = await off.request('tools/call', { name: 'local_web_search', arguments: { query: 'anything' } });
+  assert.equal(refused.body.result.isError, true);
+  // On in Settings, but the owner keeps local turns away from online tools: still no search.
+  off.state.switchOn = true;
+  off.state.offlineTools = true;
+  assert.ok(!(await off.names()).some((name) => name.startsWith('local_web')));
+  const offline = await off.request('tools/call', { name: 'local_web_search', arguments: { query: 'anything' } });
+  assert.equal(offline.body.result.isError, true);
+  assert.deepEqual(net.requests, [], 'no request left this computer');
 });

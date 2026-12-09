@@ -65,7 +65,7 @@ import { currentHost, type Host } from './platform/host.ts';
 import { trashName } from './platform/trash.ts';
 import { findFiles, readDocument, searchText } from './local-tools.ts';
 import { webSearchTools } from './web-search-bridge.ts';
-import { localWebSearchTools } from './local-web-search-bridge.ts';
+import { localWebSearchToolNames, localWebSearchTools } from './local-web-search-bridge.ts';
 import { LocalSearchError } from './local-web-search.ts';
 import { toolArgumentError, validateToolArguments, type ToolSchema } from './tool-arguments.ts';
 import { webSearchAllowed } from '../shared/web-search.ts';
@@ -1156,8 +1156,9 @@ const remoteTools = [
   'open_branch_pull_request',
   'merge_branch_pull_request',
 ];
-/** What an offline local turn keeps: PugPort's own tools that stay on this computer. */
-const offlineTool = (name: string) => builtInTools.has(name) && !remoteTools.includes(name);
+/** What an offline local turn keeps: PugPort's own tools that stay on this computer (本机搜索 reaches a search engine). */
+const offlineTool = (name: string) =>
+  builtInTools.has(name) && !remoteTools.includes(name) && !localWebSearchToolNames.includes(name);
 /** Tools that start work on other models: a judge CLI, or new tasks routed automatically. */
 const offLocalTurn = [
   ...judgeNames,
@@ -1692,9 +1693,12 @@ export class AgentBridge {
     return project ? { projectId: project.id, servers: project.mcpServers } : { servers: [] };
   }
 
-  /** The local model's search: granted for the run, still on in Settings, and not refused in the request or rules. */
+  /**
+   * The local model's search: granted for the run, still on in Settings (and, on a turn kept on this computer, online
+   * tools not turned off since), and not refused in the request or rules.
+   */
   private localSearchAccess(caller: Caller): AbortSignal[] | undefined {
-    if (!caller.localWebSearch || this.controller.settings?.localWebSearch !== true) return;
+    if (!caller.localWebSearch || !this.controller.localSearchEnabled(!!caller.localOnly)) return;
     return this.searchAncestry(caller);
   }
   private searchAccess(caller: Caller): AbortSignal[] | undefined {

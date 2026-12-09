@@ -3951,13 +3951,20 @@ export class Controller extends EventEmitter {
     this.recordGate(run, { ...gated.summary, classifier }, emit);
   }
   /**
+   * Whether 本机搜索 may run: the owner turned it on, and a turn kept on this computer (localOnly) does not have its
+   * online tools turned off too (Settings › Local models). Off by default.
+   */
+  localSearchEnabled(localOnly: boolean): boolean {
+    return this.settings.localWebSearch === true && !(localOnly && this.settings.localTurnOfflineTools === true);
+  }
+  /**
    * Search on this computer for a turn on a local model card, when the owner turned it on: keywords to their SearXNG
    * or Wikipedia, pages read here. Never for either side of a Hybrid turn: the cloud side must not see page text the
    * privacy gate has not read, and the local side reaches nothing outside this computer.
    */
   private localSearchGrant(input: RunInput, target: RuntimeTarget, unnarrowed: boolean): boolean {
     return (
-      this.settings.localWebSearch === true &&
+      this.localSearchEnabled(!!input.localOnly) &&
       !input.hybrid &&
       !unnarrowed &&
       freeSourceLocal(target, this.host) &&

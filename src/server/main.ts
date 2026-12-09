@@ -2026,7 +2026,8 @@ async function routeTypedMessage(
   const workMode = workspace.requireConversation(conversationId).workMode;
   const localCard = (id: string | undefined) =>
     controller.localCard(id, id === input.runtimeId ? input.model : undefined);
-  if (isLocalPick(input, workMode, localCard)) {
+  const localPick = isLocalPick(input, workMode, localCard);
+  if (localPick) {
     const agent = externalAgents.calledAgent(
       { ...input, externalAgentId, deviceId, participants },
       incomingUserMessage && !permissionOrigin && !input.untrustedContent,
@@ -2034,6 +2035,7 @@ async function routeTypedMessage(
     const localRefusal = localTurnRefusal(input, {
       workMode,
       searchRequested: incomingUserMessage && !!(webSearchCommand(input.content) || explicitSearchQuery(input.content)),
+      localSearch: controller.localSearchEnabled(true),
       externalAgentId,
       deviceId,
       participants,
@@ -2043,8 +2045,11 @@ async function routeTypedMessage(
     });
     if (localRefusal) throw new Error(localRefusal);
   }
+  // A search asked of a local pick (allowed above only with 本机搜索 on) goes to the local model and its keyword-only
+  // search, never to PugPort's cloud search.
   if (
     incomingUserMessage &&
+    !localPick &&
     !permissionOrigin &&
     !externalAgentId &&
     !deviceId &&

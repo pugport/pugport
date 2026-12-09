@@ -38,3 +38,26 @@ export function shownLocalModels(
     localCards.has(choice.runtimeId),
   );
 }
+
+/**
+ * The composer's pick keeps the turn on this computer: a local model card here (not one synced from another computer,
+ * and not an Ollama cloud model), in a chat that does not choose its own models (group or Hybrid). The server marks
+ * such a turn local only when it can see the card, so even a /search goes out with the pick.
+ */
+export function composerLocalPick(
+  state: {
+    apiProviders?: { targetId: string; onThisComputer?: boolean }[];
+    targets: { id: string; apiProvider?: string }[];
+  },
+  runtimeId: string | undefined,
+  model: string | undefined,
+  workMode?: string,
+): boolean {
+  return (
+    !!runtimeId &&
+    workMode !== 'group' &&
+    workMode !== 'hybrid' &&
+    (state.apiProviders ?? []).some((provider) => provider.onThisComputer && provider.targetId === runtimeId) &&
+    !(state.targets.find((target) => target.id === runtimeId)?.apiProvider === 'ollama' && ollamaCloudModel(model))
+  );
+}
