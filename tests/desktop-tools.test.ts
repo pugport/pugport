@@ -30,6 +30,8 @@ async function fixture(options: Record<string, unknown> = {}) {
     title = 'Synthetic page';
     destroyed = false;
     sent: any[] = [];
+    backgroundThrottling = true;
+    throttling: boolean[] = [];
     loading = false;
     emptyImage = false;
     scriptResult: unknown = { width: 800, height: 600 };
@@ -84,6 +86,13 @@ async function fixture(options: Record<string, unknown> = {}) {
     }
     setWindowOpenHandler(handler: any) {
       (this as any).open = handler;
+    }
+    getBackgroundThrottling() {
+      return this.backgroundThrottling;
+    }
+    setBackgroundThrottling(allowed: boolean) {
+      this.backgroundThrottling = allowed;
+      this.throttling.push(allowed);
     }
     async loadURL(url: string) {
       this.url = url;
@@ -314,6 +323,8 @@ test('browser is an isolated owned view with navigation, bounded layout and bloc
   );
   await f.call({ action: 'browser.action', id: browser.id, command: 'navigate', url: 'https://example.test/' });
   assert.equal(contents.url, 'https://example.test/');
+  assert.equal(view.options.webPreferences.backgroundThrottling, true);
+  assert.deepEqual(contents.throttling, [true]);
   contents.history.back = true;
   await f.call({ action: 'browser.action', id: browser.id, command: 'back' });
   assert.deepEqual(f.calls, ['back']);
@@ -559,10 +570,18 @@ test('page capture rejects blank, loading, empty, destroyed and malformed viewpo
   await assert.rejects(f.call({ action: 'browser.capture', id }), /还在加载/);
   contents.loading = false;
   contents.emptyImage = true;
+  contents.throttling.length = 0;
   await assert.rejects(f.call({ action: 'browser.capture', id }), /网页截图失败，请重试。/);
+  assert.deepEqual(
+    contents.throttling,
+    [false, true],
+    'capture disables throttling before screenshot and restores owner throttling on failure',
+  );
   contents.emptyImage = false;
   contents.scriptResult = { width: 0, height: 10 };
+  contents.throttling.length = 0;
   await assert.rejects(f.call({ action: 'browser.capture', id }), /截图失败/);
+  assert.equal(contents.backgroundThrottling, true, 'malformed viewport restores owner throttling');
   contents.destroyed = true;
   await assert.rejects(f.call({ action: 'browser.capture', id }), /网页已停止/);
 });
@@ -578,12 +597,28 @@ test('page queries require a capture and return empty after navigation, includin
   assert.equal(await f.call(text), '');
   contents.url = 'https://example.test/pricing?one=1';
   await f.call({ action: 'browser.capture', id });
+  assert.equal(contents.backgroundThrottling, false, 'capture keeps the hidden guest view unthrottled for annotation');
+  await f.call({ action: 'browser.bounds', id, bounds: null });
+  assert.equal(contents.backgroundThrottling, false, 'hiding the view under the annotation modal keeps it unthrottled');
   contents.scriptResult = 'same page';
   assert.equal(await f.call(text), 'same page');
+  await f.call({ action: 'browser.bounds', id, bounds: { x: 0, y: 0, width: 400, height: 300 } });
+  assert.equal(contents.backgroundThrottling, true, 'showing the view again restores the owner throttling policy');
+  // Re-capture then confirm navigating away or owner main-frame navigation restores throttling too.
+  contents.scriptResult = { width: 800, height: 600 };
+  await f.call({ action: 'browser.capture', id });
+  assert.equal(contents.backgroundThrottling, false);
+  f.window.webContents.emit('did-start-navigation', {}, 'https://other.test/', false, true);
+  assert.equal(contents.backgroundThrottling, true, 'owner main-frame navigation restores throttling');
+  await f.call({ action: 'browser.capture', id });
+  assert.equal(contents.backgroundThrottling, false);
+  contents.scriptResult = 'same page';
   // A query or hash navigation (a hash router going to #/login) is a different page too.
   contents.url = 'https://example.test/pricing?one=1#/login';
   assert.equal(await f.call(text), '');
   contents.url = 'https://example.test/changed';
+  contents.emit('did-navigate');
+  assert.equal(contents.backgroundThrottling, true, 'navigating off the captured page restores throttling');
   const count = contents.scripts.length;
   assert.equal(await f.call(element), null);
   assert.equal(await f.call(text), '');
