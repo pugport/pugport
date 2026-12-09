@@ -170,7 +170,9 @@ export function serveUiReleases(app: Express, releases: UiReleases) {
       return;
     }
     res.set('Cache-Control', 'no-store');
-    if (release) res.sendFile(join(release.directory, 'index.html'), ownFile);
+    // The entry as checked inside its release folder (links followed), not a path joined from the request.
+    const entry = release && containedFile(release.directory, 'index.html');
+    if (entry) res.sendFile(entry, ownFile);
     else if (releases.compatibility) res.status(503).send('No compatible UI build is available. Run npm run build.');
     else next();
   });
