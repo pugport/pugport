@@ -19,12 +19,12 @@ export type RoutineInput = {
   effort?: string;
   /** Hours late after which a missed run is skipped; absent = DEFAULT_ROUTINE_LATE_HOURS. */
   lateLimitHours?: number;
-  /** Optional Bot record attached outward to this routine (zero parallel scheduler). */
+  /** Optional Bot record attached outward to this routine (service-owned; zero parallel scheduler). */
   botId?: string;
   /** Optional AgentPreset ID applied on launch; roles can only narrow permissions, never widen them. */
   agentPresetId?: string;
-  /** Optional tool approval override (e.g. 'ask' for write-with-confirm Bots). */
-  toolApprovalMode?: 'auto' | 'ask';
+  /** Narrow-only tool approval override; only 'ask' is permitted so global 'ask' can never be weakened. */
+  toolApprovalMode?: 'ask';
 };
 export type RoutineRun = {
   at: string;

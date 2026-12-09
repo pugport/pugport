@@ -3,11 +3,13 @@ import { isAbsolute } from 'node:path';
 import { z } from 'zod';
 import { listAgentPresets, type AgentPreset } from '../shared/agent-presets.ts';
 import {
+  botAvatarIds,
   botLimits,
   builtinBotTemplates,
   deriveBotStatus,
   findBotTemplate,
   type Bot,
+  type BotAvatarId,
   type BotCreateInput,
   type BotDelivery,
   type BotErrorCode,
@@ -19,26 +21,19 @@ import {
   type BotView,
 } from '../shared/bots.ts';
 import { externalAgentIds, type ExternalAgentId, type ExternalAgentView } from '../shared/external-agents.ts';
-import type { Routine, RoutineInput, RoutineSchedule } from '../shared/scheduled-tasks.ts';
+import type { Routine, RoutineInput } from '../shared/scheduled-tasks.ts';
 import type { SlackBotBinding, SlackGatewayView } from '../shared/slack-gateway.ts';
 import type { ConversationMessage, Project, Workflow } from '../shared/types.ts';
 import type { ExternalAgents } from './external-agents/service.ts';
-import type { ExternalEvents } from './external-events.ts';
-import type { BotLaunchPolicy, ScheduledTasks } from './scheduled-tasks.ts';
-import type { SlackBotDispatchRecord, SlackBotResolver, SlackGateway } from './slack-gateway.ts';
+import type { ExternalEvent, ExternalEvents } from './external-events.ts';
+import { routineScheduleSchema, type BotLaunchPolicy, type ScheduledTasks } from './scheduled-tasks.ts';
+import type { SlackBotDispatchRecord, SlackBotMatch, SlackBotResolver, SlackGateway } from './slack-gateway.ts';
 import type { WorkspaceStore } from './workspace-store.ts';
 
 const BOT_KIND = 'bot';
 const TOMBSTONE_KIND = 'bot-tombstone';
 const BOT_RUN_KIND = 'bot-run';
-
-const timeSchema = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/);
-const scheduleSchema: z.ZodType<RoutineSchedule> = z.discriminatedUnion('type', [
-  z.object({ type: z.literal('daily'), time: timeSchema }).strict(),
-  z.object({ type: z.literal('weekdays'), time: timeSchema }).strict(),
-  z.object({ type: z.literal('weekly'), time: timeSchema, weekday: z.number().int().min(0).max(6) }).strict(),
-  z.object({ type: z.literal('interval'), hours: z.number().int().min(1).max(8760) }).strict(),
-]);
+const SLACK_EVENT_BOT_KIND = 'slack-event-bot';
 
 const deliverySchema: z.ZodType<BotDelivery> = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('conversation') }).strict(),
@@ -46,6 +41,7 @@ const deliverySchema: z.ZodType<BotDelivery> = z.discriminatedUnion('kind', [
 ]);
 
 const templateIds = builtinBotTemplates.map((template) => template.id) as [BotTemplateId, ...BotTemplateId[]];
+const avatarEnum = z.enum(botAvatarIds as [BotAvatarId, ...BotAvatarId[]]);
 
 const optionalShortText = (max: number) => z.string().trim().max(max).optional();
 const nullableShortText = (max: number) => z.string().trim().max(max).nullable().optional();
@@ -54,17 +50,17 @@ export const botCreateSchema = z
   .object({
     templateId: z.enum(templateIds).optional(),
     name: optionalShortText(botLimits.name),
-    avatar: optionalShortText(40),
+    avatar: avatarEnum.optional(),
     description: optionalShortText(botLimits.description),
     enabled: z.boolean().optional(),
     presetId: optionalShortText(80),
     projectId: optionalShortText(200),
     projectPath: optionalShortText(1000),
     external: z.enum(externalAgentIds).optional(),
-    trigger: z.enum(['schedule', 'slack', 'external', 'manual']).optional(),
+    trigger: z.enum(['schedule', 'slack', 'external']).optional(),
     delivery: deliverySchema.optional(),
     slackChannel: optionalShortText(botLimits.slackChannel),
-    schedule: scheduleSchema.optional(),
+    schedule: routineScheduleSchema.optional(),
     prompt: optionalShortText(botLimits.prompt),
     permissionMode: z.enum(['read-only', 'workspace-write']).optional(),
     requireConfirmation: z.boolean().optional(),
@@ -77,7 +73,7 @@ export const botCreateSchema = z
 export const botUpdateSchema = z
   .object({
     name: z.string().trim().min(1).max(botLimits.name).optional(),
-    avatar: optionalShortText(40),
+    avatar: avatarEnum.optional(),
     description: nullableShortText(botLimits.description),
     enabled: z.boolean().optional(),
     presetId: z.string().trim().min(1).max(80).optional(),
@@ -85,7 +81,7 @@ export const botUpdateSchema = z
     projectPath: nullableShortText(1000),
     delivery: deliverySchema.optional(),
     slackChannel: nullableShortText(botLimits.slackChannel),
-    schedule: scheduleSchema.optional(),
+    schedule: routineScheduleSchema.optional(),
     prompt: z.string().trim().min(1).max(botLimits.prompt).optional(),
     permissionMode: z.enum(['read-only', 'workspace-write']).optional(),
     requireConfirmation: z.boolean().optional(),
@@ -140,11 +136,15 @@ export interface BotsDependencies {
  */
 export class BotsService {
   private readonly now: () => Date;
+  private creatingRoutineForBot = false;
 
   constructor(private readonly deps: BotsDependencies) {
     this.now = deps.now ?? (() => new Date());
     // Attach outward hooks once so ScheduledTasks and SlackGateway enforce Bot ceilings automatically.
     deps.scheduledTasks.botLaunchPolicy = this.launchPolicy();
+    deps.scheduledTasks.onCreated = () => {
+      if (!this.creatingRoutineForBot) this.reconcile();
+    };
     deps.slackGateway?.setBots?.(this.slackResolver());
     this.reconcile();
   }
@@ -184,6 +184,12 @@ export class BotsService {
     return routines.find((routine) => routine.botId === botId);
   }
 
+  private projectIdForPath(projectPath: string): string | undefined {
+    return this.deps.store
+      .list<Project>('project', undefined, 10_000)
+      .find((project) => !project.removedAt && project.path === projectPath)?.id;
+  }
+
   private resolveProject(projectId?: string, projectPath?: string): { projectId?: string; projectPath?: string } {
     const trimmedId = projectId?.trim() || undefined;
     const trimmedPath = projectPath?.trim() || undefined;
@@ -201,12 +207,43 @@ export class BotsService {
       }
     }
     if (trimmedPath) {
-      const matched = this.deps.store
-        .list<Project>('project', undefined, 10_000)
-        .find((project) => !project.removedAt && project.path === trimmedPath);
-      return { projectId: matched?.id, projectPath: trimmedPath };
+      return { projectId: this.projectIdForPath(trimmedPath), projectPath: trimmedPath };
     }
     return {};
+  }
+
+  private validateDelivery(trigger: BotTrigger, delivery: BotDelivery) {
+    if (trigger === 'slack' && delivery.kind !== 'slack') {
+      throw new BotError(422, 'invalid_input', 'Slack Bot 只能回复到 Slack。');
+    }
+    if (trigger !== 'slack' && delivery.kind === 'slack') {
+      throw new BotError(422, 'invalid_input', '定时与外部 Bot 仅支持投递到对话。');
+    }
+  }
+
+  private syncProjectIdFromRoutine(bot: Bot, routine: Routine): boolean {
+    if (routine.projectId) {
+      if (bot.projectId !== routine.projectId) {
+        bot.projectId = routine.projectId;
+        return true;
+      }
+      return false;
+    }
+    if (!routine.projectPath) {
+      if (bot.projectId !== undefined) {
+        bot.projectId = undefined;
+        return true;
+      }
+      return false;
+    }
+    const current = bot.projectId ? this.deps.store.get<Project>('project', bot.projectId) : undefined;
+    if (current && !current.removedAt && current.path === routine.projectPath) return false;
+    const matched = this.projectIdForPath(routine.projectPath);
+    if (bot.projectId !== matched) {
+      bot.projectId = matched;
+      return true;
+    }
+    return false;
   }
 
   /**
@@ -220,17 +257,19 @@ export class BotsService {
 
     for (const routine of routines) {
       const botId = routine.botId || `bot:routine:${routine.id}`;
-      routineByBotId.set(botId, routine);
+      if (!routineByBotId.has(botId)) routineByBotId.set(botId, routine);
       if (this.hasTombstone(botId)) continue;
       const existing = this.deps.store.get<Bot>(BOT_KIND, botId);
       if (!existing) {
+        const syncedProjectId =
+          routine.projectId ?? (routine.projectPath ? this.projectIdForPath(routine.projectPath) : undefined);
         const bot: Bot = {
           id: botId,
           name: routine.name,
           avatar: 'calendar-clock',
           enabled: routine.enabled,
           presetId: routine.agentPresetId ?? (routine.permissionMode === 'read-only' ? 'investigation' : 'standard'),
-          ...(routine.projectId ? { projectId: routine.projectId } : {}),
+          ...(syncedProjectId ? { projectId: syncedProjectId } : {}),
           delivery: { kind: 'conversation' },
           trigger: 'schedule',
           origin: 'migrated-routine',
@@ -240,14 +279,13 @@ export class BotsService {
         };
         this.saveBot(bot);
       } else {
-        // Routine is the enabled source of truth for scheduled Bots; sync without overwriting user edits.
+        // Routine is the enabled and project-binding source of truth for scheduled Bots.
         let changed = false;
         if (existing.enabled !== routine.enabled) {
           existing.enabled = routine.enabled;
           changed = true;
         }
-        if (!existing.projectId && routine.projectId) {
-          existing.projectId = routine.projectId;
+        if (this.syncProjectIdFromRoutine(existing, routine)) {
           changed = true;
         }
         if (changed) {
@@ -290,13 +328,13 @@ export class BotsService {
       }
     }
 
-    // Remove orphaned Bots whose underlying Routine or migrated ExternalAgent was removed outside BotsService.
+    // Remove orphaned Bots whose underlying Routine or ExternalAgent was removed outside BotsService.
     for (const bot of this.storedBots()) {
       if (bot.trigger === 'schedule' && !routineByBotId.has(bot.id)) {
         this.deps.store.deleteRecord(BOT_KIND, bot.id);
         continue;
       }
-      if (bot.origin === 'migrated-external' && bot.external && this.deps.externalAgents) {
+      if (bot.trigger === 'external' && bot.external && this.deps.externalAgents) {
         const agent = externalById.get(bot.external);
         if (!agent || (!agent.added && !agent.enabled)) {
           this.deps.store.deleteRecord(BOT_KIND, bot.id);
@@ -313,9 +351,11 @@ export class BotsService {
       if (!bot) return undefined;
       const template = findBotTemplate(bot.templateId);
       const preset = this.presets().find((item) => item.id === bot.presetId);
+      // Missing deleted custom preset falls back conservatively to read-only.
       const readOnly =
         routine.permissionMode === 'read-only' ||
-        preset?.permissionMode === 'read-only' ||
+        !preset ||
+        preset.permissionMode === 'read-only' ||
         template?.access === 'read-only' ||
         template?.access === 'draft-only';
       const requireConfirmation = bot.requireConfirmation ?? template?.requireConfirmation ?? false;
@@ -327,12 +367,14 @@ export class BotsService {
     };
   }
 
-  /** Outward resolver for SlackGateway: matches channel-specific Bot first, else default Slack Bot. */
+  /** Outward resolver for SlackGateway: matches channel-specific Bot first, else channel-mention default Bot. */
   slackResolver(): SlackBotResolver {
     return {
-      resolve: ({ channel }) => {
+      resolve: ({ channel, dm }) => {
         const slackBots = this.storedBots().filter((bot) => bot.trigger === 'slack');
         const exact = slackBots.find((bot) => (bot.slackChannel ?? '').trim() === channel);
+        // Never let a workspace-wide default Slack Q&A Bot hijack or drop owner DMs.
+        if (dm && !exact) return undefined;
         const fallback = slackBots.find((bot) => !(bot.slackChannel ?? '').trim());
         const matched = exact ?? fallback;
         if (!matched) return undefined;
@@ -340,8 +382,9 @@ export class BotsService {
           botId: matched.id,
           enabled: matched.enabled,
           presetId: matched.presetId,
-          // Slack Q&A bots never widen write access; untrustedContent remains enforced by SlackGateway.
+          // Slack Q&A Bots always run read-only and tool-less/untrusted so they never read local files.
           forceReadOnly: true,
+          forceUntrusted: true,
         };
       },
       bindings: (): SlackBotBinding[] =>
@@ -362,9 +405,16 @@ export class BotsService {
     try {
       const rows = this.deps.store.db
         .prepare(
-          `SELECT value FROM workspace_records
-           WHERE kind='message' AND json_extract(value,'$.externalAgent.agentId')=?
-           ORDER BY updated_at DESC LIMIT 20`,
+          `SELECT m.value FROM workspace_records m
+           JOIN workspace_records c
+             ON c.kind = 'conversation' AND c.id = m.owner
+           WHERE m.kind = 'message'
+             AND json_extract(m.value, '$.externalAgent.agentId') = ?
+             AND json_extract(c.value, '$.deletedAt') IS NULL
+             AND json_extract(c.value, '$.archivedAt') IS NULL
+             AND COALESCE(json_extract(c.value, '$.incognito'), 0) = 0
+           ORDER BY m.updated_at DESC
+           LIMIT 20`,
         )
         .all(agentId) as Array<{ value: string }>;
       return rows.map((row) => JSON.parse(row.value) as ConversationMessage);
@@ -380,6 +430,8 @@ export class BotsService {
       externalById: Map<ExternalAgentId, ExternalAgentView>;
       slackView?: SlackGatewayView;
       slackChannelOwners: Map<string, string>;
+      slackEvents: readonly ExternalEvent[];
+      slackEventBotIds: Map<string, string>;
     },
   ): BotView {
     const routine = context.routinesByBotId.get(bot.id);
@@ -420,19 +472,25 @@ export class BotsService {
           at: link.at,
           workflowId: link.workflowId,
           conversationId: link.conversationId,
-          status: workflow?.status ?? 'queued',
+          // Missing/purged workflows are terminal ('interrupted'), never permanently active ('queued').
+          status: workflow?.status ?? 'interrupted',
           reason: workflow?.error ?? workflow?.scheduling?.reason,
           source: 'slack',
         });
       }
       const normalizedChannel = (bot.slackChannel ?? '').trim();
-      const slackEvents = (this.deps.externalEvents?.list() ?? []).filter((event) => {
-        if (event.source !== 'slack') return false;
-        if (normalizedChannel) return event.channel === normalizedChannel;
-        const specificOwner = context.slackChannelOwners.get(event.channel);
-        return !specificOwner || specificOwner === bot.id;
-      });
-      for (const event of slackEvents) {
+      for (const event of context.slackEvents) {
+        const recordedBotId = context.slackEventBotIds.get(event.id);
+        let belongs = false;
+        if (recordedBotId) {
+          belongs = recordedBotId === bot.id;
+        } else if (normalizedChannel) {
+          belongs = event.channel === normalizedChannel;
+        } else if (event.scope !== 'dm') {
+          const specificOwner = context.slackChannelOwners.get(event.channel);
+          belongs = !specificOwner || specificOwner === bot.id;
+        }
+        if (!belongs) continue;
         if (event.verdict === 'ask-owner' && !event.decision) pendingSlackApprovals++;
         if (event.workflowId && !seenWorkflows.has(event.workflowId)) {
           const workflow = this.deps.store.get<Workflow>('workflow', event.workflowId);
@@ -441,7 +499,13 @@ export class BotsService {
             at: event.createdAt,
             workflowId: event.workflowId,
             conversationId: event.conversationId,
-            status: workflow?.status ?? (event.receipt?.state === 'done' ? 'completed' : 'running'),
+            status:
+              workflow?.status ??
+              (event.receipt?.state === 'done'
+                ? 'completed'
+                : event.receipt?.state === 'failed' || event.receipt?.state === 'rejected'
+                  ? 'failed'
+                  : 'interrupted'),
             reason: workflow?.error ?? event.reason,
             source: 'slack',
           });
@@ -495,9 +559,10 @@ export class BotsService {
     const effectivePermission: 'read-only' | 'workspace-write' =
       bot.trigger === 'slack' ||
       bot.trigger === 'external' ||
+      !preset ||
       template?.access === 'read-only' ||
       template?.access === 'draft-only' ||
-      preset?.permissionMode === 'read-only'
+      preset.permissionMode === 'read-only'
         ? 'read-only'
         : (routine?.permissionMode ?? 'read-only');
 
@@ -547,7 +612,7 @@ export class BotsService {
     const routines = this.deps.scheduledTasks.list();
     const routinesByBotId = new Map<string, Routine>();
     for (const routine of routines) {
-      if (routine.botId) routinesByBotId.set(routine.botId, routine);
+      if (routine.botId && !routinesByBotId.has(routine.botId)) routinesByBotId.set(routine.botId, routine);
     }
     const externalById = new Map<ExternalAgentId, ExternalAgentView>(
       (this.deps.externalAgents?.list() ?? []).map((agent) => [agent.id, agent]),
@@ -559,7 +624,13 @@ export class BotsService {
         slackChannelOwners.set(bot.slackChannel.trim(), bot.id);
       }
     }
-    return { routinesByBotId, externalById, slackView, slackChannelOwners };
+    const slackEvents = (this.deps.externalEvents?.list() ?? []).filter((event) => event.source === 'slack');
+    const slackEventBotIds = new Map<string, string>();
+    for (const event of slackEvents) {
+      const saved = this.deps.store.get<SlackBotMatch>(SLACK_EVENT_BOT_KIND, event.id);
+      if (saved?.botId) slackEventBotIds.set(event.id, saved.botId);
+    }
+    return { routinesByBotId, externalById, slackView, slackChannelOwners, slackEvents, slackEventBotIds };
   }
 
   async list(): Promise<BotView[]> {
@@ -607,9 +678,7 @@ export class BotsService {
       );
     }
 
-    const trigger: BotTrigger = parsed.external
-      ? 'external'
-      : (parsed.trigger ?? template?.trigger ?? (parsed.schedule ? 'schedule' : 'manual'));
+    const trigger: BotTrigger = parsed.external ? 'external' : (parsed.trigger ?? template?.trigger ?? 'schedule');
 
     const name = (parsed.name?.trim() || template?.name || '').trim();
     if (!name) throw new BotError(422, 'invalid_input', '请填写 Bot 名称。');
@@ -636,6 +705,7 @@ export class BotsService {
       (trigger === 'slack'
         ? { kind: 'slack', channel: slackChannel }
         : (template?.defaultDelivery ?? { kind: 'conversation' }));
+    this.validateDelivery(trigger, delivery);
     const nowIso = this.now().toISOString();
 
     if (trigger === 'slack') {
@@ -652,12 +722,12 @@ export class BotsService {
       const bot: Bot = {
         id: `bot:${randomUUID()}`,
         name,
-        avatar: parsed.avatar?.trim() || template?.avatar || 'messages-square',
+        avatar: parsed.avatar ?? template?.avatar ?? 'messages-square',
         description: parsed.description?.trim() || template?.description,
         enabled: parsed.enabled === true,
         presetId: preset.id,
         ...(projectId ? { projectId } : {}),
-        delivery,
+        delivery: { kind: 'slack', channel: slackChannel },
         trigger: 'slack',
         ...(template ? { templateId: template.id } : {}),
         origin: 'user',
@@ -673,22 +743,30 @@ export class BotsService {
     if (trigger === 'external') {
       const external = parsed.external;
       if (!external) throw new BotError(422, 'invalid_input', '请选择要绑定的外部智能体。');
+      if (!this.deps.externalAgents) {
+        throw new BotError(422, 'invalid_input', '外部智能体暂不可用。');
+      }
       const existing = this.storedBots().find((bot) => bot.external === external);
       if (existing) throw new BotError(409, 'external_already_bound', '该外部智能体已存在对应的 Bot。');
       const botId = `bot:external:${external}`;
-      this.clearTombstone(botId);
       const enable = parsed.enabled ?? false;
-      this.deps.externalAgents?.update(external, { added: true, enabled: enable });
+      try {
+        this.deps.externalAgents.update(external, { added: true, enabled: enable });
+      } catch (error) {
+        throw new BotError(422, 'invalid_input', error instanceof Error ? error.message : '无法配置外部智能体。');
+      }
+      // Clear tombstone only after backing external agent update succeeds.
+      this.clearTombstone(botId);
       const bot: Bot = {
         id: botId,
         name,
-        avatar: parsed.avatar?.trim() || (external === 'grok-bot' ? 'sparkles' : 'globe'),
+        avatar: parsed.avatar ?? (external === 'grok-bot' ? 'sparkles' : 'globe'),
         description: parsed.description?.trim() || template?.description,
         enabled: enable,
         presetId: preset.id,
         ...(projectId ? { projectId } : {}),
-        external,
         delivery: { kind: 'conversation' },
+        external,
         trigger: 'external',
         origin: 'user',
         createdAt: nowIso,
@@ -698,70 +776,24 @@ export class BotsService {
       return this.buildView(bot, await this.viewContext());
     }
 
-    if (trigger === 'schedule') {
-      const schedule = parsed.schedule ?? template?.defaultSchedule;
-      const prompt = (parsed.prompt?.trim() || template?.defaultPrompt || '').trim();
-      if (!schedule) throw new BotError(422, 'invalid_input', '定时 Bot 需要设置运行频率。');
-      if (!prompt) throw new BotError(422, 'invalid_input', '定时 Bot 需要填写任务说明。');
-      if (effectivePermission === 'workspace-write' && !projectPath) {
-        throw new BotError(422, 'project_required', '可写入的 Bot 需要选择本地项目文件夹。');
-      }
-      const botId = `bot:${randomUUID()}`;
-      const bot: Bot = {
-        id: botId,
-        name,
-        avatar: parsed.avatar?.trim() || template?.avatar || 'calendar-clock',
-        description: parsed.description?.trim() || template?.description,
-        enabled: false,
-        presetId: preset.id,
-        ...(projectId ? { projectId } : {}),
-        delivery,
-        trigger: 'schedule',
-        ...(template ? { templateId: template.id } : {}),
-        origin: 'user',
-        requireConfirmation,
-        createdAt: nowIso,
-        updatedAt: nowIso,
-      };
-      this.saveBot(bot);
-      try {
-        const routineInput: RoutineInput = {
-          name,
-          prompt,
-          schedule,
-          permissionMode: effectivePermission,
-          ...(projectPath ? { projectPath } : {}),
-          ...(parsed.executor ? { executor: parsed.executor } : {}),
-          ...(parsed.model ? { model: parsed.model } : {}),
-          ...(parsed.effort ? { effort: parsed.effort } : {}),
-          botId,
-          agentPresetId: preset.id,
-          ...(requireConfirmation ? { toolApprovalMode: 'ask' } : {}),
-        };
-        const routine = this.deps.scheduledTasks.create(routineInput);
-        if (parsed.enabled === true) {
-          this.deps.scheduledTasks.setEnabled(routine.id, true);
-          bot.enabled = true;
-          this.saveBot(bot);
-        }
-      } catch (error) {
-        // Roll back the Bot record if Routine creation fails so no orphan stays behind.
-        this.deps.store.deleteRecord(BOT_KIND, botId);
-        throw new BotError(422, 'invalid_input', error instanceof Error ? error.message : '无法创建定时任务。');
-      }
-      return this.buildView(bot, await this.viewContext());
+    const schedule = parsed.schedule ?? template?.defaultSchedule;
+    const prompt = (parsed.prompt?.trim() || template?.defaultPrompt || '').trim();
+    if (!schedule) throw new BotError(422, 'invalid_input', '定时 Bot 需要设置运行频率。');
+    if (!prompt) throw new BotError(422, 'invalid_input', '定时 Bot 需要填写任务说明。');
+    if (effectivePermission === 'workspace-write' && !projectPath) {
+      throw new BotError(422, 'project_required', '可写入的 Bot 需要选择本地项目文件夹。');
     }
-
+    const botId = `bot:${randomUUID()}`;
     const bot: Bot = {
-      id: `bot:${randomUUID()}`,
+      id: botId,
       name,
-      avatar: parsed.avatar?.trim() || template?.avatar || 'bot',
+      avatar: parsed.avatar ?? template?.avatar ?? 'calendar-clock',
       description: parsed.description?.trim() || template?.description,
-      enabled: parsed.enabled ?? true,
+      enabled: false,
       presetId: preset.id,
       ...(projectId ? { projectId } : {}),
-      delivery,
-      trigger: 'manual',
+      delivery: { kind: 'conversation' },
+      trigger: 'schedule',
       ...(template ? { templateId: template.id } : {}),
       origin: 'user',
       requireConfirmation,
@@ -769,6 +801,46 @@ export class BotsService {
       updatedAt: nowIso,
     };
     this.saveBot(bot);
+    let createdRoutineId: string | undefined;
+    try {
+      const routineInput: RoutineInput = {
+        name,
+        prompt,
+        schedule,
+        permissionMode: effectivePermission,
+        ...(projectPath ? { projectPath } : {}),
+        ...(parsed.executor ? { executor: parsed.executor } : {}),
+        ...(parsed.model ? { model: parsed.model } : {}),
+        ...(parsed.effort ? { effort: parsed.effort } : {}),
+        agentPresetId: preset.id,
+        ...(requireConfirmation ? { toolApprovalMode: 'ask' } : {}),
+      };
+      this.creatingRoutineForBot = true;
+      let routine: Routine;
+      try {
+        routine = this.deps.scheduledTasks.create(routineInput);
+      } finally {
+        this.creatingRoutineForBot = false;
+      }
+      createdRoutineId = routine.id;
+      this.deps.scheduledTasks.attachBot(routine.id, botId);
+      if (parsed.enabled === true) {
+        this.deps.scheduledTasks.setEnabled(routine.id, true);
+        bot.enabled = true;
+        this.saveBot(bot);
+      }
+    } catch (error) {
+      // Roll back both Bot and Routine if creation/attachment fails so no orphan stays behind.
+      if (createdRoutineId) {
+        try {
+          this.deps.scheduledTasks.remove(createdRoutineId);
+        } catch {
+          /* Routine may already be absent. */
+        }
+      }
+      this.deps.store.deleteRecord(BOT_KIND, botId);
+      throw new BotError(422, 'invalid_input', error instanceof Error ? error.message : '无法创建定时任务。');
+    }
     return this.buildView(bot, await this.viewContext());
   }
 
@@ -785,12 +857,14 @@ export class BotsService {
 
     const next: Bot = { ...existing };
     if (parsed.name !== undefined) next.name = parsed.name;
-    if (parsed.avatar !== undefined) next.avatar = parsed.avatar || undefined;
+    if (parsed.avatar !== undefined) next.avatar = parsed.avatar;
     if (parsed.description !== undefined) next.description = parsed.description || undefined;
     if (parsed.presetId !== undefined) {
       next.presetId = this.requirePreset(parsed.presetId).id;
     }
-    const preset = this.requirePreset(next.presetId);
+    // Allow pausing or repairing a Bot whose previously assigned custom preset was deleted;
+    // a missing preset conservatively enforces read-only.
+    const preset = this.presets().find((item) => item.id === next.presetId);
     const template = findBotTemplate(next.templateId);
     const templateReadOnly = template?.access === 'read-only' || template?.access === 'draft-only';
 
@@ -812,6 +886,7 @@ export class BotsService {
     }
 
     if (parsed.delivery !== undefined) {
+      this.validateDelivery(next.trigger, parsed.delivery);
       next.delivery = parsed.delivery;
     }
 
@@ -833,16 +908,14 @@ export class BotsService {
         );
       }
       next.slackChannel = nextChannel || undefined;
-      if (next.delivery.kind === 'slack') {
-        next.delivery = { kind: 'slack', channel: nextChannel };
-      }
+      next.delivery = { kind: 'slack', channel: nextChannel };
     }
 
     const routine = this.routineForBot(id);
     if (routine) {
       const requestedPermission = parsed.permissionMode ?? routine.permissionMode;
       const effectivePermission: 'read-only' | 'workspace-write' =
-        templateReadOnly || preset.permissionMode === 'read-only' ? 'read-only' : requestedPermission;
+        templateReadOnly || !preset || preset.permissionMode === 'read-only' ? 'read-only' : requestedPermission;
       const nextProjectPath = resolvedProject !== undefined ? resolvedProject.projectPath : routine.projectPath;
       if (effectivePermission === 'workspace-write' && !nextProjectPath) {
         throw new BotError(422, 'project_required', '可写入的 Bot 需要选择本地项目文件夹。');
@@ -870,8 +943,7 @@ export class BotsService {
             model: parsed.model === null ? undefined : (parsed.model ?? routine.model),
             effort: parsed.effort === null ? undefined : (parsed.effort ?? routine.effort),
             lateLimitHours: routine.lateLimitHours,
-            botId: id,
-            agentPresetId: next.presetId,
+            agentPresetId: preset ? preset.id : undefined,
             toolApprovalMode: next.requireConfirmation ? 'ask' : undefined,
           });
         } catch (error) {
@@ -884,7 +956,14 @@ export class BotsService {
       next.enabled = parsed.enabled ?? routine.enabled;
     } else if (next.external) {
       if (parsed.enabled !== undefined && parsed.enabled !== next.enabled) {
-        this.deps.externalAgents?.update(next.external, { enabled: parsed.enabled });
+        if (!this.deps.externalAgents) {
+          throw new BotError(422, 'invalid_input', '外部智能体暂不可用。');
+        }
+        try {
+          this.deps.externalAgents.update(next.external, { enabled: parsed.enabled });
+        } catch (error) {
+          throw new BotError(422, 'invalid_input', error instanceof Error ? error.message : '无法更新外部智能体。');
+        }
       }
       if (parsed.enabled !== undefined) next.enabled = parsed.enabled;
     } else if (parsed.enabled !== undefined) {
@@ -904,18 +983,22 @@ export class BotsService {
     this.reconcile();
     const bot = this.deps.store.get<Bot>(BOT_KIND, id);
     if (!bot) throw new BotError(404, 'not_found', 'Bot 不存在。');
-    // Record tombstone first so an interrupted delete never resurrects the migrated Bot.
+    if (bot.external) {
+      if (!this.deps.externalAgents) {
+        throw new BotError(422, 'invalid_input', '外部智能体暂不可用。');
+      }
+      // Disable the backing external agent before writing tombstone or deleting the Bot;
+      // if disabling fails, keep the Bot visible rather than leaving a hidden active agent.
+      try {
+        this.deps.externalAgents.update(bot.external, { enabled: false });
+      } catch (error) {
+        throw new BotError(422, 'invalid_input', error instanceof Error ? error.message : '无法停用外部智能体。');
+      }
+    }
     this.writeTombstone(id);
     const routine = this.routineForBot(id);
     if (routine) {
       this.deps.scheduledTasks.remove(routine.id);
-    }
-    if (bot.external) {
-      try {
-        this.deps.externalAgents?.update(bot.external, { enabled: false });
-      } catch {
-        /* External config may be invalid or absent; removing the Bot binding still succeeds cleanly. */
-      }
     }
     this.deps.store.deleteRecord(BOT_KIND, id);
   }
@@ -928,7 +1011,16 @@ export class BotsService {
     if (!routine) {
       throw new BotError(422, 'run_unsupported', '此类型的 Bot 由外部消息触发，不能手动立即运行。');
     }
-    const updated = await this.deps.scheduledTasks.runNow(routine.id);
+    let updated: Routine;
+    try {
+      updated = await this.deps.scheduledTasks.runNow(routine.id);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : '';
+      if (message.includes('上一次运行还没结束')) {
+        throw new BotError(409, 'run_conflict', '上一次运行还没结束，请稍后再试。');
+      }
+      throw error;
+    }
     const latest = updated.history.at(-1);
     const view = this.buildView(bot, await this.viewContext());
     return {

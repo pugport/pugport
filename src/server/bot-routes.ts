@@ -15,8 +15,7 @@ function sendError(res: Response, error: unknown) {
     });
     return;
   }
-  const message = error instanceof Error ? error.message : '请求失败';
-  res.status(400).json({ error: message.slice(0, 4000) });
+  res.status(500).json({ error: '请求失败' });
 }
 
 async function handle(res: Response, work: () => Promise<void>) {

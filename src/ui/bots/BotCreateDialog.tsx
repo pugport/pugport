@@ -1,5 +1,5 @@
 import { ArrowLeft, X } from 'lucide-react';
-import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from 'react';
 import { builtinAgentPresets, type AgentPreset } from '../../shared/agent-presets';
 import {
   botLimits,
@@ -28,7 +28,27 @@ export type BotCreateDialogProps = {
 };
 
 const weekdays = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
+const builtinPresetIds = new Set(builtinAgentPresets.map((preset) => preset.id));
 const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));
+
+/** Keyboard arrow-key navigation helper for roving-tabindex radio groups. */
+export function moveSegmentedRadio<T extends string>(
+  event: KeyboardEvent<HTMLButtonElement>,
+  options: readonly T[],
+  current: T,
+  onSelect: (value: T) => void,
+) {
+  let delta = 0;
+  if (event.key === 'ArrowRight' || event.key === 'ArrowDown') delta = 1;
+  else if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') delta = -1;
+  else return;
+  event.preventDefault();
+  const nextIndex = (options.indexOf(current) + delta + options.length) % options.length;
+  const nextValue = options[nextIndex]!;
+  onSelect(nextValue);
+  const buttons = event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>('[role="radio"]');
+  buttons?.[nextIndex]?.focus();
+}
 
 /** The one permission pill a template card shows. */
 export function templateAccessLabel(template: Pick<BotTemplate, 'access' | 'requireConfirmation'>) {
@@ -98,11 +118,13 @@ export function BotScheduleFields({
           <input
             type="number"
             min={1}
-            max={168}
+            max={8760}
             required
             value={value.hours}
             disabled={disabled}
-            onChange={(event) => onChange({ type: 'interval', hours: Math.max(1, Number(event.target.value) || 1) })}
+            onChange={(event) =>
+              onChange({ type: 'interval', hours: Math.max(1, Math.min(8760, Number(event.target.value) || 1)) })
+            }
           />
         </label>
       ) : (
@@ -164,7 +186,6 @@ export function BotProjectPicker({
             value={value.path}
             disabled={disabled}
             placeholder="例如 /Users/me/Downloads"
-            translate="no"
             spellCheck={false}
             onChange={(event) => onChange({ projectId: '', path: event.target.value })}
           />
@@ -189,6 +210,20 @@ type CustomDraft = {
   prompt: string;
 };
 
+function makeCustomDraft(roles: readonly BotPresetOption[], initialProject: ProjectChoice): CustomDraft {
+  return {
+    name: '',
+    trigger: 'schedule',
+    schedule: { type: 'daily', time: '09:00' },
+    presetId: roles[0]?.id ?? 'standard',
+    permissionMode: roles[0]?.permissionMode ?? 'read-only',
+    project: initialProject,
+    requireConfirmation: true,
+    slackChannel: '',
+    prompt: '',
+  };
+}
+
 export function BotCreateDialog({
   open,
   templates,
@@ -203,22 +238,13 @@ export function BotCreateDialog({
   const modal = useRef<HTMLDialogElement>(null);
   const list = templates ?? builtinBotTemplates;
   const roles = presets ?? builtinAgentPresets;
-  const firstProject = (): ProjectChoice => (projects[0] ? { projectId: projects[0].id, path: '' } : emptyProject);
+  const firstProjectId = projects[0]?.id ?? '';
+  const initialProject = (): ProjectChoice => (firstProjectId ? { projectId: firstProjectId, path: '' } : emptyProject);
   const [view, setView] = useState<'templates' | 'custom'>('templates');
   const [selected, setSelected] = useState<BotTemplateId | null>(null);
-  const [project, setProject] = useState<ProjectChoice>(firstProject);
+  const [project, setProject] = useState<ProjectChoice>(initialProject);
   const [slackChannel, setSlackChannel] = useState('');
-  const [custom, setCustom] = useState<CustomDraft>(() => ({
-    name: '',
-    trigger: 'schedule',
-    schedule: { type: 'daily', time: '09:00' },
-    presetId: roles[0]?.id ?? 'standard',
-    permissionMode: roles[0]?.permissionMode ?? 'read-only',
-    project: firstProject(),
-    requireConfirmation: true,
-    slackChannel: '',
-    prompt: '',
-  }));
+  const [custom, setCustom] = useState<CustomDraft>(() => makeCustomDraft(roles, initialProject()));
   const [submitting, setSubmitting] = useState(false);
   const submittingRef = useRef(false);
   const [localError, setLocalError] = useState('');
@@ -230,8 +256,12 @@ export function BotCreateDialog({
     const dialog = modal.current;
     if (!open || !dialog) return;
     const previous = document.activeElement as HTMLElement | null;
+    const defaultProj = firstProjectId ? { projectId: firstProjectId, path: '' } : emptyProject;
     setView('templates');
     setSelected(null);
+    setProject(defaultProj);
+    setSlackChannel('');
+    setCustom(makeCustomDraft(roles, defaultProj));
     setLocalError('');
     if (!dialog.open) dialog.showModal();
     return () => {
@@ -239,6 +269,15 @@ export function BotCreateDialog({
       previous?.focus();
     };
   }, [open]);
+
+  // If projects arrive asynchronously after dialog opens, pre-select the first project while user hasn't typed a path.
+  useEffect(() => {
+    if (!open || !firstProjectId) return;
+    setProject((old) => (!old.projectId && !old.path ? { projectId: firstProjectId, path: '' } : old));
+    setCustom((old) =>
+      !old.project.projectId && !old.project.path ? { ...old, project: { projectId: firstProjectId, path: '' } } : old,
+    );
+  }, [open, firstProjectId]);
 
   const close = () => {
     if (!lockedRef.current) onClose();
@@ -292,9 +331,11 @@ export function BotCreateDialog({
       trigger: custom.trigger,
       presetId: custom.presetId,
       permissionMode: writable ? 'workspace-write' : 'read-only',
-      prompt: custom.prompt.trim(),
     };
-    if (custom.trigger === 'schedule') input.schedule = custom.schedule;
+    if (custom.trigger === 'schedule') {
+      input.schedule = custom.schedule;
+      input.prompt = custom.prompt.trim();
+    }
     if (custom.trigger === 'slack') input.slackChannel = custom.slackChannel.trim() || undefined;
     if (writable) {
       Object.assign(input, projectInput(custom.project));
@@ -327,7 +368,6 @@ export function BotCreateDialog({
             maxLength={botLimits.slackChannel}
             disabled={locked}
             placeholder="留空则响应所有已配对的 @提及"
-            translate="no"
             spellCheck={false}
             onChange={(event) => setSlackChannel(event.target.value)}
           />
@@ -444,7 +484,6 @@ export function BotCreateDialog({
                     required
                     maxLength={botLimits.name}
                     value={custom.name}
-                    translate="no"
                     onChange={(event) => patchCustom({ name: event.target.value })}
                   />
                 </label>
@@ -457,7 +496,6 @@ export function BotCreateDialog({
                     >
                       <option value="schedule">定时</option>
                       <option value="slack">Slack 提及</option>
-                      <option value="manual">手动</option>
                     </select>
                   </label>
                   <label className="bot-field">
@@ -473,7 +511,11 @@ export function BotCreateDialog({
                       }}
                     >
                       {roles.map((preset) => (
-                        <option key={preset.id} value={preset.id}>
+                        <option
+                          key={preset.id}
+                          value={preset.id}
+                          translate={builtinPresetIds.has(preset.id) ? undefined : 'no'}
+                        >
                           {preset.name}
                         </option>
                       ))}
@@ -490,7 +532,6 @@ export function BotCreateDialog({
                       value={custom.slackChannel}
                       maxLength={botLimits.slackChannel}
                       placeholder="留空则响应所有已配对的 @提及"
-                      translate="no"
                       spellCheck={false}
                       onChange={(event) => patchCustom({ slackChannel: event.target.value })}
                     />
@@ -512,7 +553,16 @@ export function BotCreateDialog({
                           key={mode}
                           type="button"
                           role="radio"
+                          tabIndex={custom.permissionMode === mode ? 0 : -1}
                           aria-checked={custom.permissionMode === mode}
+                          onKeyDown={(event) =>
+                            moveSegmentedRadio(
+                              event,
+                              ['read-only', 'workspace-write'] as const,
+                              custom.permissionMode,
+                              (next) => patchCustom({ permissionMode: next }),
+                            )
+                          }
                           onClick={() => patchCustom({ permissionMode: mode })}
                         >
                           {mode === 'read-only' ? '只读' : '可写入'}
@@ -538,16 +588,20 @@ export function BotCreateDialog({
                     </div>
                   </>
                 )}
-                <label className="bot-field">
-                  <span>{custom.trigger === 'slack' ? '回答要求' : '任务说明'}</span>
-                  <textarea
-                    required={custom.trigger !== 'slack'}
-                    rows={5}
-                    maxLength={botLimits.prompt}
-                    value={custom.prompt}
-                    onChange={(event) => patchCustom({ prompt: event.target.value })}
-                  />
-                </label>
+                {custom.trigger === 'schedule' ? (
+                  <label className="bot-field">
+                    <span>任务说明</span>
+                    <textarea
+                      required
+                      rows={5}
+                      maxLength={botLimits.prompt}
+                      value={custom.prompt}
+                      onChange={(event) => patchCustom({ prompt: event.target.value })}
+                    />
+                  </label>
+                ) : (
+                  <p className="bot-note">始终只读运行，并自动隔离第三方消息内容。</p>
+                )}
               </fieldset>
               <footer className="bot-dialog-footer">
                 <button type="button" className="bot-btn bot-btn-secondary" disabled={locked} onClick={close}>

@@ -9,7 +9,7 @@ export type BotStatus = 'needs-you' | 'working' | 'idle' | 'paused';
 
 export type BotDelivery = { kind: 'conversation' } | { kind: 'slack'; channel: string };
 
-export type BotTrigger = 'schedule' | 'slack' | 'external' | 'manual';
+export type BotTrigger = 'schedule' | 'slack' | 'external';
 
 export type BotOrigin = 'user' | 'migrated-routine' | 'migrated-external';
 
@@ -183,6 +183,7 @@ export type BotErrorCode =
   | 'not_found'
   | 'channel_taken'
   | 'external_already_bound'
+  | 'run_conflict'
   | 'connector_required'
   | 'invalid_preset'
   | 'project_required'

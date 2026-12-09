@@ -30,9 +30,10 @@ const avatarIcons: Record<BotAvatarId, LucideIcon> = {
   globe: Globe,
 };
 
-/** Lucide icon for a stored avatar id; unknown or absent ids fall back to the generic Bot glyph. */
+/** Lucide icon for a stored avatar id; unknown, absent, or prototype keys fall back to the generic Bot glyph. */
 export function BotAvatarIcon({ avatar, size = 16 }: { avatar?: string; size?: number }) {
-  const Icon = (avatar && avatarIcons[avatar as BotAvatarId]) || Bot;
+  const Icon =
+    avatar && Object.prototype.hasOwnProperty.call(avatarIcons, avatar) ? avatarIcons[avatar as BotAvatarId] : Bot;
   return <Icon size={size} aria-hidden="true" />;
 }
 
@@ -142,7 +143,10 @@ export function BotsSidebarSection({
                   type="button"
                   className="bot-row-main"
                   aria-current={selected ? 'page' : undefined}
-                  title={bot.statusReason ? `${name} · ${bot.statusReason}` : name}
+                  title={
+                    bot.statusReason ? withNames('{0} · {1}', [name, translateInterfaceText(bot.statusReason)]) : name
+                  }
+                  data-names
                   onClick={() => onSelect(bot.id)}
                 >
                   <BotStatusDot status={bot.status} />

@@ -5,8 +5,6 @@ export interface SlackPairedUser {
   id: string;
   name?: string;
   pairedAt: string;
-  /** Optional Bot record attached outward to this paired user. */
-  botId?: string;
 }
 
 /** Outward Bot binding attached to the Slack gateway (channel-scoped or default). */

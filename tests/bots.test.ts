@@ -646,4 +646,410 @@ test('botRoutes HTTP API supports full CRUD, run, stop, and structured error cod
 
   const missingRes = await fetch(`${url}/api/bots/${encodeURIComponent(created.id)}`);
   assert.equal(missingRes.status, 404);
+
+  // Active-run conflict maps to HTTP 409, and unexpected internal failures map to generic HTTP 500.
+  const activeBot = await bots.create({ templateId: 'morning-brief', enabled: true });
+  assert.equal(
+    (await fetch(`${url}/api/bots/${encodeURIComponent(activeBot.id)}/run`, { method: 'POST' })).status,
+    200,
+  );
+  const conflictRes = await fetch(`${url}/api/bots/${encodeURIComponent(activeBot.id)}/run`, { method: 'POST' });
+  assert.equal(conflictRes.status, 409);
+  const conflictBody = (await conflictRes.json()) as { code?: string };
+  assert.equal(conflictBody.code, 'run_conflict');
+
+  t.mock.method(bots, 'list', async () => {
+    throw new Error('synthetic internal secret stack detail');
+  });
+  const err500 = await fetch(`${url}/api/bots`);
+  assert.equal(err500.status, 500);
+  const err500Body = (await err500.json()) as { error?: string };
+  assert.equal(err500Body.error, '请求失败');
+});
+
+test('TOCTOU downgrade during pending launch, narrow-only toolApprovalMode, service-owned botId, and post-startup routines', async (t) => {
+  const f = botFixture(t);
+  const releases: Array<() => void> = [];
+  const origCreateProject = f.workspace.createProject.bind(f.workspace);
+  f.workspace.createProject = async (path: string) => {
+    await new Promise<void>((resolve) => {
+      releases.push(resolve);
+    });
+    return origCreateProject(path);
+  };
+
+  const bots = f.makeService();
+  // Public routineSchema rejects caller-supplied botId and toolApprovalMode: 'auto'.
+  assert.throws(() =>
+    f.scheduledTasks.create({
+      name: 'Spoofed',
+      prompt: 'hi',
+      schedule: { type: 'daily', time: '09:00' },
+      permissionMode: 'read-only',
+      botId: 'bot:fake',
+    }),
+  );
+  assert.throws(() =>
+    f.scheduledTasks.create({
+      name: 'Weakened',
+      prompt: 'hi',
+      schedule: { type: 'daily', time: '09:00' },
+      permissionMode: 'read-only',
+      toolApprovalMode: 'auto' as unknown as 'ask',
+    }),
+  );
+
+  // Concurrent downgrade to read-only while createProject is pending dispatches strictly read-only.
+  const organizer = await bots.create({ templateId: 'file-organizer', projectPath: syntheticFolder, enabled: true });
+  const running = bots.runNow(organizer.id);
+  for (let i = 0; i < 40 && releases.length < 1; i++) await new Promise((resolve) => setTimeout(resolve, 5));
+  assert.equal(releases.length, 1);
+  await bots.update(organizer.id, { permissionMode: 'read-only' });
+  releases.shift()!();
+  const res1 = await running;
+  assert.equal(f.sent.length, 1);
+  assert.equal(f.sent[0]!.input.permissionMode, 'read-only');
+  assert.equal(f.sent[0]!.input.explicitWrite, false);
+  f.setWorkflowStatus(res1.workflowId!, 'completed');
+
+  // Changing projectPath while createProject is pending cancels the launch instead of writing to stale project.
+  await bots.update(organizer.id, { permissionMode: 'workspace-write', projectPath: syntheticFolder });
+  const running2 = bots.runNow(organizer.id);
+  for (let i = 0; i < 40 && releases.length < 1; i++) await new Promise((resolve) => setTimeout(resolve, 5));
+  assert.equal(releases.length, 1);
+  const movedPath = process.platform === 'win32' ? 'C:/synthetic-moved' : '/synthetic-moved';
+  await bots.update(organizer.id, { projectPath: movedPath });
+  releases.shift()!();
+  await running2;
+  assert.equal(f.sent.length, 1);
+  assert.equal(f.scheduledTasks.get(organizer.routineId!).history.at(-1)?.status, 'cancelled');
+
+  // Duplicate attachBot is rejected.
+  const other = f.scheduledTasks.create({
+    name: 'Post-startup routine',
+    prompt: 'Check status.',
+    schedule: { type: 'daily', time: '09:00' },
+    permissionMode: 'read-only',
+  });
+  // Post-startup routine was auto-attached immediately by onCreated and gets backgroundTrigger on launch!
+  assert.equal(other.botId, `bot:routine:${other.id}`);
+  assert.throws(() => f.scheduledTasks.attachBot(other.id, organizer.id), /已绑定其他定时任务/);
+  await f.scheduledTasks.runNow(other.id);
+  assert.deepEqual(f.sent.at(-1)!.input.backgroundTrigger, { kind: 'schedule', id: other.id });
+
+  // Routine project edit syncs Bot projectId during reconcile().
+  const p2 = await origCreateProject(movedPath);
+  f.scheduledTasks.update(other.id, {
+    name: other.name,
+    prompt: other.prompt,
+    schedule: other.schedule,
+    permissionMode: 'read-only',
+    projectPath: movedPath,
+  });
+  const syncedOther = await bots.get(`bot:routine:${other.id}`);
+  assert.equal(syncedOther.projectId, p2.id);
+});
+
+test('external Bot privacy filtering, disable-before-delete atomicity, deleted-preset pause, and invalid delivery/avatar rejection', async (t) => {
+  const f = botFixture(t, {
+    externalAgents: [
+      {
+        id: 'grok-bot',
+        name: 'Grok Bot',
+        kind: 'handoff',
+        description: 'Handoff',
+        added: true,
+        enabled: true,
+        available: true,
+      },
+    ],
+  });
+  let customPresets = [
+    {
+      id: 'custom-writer',
+      name: 'Custom Writer',
+      description: 'Writes docs',
+      instructions: 'Be clear',
+      mode: 'chat' as const,
+      permissionMode: 'read-only' as const,
+    },
+  ];
+  let failDisable = false;
+  const externalAgents = {
+    list: () => [...f.externalState.values()].map((a) => structuredClone(a)),
+    view: (id: ExternalAgentId) => structuredClone(f.externalState.get(id)!),
+    update: (id: ExternalAgentId, patch: { added?: true; enabled?: boolean }) => {
+      if (failDisable && patch.enabled === false) throw new Error('synthetic config write failure');
+      const cur = f.externalState.get(id)!;
+      if (patch.added !== undefined) cur.added = patch.added;
+      if (patch.enabled !== undefined) cur.enabled = patch.enabled;
+      return structuredClone(cur);
+    },
+  };
+  const bots = new BotsService({
+    store: f.store,
+    scheduledTasks: f.scheduledTasks,
+    customPresets: () => customPresets,
+    externalAgents,
+    now: () => new Date('2026-12-09T12:00:00Z'),
+  });
+
+  // Deleted, archived, and incognito conversations MUST NOT leak external agent messages or needs-user badges.
+  for (const [id, extra] of [
+    ['conv-deleted', { deletedAt: '2026-12-09T11:00:00Z' }],
+    ['conv-archived', { archivedAt: '2026-12-09T11:00:00Z' }],
+    ['conv-incognito', { incognito: true }],
+  ] as const) {
+    f.store.save('conversation', id, 'general', { id, projectId: 'general', title: id, ...extra });
+    f.store.save('message', `msg-${id}`, id, {
+      id: `msg-${id}`,
+      conversationId: id,
+      role: 'assistant',
+      content: 'secret',
+      createdAt: '2026-12-09T11:30:00Z',
+      externalAgent: {
+        agentId: 'grok-bot',
+        name: 'Grok Bot',
+        status: 'needs-user',
+        note: 'private',
+        request: 'x',
+        updatedAt: '2026-12-09T11:30:00Z',
+      },
+    });
+  }
+  const grokView = await bots.get('bot:external:grok-bot');
+  assert.equal(grokView.status, 'idle');
+  assert.equal(grokView.recentRuns.length, 0);
+
+  // If disabling the backing external agent fails, remove() rejects and preserves the Bot (no hidden active agent).
+  failDisable = true;
+  await assert.rejects(
+    bots.remove('bot:external:grok-bot'),
+    (error: unknown) => error instanceof BotError && error.status === 422,
+  );
+  assert.equal((await bots.get('bot:external:grok-bot')).enabled, true);
+  failDisable = false;
+  await bots.remove('bot:external:grok-bot');
+  assert.equal(f.externalState.get('grok-bot')!.enabled, false);
+
+  // Avatar prototype key, dead manual trigger, and Slack delivery on scheduled Bots are all rejected with 422.
+  await assert.rejects(
+    bots.create({ templateId: 'morning-brief', avatar: 'toString' }),
+    (error: unknown) => error instanceof BotError && error.status === 422,
+  );
+  await assert.rejects(
+    bots.create({ name: 'Manual', trigger: 'manual' as unknown as 'schedule', prompt: 'x' }),
+    (error: unknown) => error instanceof BotError && error.status === 422,
+  );
+  await assert.rejects(
+    bots.create({ templateId: 'morning-brief', delivery: { kind: 'slack', channel: 'C1' } }),
+    (error: unknown) => error instanceof BotError && error.status === 422,
+  );
+
+  // Pausing a Bot whose custom preset was later deleted still succeeds cleanly.
+  const withCustom = await bots.create({ templateId: 'morning-brief', presetId: 'custom-writer', enabled: true });
+  customPresets = [];
+  const pausedAfterPresetDelete = await bots.setEnabled(withCustom.id, false);
+  assert.equal(pausedAfterPresetDelete.enabled, false);
+  assert.equal(pausedAfterPresetDelete.status, 'paused');
+
+  // Purged Slack workflow never sticks a Slack Bot in 'working'.
+  const slackBot = await bots.create({ templateId: 'team-slack-qa', slackChannel: 'CPURGE', enabled: true });
+  f.store.save('bot-run', `${slackBot.id}:wf-purged`, slackBot.id, {
+    botId: slackBot.id,
+    workflowId: 'wf-purged',
+    conversationId: 'conv-purged',
+    channel: 'CPURGE',
+    user: 'U1',
+    at: '2026-12-09T11:00:00Z',
+  });
+  const slackView = await bots.get(slackBot.id);
+  assert.equal(slackView.recentRuns[0]?.status, 'interrupted');
+  assert.notEqual(slackView.status, 'working');
+});
+
+test('Slack Q&A Bot enforces single-speaker forceUntrusted, spares owner DMs when default-paused, and halts if deleted while queued', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'pugport-slack-bot-sec-'));
+  const db = new DatabaseSync(':memory:');
+  const store = new WorkspaceStore(db, { recoverInterrupted: false });
+  const nowMs = Date.parse('2026-12-09T12:00:00Z');
+  const configStore = new SlackConfigStore(join(dir, 'slack-gateway.json'));
+  await configStore.update((cfg) => {
+    cfg.enabled = true;
+    cfg.appToken = APP_TOKEN;
+    cfg.botToken = BOT_TOKEN;
+    cfg.users.push({ id: 'UOWNER', name: 'Owner', pairedAt: new Date(nowMs).toISOString(), isOwner: true });
+  });
+  const events = new ExternalEvents(store, () => nowMs);
+  const dispatches: Parameters<SlackTaskRunner['dispatch']>[0][] = [];
+  const pendingHistory: { release?: () => void } = {};
+  const tasks: SlackTaskRunner = {
+    dispatch: async (input) => {
+      dispatches.push(input);
+      return { taskId: `wf-sec-${dispatches.length}`, conversationId: 'conv-sec' };
+    },
+    result: async () => ({ status: 'completed', result: 'ok' }),
+  };
+
+  let socket: { emit: (type: string, event: unknown) => void } | undefined;
+  const gateway = new SlackGateway({
+    store: configStore,
+    events,
+    tasks,
+    now: () => nowMs,
+    threadsFile: join(dir, 'slack-threads.json'),
+    fetch: (async (url, init) => {
+      const target = String(url);
+      if (target.endsWith('/auth.test'))
+        return new Response(JSON.stringify({ ok: true, user_id: 'UBOT', user: 'pugport', team: 'Synthetic' }));
+      if (target.endsWith('/apps.connections.open'))
+        return new Response(JSON.stringify({ ok: true, url: 'wss://example.invalid/socket' }));
+      if (target.endsWith('/conversations.history')) {
+        const body = String(init?.body ?? '');
+        if (body.includes('CHOLD')) {
+          await new Promise<void>((resolve) => {
+            pendingHistory.release = resolve;
+          });
+        }
+        // Single-speaker history (ONLY UOWNER, zero other speakers!).
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            messages: [{ user: 'UOWNER', text: '<@UBOT> single speaker question', ts: '1700000002.000100' }],
+          }),
+        );
+      }
+      if (target.endsWith('/users.info'))
+        return new Response(JSON.stringify({ ok: true, user: { real_name: 'Owner', name: 'owner' } }));
+      return new Response(JSON.stringify({ ok: true, ts: '1700000003.000100' }));
+    }) as typeof fetch,
+    createSocket: () => {
+      const listeners = new Map<string, Array<(event: unknown) => void>>();
+      const fake: SlackSocket = {
+        addEventListener: (type, listener) => {
+          listeners.set(type, [...(listeners.get(type) ?? []), listener]);
+        },
+        send: () => {},
+        close: () => {
+          for (const listener of listeners.get('close') ?? []) listener({});
+        },
+      };
+      socket = {
+        emit: (type, event) => {
+          for (const listener of listeners.get(type) ?? []) listener(event);
+        },
+      };
+      return fake;
+    },
+  });
+
+  const durableStore = Object.assign(Object.create(Store.prototype) as Store, { db });
+  const inbox = new Inbox(
+    db,
+    () => {},
+    () => nowMs,
+  );
+  const scheduledTasks = new ScheduledTasks(
+    {
+      store,
+      controller: { store: durableStore, inbox, run: () => undefined },
+      createProject: async () => ({ id: 'p', path: syntheticFolder }) as Project,
+      createConversation: () => ({ id: 'c', projectId: 'p' }) as Conversation,
+      createGeneralConversation: async () => ({ id: 'c', projectId: 'g' }) as Conversation,
+      send: async () => ({ workflow: { id: 'w', status: 'queued' } as Workflow }),
+      cancel: () => {},
+    } as unknown as Workspace,
+    () => new Date(nowMs),
+  );
+  const bots = new BotsService({
+    store,
+    scheduledTasks,
+    slackGateway: gateway,
+    externalEvents: events,
+    now: () => new Date(nowMs),
+  });
+
+  t.after(async () => {
+    await gateway.close();
+    await scheduledTasks.close();
+    db.close();
+    await rm(dir, { recursive: true, force: true, maxRetries: 5 });
+  });
+
+  await gateway.start();
+  for (let i = 0; i < 40 && !socket; i++) await new Promise((resolve) => setTimeout(resolve, 10));
+  socket!.emit('message', { data: JSON.stringify({ type: 'hello' }) });
+
+  // 1. Default paused Slack Q&A Bot (slackChannel: '') MUST NOT drop owner DMs!
+  const defaultBot = await bots.create({ templateId: 'team-slack-qa', enabled: false });
+  socket!.emit('message', {
+    data: JSON.stringify({
+      envelope_id: 'env-dm',
+      type: 'events_api',
+      payload: {
+        event_id: 'EvOwnerDm',
+        event: {
+          type: 'message',
+          channel_type: 'im',
+          user: 'UOWNER',
+          channel: 'DOWNER',
+          ts: '1700000010.000100',
+          text: 'owner dm task',
+        },
+      },
+    }),
+  });
+  for (let i = 0; i < 60 && dispatches.length < 1; i++) await new Promise((resolve) => setTimeout(resolve, 15));
+  assert.equal(dispatches.length, 1);
+  assert.equal(dispatches[0]!.botId, undefined);
+  assert.equal(dispatches[0]!.owner, true);
+
+  // 2. Enabled Slack Q&A Bot on single-speaker channel MUST STILL force untrusted: true & readOnly: true!
+  await bots.setEnabled(defaultBot.id, true);
+  socket!.emit('message', {
+    data: JSON.stringify({
+      envelope_id: 'env-single',
+      type: 'events_api',
+      payload: {
+        event_id: 'EvSingleSpeaker',
+        event: {
+          type: 'app_mention',
+          user: 'UOWNER',
+          channel: 'CSINGLE',
+          ts: '1700000020.000100',
+          text: '<@UBOT> single speaker question',
+        },
+      },
+    }),
+  });
+  for (let i = 0; i < 60 && dispatches.length < 2; i++) await new Promise((resolve) => setTimeout(resolve, 15));
+  assert.equal(dispatches.length, 2);
+  assert.equal(dispatches[1]!.botId, defaultBot.id);
+  assert.equal(dispatches[1]!.readOnly, true);
+  assert.equal(dispatches[1]!.untrusted, true);
+
+  // 3. Deleting a Slack Bot while its queued message is in flight MUST halt rather than fall back to owner-write!
+  const holdBot = await bots.create({ templateId: 'team-slack-qa', slackChannel: 'CHOLD', enabled: true });
+  socket!.emit('message', {
+    data: JSON.stringify({
+      envelope_id: 'env-hold',
+      type: 'events_api',
+      payload: {
+        event_id: 'EvQueuedDelete',
+        event: {
+          type: 'app_mention',
+          user: 'UOWNER',
+          channel: 'CHOLD',
+          ts: '1700000030.000100',
+          text: '<@UBOT> in-flight delete',
+        },
+      },
+    }),
+  });
+  for (let i = 0; i < 60 && !pendingHistory.release; i++) await new Promise((resolve) => setTimeout(resolve, 15));
+  assert.ok(pendingHistory.release);
+  await bots.remove(holdBot.id);
+  pendingHistory.release();
+  await new Promise((resolve) => setTimeout(resolve, 80));
+  assert.equal(dispatches.length, 2, 'deleted queued Slack Bot must not fall back to legacy dispatch');
 });

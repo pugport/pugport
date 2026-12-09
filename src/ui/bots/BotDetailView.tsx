@@ -5,7 +5,6 @@ import {
   botLimits,
   botStatusLabels,
   findBotTemplate,
-  type BotDelivery,
   type BotRecentRun,
   type BotUpdateInput,
   type BotView,
@@ -17,6 +16,7 @@ import { currentLocale, shownName } from '../i18n';
 import {
   BotProjectPicker,
   BotScheduleFields,
+  moveSegmentedRadio,
   type BotCreateProjectOption,
   type BotPresetOption,
   type ProjectChoice,
@@ -89,6 +89,7 @@ const displayDate = (value: string) =>
 const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));
 const sameSchedule = (a?: RoutineSchedule, b?: RoutineSchedule) => JSON.stringify(a) === JSON.stringify(b);
 const defaultSchedule: RoutineSchedule = { type: 'daily', time: '09:00' };
+const builtinPresetIds = new Set(builtinAgentPresets.map((preset) => preset.id));
 
 function projectChoiceOf(bot: BotView, projects: readonly BotCreateProjectOption[]): ProjectChoice {
   if (bot.projectId && projects.some((project) => project.id === bot.projectId)) {
@@ -122,10 +123,13 @@ export function BotDetailView({
   onOpenExternalSettings,
 }: BotDetailViewProps) {
   const roles = presets ?? builtinAgentPresets;
-  const [pending, setPending] = useState(false);
-  const pendingRef = useRef(false);
-  const [localError, setLocalError] = useState('');
-  const locked = !!busy || pending;
+  const [pendingBotId, setPendingBotId] = useState<string | null>(null);
+  const pendingBotIdRef = useRef<string | null>(null);
+  const [localErrorState, setLocalErrorState] = useState<{ botId: string; message: string } | null>(null);
+  const botIdRef = useRef(bot.id);
+  botIdRef.current = bot.id;
+  const skipNameSaveRef = useRef(false);
+  const locked = !!busy || pendingBotId === bot.id;
 
   const [name, setName] = useState(bot.name);
   const [schedule, setSchedule] = useState<RoutineSchedule>(bot.schedule ?? defaultSchedule);
@@ -133,43 +137,50 @@ export function BotDetailView({
   const [channel, setChannel] = useState(bot.slackChannel ?? '');
   const [project, setProject] = useState<ProjectChoice>(() => projectChoiceOf(bot, projects));
   const [permissionDraft, setPermissionDraft] = useState<'read-only' | 'workspace-write'>(bot.permissionMode);
-  const [deliveryChannel, setDeliveryChannel] = useState(bot.delivery.kind === 'slack' ? bot.delivery.channel : '');
-  const [deliveryKind, setDeliveryKind] = useState<BotDelivery['kind']>(bot.delivery.kind);
 
-  // Server updates (or switching to another Bot) replace every draft.
-  useEffect(() => setName(bot.name), [bot.id, bot.name]);
+  // Server updates (or switching to another Bot) replace drafts only when serialized values actually change,
+  // so routine background polls do not wipe unsaved user edits.
+  const scheduleKey = JSON.stringify(bot.schedule ?? defaultSchedule);
+  useEffect(() => {
+    skipNameSaveRef.current = false;
+    setName(bot.name);
+  }, [bot.id, bot.name]);
   useEffect(() => setPermissionDraft(bot.permissionMode), [bot.id, bot.permissionMode]);
   useEffect(() => {
     setSchedule(bot.schedule ?? defaultSchedule);
     setPrompt(bot.prompt ?? '');
-  }, [bot.id, bot.schedule, bot.prompt]);
+  }, [bot.id, scheduleKey, bot.prompt]);
   useEffect(() => setChannel(bot.slackChannel ?? ''), [bot.id, bot.slackChannel]);
   // Keyed on ids, not the array, so a parent that rebuilds `projects` every render does not wipe the draft.
   const projectIds = projects.map((item) => item.id).join('\n');
   useEffect(() => setProject(projectChoiceOf(bot, projects)), [bot.id, bot.projectId, bot.projectPath, projectIds]);
-  useEffect(() => {
-    setDeliveryKind(bot.delivery.kind);
-    setDeliveryChannel(bot.delivery.kind === 'slack' ? bot.delivery.channel : '');
-  }, [bot.id, bot.delivery]);
-  useEffect(() => setLocalError(''), [bot.id]);
 
   async function act(work: () => Promise<void> | void) {
-    if (pendingRef.current || busy) return;
-    pendingRef.current = true;
-    setPending(true);
-    setLocalError('');
+    const originId = bot.id;
+    if (pendingBotIdRef.current === originId || busy) return;
+    pendingBotIdRef.current = originId;
+    setPendingBotId(originId);
+    setLocalErrorState((prev) => (prev?.botId === originId ? null : prev));
     try {
       await work();
     } catch (failure) {
-      setLocalError(errorText(failure));
+      if (botIdRef.current === originId) {
+        setLocalErrorState({ botId: originId, message: errorText(failure) });
+      }
     } finally {
-      pendingRef.current = false;
-      setPending(false);
+      if (pendingBotIdRef.current === originId) {
+        pendingBotIdRef.current = null;
+        setPendingBotId(null);
+      }
     }
   }
   const patch = (value: BotUpdateInput) => act(() => onPatch(value));
 
   function saveName() {
+    if (skipNameSaveRef.current) {
+      skipNameSaveRef.current = false;
+      return;
+    }
     const next = name.trim();
     if (!next) return setName(bot.name);
     if (next !== bot.name) void patch({ name: next });
@@ -194,10 +205,7 @@ export function BotDetailView({
       JSON.stringify(project) !== JSON.stringify(projectChoiceOf(bot, projects)));
   const scheduleDirty = !sameSchedule(schedule, bot.schedule ?? defaultSchedule) || prompt !== (bot.prompt ?? '');
   const channelDirty = channel.trim() !== (bot.slackChannel ?? '');
-  const savedDeliveryChannel = bot.delivery.kind === 'slack' ? bot.delivery.channel : '';
-  const deliveryDirty =
-    deliveryKind !== bot.delivery.kind || (deliveryKind === 'slack' && deliveryChannel.trim() !== savedDeliveryChannel);
-  const shownError = localError || error;
+  const shownError = (localErrorState?.botId === bot.id ? localErrorState.message : '') || error;
   const displayName = shownBotName(bot);
   const executorLabel = (id?: string) => (id ? shownName(runtimes.find((item) => item.id === id)?.label ?? id) : '');
 
@@ -265,7 +273,6 @@ export function BotDetailView({
               maxLength={botLimits.slackChannel}
               disabled={locked}
               placeholder="留空则响应所有已配对的 @提及"
-              translate="no"
               spellCheck={false}
               onChange={(event) => setChannel(event.target.value)}
             />
@@ -293,7 +300,7 @@ export function BotDetailView({
         </p>
       </div>
     );
-  } else if (bot.trigger === 'external') {
+  } else {
     const external = bot.externalAgent;
     trigger = (
       <div className="bot-group-body">
@@ -316,8 +323,6 @@ export function BotDetailView({
         )}
       </div>
     );
-  } else {
-    trigger = <p className="bot-note">按需手动调用，没有后台定时触发。</p>;
   }
 
   return (
@@ -333,12 +338,12 @@ export function BotDetailView({
             value={name === bot.name ? displayName : name}
             maxLength={botLimits.name}
             disabled={locked}
-            translate="no"
             onChange={(event) => setName(event.target.value)}
             onBlur={saveName}
             onKeyDown={(event) => {
               if (event.key === 'Enter') event.currentTarget.blur();
               if (event.key === 'Escape') {
+                skipNameSaveRef.current = true;
                 setName(bot.name);
                 event.currentTarget.blur();
               }
@@ -420,7 +425,11 @@ export function BotDetailView({
                 </option>
               )}
               {roles.map((preset) => (
-                <option key={preset.id} value={preset.id}>
+                <option
+                  key={preset.id}
+                  value={preset.id}
+                  translate={builtinPresetIds.has(preset.id) ? undefined : 'no'}
+                >
                   {preset.name}
                 </option>
               ))}
@@ -453,8 +462,20 @@ export function BotDetailView({
                     key={mode}
                     type="button"
                     role="radio"
+                    tabIndex={permissionDraft === mode ? 0 : -1}
                     aria-checked={permissionDraft === mode}
                     disabled={locked}
+                    onKeyDown={(event) =>
+                      moveSegmentedRadio(event, ['read-only', 'workspace-write'] as const, permissionDraft, (next) => {
+                        if (next === permissionDraft) return;
+                        setPermissionDraft(next);
+                        if (next === 'read-only') {
+                          if (bot.permissionMode !== 'read-only') void patch({ permissionMode: 'read-only' });
+                          return;
+                        }
+                        if (bot.projectId || bot.projectPath) void patch({ permissionMode: 'workspace-write' });
+                      })
+                    }
                     onClick={() => {
                       if (mode === permissionDraft) return;
                       setPermissionDraft(mode);
@@ -498,7 +519,7 @@ export function BotDetailView({
               <div className="bot-switch-row">
                 <span>写入前每次确认</span>
                 <BotSwitch
-                  checked={bot.requireConfirmation ?? true}
+                  checked={bot.requireConfirmation === true}
                   label="写入前每次确认"
                   disabled={locked}
                   onChange={(requireConfirmation) => void patch({ requireConfirmation })}
@@ -509,58 +530,9 @@ export function BotDetailView({
 
           <div className="bot-field">
             <span>投递</span>
-            {bot.trigger === 'slack' ? (
-              <p className="bot-note">回复到 Slack 原消息所在位置。</p>
-            ) : (
-              <>
-                <div className="bot-segmented" role="radiogroup" aria-label="投递">
-                  {(['conversation', 'slack'] as const).map((kind) => (
-                    <button
-                      key={kind}
-                      type="button"
-                      role="radio"
-                      aria-checked={deliveryKind === kind}
-                      disabled={locked}
-                      onClick={() => {
-                        setDeliveryKind(kind);
-                        if (kind === 'conversation' && bot.delivery.kind !== 'conversation') {
-                          void patch({ delivery: { kind: 'conversation' } });
-                        }
-                      }}
-                    >
-                      {kind === 'conversation' ? '对话' : 'Slack'}
-                    </button>
-                  ))}
-                </div>
-                {deliveryKind === 'slack' && (
-                  <form
-                    className="bot-inline-form"
-                    onSubmit={(event) => {
-                      event.preventDefault();
-                      void patch({ delivery: { kind: 'slack', channel: deliveryChannel.trim() } });
-                    }}
-                  >
-                    <label className="bot-field">
-                      <span>Slack 频道 ID</span>
-                      <input
-                        required
-                        value={deliveryChannel}
-                        maxLength={botLimits.slackChannel}
-                        disabled={locked}
-                        translate="no"
-                        spellCheck={false}
-                        onChange={(event) => setDeliveryChannel(event.target.value)}
-                      />
-                    </label>
-                    {deliveryDirty && (
-                      <button type="submit" className="bot-btn bot-btn-primary" disabled={locked}>
-                        保存
-                      </button>
-                    )}
-                  </form>
-                )}
-              </>
-            )}
+            <p className="bot-note">
+              {bot.trigger === 'slack' ? '回复到 Slack 原消息所在位置。' : '结果保存在日常或项目对话中。'}
+            </p>
           </div>
         </div>
       </Group>

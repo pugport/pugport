@@ -421,7 +421,18 @@ app.whenReady().then(async () => {
     await frame();
     assert.equal(await evaluate('window.events.some((e) => e.kind === "stop")'), true);
 
-    // 5. Test narrow viewport has zero horizontal overflow.
+    // 5. Verify Escape on name edit cancels without dispatching patch, no <input> has translate="no", and interval max is 8760.
+    await evaluate('(() => { const input = document.querySelector(".bot-detail .bot-name-input"); const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set; setter.call(input, "临时草稿名"); input.dispatchEvent(new Event("input", { bubbles: true })); input.focus(); input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); })()');
+    await frame();
+    assert.equal(await evaluate('window.events.some((e) => e.kind === "patch" && e.patch.name === "临时草稿名")'), false);
+    assert.equal(await evaluate('[...document.querySelectorAll("input")].some((el) => el.getAttribute("translate") === "no")'), false);
+
+    // Check interval max === 8760 on Watch & Track Bot.
+    await evaluate('[...document.querySelectorAll(".bot-row-main")].find((b) => b.textContent.includes("关注追踪")).click()');
+    await frame();
+    assert.equal(await evaluate('document.querySelector("input[type=number]").getAttribute("max")'), '8760');
+
+    // 6. Test narrow viewport has zero horizontal overflow.
     win.setSize(420, 820);
     await frame();
     assert.equal(await evaluate('document.documentElement.scrollWidth <= window.innerWidth'), true);

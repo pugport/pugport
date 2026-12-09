@@ -198,6 +198,8 @@ interface Incoming {
   text: string;
   dm: boolean;
   lang: SlackLanguage;
+  /** Outward Bot match captured at intake so queued messages never lose restrictions if the Bot changes. */
+  botMatch?: SlackBotMatch;
 }
 interface PendingAck {
   channel: string;
@@ -736,6 +738,7 @@ export class SlackGateway {
     if (!paired && (!this.options.events || message.dm)) return this.refuse(message);
     const botMatch = this.bots?.resolve({ channel: message.channel, user: message.user, dm: message.dm });
     if (botMatch && !botMatch.enabled) return;
+    if (botMatch) message.botMatch = botMatch;
     if (this.options.events)
       return this.admitMessage(
         message,
@@ -897,23 +900,41 @@ export class SlackGateway {
         throw error;
       }
       if (session.aborted) return;
-      const botMatch = this.bots?.resolve({ channel: message.channel, user: message.user, dm: message.dm });
-      if (botMatch && !botMatch.enabled)
+      const intakeMatch =
+        message.botMatch ??
+        (message.eventKey
+          ? this.options.events?.store.get<SlackBotMatch>('slack-event-bot', message.eventKey)
+          : undefined);
+      const config = await this.options.store.read();
+      const liveMatch = this.bots?.resolve({ channel: message.channel, user: message.user, dm: message.dm });
+      if (intakeMatch) {
+        // Never drop restrictions or fall back to legacy owner-write if the Bot was paused, moved, or deleted while queued.
+        if (!liveMatch || liveMatch.botId !== intakeMatch.botId || !liveMatch.enabled)
+          throw new Notice(
+            message.lang === 'zh'
+              ? '该 Bot 已暂停，暂不处理新消息。'
+              : 'This Bot is paused and is not handling new messages.',
+          );
+      } else if (liveMatch && !liveMatch.enabled) {
         throw new Notice(
           message.lang === 'zh'
             ? '该 Bot 已暂停，暂不处理新消息。'
             : 'This Bot is paused and is not handling new messages.',
         );
+      }
+      const botMatch = liveMatch ?? intakeMatch;
       const record = message.eventKey ? this.options.events?.get(message.eventKey) : undefined;
       if (record) {
         record.quotedContext = context.text;
         record.dispatching = true;
         this.options.events!.save(record);
       }
-      const config = await this.options.store.read();
       // A Bot binding can never strip untrustedContent tainting or widen write access beyond host-verified owner checks.
-      const untrusted = context.fromOthers || botMatch?.forceUntrusted === true;
-      const botForcesReadOnly = botMatch ? botMatch.forceReadOnly !== false : false;
+      const untrusted =
+        context.fromOthers || intakeMatch?.forceUntrusted === true || liveMatch?.forceUntrusted === true;
+      const botForcesReadOnly =
+        (intakeMatch ? intakeMatch.forceReadOnly !== false : false) ||
+        (liveMatch ? liveMatch.forceReadOnly !== false : false);
       const owner =
         !botForcesReadOnly &&
         !untrusted &&
@@ -1090,6 +1111,7 @@ export class SlackGateway {
     });
     if (!fresh) return;
     message.eventKey = e.id;
+    if (message.botMatch) events.store.save('slack-event-bot', e.id, e.id, message.botMatch);
     if (e.verdict === 'ignore') return;
     if (e.verdict === 'digest') {
       events.receipt(e.id, 'noted', '');
@@ -1174,6 +1196,7 @@ export class SlackGateway {
       }
       recent.push(this.now());
       this.recent.set(e.senderId, recent);
+      const savedBot = events!.store.get<SlackBotMatch>('slack-event-bot', id);
       this.queue({
         eventKey: id,
         user: e.senderId,
@@ -1183,6 +1206,7 @@ export class SlackGateway {
         text: e.text,
         dm: e.scope === 'dm',
         lang: slackLanguage(e.text),
+        ...(savedBot ? { botMatch: savedBot } : {}),
       });
     }
     return events!.get(id);
@@ -1239,7 +1263,8 @@ export class SlackGateway {
           (e.receipt?.state === 'received' || e.receipt?.state === 'working')
         ) {
           if (e.dispatching) this.finishEvent(e.id, '没做成：任务启动结果未确认，请在 PugPort 查看');
-          else
+          else {
+            const savedBot = this.options.events!.store.get<SlackBotMatch>('slack-event-bot', e.id);
             this.queue({
               eventKey: e.id,
               user: e.senderId,
@@ -1249,7 +1274,9 @@ export class SlackGateway {
               text: e.text,
               dm: e.scope === 'dm',
               lang: slackLanguage(e.text),
+              ...(savedBot ? { botMatch: savedBot } : {}),
             });
+          }
         }
         await this.flushReceipt(e.id);
       }
