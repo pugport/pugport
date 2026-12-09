@@ -84,7 +84,7 @@ import {
   routingProfileIdSchema,
 } from '../shared/routing-profiles.ts';
 import { automaticallyRouted, captureReplyIdentity } from '../shared/reply-identity.ts';
-import { failureNotice, stoppedPlanOutput, systemNoticeText } from '../shared/system-notices.ts';
+import { failureNotice, stoppedPlanOutput, systemNoticeText, type SystemNotice } from '../shared/system-notices.ts';
 import {
   isExternalPermissionOrigin,
   permissionLine,
@@ -1355,7 +1355,7 @@ export class Workspace {
   /** Consecutive waits for unknown or stale quota per workflow; each one waits twice as long. */
   private refreshWaits = new Map<string, number>();
   /** A content relay chain that stopped, said after the workflow's last reply. */
-  private contentRelayNotices = new Map<string, { text: string; details: string }>();
+  private contentRelayNotices = new Map<string, SystemNotice>();
   /** What the task card says while a step's run works, instead of 「执行器已启动。」. */
   private stepNotes = new WeakMap<WorkflowStep, string>();
   private executorSelections = new Map<string, Pick<MessageInput, 'runtimeId' | 'provider' | 'model' | 'effort'>>();
@@ -8858,10 +8858,12 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
           text: refused.stopped,
           data: { source: 'pugport', contentRelayStopped: true },
         });
+        const switchFrom = (refused as { switchFrom?: string }).switchFrom;
         this.contentRelayNotices.set(workflow.id, {
           text: refused.stopped,
           details:
             (refused as { details?: string }).details ?? [result.output, result.error].filter(Boolean).join('\n\n'),
+          ...(switchFrom ? { switchExecutor: { from: switchFrom } } : {}),
         });
         return result;
       }

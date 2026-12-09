@@ -296,6 +296,7 @@ import {
 
 import { StartChecklist } from './StartChecklist';
 import { AccountWelcomeCard } from './AccountSettings';
+import { SwitchExecutor } from './SwitchExecutor';
 
 export type Api = <T>(path: string, body?: unknown, method?: string, signal?: AbortSignal) => Promise<T>;
 export { MessageAttachments };
@@ -6606,6 +6607,17 @@ export const ConversationHistory = memo(function ConversationHistory({
         lastUserMessage={row.message.id === lastUserMessageId}
         running={running}
         ownMessage={!owner?.delegation}
+        switchExecutor={
+          owner && row.message.systemNotice?.switchExecutor ? (
+            <SwitchExecutor
+              workflow={owner}
+              from={row.message.systemNotice.switchExecutor.from}
+              targets={state.targets}
+              api={api}
+              notify={notify}
+            />
+          ) : undefined
+        }
         api={api}
         participantIdentity={participantIdentity(row.message, owner?.agentPreset?.id)}
         persona={
@@ -6868,6 +6880,15 @@ function DelegatedMessage({
         {externalReplyIsNotice(message) ? null : message.systemNotice ? (
           <>
             <SystemNoticeView notice={message.systemNotice} />
+            {message.systemNotice.switchExecutor && api && notify && (
+              <SwitchExecutor
+                workflow={workflow}
+                from={message.systemNotice.switchExecutor.from}
+                targets={state.targets}
+                api={api}
+                notify={notify}
+              />
+            )}
             {message.content.trim() && message.content !== message.systemNotice.text && (
               <ParticipantBody>
                 <MessageText text={message.content} />
@@ -6965,12 +6986,15 @@ function Message({
   lastUserMessage,
   running,
   ownMessage = true,
+  switchExecutor,
 }: {
   onConversation?: (conversation: Conversation) => void;
   onManageConnectors?: () => void;
   lastUserMessage?: boolean;
   running?: boolean;
   ownMessage?: boolean;
+  /** The offer to send the task again on another card, under a notice that one the user picked refused it. */
+  switchExecutor?: ReactNode;
   message: ConversationMessage;
   searchWorkflow?: Workflow;
   /** For an external agent's reply: its actions (apply, retry, hand over). */
@@ -7135,6 +7159,7 @@ function Message({
       ) : externalReplyIsNotice(message) ? null : message.systemNotice ? (
         <>
           <SystemNoticeView notice={message.systemNotice} />
+          {switchExecutor}
           {message.content.trim() && message.content !== message.systemNotice.text && (
             <MessageText text={message.content} />
           )}
