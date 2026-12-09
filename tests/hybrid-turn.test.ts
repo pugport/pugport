@@ -696,6 +696,60 @@ test('in Hybrid a picture stays on this computer: the cloud side gets only its p
   assert.notEqual(child.input.untrustedContent, true);
 });
 
+test('in Hybrid a document stays on this computer: the cloud side gets its path, the local model reads it here', async (t) => {
+  const f = fixture(t);
+  const { conversation } = await f.chat();
+  const actions = new ConversationActions(f.workspace);
+  actions.setHybridRoute(conversation.id, route);
+  actions.setWorkMode(conversation.id, 'hybrid');
+  const { saveAttachment } = await import('./helpers/attachments.ts');
+  const { createWord } = await import('../src/server/connectors-office-xml.ts');
+  const body = `Contract with ${colleague}, fee 1200 a month.`;
+  const file = await saveAttachment(f.workspace.attachments, conversation.id, {
+    name: 'contract.docx',
+    mimeType: 'application/octet-stream',
+    dataBase64: createWord([body]).toString('base64'),
+  });
+  const { path } = f.workspace.attachments.get(conversation.id, file.id);
+  // What the cloud side is told: the path, or a [[PATH_…]] token where the path names the user (see the picture test).
+  const told = (prompt: string) => /Path on the computer: ("(?:[^"\\]|\\.)*")/.exec(prompt)?.[1];
+  const cloud: ExecuteContext[] = [];
+  let answer = '';
+  t.mock.method(claudeAdapter, 'execute', async (ctx: ExecuteContext) => {
+    cloud.push(ctx);
+    answer = text(
+      await f.tool(ctx, 'tools/call', {
+        name: 'ask_local',
+        arguments: { task: `Read the document at ${JSON.parse(told(ctx.input.prompt) ?? '""')} and summarise it.` },
+      }),
+    );
+    return { output: answer };
+  });
+  const read: string[] = [];
+  t.mock.method(piAdapter, 'execute', async (ctx: ExecuteContext) => {
+    // No MarkItDown component here: the local card reads Word with PugPort's built-in reader.
+    read.push(text(await f.tool(ctx, 'tools/call', { name: 'read_document', arguments: { path } })));
+    return { output: `The document says: ${read[0]}` };
+  });
+  const flow = await f.settled(
+    (await f.workspace.send(conversation.id, { ...message, content: 'What does it say?', attachmentIds: [file.id] }))
+      .workflow.id,
+  );
+  assert.equal(flow.status, 'completed', done(flow));
+  assert.equal(cloud.length, 1);
+  assert.deepEqual(f.others, []);
+  const sent = cloud[0]!.input;
+  assert.equal(sent.attachments, undefined);
+  const where = told(sent.prompt);
+  assert.ok(where, 'the cloud side is told where the document is');
+  const vault = f.controller.hybridSession({ conversationId: conversation.id }).vault;
+  assert.equal(JSON.parse(vault.unmask(where)), path, 'what it is told leads back to the document on this computer');
+  assert.ok(!JSON.stringify(sent).includes('fee 1200'), 'the document text is not sent to the cloud side');
+  assert.deepEqual(read, [body], 'the local model read the document on this computer');
+  assert.match(answer, /fee 1200 a month/);
+  assert.ok(!answer.includes(colleague), 'what the local model found passes the privacy gate first');
+});
+
 test('after a switch to Hybrid, a task from another mode takes no more words and is not continued', async (t) => {
   const f = fixture(t);
   const { conversation } = await f.chat();

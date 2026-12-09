@@ -174,6 +174,8 @@ export type RuntimeSnapshot = {
   lastKnownQuota?: RuntimeSnapshot['quota'];
   accounting?: { mode: 'subscription' | 'usage' | 'unknown'; source: string; note?: string };
   lastConnectionTest?: { at: string; ok: boolean; model: string; error?: string };
+  /** oMLX's MarkItDown model, when a local card's server lists it: PugPort converts documents with it there. */
+  localConverter?: string;
   note?: string;
   errorDetail?: string;
   capabilities: {
@@ -184,6 +186,8 @@ export type RuntimeSnapshot = {
     steer?: boolean;
     /** The connected adapter can deliver image pixels; absence is not vendor-wide vision support. */
     imageInput?: boolean;
+    /** A local card on macOS: PDF and Excel files dragged in are converted to text on this computer too. */
+    documentInput?: boolean;
     /**
      * The adapter can run with no file, search, shell, web, MCP or extension tools at all, so the model answers
      * from the given text only. Required for tasks that carry other people's words (`untrustedContent`).

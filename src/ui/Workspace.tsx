@@ -260,7 +260,7 @@ import { renderMarkdown } from './markdown';
 import { ReplyPaths, useProjectPaths, type ReplyPathOpener } from './ReplyPaths';
 import { ChipSelect } from './ChipSelect';
 import { cursorModelPoolLabel } from '../shared/cursor-models';
-import { newModelTitle, readsImagesTitle } from './model-options';
+import { localDocumentsAll, localDocumentsSome, newModelTitle, readsImagesTitle } from './model-options';
 import { availableCoreTargets, runtimeIdentity, unavailableRuntimeLabel } from './core-runtime';
 import { webSearchCommand } from '../shared/web-search';
 import {
@@ -704,6 +704,16 @@ export function WorkspaceExecutionFields({
             ) : null;
           })}
         </ChipSelect>
+      )}
+      {selection && local && (
+        <small
+          className="composer-option-hint composer-local-input"
+          title={choice.chosenRuntime?.capabilities.documentInput ? localDocumentsAll : localDocumentsSome}
+        >
+          {(model ? selectedModel?.imageInput : choice.models.some((item) => item.imageInput))
+            ? '这台电脑上的模型能收：图片和文件'
+            : '这台电脑上的模型能收：文件（不能看图）'}
+        </small>
       )}
       {children}
       {localCards.has(selection) && !cloudModel(selection, model) && (
