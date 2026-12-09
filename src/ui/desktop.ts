@@ -102,6 +102,8 @@ export function crashNotice(
 }
 
 export type ComboRunnerDesktop = {
+  /** Windows: the system's languages, which decide the interface language there (src/shared/system-languages.ts). */
+  systemLanguages?: readonly string[];
   /** Mac one-click update; the calls reject where the app has no updater. */
   appUpdate?: {
     status(): Promise<MacUpdateStatus>;

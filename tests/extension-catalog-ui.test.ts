@@ -358,3 +358,78 @@ test('installed skills and local components precede recommendations', async () =
   );
   h.unmount();
 });
+
+const runtime = (extra: Record<string, unknown> = {}) => ({
+  id: 'sherpa-onnx',
+  name: 'sherpa-onnx',
+  ready: false,
+  available: true,
+  downloadBytes: 9_738_363,
+  phase: 'idle',
+  ...extra,
+});
+
+test('an installed component says which engine its first use downloads, how large, and how it is going', () => {
+  const h = uiHarness(code);
+  const notes = (state: Record<string, unknown>) =>
+    Array.from(
+      h.exports.runtimeNotes('voice', { tools: { voice: true }, runtimes: [runtime(state)] }),
+      (note: { text: string }) => note.text,
+    );
+  assert.deepEqual(notes({}), ['首次使用时会下载 sherpa-onnx 运行库（约 9.7 MB）。']);
+  assert.deepEqual(notes({ phase: 'downloading', receivedBytes: 3_200_000, totalBytes: 9_738_363 }), [
+    '正在下载 sherpa-onnx 运行库：3.2 MB / 9.7 MB',
+  ]);
+  assert.deepEqual(notes({ phase: 'verifying' }), ['正在校验 sherpa-onnx 运行库。']);
+  assert.deepEqual(
+    notes({
+      phase: 'failed',
+      error: 'sherpa-onnx 运行库（约 9.7 MB）下载失败：连不上 download.pugport.com，请检查网络后重试。',
+    }),
+    ['sherpa-onnx 运行库（约 9.7 MB）下载失败：连不上 download.pugport.com，请检查网络后重试。'],
+  );
+  assert.deepEqual(notes({ available: false }), ['sherpa-onnx 运行库没有为这台电脑的系统发布，这个组件暂时不能用。']);
+  assert.deepEqual(notes({ ready: true }), []);
+  assert.equal(h.exports.runtimeNotes('markitdown', { tools: {}, runtimes: [runtime()] }).length, 0);
+
+  const tree = h.render('ExtensionCatalog', {
+    entries: [h.exports.localComponents[0]],
+    local: local({ info: { tools: { voice: true }, runtimes: [runtime()] } }),
+    installed: new Set(),
+    onInstall() {},
+  });
+  const row = findNode(tree, (node) => node.type?.name === 'SettingsRow')!;
+  assert.equal(row.props.status, '已安装');
+  const shown = findNode(row.props.children, (node) => node.type?.name === 'RuntimeNotes')!;
+  assert.equal(shown.props.notes.length, 1);
+  h.unmount();
+});
+
+test('the engine note offers a download now, a retry after a failure, and nothing while it runs', () => {
+  const h = uiHarness(code);
+  const asked: string[][] = [];
+  const render = (state: Record<string, unknown>) =>
+    h.render('RuntimeNotes', {
+      notes: h.exports.runtimeNotes('voice', { tools: { voice: true }, runtimes: [runtime(state)] }),
+      onDownload: (ids: string[]) => asked.push(Array.from(ids)),
+    });
+  let tree = render({});
+  assert.equal(findNode(tree, (node) => node.props?.['data-runtime-notes'] === true)!.props.role, 'status');
+  button(tree, '现在下载').props.onClick();
+  assert.deepEqual(asked, [['sherpa-onnx']]);
+  tree = render({ phase: 'failed', error: '下载失败' });
+  assert.equal(findNode(tree, (node) => node.props?.['data-runtime-notes'] === true)!.props.role, 'alert');
+  button(tree, '重试下载').props.onClick();
+  assert.equal(asked.length, 2);
+  tree = render({ phase: 'downloading', receivedBytes: 1, totalBytes: 2 });
+  assert.equal(
+    findNode(tree, (node) => node.type === 'button'),
+    undefined,
+  );
+  tree = render({ available: false });
+  assert.equal(
+    findNode(tree, (node) => node.type === 'button'),
+    undefined,
+  );
+  h.unmount();
+});

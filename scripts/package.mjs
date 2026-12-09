@@ -14,7 +14,11 @@ import {
   packageLayout,
   packageTarget,
   packagedUiFiles,
+  removeEmptyRuntimeFolders,
+  trimWindowsChromiumLocales,
 } from './package-policy.mjs';
+import { checkRuntimePins } from './runtime-archives.mjs';
+import { OPTIONAL_RUNTIMES, runtimePin } from './optional-runtimes.mjs';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -48,7 +52,13 @@ if (process.argv.includes('--check-assets')) {
       icon = join(iconDirectory, 'pugport.icns');
       execFileSync('/usr/bin/iconutil', ['--convert', 'icns', '--output', icon, iconset]);
     }
-    const ui = target.platform === 'darwin' ? packagedUiFiles(root) : undefined;
+    const ui = packagedUiFiles(root);
+    // Offline packages keep the optional runtimes; a lightweight one leaves out each runtime PugPort publishes for
+    // this target, and the app downloads it on first use against the pin it ships. The pins must describe exactly
+    // the packages installed here, or the app would refuse what the release step uploads.
+    const runtimes = localComponentsRequested() ? 'bundle' : 'download';
+    if (runtimes === 'download') checkRuntimePins(root, target);
+    const downloaded = OPTIONAL_RUNTIMES.filter((runtime) => runtimes === 'download' && runtimePin(runtime.id, target));
     const paths = await packager({
       dir: root,
       out: join(root, 'release'),
@@ -62,7 +72,7 @@ if (process.argv.includes('--check-assets')) {
       icon,
       overwrite: true,
       prune: true,
-      ignore: (path) => packageIgnore(path, target, { ui }),
+      ignore: (path) => packageIgnore(path, target, { ui, runtimes }),
       ...(target.platform === 'darwin'
         ? {
             appBundleId: 'com.pugport.desktop',
@@ -90,6 +100,7 @@ if (process.argv.includes('--check-assets')) {
       // Electron Packager omits lockfiles; retain the public lock for the offline inventory check.
       const layout = packageLayout(output);
       copyFileSync(join(root, 'package-lock.json'), join(layout.app, 'package-lock.json'));
+      if (runtimes === 'download') removeEmptyRuntimeFolders(layout.app);
       if (layout.platform === 'darwin') {
         // A Mac user copies just the .app, so Electron's notices must travel inside it.
         copyFileSync(join(output, 'LICENSE'), layout.electronLicense);
@@ -100,7 +111,17 @@ if (process.argv.includes('--check-assets')) {
         );
         const missing = missingMacLinks(join(layout.app, 'node_modules'));
         if (missing.length) throw new Error(`Native libraries missing from the package:\n${missing.join('\n')}`);
+      } else {
+        const locales = trimWindowsChromiumLocales(output);
+        console.log(
+          `Chromium strings: ${locales.removed} other locales left out (${(locales.bytes / 1048576).toFixed(1)} MB less).`,
+        );
       }
+      console.log(
+        downloaded.length
+          ? `Runtimes downloaded on first use: ${downloaded.map((runtime) => runtime.name).join(', ')}.`
+          : 'Optional runtimes are inside the package.',
+      );
       const components = copyLocalComponents(root, output, { includeComponents: localComponentsRequested() });
       console.log(
         components.length
@@ -109,7 +130,7 @@ if (process.argv.includes('--check-assets')) {
       );
       console.log('Packaged license bundle:', verifyLicenseBundle({ root, packageRoot: output }));
       if (!localComponentsRequested()) {
-        const inventory = verifyLitePackage(output);
+        const inventory = verifyLitePackage(output, { target });
         console.log(`Lightweight package verified: ${inventory.fileCount} files, ${inventory.totalBytes} bytes.`);
       }
       console.log(output);

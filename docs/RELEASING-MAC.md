@@ -10,7 +10,8 @@ release ships an app bundle plus a signed update feed.
 and ad-hoc otherwise.
 
 1. Requires a Mac, an architecture of `arm64` or `x64`, a clean working tree, a release from the default branch (or with
-   `--allow-branch`), a signing key that loads, and `npm run typecheck` before anything changes. With Developer ID
+   `--allow-branch`), a signing key that loads, [optional runtime pins](OPTIONAL-RUNTIMES.md) that match
+   `node_modules`, and `npm run typecheck` before anything changes. With Developer ID
    signing configured, it also requires the signing identity in the keychain and a notarytool profile that works.
 2. Bumps the version, then runs the build and desktop packaging.
 3. Produces the app at `release/PugPort-darwin-<arch>/PugPort.app` for the building Mac's architecture; Apple Silicon
@@ -23,7 +24,8 @@ and ad-hoc otherwise.
    stay). Chromium's own strings ship in
    English and both Chineses, the interface's languages; every other locale's `locale.pak` links to the English one,
    while the app bundle's locale folders, which set the interface language, stay. Packaging stops if a native addon
-   links a library the package lacks.
+   links a library the package lacks. ONNX Runtime, sherpa-onnx and OpenCV are left out: the app downloads them on
+   first use ([optional runtimes](OPTIONAL-RUNTIMES.md)). Windows packages follow the same rules.
 4. Signs the app:
    - with Developer ID signing configured, signs every binary from the inside out with `@electron/osx-sign`, the
      hardened runtime and a secure timestamp. It then submits the app to Apple's notary service and waits, staples the
@@ -44,6 +46,11 @@ and ad-hoc otherwise.
    `signatures/<sha256 of latest.json>.sig`, then `latest.json.sig`, and publishes the manifest last. The app reads the
    signature named after the manifest it just read, so the switch to a new release is the single write of
    `latest.json`; `latest.json.sig` remains for app versions that read only that name.
+7. Builds this Mac's [optional runtime](OPTIONAL-RUNTIMES.md) archives into `release/runtimes/darwin-<arch>/`, checks
+   each against the pin the app ships and that every native library in it finds what it links. With `--upload` they go
+   up before the app archive: one the download host already serves is only read back and checked, a missing one is
+   uploaded to `runtimes/<runtime>/<version>/<sha256>.tar.gz` with immutable cache headers and then read back from the
+   public URL and checked.
 
 The signing key comes from `PUGPORT_UPDATE_SIGNING_KEY` or defaults to
 `~/.pugport-release/update-signing-key.pem`; it must be an Ed25519 private key that derives the public key the app

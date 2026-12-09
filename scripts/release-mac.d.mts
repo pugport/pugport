@@ -63,7 +63,7 @@ export function uploadPlan(input: {
   directory: string;
   manifest: Buffer;
 }): UploadEntry[];
-export function wranglerPutArgs(entry: UploadEntry): string[];
+export function wranglerPutArgs(entry: Pick<UploadEntry, 'key' | 'path' | 'contentType' | 'cacheControl'>): string[];
 export function uploadRelease(input: {
   plan: UploadEntry[];
   version: string;
@@ -75,3 +75,9 @@ export function uploadRelease(input: {
 }): Promise<Manifest>;
 export function sha256File(path: string): Promise<string>;
 export function loadSigningKey(path: string): KeyObject;
+export function runtimeUploadEntry(archive: { key: string; file: string }): {
+  key: string;
+  path: string;
+  contentType: string;
+  cacheControl: string;
+};

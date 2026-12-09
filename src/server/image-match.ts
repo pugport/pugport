@@ -1,12 +1,14 @@
 import { track, watchMemoryWorker, isMemoryTelemetry } from './memory-telemetry.ts';
-import { createRequire } from 'node:module';
 import { Worker } from 'node:worker_threads';
+import { ensureRuntime, requireRuntime } from './optional-runtimes.ts';
+import type { RuntimeId } from '../shared/optional-runtimes.ts';
 
 /*
  * Finds the picture a partial screenshot came from: ORB keypoints in both pictures, nearest-neighbour matches
  * that pass Lowe's ratio test, then a RANSAC homography. Matches that agree on one geometric transform are
  * counted, so a crop that was also scaled still lines up with its source while unrelated pictures do not.
- * OpenCV runs as WebAssembly (@techstark/opencv-js, Apache-2.0); nothing is installed on the system.
+ * OpenCV runs as WebAssembly (@techstark/opencv-js, Apache-2.0); nothing is installed on the system. A release
+ * package downloads it the first time it is needed (optional-runtimes.ts).
  */
 
 type Mat = { rows: number; cols: number; data: Uint8Array; delete(): void };
@@ -46,7 +48,7 @@ type Cv = {
 let opencv: Promise<Cv> | undefined;
 export function openCv(): Promise<Cv> {
   opencv ??= new Promise<Cv>((resolve) => {
-    const cv = createRequire(import.meta.url)('@techstark/opencv-js') as Cv;
+    const cv = requireRuntime<Cv>('opencv');
     // The module object is a thenable until the runtime starts; drop that so it can be awaited normally.
     const done = () => {
       delete cv.then;
@@ -192,8 +194,19 @@ function armIdle() {
 type MatchClient = { worker: Worker; sequence: number; pending: Map<number, Pending>; cpuModelLoaded: boolean };
 let client: MatchClient | undefined;
 
+/** The downloaded runtimes each job loads in the worker; the first job that needs one waits for its download. */
+const jobRuntimes = (type: unknown): RuntimeId[] =>
+  type === 'query' || type === 'match'
+    ? ['opencv']
+    : type === 'ocr'
+      ? ['onnxruntime', 'opencv']
+      : type === 'embed-images' || type === 'embed-text' || type === 'embed-texts' || type === 'prewarm-texts'
+        ? ['onnxruntime']
+        : [];
+
 async function call<T = number>(job: Record<string, unknown>, transfer: ArrayBuffer[] = []): Promise<T> {
   if (stopping) await stopping;
+  for (const runtime of jobRuntimes(job.type)) await ensureRuntime(runtime, { automatic: true });
   const touch = job.type !== 'provider';
   if (touch) {
     clearTimeout(idle);

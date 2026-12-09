@@ -1,5 +1,5 @@
 import { existsSync, readFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
+import { requireRuntime } from './optional-runtimes.ts';
 import { availableParallelism } from 'node:os';
 import { join } from 'node:path';
 import { openCv } from './image-match.ts';
@@ -28,7 +28,7 @@ function load(dir: string, deviceId?: number) {
     const ready = (async () => {
       const old = await previous?.ready.catch(() => undefined);
       if (old) await Promise.allSettled([old.det.release(), old.rec.release()]);
-      const ort = createRequire(import.meta.url)('onnxruntime-node') as Ort;
+      const ort = requireRuntime<Ort>('onnxruntime');
       // On the graphics card the picture model already picked (DirectML), else the CPU.
       const options = {
         executionProviders: deviceId === undefined ? ['cpu'] : [{ name: 'dml', deviceId }, 'cpu'],

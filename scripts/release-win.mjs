@@ -4,6 +4,13 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
+import {
+  buildRuntimeArchives,
+  checkRuntimePins,
+  downloadPublic,
+  runtimeUploadMetadata,
+  uploadRuntimeArchives,
+} from './runtime-archives.mjs';
 
 // electron-builder's pinned dependency supplies the same YAML parser used for its manifests.
 const require = createRequire(import.meta.url);
@@ -69,13 +76,26 @@ export function uploadConfiguration(env) {
 }
 
 // The small transport contract keeps all network effects testable with a fake client.
-export async function uploadRelease({ client, bucket, version, files }) {
+// `runtimes` (scripts/runtime-archives.mjs) go up first, so the new app never asks for an archive that is not there.
+export async function uploadRelease({ client, bucket, version, files, runtimes = [], download = downloadPublic }) {
   versionParts(version);
   const previous = await client.read(bucket, 'windows/latest.yml');
   if (previous !== undefined) {
     const manifest = load(previous);
     assertNewerVersion(version, manifest?.version);
   }
+  await uploadRuntimeArchives({
+    archives: runtimes,
+    put: (runtime) =>
+      client.upload(
+        bucket,
+        runtime.key,
+        runtime.file,
+        runtimeUploadMetadata.contentType,
+        runtimeUploadMetadata.cacheControl,
+      ),
+    download,
+  });
   const [installer, blockmap, manifest] = files;
   await client.upload(bucket, `windows/${installer.name}`, installer.path, 'application/octet-stream');
   await client.upload(bucket, `windows/${blockmap.name}`, blockmap.path, 'application/octet-stream');
@@ -135,6 +155,9 @@ async function main() {
   const upload = args.includes('--upload') ? uploadConfiguration(process.env) : undefined;
   const { version } = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
   versionParts(version);
+  // The app ships the runtime pins; when they are stale, npm run runtimes:pin rewrites them for a commit first.
+  const target = { platform: 'win32', arch: 'x64' };
+  checkRuntimePins(root, target);
   run(['scripts/build.mjs']);
   run(['scripts/package.mjs']);
   run([
@@ -149,11 +172,13 @@ async function main() {
   ]);
   const files = await verifyOutputs(join(root, 'release', 'installer', version), version);
   for (const file of files) console.log(`${file.name}: ${file.size} bytes`);
+  const runtimes = buildRuntimeArchives(root, target, join(root, 'release', 'runtimes', 'win32-x64'));
+  for (const runtime of runtimes) console.log(`Runtime ${runtime.key}: ${runtime.size} bytes`);
   if (upload) {
     let client;
     try {
       client = await s3Transport(upload);
-      await uploadRelease({ client, bucket: upload.bucket, version, files });
+      await uploadRelease({ client, bucket: upload.bucket, version, files, runtimes });
     } catch {
       // SDK errors may contain request details. Never print credential-bearing diagnostics.
       throw new Error(

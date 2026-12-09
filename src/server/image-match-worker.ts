@@ -1,6 +1,6 @@
 import { track } from './memory-telemetry.ts';
 import { readFileSync, writeFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
+import { requireRuntime } from './optional-runtimes.ts';
 import { availableParallelism } from 'node:os';
 import { join } from 'node:path';
 import { parentPort } from 'node:worker_threads';
@@ -113,7 +113,7 @@ function loadModel(dir: string, gpuFile?: string) {
       const end = track('embedding-model-load');
       try {
         await previous?.ready.then(({ session }) => session.release()).catch(() => undefined);
-        const ort = createRequire(import.meta.url)('onnxruntime-node') as Ort;
+        const ort = requireRuntime<Ort>('onnxruntime');
         const path = join(dir, 'model.onnx');
         const gpu = await gpuSession(ort, path, gpuFile).catch(() => undefined);
         if (gpu) provider = 'gpu';

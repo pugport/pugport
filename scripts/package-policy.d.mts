@@ -19,6 +19,14 @@ export function missingMacLinks(
 ): string[];
 export const MAC_CHROMIUM_LOCALES: string[];
 export function linkMacChromiumLocales(bundle: string, keep?: string[]): { linked: number; bytes: number };
-export function packageIgnore(path: string, target?: PackageTarget, options?: { ui?: PackagedUiFiles }): boolean;
+export function packageIgnore(
+  path: string,
+  target?: PackageTarget,
+  options?: { ui?: PackagedUiFiles; runtimes?: 'bundle' | 'download' },
+): boolean;
+export function runtimeOfPath(path: string): 'onnxruntime' | 'sherpa-onnx' | 'opencv' | undefined;
+export function removeEmptyRuntimeFolders(app: string): string[];
+export const WINDOWS_CHROMIUM_LOCALES: string[];
+export function trimWindowsChromiumLocales(output: string, keep?: string[]): { removed: number; bytes: number };
 export function localComponentsRequested(argv?: string[]): boolean;
 export function copyLocalComponents(root: string, output: string, options?: { includeComponents?: boolean }): string[];

@@ -1,6 +1,6 @@
 import { IdleModel } from './idle-model.ts';
 import { readFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
+import { requireRuntime } from './optional-runtimes.ts';
 import { availableParallelism } from 'node:os';
 import { join } from 'node:path';
 
@@ -96,7 +96,7 @@ const sharedModel = new IdleModel<{ ort: Ort; session: Session }>(async (value) 
   tokenizer = undefined;
 });
 async function loadModel(dir: string) {
-  const ort = createRequire(import.meta.url)('onnxruntime-node') as Ort;
+  const ort = requireRuntime<Ort>('onnxruntime');
   const session = await ort.InferenceSession.create(join(dir, 'model.onnx'), {
     executionProviders: ['cpu'],
     intraOpNumThreads: Math.max(2, Math.min(4, Math.floor(availableParallelism() / 4))),

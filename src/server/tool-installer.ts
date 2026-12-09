@@ -2,7 +2,9 @@ import { existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { runtimeDirectories, runtimeRoot } from '../../scripts/runtime-paths.mjs';
 import type { InstallableToolId, ToolInstallation } from '../shared/tool-installations.ts';
+import { toolRuntimes } from '../shared/optional-runtimes.ts';
 import { spawnTarget, terminateProcess } from './adapters/process.ts';
+import { ensureRuntime, runtimeReady } from './optional-runtimes.ts';
 
 export type InstallationProgress = Pick<ToolInstallation, 'phase' | 'message'> &
   Partial<Pick<ToolInstallation, 'receivedBytes' | 'totalBytes'>>;
@@ -24,7 +26,10 @@ function installed(appRoot: string, tool: InstallableToolId): boolean {
     'memory-search': ['model.onnx', 'tokenizer.json'],
     markitdown: [process.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python', '.pugport-ready'],
   }[tool];
-  return runtimeDirectories(appRoot, tool).some((dir) => required.every((file) => existsSync(join(dir, file))));
+  return (
+    runtimeDirectories(appRoot, tool).some((dir) => required.every((file) => existsSync(join(dir, file)))) &&
+    toolRuntimes[tool].every(runtimeReady)
+  );
 }
 
 /** Shared by the asynchronous catalog and the old synchronous settings endpoint. */
@@ -47,6 +52,18 @@ export function runToolInstaller(
   const promise = (async () => {
     if (signal?.aborted) throw new Error('installation-interrupted');
     emit({ phase: 'preparing', message: '正在准备安装组件。' });
+    // The engine first (from PugPort's download host), then the models; both are checked before use.
+    for (const runtime of toolRuntimes[tool])
+      await ensureRuntime(runtime, {
+        signal,
+        progress: ({ phase, message, receivedBytes, totalBytes }) =>
+          emit({
+            phase: phase === 'failed' || phase === 'idle' ? 'downloading' : phase,
+            message,
+            ...(receivedBytes !== undefined ? { receivedBytes } : {}),
+            ...(totalBytes !== undefined ? { totalBytes } : {}),
+          }),
+      });
     const child = await spawnTarget(
       {
         id: `component-${tool}`,

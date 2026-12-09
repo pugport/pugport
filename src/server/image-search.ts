@@ -27,6 +27,7 @@ import { ocrModelDirectory } from './ocr.ts';
 import { dateRange, exifCaptureTime, inRange, type DateRange } from './photo-date.ts';
 import { runtimeDirectories } from '../../scripts/runtime-paths.mjs';
 import { appDirs, userFolders } from './platform/dirs.ts';
+import { RuntimeUnavailable } from './optional-runtimes.ts';
 import { currentHost, type Host } from './platform/host.ts';
 import { onBattery as systemOnBattery } from './platform/system-stats.ts';
 
@@ -794,6 +795,8 @@ export type Outcome = {
   /** Pictures whose text contains the phrase, and how many screenshot-like pictures are still unread. */
   texts: Array<{ path: string; line: string }>;
   unread: number;
+  /** Why content similarity or screenshot matching did not run this time (a runtime that could not download). */
+  unavailable?: string;
 };
 export type Budget = { analyzeUntil: number; matchFor: number; matchLimit: number; readUntil?: number };
 /** The folders a search covers; a running search is narrowed in place (`version` counts the changes). */
@@ -865,6 +868,7 @@ async function searchPass(
   memory?: Memory,
 ): Promise<Outcome> {
   const { reference, description, folders, withModel } = params;
+  let unavailable: string | undefined;
   const store = theIndex();
   // Remember these folders so the idle pass keeps them ready for next time.
   store.folders = dedupeFolders([...store.folders, ...folders]).slice(-40);
@@ -877,7 +881,14 @@ async function searchPass(
     const rgb = await pixels(reference).catch(() => {
       throw new Error('无法读取参考图片（支持 JPG、PNG、WebP、GIF、TIFF、AVIF）。');
     });
-    const [vector] = withModel ? await embedPictures(appRoot, [rgb]) : [];
+    // Without its runtime the search still finds copies and near-identical pictures, and says what it skipped.
+    const [vector] = withModel
+      ? await embedPictures(appRoot, [rgb]).catch((error: unknown) => {
+          if (!(error instanceof RuntimeUnavailable)) throw error;
+          unavailable ??= error.message;
+          return [];
+        })
+      : [];
     query = { size: info.size, sha: await sha256(reference), hash: differenceHash(rgb), vector };
   }
   const textVector = description ? await embedText(appRoot, description) : undefined;
@@ -998,7 +1009,10 @@ async function searchPass(
     const key = randomUUID();
     const count = await greyPixels(reference, 2000)
       .then((grey) => prepareQuery(key, grey))
-      .catch(() => 0);
+      .catch((error: unknown) => {
+        if (error instanceof RuntimeUnavailable) unavailable ??= error.message;
+        return 0;
+      });
     if (count >= 30) {
       try {
         // A whole-picture match already answers the question; a sure source ends the search a little later.
@@ -1068,6 +1082,7 @@ async function searchPass(
   const analyzed = inside.filter((picture) => store.entries.get(picture.path.toLowerCase())?.hash).length;
   return {
     params: { ...params, folders: scope.folders },
+    ...(unavailable ? { unavailable } : {}),
     total: inside.length,
     analyzed,
     remaining,
@@ -1258,6 +1273,8 @@ function forExecutor(outcome: Outcome, background: boolean, replaced = false): s
     if (outcome.remaining) lines.push(`还有 ${outcome.remaining} 张图片没分析完，结果可能不完整；如实告诉用户。`);
   }
   if (!withModel) lines.push('只做了“相同/几乎一样”的比对；内容相似需要先安装「图片搜索与识字」组件。');
+  if (outcome.unavailable)
+    lines.push(`这次跳过了一部分比对：${outcome.unavailable}如实告诉用户，网络恢复后可以再搜一次。`);
   return lines.join('\n');
 }
 
@@ -1283,6 +1300,7 @@ function forUser(outcome: Outcome): string {
     lines.push(
       `最相似的 ${outcome.checked} 张都逐张比对过，没有确定的原图；其余 ${outcome.unchecked} 张差别较大，可能不在这些文件夹里。`,
     );
+  if (outcome.unavailable) lines.push(`这次跳过了一部分比对：${outcome.unavailable}`);
   return lines.join('\n');
 }
 

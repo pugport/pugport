@@ -26,7 +26,11 @@ import {
   packageTarget,
   packageLayout,
   packagedUiFiles,
+  removeEmptyRuntimeFolders,
+  runtimeOfPath,
+  trimWindowsChromiumLocales,
   UI_BUNDLED_PACKAGES,
+  WINDOWS_CHROMIUM_LOCALES,
 } from '../scripts/package-policy.mjs';
 import { removeTreeOptions } from './helpers/temp-dir.ts';
 
@@ -193,7 +197,7 @@ test('retired component installers and runtimes never enter new packages', (t) =
 const mac = { platform: 'darwin', arch: 'arm64' };
 const windows = { platform: 'win32', arch: 'x64' };
 
-test('Mac packages omit source maps, type declarations and map-only TypeScript; Windows keeps its layout', () => {
+test('packages omit source maps, type declarations and map-only TypeScript on Mac and Windows alike', () => {
   const omitted = [
     '/dist/server/main.js.map',
     '/dist/electron/main.cjs.map',
@@ -223,14 +227,14 @@ test('Mac packages omit source maps, type declarations and map-only TypeScript; 
   ];
   for (const path of omitted) assert.equal(packageIgnore(path, mac), true, path);
   for (const path of kept) assert.equal(packageIgnore(path, mac), false, path);
-  for (const path of [
-    ...omitted.filter((path) => !path.includes('/darwin/')),
-    ...kept.filter((path) => !path.includes('/darwin/')),
-  ])
+  // Windows follows the same rules; only Mac binaries are another platform's there.
+  for (const path of omitted.filter((path) => !path.includes('/darwin/')))
+    assert.equal(packageIgnore(path, windows), true, path);
+  for (const path of kept.filter((path) => !path.includes('/darwin/')))
     assert.equal(packageIgnore(path, windows), false, path);
 });
 
-test('Mac packages leave out dependencies’ documentation, tests and sources; code, licences and Pi stay', () => {
+test('packages leave out dependencies’ documentation, tests and sources; code, licences and Pi stay', () => {
   const omitted = [
     '/node_modules/undici/README.md',
     '/node_modules/qs/CHANGELOG.md',
@@ -285,55 +289,59 @@ test('Mac packages leave out dependencies’ documentation, tests and sources; c
     '/node_modules/@scope/docs/index.js',
     '/node_modules/qs/node_modules/test/index.js',
   ];
-  for (const path of omitted) assert.equal(packageIgnore(path, mac), true, path);
-  for (const path of kept) assert.equal(packageIgnore(path, mac), false, path);
-  for (const path of [...omitted, ...kept.filter((path) => !path.includes('/darwin-'))])
-    assert.equal(packageIgnore(path, windows), false, path);
+  for (const target of [mac, windows]) {
+    for (const path of omitted) assert.equal(packageIgnore(path, target), true, `${target.platform} ${path}`);
+    for (const path of kept.filter((path) => target === mac || !path.includes('/darwin-')))
+      assert.equal(packageIgnore(path, target), false, `${target.platform} ${path}`);
+  }
 });
 
 /**
- * A package the Mac package leaves out whole, such as the other platforms’ native packages a Windows or Linux install
- * has (@img/sharp-win32-x64, sherpa-onnx-win-x64): nothing of it ships, so the two checks below have nothing to check.
- * `path` is the package folder, e.g. node_modules/@img/sharp-win32-x64.
+ * A package a target's package leaves out whole, such as the other platforms’ native packages this install has
+ * (@img/sharp-win32-x64 on a Windows host for the Mac target, @img/sharp-darwin-arm64 on a Mac for Windows): nothing
+ * of it ships, so the two checks below have nothing to check. `path` is the package folder. Each check runs for both
+ * targets over what this host has installed, so the Windows CI runner checks Windows' own native packages too.
  */
-const droppedWholeOnMac = (path: string) => packageIgnore(path, mac);
+const droppedWhole = (path: string, target: typeof mac) => packageIgnore(path, target);
+const targets = [mac, windows];
 /** The package folder a shipped path belongs to: its last node_modules/<name> or node_modules/@scope/<name>. */
 const packageFolder = (path: string) => /^\/?(.*node_modules\/(?:@[^/]+\/)?[^/]+)/.exec(path)?.[1];
 
-test('no installed dependency’s entry point or licence is a file the Mac package leaves out', (t) => {
+test('no installed dependency’s entry point or licence is a file a Mac or Windows package leaves out', (t) => {
   const root = join(import.meta.dirname, '..');
   const lock = JSON.parse(readFileSync(join(root, 'package-lock.json'), 'utf8'));
   const runtime = new Set(['node', 'import', 'require', 'default', 'module-sync', 'electron']);
-  const targets = (value: unknown, found: string[] = []): string[] => {
+  const entryTargets = (value: unknown, found: string[] = []): string[] => {
     if (typeof value === 'string') found.push(value);
-    else if (Array.isArray(value)) for (const item of value) targets(item, found);
+    else if (Array.isArray(value)) for (const item of value) entryTargets(item, found);
     else if (value && typeof value === 'object')
       for (const [key, item] of Object.entries(value))
-        if (key.startsWith('.') || runtime.has(key)) targets(item, found);
+        if (key.startsWith('.') || runtime.has(key)) entryTargets(item, found);
     return found;
   };
   let checked = 0;
-  for (const [path, entry] of Object.entries(lock.packages) as [string, Record<string, unknown>][]) {
-    if (!path || entry.dev || UI_BUNDLED_PACKAGES.some((name) => path === `node_modules/${name}`)) continue;
-    const manifest = join(root, path, 'package.json');
-    if (!existsSync(manifest) || droppedWholeOnMac(path)) continue;
-    const pkg = JSON.parse(readFileSync(manifest, 'utf8'));
-    const entries = [pkg.main, ...targets(pkg.bin), ...targets(pkg.exports)].filter(
-      (target): target is string => typeof target === 'string' && !target.includes('*'),
-    );
-    for (const target of entries) {
-      const file = `/${path}/${target.replace(/^\.\//, '')}`;
-      assert.equal(packageIgnore(file, mac), false, `${path} enters through ${target}`);
-      checked += 1;
+  for (const platform of targets)
+    for (const [path, entry] of Object.entries(lock.packages) as [string, Record<string, unknown>][]) {
+      if (!path || entry.dev || UI_BUNDLED_PACKAGES.some((name) => path === `node_modules/${name}`)) continue;
+      const manifest = join(root, path, 'package.json');
+      if (!existsSync(manifest) || droppedWhole(path, platform)) continue;
+      const pkg = JSON.parse(readFileSync(manifest, 'utf8'));
+      const entries = [pkg.main, ...entryTargets(pkg.bin), ...entryTargets(pkg.exports)].filter(
+        (target): target is string => typeof target === 'string' && !target.includes('*'),
+      );
+      for (const target of entries) {
+        const file = `/${path}/${target.replace(/^\.\//, '')}`;
+        assert.equal(packageIgnore(file, platform), false, `${platform.platform}: ${path} enters through ${target}`);
+        checked += 1;
+      }
+      for (const name of readdirSync(join(root, path)).filter((name) => LICENSE_TEXT.test(name)))
+        assert.equal(packageIgnore(`/${path}/${name}`, platform), false, `${platform.platform}: ${path}/${name}`);
     }
-    for (const name of readdirSync(join(root, path)).filter((name) => LICENSE_TEXT.test(name)))
-      assert.equal(packageIgnore(`/${path}/${name}`, mac), false, `${path}/${name}`);
-  }
   assert.ok(checked > 100, `checked ${checked} entry points`);
   t.diagnostic(`${checked} entry points`);
 });
 
-test('no file the Mac package keeps imports a file it leaves out', (t) => {
+test('no file a Mac or Windows package keeps imports a file it leaves out', (t) => {
   const root = join(import.meta.dirname, '..');
   const lock = JSON.parse(readFileSync(join(root, 'package-lock.json'), 'utf8'));
   const shipped = (file: string) => `/${relative(root, file).split(sep).join('/')}`;
@@ -369,27 +377,29 @@ test('no file the Mac package keeps imports a file it leaves out', (t) => {
   let imports = 0;
   let otherPlatforms = 0;
   const missing: string[] = [];
-  for (const [path, entry] of Object.entries(lock.packages) as [string, Record<string, unknown>][]) {
-    if (!path || entry.dev || UI_BUNDLED_PACKAGES.some((name) => path === `node_modules/${name}`)) continue;
-    if (!existsSync(join(root, path, 'package.json')) || droppedWholeOnMac(path)) continue;
-    for (const file of scripts(join(root, path))) {
-      if (packageIgnore(shipped(file), mac)) continue;
-      for (const [, , request] of readFileSync(file, 'utf8').matchAll(specifier)) {
-        // JSDoc type imports name declaration files, which nothing loads at run time.
-        if (/\.d\.[cm]?ts$/.test(request)) continue;
-        const target = resolveRelative(join(dirname(file), request.split('?')[0]));
-        if (!target) continue;
-        // sherpa-onnx-node picks sherpa-onnx-<platform>-<arch> at run time; on a Mac only its own one ships.
-        const folder = packageFolder(shipped(target));
-        if (folder && droppedWholeOnMac(folder)) {
-          otherPlatforms += 1;
-          continue;
+  for (const platform of targets)
+    for (const [path, entry] of Object.entries(lock.packages) as [string, Record<string, unknown>][]) {
+      if (!path || entry.dev || UI_BUNDLED_PACKAGES.some((name) => path === `node_modules/${name}`)) continue;
+      if (!existsSync(join(root, path, 'package.json')) || droppedWhole(path, platform)) continue;
+      for (const file of scripts(join(root, path))) {
+        if (packageIgnore(shipped(file), platform)) continue;
+        for (const [, , request] of readFileSync(file, 'utf8').matchAll(specifier)) {
+          // JSDoc type imports name declaration files, which nothing loads at run time.
+          if (/\.d\.[cm]?ts$/.test(request)) continue;
+          const target = resolveRelative(join(dirname(file), request.split('?')[0]));
+          if (!target) continue;
+          // sherpa-onnx-node picks sherpa-onnx-<platform>-<arch> at run time; only the target's own one ships.
+          const folder = packageFolder(shipped(target));
+          if (folder && droppedWhole(folder, platform)) {
+            otherPlatforms += 1;
+            continue;
+          }
+          imports += 1;
+          if (packageIgnore(shipped(target), platform))
+            missing.push(`${platform.platform}: ${shipped(file)} imports ${request}`);
         }
-        imports += 1;
-        if (packageIgnore(shipped(target), mac)) missing.push(`${shipped(file)} imports ${request}`);
       }
     }
-  }
   assert.deepEqual(missing, []);
   assert.ok(imports > 1000, `checked ${imports} relative imports`);
   t.diagnostic(`${imports} relative imports; ${otherPlatforms} into other platforms’ packages`);
@@ -436,15 +446,15 @@ test(
   },
 );
 
-test('Mac packages keep only the licence and manifest of packages Vite compiles into the interface', () => {
-  for (const name of UI_BUNDLED_PACKAGES) {
-    for (const file of ['package.json', 'LICENSE', 'LICENSE.md', 'NOTICE'])
-      assert.equal(packageIgnore(`/node_modules/${name}/${file}`, mac), false, `${name}/${file}`);
-    assert.equal(packageIgnore(`/node_modules/${name}`, mac), false, name);
-    for (const file of ['dist', 'dist/index.js', 'files/font.woff2', 'README.md', 'index.css'])
-      assert.equal(packageIgnore(`/node_modules/${name}/${file}`, mac), true, `${name}/${file}`);
-    assert.equal(packageIgnore(`/node_modules/${name}/dist/index.js`, windows), false, name);
-  }
+test('packages keep only the licence and manifest of packages Vite compiles into the interface', () => {
+  for (const target of [mac, windows])
+    for (const name of UI_BUNDLED_PACKAGES) {
+      for (const file of ['package.json', 'LICENSE', 'LICENSE.md', 'NOTICE'])
+        assert.equal(packageIgnore(`/node_modules/${name}/${file}`, target), false, `${name}/${file}`);
+      assert.equal(packageIgnore(`/node_modules/${name}`, target), false, name);
+      for (const file of ['dist', 'dist/index.js', 'files/font.woff2', 'README.md', 'index.css'])
+        assert.equal(packageIgnore(`/node_modules/${name}/${file}`, target), true, `${name}/${file}`);
+    }
   assert.equal(packageIgnore('/node_modules/react/index.js', mac), false);
   assert.equal(packageIgnore('/node_modules/react-dom-extra/index.js', mac), false);
 });
@@ -501,7 +511,7 @@ test('each platform drops the other platforms’ terminal and clipboard binaries
   assert.equal(packageIgnore(`${tui}/napi.h`, mac), false);
 });
 
-test('Mac packages ship only the interface builds the packaged backend can serve', (t) => {
+test('packages ship only the interface builds the packaged backend can serve', (t) => {
   const root = mkdtempSync(join(tmpdir(), 'pugport-package-ui-'));
   t.after(() => rmSync(root, removeTreeOptions));
   const put = (path: string, value: unknown) => {
@@ -546,7 +556,7 @@ test('Mac packages ship only the interface builds the packaged backend can serve
     '/dist/ui-releases/ui-old/assets/app.js': true,
     '/dist/ui-releases/.staging-ui-next/index.html': true,
   });
-  assert.ok(Object.values(decisions(windows)).every((ignored) => !ignored));
+  assert.deepEqual(decisions(windows), decisions(mac));
   assert.equal(packageIgnore('/dist/ui-releases/ui-old/assets/app.js', mac), false);
   put('dist/ui-contract.json', { buildId: 'ui-other', compatibility: current });
   assert.equal(packagedUiFiles(root), undefined);
@@ -585,4 +595,76 @@ test('Mac native link check reports a library an addon links but the package lac
   assert.deepEqual(missingMacLinks(root, inspect), [
     'onnxruntime-node/bin/darwin/arm64/binding.node -> @rpath/libonnxruntime.1.dylib',
   ]);
+});
+
+test('a lightweight package leaves out each runtime PugPort publishes for its target; others keep them', () => {
+  const paths = {
+    onnxruntime: ['/node_modules/onnxruntime-node/dist/index.js', '/node_modules/onnxruntime-common/dist/cjs/index.js'],
+    'sherpa-onnx': [
+      '/node_modules/sherpa-onnx-node/sherpa-onnx.js',
+      '/node_modules/sherpa-onnx-darwin-arm64/sherpa-onnx.node',
+    ],
+    opencv: ['/node_modules/@techstark/opencv-js/dist/opencv.js', '/node_modules/@techstark/opencv-js'],
+  };
+  for (const [runtime, list] of Object.entries(paths))
+    for (const path of list) {
+      assert.equal(runtimeOfPath(path.slice(1)), runtime, path);
+      assert.equal(packageIgnore(path, mac, { runtimes: 'download' }), true, path);
+      // Offline packages, and the runtime archives themselves, keep them.
+      assert.equal(packageIgnore(path, mac), false, path);
+      assert.equal(packageIgnore(path, mac, { runtimes: 'bundle' }), false, path);
+    }
+  assert.equal(packageIgnore('/node_modules/onnxruntime-node/dist/index.js', windows, { runtimes: 'download' }), true);
+  assert.equal(
+    packageIgnore('/node_modules/sherpa-onnx-win-x64/sherpa-onnx.node', windows, { runtimes: 'download' }),
+    true,
+  );
+  // Intel Macs have no published runtimes, so their package keeps what the target can use.
+  const intel = { platform: 'darwin', arch: 'x64' };
+  assert.equal(
+    packageIgnore('/node_modules/@techstark/opencv-js/dist/opencv.js', intel, { runtimes: 'download' }),
+    false,
+  );
+  for (const path of [
+    '/node_modules/sharp/lib/index.js',
+    '/node_modules/sherpa-onnx',
+    '/node_modules/opencv-js/index.js',
+  ])
+    assert.equal(runtimeOfPath(path.slice(1)), undefined, path);
+});
+
+test('packaging removes the empty folders Packager leaves for left-out runtimes and nothing else', (t) => {
+  const app = mkdtempSync(join(tmpdir(), 'pugport-runtime-folders-'));
+  t.after(() => rmSync(app, removeTreeOptions));
+  for (const folder of ['onnxruntime-node/bin/napi-v6', 'sherpa-onnx-node', '@techstark/opencv-js', '@rolldown', 'qs'])
+    mkdirSync(join(app, 'node_modules', folder), { recursive: true });
+  writeFileSync(join(app, 'node_modules', 'qs', 'index.js'), '');
+  mkdirSync(join(app, 'node_modules', 'onnxruntime-common'), { recursive: true });
+  writeFileSync(join(app, 'node_modules', 'onnxruntime-common', 'index.js'), '');
+  assert.deepEqual(removeEmptyRuntimeFolders(app).sort(), [
+    '@techstark/opencv-js',
+    'onnxruntime-node',
+    'sherpa-onnx-node',
+  ]);
+  assert.deepEqual(readdirSync(join(app, 'node_modules')).sort(), ['@rolldown', 'onnxruntime-common', 'qs']);
+});
+
+test('Windows packages keep Chromium strings only in the interface languages', (t) => {
+  const output = mkdtempSync(join(tmpdir(), 'pugport-win-locales-'));
+  t.after(() => rmSync(output, removeTreeOptions));
+  mkdirSync(join(output, 'locales'));
+  for (const locale of ['en-US', 'en-GB', 'zh-CN', 'zh-TW', 'fr', 'de', 'pt-BR'])
+    writeFileSync(join(output, 'locales', `${locale}.pak`), `${locale} strings`);
+  writeFileSync(join(output, 'locales', 'README'), 'not a pak');
+  assert.deepEqual(trimWindowsChromiumLocales(output), {
+    removed: 4,
+    bytes: ['en-GB', 'fr', 'de', 'pt-BR'].reduce((sum, locale) => sum + `${locale} strings`.length, 0),
+  });
+  assert.deepEqual(
+    readdirSync(join(output, 'locales')).sort(),
+    ['README', ...WINDOWS_CHROMIUM_LOCALES.map((l) => `${l}.pak`)].sort(),
+  );
+  assert.deepEqual(trimWindowsChromiumLocales(output), { removed: 0, bytes: 0 });
+  rmSync(join(output, 'locales', 'zh-CN.pak'));
+  assert.throws(() => trimWindowsChromiumLocales(output), /no zh-CN strings/);
 });
