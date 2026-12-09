@@ -1,6 +1,8 @@
 import { posix, win32 } from 'node:path';
 import { automaticExecutorAllowed, executorCards } from '../shared/automatic-executors.ts';
+import { quotaWindowsForModel } from '../shared/cursor-models.ts';
 import { isThirdPartyExchange } from '../shared/external-agents.ts';
+import { quotaWindowReservePercent } from '../shared/quota-reserve.ts';
 import { safeToolEventText } from '../shared/tool-event-data.ts';
 import type {
   AutoNoteItem,
@@ -13,7 +15,7 @@ import type {
   Settings,
 } from '../shared/types.ts';
 import type { BurnRates } from './quota-history.ts';
-import { wastingAccounts } from './quota-waste.ts';
+import { quotaName, wastingAccounts, type WastingAccount } from './quota-waste.ts';
 import { stripHistoryMarkers } from './run-detail.ts';
 import type { WorkspaceStore } from './workspace-store.ts';
 
@@ -39,14 +41,18 @@ export type DistillationStats = {
   }>;
 };
 
-/** Eligibility only. No timers, executor calls, or reservations. Days are UTC. */
+/**
+ * Eligibility only. No timers, executor calls, or reservations. Days are UTC.
+ * Legacy v0.1 gates (scope !== 'chat', 20k chars, 5 tool runs) are retired;
+ * eligibility requires fresh non-empty activity since the last watermark plus per-project and daily cooldowns.
+ */
 export function shouldDistill(
   project: Pick<Project, 'id' | 'scope'>,
   stats: DistillationStats,
   now: number,
   last: readonly DistillationHistory[] = [],
 ): boolean {
-  if (project.scope === 'chat' || !Number.isFinite(now)) return false;
+  if (!Number.isFinite(now)) return false;
   const attempts = last.filter((item) => item.projectId === project.id);
   const previousAttempt = Math.max(0, ...attempts.map((item) => Date.parse(item.at)));
   const previous = Math.max(
@@ -72,14 +78,7 @@ export function shouldDistill(
         .map((item) => [item.id, item]),
     ).values(),
   ];
-  return (
-    fresh.reduce((sum, item) => sum + item.usableCharacters, 0) >= 20000 &&
-    (fresh.filter(
-      (item) =>
-        item.toolEvents > 0 && Date.parse(item.finishedAt ?? '') > previous && Date.parse(item.finishedAt ?? '') <= now,
-    ).length >= 5 ||
-      fresh.some((item) => item.durationMs >= 20 * 60 * 1000 || item.eventCount >= 300))
-  );
+  return fresh.reduce((sum, item) => sum + item.usableCharacters, 0) > 0;
 }
 
 function relativePath(value: string, root: string): string | undefined {
@@ -133,7 +132,6 @@ function* scanSteps(
   metadataOnly = false,
   cache?: DistillationScanCache,
 ): Generator<undefined, string> {
-  if (project.scope === 'chat') return '';
   const clean = (value: string) => {
     const root = project.path.replace(/\\/g, '/').replace(/\/$/, '');
     return stripHistoryMarkers(safeToolEventText(value))
@@ -263,12 +261,85 @@ function* scanSteps(
 }
 
 /** Stable reference block; never authority, and never shared with untrusted exchanges. */
-export function autoMemoryBlock(project: Project, note: string | undefined, untrusted = false): string {
-  if (project.scope === 'chat' || untrusted || !note) return '';
+export function autoMemoryBlock(_project: Project, note: string | undefined, untrusted = false): string {
+  if (untrusted || !note) return '';
   return `自动整理的项目笔记（机器生成，仅供参考，手写记忆优先）：\n${note}`;
 }
 
-/** A candidate is just data. Selection neither invokes a model nor authorizes future automatic spending. */
+function readyHeadroomCandidate(
+  snapshot: RuntimeSnapshot,
+  settings: Pick<Settings, 'reservePercent' | 'maxQuotaAgeSeconds'>,
+  now: number,
+): WastingAccount | undefined {
+  if (!snapshot.installed || !snapshot.capabilities.execute || snapshot.status !== 'ready') return undefined;
+  const retry = Date.parse(snapshot.availability?.retryAt ?? '');
+  if (
+    snapshot.availability?.reason === 'authentication' ||
+    (snapshot.availability?.reason === 'quota' && !(retry <= now))
+  )
+    return undefined;
+  if (snapshot.quota.unlimited) {
+    return {
+      runtimeId: snapshot.id,
+      label: snapshot.label,
+      model: snapshot.models[0]?.id,
+      waste: { percent: 0, left: 100, resetAt: now + day, what: '额度' },
+      reason: `${snapshot.label} 当前可用`,
+    };
+  }
+  let best: { model?: string; left: number; resetAt: number; what: string } | undefined;
+  for (const model of snapshot.models) {
+    const windows = quotaWindowsForModel(snapshot.quota, model, snapshot.provider);
+    if (!windows.length) continue;
+    let minLeft = Infinity;
+    let earliestReset = Infinity;
+    let what = '额度';
+    let eligible = true;
+    for (const w of windows) {
+      const observed = Date.parse(w.observedAt ?? snapshot.quota.observedAt ?? '');
+      if (
+        !(observed <= now) ||
+        now - observed >= settings.maxQuotaAgeSeconds * 1000 ||
+        w.usedPercent === null ||
+        !Number.isFinite(w.usedPercent) ||
+        w.usedPercent < 0 ||
+        w.usedPercent > 100
+      ) {
+        eligible = false;
+        break;
+      }
+      const left = 100 - w.usedPercent;
+      const reserve = Math.max(settings.reservePercent, quotaWindowReservePercent(w, snapshot.quota, settings, now));
+      const resetAt = Date.parse(w.resetsAt ?? '');
+      if (left <= reserve || !(resetAt > now || (w.resetsAt === null && w.resetNotReported === true))) {
+        eligible = false;
+        break;
+      }
+      if (left < minLeft) {
+        minLeft = left;
+        earliestReset = Number.isFinite(resetAt) ? resetAt : now + day;
+        what = quotaName(w);
+      }
+    }
+    if (eligible && Number.isFinite(minLeft) && (!best || minLeft > best.left)) {
+      best = { model: model.id, left: minLeft, resetAt: earliestReset, what };
+    }
+  }
+  if (!best) return undefined;
+  return {
+    runtimeId: snapshot.id,
+    label: snapshot.label,
+    ...(best.model ? { model: best.model } : {}),
+    waste: { percent: 0, left: best.left, resetAt: best.resetAt, what: best.what },
+    reason: `${snapshot.label} ${best.what}还剩 ${Math.round(best.left)}%`,
+  };
+}
+
+/**
+ * A candidate is just data. Selection neither invokes a model nor authorizes future automatic spending.
+ * Legacy v0.1 "wasting quota >= 20%" gate is retired: wasting accounts are still preferred first,
+ * and otherwise any eligible fresh account with quota headroom above reserve can distill.
+ */
 export function pickDistiller(
   snapshots: readonly RuntimeSnapshot[],
   targets: RuntimeTarget[],
@@ -278,7 +349,7 @@ export function pickDistiller(
   >,
   burn: BurnRates | undefined,
   now: number,
-) {
+): WastingAccount | undefined {
   if (settings.memoryDistillation?.enabled !== true) return undefined;
   const cards = new Map(executorCards(targets).map((target) => [target.id, target]));
   const fresh = snapshots.filter((snapshot) => {
@@ -306,7 +377,12 @@ export function pickDistiller(
       !!snapshot.apiBudgetState;
     return !expensive || !!settings.memoryDistillation?.executors?.includes(snapshot.id);
   });
-  return wastingAccounts(fresh, burn, settings, now).find((account) => account.waste.percent >= 20);
+  const preferredWaste = wastingAccounts(fresh, burn, settings, now)[0];
+  if (preferredWaste) return preferredWaste;
+  return fresh
+    .map((snapshot) => readyHeadroomCandidate(snapshot, settings, now))
+    .filter((candidate): candidate is WastingAccount => candidate !== undefined)
+    .sort((a, b) => b.waste.left - a.waste.left)[0];
 }
 
 const noteSections = { facts: 'F', decisions: 'D', pitfalls: 'P' } as const;

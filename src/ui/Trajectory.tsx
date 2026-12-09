@@ -215,6 +215,8 @@ export function TrajectoryPanel({
   auditLoading = false,
   hideContextRows = false,
   filterRequest,
+  focusRowRequest,
+  onBackToStory,
 }: {
   run: RunRecord;
   relatedRuns?: readonly RunRecord[];
@@ -225,6 +227,10 @@ export function TrajectoryPanel({
   hideContextRows?: boolean;
   /** Trace › Context opens Calls filtered to tools; each request (new id) applies once. */
   filterRequest?: { filter: Filter; id: number };
+  /** Story View › "Locate in Audit View" anchors directly to a TrajectoryRow key. */
+  focusRowRequest?: { key: string; nonce: number };
+  /** Return cleanly from Audit View back to Story View. */
+  onBackToStory?: () => void;
 }) {
   const active = ['queued', 'running', 'waiting-approval'].includes(run.status);
   const [liveTick, setLiveTick] = useState(0);
@@ -269,6 +275,10 @@ export function TrajectoryPanel({
   const [detailKey, setDetailKey] = useState<string>();
   const [protocolOpen, setProtocolOpen] = useState(false);
   const [protocolLimit, setProtocolLimit] = useState(100);
+  const [highlightedKey, setHighlightedKey] = useState<string>();
+  const [anchorMissing, setAnchorMissing] = useState(false);
+  const panelRef = useRef<HTMLElement>(null);
+  const handledFocusNonce = useRef<number | undefined>(undefined);
   const isExpanded = (row: Row) => expanded.has(row.key);
   useEffect(() => {
     setLimit(PAGE_SIZE);
@@ -276,7 +286,40 @@ export function TrajectoryPanel({
     setDetailKey(undefined);
     setProtocolOpen(false);
     setProtocolLimit(100);
+    setHighlightedKey(undefined);
+    setAnchorMissing(false);
+    handledFocusNonce.current = undefined;
   }, [run.id]);
+  useEffect(() => {
+    if (!focusRowRequest?.key) return;
+    if (handledFocusNonce.current === focusRowRequest.nonce) return;
+    handledFocusNonce.current = focusRowRequest.nonce;
+    const targetRow = trajectory.rows.find(
+      (row) => row.key === focusRowRequest.key || row.children?.some((child) => child.key === focusRowRequest.key),
+    );
+    if (!targetRow) {
+      setHighlightedKey(undefined);
+      setAnchorMissing(true);
+      return;
+    }
+    setAnchorMissing(false);
+    setFilter('all');
+    if (isProtocolTrajectoryRow(targetRow)) setProtocolOpen(true);
+    setLimit((current) => Math.max(current, trajectory.rows.length));
+    setExpanded((current) => {
+      const next = new Set(current);
+      next.add(targetRow.key);
+      return next;
+    });
+    setHighlightedKey(targetRow.key);
+    const escapedKey =
+      typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+        ? CSS.escape(targetRow.key)
+        : targetRow.key.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+    const el = panelRef.current?.querySelector?.(`[data-trajectory-row-key="${escapedKey}"]`) as
+      HTMLElement | null | undefined;
+    el?.scrollIntoView?.({ block: 'center' });
+  }, [focusRowRequest?.key, focusRowRequest?.nonce]);
   useEffect(() => {
     const select = () => {
       const key = takeTurnInspection(run.id);
@@ -362,7 +405,11 @@ export function TrajectoryPanel({
     if (related.visualContext?.fromRunId === run.id) relationships.push({ id: related.id, label: '交回主任务' });
   }
   const renderRow = (row: Row) => (
-    <article className={`trajectory-row trajectory-${row.status}`} key={row.key}>
+    <article
+      className={`trajectory-row trajectory-${row.status}${highlightedKey === row.key ? ' trajectory-row-highlighted' : ''}`}
+      data-trajectory-row-key={row.key}
+      key={row.key}
+    >
       <button
         type="button"
         className="trajectory-row-heading"
@@ -507,9 +554,14 @@ export function TrajectoryPanel({
     </article>
   );
   return (
-    <section className="trajectory-panel" aria-label="执行轨迹">
+    <section className="trajectory-panel" ref={panelRef} aria-label="执行轨迹">
       <header className="trajectory-heading">
         <strong>执行轨迹</strong>
+        {onBackToStory ? (
+          <button type="button" className="trajectory-read-more" onClick={onBackToStory}>
+            返回故事视图
+          </button>
+        ) : null}
         {run.agentPreset ? (
           <span className="trajectory-role" title={run.agentPreset.id}>
             角色 · {run.agentPreset.name}
@@ -524,6 +576,11 @@ export function TrajectoryPanel({
         )}
         <span>{elapsed === undefined ? '时间未报告' : `已记录 ${duration(elapsed)}`}</span>
       </header>
+      {anchorMissing ? (
+        <p className="trajectory-note" role="status">
+          未在当前审计记录中找到对应步骤（可能已被过滤或截断）。
+        </p>
+      ) : null}
       {trajectory.needsDetail ? (
         <p className="trajectory-note" role="status">
           正在加载完整运行记录…

@@ -206,7 +206,13 @@ test('records without runs send no request and retain overview and original mess
   const ui = uiHarness(code);
   let tree = ui.render('ConversationTrace', fixture);
   assert.equal(requests, 0);
-  assert.deepEqual(nodes(tree, (node) => node.props.role === 'tab').map(text), ['概览', '上下文', '过程', '结果']);
+  assert.deepEqual(nodes(tree, (node) => node.props.role === 'tab').map(text), [
+    '故事',
+    '概览',
+    '上下文',
+    '过程',
+    '结果',
+  ]);
   assert.match(text(tree), /Original queued/);
   assert.equal(
     findNode(tree, (node) => node.type?.name === 'TrajectoryPanel'),
@@ -223,22 +229,22 @@ test('records without runs send no request and retain overview and original mess
   ui.unmount();
 });
 
-test('four sub-pages render as tabs; only the selected panel is visible and arrows move between tabs', async () => {
+test('story default and four audit sub-pages render as tabs; only the selected panel is visible and arrows move between tabs', async () => {
   const fixture = props();
   const ui = uiHarness(code);
   ui.render('ConversationTrace', fixture);
   await nextTurn();
   let tree = ui.render('ConversationTrace', fixture);
   const tabs = nodes(tree, (node) => node.props.role === 'tab');
-  assert.deepEqual(tabs.map(text), ['概览', '上下文', '过程', '结果']);
+  assert.deepEqual(tabs.map(text), ['故事', '概览', '上下文', '过程', '结果']);
   assert.deepEqual(
     tabs.map((node) => node.props['aria-selected']),
-    [true, false, false, false],
+    [true, false, false, false, false],
   );
   const panels = () => nodes(tree, (node) => node.props.role === 'tabpanel');
   assert.deepEqual(
     panels().map((node) => node.props.hidden),
-    [false, true, true, true],
+    [false, true, true, true, true],
   );
   assert.ok(
     findNode(tree, (node) => node.type?.name === 'TrajectoryPanel'),
@@ -254,7 +260,7 @@ test('four sub-pages render as tabs; only the selected panel is visible and arro
   assert.equal(tab(tree, '结果').props['aria-selected'], true);
   assert.deepEqual(
     panels().map((node) => node.props.hidden),
-    [true, true, true, false],
+    [true, true, true, true, false],
   );
   assert.match(text(findNode(tree, (node) => node.props.className === 'conversation-trace-result')), /Finished output/);
   ui.unmount();

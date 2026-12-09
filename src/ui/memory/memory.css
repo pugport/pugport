@@ -1,0 +1,338 @@
+/* Curated 2-Tier Memory & Inline Undo Toast (Wave 2A Slice 4)
+ * Uses calm 3-surface hierarchy and one-cue container styling across light and dark themes.
+ */
+
+.memory-write-toast {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  margin: 6px 0;
+  padding: 6px 10px;
+  border-radius: var(--radius-md, 10px);
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.memory-write-toast.is-undone {
+  color: var(--muted);
+}
+
+.memory-write-toast-icon {
+  flex: none;
+  color: var(--accent);
+}
+
+.memory-write-toast.is-undone .memory-write-toast-icon {
+  color: var(--muted);
+}
+
+.memory-write-toast-copy {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.memory-write-toast-prefix {
+  font-weight: 500;
+}
+
+.memory-write-toast.is-undone .memory-write-toast-summary {
+  text-decoration: line-through;
+}
+
+.memory-write-toast-tag {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: var(--surface-1);
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.memory-write-toast-tag.is-tainted {
+  background: var(--warning-soft, rgba(194, 120, 3, 0.12));
+  color: var(--warning, #9a6700);
+}
+
+.memory-write-toast-undo {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: var(--accent-soft);
+  color: var(--accent-text, var(--accent));
+  font: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.memory-write-toast-undo:hover:not(:disabled) {
+  filter: brightness(0.96);
+}
+
+.memory-write-toast-undo:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.memory-write-toast-undo:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.memory-write-toast-error {
+  color: var(--danger);
+  font-size: 11px;
+}
+
+.curated-memory-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.curated-memory-incognito {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: var(--radius-md, 10px);
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.curated-memory-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 16px;
+  border-radius: var(--radius-md, 10px);
+  background: var(--surface-2);
+}
+
+.curated-memory-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.curated-memory-card-head h4 {
+  margin: 0 0 2px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.curated-memory-card-head p {
+  margin: 0;
+}
+
+.curated-memory-meter {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+  flex: none;
+  min-width: 84px;
+}
+
+.curated-memory-meter-text {
+  font-size: 11px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.curated-memory-meter-bar {
+  width: 84px;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--border);
+  overflow: hidden;
+}
+
+.curated-memory-meter-bar > span {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent);
+}
+
+.curated-memory-meter[data-tone='warning'] .curated-memory-meter-bar > span {
+  background: var(--warning, #c27803);
+}
+
+.curated-memory-meter[data-tone='full'] .curated-memory-meter-bar > span {
+  background: var(--danger);
+}
+
+.curated-memory-textarea {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface-1);
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.55;
+  resize: vertical;
+}
+
+.curated-memory-textarea:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+
+.curated-memory-warning {
+  margin: 0;
+  color: var(--danger);
+  font-size: 12px;
+}
+
+.curated-memory-list,
+.curated-memory-rollback-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.curated-memory-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 6px;
+  background: var(--surface-1);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.curated-memory-id {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--surface-2);
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 11px;
+}
+
+.curated-memory-text {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.curated-memory-delete {
+  flex: none;
+  color: var(--muted);
+}
+
+.curated-memory-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.curated-memory-rollback-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: var(--surface-1);
+  font-size: 12px;
+}
+
+.curated-memory-rollback-row.is-undone {
+  opacity: 0.65;
+}
+
+.curated-memory-rollback-main {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+}
+
+.curated-memory-badge,
+.curated-memory-action,
+.curated-memory-undone-badge {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.curated-memory-rollback-summary {
+  overflow-wrap: anywhere;
+}
+
+.curated-memory-rollback-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.memory-recall-card {
+  margin: 6px 0;
+  padding: 8px 10px;
+  border-radius: var(--radius-md, 10px);
+  background: var(--surface-2);
+  font-size: 12px;
+}
+
+.memory-recall-card > summary {
+  cursor: pointer;
+  font-weight: 500;
+}
+
+.memory-recall-hits {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.memory-recall-hit {
+  padding: 7px 9px;
+  border-radius: 6px;
+  background: var(--surface-1);
+}
+
+.memory-recall-hit-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 4px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.memory-recall-hit-excerpt {
+  margin: 0;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
