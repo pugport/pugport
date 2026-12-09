@@ -218,6 +218,32 @@ test('a reviewer that has to wait for its executor first still has its verdict a
   assert.equal(flows.find((w) => w.delegation?.review)?.status, 'completed');
 });
 
+test('a reviewer cancelled while it waits for its executor ends the review instead of leaving it open', async (t) => {
+  const f = fixture(t, [verdict('pass')]);
+  // The reviewer's card stays busy, so the reviewer waits in the queue.
+  const original = f.controller.start.bind(f.controller);
+  t.mock.method(f.controller, 'start', (...args: Parameters<typeof f.controller.start>) =>
+    f.workspace.store.get<Workflow>('workflow', args[0].workflowId ?? '')?.delegation?.review
+      ? Promise.reject(new RouteUnavailableError('capacity', ['The card is busy.']))
+      : original(...args),
+  );
+  const project = await f.workspace.createProject(f.directory);
+  const conversation = f.workspace.createConversation(project.id);
+  await f.workspace.send(conversation.id, input);
+  let reviewer: Workflow | undefined;
+  for (let i = 0; i < 600 && reviewer?.status !== 'waiting-resource'; i++) {
+    await f.workspace.tickQueue();
+    reviewer = f.workspace.store.workflows(conversation.id).find((w) => w.delegation?.review);
+    await new Promise((resolveWait) => setTimeout(resolveWait, 10));
+  }
+  assert.equal(reviewer?.status, 'waiting-resource');
+  assert.equal(tasks(f.workspace.store.workflows(conversation.id))[0]!.review?.status, 'reviewing');
+  f.workspace.cancel(reviewer!.id);
+  const flows = await settle(f.workspace, conversation.id);
+  assert.equal(tasks(flows)[0]!.review?.status, 'stopped');
+  assert.equal(flows.find((w) => w.delegation?.review)?.status, 'cancelled');
+});
+
 test('a completion claim without file evidence stays unconfirmed and cannot pass review', async (t) => {
   for (const aggregate of [false, true])
     await t.test(aggregate ? 'workflow evidence' : 'step evidence', async (t) => {
