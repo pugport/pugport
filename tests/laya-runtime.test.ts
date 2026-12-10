@@ -375,7 +375,7 @@ if (config.mode === 'tree') {
   require('node:child_process').spawn(process.execPath, ['-e', ${JSON.stringify(descendantSource)}, '${exitWatcher}', path.join(checkpoint, 'descendant')], {stdio:'ignore',windowsHide:true});
 }
 function send(value) { process.stdout.write(JSON.stringify(value) + '\\n'); }
-const ready = { type: 'ready', modelVersion: ${JSON.stringify(VERSION)}, modelSha256: ${JSON.stringify(SHA)}, device: 'cuda:0' };
+const ready = { type: 'ready', modelVersion: config.modelVersion || ${JSON.stringify(VERSION)}, modelSha256: config.modelSha256 || ${JSON.stringify(SHA)}, device: config.device || 'cuda:0' };
 if (config.mode === 'unsupported') send({type:'unsupported'});
 else if (config.mode === 'identity') send({...ready, modelSha256:'wrong'});
 else if (config.mode === 'cpu') send({...ready, device:'cpu'});
@@ -398,6 +398,13 @@ process.stdin.on('data', chunk => {
       type: 'choice', choice: allowed[0], probabilities: Object.fromEntries(allowed.map((value, index) => [value, index === 0 ? 1 : 0])),
       confidence: 1, answer_confidence: 1, action: {act_probability: 0.25}
     }]));
+    if (config.optionalHeads) {
+      answers.orchestration = { type: 'choice', choice: 'swarm', probabilities: { direct: 0.05, single_agent: 0.15, swarm: 0.8 } };
+      answers.schedule_intent = { type: 'choice', choice: 'recurring', probabilities: { none: 0.05, once: 0.1, recurring: 0.85 } };
+    }
+    if (config.mode === 'bad-optional') {
+      answers.orchestration = { type: 'choice', choice: 'invented', probabilities: { direct: 1, single_agent: 0, swarm: 0 } };
+    }
     const raw = {model:'laya-rl-agent', answers, usage:{synthetic:true, pid:process.pid}, marker:config.marker || 'original'};
     if (config.mode === 'echo') raw.state = request.state;
     if (config.mode === 'choice') answers.task_type.choice = 'invented';
@@ -920,6 +927,35 @@ test('packaged worker takes precedence over the development script', async (t) =
   f.runtime.update();
   await until(() => f.runtime.status().state === 'ready');
   assert.equal((await f.runtime.predict(state)).raw?.marker, 'packaged');
+});
+
+test('local ONNX/MPS worker devices, verified v6 identity, and optional v6 heads are accepted while invalid optional heads fail closed', async (t) => {
+  const V6_SHA = 'a8d2094d9ea54f1a124c65f741826782d2eb97570a0c69d71c84476e709204d0';
+  for (const device of ['onnx:coreml', 'onnx:cpu', 'onnx:dml', 'onnx:cuda', 'mps']) {
+    const f = await fixture(t, {
+      device,
+      modelVersion: 'pugport-laya-v6',
+      modelSha256: V6_SHA,
+      optionalHeads: true,
+    });
+    await until(() => f.runtime.status().state === 'ready');
+    assert.equal(f.runtime.status().device, device);
+    assert.equal(f.runtime.status().modelVersion, 'pugport-laya-v6');
+    const result = await f.runtime.predict(state);
+    assert.equal(result.status, 'ok');
+    assert.equal(result.reason, device.startsWith('onnx:') ? 'local_onnx' : 'local_mps');
+    assert.equal(result.device, device);
+    assert.equal(result.modelVersion, 'pugport-laya-v6');
+    assert.equal(result.modelSha256, V6_SHA);
+    assert.equal(result.choices?.orchestration, 'swarm');
+    assert.equal(result.choices?.schedule_intent, 'recurring');
+  }
+
+  const bad = await fixture(t, { device: 'onnx:coreml', mode: 'bad-optional' });
+  await until(() => bad.runtime.status().state === 'ready');
+  const failed = await bad.runtime.predict(state);
+  assert.equal(failed.status, 'fallback');
+  assert.equal(failed.reason, 'invalid_prediction');
 });
 
 test(

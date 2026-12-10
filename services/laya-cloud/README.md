@@ -1,8 +1,8 @@
 # Task Router cloud inference service
 
-This service runs the `pugport-laya-v4` checkpoint in one process on an Apple Silicon Mac. It loads the model once at startup and listens only on `127.0.0.1:8787`. Cloudflare Tunnel supplies the public HTTPS endpoint. The service does not collect training samples, use Supabase, or change the PugPort client.
+This service runs a verified Task Router checkpoint (`pugport-laya-v4` or `pugport-laya-v6`, auto-detected from verified digest or overridden with `LAYA_MODEL_VERSION`) in one process on an Apple Silicon Mac. It loads the model once at startup and listens only on `127.0.0.1:8787`. Cloudflare Tunnel supplies the public HTTPS endpoint. The service does not collect training samples, use Supabase, or change the PugPort client.
 
-The backend matches `scripts/laya-mac-bench.py`: `laya.load(..., backend="eager", fast=False, compile=False)`, FP32 model weights, disabled AMP, and `torch.float32`. `LAYA_DEVICE` defaults to `mps`; `cpu` is also supported. There is no automatic device fallback. The checkpoint must be a complete local directory; offline model loading is enforced by the shared worker configuration.
+The backend matches `scripts/laya-mac-bench.py`: `laya.load(..., backend="eager", fast=False, compile=False)`, FP32 model weights, disabled AMP, and `torch.float32`. `LAYA_DEVICE` defaults to `mps` (38.8 ms p50 / 40.2 ms p95 short 10-head on Apple M5 Ultra); `cpu` and ONNX Runtime (`onnx`, `onnx:cpu`, `onnx:coreml`, `onnx:dml`, `onnx:cuda` for manifest-verified ONNX bundles; `onnx` defaults to `CPUExecutionProvider` on macOS) are also supported. There is no automatic device fallback between PyTorch devices. The checkpoint must be a complete local directory; offline model loading is enforced by the shared worker configuration.
 
 ## Install on an Apple Silicon Mac
 
@@ -48,9 +48,9 @@ The EU/EEA countries plus Switzerland and the United Kingdom map to `region: "eu
 
 ## Queue, rate limit, and privacy
 
-There is one active inference and room for eight waiting requests. Packing and prediction share the same model lock. A full queue returns 503 with `Retry-After`. Client disconnects remove waiting work immediately. A disconnected or canceled active request retains its model slot until the underlying inference ends; the next prediction cannot overlap it. Shutdown also waits for an active inference to finish. A hung model call therefore requires process recovery.
+There is one active inference and room for eight waiting requests. Request state packing runs outside the model lock so CPU tokenization does not block active inference. A full queue returns 503 with `Retry-After`. Client disconnects remove waiting work immediately. A disconnected or canceled active request retains its model slot until the underlying inference ends; the next prediction cannot overlap it. Shutdown also waits for an active inference to finish. A hung model call therefore requires process recovery.
 
-Judge requests are limited to 120 per rolling minute per `CF-Connecting-IP`; missing or invalid values share the peer IP bucket. The limiter retains at most 4,096 clients and expires inactive buckets after one minute. At capacity it returns 503 without evicting live limits; an exhausted client returns 429. Both include `Retry-After`. Counters reset on process restart.
+Judge requests are limited to 30 per rolling minute per `CF-Connecting-IP`; missing or invalid values share the peer IP bucket. The limiter retains at most 4,096 clients and expires inactive buckets after one minute. At capacity it returns 503 without evicting live limits; an exhausted client returns 429. Both include `Retry-After`. Counters reset on process restart.
 
 Cloudflare headers are trusted only because this listener is loopback-only behind the local Tunnel connector. Do not expose it directly or proxy untrusted client-supplied Cloudflare headers. Other local processes can reach the listener and supply those headers; this service does not provide local-process authentication. Tunnel setup and target-host acceptance are separate deployment work.
 

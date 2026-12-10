@@ -578,6 +578,23 @@ runpy.run_path("services/laya-cloud/app.py", run_name="__main__")
             for args in room.call_args_list:
                 self.assertEqual(args.args[2:], (1024, 192))
 
+    def test_predict_packs_state_outside_inference_lock(self):
+        lock_held_during_pack = []
+
+        class InspectingTokenizer(CharacterTokenizer):
+            def __call__(self, text, *, add_special_tokens, truncation):
+                lock_held_during_pack.append(runtime._lock.locked())
+                return super().__call__(text, add_special_tokens=add_special_tokens, truncation=truncation)
+
+        agent = FakeAgent()
+        agent.tok = InspectingTokenizer()
+        runtime = cloud.Runtime(agent, {"task_type": {"type": "choice"}}, 874, "a" * 64, device="mps")
+        raw, tokens = runtime.predict(state("Check lock discipline"))
+        self.assertGreater(tokens, 0)
+        self.assertTrue(lock_held_during_pack)
+        self.assertFalse(any(lock_held_during_pack))
+        self.assertIn("input_compacted", raw["usage"])
+
     def test_launcher_keeps_loopback_one_worker_and_content_logs_disabled(self):
         uvicorn = SimpleNamespace(run=Mock())
         previous = logging.root.manager.disable
