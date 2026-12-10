@@ -3,6 +3,10 @@ import { traceToolStep, type ToolStepOptions } from '../shared/tool-steps.ts';
 import { existsSync } from 'node:fs';
 import { readFile, stat } from 'node:fs/promises';
 import { createRequire } from 'node:module';
+import { homedir, tmpdir } from 'node:os';
+import { insideRoots } from './local-files.ts';
+import { canonicalDestination, containsCanonicalPath, protectedPaths } from './platform/path-scope.mjs';
+import { secretsDirectory } from './platform/dirs.ts';
 import { extname, isAbsolute, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { runtimeDirectories } from '../../scripts/runtime-paths.mjs';
@@ -182,12 +186,55 @@ export function markitdown(root: string): string | undefined {
 let conversions = 0;
 export const markitdownInUse = () => conversions > 0;
 
+/**
+ * Check whether a `read_document` target touches a protected credential/config path.
+ * Performs lexical containment against canonicalized server-side protected roots first, then delegates
+ * symlink containment to `insideRoots` (blocking symlink escapes out of project/home/tmp and protected targets).
+ */
+export async function isProtectedDocumentPath(
+  targetPath: string,
+  projectPath: string,
+  extraProtected: string[] = [secretsDirectory()],
+): Promise<boolean> {
+  const full = resolve(projectPath, targetPath);
+  const rawProtected = protectedPaths('read', extraProtected);
+  const canonicalProtected = await Promise.all(
+    rawProtected.map((root) => canonicalDestination(root).catch(() => resolve(root))),
+  );
+  const allProtected = [...new Set([...rawProtected.map((root) => resolve(root)), ...canonicalProtected])];
+  if (allProtected.some((root) => containsCanonicalPath(root, full, true))) return true;
+  const matchesAnyLexical = async (roots: string[]): Promise<boolean> => {
+    for (const given of roots) {
+      const base = resolve(given);
+      const canonical = await canonicalDestination(base).catch(() => base);
+      if (containsCanonicalPath(base, full, true) || containsCanonicalPath(canonical, full, true)) return true;
+    }
+    return false;
+  };
+  if (projectPath && (await matchesAnyLexical([projectPath]))) {
+    const inProject = await insideRoots(full, [projectPath], { orRoot: true });
+    if (inProject === undefined) return true;
+    if (inProject !== 'missing' && allProtected.some((root) => containsCanonicalPath(root, inProject, true)))
+      return true;
+    return false;
+  }
+  const safeRoots = [homedir(), tmpdir(), ...extraProtected].filter(Boolean);
+  if (await matchesAnyLexical(safeRoots)) {
+    const inSafeRoot = await insideRoots(full, safeRoots, { orRoot: true });
+    if (inSafeRoot === undefined) return true;
+    if (inSafeRoot !== 'missing' && allProtected.some((root) => containsCanonicalPath(root, inSafeRoot, true)))
+      return true;
+  }
+  return false;
+}
+
 /** Office documents and PDFs become Markdown through MarkItDown; text files are read as they are. */
 export async function readDocument(
   args: Record<string, unknown>,
   projectPath: string,
   appRoot: string,
   options: ToolStepOptions = {},
+  extraProtected: string[] = [secretsDirectory()],
 ): Promise<string> {
   const { path, info } = await traceToolStep(
     options,
@@ -196,7 +243,9 @@ export async function readDocument(
     async () => {
       const value = typeof args.path === 'string' ? args.path.trim() : '';
       if (!value) throw new Error('请用 path 给出文件路径。');
-      const path = isAbsolute(value) ? value : resolve(projectPath, value);
+      const path = resolve(projectPath, value);
+      if (await isProtectedDocumentPath(path, projectPath, extraProtected))
+        throw new Error('受保护的凭据或配置路径不能读取。');
       const info = await stat(path).catch(() => undefined);
       if (!info?.isFile()) throw new Error(`文件不存在：${path}`);
       if (info.size > 200 * 1024 * 1024) throw new Error('文件超过 200 MB，未读取。');

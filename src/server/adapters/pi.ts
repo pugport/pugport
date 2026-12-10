@@ -6,7 +6,7 @@ import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import type { Adapter, ExecuteContext, ModelInfo, RuntimeSnapshot, RuntimeTarget } from '../../shared/types.js';
 import { StartupTail, spawnTarget, terminateProcess, redactError, runtimeError } from './process.js';
 import { auditNativeProcess, auditNativeProtocolMetadata, auditPermissionConfig } from './execution-audit.ts';
-import { apiEnvironment, readApiKey } from '../api-providers.js';
+import { apiEnvironment, readApiKey, secretsDirectory } from '../api-providers.js';
 import { probeFreeSource, syncFreeSourceConfig, retryAfterSeconds } from '../free-sources.ts';
 export { retryAfterSeconds } from '../free-sources.ts';
 import { apiPreset, validateApiConnection } from '../../shared/api-providers.js';
@@ -19,7 +19,9 @@ import { currentHost, type Host } from '../platform/host.ts';
 import { freeSourceLocal, localModelCard, targetMayLog } from '../platform/local-models.ts';
 import { managedNodeRuntime } from '../platform/node-runtime.ts';
 import { executorImage } from '../attachment-image.ts';
-import { attachmentDirectory } from '../attachments.ts';
+import { authorizedAttachmentPaths } from '../attachments.ts';
+import { protectedPaths } from '../platform/path-scope.mjs';
+import { appDirs } from '../platform/dirs.ts';
 import {
   estimateImageCostUsd,
   ImageApiError,
@@ -655,7 +657,8 @@ export function createPiAdapter(overrides: Partial<Dependencies> = {}): Adapter 
           ctx.input.permissionMode !== 'read-only')
       )
         throw new Error('privacy-text-only');
-      const toolless = ctx.input.untrustedContent === true || ctx.input.textOnly === true;
+      const toolless =
+        ctx.input.untrustedContent === true || ctx.input.textOnly === true || ctx.input.explicitNoTools === true;
       const writable = ctx.input.permissionMode === 'workspace-write' && !toolless;
       const showsReasoning = localModelCard(ctx.target, deps.host);
       const approvalMode = ctx.approvalMode === 'auto' ? 'auto' : 'ask';
@@ -693,6 +696,7 @@ export function createPiAdapter(overrides: Partial<Dependencies> = {}): Adapter 
       ];
       if (extension) args.push('--extension', extension);
       if (ctx.nativeSessionId) args.push('--session', await checkedSession(ctx.target, ctx.nativeSessionId, deps));
+      const webRestricted = Boolean(ctx.input.webDriven || ctx.input.webContext || ctx.input.searchAlreadyPerformed);
       const child = await deps.spawn(ctx.target, args, {
         sandbox: ctx.sandbox,
         onSandboxFailure: ctx.onSandboxFailure,
@@ -709,10 +713,22 @@ export function createPiAdapter(overrides: Partial<Dependencies> = {}): Adapter 
           // The user's own home folders for commands; never credentials.
           COMBORUNNER_PI_USER_HOME: trustedCommands ? JSON.stringify(userHome()) : '',
           COMBORUNNER_PI_CODEMODE: toolless || hybridCloud ? '' : 'on',
-          // A local model card reads only the project and PugPort's attachments, its read-only file tools included.
-          COMBORUNNER_PI_READ_ROOTS: showsReasoning
-            ? JSON.stringify(ctx.dataDir ? [attachmentDirectory(ctx.dataDir)] : [])
-            : '',
+          // A local model card reads only the project and this turn's authorized attachments.
+          COMBORUNNER_PI_READ_ROOTS: showsReasoning ? JSON.stringify([]) : '',
+          COMBORUNNER_PI_ATTACHMENT_FILES: JSON.stringify(authorizedAttachmentPaths(ctx.input.attachments)),
+          // Pass host-computed protected read/write lists (including COMBORUNNER_SECRETS_DIR and managed accounts) so
+          // API-card HOME/USERPROFILE isolation still protects the owner's real credentials.
+          COMBORUNNER_PI_PROTECTED_READ_ROOTS: JSON.stringify(
+            protectedPaths('read', [secretsDirectory(), ...(ctx.dataDir ? [join(ctx.dataDir, 'accounts')] : [])]),
+          ),
+          COMBORUNNER_PI_PROTECTED_WRITE_ROOTS: JSON.stringify(
+            protectedPaths('write', [secretsDirectory(), ...(ctx.dataDir ? [join(ctx.dataDir, 'accounts')] : [])]),
+          ),
+          COMBORUNNER_PI_PROTECTED_ROOTS: JSON.stringify([
+            secretsDirectory(),
+            ...(ctx.dataDir ? [join(ctx.dataDir, 'accounts')] : []),
+          ]),
+          COMBORUNNER_PI_WEB_DRIVEN: webRestricted ? '1' : '0',
           // Clear ambient bridge data; only this live run's temporary token may be used.
           COMBORUNNER_AGENT_BRIDGE_URL: bridge?.url ?? '',
           COMBORUNNER_AGENT_BRIDGE_TOKEN: bridge?.token ?? '',
@@ -842,6 +858,30 @@ export function createPiAdapter(overrides: Partial<Dependencies> = {}): Adapter 
             deniedCommands.add(notification.slice('pugport-command-untrusted:'.length));
             return;
           }
+          if (method === 'notify' && notification.startsWith('pugport-outside-denied:')) {
+            emit('status', 'Pi 自动模式拒绝了工作区之外的文件操作。', {
+              source: 'Pi host permission boundary',
+              kind: 'native-denied',
+              provider: 'pi',
+              decision: 'deny',
+              approvalMode,
+              reason: '工作区之外的文件操作',
+              ...(webRestricted ? { blockedByPolicy: 'web-driven' } : {}),
+            });
+            return;
+          }
+          if (method === 'notify' && notification.startsWith('pugport-secret-denied:')) {
+            emit('status', 'Pi 拒绝访问受保护的凭据或配置目录。', {
+              source: 'Pi host permission boundary',
+              kind: 'native-denied',
+              provider: 'pi',
+              decision: 'deny',
+              approvalMode,
+              reason: '受保护的凭据或配置路径',
+              blockedByPolicy: 'secret',
+            });
+            return;
+          }
           if (
             method === 'notify' &&
             budget &&
@@ -866,6 +906,14 @@ export function createPiAdapter(overrides: Partial<Dependencies> = {}): Adapter 
             ) {
               emit('status', 'Pi 拒绝了超出当前权限配置的确认请求。', {
                 source: 'Pi host permission boundary',
+                ...(approvalMode === 'auto'
+                  ? {
+                      kind: 'native-denied',
+                      provider: 'pi',
+                      reason: safeToolEventText(string(packet.title) || '额外权限确认请求', 300),
+                      ...(webRestricted ? { blockedByPolicy: 'web-driven' } : {}),
+                    }
+                  : {}),
                 decision: 'deny',
                 approvalMode,
                 nativeMethod: 'extension_ui_request/confirm',
@@ -1009,6 +1057,16 @@ export function createPiAdapter(overrides: Partial<Dependencies> = {}): Adapter 
           commandNotice = true;
           commandHandoff = ctx.commandDenied?.() === true;
           if (commandHandoff) cancel();
+          else
+            emit('status', 'Pi 自动模式未执行 shell 命令。', {
+              source: 'Pi host permission boundary',
+              kind: 'native-denied',
+              provider: 'pi',
+              decision: 'deny',
+              approvalMode,
+              reason: webRestricted ? '本轮上下文含网页搜索结果，Pi 自动模式不执行命令' : 'Pi 自动模式不执行命令',
+              ...(webRestricted ? { blockedByPolicy: 'web-driven' } : {}),
+            });
         }
         if (packet.type === 'auto_retry_start') emit('status', 'Pi 正在重试模型请求。');
         if (packet.type === 'auto_retry_end' && packet.success === false && !failure?.message.startsWith('api-budget-'))
@@ -1119,10 +1177,10 @@ export function createPiAdapter(overrides: Partial<Dependencies> = {}): Adapter 
               ? 'Pi command tools are disabled for this run, including nested Code Mode calls. File tools retain the selected permission scope.'
               : writable
                 ? trustedCommands
-                  ? 'Pi 在可信项目里自动执行文件工具和命令；命令看不到 API 密钥和 PugPort 内部变量，工作区外的文件工具仍会拒绝，本轮不提供 PugPort 网页搜索。'
+                  ? 'Pi 在可信项目里自动执行文件工具和命令；命令看不到 API 密钥和 PugPort 内部变量但无操作系统沙箱，文件工具仍拒绝受保护的凭据和配置目录，本轮不提供 PugPort 网页搜索。'
                   : approvalMode === 'auto'
-                    ? 'Pi 自动执行工作区内文件工具，不弹出逐条确认。工作区外路径、shell 和未知工具会自动拒绝；Pi 没有操作系统沙箱，需要 shell 的任务请使用 Codex 原生执行器。'
-                    : 'Pi RPC started with per-tool host approval. Every file or shell operation requires an individual decision; Pi has no OS sandbox.'
+                    ? 'Pi 自动执行工作区内写入和常规读取，不弹出逐条确认。工作区外写入、受保护路径、shell 和未知工具会自动拒绝；Pi 没有操作系统沙箱，需要 shell 的任务请信任此项目或使用原生执行器。'
+                    : 'Pi RPC started with per-tool host approval. Workspace reads run automatically; writes, shell commands, and outside paths require approval; Pi has no OS sandbox.'
                 : 'Pi RPC started with read, grep, find and ls tools. Write and shell tools are disabled.',
         );
         const content = await piPromptImages(ctx);

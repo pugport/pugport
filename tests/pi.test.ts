@@ -1503,7 +1503,9 @@ test('Pi auto mode passes host policy, retains tool events and never forwards un
   );
   assert.ok(!JSON.stringify(events).includes('SECRET_TOOL_INPUT'));
   assert.ok(
-    events.some((event) => event.type === 'status' && event.text?.includes('需要 shell 的任务请使用 Codex 原生执行器')),
+    events.some(
+      (event) => event.type === 'status' && event.text?.includes('需要 shell 的任务请信任此项目或使用原生执行器'),
+    ),
   );
 });
 
@@ -1830,8 +1832,9 @@ test('a local vision model is asked again before pictures go: one it now serves 
     };
     const vision = await run(true);
     assert.deepEqual([vision.outcome, vision.probes], ['sent', [target.id]]);
-    // A local card's read-only file tools read only the project and PugPort's attachments.
-    assert.deepEqual(JSON.parse(vision.env.COMBORUNNER_PI_READ_ROOTS!), [join(directory, 'data', 'attachments')]);
+    // A local card's read-only file tools read only the project and this turn's exact authorized attachments.
+    assert.deepEqual(JSON.parse(vision.env.COMBORUNNER_PI_READ_ROOTS!), []);
+    assert.deepEqual(JSON.parse(vision.env.COMBORUNNER_PI_ATTACHMENT_FILES!), [path]);
     assert.equal((vision.prompt?.images as unknown[]).length, 1);
     const fellBack = await run(false);
     assert.equal(fellBack.outcome, 'runtime-image-input-unavailable');

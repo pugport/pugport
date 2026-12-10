@@ -38,7 +38,7 @@ export async function desktopPermissionChange(
     if (!project || project.removedAt || project.scope === 'chat') throw new Error('项目不存在。');
     if (change.trusted && !canTrustPath(project.path, controller.dataDir))
       throw new Error('不能信任磁盘根目录、用户主目录或 PugPort 数据目录。');
-    description = `${project.name}\n${project.path}\n${change.trusted ? '信任此项目：Codex 可写任务将不使用沙箱。' : '取消信任：Codex 可写任务将使用沙箱。'}`;
+    description = `${project.name}\n${project.path}\n${change.trusted ? '信任此项目：可写自动任务可不经询问运行命令和修改文件（命令行及 Grok 原生文件工具无沙箱）；Claude、Pi 与 Cursor 文件工具仍拦截受保护凭据路径，网页结果与只读任务仍受限制。' : '取消信任：可写任务将恢复沙箱或自动审批限制。'}`;
     if (apply) {
       if (description !== expected) throw new Error('项目已变化，请重新确认。');
       workspace.updateProject(change.id, { trusted: change.trusted });

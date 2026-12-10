@@ -90,6 +90,7 @@ import {
   isExternalPermissionOrigin,
   permissionLine,
   runNetworkAllowed,
+  summarizeNativeDenied,
   trustedCommandTurn,
 } from '../shared/permission-reason.ts';
 import { branchPublishAvailable } from './branch-publish.ts';
@@ -3426,6 +3427,17 @@ ${report.text}`,
           content: message.content,
           createdAt: message.createdAt,
           ...(isThirdPartyExchange(message) ? { untrustedContent: true } : {}),
+          ...(message.webSearch
+            ? {
+                webSearch: {
+                  ...structuredClone(message.webSearch),
+                  replyId: message.webSearch.replyId ? messageIds.get(message.webSearch.replyId) : undefined,
+                  requestId: undefined,
+                  answer: undefined,
+                  status: message.webSearch.status === 'running' ? ('failed' as const) : message.webSearch.status,
+                },
+              }
+            : {}),
           ...(message.role === 'user' && message.externalRequest
             ? {
                 externalRequest: {
@@ -3490,7 +3502,10 @@ ${report.text}`,
       content: resumedInput?.content ?? message.content,
       mode: workflow?.originalIntent?.mode ?? previous?.mode ?? 'auto',
       permissionMode: previous?.permissionMode ?? 'read-only',
-      toolApprovalMode: previous?.toolApprovalMode,
+      // A writable resend follows Settings again instead of a one-shot rerun-ask override; elsewhere the
+      // earlier approval mode carries over (keeping 'ask' never widens what a turn may do).
+      toolApprovalMode: previous?.permissionMode === 'workspace-write' ? undefined : previous?.toolApprovalMode,
+      ...(previous?.explicitWrite !== undefined ? { explicitWrite: previous.explicitWrite } : {}),
       executionPolicy: previous?.executionPolicy ?? 'cli-first',
       freeChain: local ? undefined : previous?.freeChain,
       automaticExecutors: structuredClone(previous?.automaticExecutors),
@@ -7847,10 +7862,19 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
     if (!old) throw new Error('工作流不存在。');
     if (stillRunning(old) || isUnstartedQueueItem(old) || old.status === 'waiting-confirmation')
       throw new Error('请先等待当前工作流结束，或取消排队任务。');
+    if (old.input.untrustedContent || old.input.untrustedQuotesOnly || old.input.permissionOrigin?.source === 'privacy')
+      throw new Error('这条任务的安全边界不允许改为逐次确认。');
     const latestId = old.runIds.at(-1);
     const latest = latestId ? this.controller.runWithAudit(latestId) : undefined;
-    if (!latest?.events.some((event) => event.data?.kind === 'native-denied'))
-      throw new Error('这条任务的最近一次运行没有被自动模式拒绝的额外权限。');
+    const denied = latest?.nativeDenied ?? summarizeNativeDenied(latest?.events, latest?.webDriven);
+    if (!denied) throw new Error('这条任务的最近一次运行没有被自动模式拒绝的额外权限。');
+    if (denied.blockedByPolicy === 'secret') throw new Error('受保护的凭据或配置路径不能通过逐次确认放行。');
+    const deniedProvider =
+      denied.provider ??
+      latest?.account?.provider ??
+      this.controller.targets.find((target) => target.id === latest?.route.runtimeId)?.provider;
+    if (deniedProvider === 'grok')
+      throw new Error('Grok 当前无界面协议不支持逐次确认；请信任此项目或切换执行器后重试。');
     const originalRequest =
       this.store.get<ConversationMessage>('message', old.userMessageId)?.content || taskRequest(old).originalRequest;
     const result = await this.continue(
@@ -8038,10 +8062,14 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
     if (content?.trim()) request.supplements.push(content.trim());
     if (reauthorized)
       request.supplements.push('本次用户明确重新授予可写权限；仅继续剩余工作，其他范围限制和撤销的具体操作仍然有效。');
+    // Drop a one-shot rerun-ask override on fresh user continuations so normal follow-ups follow Settings;
+    // automatic continuations (such as review corrections) keep the active approval mode intact.
+    const { toolApprovalMode: _previousApprovalMode, ...strippedInput } = old.input;
+    const previousInput = options.automatic ? old.input : strippedInput;
     const created = await this.send(
       old.conversationId,
       {
-        ...old.input,
+        ...previousInput,
         // Restore the user's mode, not a resolved auto reply's internal chat mode.
         // The current explicit grant does not require the chip to have just been toggled.
         mode: old.originalIntent?.mode ?? old.input.mode,
@@ -8260,9 +8288,9 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
   private toolless(workflow: Workflow): boolean {
     return this.store.untrustedWorkflow(workflow);
   }
-  /** A write turn acting on PugPort search results, here or in a task that delegated it, keeps the CLI's sandbox. */
-  private webDriven(workflow: Workflow): boolean {
-    if (workflow.input.permissionMode !== 'workspace-write') return false;
+  /** True whenever this turn's prompt context carries PugPort web-search results (writable or read-only). */
+  private hasWebContext(workflow: Workflow): boolean {
+    if (workflow.input.searchAlreadyPerformed) return true;
     if (workflow.input.routeDecision?.web && webSearchAllowed(workflow.input.intentText ?? workflow.input.content))
       return true;
     if (
@@ -8287,6 +8315,11 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
       current = current.delegation ? this.store.get<Workflow>('workflow', current.delegation.parentId) : undefined;
     }
     return false;
+  }
+  /** A write turn acting on PugPort search results, here or in a task that delegated it, keeps the CLI's sandbox. */
+  private webDriven(workflow: Workflow): boolean {
+    if (workflow.input.permissionMode !== 'workspace-write') return false;
+    return this.hasWebContext(workflow);
   }
   /** Diagnostics newer than the start of this chat's previous turn, so errors during that turn arrive too. */
   private modDebugContext(workflow: Workflow): string {
@@ -10250,6 +10283,7 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
       permissionOrigin: workflow.input.permissionOrigin,
       ...(toolless ? { untrustedContent: true } : {}),
       ...(this.webDriven(workflow) ? { webDriven: true } : {}),
+      ...(this.hasWebContext(workflow) ? { webContext: true } : {}),
       ...(workflow.input.backgroundTrigger ? { backgroundTrigger: workflow.input.backgroundTrigger } : {}),
       allowUnknownQuota: workflow.input.allowUnknownQuota,
       executionPolicy: policy,

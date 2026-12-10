@@ -62,8 +62,9 @@ import { listAgentPresets, type AgentPreset } from '../shared/agent-presets.ts';
 import { isThirdPartyExchange } from '../shared/external-agents.ts';
 import { moveToRecycleBin, recyclablePaths } from './recycle-bin.ts';
 import { currentHost, type Host } from './platform/host.ts';
+import { secretsDirectory } from './platform/dirs.ts';
 import { trashName } from './platform/trash.ts';
-import { findFiles, readDocument, searchText } from './local-tools.ts';
+import { findFiles, isProtectedDocumentPath, readDocument, searchText } from './local-tools.ts';
 import { insideRoots, outsideFolders } from './local-files.ts';
 import { webSearchTools } from './web-search-bridge.ts';
 import { localWebSearchToolNames, localWebSearchTools } from './local-web-search-bridge.ts';
@@ -399,7 +400,7 @@ const askUserTool = {
   name: 'ask_user',
   annotations: { readOnlyHint: false },
   description:
-    '需要用户做决定时，在最终答复前调用：问题和一到两个选项会显示在你的答复下方，用户点选或自己回复都会作为新消息发来。调用后立即给出最终答复并结束本轮，不要等待。',
+    '需要用户做决定时，在最终答复前调用：问题和一到两个选项会显示在你的答复下方，用户点选或自己回复都会作为新消息发来。已授权范围内的文件与工具操作直接完成，不要用此工具重复征求已授予的权限；如操作被权限拦截，直接报告具体路径或命令一次，不要反复询问。调用后立即给出最终答复并结束本轮，不要等待。',
   inputSchema: {
     type: 'object',
     properties: {
@@ -2864,6 +2865,14 @@ export class AgentBridge {
     if (name === 'read_document') {
       // A local model on macOS reads documents here even without the MarkItDown component (Hybrid's local side too).
       const value = typeof args.path === 'string' ? args.path.trim() : '';
+      const extraProtected = [
+        secretsDirectory(),
+        ...(this.controller.dataDir ? [join(this.controller.dataDir, 'accounts')] : []),
+      ];
+      if (value) {
+        if (await isProtectedDocumentPath(value, caller.run.projectPath, extraProtected))
+          throw new Error('受保护的凭据或配置路径不能读取。');
+      }
       const local =
         value && caller.target.provider === 'pi' && caller.target.gateway === 'api'
           ? await this.controller.localDocument(
@@ -2874,7 +2883,13 @@ export class AgentBridge {
             )
           : undefined;
       if (typeof local === 'string') return local;
-      return readDocument(local ? { ...args, path: local.path } : args, caller.run.projectPath, this.appRoot, steps);
+      return readDocument(
+        local ? { ...args, path: local.path } : args,
+        caller.run.projectPath,
+        this.appRoot,
+        steps,
+        extraProtected,
+      );
     }
     if (name === 'test_page')
       return testPage(await this.localPage(caller, args), {

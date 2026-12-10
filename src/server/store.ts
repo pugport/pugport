@@ -2,6 +2,7 @@ import { DatabaseSync, type StatementSync } from 'node:sqlite';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { runOutputTail } from '../shared/run-output.ts';
+import { summarizeNativeDenied } from '../shared/permission-reason.ts';
 import type { RunEvent, RunRecord, RuntimeTarget, Settings } from '../shared/types.ts';
 import type { ResponseLatencySample } from './response-latency.ts';
 import { WalCheckpointer } from './wal-checkpointer.ts';
@@ -21,12 +22,14 @@ const latencyFields = [
   'observedAt',
 ] as const;
 export function summarizeRun(run: RunRecord): RunRecord {
+  const nativeDenied = run.nativeDenied ?? summarizeNativeDenied(run.events, run.webDriven);
   return {
     ...run,
     summary: true,
     events: [],
     output: runOutputTail(run.output, runSummaryOutputChars),
     reasoning: undefined,
+    ...(nativeDenied ? { nativeDenied } : {}),
   };
 }
 function newest(runs: Map<string, RunRecord>): RunRecord[] {

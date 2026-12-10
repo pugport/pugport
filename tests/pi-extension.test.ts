@@ -240,7 +240,10 @@ test('Pi readonly extension keeps native reads but refuses writes, shell and unr
   }
   const ctx = { cwd: process.cwd(), hasUI: false };
   for (const toolName of ['read', 'grep', 'find', 'ls'])
-    assert.equal(await f.handler({ toolName, input: {} }, ctx), undefined);
+    assert.equal(
+      await f.handler({ toolName, input: toolName === 'read' ? { path: 'package.json' } : {} }, ctx),
+      undefined,
+    );
   for (const toolName of ['write', 'edit', 'bash', 'powershell', 'pugport_delegate'])
     assert.equal((await f.handler({ toolName, input: {} }, ctx))?.block, true);
 });
@@ -281,7 +284,6 @@ test('a local card in read-only mode reads only its project and the folders PugP
     const refused = [
       { toolName: 'read', input: { path: join(outside, 'id_ed25519') } },
       { toolName: 'read', input: { path: ['..', 'outside', 'id_ed25519'].join(sep) } },
-      { toolName: 'read', input: { path: '~/.ssh/id_ed25519' } },
       { toolName: 'read', input: { path: join('link-out', 'id_ed25519') } },
       { toolName: 'grep', input: { pattern: 'x', path: outside } },
       { toolName: 'find', input: { pattern: '*', path: sibling } },
@@ -292,6 +294,10 @@ test('a local card in read-only mode reads only its project and the folders PugP
       assert.equal(result?.block, true, JSON.stringify(event));
       assert.match(String(result?.reason), /只让本机模型读这次的项目文件夹和 PugPort 的附件文件夹/);
     }
+    // Protected credential reads are caught BEFORE outside-scope checks so they are never mislabeled as recoverable.
+    const secretRead = await f.handler({ toolName: 'read', input: { path: '~/.ssh/id_ed25519' } }, ctx);
+    assert.equal(secretRead?.block, true);
+    assert.match(String(secretRead?.reason), /保护系统凭据与账号目录/);
     // Writes and shell stay refused in read-only mode.
     for (const toolName of ['write', 'edit', 'bash'])
       assert.equal((await f.handler({ toolName, input: {} }, ctx))?.block, true);
@@ -587,7 +593,13 @@ test('Pi auto mode denies external and linked paths, shell and unknown tools wit
     assert.equal(unknown?.block, true);
     assert.match(unknown?.reason, /无法验证此工具/);
     assert.equal(confirmations, 0);
-    assert.deepEqual(notifications, ['pugport-command-untrusted:bash', 'pugport-command-untrusted:powershell']);
+    assert.deepEqual(notifications, [
+      'pugport-outside-denied:',
+      'pugport-outside-denied:',
+      'pugport-outside-denied:',
+      'pugport-command-untrusted:bash',
+      'pugport-command-untrusted:powershell',
+    ]);
   } finally {
     await cleanup(root);
   }

@@ -10,19 +10,19 @@ import {
   type WorkspaceLookupFailure,
 } from '../shared/api-providers.ts';
 import type { RuntimeTarget } from '../shared/types.ts';
-import { appDirs } from './platform/dirs.ts';
+import { secretsDirectory } from './platform/dirs.ts';
 import { currentHost, type Host } from './platform/host.ts';
 import { managedNodeRuntime } from './platform/node-runtime.ts';
 import { writePrivateConfig } from './private-config.ts';
 import { apiCatalog, apiConnectionModel, readApiModelList } from './api-model-discovery.ts';
-import { underTest, testPath, UnderTestError, isolatedUserPath } from './platform/under-test.ts';
+import { underTest, testPath, UnderTestError } from './platform/under-test.ts';
 
 /**
  * API platforms the user added with their own key. The key lives in a per-user folder outside the data
  * folder (which may sync to the cloud), readable only by this user, and reaches only the runtime of that one
  * platform. Nothing here ever reads keys from the user's environment.
  */
-export const secretsDirectory = () => isolatedUserPath(process.env.COMBORUNNER_SECRETS_DIR || appDirs().secrets);
+export { secretsDirectory };
 
 const keyFile = (targetId: string, directory = secretsDirectory()) => join(directory, `${targetId}.key`);
 const validTargetId = (id: string) => /^api-[a-z0-9-]{1,40}$/.test(id);

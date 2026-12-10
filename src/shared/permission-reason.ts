@@ -32,9 +32,13 @@ type CeilingInput = {
   untrustedContent?: boolean;
   untrustedQuotesOnly?: boolean;
   prohibitCommands?: boolean;
+  explicitNoTools?: boolean;
   textOnly?: boolean;
+  hybrid?: { role?: string };
   backgroundTrigger?: unknown;
   webDriven?: boolean;
+  webContext?: boolean;
+  searchAlreadyPerformed?: boolean;
 };
 
 /** A run may write, commit or use the network only in a plain, owner-visible write turn. */
@@ -45,6 +49,87 @@ export const runMayWrite = (input: CeilingInput): boolean =>
   !input.prohibitCommands &&
   !input.textOnly &&
   !input.backgroundTrigger;
+
+export type NativeDeniedSummary = {
+  provider?: string;
+  reason: string;
+  detail?: string;
+  blockedByPolicy?: 'secret' | 'web-driven';
+  webDriven?: boolean;
+  /** True once any non-secret native denial occurred on this run, so later secret denials cannot erase recoverability. */
+  hasNonSecret?: boolean;
+};
+
+/**
+ * Incrementally fold a single run event into `NativeDeniedSummary` so even runs that exceed the
+ * 1,000-event in-memory retention window keep accurate denial and web-driven provenance.
+ */
+export function mergeNativeDenied(
+  previous: NativeDeniedSummary | undefined,
+  event: { data?: Record<string, unknown> },
+  runWebDriven = false,
+): NativeDeniedSummary | undefined {
+  const data = event.data;
+  if (!data) return previous;
+  if (data.kind === 'web-driven-turn') {
+    if (!previous) return previous;
+    return {
+      ...previous,
+      webDriven: true,
+      ...(previous.blockedByPolicy !== 'secret' ? { blockedByPolicy: 'web-driven' } : {}),
+    };
+  }
+  if (data.kind !== 'native-denied') return previous;
+  const isSecret = data.blockedByPolicy === 'secret';
+  const webDriven = Boolean(runWebDriven || previous?.webDriven || data.blockedByPolicy === 'web-driven');
+  // If we already observed a recoverable non-secret denial, keep it chosen over a later secret-only denial.
+  if (isSecret && previous?.hasNonSecret) {
+    return {
+      ...previous,
+      ...(webDriven ? { webDriven: true, blockedByPolicy: 'web-driven' } : {}),
+    };
+  }
+  const provider = typeof data.provider === 'string' && data.provider ? data.provider : undefined;
+  const detail = typeof data.detail === 'string' && data.detail ? data.detail : undefined;
+  const rawReason = typeof data.reason === 'string' && data.reason ? data.reason : undefined;
+  const reason = detail || (rawReason && rawReason !== 'permission' ? rawReason : '额外权限请求');
+  const blockedByPolicy: NativeDeniedSummary['blockedByPolicy'] = isSecret
+    ? 'secret'
+    : webDriven
+      ? 'web-driven'
+      : undefined;
+  return {
+    ...(provider ? { provider } : {}),
+    reason,
+    ...(detail ? { detail } : {}),
+    ...(blockedByPolicy ? { blockedByPolicy } : {}),
+    ...(webDriven ? { webDriven: true } : {}),
+    ...(!isSecret ? { hasNonSecret: true } : {}),
+  };
+}
+
+/**
+ * Derive one compact native-denial summary from a run's events so stored run summaries (which strip `events`),
+ * `WorkflowTrace`, and `rerunWithApproval` all agree — including on runs with mixed secret and non-secret denials.
+ */
+export function summarizeNativeDenied(
+  events?: ReadonlyArray<{ data?: Record<string, unknown> }>,
+  runWebDriven = false,
+): NativeDeniedSummary | undefined {
+  if (!events?.length) return undefined;
+  const hadWebTurn = runWebDriven || events.some((event) => event.data?.kind === 'web-driven-turn');
+  let acc: NativeDeniedSummary | undefined;
+  for (const event of events) acc = mergeNativeDenied(acc, event, hadWebTurn);
+  if (!acc) return undefined;
+  if (hadWebTurn && !acc.webDriven) {
+    acc = {
+      ...acc,
+      webDriven: true,
+      ...(acc.blockedByPolicy !== 'secret' ? { blockedByPolicy: 'web-driven' } : {}),
+    };
+  }
+  return acc;
+}
 
 /**
  * True when PugPort leaves the CLI unnarrowed for this turn (Codex full access, a device's bypass, Pi's shell): a
@@ -58,8 +143,12 @@ export const trustedCommandTurn = (input: CeilingInput, trustedProject: boolean)
   !input.untrustedContent &&
   !input.untrustedQuotesOnly &&
   !input.prohibitCommands &&
+  !input.explicitNoTools &&
   !input.textOnly &&
+  input.hybrid?.role !== 'cloud' &&
   !input.webDriven &&
+  !input.webContext &&
+  !input.searchAlreadyPerformed &&
   // A lane answer carries the coordinator's words into a background turn; it keeps the CLI's own sandbox.
   (input.backgroundTrigger as { kind?: string } | undefined)?.kind !== 'lane-answer';
 

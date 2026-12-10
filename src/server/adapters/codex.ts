@@ -963,6 +963,8 @@ async function executeTurn(ctx: ExecuteContext, deps: Dependencies, temporary?: 
           data: {
             approvalMode: 'auto',
             kind: 'native-denied',
+            provider: 'codex',
+            ...(ctx.input.webDriven ? { blockedByPolicy: 'web-driven' } : {}),
             reason: safeToolEventText(
               cleanDisplay(string(params.reason) || 'Automatic mode denies extra permissions'),
               300,
@@ -1006,6 +1008,8 @@ async function executeTurn(ctx: ExecuteContext, deps: Dependencies, temporary?: 
           data: {
             approvalMode: 'auto',
             kind: 'native-denied',
+            provider: 'codex',
+            ...(ctx.input.webDriven ? { blockedByPolicy: 'web-driven' } : {}),
             reason: safeToolEventText(
               cleanDisplay(string(params.reason) || 'Automatic mode denies extra permissions'),
               300,

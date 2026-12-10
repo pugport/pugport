@@ -1,4 +1,13 @@
 import { executorImage } from '../attachment-image.ts';
+import { authorizedAttachmentPaths } from '../attachments.ts';
+import { secretsDirectory } from '../api-providers.ts';
+import {
+  expandToolPath,
+  isPathWithinAllowedRoots,
+  isProtectedPath,
+  isSafeSearchPattern,
+} from '../platform/path-scope.mjs';
+import { join } from 'node:path';
 import { deferredBridgeToolNames } from '../../shared/bridge-catalog.ts';
 import { createHash } from 'node:crypto';
 import { readFile, stat } from 'node:fs/promises';
@@ -1032,12 +1041,100 @@ async function execute(ctx: ExecuteContext, deps: Dependencies): Promise<Execute
           : object(object(tool._meta)['x.ai/tool']).name;
       const deferredTool =
         hostTool && deferredBridgeToolNames.some((name) => `mcp__pugport__${name}` === nativeToolName);
-      const permitted = !readOnly || ['read', 'search', 'fetch'].includes(kind) || hostTool;
+      const cursorToolPaths = (): string[] => {
+        const locations = Array.isArray(tool.locations)
+          ? tool.locations.map((entry) => text(object(entry).path)).filter(Boolean)
+          : [];
+        const raw = object(tool.rawInput);
+        const inputPaths = [
+          'path',
+          'file_path',
+          'filePath',
+          'directory',
+          'target_directory',
+          'target_file',
+          'source',
+          'source_path',
+          'from',
+          'old_path',
+          'destination',
+          'destination_path',
+          'to',
+          'new_path',
+        ]
+          .map((field) => text(raw[field]))
+          .filter(Boolean);
+        return [...new Set([...locations, ...inputPaths])];
+      };
+      const protectedExtraRoots = [secretsDirectory(), ...(ctx.dataDir ? [join(ctx.dataDir, 'accounts')] : [])];
+      const cursorWebDriven =
+        ctx.input.webDriven === true || ctx.input.webContext === true || ctx.input.searchAlreadyPerformed === true;
+      // Hard-block protected credential/config paths BEFORE auto or ask branching.
+      const protectedViolation = async (): Promise<boolean> => {
+        if (!['read', 'search', 'edit', 'write', 'delete', 'move'].includes(kind)) return false;
+        const mode = ['edit', 'write', 'delete', 'move'].includes(kind) ? 'write' : 'read';
+        const includeDescendants = ['search', 'delete', 'move'].includes(kind);
+        const rawCandidates = cursorToolPaths();
+        const candidates = rawCandidates.length ? rawCandidates : kind === 'search' ? [ctx.input.projectPath] : [];
+        for (const candidate of candidates) {
+          try {
+            const expanded = expandToolPath(candidate, ctx.input.projectPath);
+            if (await isProtectedPath(expanded, mode, protectedExtraRoots, process.env, includeDescendants))
+              return true;
+          } catch {
+            return true;
+          }
+        }
+        return false;
+      };
+      // Check filesystem glob safety and web-driven read scope before BOTH auto and ask grants.
+      const readSearchSafe = async (requireExplicit: boolean): Promise<{ ok: boolean; webBlocked?: boolean }> => {
+        if (!['read', 'search'].includes(kind)) return { ok: true };
+        const raw = object(tool.rawInput);
+        // Only validate filesystem glob parameters, never content regex `pattern`.
+        if (!isSafeSearchPattern(raw.glob_pattern) || !isSafeSearchPattern(raw.glob)) return { ok: false };
+        const rawCandidates = cursorToolPaths();
+        if (requireExplicit && !rawCandidates.length) return { ok: false };
+        const candidates = rawCandidates.length ? rawCandidates : kind === 'search' ? [ctx.input.projectPath] : [];
+        if (!candidates.length) return { ok: false };
+        const allowedFiles = authorizedAttachmentPaths(ctx.input.attachments);
+        for (const candidate of candidates) {
+          if (
+            !(await isPathWithinAllowedRoots(candidate, ctx.input.projectPath, [], protectedExtraRoots, {
+              allowedFiles,
+              includeDescendants: kind === 'search',
+            }))
+          )
+            return { ok: false, webBlocked: cursorWebDriven };
+        }
+        return { ok: true };
+      };
+      // In ask mode, read/search calls whose explicit path(s) stay inside the project or this turn's attachments run
+      // without popping up a confirmation card. Fetch and missing/out-of-scope/protected paths still prompt.
+      const inScopeRead = async () => {
+        if (ctx.approvalMode === 'auto' || !['read', 'search'].includes(kind)) return false;
+        return (await readSearchSafe(true)).ok;
+      };
+      const protectedBlocked = await protectedViolation();
+      const autoCheck =
+        !protectedBlocked && ctx.approvalMode === 'auto' && ['read', 'search'].includes(kind)
+          ? await (async () => {
+              const raw = object(tool.rawInput);
+              if (!isSafeSearchPattern(raw.glob_pattern) || !isSafeSearchPattern(raw.glob))
+                return { ok: false, webBlocked: false };
+              if (cursorWebDriven) return readSearchSafe(false);
+              return { ok: true, webBlocked: false };
+            })()
+          : { ok: true, webBlocked: false };
+      const autoDenied = !autoCheck.ok;
+      const permitted =
+        !protectedBlocked && !autoDenied && (!readOnly || ['read', 'search', 'fetch'].includes(kind) || hostTool);
       const granted =
         permitted &&
         !!once &&
         (deferredTool ||
           ctx.approvalMode === 'auto' ||
+          (await inScopeRead()) ||
           (await approve(
             ctx,
             clean(text(tool.title) || `Cursor ${kind || 'tool'}`),
@@ -1048,7 +1145,34 @@ async function execute(ctx: ExecuteContext, deps: Dependencies): Promise<Execute
       if (ctx.signal.aborted) return { outcome: { outcome: 'cancelled' } };
       const option = granted ? once : reject;
       if (!granted)
-        ctx.emit({ at: now(), type: 'status', text: 'Cursor 操作被权限规则拒绝。', data: { decision: 'deny', kind } });
+        ctx.emit({
+          at: now(),
+          type: 'status',
+          text: protectedBlocked
+            ? 'Cursor 拒绝访问受保护的凭据或配置路径。'
+            : autoCheck.webBlocked
+              ? '本轮上下文含网页内容，Cursor 自动模式拒绝读取工作区之外的路径。'
+              : 'Cursor 操作被权限规则拒绝。',
+          data: {
+            decision: 'deny',
+            kind,
+            ...(protectedBlocked
+              ? {
+                  kind: 'native-denied',
+                  provider: 'cursor',
+                  blockedByPolicy: 'secret',
+                  reason: '受保护的凭据或配置路径',
+                }
+              : autoCheck.webBlocked
+                ? {
+                    kind: 'native-denied',
+                    provider: 'cursor',
+                    blockedByPolicy: 'web-driven',
+                    reason: '工作区之外的文件操作',
+                  }
+                : {}),
+          },
+        });
       return option
         ? { outcome: { outcome: 'selected', optionId: option.optionId } }
         : { outcome: { outcome: 'cancelled' } };

@@ -35,11 +35,20 @@ import {
   auditPermissionConfig,
   auditStartupPhase,
 } from './execution-audit.ts';
-import { deviceFullAccess } from './device-access.ts';
+import { deviceFullAccess, trustedFullAccess } from './device-access.ts';
 import { safeToolEventText, toolEventDetails } from '../../shared/tool-event-data.ts';
 import { discoverNativeInHelper } from '../native-discovery-client.ts';
 import { deferredBridgeToolNames } from '../../shared/bridge-catalog.ts';
-import { appDirs } from '../platform/dirs.ts';
+import { secretsDirectory } from '../api-providers.ts';
+import { authorizedAttachmentPaths } from '../attachments.ts';
+import { nativeAccountEnvironment } from '../native-accounts.ts';
+import {
+  envProtectedReadEntries,
+  expandToolPath,
+  isPathWithinAllowedRoots,
+  isProtectedPathSync,
+  isSafeSearchPattern,
+} from '../platform/path-scope.mjs';
 
 type ObjectValue = Record<string, unknown>;
 const object = (value: unknown): ObjectValue =>
@@ -344,12 +353,94 @@ export function claudeNativeToolMode(target: RuntimeTarget | undefined, input: R
     : undefined;
 }
 
-export function claudeSecretRule(path: string): string | undefined {
+export function claudeSecretRule(
+  path: string,
+  tool: 'Edit' | 'Read' = 'Edit',
+  kind: 'dir' | 'file' = 'dir',
+): string | undefined {
   if (/[*?\[\]{}!]/.test(path)) return undefined;
+  // On POSIX, a literal backslash is a filename character, not a path separator; reject so rules never silently shift.
+  if (path.startsWith('/') && path.includes('\\')) return undefined;
   const normalized = path.replace(/\\/g, '/');
   const absolute = normalized.replace(/^([A-Za-z]):\//, (_, drive: string) => `/${drive.toLowerCase()}/`);
   if (!absolute.startsWith('/')) return undefined;
-  return `Edit(/${absolute.replace(/\/$/, '')}/**)`;
+  const cleaned = absolute.replace(/\/$/, '');
+  return kind === 'file' ? `${tool}(/${cleaned})` : `${tool}(/${cleaned}/**)`;
+}
+
+function effectiveClaudeEnv(target: RuntimeTarget | undefined): NodeJS.ProcessEnv {
+  try {
+    return target ? nativeAccountEnvironment(target, process.env) : process.env;
+  } catch {
+    return process.env;
+  }
+}
+
+function claudeProtectedExtraRoots(dataDir?: string): string[] {
+  return [secretsDirectory(), ...(dataDir ? [join(dataDir, 'accounts')] : [])];
+}
+
+function claudeEnvDenyRules(
+  target: RuntimeTarget | undefined,
+  dataDir?: string,
+): { rules: string[]; missingMandatory: boolean } {
+  const childEnv = effectiveClaudeEnv(target);
+  const rules = new Set<string>();
+  let missingMandatory = false;
+  const extraRoots = claudeProtectedExtraRoots(dataDir);
+  // Union host process.env AND child nativeAccountEnvironment so BOTH host custom dirs AND managed account homes
+  // (plus COMBORUNNER_SECRETS_DIR and <dataDir>/accounts) are protected.
+  const envs = childEnv === process.env ? [process.env] : [process.env, childEnv];
+  const seenRead = new Set<string>();
+  const seenWrite = new Set<string>();
+  for (const env of envs) {
+    for (const entry of envProtectedReadEntries(extraRoots, env)) {
+      const key = `${entry.kind}:${entry.path}`;
+      if (seenRead.has(key)) continue;
+      seenRead.add(key);
+      for (const tool of ['Edit', 'Read'] as const) {
+        const rule = claudeSecretRule(entry.path, tool, entry.kind);
+        if (rule) rules.add(rule);
+        else missingMandatory = true;
+      }
+    }
+    const writeDirs = [
+      ...(env.CLAUDE_CONFIG_DIR ? [join(env.CLAUDE_CONFIG_DIR, 'skills'), join(env.CLAUDE_CONFIG_DIR, 'plugins')] : []),
+      ...(env.CODEX_HOME ? [env.CODEX_HOME] : []),
+    ];
+    for (const folder of writeDirs) {
+      if (seenWrite.has(folder)) continue;
+      seenWrite.add(folder);
+      const rule = claudeSecretRule(folder, 'Edit', 'dir');
+      if (rule) rules.add(rule);
+      else missingMandatory = true;
+    }
+  }
+  return { rules: [...rules], missingMandatory };
+}
+
+export function claudeExpectedPermissionMode(
+  ctx: Pick<ExecuteContext, 'approvalMode' | 'input' | 'target' | 'trustedProject' | 'dataDir'>,
+  options?: { fallbackFromBypass?: boolean },
+): 'manual' | 'dontAsk' | 'bypassPermissions' | 'auto' {
+  const automatic = ctx.approvalMode === 'auto';
+  const hybridCloud = ctx.input.hybrid?.role === 'cloud' && !ctx.input.untrustedContent;
+  if (hybridCloud || !automatic) return 'manual';
+  if (ctx.input.untrustedContent || claudeNativeToolMode(ctx.target, ctx.input) === 'none') return 'dontAsk';
+  const missingMandatory = claudeEnvDenyRules(ctx.target, ctx.dataDir).missingMandatory;
+  if (ctx.input.permissionMode === 'read-only') {
+    // Fail closed if mandatory credential deny rules cannot encode before granting blanket Read,Glob,Grep.
+    if (missingMandatory) throw new Error('runtime-permission-or-sandbox-error');
+    return 'dontAsk';
+  }
+  if (!trustedFullAccess(ctx)) return 'auto';
+  if (options?.fallbackFromBypass && !deviceFullAccess(ctx)) return 'auto';
+  // Require every mandatory credential/config deny rule to encode cleanly before selecting bypassPermissions.
+  if (missingMandatory) {
+    if (deviceFullAccess(ctx)) throw new Error('runtime-permission-or-sandbox-error');
+    return 'auto';
+  }
+  return 'bypassPermissions';
 }
 
 /** Keeps user, project and local settings files out of a Hybrid cloud run, with slash commands and skills. */
@@ -374,7 +465,11 @@ export function claudeHybridInitProblem(
   return extraTools.length || extraServers.length ? { tools: extraTools, servers: extraServers } : undefined;
 }
 
-export function claudeExecutionArgs(ctx: ExecuteContext, mcpConfigPath?: string): string[] {
+export function claudeExecutionArgs(
+  ctx: ExecuteContext,
+  mcpConfigPath?: string,
+  options?: { fallbackFromBypass?: boolean },
+): string[] {
   const automatic = ctx.approvalMode === 'auto';
   const extra = new Set(ctx.agentBridge?.extraTools ?? []);
   const hybridCloud = ctx.input.hybrid?.role === 'cloud' && !ctx.input.untrustedContent;
@@ -388,9 +483,9 @@ export function claudeExecutionArgs(ctx: ExecuteContext, mcpConfigPath?: string)
     '--include-partial-messages',
     '--replay-user-messages',
     '--permission-mode',
-    // The cloud side of a Hybrid turn has nothing to approve: its only tools are the pre-approved PugPort ones,
-    // and anything else that would prompt is denied. This also lets models without an automatic mode take it.
-    hybridCloud ? 'manual' : automatic && deviceFullAccess(ctx) ? 'bypassPermissions' : automatic ? 'auto' : 'manual',
+    // The cloud side of a Hybrid turn has nothing to approve; read-only/toolless runs use deterministic dontAsk;
+    // trusted writable auto runs bypass the classifier while keeping explicit secret deny rules in --settings.
+    claudeExpectedPermissionMode(ctx, options),
     '--permission-prompts',
     automatic || hybridCloud ? 'none' : 'host',
   ];
@@ -434,30 +529,50 @@ export function claudeExecutionArgs(ctx: ExecuteContext, mcpConfigPath?: string)
       throw new Error('Invalid memory directory.');
   }
   const deny = [
-    '~/.ssh/**',
-    '~/.codex/**',
-    '~/.agents/**',
-    '~/.claude/skills/**',
-    '~/.claude/plugins/**',
-    '~/.claude/.credentials.json',
-    '~/.claude.json',
-    '~/.claude/settings.json',
-    '~/.claude/settings.local.json',
-    '~/.config/gh/**',
-    '~/.git-credentials',
-    '~/.pugport/**',
-  ].map((path) => `Edit(${path})`);
-  const secrets = claudeSecretRule(appDirs().secrets);
-  if (secrets) deny.push(secrets);
-  for (const folder of [
-    ...(process.env.CLAUDE_CONFIG_DIR
-      ? [join(process.env.CLAUDE_CONFIG_DIR, 'skills'), join(process.env.CLAUDE_CONFIG_DIR, 'plugins')]
-      : []),
-    ...(process.env.CODEX_HOME ? [process.env.CODEX_HOME] : []),
-  ]) {
-    const rule = claudeSecretRule(folder);
-    if (rule) deny.push(rule);
-  }
+    ...[
+      '~/.ssh/**',
+      '~/.gnupg/**',
+      '~/.aws/**',
+      '~/.azure/**',
+      '~/.kube/**',
+      '~/.codex/**',
+      '~/.agents/**',
+      '~/.claude/skills/**',
+      '~/.claude/plugins/**',
+      '~/.claude/.credentials.json',
+      '~/.claude.json',
+      '~/.claude/settings.json',
+      '~/.claude/settings.local.json',
+      '~/.config/gh/**',
+      '~/.config/gcloud/**',
+      '~/.docker/config.json',
+      '~/.netrc',
+      '~/.npmrc',
+      '~/.git-credentials',
+      '~/.grok/**',
+      '~/.cursor/**',
+      '~/.pugport/**',
+    ].map((path) => `Edit(${path})`),
+    ...[
+      '~/.ssh/**',
+      '~/.gnupg/**',
+      '~/.aws/**',
+      '~/.azure/**',
+      '~/.kube/**',
+      '~/.codex/auth.json',
+      '~/.claude/.credentials.json',
+      '~/.config/gh/**',
+      '~/.config/gcloud/**',
+      '~/.docker/config.json',
+      '~/.netrc',
+      '~/.npmrc',
+      '~/.git-credentials',
+      '~/.grok/**',
+      '~/.cursor/**',
+      '~/.pugport/**',
+    ].map((path) => `Read(${path})`),
+  ];
+  deny.push(...claudeEnvDenyRules(ctx.target, ctx.dataDir).rules);
   args.push(
     '--settings',
     JSON.stringify({
@@ -465,6 +580,7 @@ export function claudeExecutionArgs(ctx: ExecuteContext, mcpConfigPath?: string)
       permissions: { deny },
     }),
   );
+  const readOnlyDontAsk = automatic && ctx.input.permissionMode === 'read-only';
   if (ctx.input.permissionMode === 'read-only' || ctx.input.prohibitCommands === true)
     args.push(
       '--tools',
@@ -483,7 +599,10 @@ export function claudeExecutionArgs(ctx: ExecuteContext, mcpConfigPath?: string)
           ['web_search', 'web_fetch'].includes(name),
       )
       .map((name) => 'mcp__pugport__' + name);
-    args.push('--mcp-config', mcpConfigPath, '--allowedTools', [...agentBridgeTools, ...extensionTools].join(','));
+    const allowedTools = [...(readOnlyDontAsk ? ['Read', 'Glob', 'Grep'] : []), ...agentBridgeTools, ...extensionTools];
+    args.push('--mcp-config', mcpConfigPath, '--allowedTools', allowedTools.join(','));
+  } else if (readOnlyDontAsk) {
+    args.push('--allowedTools', 'Read,Glob,Grep');
   }
   return args;
 }
@@ -945,6 +1064,12 @@ export function createClaudeAdapter(overrides: Partial<Dependencies> = {}): Adap
     },
     async execute(ctx: ExecuteContext) {
       let mcpConfigPath: string | undefined;
+      let endedTools = false;
+      const endToolsOnce = () => {
+        if (endedTools) return;
+        endedTools = true;
+        ctx.endTools?.();
+      };
       const noTools = claudeNativeToolMode(ctx.target, ctx.input) === 'none';
       if (noTools) ctx.registerSteer?.(undefined, { state: 'unsupported' });
       try {
@@ -997,804 +1122,976 @@ export function createClaudeAdapter(overrides: Partial<Dependencies> = {}): Adap
             );
           }
         }
-        const args = claudeExecutionArgs(ctx, mcpConfigPath);
-        const reuseKey = liveSessionKey(ctx, args);
-        const saved = await ctx.takeNativeSession?.(reuseKey ?? '', ctx.nativeSessionId);
-        const reused = saved instanceof IdleClaudeSession ? saved : undefined;
-        if (saved && !reused) await saved.close();
-        const startedAt = performance.now();
-        let child: ChildProcessWithoutNullStreams | undefined = reused?.channel.child;
-        try {
-          if (!child)
-            child = await deps.spawn(
-              args.includes('--settings')
-                ? {
-                    ...ctx.target,
-                    args: ctx.target.args?.filter(
-                      (arg, index, all) =>
-                        arg !== '--settings' && !arg.startsWith('--settings=') && all[index - 1] !== '--settings',
-                    ),
-                  }
-                : ctx.target,
-              args,
-              {
-                ...(mcpConfigPath ? { env: { ...process.env, MCP_TOOL_TIMEOUT: '660000' } } : {}),
-                sandbox: ctx.sandbox,
-                onSandboxFailure: ctx.onSandboxFailure,
-                onSandboxSuccess: ctx.onSandboxSuccess,
-                signal: ctx.signal,
-                runTemp: ctx.runTemp,
-                cwd: ctx.input.projectPath,
-                wrapperFileArguments: ['--settings'],
-              },
-            );
-        } finally {
-          if (!reused)
-            auditStartupPhase(
-              ctx.emit,
-              'native-spawn',
-              startedAt,
-              ctx.signal.aborted ? 'cancelled' : child ? 'completed' : 'failed',
-            );
-        }
-        const detachProcessAudit = auditNativeProcess(ctx, child, args, 'claude-stream-json', !!reused);
-        const argument = (flag: string) => (args.includes(flag) ? args[args.indexOf(flag) + 1] : undefined);
-        auditPermissionConfig(ctx, 'process/spawn', 'requested', {
-          permissionMode: argument('--permission-mode'),
-          permissionPrompts: argument('--permission-prompts'),
-          permissionPromptTool: argument('--permission-prompt-tool'),
-          tools: argument('--tools'),
-          cwd: ctx.input.projectPath,
-        });
-        const errorOptions = {
-          paths: [ctx.dataDir, ctx.target.agentDir],
-          secrets: [ctx.agentBridge?.token],
-          prompt: ctx.input.prompt,
-        };
-        const channel = reused?.channel ?? new ClaudeChannel(child, errorOptions);
-        channel.resetDiagnostics(errorOptions);
-        let reusable = !!reuseKey;
-        let replayConfirmed = false;
-        let resultCorrelated = false;
-        let observedModel = '';
-        let observedNoTools = false;
-        const activeHooks = new Set<string>();
-        let offered: IdleClaudeSession | undefined;
-        let output = '';
-        let hadAssistantOutput = false;
-        let receivedResult = false;
-        let missingResult = false;
-        let turnOutputStart = 0;
-        let nativeSessionId = ctx.nativeSessionId;
-        let streamedThisMessage = false;
-        let textItem = 0;
-        let thoughtThisMessage = false;
-        let lastContextMessageId: string | undefined;
-        // The last root message's occupancy, re-sent with the window once a result reports it.
-        let lastContextUsage: { usage: Record<string, unknown>; messageId?: string; model: string } | undefined;
-        const reportedDenials = new Set<string>();
-        const toolCalls = new Map<string, { name: string; background: boolean }>();
-        const emitTool = (
-          id: string,
-          name: string,
-          status: string,
-          isError = false,
-          details: ObjectValue = {},
-        ): void => {
-          hadAssistantOutput = true;
-          id = id.length <= 512 && safeToolEventText(id, 512) === id ? id : '';
-          name = safeToolEventText(name, 256);
-          const bridge = /^mcp__pugport__(.+)$/.exec(name);
-          ctx.emit({
-            at: new Date().toISOString(),
-            type: 'tool',
-            text: name || 'Tool call',
-            data: {
-              ...(id ? { toolCallId: id } : {}),
-              kind: bridge ? 'mcpToolCall' : 'nativeToolCall',
-              tool: bridge?.[1] ?? name,
-              ...(bridge ? { server: 'pugport' } : {}),
-              status,
-              ...(isError ? { isError: true } : {}),
-              ...details,
-            },
-          });
-        };
-        let settled = false;
-        let currentUserId = randomUUID();
-        let steeringSupported = false;
-        let steeringInitialized = false;
-        let turnActive = false;
-        let hasSteered = false;
-        const packetWaiter = () => {
-          let resolve!: () => void;
-          let reject!: (error: Error) => void;
-          const promise = new Promise<void>((accept, decline) => {
-            resolve = accept;
-            reject = decline;
-          });
-          void promise.catch(() => undefined);
-          const timer = setTimeout(() => reject(new Error('runtime-steering-acknowledgment-timed-out')), 20000);
-          return {
-            promise,
-            resolve: () => {
-              clearTimeout(timer);
-              resolve();
-            },
-            reject: (error: Error) => {
-              clearTimeout(timer);
-              reject(error);
-            },
-          };
-        };
-        type SteeringTransition = {
-          originalUserId: string;
-          interrupted: ReturnType<typeof packetWaiter>;
-          result?: ObjectValue;
-          accepted?: ReturnType<typeof packetWaiter>;
-        };
-        let transition: SteeringTransition | undefined;
-        let resolveRun!: () => void;
-        let rejectRun!: (error: Error) => void;
-        const completed = new Promise<void>((resolve, reject) => {
-          resolveRun = resolve;
-          rejectRun = reject;
-        });
-        // Install a rejection observer before awaiting initialization.
-        void completed.catch(() => undefined);
-        const fail = (error: Error): void => {
-          if (!settled) {
-            settled = true;
-            ctx.endTools?.();
-            ctx.registerSteer?.(undefined, { state: 'finishing' });
-            transition?.interrupted.reject(error);
-            transition?.accepted?.reject(error);
-            rejectRun(error);
-          }
-        };
-        let heldResult: ObjectValue | undefined;
-        let holdTimer: ReturnType<typeof setTimeout> | undefined;
-        const emptyTurn = (packet: ObjectValue): boolean => {
-          const usage = object(packet.usage);
-          const buckets = ['input_tokens', 'output_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens'];
-          return (
-            !hadAssistantOutput &&
-            !output &&
-            (packet.num_turns === 0 || buckets.every((key) => typeof usage[key] === 'number' && usage[key] === 0))
-          );
-        };
-        const completeResult = (packet: ObjectValue, released = false): void => {
-          if (
-            !released &&
-            !ctx.nativeSessionId &&
-            emptyTurn(packet) &&
-            packet.is_error !== true &&
-            !(typeof packet.subtype === 'string' && packet.subtype.startsWith('error'))
-          ) {
-            heldResult = packet;
-            holdTimer = setTimeout(() => {
-              heldResult = undefined;
-              completeResult(packet, true);
-            }, 1500);
-            return;
-          }
-          if (packet.is_error === true || (typeof packet.subtype === 'string' && packet.subtype.startsWith('error')))
-            fail(
-              runtimeError(text(packet.result) || text(packet.subtype) || 'Claude failed.', {
-                provider: 'Claude',
-                paths: [ctx.dataDir, ctx.target.agentDir],
-                prompt: ctx.input.prompt,
-              }),
-            );
-          else {
-            settled = true;
-            ctx.endTools?.();
-            ctx.registerSteer?.(undefined, { state: 'finishing' });
-            resolveRun();
-          }
-        };
-        const publishSteer = (): void => {
-          if (noTools) ctx.registerSteer?.(undefined, { state: settled ? 'finishing' : 'unsupported' });
-          else if (steeringSupported && turnActive && !transition && !settled) ctx.registerSteer?.(steer);
-          else
-            ctx.registerSteer?.(
-              undefined,
-              settled
-                ? { state: 'finishing' }
-                : !steeringInitialized
-                  ? { state: 'starting' }
-                  : !steeringSupported
-                    ? { state: 'unsupported', reason: '当前 Claude CLI 未提供安全续接所需的原生回执能力。' }
-                    : { state: 'waiting', reason: '等待原生回复或正在续接执行阶段。' },
-            );
-        };
-        const steer = async (prompt: string): Promise<void> => {
-          if (noTools || !steeringSupported || !turnActive || transition || settled || ctx.signal.aborted)
-            throw new Error('runtime-steering-unavailable');
-          const pending: SteeringTransition = {
-            originalUserId: currentUserId,
-            interrupted: packetWaiter(),
-          };
-          transition = pending;
-          turnActive = false;
-          publishSteer();
-          let interrupted = false;
-          let sent = false;
+        const executeAttempt = async (fallbackFromBypass: boolean) => {
+          const args = claudeExecutionArgs(ctx, mcpConfigPath, { fallbackFromBypass });
+          const attemptExpectedMode = claudeExpectedPermissionMode(ctx, { fallbackFromBypass });
+          const reuseKey = liveSessionKey(ctx, args);
+          const saved = await ctx.takeNativeSession?.(reuseKey ?? '', ctx.nativeSessionId);
+          const reused = saved instanceof IdleClaudeSession ? saved : undefined;
+          if (saved && !reused) await saved.close();
+          const startedAt = performance.now();
+          let child: ChildProcessWithoutNullStreams | undefined = reused?.channel.child;
           try {
-            // Streaming-input interrupt preserves the process/session. Wait for the
-            // old turn's correlated result before submitting exactly one continuation.
-            const receipt = object(await channel.request({ subtype: 'interrupt' }));
-            interrupted = true;
-            if (!Array.isArray(receipt.still_queued) || !receipt.still_queued.every((id) => typeof id === 'string'))
-              throw new Error('runtime-steering-interrupt-receipt-invalid');
-            await pending.interrupted.promise;
-            if (settled || ctx.signal.aborted) throw new Error('runtime-steering-unavailable');
-            if (
-              pending.result &&
-              (pending.result.is_error === true || text(pending.result.subtype).startsWith('error')) &&
-              !text(pending.result.terminal_reason).startsWith('aborted_')
-            )
-              throw runtimeError(text(pending.result.result) || text(pending.result.subtype), {
-                provider: 'Claude',
-                paths: [ctx.dataDir, ctx.target.agentDir],
-                prompt: ctx.input.prompt,
-              });
-            currentUserId = randomUUID();
-            turnOutputStart = output.length;
-            pending.accepted = packetWaiter();
-            hasSteered = true;
-            sent = true;
-            channel.write({
-              type: 'user',
-              uuid: currentUserId,
-              ...(nativeSessionId ? { session_id: nativeSessionId } : {}),
-              message: { role: 'user', content: prompt },
-              parent_tool_use_id: null,
-              origin: { kind: 'human' },
-              client_composed: true,
-            });
-            // A replay or a correlated reply/result proves receipt. No automatic resend.
-            await pending.accepted.promise;
-          } catch (error) {
-            const failure = runtimeError(error, {
-              paths: [ctx.dataDir, ctx.target.agentDir],
-              prompt: ctx.input.prompt,
-            });
-            if (sent || (interrupted && !pending.result)) fail(failure);
-            else if (pending.result) completeResult(pending.result);
-            else turnActive = true;
-            throw failure;
+            if (!child)
+              child = await deps.spawn(
+                args.includes('--settings')
+                  ? {
+                      ...ctx.target,
+                      args: ctx.target.args?.filter(
+                        (arg, index, all) =>
+                          arg !== '--settings' && !arg.startsWith('--settings=') && all[index - 1] !== '--settings',
+                      ),
+                    }
+                  : ctx.target,
+                args,
+                {
+                  ...(mcpConfigPath ? { env: { ...process.env, MCP_TOOL_TIMEOUT: '660000' } } : {}),
+                  sandbox: ctx.sandbox,
+                  onSandboxFailure: ctx.onSandboxFailure,
+                  onSandboxSuccess: ctx.onSandboxSuccess,
+                  signal: ctx.signal,
+                  runTemp: ctx.runTemp,
+                  cwd: ctx.input.projectPath,
+                  wrapperFileArguments: ['--settings'],
+                },
+              );
           } finally {
-            pending.interrupted.reject(new Error('runtime-steering-unavailable'));
-            pending.accepted?.reject(new Error('runtime-steering-unavailable'));
-            if (transition === pending) transition = undefined;
-            publishSteer();
+            if (!reused)
+              auditStartupPhase(
+                ctx.emit,
+                'native-spawn',
+                startedAt,
+                ctx.signal.aborted ? 'cancelled' : child ? 'completed' : 'failed',
+              );
           }
-        };
-        const emitText = (chunk: string): void => {
-          if (chunk) {
-            output += chunk;
+          const detachProcessAudit = auditNativeProcess(ctx, child, args, 'claude-stream-json', !!reused);
+          const argument = (flag: string) => (args.includes(flag) ? args[args.indexOf(flag) + 1] : undefined);
+          auditPermissionConfig(ctx, 'process/spawn', 'requested', {
+            permissionMode: argument('--permission-mode'),
+            permissionPrompts: argument('--permission-prompts'),
+            permissionPromptTool: argument('--permission-prompt-tool'),
+            tools: argument('--tools'),
+            cwd: ctx.input.projectPath,
+          });
+          const errorOptions = {
+            paths: [ctx.dataDir, ctx.target.agentDir],
+            secrets: [ctx.agentBridge?.token],
+            prompt: ctx.input.prompt,
+          };
+          const channel = reused?.channel ?? new ClaudeChannel(child, errorOptions);
+          channel.resetDiagnostics(errorOptions);
+          let reusable = !!reuseKey;
+          let replayConfirmed = false;
+          let resultCorrelated = false;
+          let observedModel = '';
+          let observedNoTools = false;
+          let receivedInit = false;
+          let confirmedDeviceBypass = Boolean(reused);
+          let promptWritten = false;
+          const activeHooks = new Set<string>();
+          let offered: IdleClaudeSession | undefined;
+          let output = '';
+          let hadAssistantOutput = false;
+          let receivedResult = false;
+          let missingResult = false;
+          let turnOutputStart = 0;
+          let nativeSessionId = ctx.nativeSessionId;
+          let streamedThisMessage = false;
+          let textItem = 0;
+          let thoughtThisMessage = false;
+          let lastContextMessageId: string | undefined;
+          // The last root message's occupancy, re-sent with the window once a result reports it.
+          let lastContextUsage: { usage: Record<string, unknown>; messageId?: string; model: string } | undefined;
+          const reportedDenials = new Set<string>();
+          const toolCalls = new Map<string, { name: string; background: boolean; path?: string }>();
+          const childEnv = effectiveClaudeEnv(ctx.target);
+          const protectedExtraRoots = claudeProtectedExtraRoots(ctx.dataDir);
+          const isSecretDenied = (toolName: string, input: ObjectValue, callId?: string): boolean => {
+            const candidate =
+              text(input.file_path) ||
+              text(input.notebook_path) ||
+              text(input.path) ||
+              (callId ? toolCalls.get(callId)?.path : undefined);
+            if (!candidate) return false;
+            try {
+              const expanded = expandToolPath(candidate, ctx.input.projectPath);
+              const mode = ['Edit', 'Write', 'NotebookEdit'].includes(toolName) ? 'write' : 'read';
+              const includeDescendants = toolName === 'Glob' || toolName === 'Grep';
+              return (
+                isProtectedPathSync(expanded, mode, protectedExtraRoots, process.env, includeDescendants) ||
+                (childEnv !== process.env &&
+                  isProtectedPathSync(expanded, mode, protectedExtraRoots, childEnv, includeDescendants))
+              );
+            } catch {
+              return false;
+            }
+          };
+          const emitTool = (
+            id: string,
+            name: string,
+            status: string,
+            isError = false,
+            details: ObjectValue = {},
+          ): void => {
+            hadAssistantOutput = true;
+            id = id.length <= 512 && safeToolEventText(id, 512) === id ? id : '';
+            name = safeToolEventText(name, 256);
+            const bridge = /^mcp__pugport__(.+)$/.exec(name);
             ctx.emit({
               at: new Date().toISOString(),
-              type: 'text',
-              text: chunk,
-              data: { itemId: `claude-text-${textItem}` },
+              type: 'tool',
+              text: name || 'Tool call',
+              data: {
+                ...(id ? { toolCallId: id } : {}),
+                kind: bridge ? 'mcpToolCall' : 'nativeToolCall',
+                tool: bridge?.[1] ?? name,
+                ...(bridge ? { server: 'pugport' } : {}),
+                status,
+                ...(isError ? { isError: true } : {}),
+                ...details,
+              },
             });
-          }
-        };
-        const emitContext = (contextWindow?: number): void => {
-          if (!lastContextUsage) return;
-          ctx.emit({
-            at: new Date().toISOString(),
-            type: 'status',
-            data: {
-              messageUsage: lastContextUsage.usage,
-              ...(contextWindow ? { contextWindow } : {}),
-              // Lets the per-request ledger join repeated snapshots of one message; never shown as content.
-              ...(lastContextUsage.messageId ? { messageId: lastContextUsage.messageId } : {}),
-            },
+          };
+          let settled = false;
+          let currentUserId = randomUUID();
+          let steeringSupported = false;
+          let steeringInitialized = false;
+          let turnActive = false;
+          let hasSteered = false;
+          const packetWaiter = () => {
+            let resolve!: () => void;
+            let reject!: (error: Error) => void;
+            const promise = new Promise<void>((accept, decline) => {
+              resolve = accept;
+              reject = decline;
+            });
+            void promise.catch(() => undefined);
+            const timer = setTimeout(() => reject(new Error('runtime-steering-acknowledgment-timed-out')), 20000);
+            return {
+              promise,
+              resolve: () => {
+                clearTimeout(timer);
+                resolve();
+              },
+              reject: (error: Error) => {
+                clearTimeout(timer);
+                reject(error);
+              },
+            };
+          };
+          type SteeringTransition = {
+            originalUserId: string;
+            interrupted: ReturnType<typeof packetWaiter>;
+            result?: ObjectValue;
+            accepted?: ReturnType<typeof packetWaiter>;
+          };
+          let transition: SteeringTransition | undefined;
+          let resolveRun!: () => void;
+          let rejectRun!: (error: Error) => void;
+          const completed = new Promise<void>((resolve, reject) => {
+            resolveRun = resolve;
+            rejectRun = reject;
           });
-        };
-        const abort = (): void => {
-          const error = new Error('Run cancelled.');
-          fail(error);
-          channel.cancel(error);
-          void deps.terminate(child);
-        };
-        ctx.signal.addEventListener('abort', abort, { once: true });
-        channel.onClose = (error) => {
-          if (heldResult && (error as Error & { exitCode?: number }).exitCode === 0) {
-            const packet = heldResult;
-            heldResult = undefined;
-            clearTimeout(holdTimer);
-            completeResult(packet, true);
-          } else fail(error);
-        };
-        channel.onPacket = (packet) => {
-          if (settled) {
-            if (!completedCommandReceipt(packet, currentUserId, nativeSessionId)) reusable = false;
-            return;
-          }
-          const answers = (id: string): boolean =>
-            packet.user_message_uuid === id ||
-            (Array.isArray(packet.user_message_uuids) && packet.user_message_uuids.includes(id));
-          const ids = [
-            packet.user_message_uuid,
-            ...(Array.isArray(packet.user_message_uuids) ? packet.user_message_uuids : []),
-          ].filter((value) => typeof value === 'string');
-          if (
-            reused &&
-            ((typeof packet.session_id === 'string' && packet.session_id !== ctx.nativeSessionId) ||
-              (ids.length > 0 && !answers(currentUserId)))
-          ) {
-            fail(new Error('native-session-reply-identity-mismatch'));
-            return;
-          }
-          if (packet.type === 'user' && packet.isReplay === true) {
-            if (packet.uuid === currentUserId) replayConfirmed = true;
-            else if (reused) {
-              fail(new Error('native-session-reply-identity-mismatch'));
-              return;
+          // Install a rejection observer before awaiting initialization.
+          void completed.catch(() => undefined);
+          const canPreDispatchAutoRetry = () =>
+            !fallbackFromBypass &&
+            attemptExpectedMode === 'bypassPermissions' &&
+            !deviceFullAccess(ctx) &&
+            !reused &&
+            !promptWritten &&
+            !receivedInit &&
+            !hadAssistantOutput &&
+            !output &&
+            !ctx.signal.aborted;
+          const fail = (error: Error): void => {
+            if (!settled) {
+              settled = true;
+              // Keep the AgentBridge token alive when a pre-dispatch bypass startup failure will retry in auto mode;
+              // the outer finally always revokes the bridge token when execute() ends.
+              if (!canPreDispatchAutoRetry()) endToolsOnce();
+              ctx.registerSteer?.(undefined, { state: 'finishing' });
+              transition?.interrupted.reject(error);
+              transition?.accepted?.reject(error);
+              rejectRun(error);
             }
-          }
-          const event = object(packet.event);
-          const content = object(packet.message).content;
-          if (packet.type === 'system' && text(packet.subtype).startsWith('hook_')) {
-            const id = text(packet.hook_id);
-            if (!id) reusable = false;
-            else if (packet.subtype === 'hook_started' || packet.subtype === 'hook_progress') activeHooks.add(id);
-            else if (packet.subtype === 'hook_response') activeHooks.delete(id);
-            else reusable = false;
-          }
-          const toolActivity =
-            packet.type === 'control_request' ||
-            object(event.content_block).type === 'tool_use' ||
-            (Array.isArray(content) &&
-              content.some((value) => object(value).type === 'tool_use' || object(value).type === 'tool_result')) ||
-            (packet.type === 'system' && /task|permission/i.test(text(packet.subtype)));
-          if (reuseKey && toolActivity) {
-            fail(new Error('native-session-unexpected-tool-activity'));
-            return;
-          }
-          if (
-            reused &&
-            ['assistant', 'stream_event'].includes(text(packet.type)) &&
-            (packet.isReplay === true || (!replayConfirmed && !answers(currentUserId)))
-          ) {
-            fail(new Error('native-session-reply-identity-unverified'));
-            return;
-          }
-          const isReply =
-            packet.type === 'assistant' || (packet.type === 'stream_event' && object(packet.event).type !== 'ping');
-          if (isReply && answers(currentUserId)) {
-            turnActive = true;
-            if (hasSteered) transition?.accepted?.resolve();
-            publishSteer();
-          }
-          if (packet.type === 'user' && packet.isReplay === true && packet.uuid === currentUserId && hasSteered)
-            transition?.accepted?.resolve();
-          if (typeof packet.session_id === 'string' && packet.session_id !== nativeSessionId) {
-            nativeSessionId = packet.session_id;
-            ctx.emit({ at: new Date().toISOString(), type: 'session', data: { nativeSessionId } });
-          }
-          if (packet.type === 'control_request') {
-            const request = object(packet.request);
-            if (request.subtype !== 'can_use_tool')
-              auditNativeProtocolMetadata(ctx, packet, false, text(request.subtype));
-            const id = text(packet.request_id);
-            void (async () => {
-              try {
-                if (request.subtype !== 'can_use_tool') {
-                  channel.write({
-                    type: 'control_response',
-                    response: {
-                      subtype: 'error',
-                      request_id: id,
-                      error: 'This host does not support that interactive request.',
-                    },
-                  });
-                  return;
-                }
-                const tool = text(request.tool_name) || 'Tool';
-                const description = approvalPreview(request.input);
-                const automatic = ctx.approvalMode === 'auto';
-                const commandDenied =
-                  ctx.input.prohibitCommands === true &&
-                  !(
-                    ctx.input.permissionMode === 'workspace-write'
-                      ? ['Read', 'Glob', 'Grep', 'Edit', 'Write']
-                      : ['Read', 'Glob', 'Grep']
-                  ).includes(tool) &&
-                  !tool.startsWith('mcp__pugport__');
-                const allowed =
-                  automatic || commandDenied
-                    ? false
-                    : await ctx.approve(
-                        tool,
-                        description,
-                        approvalKey(tool, object(request.input), ctx.input.projectPath),
-                      );
-                if (ctx.signal.aborted || settled) return;
-                if (automatic)
-                  ctx.emit({
-                    at: new Date().toISOString(),
-                    type: 'status',
-                    text: permissionReason(`Claude ${tool} 请求人工确认；自动模式已拒绝此额外授权。`),
-                    data: {
-                      approvalMode: 'auto',
-                      decision: 'deny',
-                      source: 'Claude native permission request',
-                      nativeMethod: 'control_request/can_use_tool',
-                      nativePromptId: safeToolEventText(id, 512),
-                      ...(text(request.tool_use_id)
-                        ? { toolCallId: safeToolEventText(text(request.tool_use_id), 512) }
-                        : {}),
-                      nativeTool: safeToolEventText(tool, 256),
-                    },
-                  });
-                channel.write({
-                  type: 'control_response',
-                  response: {
-                    subtype: 'success',
-                    request_id: id,
-                    response: allowed
-                      ? { behavior: 'allow', updatedInput: object(request.input) }
-                      : {
-                          behavior: 'deny',
-                          message: commandDenied
-                            ? 'The user prohibited commands for this run. Only scoped file tools and the host bridge are available.'
-                            : automatic
-                              ? 'PugPort automatic mode does not grant additional interactive permissions. Continue within the configured native permissions.'
-                              : 'The user denied this tool call.',
-                        },
-                  },
-                });
-              } catch (error) {
-                fail(runtimeError(error, { paths: [ctx.dataDir, ctx.target.agentDir], prompt: ctx.input.prompt }));
-              }
-            })();
-          } else if (packet.type === 'system' && packet.subtype === 'init') {
-            channel.startup.done();
-            observedNoTools =
-              Array.isArray(packet.tools) &&
-              packet.tools.length === 0 &&
-              Array.isArray(packet.mcp_servers) &&
-              packet.mcp_servers.length === 0;
-            observedModel = text(packet.model);
-            if (reused && (!observedNoTools || observedModel !== reused.model)) {
-              fail(new Error('native-session-configuration-changed'));
-              return;
-            }
-            auditPermissionConfig(ctx, 'system/init', 'observed', { permissionMode: packet.permissionMode });
-            const version = /^([0-9]+)\.([0-9]+)\.([0-9]+)/.exec(text(packet.claude_code_version));
-            // v2.1.265 guarantees UUIDs even on error/no-API results. Capability
-            // detection alone does not guarantee that result correlation contract.
-            steeringSupported =
-              !!version &&
-              (Number(version[1]) > 2 ||
-                (Number(version[1]) === 2 &&
-                  (Number(version[2]) > 1 || (Number(version[2]) === 1 && Number(version[3]) >= 265)))) &&
-              Array.isArray(packet.capabilities) &&
-              packet.capabilities.includes('interrupt_receipt_v1');
-            steeringInitialized = true;
-            publishSteer();
-            const hybridProblem = claudeHybridInitProblem(ctx, packet);
-            if (hybridProblem) {
-              ctx.emit({
-                at: new Date().toISOString(),
-                type: 'status',
-                text: '混合模式：Claude 报告的工具超出了云端模型允许的范围，已停止执行。',
-                data: { source: 'pugport', kind: 'hybrid-tools-mismatch', detail: hybridProblem },
-              });
-              fail(new Error('runtime-permission-or-sandbox-error'));
-              return;
-            }
+          };
+          let heldResult: ObjectValue | undefined;
+          let holdTimer: ReturnType<typeof setTimeout> | undefined;
+          const emptyTurn = (packet: ObjectValue): boolean => {
+            const usage = object(packet.usage);
+            const buckets = ['input_tokens', 'output_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens'];
+            return (
+              !hadAssistantOutput &&
+              !output &&
+              (packet.num_turns === 0 || buckets.every((key) => typeof usage[key] === 'number' && usage[key] === 0))
+            );
+          };
+          const completeResult = (packet: ObjectValue, released = false): void => {
             if (
-              ctx.approvalMode === 'auto' &&
-              ctx.input.hybrid?.role !== 'cloud' &&
-              typeof packet.permissionMode === 'string' &&
-              packet.permissionMode !== (deviceFullAccess(ctx) ? 'bypassPermissions' : 'auto')
+              !released &&
+              !ctx.nativeSessionId &&
+              emptyTurn(packet) &&
+              packet.is_error !== true &&
+              !(typeof packet.subtype === 'string' && packet.subtype.startsWith('error'))
             ) {
+              heldResult = packet;
+              holdTimer = setTimeout(() => {
+                heldResult = undefined;
+                completeResult(packet, true);
+              }, 1500);
+              return;
+            }
+            if (packet.is_error === true || (typeof packet.subtype === 'string' && packet.subtype.startsWith('error')))
+              fail(
+                runtimeError(text(packet.result) || text(packet.subtype) || 'Claude failed.', {
+                  provider: 'Claude',
+                  paths: [ctx.dataDir, ctx.target.agentDir],
+                  prompt: ctx.input.prompt,
+                }),
+              );
+            else {
+              settled = true;
+              endToolsOnce();
+              ctx.registerSteer?.(undefined, { state: 'finishing' });
+              resolveRun();
+            }
+          };
+          const publishSteer = (): void => {
+            if (noTools) ctx.registerSteer?.(undefined, { state: settled ? 'finishing' : 'unsupported' });
+            else if (steeringSupported && turnActive && !transition && !settled) ctx.registerSteer?.(steer);
+            else
+              ctx.registerSteer?.(
+                undefined,
+                settled
+                  ? { state: 'finishing' }
+                  : !steeringInitialized
+                    ? { state: 'starting' }
+                    : !steeringSupported
+                      ? { state: 'unsupported', reason: '当前 Claude CLI 未提供安全续接所需的原生回执能力。' }
+                      : { state: 'waiting', reason: '等待原生回复或正在续接执行阶段。' },
+              );
+          };
+          const steer = async (prompt: string): Promise<void> => {
+            if (noTools || !steeringSupported || !turnActive || transition || settled || ctx.signal.aborted)
+              throw new Error('runtime-steering-unavailable');
+            const pending: SteeringTransition = {
+              originalUserId: currentUserId,
+              interrupted: packetWaiter(),
+            };
+            transition = pending;
+            turnActive = false;
+            publishSteer();
+            let interrupted = false;
+            let sent = false;
+            try {
+              // Streaming-input interrupt preserves the process/session. Wait for the
+              // old turn's correlated result before submitting exactly one continuation.
+              const receipt = object(await channel.request({ subtype: 'interrupt' }));
+              interrupted = true;
+              if (!Array.isArray(receipt.still_queued) || !receipt.still_queued.every((id) => typeof id === 'string'))
+                throw new Error('runtime-steering-interrupt-receipt-invalid');
+              await pending.interrupted.promise;
+              if (settled || ctx.signal.aborted) throw new Error('runtime-steering-unavailable');
+              if (
+                pending.result &&
+                (pending.result.is_error === true || text(pending.result.subtype).startsWith('error')) &&
+                !text(pending.result.terminal_reason).startsWith('aborted_')
+              )
+                throw runtimeError(text(pending.result.result) || text(pending.result.subtype), {
+                  provider: 'Claude',
+                  paths: [ctx.dataDir, ctx.target.agentDir],
+                  prompt: ctx.input.prompt,
+                });
+              currentUserId = randomUUID();
+              turnOutputStart = output.length;
+              pending.accepted = packetWaiter();
+              hasSteered = true;
+              sent = true;
+              channel.write({
+                type: 'user',
+                uuid: currentUserId,
+                ...(nativeSessionId ? { session_id: nativeSessionId } : {}),
+                message: { role: 'user', content: prompt },
+                parent_tool_use_id: null,
+                origin: { kind: 'human' },
+                client_composed: true,
+              });
+              // A replay or a correlated reply/result proves receipt. No automatic resend.
+              await pending.accepted.promise;
+            } catch (error) {
+              const failure = runtimeError(error, {
+                paths: [ctx.dataDir, ctx.target.agentDir],
+                prompt: ctx.input.prompt,
+              });
+              if (sent || (interrupted && !pending.result)) fail(failure);
+              else if (pending.result) completeResult(pending.result);
+              else turnActive = true;
+              throw failure;
+            } finally {
+              pending.interrupted.reject(new Error('runtime-steering-unavailable'));
+              pending.accepted?.reject(new Error('runtime-steering-unavailable'));
+              if (transition === pending) transition = undefined;
+              publishSteer();
+            }
+          };
+          const emitText = (chunk: string): void => {
+            if (chunk) {
+              output += chunk;
               ctx.emit({
                 at: new Date().toISOString(),
-                type: 'status',
-                text: 'Claude 当前账户、模型或原生设置未启用自动审批，已停止执行；请检查 CLI 的 auto 模式支持情况。',
+                type: 'text',
+                text: chunk,
+                data: { itemId: `claude-text-${textItem}` },
               });
-              fail(new Error('runtime-permission-or-sandbox-error'));
             }
-          } else if (packet.type === 'system' && packet.subtype === 'permission_denied') {
-            const id = text(packet.tool_use_id);
-            if (id) reportedDenials.add(id);
-            const reason = text(packet.decision_reason) || text(packet.message) || '原生权限策略拒绝此操作';
+          };
+          const emitContext = (contextWindow?: number): void => {
+            if (!lastContextUsage) return;
             ctx.emit({
               at: new Date().toISOString(),
               type: 'status',
-              text: permissionReason(`Claude ${text(packet.tool_name) || '工具'} 已拒绝：${reason}`),
               data: {
-                decision: 'deny',
-                source: 'Claude native permission policy',
-                reasonType: permissionReason(text(packet.decision_reason_type)),
-                nativeMethod: 'system/permission_denied',
-                ...(id ? { toolCallId: safeToolEventText(id, 512) } : {}),
-                ...(text(packet.tool_name) ? { nativeTool: safeToolEventText(text(packet.tool_name), 256) } : {}),
+                messageUsage: lastContextUsage.usage,
+                ...(contextWindow ? { contextWindow } : {}),
+                // Lets the per-request ledger join repeated snapshots of one message; never shown as content.
+                ...(lastContextUsage.messageId ? { messageId: lastContextUsage.messageId } : {}),
               },
             });
-          } else if (packet.type === 'stream_event') {
-            const event = object(packet.event);
-            if (event.type === 'message_start' || event.type === 'content_block_start') textItem++;
-            if (event.type === 'message_start') {
-              streamedThisMessage = false;
-              thoughtThisMessage = false;
+          };
+          const abort = (): void => {
+            const error = new Error('Run cancelled.');
+            fail(error);
+            channel.cancel(error);
+            void deps.terminate(child);
+          };
+          ctx.signal.addEventListener('abort', abort, { once: true });
+          channel.onClose = (error) => {
+            if (heldResult && (error as Error & { exitCode?: number }).exitCode === 0) {
+              const packet = heldResult;
+              heldResult = undefined;
+              clearTimeout(holdTimer);
+              completeResult(packet, true);
+            } else fail(error);
+          };
+          channel.onPacket = (packet) => {
+            if (settled) {
+              if (!completedCommandReceipt(packet, currentUserId, nativeSessionId)) reusable = false;
+              return;
             }
-            const delta = object(event.delta);
-            if (delta.type === 'text_delta') {
-              streamedThisMessage = true;
-              emitText(text(delta.text));
-            }
-            if (delta.type === 'thinking_delta' && text(delta.thinking)) {
-              hadAssistantOutput = true;
-              thoughtThisMessage = true;
-              ctx.emit({ at: new Date().toISOString(), type: 'reasoning', text: text(delta.thinking) });
-            }
-          } else if (packet.type === 'assistant') {
-            // Context occupancy is per root message; result.usage is the turn's billed sum.
-            const message = object(packet.message);
-            const usage = object(message.usage);
-            const messageId = text(message.id);
+            const answers = (id: string): boolean =>
+              packet.user_message_uuid === id ||
+              (Array.isArray(packet.user_message_uuids) && packet.user_message_uuids.includes(id));
+            const ids = [
+              packet.user_message_uuid,
+              ...(Array.isArray(packet.user_message_uuids) ? packet.user_message_uuids : []),
+            ].filter((value) => typeof value === 'string');
             if (
-              packet.isReplay !== true &&
-              !packet.parent_tool_use_id &&
-              message.model !== '<synthetic>' &&
-              typeof usage.input_tokens === 'number' &&
-              (!messageId || messageId !== lastContextMessageId)
+              reused &&
+              ((typeof packet.session_id === 'string' && packet.session_id !== ctx.nativeSessionId) ||
+                (ids.length > 0 && !answers(currentUserId)))
             ) {
-              lastContextMessageId = messageId || undefined;
-              lastContextUsage = {
-                usage: {
-                  input_tokens: usage.input_tokens,
-                  cache_read_input_tokens: usage.cache_read_input_tokens,
-                  cache_creation_input_tokens: usage.cache_creation_input_tokens,
-                },
-                ...(/^[\w-]{1,200}$/.test(messageId) ? { messageId } : {}),
-                model: text(message.model),
-              };
-              emitContext(reportedContextWindows.get(lastContextUsage.model));
+              fail(new Error('native-session-reply-identity-mismatch'));
+              return;
             }
-            const content = message.content;
-            if (Array.isArray(content))
-              for (const item of content) {
-                const block = object(item);
-                if (block.type === 'text' && !streamedThisMessage) {
-                  textItem++;
-                  emitText(text(block.text));
-                }
-                if (block.type === 'thinking' && !thoughtThisMessage && text(block.thinking)) {
-                  hadAssistantOutput = true;
-                  ctx.emit({ at: new Date().toISOString(), type: 'reasoning', text: text(block.thinking) });
-                }
-                if (block.type === 'tool_use' && packet.isReplay !== true) {
-                  const id = text(block.id),
-                    name = text(block.name);
-                  if (
-                    id &&
-                    id.length <= 512 &&
-                    name &&
-                    name.length <= 256 &&
-                    !toolCalls.has(id) &&
-                    toolCalls.size < 4096
-                  ) {
-                    if (name === 'TodoWrite')
-                      ctx.emit({
-                        at: new Date().toISOString(),
-                        type: 'status',
-                        data: { taskList: object(block.input).todos },
-                      });
-                    toolCalls.set(id, { name, background: object(block.input).run_in_background === true });
-                    emitTool(id, name, 'inProgress', false, toolEventDetails({ input: block.input }));
-                  } else emitTool('', name.slice(0, 256), 'unknown');
-                }
+            if (packet.type === 'user' && packet.isReplay === true) {
+              if (packet.uuid === currentUserId) replayConfirmed = true;
+              else if (reused) {
+                fail(new Error('native-session-reply-identity-mismatch'));
+                return;
               }
-            streamedThisMessage = false;
-            thoughtThisMessage = false;
-          } else if (packet.type === 'user' && packet.isReplay !== true) {
+            }
+            const event = object(packet.event);
             const content = object(packet.message).content;
-            const results = Array.isArray(content)
-              ? content.map(object).filter((block) => block.type === 'tool_result')
-              : [];
-            for (const block of results) {
-              const id = text(block.tool_use_id),
-                call = toolCalls.get(id);
-              if (!call) {
-                emitTool(id, '', 'unknown', false, {
-                  ...toolEventDetails({ output: block.content }),
-                  startUnknown: true,
-                  resultObserved: true,
-                });
-                continue;
-              }
-              if (block.is_error !== undefined && typeof block.is_error !== 'boolean') {
-                emitTool(id, call.name, 'unknown', false, {
-                  ...toolEventDetails({ output: block.content }),
-                  resultObserved: true,
-                  malformedErrorFlag: true,
-                });
-                continue;
-              }
-              // Only the explicit tool result is admitted; protocol envelopes and reasoning are excluded.
-              const details = results.length === 1 ? object(packet.tool_use_result) : {};
-              const failed = block.is_error === true || details.interrupted === true;
-              // A Bash result may merely acknowledge backgrounding. Its generated CLI output schema
-              // guarantees interrupted for foreground results; missing/ambiguous metadata stays unsettled.
-              const foreground =
-                call.name !== 'Bash' ||
-                (details.interrupted === false &&
-                  details.backgroundTaskId === undefined &&
-                  (details.backgroundedByUser === undefined || details.backgroundedByUser === false) &&
-                  details.timedOutAfterMs === undefined);
-              const settledTool = !call.background && !['Agent', 'Task'].includes(call.name) && foreground;
-              emitTool(
-                id,
-                call.name,
-                failed ? 'failed' : settledTool ? 'completed' : 'inProgress',
-                failed,
-                toolEventDetails({ output: block.content, exitCode: details.exitCode }),
-              );
+            if (packet.type === 'system' && text(packet.subtype).startsWith('hook_')) {
+              const id = text(packet.hook_id);
+              if (!id) reusable = false;
+              else if (packet.subtype === 'hook_started' || packet.subtype === 'hook_progress') activeHooks.add(id);
+              else if (packet.subtype === 'hook_response') activeHooks.delete(id);
+              else reusable = false;
             }
-          } else if (packet.type === 'rate_limit_event') {
-            const info = object(packet.rate_limit_info);
-            // Event utilization uses a different, not yet normalized contract. Never call it percent remaining.
-            ctx.emit({
-              at: new Date().toISOString(),
-              type: 'quota',
-              data: { source: 'Claude runtime event', status: text(info.status), window: text(info.rateLimitType) },
-            });
-          } else if (packet.type === 'result') {
-            resultCorrelated =
-              answers(currentUserId) && typeof packet.session_id === 'string' && packet.session_id === nativeSessionId;
-            if (reused && !resultCorrelated) {
+            const toolActivity =
+              packet.type === 'control_request' ||
+              object(event.content_block).type === 'tool_use' ||
+              (Array.isArray(content) &&
+                content.some((value) => object(value).type === 'tool_use' || object(value).type === 'tool_result')) ||
+              (packet.type === 'system' && /task|permission/i.test(text(packet.subtype)));
+            if (reuseKey && toolActivity) {
+              fail(new Error('native-session-unexpected-tool-activity'));
+              return;
+            }
+            if (
+              reused &&
+              ['assistant', 'stream_event'].includes(text(packet.type)) &&
+              (packet.isReplay === true || (!replayConfirmed && !answers(currentUserId)))
+            ) {
               fail(new Error('native-session-reply-identity-unverified'));
               return;
             }
-            // Claude Code reports resuming an unknown session as an empty error result, often before it answers
-            // initialize; the process close that follows must not hide it.
-            if (
-              ctx.nativeSessionId &&
-              emptyTurn(packet) &&
-              (Array.isArray(packet.errors) ? packet.errors : []).some(
-                (error) => typeof error === 'string' && error.startsWith(missingConversationPrefix),
-              )
-            ) {
-              missingResult = true;
-              channel.missingConversation = true;
+            const isReply =
+              packet.type === 'assistant' || (packet.type === 'stream_event' && object(packet.event).type !== 'ping');
+            if (isReply && answers(currentUserId)) {
+              turnActive = true;
+              if (hasSteered) transition?.accepted?.resolve();
+              publishSteer();
             }
-            receivedResult = true;
-            if (ctx.nativeSessionId && !transition && emptyTurn(packet)) {
-              fail(new Error('native-session-unavailable'));
-              return;
-            }
-            for (const value of Array.isArray(packet.permission_denials) ? packet.permission_denials : []) {
-              const denial = object(value),
-                id = text(denial.tool_use_id);
-              if (id && reportedDenials.has(id)) continue;
-              if (id) reportedDenials.add(id);
-              ctx.emit({
-                at: new Date().toISOString(),
-                type: 'status',
-                text: permissionReason(
-                  `Claude ${text(denial.tool_name) || '工具'} 被原生权限策略拒绝，CLI 未提供具体理由。`,
-                ),
-                data: {
-                  decision: 'deny',
-                  source: 'Claude native result.permission_denials',
-                  nativeMethod: 'result/permission_denials',
-                  ...(id ? { toolCallId: safeToolEventText(id, 512) } : {}),
-                  ...(text(denial.tool_name) ? { nativeTool: safeToolEventText(text(denial.tool_name), 256) } : {}),
-                },
-              });
-            }
-            if ((answers(currentUserId) || (!hasSteered && !transition)) && output.length === turnOutputStart)
-              emitText(text(packet.result));
-            // The CLI reports each model's real context window only in the result (Claude 5 models run 1M).
-            const reported = lastContextUsage && claudeContextWindow(packet, lastContextUsage.model);
-            if (reported && lastContextUsage) {
-              const known = reportedContextWindows.get(lastContextUsage.model);
-              reportedContextWindows.set(lastContextUsage.model, reported);
-              if (known !== reported) emitContext(reported);
-            }
-            for (const data of claudeResultUsage(
-              packet,
-              nativeSessionId,
-              !ctx.nativeSessionId,
-              text(packet.uuid) || currentUserId,
-            ))
-              ctx.emit({ at: new Date().toISOString(), type: 'usage', data });
-            if (transition && currentUserId === transition.originalUserId && answers(transition.originalUserId)) {
-              turnActive = false;
-              transition.result = packet;
-              transition.interrupted.resolve();
-            } else if ((hasSteered || transition) && !answers(currentUserId)) {
-              // Other queued native work must not finish the host's continuation.
-              if (!text(packet.user_message_uuid) && !Array.isArray(packet.user_message_uuids))
-                fail(new Error('runtime-steering-result-identity-missing'));
-            } else {
+            if (packet.type === 'user' && packet.isReplay === true && packet.uuid === currentUserId && hasSteered)
               transition?.accepted?.resolve();
-              completeResult(packet);
+            if (typeof packet.session_id === 'string' && packet.session_id !== nativeSessionId) {
+              nativeSessionId = packet.session_id;
+              ctx.emit({ at: new Date().toISOString(), type: 'session', data: { nativeSessionId } });
             }
-          } else if (packet.type === 'system') {
-            auditNativeProtocolMetadata(ctx, packet, true);
-          } else if (!['assistant', 'user', 'stream_event'].includes(text(packet.type))) {
-            auditNativeProtocolMetadata(ctx, packet);
-          }
-        };
-        try {
-          if (ctx.signal.aborted) abort();
-          if (!reused) await channel.request({ subtype: 'initialize' });
-          if (ctx.signal.aborted) throw new Error('Run cancelled.');
-          channel.write({
-            type: 'user',
-            uuid: currentUserId,
-            ...(reused ? { session_id: ctx.nativeSessionId } : {}),
-            message: { role: 'user', content },
-            parent_tool_use_id: null,
-          });
-          await completed;
-          if (
-            reusable &&
-            replayConfirmed &&
-            resultCorrelated &&
-            observedNoTools &&
-            observedModel &&
-            nativeSessionId &&
-            activeHooks.size === 0 &&
-            !ctx.signal.aborted &&
-            channel.isIdleReady()
-          )
-            offered = new IdleClaudeSession(
-              reuseKey!,
-              nativeSessionId,
-              observedModel,
-              currentUserId,
-              channel,
-              deps,
-              () =>
+            if (packet.type === 'control_request') {
+              const request = object(packet.request);
+              if (request.subtype !== 'can_use_tool')
+                auditNativeProtocolMetadata(ctx, packet, false, text(request.subtype));
+              const id = text(packet.request_id);
+              void (async () => {
+                try {
+                  if (request.subtype !== 'can_use_tool') {
+                    channel.write({
+                      type: 'control_response',
+                      response: {
+                        subtype: 'error',
+                        request_id: id,
+                        error: 'This host does not support that interactive request.',
+                      },
+                    });
+                    return;
+                  }
+                  const tool = text(request.tool_name) || 'Tool';
+                  const toolInput = object(request.input);
+                  const description = approvalPreview(request.input);
+                  const automatic = ctx.approvalMode === 'auto';
+                  const commandDenied =
+                    ctx.input.prohibitCommands === true &&
+                    !(
+                      ctx.input.permissionMode === 'workspace-write'
+                        ? ['Read', 'Glob', 'Grep', 'Edit', 'Write']
+                        : ['Read', 'Glob', 'Grep']
+                    ).includes(tool) &&
+                    !tool.startsWith('mcp__pugport__');
+                  // In ask mode, read-only inspections inside the project or this turn's attachments run without prompting.
+                  const inScopeRead =
+                    !automatic &&
+                    !commandDenied &&
+                    ['Read', 'Glob', 'Grep'].includes(tool) &&
+                    (() => {
+                      // Only validate filesystem glob params (Glob.pattern, Grep.glob), never content regex Grep.pattern.
+                      if (
+                        (tool === 'Glob' && !isSafeSearchPattern(toolInput.pattern)) ||
+                        (tool === 'Grep' && !isSafeSearchPattern(toolInput.glob))
+                      )
+                        return Promise.resolve(false);
+                      const candidate =
+                        tool === 'Read' ? text(toolInput.file_path) : text(toolInput.path) || ctx.input.projectPath;
+                      return candidate
+                        ? (async () => {
+                            const opts = {
+                              allowedFiles: authorizedAttachmentPaths(ctx.input.attachments),
+                              includeDescendants: tool === 'Glob' || tool === 'Grep',
+                            };
+                            if (
+                              !(await isPathWithinAllowedRoots(
+                                candidate,
+                                ctx.input.projectPath,
+                                [],
+                                protectedExtraRoots,
+                                { ...opts, env: process.env },
+                              ))
+                            )
+                              return false;
+                            return childEnv === process.env
+                              ? true
+                              : isPathWithinAllowedRoots(candidate, ctx.input.projectPath, [], protectedExtraRoots, {
+                                  ...opts,
+                                  env: childEnv,
+                                });
+                          })()
+                        : Promise.resolve(false);
+                    })();
+                  const allowed =
+                    automatic || commandDenied
+                      ? false
+                      : (await inScopeRead)
+                        ? true
+                        : await ctx.approve(tool, description, approvalKey(tool, toolInput, ctx.input.projectPath));
+                  if (ctx.signal.aborted || settled) return;
+                  if (automatic)
+                    ctx.emit({
+                      at: new Date().toISOString(),
+                      type: 'status',
+                      text: permissionReason(`Claude ${tool} 请求人工确认；自动模式已拒绝此额外授权。`),
+                      data: {
+                        approvalMode: 'auto',
+                        kind: 'native-denied',
+                        provider: 'claude',
+                        reason: permissionReason(`Claude ${tool} 请求人工确认`),
+                        ...(ctx.input.webDriven ? { blockedByPolicy: 'web-driven' } : {}),
+                        decision: 'deny',
+                        source: 'Claude native permission request',
+                        nativeMethod: 'control_request/can_use_tool',
+                        nativePromptId: safeToolEventText(id, 512),
+                        ...(text(request.tool_use_id)
+                          ? { toolCallId: safeToolEventText(text(request.tool_use_id), 512) }
+                          : {}),
+                        nativeTool: safeToolEventText(tool, 256),
+                      },
+                    });
+                  channel.write({
+                    type: 'control_response',
+                    response: {
+                      subtype: 'success',
+                      request_id: id,
+                      response: allowed
+                        ? { behavior: 'allow', updatedInput: object(request.input) }
+                        : {
+                            behavior: 'deny',
+                            message: commandDenied
+                              ? 'The user prohibited commands for this run. Only scoped file tools and the host bridge are available.'
+                              : automatic
+                                ? 'PugPort automatic mode does not grant additional interactive permissions. Continue within the configured native permissions.'
+                                : 'The user denied this tool call.',
+                          },
+                    },
+                  });
+                } catch (error) {
+                  fail(runtimeError(error, { paths: [ctx.dataDir, ctx.target.agentDir], prompt: ctx.input.prompt }));
+                }
+              })();
+            } else if (packet.type === 'system' && packet.subtype === 'init') {
+              receivedInit = true;
+              channel.startup.done();
+              observedNoTools =
+                Array.isArray(packet.tools) &&
+                packet.tools.length === 0 &&
+                Array.isArray(packet.mcp_servers) &&
+                packet.mcp_servers.length === 0;
+              observedModel = text(packet.model);
+              if (reused && (!observedNoTools || observedModel !== reused.model)) {
+                fail(new Error('native-session-configuration-changed'));
+                return;
+              }
+              auditPermissionConfig(ctx, 'system/init', 'observed', { permissionMode: packet.permissionMode });
+              const version = /^([0-9]+)\.([0-9]+)\.([0-9]+)/.exec(text(packet.claude_code_version));
+              // v2.1.265 guarantees UUIDs even on error/no-API results. Capability
+              // detection alone does not guarantee that result correlation contract.
+              steeringSupported =
+                !!version &&
+                (Number(version[1]) > 2 ||
+                  (Number(version[1]) === 2 &&
+                    (Number(version[2]) > 1 || (Number(version[2]) === 1 && Number(version[3]) >= 265)))) &&
+                Array.isArray(packet.capabilities) &&
+                packet.capabilities.includes('interrupt_receipt_v1');
+              steeringInitialized = true;
+              publishSteer();
+              const hybridProblem = claudeHybridInitProblem(ctx, packet);
+              if (hybridProblem) {
                 ctx.emit({
                   at: new Date().toISOString(),
                   type: 'status',
-                  data: { source: 'pugport', kind: 'native-session-idle-discard', reason: 'unexpected-packet' },
-                }),
-            );
-          return { nativeSessionId, output, ...(offered ? { idleNativeSession: offered } : {}) };
-        } catch (error) {
-          if (
-            ctx.nativeSessionId &&
-            !hadAssistantOutput &&
-            !output &&
-            (!receivedResult || missingResult) &&
-            channel.missingConversation &&
-            !ctx.signal.aborted
-          ) {
-            if ((error as { startup?: unknown }).startup)
-              throw runtimeError(error, {
-                code: 'native-session-unavailable',
-                paths: [ctx.dataDir, ctx.target.agentDir],
-                prompt: ctx.input.prompt,
+                  text: '混合模式：Claude 报告的工具超出了云端模型允许的范围，已停止执行。',
+                  data: { source: 'pugport', kind: 'hybrid-tools-mismatch', detail: hybridProblem },
+                });
+                fail(new Error('runtime-permission-or-sandbox-error'));
+                return;
+              }
+              const expectedMode = attemptExpectedMode;
+              const strictMissingBypass =
+                expectedMode === 'bypassPermissions' &&
+                deviceFullAccess(ctx) &&
+                typeof packet.permissionMode !== 'string';
+              if (
+                expectedMode === 'bypassPermissions' &&
+                deviceFullAccess(ctx) &&
+                packet.permissionMode === 'bypassPermissions'
+              ) {
+                confirmedDeviceBypass = true;
+              }
+              if (
+                ctx.approvalMode === 'auto' &&
+                ctx.input.hybrid?.role !== 'cloud' &&
+                (strictMissingBypass ||
+                  (typeof packet.permissionMode === 'string' && packet.permissionMode !== expectedMode))
+              ) {
+                // Managed policies or root environments may disable bypassPermissions; fall back cleanly to auto on local
+                // trusted projects instead of hard-failing, while keeping device writes and manual downgrades strict.
+                if (
+                  expectedMode === 'bypassPermissions' &&
+                  !deviceFullAccess(ctx) &&
+                  packet.permissionMode === 'auto'
+                ) {
+                  ctx.emit({
+                    at: new Date().toISOString(),
+                    type: 'status',
+                    text: '环境策略禁用了完全放行，本次已回退为 Claude 自动审批模式。',
+                    data: { source: 'pugport', kind: 'permission-fallback', observedPermissionMode: 'auto' },
+                  });
+                } else {
+                  const reason =
+                    expectedMode === 'dontAsk'
+                      ? 'Claude 当前版本或原生设置未接受只读无提示模式'
+                      : 'Claude 当前账户、模型或原生设置未启用自动审批';
+                  ctx.emit({
+                    at: new Date().toISOString(),
+                    type: 'status',
+                    text: `${reason}，已停止执行；请检查 CLI 的权限模式支持情况。`,
+                    data: {
+                      kind: 'native-denied',
+                      provider: 'claude',
+                      decision: 'deny',
+                      approvalMode: 'auto',
+                      reason,
+                    },
+                  });
+                  fail(new Error('runtime-permission-or-sandbox-error'));
+                }
+              }
+            } else if (packet.type === 'system' && packet.subtype === 'permission_denied') {
+              const id = text(packet.tool_use_id);
+              if (id) reportedDenials.add(id);
+              const reason = text(packet.decision_reason) || text(packet.message) || '原生权限策略拒绝此操作';
+              const reasonType = text(packet.decision_reason_type);
+              const toolName = text(packet.tool_name);
+              const secretBlocked =
+                reasonType === 'rule' && isSecretDenied(toolName, object(packet.tool_input), id || undefined);
+              const blockedByPolicy = secretBlocked ? 'secret' : ctx.input.webDriven ? 'web-driven' : undefined;
+              ctx.emit({
+                at: new Date().toISOString(),
+                type: 'status',
+                text: permissionReason(`Claude ${text(packet.tool_name) || '工具'} 已拒绝：${reason}`),
+                data: {
+                  kind: 'native-denied',
+                  provider: 'claude',
+                  reason: permissionReason(reason),
+                  ...(blockedByPolicy ? { blockedByPolicy } : {}),
+                  decision: 'deny',
+                  source: 'Claude native permission policy',
+                  reasonType: permissionReason(reasonType),
+                  nativeMethod: 'system/permission_denied',
+                  ...(id ? { toolCallId: safeToolEventText(id, 512) } : {}),
+                  ...(text(packet.tool_name) ? { nativeTool: safeToolEventText(text(packet.tool_name), 256) } : {}),
+                },
               });
-            throw new Error('native-session-unavailable');
+            } else if (packet.type === 'stream_event') {
+              const event = object(packet.event);
+              if (event.type === 'message_start' || event.type === 'content_block_start') textItem++;
+              if (event.type === 'message_start') {
+                streamedThisMessage = false;
+                thoughtThisMessage = false;
+              }
+              const delta = object(event.delta);
+              if (delta.type === 'text_delta') {
+                streamedThisMessage = true;
+                emitText(text(delta.text));
+              }
+              if (delta.type === 'thinking_delta' && text(delta.thinking)) {
+                hadAssistantOutput = true;
+                thoughtThisMessage = true;
+                ctx.emit({ at: new Date().toISOString(), type: 'reasoning', text: text(delta.thinking) });
+              }
+            } else if (packet.type === 'assistant') {
+              // Context occupancy is per root message; result.usage is the turn's billed sum.
+              const message = object(packet.message);
+              const usage = object(message.usage);
+              const messageId = text(message.id);
+              if (
+                packet.isReplay !== true &&
+                !packet.parent_tool_use_id &&
+                message.model !== '<synthetic>' &&
+                typeof usage.input_tokens === 'number' &&
+                (!messageId || messageId !== lastContextMessageId)
+              ) {
+                lastContextMessageId = messageId || undefined;
+                lastContextUsage = {
+                  usage: {
+                    input_tokens: usage.input_tokens,
+                    cache_read_input_tokens: usage.cache_read_input_tokens,
+                    cache_creation_input_tokens: usage.cache_creation_input_tokens,
+                  },
+                  ...(/^[\w-]{1,200}$/.test(messageId) ? { messageId } : {}),
+                  model: text(message.model),
+                };
+                emitContext(reportedContextWindows.get(lastContextUsage.model));
+              }
+              const content = message.content;
+              if (Array.isArray(content))
+                for (const item of content) {
+                  const block = object(item);
+                  if (block.type === 'text' && !streamedThisMessage) {
+                    textItem++;
+                    emitText(text(block.text));
+                  }
+                  if (block.type === 'thinking' && !thoughtThisMessage && text(block.thinking)) {
+                    hadAssistantOutput = true;
+                    ctx.emit({ at: new Date().toISOString(), type: 'reasoning', text: text(block.thinking) });
+                  }
+                  if (block.type === 'tool_use' && packet.isReplay !== true) {
+                    if (
+                      attemptExpectedMode === 'bypassPermissions' &&
+                      deviceFullAccess(ctx) &&
+                      !confirmedDeviceBypass
+                    ) {
+                      fail(new Error('runtime-permission-or-sandbox-error'));
+                      return;
+                    }
+                    const id = text(block.id),
+                      name = text(block.name);
+                    if (
+                      id &&
+                      id.length <= 512 &&
+                      name &&
+                      name.length <= 256 &&
+                      !toolCalls.has(id) &&
+                      toolCalls.size < 4096
+                    ) {
+                      if (name === 'TodoWrite')
+                        ctx.emit({
+                          at: new Date().toISOString(),
+                          type: 'status',
+                          data: { taskList: object(block.input).todos },
+                        });
+                      const rawInput = object(block.input);
+                      toolCalls.set(id, {
+                        name,
+                        background: rawInput.run_in_background === true,
+                        path:
+                          text(rawInput.file_path) || text(rawInput.notebook_path) || text(rawInput.path) || undefined,
+                      });
+                      emitTool(id, name, 'inProgress', false, toolEventDetails({ input: block.input }));
+                    } else emitTool('', name.slice(0, 256), 'unknown');
+                  }
+                }
+              streamedThisMessage = false;
+              thoughtThisMessage = false;
+            } else if (packet.type === 'user' && packet.isReplay !== true) {
+              const content = object(packet.message).content;
+              const results = Array.isArray(content)
+                ? content.map(object).filter((block) => block.type === 'tool_result')
+                : [];
+              for (const block of results) {
+                const id = text(block.tool_use_id),
+                  call = toolCalls.get(id);
+                if (!call) {
+                  emitTool(id, '', 'unknown', false, {
+                    ...toolEventDetails({ output: block.content }),
+                    startUnknown: true,
+                    resultObserved: true,
+                  });
+                  continue;
+                }
+                if (block.is_error !== undefined && typeof block.is_error !== 'boolean') {
+                  emitTool(id, call.name, 'unknown', false, {
+                    ...toolEventDetails({ output: block.content }),
+                    resultObserved: true,
+                    malformedErrorFlag: true,
+                  });
+                  continue;
+                }
+                // Only the explicit tool result is admitted; protocol envelopes and reasoning are excluded.
+                const details = results.length === 1 ? object(packet.tool_use_result) : {};
+                const failed = block.is_error === true || details.interrupted === true;
+                // A Bash result may merely acknowledge backgrounding. Its generated CLI output schema
+                // guarantees interrupted for foreground results; missing/ambiguous metadata stays unsettled.
+                const foreground =
+                  call.name !== 'Bash' ||
+                  (details.interrupted === false &&
+                    details.backgroundTaskId === undefined &&
+                    (details.backgroundedByUser === undefined || details.backgroundedByUser === false) &&
+                    details.timedOutAfterMs === undefined);
+                const settledTool = !call.background && !['Agent', 'Task'].includes(call.name) && foreground;
+                emitTool(
+                  id,
+                  call.name,
+                  failed ? 'failed' : settledTool ? 'completed' : 'inProgress',
+                  failed,
+                  toolEventDetails({ output: block.content, exitCode: details.exitCode }),
+                );
+              }
+            } else if (packet.type === 'rate_limit_event') {
+              const info = object(packet.rate_limit_info);
+              // Event utilization uses a different, not yet normalized contract. Never call it percent remaining.
+              ctx.emit({
+                at: new Date().toISOString(),
+                type: 'quota',
+                data: { source: 'Claude runtime event', status: text(info.status), window: text(info.rateLimitType) },
+              });
+            } else if (packet.type === 'result') {
+              resultCorrelated =
+                answers(currentUserId) &&
+                typeof packet.session_id === 'string' &&
+                packet.session_id === nativeSessionId;
+              if (reused && !resultCorrelated) {
+                fail(new Error('native-session-reply-identity-unverified'));
+                return;
+              }
+              // Claude Code reports resuming an unknown session as an empty error result, often before it answers
+              // initialize; the process close that follows must not hide it.
+              if (
+                ctx.nativeSessionId &&
+                emptyTurn(packet) &&
+                (Array.isArray(packet.errors) ? packet.errors : []).some(
+                  (error) => typeof error === 'string' && error.startsWith(missingConversationPrefix),
+                )
+              ) {
+                missingResult = true;
+                channel.missingConversation = true;
+              }
+              receivedResult = true;
+              if (ctx.nativeSessionId && !transition && emptyTurn(packet)) {
+                fail(new Error('native-session-unavailable'));
+                return;
+              }
+              for (const value of Array.isArray(packet.permission_denials) ? packet.permission_denials : []) {
+                const denial = object(value),
+                  id = text(denial.tool_use_id),
+                  toolName = text(denial.tool_name);
+                if (id && reportedDenials.has(id)) continue;
+                if (id) reportedDenials.add(id);
+                const secretBlocked = isSecretDenied(toolName, object(denial.tool_input), id || undefined);
+                const blockedByPolicy = secretBlocked ? 'secret' : ctx.input.webDriven ? 'web-driven' : undefined;
+                ctx.emit({
+                  at: new Date().toISOString(),
+                  type: 'status',
+                  text: permissionReason(`Claude ${toolName || '工具'} 被原生权限策略拒绝，CLI 未提供具体理由。`),
+                  data: {
+                    kind: 'native-denied',
+                    provider: 'claude',
+                    reason: permissionReason(`Claude ${toolName || '工具'} 被原生权限策略拒绝`),
+                    ...(blockedByPolicy ? { blockedByPolicy } : {}),
+                    decision: 'deny',
+                    source: 'Claude native result.permission_denials',
+                    nativeMethod: 'result/permission_denials',
+                    ...(id ? { toolCallId: safeToolEventText(id, 512) } : {}),
+                    ...(toolName ? { nativeTool: safeToolEventText(toolName, 256) } : {}),
+                  },
+                });
+              }
+              if ((answers(currentUserId) || (!hasSteered && !transition)) && output.length === turnOutputStart)
+                emitText(text(packet.result));
+              // The CLI reports each model's real context window only in the result (Claude 5 models run 1M).
+              const reported = lastContextUsage && claudeContextWindow(packet, lastContextUsage.model);
+              if (reported && lastContextUsage) {
+                const known = reportedContextWindows.get(lastContextUsage.model);
+                reportedContextWindows.set(lastContextUsage.model, reported);
+                if (known !== reported) emitContext(reported);
+              }
+              for (const data of claudeResultUsage(
+                packet,
+                nativeSessionId,
+                !ctx.nativeSessionId,
+                text(packet.uuid) || currentUserId,
+              ))
+                ctx.emit({ at: new Date().toISOString(), type: 'usage', data });
+              if (transition && currentUserId === transition.originalUserId && answers(transition.originalUserId)) {
+                turnActive = false;
+                transition.result = packet;
+                transition.interrupted.resolve();
+              } else if ((hasSteered || transition) && !answers(currentUserId)) {
+                // Other queued native work must not finish the host's continuation.
+                if (!text(packet.user_message_uuid) && !Array.isArray(packet.user_message_uuids))
+                  fail(new Error('runtime-steering-result-identity-missing'));
+              } else {
+                transition?.accepted?.resolve();
+                if (attemptExpectedMode === 'bypassPermissions' && deviceFullAccess(ctx) && !confirmedDeviceBypass) {
+                  fail(new Error('runtime-permission-or-sandbox-error'));
+                } else {
+                  completeResult(packet);
+                }
+              }
+            } else if (packet.type === 'system') {
+              auditNativeProtocolMetadata(ctx, packet, true);
+            } else if (!['assistant', 'user', 'stream_event'].includes(text(packet.type))) {
+              auditNativeProtocolMetadata(ctx, packet);
+            }
+          };
+          try {
+            if (ctx.signal.aborted) abort();
+            if (!reused) await channel.request({ subtype: 'initialize' });
+            if (ctx.signal.aborted) throw new Error('Run cancelled.');
+            promptWritten = true;
+            channel.write({
+              type: 'user',
+              uuid: currentUserId,
+              ...(reused ? { session_id: ctx.nativeSessionId } : {}),
+              message: { role: 'user', content },
+              parent_tool_use_id: null,
+            });
+            await completed;
+            if (
+              reusable &&
+              replayConfirmed &&
+              resultCorrelated &&
+              observedNoTools &&
+              observedModel &&
+              nativeSessionId &&
+              activeHooks.size === 0 &&
+              !ctx.signal.aborted &&
+              channel.isIdleReady()
+            )
+              offered = new IdleClaudeSession(
+                reuseKey!,
+                nativeSessionId,
+                observedModel,
+                currentUserId,
+                channel,
+                deps,
+                () =>
+                  ctx.emit({
+                    at: new Date().toISOString(),
+                    type: 'status',
+                    data: { source: 'pugport', kind: 'native-session-idle-discard', reason: 'unexpected-packet' },
+                  }),
+              );
+            return { nativeSessionId, output, ...(offered ? { idleNativeSession: offered } : {}) };
+          } catch (error) {
+            if (
+              ctx.nativeSessionId &&
+              !hadAssistantOutput &&
+              !output &&
+              (!receivedResult || missingResult) &&
+              channel.missingConversation &&
+              !ctx.signal.aborted
+            ) {
+              if ((error as { startup?: unknown }).startup)
+                throw runtimeError(error, {
+                  code: 'native-session-unavailable',
+                  paths: [ctx.dataDir, ctx.target.agentDir],
+                  prompt: ctx.input.prompt,
+                });
+              throw new Error('native-session-unavailable');
+            }
+            if (canPreDispatchAutoRetry()) {
+              throw Object.assign(new Error('claude-bypass-startup-retry'), { retryAutoFallback: true });
+            }
+            throw error;
+          } finally {
+            clearTimeout(holdTimer);
+            settled = true;
+            ctx.registerSteer?.(undefined, { state: 'finishing' });
+            transition?.interrupted.reject(new Error('runtime-steering-unavailable'));
+            transition?.accepted?.reject(new Error('runtime-steering-unavailable'));
+            ctx.signal.removeEventListener('abort', abort);
+            if (offered) detachProcessAudit();
+            else await channel.stop(deps);
+          }
+        };
+        try {
+          return await executeAttempt(false);
+        } catch (error) {
+          if ((error as { retryAutoFallback?: boolean } | undefined)?.retryAutoFallback && !ctx.signal.aborted) {
+            ctx.emit({
+              at: new Date().toISOString(),
+              type: 'status',
+              text: '环境策略禁用了完全放行，本次已回退为 Claude 自动审批模式。',
+              data: { source: 'pugport', kind: 'permission-fallback', observedPermissionMode: 'auto' },
+            });
+            return await executeAttempt(true);
           }
           throw error;
-        } finally {
-          clearTimeout(holdTimer);
-          settled = true;
-          ctx.endTools?.();
-          ctx.registerSteer?.(undefined, { state: 'finishing' });
-          transition?.interrupted.reject(new Error('runtime-steering-unavailable'));
-          transition?.accepted?.reject(new Error('runtime-steering-unavailable'));
-          ctx.signal.removeEventListener('abort', abort);
-          if (offered) detachProcessAudit();
-          else await channel.stop(deps);
         }
       } finally {
-        ctx.endTools?.();
+        endToolsOnce();
         ctx.registerSteer?.(undefined, { state: 'finishing' });
         if (mcpConfigPath) await rm(mcpConfigPath, { force: true }).catch(() => {});
       }

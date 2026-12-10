@@ -46,7 +46,7 @@ import { archiveConversation } from './ConversationArchive';
 import { MemoryTabs, MemoryAutoPanel } from './MemoryAuto';
 import { FindBar } from './FindBar';
 import type { MemoryAutoView } from '../shared/types';
-import { permissionLine } from '../shared/permission-reason.ts';
+import { permissionLine, summarizeNativeDenied } from '../shared/permission-reason.ts';
 import { verificationLimitedChecks } from '../shared/verification-limited.ts';
 import {
   lazy,
@@ -1023,9 +1023,11 @@ export function ProjectTrustControl({
           disabled={disabled}
           onChange={(event) => onChange(event.target.checked)}
         />
-        信任此项目（Codex 不使用沙箱）
+        信任此项目（可写自动任务不经询问执行）
       </label>
-      <p>在你自己的项目里，测试可以开端口、联网；别人的文字和只读任务不受影响</p>
+      <p>
+        在你自己的项目里，可写自动任务可直接运行命令与改文件（命令行无沙箱）；网页结果、别人的文字和只读任务仍受限制
+      </p>
     </div>
   );
 }
@@ -1714,9 +1716,55 @@ export function WorkflowTrace({
     latest &&
     latest.id === workflow.runIds.at(-1) &&
     !['queued', 'running', 'waiting-approval'].includes(latest.status)
-      ? [...latest.events].reverse().find((event) => event.data?.kind === 'native-denied')
+      ? (latest.nativeDenied ?? summarizeNativeDenied(latest.events, latest.webDriven))
       : undefined;
-  const denialReason = typeof denied?.data?.reason === 'string' ? denied.data.reason : '额外权限请求';
+  const deniedTarget = state.targets.find((target) => target.id === latest?.route.runtimeId);
+  const deniedProvider = denied?.provider ?? latest?.account?.provider ?? deniedTarget?.provider;
+  const deniedProviderName =
+    deniedProvider === 'claude'
+      ? 'Claude'
+      : deniedProvider === 'grok'
+        ? 'Grok'
+        : deniedProvider === 'pi'
+          ? 'Pi'
+          : deniedProvider === 'cursor'
+            ? 'Cursor'
+            : deniedProvider === 'codex'
+              ? 'Codex'
+              : deniedProvider === 'gemini'
+                ? 'Gemini'
+                : deniedProvider === 'antigravity'
+                  ? 'Antigravity'
+                  : deniedTarget?.label || '执行器';
+  const denialReason = denied?.reason || '额外权限请求';
+  const deniedSecret = denied?.blockedByPolicy === 'secret';
+  const deniedWebDriven =
+    denied?.blockedByPolicy === 'web-driven' ||
+    Boolean(denied?.webDriven) ||
+    Boolean(latest?.events.some((event) => event.data?.kind === 'web-driven-turn'));
+  const workflowProject = state.projects?.find((item) => item.id === workflow.projectId);
+  const canTrustDeniedProject =
+    !!denied &&
+    !deniedSecret &&
+    !deniedWebDriven &&
+    !continuation &&
+    !readOnly &&
+    !workflow.input.untrustedContent &&
+    !workflow.input.untrustedQuotesOnly &&
+    !!workflowProject &&
+    workflowProject.scope !== 'chat' &&
+    workflowProject.trusted !== true &&
+    Boolean(desktopBridge()?.changePermission);
+  // Grok's headless/ACP protocol does not support interactive per-operation confirmation.
+  const canRerunAsk =
+    !!denied &&
+    !deniedSecret &&
+    deniedProvider !== 'grok' &&
+    !continuation &&
+    !readOnly &&
+    !workflow.input.untrustedContent &&
+    !workflow.input.untrustedQuotesOnly &&
+    workflow.input.permissionOrigin?.source !== 'privacy';
   const deviceTask = !!workflow.input.deviceId && !workflow.delegation;
   const canRerunWrite =
     readOnly &&
@@ -1783,6 +1831,22 @@ export function WorkflowTrace({
       setPending(false);
     }
   }
+  async function trustDeniedProject() {
+    if (!workflowProject || pendingRef.current) return;
+    pendingRef.current = true;
+    setPending(true);
+    try {
+      const change = desktopBridge()?.changePermission;
+      if (!change) throw new Error('请在桌面应用中修改权限。');
+      if (await change({ kind: 'project', id: workflowProject.id, trusted: true }))
+        notify({ tone: 'success', message: '已信任此项目；可重新发送或继续任务。' });
+    } catch (error) {
+      notify({ tone: 'error', message: errorText(error) });
+    } finally {
+      pendingRef.current = false;
+      setPending(false);
+    }
+  }
   if (workflow.deletedAt) return null;
   const presentation = !stage && !continuation ? state.conversationPresentations?.[workflow.id] : undefined;
   return (
@@ -1830,17 +1894,43 @@ export function WorkflowTrace({
       )}
       {denied && (
         <div className="workflow-read-only" role="status">
-          <p>{`Codex 自动模式拒绝了额外权限：${denialReason}`}</p>
-          {!continuation && (
-            <button
-              type="button"
-              className="button tiny secondary"
-              disabled={pending}
-              onClick={() => void action('rerun-ask')}
-            >
-              {pending ? <Loader2 size={12} className="spinning" /> : <RefreshCw size={12} />}
-              按逐次确认重跑
-            </button>
+          <p translate="no">
+            {withNames(deniedSecret ? '{0} 拒绝访问受保护的路径：{1}' : '{0} 自动模式拒绝了额外权限：{1}', [
+              translateInterfaceText(deniedProviderName),
+              translateInterfaceText(denialReason),
+            ])}
+          </p>
+          {deniedWebDriven && !deniedSecret && (
+            <p>
+              {deniedProvider === 'grok'
+                ? '此对话含网页内容，信任项目的完全访问本轮不生效；可切换执行器或新建对话。'
+                : '此对话含网页内容，信任项目的完全访问本轮不生效；可按逐次确认重跑或新建对话。'}
+            </p>
+          )}
+          {(canTrustDeniedProject || canRerunAsk) && (
+            <div className="workflow-actions">
+              {canTrustDeniedProject && (
+                <button
+                  type="button"
+                  className="button tiny secondary"
+                  disabled={pending}
+                  onClick={() => void trustDeniedProject()}
+                >
+                  信任此项目
+                </button>
+              )}
+              {canRerunAsk && (
+                <button
+                  type="button"
+                  className="button tiny secondary"
+                  disabled={pending}
+                  onClick={() => void action('rerun-ask')}
+                >
+                  {pending ? <Loader2 size={12} className="spinning" /> : <RefreshCw size={12} />}
+                  按逐次确认重跑
+                </button>
+              )}
+            </div>
           )}
         </div>
       )}
@@ -3969,6 +4059,7 @@ export function ConversationWorkspace({
   );
   const hasModSurface = modLayout.hasSurface;
   const modWorkspace = modLayout.main === 'mod' || (modsAllowed && !!modBinding && !modHidden && !experience.view);
+  const traceCovers = !modWorkspace && traceOpen;
   const pinLayout = pinRailLayout(modWorkspace ? 0 : pinGutter, pins.length);
   const modMetadata =
     experience.view?.manifest ??
@@ -4237,6 +4328,13 @@ export function ConversationWorkspace({
             ) : (
               <ModLoading title={modMetadata?.title ?? 'Mod'} />
             )}
+          </div>
+        )}
+        {modWorkspace && !modChatOpen && ownApprovals.length > 0 && (
+          <div className="conversation-approvals mod-drawer-approvals">
+            {ownApprovals.map((approval) => (
+              <ApprovalCard key={approval.id} approval={approval} api={api} notify={notify} />
+            ))}
           </div>
         )}
         <section
@@ -4881,7 +4979,11 @@ export function ConversationWorkspace({
             }
             onSideChat={conversation?.incognito ? undefined : (text, messageId) => openSideChat(text, messageId)}
           />
-          <div className="conversation-composer-wrap" hidden={!modWorkspace && traceOpen}>
+          <div
+            className="conversation-composer-wrap"
+            data-trace-covers={traceCovers ? 'true' : undefined}
+            hidden={traceCovers && ownApprovals.length === 0}
+          >
             {!following && messages.length > 0 && (
               <button
                 className="scroll-latest icon-button"
@@ -4894,7 +4996,7 @@ export function ConversationWorkspace({
                 <ArrowDown size={17} />
               </button>
             )}
-            {ownApprovals.length > 0 && (
+            {ownApprovals.length > 0 && !(modWorkspace && !modChatOpen) && (
               <div className="conversation-approvals">
                 {ownApprovals.map((approval) => (
                   <ApprovalCard key={approval.id} approval={approval} api={api} notify={notify} />
@@ -4961,7 +5063,7 @@ export function ConversationWorkspace({
             )}
             {onOpenSettings && !conversation?.incognito && <LayaFirstUseNotice onOpenSettings={onOpenSettings} />}
             <ConversationTaskDock workflows={workflows} state={displayState} />
-            <div className="composer-anchor">
+            <div className="composer-anchor" hidden={traceCovers}>
               {slashOpen && (
                 <SlashCommands
                   incognito={conversation?.incognito}

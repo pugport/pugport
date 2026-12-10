@@ -84,6 +84,7 @@ import { steeringProgressFromEvent } from '../shared/steering-progress.ts';
 import { retainRunEvent } from '../shared/run-events.ts';
 import {
   isExternalPermissionOrigin,
+  mergeNativeDenied,
   permissionCeilingLine,
   runMayWrite,
   runNetworkAllowed,
@@ -3797,7 +3798,7 @@ export class Controller extends EventEmitter {
   /** Keep detached background work attached to the run which actually started it. */
   recordRunEvent(runId: string, event: RunEvent) {
     if (this.closed) return;
-    const audited = { ...event, data: { ...event.data, hostAudit: true } };
+    const audited: RunEvent = { ...event, data: { ...event.data, hostAudit: true } };
     const active = this.active.get(runId);
     if (active?.record) {
       active.record(audited);
@@ -3805,6 +3806,9 @@ export class Controller extends EventEmitter {
     }
     const run = active?.run ?? this.store.storedRun(runId);
     if (!run) return;
+    if (audited.data?.kind === 'web-driven-turn') run.webDriven = true;
+    const nextDenied = mergeNativeDenied(run.nativeDenied, audited, Boolean(run.webDriven));
+    if (nextDenied) run.nativeDenied = nextDenied;
     const retained = retainRunEvent(run, audited);
     this.store.appendRunAuditEvent(runId, retained);
     this.store.saveRun(run);
@@ -4817,11 +4821,33 @@ export class Controller extends EventEmitter {
       )
       .get(previousWorkflowId, currentWorkflowId);
   }
+  /**
+   * True if this run or any run sharing its native CLI session was web-driven or observed web information,
+   * so a later clean turn cannot reuse that native session under trusted bypass permissions.
+   */
+  private nativeSessionWebTainted(run: RunRecord): boolean {
+    if (run.webDriven || run.webInformationUsed) return true;
+    const nativeSessionId = run.nativeSessionId;
+    if (!nativeSessionId) return false;
+    for (const entry of this.active.values()) {
+      if (entry.run.nativeSessionId === nativeSessionId && (entry.run.webDriven || entry.run.webInformationUsed))
+        return true;
+    }
+    return !!this.store.db
+      .prepare(
+        `SELECT 1 FROM run_summaries
+         WHERE json_extract(value, '$.nativeSessionId') = ?
+           AND (json_extract(value, '$.webDriven') = 1 OR json_extract(value, '$.webInformationUsed') = 1)
+         LIMIT 1`,
+      )
+      .get(nativeSessionId);
+  }
   private sameNativePermissions(run: RunRecord, input: RunInput): boolean {
     // A legacy resumed run may already have inherited the wrong tool scope.
     // Its latest workflow cannot establish how the native session was created.
     // Rebuild once from local conversation context when session scope is unknown.
     // A session that had tools may hold file contents in its history; a tool-less task starts its own.
+    const incomingWeb = Boolean(input.webDriven || input.webContext || input.searchAlreadyPerformed);
     return (
       run.permissionMode === (input.permissionMode ?? 'workspace-write') &&
       !!run.toolless === !!input.untrustedContent &&
@@ -4832,7 +4858,9 @@ export class Controller extends EventEmitter {
           input,
         ) &&
       run.connectorRevision === input.connectorRevision &&
-      run.toolApprovalMode === (input.toolApprovalMode ?? this.settings.toolApprovalMode ?? 'auto')
+      run.toolApprovalMode === (input.toolApprovalMode ?? this.settings.toolApprovalMode ?? 'auto') &&
+      // A native session previously tainted by web results must not be resumed into a clean bypass turn.
+      !(this.nativeSessionWebTainted(run) && !incomingWeb)
     );
   }
   /**
@@ -6000,6 +6028,13 @@ export class Controller extends EventEmitter {
       permissionMode: effective.permissionMode ?? 'workspace-write',
       permissionOrigin: effective.permissionOrigin,
       ...(input.untrustedContent ? { toolless: true } : {}),
+      ...(effective.webDriven ||
+      effective.webContext ||
+      effective.searchAlreadyPerformed ||
+      parent?.webDriven ||
+      parent?.webInformationUsed
+        ? { webDriven: true }
+        : {}),
       ...(effective.hybrid
         ? {
             hybrid: {
@@ -6364,6 +6399,9 @@ export class Controller extends EventEmitter {
       if (event.type === 'tool' || event.type === 'approval') run.hadToolActivity = true;
       if (event.type === 'usage' && Number(event.data?.costUsd) > 0) billed = true;
       if (webInformationEvent(event)) run.webInformationUsed = true;
+      if (event.data?.kind === 'web-driven-turn') run.webDriven = true;
+      const nextDenied = mergeNativeDenied(run.nativeDenied, event, Boolean(run.webDriven));
+      if (nextDenied) run.nativeDenied = nextDenied;
       if (event.type === 'text' && event.text) {
         if (
           adapterStartedAt !== undefined &&
@@ -6481,11 +6519,13 @@ export class Controller extends EventEmitter {
           },
         });
       const trustedProject = this.projectTrusted(input);
-      // Codex full access, Pi's automatic commands or a device's bypass: the turns whose sandbox PugPort leaves open.
+      // Codex full access, Claude/Grok/Pi trusted auto turns, or a device's bypass: turns PugPort leaves open.
       const unnarrowedTarget =
-        target.provider === 'codex' ||
-        (target.provider === 'pi' && run.toolApprovalMode === 'auto') ||
-        input.permissionOrigin?.source === 'device';
+        input.hybrid?.role !== 'cloud' &&
+        (target.provider === 'codex' ||
+          ((target.provider === 'pi' || target.provider === 'claude' || target.provider === 'grok') &&
+            run.toolApprovalMode === 'auto') ||
+          input.permissionOrigin?.source === 'device');
       const agentBridge = this.issueBridgeToken(
         run,
         input,
@@ -6524,6 +6564,12 @@ export class Controller extends EventEmitter {
       // Network and Git folders are decided here for this run only; nothing a request carries is trusted.
       const { network: _network, gitWritePaths: _gitWritePaths, ...plain } = hinted;
       const fullAccess = target.provider === 'codex' && codexFullAccess({ input: plain, trustedProject });
+      const cliBypass =
+        plain.hybrid?.role !== 'cloud' &&
+        (target.provider === 'claude' || target.provider === 'grok') &&
+        run.toolApprovalMode === 'auto' &&
+        !(target.provider === 'claude' && run.nativeToolMode === 'none') &&
+        trustedCommandTurn(plain, trustedProject);
       const piAutomatic = target.provider === 'pi' && run.toolApprovalMode === 'auto';
       // The same decision the Pi adapter makes before letting its shell run.
       const piCommands = piAutomatic && trustedCommandTurn(plain, trustedProject);
@@ -6754,14 +6800,21 @@ export class Controller extends EventEmitter {
               : mayWrite && !piAutomatic
                 ? 'on'
                 : 'off',
-          // Pi with commands in a trusted project is as open as Codex full access: network and Git through its shell.
-          fullAccess: fullAccess || piCommands,
+          // Pi with commands and Claude/Grok bypass in a trusted project are as open as Codex full access.
+          fullAccess: fullAccess || cliBypass || piCommands,
           enforced: target.provider === 'codex' && !fullAccess,
           pi: piAutomatic && !piCommands,
         }),
         data: { source: 'pugport', kind: 'permission-ceiling' },
       });
-      if (unnarrowedTarget && plain.webDriven && trustedCommandTurn({ ...plain, webDriven: false }, trustedProject))
+      if (
+        unnarrowedTarget &&
+        (plain.webDriven || plain.webContext || plain.searchAlreadyPerformed) &&
+        trustedCommandTurn(
+          { ...plain, webDriven: false, webContext: false, searchAlreadyPerformed: false },
+          trustedProject,
+        )
+      )
         emit({
           at: now(),
           type: 'status',
@@ -7521,7 +7574,9 @@ export class Controller extends EventEmitter {
         signal.removeEventListener('abort', cancel);
         this.approvals.delete(id);
         recordApproval(status);
-        if (!signal.aborted) run.status = 'running';
+        const stillWaiting = [...this.approvals.values()].some((item) => item.value.runId === run.id);
+        const runAborted = (this.active?.get(run.id)?.abort.signal ?? signal).aborted;
+        if (!runAborted && !stillWaiting && run.status === 'waiting-approval') run.status = 'running';
         if (!this.closed) this.store.saveRun(run);
         this.broadcast();
         if (status === 'expired') options?.onExpired?.();
@@ -7570,8 +7625,10 @@ export class Controller extends EventEmitter {
     if (reason)
       active.run.error = active.run.errorCode =
         reason instanceof ExecutionResumeTimeout ? reason.message : redactError(reason);
-    this.revokeBridgeTokens(id);
+    // Abort the run signal before revoking bridge tokens so any in-flight bridge approval resolves as
+    // cancelled rather than briefly flipping run.status back to 'running'.
     active.abort.abort(reason);
+    this.revokeBridgeTokens(id);
   }
   async testConnection(id: string, modelId?: string) {
     if (this.closing || this.closed) throw new Error('应用正在关闭。');
@@ -7837,8 +7894,8 @@ export class Controller extends EventEmitter {
     this.loginMonitorTimer = undefined;
     this.watchedLogins.clear();
     for (const a of this.active.values()) {
-      this.revokeBridgeTokens(a.run.id);
       a.abort.abort();
+      this.revokeBridgeTokens(a.run.id);
     }
     for (const entry of this.active.values()) this.store.saveRun(entry.run);
     for (const a of this.approvals.values()) a.resolve(false);
