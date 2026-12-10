@@ -64,6 +64,7 @@ export const modelGroupLabels: Record<ModelModality, string> = { text: '文字',
  * plural media-type filters (Images, Videos), so the picker names its English groups itself.
  */
 export const modelGroupLabelsEn: Record<ModelModality, string> = { text: 'Text', image: 'Image', video: 'Video' };
+export const modelGroupLabelsFr: Record<ModelModality, string> = { text: 'Texte', image: 'Image', video: 'Vidéo' };
 export const modelGroupOrder: readonly ModelModality[] = ['text', 'image', 'video'];
 
 /** Shown on a listed model PugPort cannot run on this card yet. */

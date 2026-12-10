@@ -2550,7 +2550,7 @@ export function ExecutorsPage({
   return (
     <>
       <div className="management-heading">
-        <h1>{currentLocale() === 'en' ? 'Connections' : '连接'}</h1>
+        <h1>{currentLocale() === 'en' ? 'Connections' : currentLocale() === 'fr' ? 'Connexions' : '连接'}</h1>
         <div className="heading-actions">
           <button className="button secondary" disabled={refreshing} onClick={() => void refresh()}>
             <RefreshCw size={13} className={refreshing ? 'spinning' : ''} />

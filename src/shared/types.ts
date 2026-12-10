@@ -687,7 +687,7 @@ export type Settings = {
   composerSendKey?: 'enter' | 'ctrl-enter';
   appearanceTheme?: 'system' | 'light' | 'dark';
   appearanceAccent?: 'blue' | 'violet' | 'teal' | 'pink';
-  locale?: 'zh-CN' | 'zh-TW' | 'en';
+  locale?: import('./i18n/index.ts').Locale;
   /**
    * Read the Cursor editor's login on this computer to show Cursor's live usage (Cursor has no public
    * balance query). Off unless the user turns it on.

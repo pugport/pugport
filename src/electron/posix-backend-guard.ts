@@ -1,19 +1,32 @@
-import type { ChildProcess } from 'node:child_process';
+import { execFile, type ChildProcess } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { createServer, type Socket } from 'node:net';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
+import { promisify } from 'node:util';
 import type { BackendGuard } from './windows-backend-guard.ts';
 
+const execFileAsync = promisify(execFile);
+
+export type PosixBackendGuardOptions = {
+  /** Called with non-secret process diagnostics (PIDs, PGIDs, executable basenames) when cleanup times out. */
+  log?: (message: string) => void;
+  stopTimeoutMs?: number;
+  groupTimeoutMs?: number;
+};
+
 /** Only task launchers can kill their own held groups. Desktop cleanup never signals stored task PIDs. */
-export function createPosixBackendGuard(child: ChildProcess): BackendGuard {
+export function createPosixBackendGuard(child: ChildProcess, options: PosixBackendGuardOptions = {}): BackendGuard {
   const token = randomBytes(16).toString('hex');
+  const stopTimeoutMs = options.stopTimeoutMs ?? 5000;
+  const groupTimeoutMs = options.groupTimeoutMs ?? 3000;
   const tasks = new Map<Socket, number>();
+  const groups = new Set<number>();
   const sockets = new Set<Socket>();
   let directory = '';
   let stopping = false;
+  let cleaned = false;
   let cancelBootstrap = () => {};
-  let failed: Error | undefined;
   let resolveClosed!: () => void;
   let rejectClosed!: (error: Error) => void;
   const closed = new Promise<void>((done, reject) => {
@@ -45,6 +58,7 @@ export function createPosixBackendGuard(child: ChildProcess): BackendGuard {
             return socket.destroy();
           registered = true;
           tasks.set(socket, value.pid!);
+          groups.add(value.pid!);
           socket.write('go\n');
         } else socket.destroy();
       }
@@ -53,18 +67,23 @@ export function createPosixBackendGuard(child: ChildProcess): BackendGuard {
       sockets.delete(socket);
       const pid = tasks.get(socket);
       if (!pid) return;
-      void waitGroupGone(pid)
-        .then(() => {
-          tasks.delete(socket);
-        })
-        .catch((error: Error) => {
-          failed = error;
-        });
+      tasks.delete(socket);
+      // During shutdown stop() polls groups directly; outside shutdown poll fast for groupTimeoutMs then
+      // slowly (unref'd) until the group exits so finished PGIDs are removed before POSIX can recycle them.
+      if (!stopping) {
+        void waitGroupGone(pid, groupTimeoutMs, () => stopping)
+          .then((gone) => {
+            if (gone) groups.delete(pid);
+          })
+          .catch(() => {});
+      }
     });
   });
   let cleanup: Promise<void> | undefined;
-  const stop = () =>
-    (cleanup ??= (async () => {
+  const stop = (): Promise<void> => {
+    if (cleaned) return Promise.resolve();
+    if (cleanup) return cleanup;
+    const attempt = (async () => {
       stopping = true;
       cancelBootstrap();
       await ready.catch(() => {});
@@ -77,23 +96,51 @@ export function createPosixBackendGuard(child: ChildProcess): BackendGuard {
           if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error;
         }
       }
-      const until = Date.now() + 5000;
-      while (tasks.size || (child.exitCode === null && child.signalCode === null)) {
-        if (failed) throw failed;
-        if (Date.now() >= until) throw new Error('后台子进程清理未确认。');
+      const until = Date.now() + stopTimeoutMs;
+      while (true) {
+        const activePids = new Set(tasks.values());
+        for (const pid of [...groups]) {
+          if (!activePids.has(pid) && !groupAlive(pid)) groups.delete(pid);
+        }
+        const childAlive = child.exitCode === null && child.signalCode === null;
+        if (!tasks.size && !groups.size && !childAlive) break;
+        if (Date.now() >= until) {
+          await logSurvivingProcesses(options.log, groups, childAlive ? child.pid : undefined, tasks.size);
+          throw Object.assign(
+            new Error(!tasks.size && !childAlive && groups.size ? '后台子进程组仍未停止。' : '后台子进程清理未确认。'),
+            { code: 'posix-guard-timeout' },
+          );
+        }
         await new Promise((done) => setTimeout(done, 25));
       }
-      if (failed) throw failed;
     })()
       .finally(async () => {
         for (const socket of sockets) socket.destroy();
-        await new Promise<void>((done) => server.close(() => done()));
-        if (directory) await rm(directory, { recursive: true, force: true });
+        tasks.clear();
+        if (server.listening) await new Promise<void>((done) => server.close(() => done()));
+        if (directory) {
+          const dir = directory;
+          directory = '';
+          await rm(dir, { recursive: true, force: true });
+        }
       })
-      .then(resolveClosed, (error) => {
-        rejectClosed(error);
-        throw error;
-      }));
+      .then(
+        () => {
+          cleaned = true;
+          cleanup = undefined;
+          // If an earlier attempt already rejected closed, it stays rejected (blocking crash recovery)
+          // while this retry resolves so an explicit quit can proceed once all groups are gone.
+          resolveClosed();
+        },
+        (error) => {
+          cleanup = undefined;
+          rejectClosed(error);
+          throw error;
+        },
+      );
+    cleanup = attempt;
+    return attempt;
+  };
   const bootstrap = new Promise<void>((done, reject) => {
     const finish = (error?: Error) => {
       clearTimeout(timer);
@@ -132,16 +179,74 @@ export function createPosixBackendGuard(child: ChildProcess): BackendGuard {
   return { ready, closed, terminate: stop };
 }
 
-async function waitGroupGone(pid: number) {
-  const until = Date.now() + 3000;
-  while (true) {
-    try {
-      process.kill(-pid, 0);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ESRCH') return;
-      if ((error as NodeJS.ErrnoException).code !== 'EPERM') throw error;
-    }
-    if (Date.now() >= until) throw new Error('后台子进程组仍未停止。');
-    await new Promise((done) => setTimeout(done, 25));
+function groupAlive(pid: number): boolean {
+  try {
+    process.kill(-pid, 0);
+    return true;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'ESRCH') return false;
+    if (code === 'EPERM') return true;
+    throw error;
   }
+}
+
+async function waitGroupGone(pid: number, fastMs: number, shouldStop: () => boolean): Promise<boolean> {
+  const fastUntil = Date.now() + fastMs;
+  while (groupAlive(pid)) {
+    if (shouldStop()) return false;
+    const delay = Date.now() < fastUntil ? 25 : 1000;
+    await new Promise<void>((done) => {
+      const timer = setTimeout(done, delay);
+      if (delay >= 1000) timer.unref();
+    });
+  }
+  return true;
+}
+
+export function parsePosixProcessList(output: string, pgids: ReadonlySet<number>, childPid?: number): string[] {
+  const entries: string[] = [];
+  for (const line of output.split(/\r?\n/)) {
+    const match = /^\s*(\d+)\s+(\d+)\s+(.+?)\s*$/.exec(line);
+    if (!match) continue;
+    const pid = Number(match[1]);
+    const pgid = Number(match[2]);
+    if (!pgids.has(pgid) && pid !== childPid) continue;
+    const name = basename(match[3].trim())
+      .replace(/[\x00-\x1f\x7f]/g, '')
+      .slice(0, 64);
+    entries.push(`${pid}:${name || '?'}(pgid=${pgid})`);
+  }
+  return entries;
+}
+
+async function logSurvivingProcesses(
+  log: ((message: string) => void) | undefined,
+  groups: ReadonlySet<number>,
+  childPid: number | undefined,
+  openSockets: number,
+) {
+  if (!log) return;
+  const pgids = new Set<number>(groups);
+  if (childPid) pgids.add(childPid);
+  let live = 'none';
+  if (pgids.size) {
+    try {
+      // ucomm prints the short kernel executable name on both macOS and Linux, avoiding mutable process.title/argv[0].
+      const { stdout } = await execFileAsync('ps', ['-axo', 'pid=,pgid=,ucomm='], {
+        timeout: 1000,
+        maxBuffer: 512 * 1024,
+      });
+      const entries = parsePosixProcessList(stdout, pgids, childPid);
+      if (entries.length) {
+        const shown = entries.slice(0, 20);
+        live = shown.join(', ') + (entries.length > shown.length ? `, ...+${entries.length - shown.length}` : '');
+      }
+    } catch {
+      live = 'unavailable';
+    }
+  }
+  log(
+    `posix guard timeout: pgids=[${[...pgids].join(',')}] openSockets=${openSockets} childAlive=${childPid !== undefined} live=[${live}]`,
+  );
 }

@@ -164,9 +164,13 @@ saveCatalog('zh-Hant.json', hant);
 
 const english = existsSync(join(out, 'en.json')) ? JSON.parse(readFileSync(join(out, 'en.json'), 'utf8')) : {};
 const missing = sorted.filter((key) => typeof english[key] !== 'string');
+const french = existsSync(join(out, 'fr.json')) ? JSON.parse(readFileSync(join(out, 'fr.json'), 'utf8')) : {};
+const missingFr = sorted.filter((key) => typeof french[key] !== 'string');
 console.log(
-  `${sorted.length} keys; ${sorted.length - missing.length} translated to English; ${missing.length} missing.`,
+  `${sorted.length} keys; ${sorted.length - missing.length} translated to English (${missing.length} missing); ${sorted.length - missingFr.length} translated to French (${missingFr.length} missing).`,
 );
-if (process.argv.includes('--missing'))
+if (process.argv.includes('--missing')) {
   writeFileSync(join(out, 'missing-en.json'), JSON.stringify(missing, null, 2) + '\n');
-if (process.argv.includes('--check') && missing.length) process.exit(1);
+  writeFileSync(join(out, 'missing-fr.json'), JSON.stringify(missingFr, null, 2) + '\n');
+}
+if (process.argv.includes('--check') && (missing.length || missingFr.length)) process.exit(1);

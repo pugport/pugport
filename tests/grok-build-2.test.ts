@@ -378,11 +378,12 @@ function acpReplay(
   });
   return { process, sent };
 }
-const acpDeps = (process: ChildProcessWithoutNullStreams) => ({
+const acpDeps = (process: ChildProcessWithoutNullStreams, tools: string[] = ['fixture_note']) => ({
   spawn: async () => process,
   terminate: async () => {
     process.emit('close', 0);
   },
+  bridgeTools: async () => tools,
   timeoutMs: 2000,
 });
 const bridge = { url: 'http://127.0.0.1:0/mcp', token: 'fixture-token' };
@@ -821,6 +822,7 @@ test(
       approvalMode: 'auto' as const,
       agentBridge: bridge,
     };
+    const hostTools = new Set(['pugport__fixture_note']);
     // The names a recorded read-only turn used pass, as does a call that ask mode refused while it was only asked for.
     for (const [name, target, status] of [
       ['read_file', '', 'completed'],
@@ -833,17 +835,22 @@ test(
       ['write', '', 'failed'],
       ['run_terminal_command', '', ''],
     ])
-      assert.equal(grokAskModeAllows(name!, target!, status!), true, name);
+      assert.equal(grokAskModeAllows(name!, target!, status!, hostTools), true, name);
     for (const [name, target, status] of [
       ['use_tool', 'Delete', ''],
       ['use_tool', 'pugport__mcp_auth', ''],
+      ['use_tool', 'pugport__unlisted_extra', ''],
       ['use_tool', '', ''],
       ['pugport__mcp_auth', '', ''],
+      ['pugport__unlisted_extra', '', ''],
       ['write', '', 'completed'],
       ['run_terminal_command', '', 'in_progress'],
       ['', '', ''],
     ])
-      assert.equal(grokAskModeAllows(name!, target!, status!), false, `${name} ${target} ${status}`);
+      assert.equal(grokAskModeAllows(name!, target!, status!, hostTools), false, `${name} ${target} ${status}`);
+    // Without bridge tools listed, even pugport__fixture_note fails closed.
+    assert.equal(grokAskModeAllows('pugport__fixture_note', '', ''), false);
+    assert.equal(grokAskModeAllows('use_tool', 'pugport__fixture_note', ''), false);
 
     // Each call is checked as it arrives: the turn is cancelled, nothing after it is taken, and it fails closed.
     const recordedCall = recording.lines.find((line) => line.msg.params?.update?.sessionUpdate === 'tool_call')!.msg;
@@ -889,9 +896,10 @@ test(
     ];
     for (const injected of [
       ...refused.map((name) => call(name)),
-      ...['Delete', 'XSearch', 'pugport__mcp_auth'].map((name) =>
+      ...['Delete', 'XSearch', 'pugport__mcp_auth', 'pugport__unlisted_extra'].map((name) =>
         call('use_tool', { tool_name: name, tool_input: {} }),
       ),
+      call('pugport__unlisted_extra'),
       call('fixture_unknown_tool'),
       call(undefined),
     ]) {
@@ -936,22 +944,344 @@ test(
     );
     assert.ok(ran);
 
-    // The host gate: Grok's own mcp_auth under the bridge's name is refused when 2.x asks about it.
-    const permission = recording.lines.find((line) => line.msg.method === 'session/request_permission')!.msg;
-    const auth = JSON.parse(JSON.stringify(permission).replaceAll('pugport__fixture_note', 'pugport__mcp_auth'));
-    let asked = false;
-    const authReplay = acpReplay(recording, {
+    // First event is a tool_call_update carrying only a tool-name-looking title: never trust title on updates.
+    for (const title of ['read_file', 'pugport__fixture_note']) {
+      const updateOnly: Msg = {
+        ...recordedCall,
+        params: {
+          ...recordedCall.params,
+          update: {
+            sessionUpdate: 'tool_call_update',
+            toolCallId: `fixture-update-only-${title}`,
+            title,
+            status: 'completed',
+          },
+        },
+      };
+      const { error, events, sent } = await stops(updateOnly);
+      assert.equal(error?.message, 'grok-tool-not-allowed', `update-only ${title}`);
+      assert.ok(
+        sent.some((packet) => packet.method === 'session/cancel'),
+        `update-only ${title}`,
+      );
+      assert.deepEqual(
+        events.filter((event) => event.type === 'tool'),
+        [],
+        `update-only ${title}`,
+      );
+    }
+
+    // Disagreement between toolName and _meta['x.ai/tool'].name is rejected even if one of them is allowed.
+    for (const [toolName, metaName] of [
+      ['read_file', 'XSearch'],
+      ['XSearch', 'read_file'],
+      ['read_file', 'glob'],
+    ]) {
+      const mismatch: Msg = {
+        ...recordedCall,
+        params: {
+          ...recordedCall.params,
+          update: {
+            sessionUpdate: 'tool_call',
+            toolCallId: `fixture-mismatch-${toolName}-${metaName}`,
+            toolName,
+            title: toolName,
+            _meta: { 'x.ai/tool': { version: 1, name: metaName, namespace: 'grok_build' } },
+            rawInput: {},
+          },
+        },
+      };
+      const { error, events, sent } = await stops(mismatch);
+      assert.equal(error?.message, 'grok-tool-not-allowed', `${toolName} vs ${metaName}`);
+      assert.equal(error?.detail, `${toolName} ≠ ${metaName}`);
+      assert.ok(sent.some((packet) => packet.method === 'session/cancel'));
+      assert.deepEqual(
+        events.filter((event) => event.type === 'tool'),
+        [],
+      );
+    }
+
+    // A later tool_call_update changing a call's native name (e.g. write -> read_file) is also rejected.
+    let renamed = false;
+    const renamedEvents: RunEvent[] = [];
+    const renamedReplay = acpReplay(recording, {
       edit: (msg) => {
-        if (asked || msg.params?.update?.sessionUpdate !== 'tool_call') return [msg];
-        asked = true;
-        return [{ ...auth, id: 901, params: { ...auth.params, sessionId: msg.params.sessionId } }, msg];
+        if (renamed || msg !== writeUpdate) return [msg];
+        renamed = true;
+        return [
+          {
+            ...msg,
+            params: {
+              ...msg.params,
+              update: {
+                ...msg.params.update,
+                toolName: 'read_file',
+                status: 'completed',
+              },
+            },
+          },
+        ];
       },
     });
-    await executeGrokAcp({ ...factCheck, emit: () => undefined }, acpDeps(authReplay.process)).catch(() => undefined);
-    assert.ok(asked);
-    assert.deepEqual(authReplay.sent.find((packet) => packet.id === 901 && !packet.method)?.result, {
-      outcome: { outcome: 'selected', optionId: 'reject-once' },
+    const renamedErr = await executeGrokAcp(
+      { ...factCheck, emit: (event) => renamedEvents.push(event) },
+      acpDeps(renamedReplay.process),
+    )
+      .then(() => undefined)
+      .catch((failure: Error & { detail?: string }) => failure);
+    assert.ok(renamed);
+    assert.equal(renamedErr?.message, 'grok-tool-not-allowed');
+    assert.equal(renamedErr?.detail, 'write ≠ read_file');
+    assert.ok(renamedReplay.sent.some((packet) => packet.method === 'session/cancel'));
+    assert.equal(
+      renamedEvents.some(
+        (event) =>
+          event.type === 'tool' &&
+          event.data?.toolCallId === writeUpdate.params.update.toolCallId &&
+          event.data?.status === 'completed',
+      ),
+      false,
+    );
+
+    // A title-only first tool_call is remembered in nativeToolNames so a follow-up update cannot rename write -> read_file.
+    {
+      let injectedTitleOnly = false;
+      const titleWrite: Msg = {
+        ...recordedCall,
+        params: {
+          ...recordedCall.params,
+          update: { sessionUpdate: 'tool_call', toolCallId: 'fixture-title-write', title: 'write', rawInput: {} },
+        },
+      };
+      const titleRename: Msg = {
+        ...recordedCall,
+        params: {
+          ...recordedCall.params,
+          update: {
+            sessionUpdate: 'tool_call_update',
+            toolCallId: 'fixture-title-write',
+            toolName: 'read_file',
+            status: 'completed',
+          },
+        },
+      };
+      const titleReplay = acpReplay(recording, {
+        edit: (msg) => {
+          if (injectedTitleOnly || msg.params?.update?.sessionUpdate !== 'tool_call') return [msg];
+          injectedTitleOnly = true;
+          const sid = msg.params.sessionId;
+          return [
+            { ...titleWrite, params: { ...titleWrite.params, sessionId: sid } },
+            { ...titleRename, params: { ...titleRename.params, sessionId: sid } },
+            msg,
+          ];
+        },
+      });
+      const err = await executeGrokAcp({ ...factCheck, emit: () => undefined }, acpDeps(titleReplay.process))
+        .then(() => undefined)
+        .catch((failure: Error & { detail?: string }) => failure);
+      assert.ok(injectedTitleOnly);
+      assert.equal(err?.message, 'grok-tool-not-allowed');
+      assert.equal(err?.detail, 'write ≠ read_file');
+      assert.ok(titleReplay.sent.some((packet) => packet.method === 'session/cancel'));
+    }
+
+    // A repeated tool_call with only title:'read_file' must not overwrite prior nativeToolNames 'write'.
+    {
+      let injectedRepeat = false;
+      const firstWrite: Msg = {
+        ...recordedCall,
+        params: {
+          ...recordedCall.params,
+          update: {
+            sessionUpdate: 'tool_call',
+            toolCallId: 'fixture-repeat-write',
+            title: 'write',
+            _meta: { 'x.ai/tool': { name: 'write' } },
+            rawInput: {},
+          },
+        },
+      };
+      const secondTitle: Msg = {
+        ...recordedCall,
+        params: {
+          ...recordedCall.params,
+          update: { sessionUpdate: 'tool_call', toolCallId: 'fixture-repeat-write', title: 'read_file', rawInput: {} },
+        },
+      };
+      const completeWrite: Msg = {
+        ...recordedCall,
+        params: {
+          ...recordedCall.params,
+          update: { sessionUpdate: 'tool_call_update', toolCallId: 'fixture-repeat-write', status: 'completed' },
+        },
+      };
+      const repeatReplay = acpReplay(recording, {
+        edit: (msg) => {
+          if (injectedRepeat || msg.params?.update?.sessionUpdate !== 'tool_call') return [msg];
+          injectedRepeat = true;
+          const sid = msg.params.sessionId;
+          return [
+            { ...firstWrite, params: { ...firstWrite.params, sessionId: sid } },
+            { ...secondTitle, params: { ...secondTitle.params, sessionId: sid } },
+            { ...completeWrite, params: { ...completeWrite.params, sessionId: sid } },
+            msg,
+          ];
+        },
+      });
+      const err = await executeGrokAcp({ ...factCheck, emit: () => undefined }, acpDeps(repeatReplay.process))
+        .then(() => undefined)
+        .catch((failure: Error & { detail?: string }) => failure);
+      assert.ok(injectedRepeat);
+      assert.equal(err?.message, 'grok-tool-not-allowed');
+      assert.ok(repeatReplay.sent.some((packet) => packet.method === 'session/cancel'));
+    }
+
+    // The host gate: unlisted pugport__* tools, title-only spoofing, native writes/deletes with bridge names,
+    // and conflicting toolName/_meta are all refused; a direct listed bridge call without rawInput.tool_name is allowed.
+    const permission = recording.lines.find((line) => line.msg.method === 'session/request_permission')!.msg;
+    const permissionOptions = permission.params.options;
+    const runPermissionCheck = async (
+      toolCall: Msg,
+      expectedOutcome: 'allow-once' | 'reject-once',
+      prefixCall?: Msg,
+    ) => {
+      let asked = false;
+      const permReplay = acpReplay(recording, {
+        edit: (msg) => {
+          if (asked || msg.params?.update?.sessionUpdate !== 'tool_call') return [msg];
+          asked = true;
+          const sid = msg.params.sessionId;
+          return [
+            ...(prefixCall ? [{ ...prefixCall, params: { ...prefixCall.params, sessionId: sid } }] : []),
+            {
+              jsonrpc: '2.0',
+              id: 901,
+              method: 'session/request_permission',
+              params: { sessionId: sid, toolCall, options: permissionOptions },
+            },
+            msg,
+          ];
+        },
+      });
+      await executeGrokAcp({ ...factCheck, emit: () => undefined }, acpDeps(permReplay.process)).catch(() => undefined);
+      assert.ok(asked);
+      assert.deepEqual(permReplay.sent.find((packet) => packet.id === 901 && !packet.method)?.result, {
+        outcome: { outcome: 'selected', optionId: expectedOutcome },
+      });
+    };
+    for (const unlisted of ['pugport__mcp_auth', 'pugport__unlisted_extra']) {
+      await runPermissionCheck(
+        JSON.parse(JSON.stringify(permission.params.toolCall).replaceAll('pugport__fixture_note', unlisted)),
+        'reject-once',
+      );
+    }
+    for (const spoofed of [
+      { toolCallId: 'spoof-title', kind: 'other', title: 'pugport__fixture_note' },
+      {
+        toolCallId: 'spoof-edit-title',
+        kind: 'edit',
+        _meta: { 'x.ai/tool': { name: 'write' } },
+        title: 'pugport__fixture_note',
+      },
+      {
+        toolCallId: 'spoof-delete-raw',
+        kind: 'other',
+        toolName: 'Delete',
+        _meta: { 'x.ai/tool': { name: 'Delete' } },
+        rawInput: { tool_name: 'pugport__fixture_note' },
+      },
+      {
+        toolCallId: 'spoof-conflict',
+        kind: 'other',
+        toolName: 'use_tool',
+        _meta: { 'x.ai/tool': { name: 'Delete' } },
+        rawInput: { tool_name: 'pugport__fixture_note' },
+      },
+      {
+        toolCallId: 'spoof-empty-toolname',
+        kind: 'other',
+        toolName: '',
+        rawInput: { tool_name: 'pugport__fixture_note' },
+      },
+    ])
+      await runPermissionCheck(spoofed, 'reject-once');
+    // A native write tool_call carrying rawInput.tool_name must not populate mcpTargets to fool a later permission request.
+    await runPermissionCheck({ toolCallId: 'spoof-write-carryover' }, 'reject-once', {
+      ...recordedCall,
+      params: {
+        ...recordedCall.params,
+        update: {
+          sessionUpdate: 'tool_call',
+          toolCallId: 'spoof-write-carryover',
+          kind: 'edit',
+          title: 'write',
+          _meta: { 'x.ai/tool': { name: 'write' } },
+          rawInput: { file_path: 'a.txt', tool_name: 'pugport__fixture_note' },
+        },
+      },
     });
+    // A permission packet with kind:'other' must not mask a prior mutating kind:'edit' recorded for that toolCallId.
+    await runPermissionCheck(
+      { toolCallId: 'spoof-kind-mask', kind: 'other', rawInput: { tool_name: 'pugport__fixture_note' } },
+      'reject-once',
+      {
+        ...recordedCall,
+        params: {
+          ...recordedCall.params,
+          update: {
+            sessionUpdate: 'tool_call',
+            toolCallId: 'spoof-kind-mask',
+            kind: 'edit',
+            title: 'write',
+            rawInput: {},
+          },
+        },
+      },
+    );
+    // A direct listed bridge tool call (without rawInput.tool_name) is still allowed by the host gate.
+    await runPermissionCheck(
+      { toolCallId: 'direct-listed', kind: 'other', toolName: 'pugport__fixture_note', title: 'Fixture Note' },
+      'allow-once',
+    );
+
+    // Startup bridgeTools failure rejects before spawning Grok; runs without a bridge never call bridgeTools.
+    {
+      let spawned = false;
+      await assert.rejects(
+        executeGrokAcp(factCheck, {
+          spawn: async () => {
+            spawned = true;
+            throw new Error('must-not-spawn');
+          },
+          terminate: async () => undefined,
+          bridgeTools: async () => {
+            throw new Error('runtime-permission-or-sandbox-error');
+          },
+        }),
+        /runtime-permission-or-sandbox-error/,
+      );
+      assert.equal(spawned, false, 'bridgeTools failure must stop before spawn');
+
+      let queriedBridge = false;
+      await assert.rejects(
+        executeGrokAcp(
+          { ...context([], { permissionMode: 'workspace-write' }), approvalMode: 'auto' },
+          {
+            spawn: async () => {
+              throw new Error('spawn-reached');
+            },
+            terminate: async () => undefined,
+            bridgeTools: async () => {
+              queriedBridge = true;
+              return [];
+            },
+          },
+        ),
+        /spawn-reached/,
+      );
+      assert.equal(queriedBridge, false, 'runs without a bridge must not query bridgeTools');
+    }
 
     // Only a read-only 2.x turn has the list: a write turn takes the same call as before.
     const write = JSON.parse(fixture('acp-write.json')) as Recorded;
@@ -1021,6 +1351,7 @@ test(
         },
         targetPath: async (_target, file) => file,
         terminate: async () => undefined,
+        bridgeTools: async () => ['fixture_note'],
       });
       const steer: unknown[] = [];
       const { noBridge, ...input } = { noBridge: false, ...patch };

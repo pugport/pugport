@@ -113,6 +113,7 @@ function harness() {
       terminated++;
       child.emit('close', 0);
     },
+    bridgeTools: async () => ['git', 'organize_files', 'recycle_files'],
     timeoutMs: 1000,
   };
   return {

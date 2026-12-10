@@ -91,6 +91,7 @@ test('fallback uses only the first sentence and bounds Unicode characters in eac
   assert.equal(fallbackSkillSummary('Review code\nTriggers follow', 'en'), 'Review code');
   assert.equal(Array.from(fallbackSkillSummary('字'.repeat(100), 'zh-TW')).length, 60);
   assert.equal(Array.from(fallbackSkillSummary('😀'.repeat(100), 'en')).length, 90);
+  assert.equal(Array.from(fallbackSkillSummary('é'.repeat(100), 'fr')).length, 90);
   assert.equal(fallbackSkillSummary('', 'en'), '');
 });
 
@@ -127,12 +128,17 @@ test('batches run serially, put third-party text in data, and cache by hash and 
   await f.job.flush();
   assert.equal(f.calls.length, 5);
   assert.equal(f.skills[0].summaries?.['zh-TW']?.language, 'zh-TW');
+  f.language('fr');
+  await f.job.flush();
+  assert.equal(f.calls.length, 7);
+  assert.match(f.calls[5].prompt, /in French, at most 90 Unicode characters/);
+  assert.equal(f.skills[0].summaries?.fr?.language, 'fr');
   f.language('en');
   await f.job.flush();
-  assert.equal(f.calls.length, 5);
+  assert.equal(f.calls.length, 7);
   f.skills[0].name = 'renamed';
   await f.job.flush();
-  assert.equal(f.calls.length, 6);
+  assert.equal(f.calls.length, 8);
   await f.job.stop();
 });
 

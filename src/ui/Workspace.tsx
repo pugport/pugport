@@ -237,6 +237,7 @@ import {
   executorGroupLabels,
   modelGroupLabels,
   modelGroupLabelsEn,
+  modelGroupLabelsFr,
   splitOlderModels,
   unsupportedMediaTitle,
   type ModelModality,
@@ -446,7 +447,11 @@ export function workspaceExecutionSelection(
 }
 
 const modelGroupLabel = (modality: ModelModality) =>
-  currentLocale() === 'en' ? modelGroupLabelsEn[modality] : modelGroupLabels[modality];
+  currentLocale() === 'en'
+    ? modelGroupLabelsEn[modality]
+    : currentLocale() === 'fr'
+      ? modelGroupLabelsFr[modality]
+      : modelGroupLabels[modality];
 
 type NavigatorRoute = NonNullable<Conversation['navigatorRoute']>;
 
@@ -7329,7 +7334,7 @@ export function SystemNoticeView({ notice }: { notice: SystemNotice }) {
                 const translated = translateInterfaceText(text);
                 return translated === text ? undefined : translated;
               },
-              currentLocale() !== 'en',
+              currentLocale().startsWith('zh'),
             )}
           </pre>
         </details>

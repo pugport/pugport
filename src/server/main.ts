@@ -113,7 +113,7 @@ import { messageQuoteSchema, canonicalQuote } from './message-quotes.ts';
 import { ConversationActions } from './conversation-actions.ts';
 import { isLocalPick, localTurnRefusal } from './local-turn.ts';
 import { taskScheduleSchema } from './scheduling-input.ts';
-import { isOwnedProcess, shutdownOwnedProcesses } from './adapters/process.ts';
+import { describeLiveOwnedProcesses, isOwnedProcess, shutdownOwnedProcesses } from './adapters/process.ts';
 import { closeNativeDiscoveryThread, useNativeDiscoveryThread } from './native-discovery-client.ts';
 import { closeLauncherThread, useLauncherThread } from './platform/launcher-thread.ts';
 import { closeExecutionResources } from './shutdown.ts';
@@ -1076,7 +1076,7 @@ app.post('/api/reveal', async (req, res) => {
 });
 // Skills and MCP tools installed once for every executor. Installing always goes through a preview.
 app.get('/api/extensions', (req, res) => {
-  const language = z.enum(['zh-CN', 'zh-TW', 'en']).optional().parse(req.query.language);
+  const language = z.enum(['zh-CN', 'zh-TW', 'en', 'fr']).optional().parse(req.query.language);
   if (language) extensions.requestSummaries(language);
   const items = extensions.list();
   res.json({ items, catalog: extensionCatalog, ...(items.error ? { error: items.error } : {}) });
@@ -1500,7 +1500,7 @@ app.patch('/api/settings', (req, res) => {
       composerSendKey: z.enum(['enter', 'ctrl-enter']).optional(),
       appearanceTheme: z.enum(['system', 'light', 'dark']).optional(),
       appearanceAccent: z.enum(['blue', 'violet', 'teal', 'pink']).optional(),
-      locale: z.enum(['zh-CN', 'zh-TW', 'en']).optional(),
+      locale: z.enum(['zh-CN', 'zh-TW', 'en', 'fr']).optional(),
       cursorUsageFromEditor: z.boolean().optional(),
       cursorFallback: z.boolean().optional(),
       keepAwake: z.boolean().optional(),
@@ -2597,7 +2597,10 @@ async function stop(exitCode = 0) {
     if ((error as NodeJS.ErrnoException)?.code === 'owned-processes-still-running') {
       // Preserve the ownership root for the desktop's bounded process-handle cleanup.
       // An acknowledgement or process.exit here would abandon children and claim success.
-      console.error('[shutdown] live owned processes; waiting for desktop cleanup');
+      const live = describeLiveOwnedProcesses();
+      console.error(
+        `[shutdown] live owned processes${live.length ? ` [${live.join(', ')}]` : ''}; waiting for desktop cleanup`,
+      );
       return;
     }
     exitCode = 1;

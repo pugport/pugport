@@ -54,7 +54,7 @@ export function formatConversationDuration(ms: number, locale: string) {
   ] as const;
   return parts
     .filter(([n], i) => n || i === 2)
-    .map(([n, zh, en]) => `${n} ${locale === 'en' ? en : zh}`)
+    .map(([n, zh, en]) => `${n} ${locale === 'en' || locale === 'fr' ? en : zh}`)
     .join(' ');
 }
 /** Only this small visible counter rerenders each second; finished history creates no timers. */

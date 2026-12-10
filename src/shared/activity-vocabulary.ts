@@ -8,22 +8,44 @@ export const activityVocabulary = {
     'Reading files',
     'Read files',
     ['read', 'ReadFile', 'read_file', 'readTextFile'],
+    'Lecture de fichiers',
+    'Fichiers lus',
   ],
-  image: ['正在查看图片', '已查看图片', 'Viewing images', 'Viewed images', ['read_image', 'view_image', 'imageView']],
+  image: [
+    '正在查看图片',
+    '已查看图片',
+    'Viewing images',
+    'Viewed images',
+    ['read_image', 'view_image', 'imageView'],
+    "Affichage d'images",
+    'Images consultées',
+  ],
   search: [
     '正在搜索代码',
     '已搜索代码',
     'Searching code',
     'Searched code',
     ['grep', 'glob', 'search', 'code_search', 'list_directory', 'rg', 'find', 'ls'],
+    'Recherche dans le code',
+    'Code parcouru',
   ],
-  write: ['正在写入文件', '已写入文件', 'Writing files', 'Wrote files', ['write', 'write_file', 'writeTextFile']],
+  write: [
+    '正在写入文件',
+    '已写入文件',
+    'Writing files',
+    'Wrote files',
+    ['write', 'write_file', 'writeTextFile'],
+    'Écriture de fichiers',
+    'Fichiers écrits',
+  ],
   edit: [
     '正在修改文件',
     '修改了文件',
     'Editing files',
     'Edited files',
     ['edit', 'MultiEdit', 'apply_patch', 'fileChange', 'file_change', 'NotebookEdit', 'edit_file', 'search_replace'],
+    'Modification de fichiers',
+    'Fichiers modifiés',
   ],
   command: [
     '正在运行命令',
@@ -44,6 +66,8 @@ export const activityVocabulary = {
       'shell',
       'run_code',
     ],
+    "Exécution d'une commande",
+    'Commandes exécutées',
   ],
   webSearch: [
     '正在搜索网页',
@@ -51,9 +75,27 @@ export const activityVocabulary = {
     'Searching the web',
     'Searched the web',
     ['WebSearch', 'web_search', 'webSearch'],
+    'Recherche sur le Web',
+    'Recherche Web effectuée',
   ],
-  webFetch: ['正在访问网页', '已访问网页', 'Opening pages', 'Opened pages', ['WebFetch', 'web_fetch', 'fetch']],
-  browser: ['正在操作浏览器', '操作了浏览器', 'Using the browser', 'Used the browser', ['browser', 'browse']],
+  webFetch: [
+    '正在访问网页',
+    '已访问网页',
+    'Opening pages',
+    'Opened pages',
+    ['WebFetch', 'web_fetch', 'fetch'],
+    'Ouverture de pages',
+    'Pages consultées',
+  ],
+  browser: [
+    '正在操作浏览器',
+    '操作了浏览器',
+    'Using the browser',
+    'Used the browser',
+    ['browser', 'browse'],
+    'Utilisation du navigateur',
+    'Navigateur utilisé',
+  ],
   member: [
     '正在协调成员',
     '已协调成员',
@@ -71,6 +113,8 @@ export const activityVocabulary = {
       'list_swarm',
       'collabAgentToolCall',
     ],
+    'Coordination des membres',
+    'Membres coordonnés',
   ],
   plan: [
     '正在更新计划',
@@ -78,6 +122,8 @@ export const activityVocabulary = {
     'Updating the plan',
     'Updated the plan',
     ['TodoWrite', 'todo_write', 'update_plan', 'set_plan', 'plan', 'create_goal', 'update_goal', 'get_goal'],
+    'Mise à jour du plan',
+    'Plan mis à jour',
   ],
   question: [
     '等待你的回答',
@@ -85,10 +131,20 @@ export const activityVocabulary = {
     'Waiting for you',
     'Asked you a question',
     ['AskUserQuestion', 'ask_user_question', 'ask_user', 'request_user_input', 'request_user_input_async'],
+    'En attente de votre réponse',
+    'Question posée',
   ],
-  pugport: ['正在使用 PugPort 工具', '用了 PugPort 工具', 'Using PugPort tools', 'Used PugPort tools', []],
-  other: ['正在调用工具', '调用了工具', 'Calling tools', 'Called tools', []],
-  thinking: ['正在分析', '已完成分析', 'Thinking', 'Thought it through', ['think']],
+  pugport: [
+    '正在使用 PugPort 工具',
+    '用了 PugPort 工具',
+    'Using PugPort tools',
+    'Used PugPort tools',
+    [],
+    'Utilisation des outils PugPort',
+    'Outils PugPort utilisés',
+  ],
+  other: ['正在调用工具', '调用了工具', 'Calling tools', 'Called tools', [], "Appel d'outils", 'Outils appelés'],
+  thinking: ['正在分析', '已完成分析', 'Thinking', 'Thought it through', ['think'], 'Réflexion', 'Réflexion terminée'],
 } as const;
 export type ActivityCategory = keyof typeof activityVocabulary;
 const normalize = (name: string) => name.toLowerCase().replace(/[_-]/g, '');
@@ -105,11 +161,17 @@ export function activityCategory(name: string, kind = '', source = ''): Activity
   }
   return source === 'pugport' || /(?:^|__)pugport(?:__|$)/i.test(name) ? 'pugport' : 'other';
 }
-export function activityLabel(category: ActivityCategory, running = false, language: 'zh' | 'en' = 'zh') {
+export type ActivityLanguage = 'zh' | 'en' | 'fr';
+export function activityLabel(category: ActivityCategory, running = false, language: ActivityLanguage = 'zh') {
   const entry = activityVocabulary[category];
-  return language === 'en' ? (running ? entry[2] : entry[3]) : running ? entry[0] : entry[1];
+  if (language === 'en') return running ? entry[2] : entry[3];
+  if (language === 'fr') return running ? entry[5] : entry[6];
+  return running ? entry[0] : entry[1];
 }
-export function activitySummary(calls: { key: string; category: ActivityCategory }[], language: 'zh' | 'en' = 'zh') {
+export function activitySummary(
+  calls: { key: string; category: ActivityCategory }[],
+  language: ActivityLanguage = 'zh',
+) {
   const counts = new Map<ActivityCategory, number>();
   const seen = new Set<string>();
   for (const call of calls) {
@@ -124,9 +186,9 @@ export function activitySummary(calls: { key: string; category: ActivityCategory
     phrases.length === 2
       ? language === 'zh'
         ? `${phrases[0]}并${phrases[1].replace(/^已/, '')}`
-        : phrases.join(' and ')
+        : phrases.join(language === 'fr' ? ' et ' : ' and ')
       : phrases.join(language === 'zh' ? '，' : ', ');
-  return text + (categories.length > 3 ? (language === 'zh' ? '等' : ', and more') : '');
+  return text + (categories.length > 3 ? (language === 'zh' ? '等' : language === 'fr' ? ', etc.' : ', and more') : '');
 }
 export function presentationPreview(value: string, limit = 160): string {
   const clean = safeToolEventText(value).replace(/\s+/gu, ' ').trim();

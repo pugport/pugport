@@ -6,6 +6,7 @@ import { redactToolDiagnostic } from './tool-diagnostics.ts';
 import { inboxText, type InboxAction, type InboxNotice } from '../shared/inbox.ts';
 import type { Controller } from './controller.ts';
 import type { Store } from './store.ts';
+import type { Locale } from '../shared/i18n/index.ts';
 import type { RunInput, RunRecord, RuntimeSnapshot, RuntimeTarget, Settings } from '../shared/types.ts';
 
 export const diagnosisStep = 'executor-diagnosis';
@@ -27,7 +28,12 @@ const resultSchema = z
     proposedChange: z.string().trim().min(1).max(400).optional(),
   })
   .strict();
-const languages = { 'zh-CN': 'Simplified Chinese', 'zh-TW': 'Traditional Chinese', en: 'English' } as const;
+const languages: Record<Locale, string> = {
+  'zh-CN': 'Simplified Chinese',
+  'zh-TW': 'Traditional Chinese',
+  en: 'English',
+  fr: 'French',
+};
 // Fixed update commands; the AI's text never supplies one.
 const updateCommands: Partial<Record<RuntimeTarget['provider'], string>> = {
   // Not `agent update`: Grok's CLI is also named agent and can come first on PATH.

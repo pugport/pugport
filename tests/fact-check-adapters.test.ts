@@ -108,6 +108,7 @@ test('Grok checker disables cross-session memory and retains only host-gated MCP
         throw new Error('synthetic-stop-before-launch');
       },
       terminate: async () => {},
+      bridgeTools: async () => ['web_search', 'web_fetch'],
     }).execute(ctx),
     /synthetic-stop-before-launch/,
   );

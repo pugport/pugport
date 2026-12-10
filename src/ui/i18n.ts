@@ -96,6 +96,7 @@ export function changeLocale(locale: Locale) {
 
 async function loadTable(locale: Locale): Promise<Record<string, string> | undefined> {
   if (locale === 'en') return (await import('../shared/i18n/en.json')).default as Record<string, string>;
+  if (locale === 'fr') return (await import('../shared/i18n/fr.json')).default as Record<string, string>;
   if (locale === 'zh-TW') return (await import('../shared/i18n/zh-Hant.json')).default as Record<string, string>;
   return undefined;
 }
@@ -157,7 +158,8 @@ export async function startInterfaceLanguage(): Promise<Locale> {
   if (generation !== languageGeneration) return currentLocale();
   languageObserver?.disconnect();
   languageObserver = undefined;
-  document.documentElement.lang = locale === 'zh-TW' ? 'zh-Hant' : locale === 'en' ? 'en' : 'zh-Hans';
+  document.documentElement.lang =
+    locale === 'zh-TW' ? 'zh-Hant' : locale === 'en' ? 'en' : locale === 'fr' ? 'fr' : 'zh-Hans';
   void desktopBridge()
     ?.setLocale?.(locale)
     .catch(() => undefined);

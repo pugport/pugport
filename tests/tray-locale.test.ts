@@ -48,3 +48,23 @@ test('simplified tray actions and combined task status use natural English', asy
   assert.equal(locale.t('5 个任务运行中'), 'Tasks running: 5');
   assert.equal(locale.t('当前没有运行中的任务'), 'No running tasks');
 });
+
+test('tray HTML and main-process labels translate cleanly to French', async () => {
+  const locale = await electronModule('src/electron/locale.ts', { app: {} });
+  locale.setMainLocale('fr', false);
+  const html = '<section aria-label="本机资源" title="本机物理内存占用。"><strong>本机资源</strong></section>';
+  const translated = locale.translateHtml(html);
+  assert.match(translated, /aria-label="Ressources système"/);
+  assert.match(translated, /<strong>Ressources système<\/strong>/);
+  assert.doesNotMatch(translated, /[㐀-鿿]/);
+  const cpuHtml = locale.translateHtml(
+    trayResourcesHtml({ observedAt: 0, cpu: { model: 'Apple M3 Pro', cores: 12, threads: 12 } }),
+  );
+  assert.match(cpuHtml, /data-full="Apple M3 Pro · 12 cœurs, 12 threads"/);
+  assert.match(cpuHtml, /cpu-detail">Apple M3 Pro · 12 cœurs, 12 threads/);
+  assert.match(cpuHtml, /Mémoire/);
+  assert.equal(locale.t('立即黑屏'), "Éteindre l'écran");
+  assert.equal(locale.t('不休眠'), 'Empêcher la veille');
+  assert.equal(locale.t('当前没有运行中的任务'), 'Aucune tâche en cours');
+  assert.equal(locale.t('2 个任务运行中'), 'Tâches en cours : 2');
+});

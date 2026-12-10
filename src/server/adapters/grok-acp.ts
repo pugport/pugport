@@ -11,6 +11,7 @@ import { auditNativeProcess, auditUnmappedSessionUpdate, auditPermissionConfig }
 import { trustedFullAccess } from './device-access.ts';
 import { grokBuildBalanceFailure, grokBuildBillingMessage } from '../grok-billing-failure.ts';
 import { grokUnified } from '../../shared/grok-build.ts';
+import { hostBridgeToolNames } from './host-bridge.ts';
 
 type ObjectValue = Record<string, unknown>;
 const object = (value: unknown): ObjectValue =>
@@ -131,27 +132,27 @@ const grokUnifiedAskMode = (ctx: ExecuteContext) =>
   grokUnified(ctx.runtimeVersion) && ctx.input.permissionMode === 'read-only';
 
 /**
- * Grok's own tools that 2.x lists under the bridge's name: 2.0.15's search_tool listed `mcp_auth` beside the fixture
- * bridge's one tool, which the bridge never served. They are not PugPort's tools.
- */
-const grokBridgeExtras = new Set(['pugport__mcp_auth']);
-const pugportTool = (name: string) => /^pugport__[\w-]+$/.test(name) && !grokBridgeExtras.has(name);
-/**
  * What a read-only 2.x turn (ask mode) may call. 2.x keeps no tool profile there and offers every tool, and some it
  * runs without asking, so this host checks each call as it arrives and stops the turn at the first one not listed.
  * The 2.0.15 names a read-only turn used: read_file, glob, search_tool and use_tool over ACP; grep and list_dir as its
- * headless tool list spells them. use_tool only reaches PugPort's own tools.
+ * headless tool list spells them. Bridge tools (direct or through use_tool) must match the run's actual tools/list so
+ * Grok's own tools under the bridge name (such as pugport__mcp_auth) never pass.
  */
 const grokAskModeTools = new Set(['read_file', 'grep', 'glob', 'list_dir', 'search_tool', 'use_tool']);
 /** Calls ask mode was recorded refusing before they ran ("Ask mode cannot change files or run commands"). */
 const grokAskModeRefused = new Set(['write', 'run_terminal_command']);
 /**
- * Whether a tool event of a read-only 2.x turn may go on: a listed tool, a PugPort tool, or a call that ask mode
- * refuses, while it is still only asked for or has failed. A missing or unknown name never passes.
+ * Whether a tool event of a read-only 2.x turn may go on: a listed tool, a tool served by this run's bridge, or a call
+ * that ask mode refuses while it is still only asked for or has failed. A missing or unknown name never passes.
  */
-export const grokAskModeAllows = (name: string, target: string, status: string): boolean =>
-  pugportTool(name) ||
-  (grokAskModeTools.has(name) && (name !== 'use_tool' || pugportTool(target))) ||
+export const grokAskModeAllows = (
+  name: string,
+  target: string,
+  status: string,
+  hostTools: ReadonlySet<string> = new Set(),
+): boolean =>
+  hostTools.has(name) ||
+  (grokAskModeTools.has(name) && (name !== 'use_tool' || hostTools.has(target))) ||
   (grokAskModeRefused.has(name) && ['', 'pending', 'failed'].includes(status));
 
 export function grokAcpArgs(ctx: ExecuteContext): string[] {
@@ -249,7 +250,12 @@ export function grokAcpUsage(value: unknown): ObjectValue | undefined {
   return Object.keys(data).length > 4 ? data : undefined;
 }
 
-type Dependencies = { spawn: typeof spawnTarget; terminate: typeof terminateProcess; timeoutMs?: number };
+type Dependencies = {
+  spawn: typeof spawnTarget;
+  terminate: typeof terminateProcess;
+  bridgeTools?: typeof hostBridgeToolNames;
+  timeoutMs?: number;
+};
 export async function grokAcpHandshake(
   target: RuntimeTarget,
   deps: Dependencies,
@@ -392,6 +398,13 @@ export async function executeGrokAcp(ctx: ExecuteContext, deps: Dependencies): P
   let dispose: (() => void) | undefined;
   try {
     if (ctx.signal.aborted) throw new Error('operation-cancelled');
+    const bridge = hasGrokBridge(ctx) ? ctx.agentBridge : undefined;
+    const hostTools = new Set(
+      bridge
+        ? (await (deps.bridgeTools ?? hostBridgeToolNames)(bridge, ctx.signal)).map((name) => `pugport__${name}`)
+        : [],
+    );
+    if (ctx.signal.aborted) throw new Error('operation-cancelled');
     const executionArgs = grokAcpArgs(ctx);
     child = await deps.spawn(ctx.target, executionArgs, {
       sandbox: ctx.sandbox,
@@ -491,10 +504,27 @@ export async function executeGrokAcp(ctx: ExecuteContext, deps: Dependencies): P
      * which the `MCPTool(pugport__*)` allow rule does not cover, so its auto review still asks about them.
      */
     const bridgeTarget = (toolCall: ObjectValue): string | undefined => {
-      if (!grokAcpMcpServers(ctx).length) return undefined;
-      const name =
-        text(object(toolCall.rawInput).tool_name) || mcpTargets.get(text(toolCall.toolCallId)) || text(toolCall.title);
-      return pugportTool(name) ? name : undefined;
+      if (!hostTools.size) return undefined;
+      const id = text(toolCall.toolCallId);
+      const okKind = (value: string) => !value || value === 'other' || value === 'use_tool';
+      if (!okKind(text(toolCall.kind)) || !okKind(toolKinds.get(id) || '')) return undefined;
+      if (Object.hasOwn(toolCall, 'toolName') && (typeof toolCall.toolName !== 'string' || !toolCall.toolName))
+        return undefined;
+      const directName = text(toolCall.toolName);
+      const metaName = text(object(object(toolCall._meta)['x.ai/tool']).name);
+      if (directName && metaName && directName !== metaName) return undefined;
+      const eventNative = directName || metaName;
+      const priorName = nativeToolNames.get(id) || '';
+      if (priorName && eventNative && priorName !== eventNative) return undefined;
+      const effectiveNative = eventNative || priorName;
+      const rawTarget = text(object(toolCall.rawInput).tool_name);
+      const priorTarget = mcpTargets.get(id) || '';
+      if (rawTarget && priorTarget && rawTarget !== priorTarget) return undefined;
+      const target = rawTarget || priorTarget;
+      if (effectiveNative === 'use_tool') return hostTools.has(target) ? target : undefined;
+      if (effectiveNative)
+        return hostTools.has(effectiveNative) && (!target || target === effectiveNative) ? effectiveNative : undefined;
+      return hostTools.has(target) ? target : undefined;
     };
     const reportPermissionBlock = (toolCall: ObjectValue, detail?: string, asked = false) => {
       const id = text(toolCall.toolCallId);
@@ -759,32 +789,57 @@ export async function executeGrokAcp(ctx: ExecuteContext, deps: Dependencies): P
             const nativeTool = object(object(update._meta)['x.ai/tool']);
             const kind = text(update.kind) || text(nativeTool.kind);
             const target = text(object(update.rawInput).tool_name);
-            if (id && target) mcpTargets.set(id, target);
-            const nativeName = text(update.toolName) || text(nativeTool.name);
-            // A read-only 2.x turn stops at the first tool PugPort has not listed, before its event is taken.
+            const invalidDirectName =
+              Object.hasOwn(update, 'toolName') && (typeof update.toolName !== 'string' || !update.toolName);
+            const directName = text(update.toolName);
+            const metaName = text(nativeTool.name);
+            const priorName = nativeToolNames.get(id) || '';
+            const priorTarget = mcpTargets.get(id) || '';
+            const nativeName = directName || metaName;
+            const conflict = invalidDirectName
+              ? 'toolName'
+              : directName && metaName && directName !== metaName
+                ? `${directName} ≠ ${metaName}`
+                : priorName && nativeName && priorName !== nativeName
+                  ? `${priorName} ≠ ${nativeName}`
+                  : target && priorTarget && target !== priorTarget
+                    ? `${priorTarget} ≠ ${target}`
+                    : '';
+            // A read-only 2.x turn stops at the first tool PugPort has not listed (or whose names disagree), before its event is taken.
             if (grokUnifiedAskMode(ctx)) {
               const called =
-                nativeName ||
-                nativeToolNames.get(id) ||
-                (update.sessionUpdate === 'tool_call' ? text(update.title) : '');
-              const calledTarget = target || mcpTargets.get(id) || '';
-              if (!grokAskModeAllows(called, calledTarget, text(update.status))) {
+                nativeName || priorName || (update.sessionUpdate === 'tool_call' ? text(update.title) : '');
+              const calledTarget = target || priorTarget;
+              if (conflict || !grokAskModeAllows(called, calledTarget, text(update.status), hostTools)) {
                 try {
                   send({ method: 'session/cancel', params: { sessionId } });
                 } catch {
                   /* Transport closed. */
                 }
-                const shown = safeToolEventText([called, calledTarget].filter(Boolean).join(' → '), 256);
+                const shown = safeToolEventText(conflict || [called, calledTarget].filter(Boolean).join(' → '), 256);
                 fail(Object.assign(new Error('grok-tool-not-allowed'), shown ? { detail: shown } : {}));
                 return;
               }
             }
+            const effectiveKind = kind || toolKinds.get(id) || '';
+            const recordedNative =
+              nativeName ||
+              (!priorName && update.sessionUpdate === 'tool_call' && grokUnifiedAskMode(ctx) ? text(update.title) : '');
+            const effectiveNative = recordedNative || priorName;
+            if (
+              id &&
+              target &&
+              (!priorTarget || priorTarget === target) &&
+              (effectiveNative === 'use_tool' ||
+                (!effectiveNative && (!effectiveKind || effectiveKind === 'other' || effectiveKind === 'use_tool')))
+            )
+              mcpTargets.set(id, target);
             const name = target || mcpTargets.get(id) || nativeName || toolNames.get(id);
             // ACP argument enrichment uses kind=other and omits status. It is an
             // update of this native ID, not a new generic tool or a completion.
             if (id && kind && (kind !== 'other' || !toolKinds.has(id))) toolKinds.set(id, safeToolEventText(kind, 256));
             if (id && name) toolNames.set(id, safeToolEventText(name, 256));
-            if (id && nativeName) nativeToolNames.set(id, safeToolEventText(nativeName, 256));
+            if (id && recordedNative) nativeToolNames.set(id, recordedNative.slice(0, 256));
             const status =
               text(update.status) || toolStatuses.get(id) || (update.sessionUpdate === 'tool_call' ? 'pending' : '');
             if (id && status) toolStatuses.set(id, safeToolEventText(status, 256));
@@ -799,7 +854,7 @@ export async function executeGrokAcp(ctx: ExecuteContext, deps: Dependencies): P
                 ...(status ? { status: safeToolEventText(status, 256) } : {}),
                 ...(toolKinds.get(id) ? { kind: toolKinds.get(id) } : {}),
                 ...(toolNames.get(id) ? { tool: toolNames.get(id) } : {}),
-                ...(nativeToolNames.get(id) ? { nativeTool: nativeToolNames.get(id) } : {}),
+                ...(nativeToolNames.get(id) ? { nativeTool: safeToolEventText(nativeToolNames.get(id)!, 256) } : {}),
                 ...(text(update.title) ? { title: safeToolEventText(text(update.title)) } : {}),
                 ...toolEventDetails(update),
                 ...(failure?.detail ? { detail: failure.detail } : {}),

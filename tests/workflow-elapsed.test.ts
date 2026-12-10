@@ -141,6 +141,7 @@ test('conversation durations use localized units shared by turn and background w
     [Number.NaN, '0 s', '0 秒'],
   ] as const) {
     assert.equal(formatConversationDuration(ms, 'en'), en);
+    assert.equal(formatConversationDuration(ms, 'fr'), en);
     assert.equal(formatConversationDuration(ms, 'zh-CN'), zh);
   }
 });
