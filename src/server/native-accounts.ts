@@ -26,6 +26,11 @@ import { lstat, mkdir, realpath } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import type { RuntimeTarget } from '../shared/types.ts';
+import { isExternalClaudeTarget, type ExternalClaudeRuntimeTarget } from '../shared/accounts.ts';
+import {
+  assertValidExternalClaudeProfileTarget,
+  type ExternalClaudeProfilesOptions,
+} from './external-claude-profiles.ts';
 import { cliEnvironment, isDirectExecutable, isRemovedGoogleCliLaunch } from './platform/executables.ts';
 import { currentHost, type Host } from './platform/host.ts';
 import { restrictDirectory } from './platform/secure-file.ts';
@@ -307,10 +312,26 @@ export async function createNativeAccount(
 export function nativeAccountEnvironment(
   target: RuntimeTarget,
   source: NodeJS.ProcessEnv = process.env,
+  externalOptions?: ExternalClaudeProfilesOptions,
 ): NodeJS.ProcessEnv {
   const env = withoutOtherServiceKeys(target.provider, { ...source });
   // Subscription billing for every Codex CLI card, including the CLI's own saved login and fixed commands.
   if (target.provider === 'codex') withoutOpenAiKeys(env);
+  const external = target as ExternalClaudeRuntimeTarget;
+  // Fail closed: a managed target carrying `accountId` can never opt into the external profile path.
+  if (target.accountId && external.externalProfile) throw unsafeHome();
+  if (isExternalClaudeTarget(external)) {
+    const home = assertValidExternalClaudeProfileTarget(external, externalOptions);
+    for (const key of Object.keys(env)) {
+      if (
+        (providerEnvironment.test(key) || /^AWS_BEARER_TOKEN_BEDROCK$/i.test(key)) &&
+        !/^CLAUDE_CODE_GIT_BASH_PATH$/i.test(key)
+      )
+        delete env[key];
+    }
+    env.CLAUDE_CONFIG_DIR = home;
+    return env;
+  }
   if (!target.accountId && !target.accountHome) {
     // The factory subscription entry uses the CLI's saved login. A desktop launched
     // from another tool must not inherit that tool's bearer token or gateway URL.
@@ -489,6 +510,7 @@ function helperAlive(home: string, state: LoginState): boolean | undefined {
  * folder resolutions (see NativeAccountDisplayCache.read); gates before an action leave it out.
  */
 export function nativeAccountLoginPending(target: RuntimeTarget, paths?: Map<string, string>): boolean {
+  if (isExternalClaudeTarget(target as ExternalClaudeRuntimeTarget)) return false;
   let home: string;
   try {
     if (!target.accountId) return false;
@@ -650,6 +672,10 @@ export async function launchAccountLogin(
   target: RuntimeTarget,
   launcher: LoginLauncher = spawn,
 ): Promise<{ opened: true }> {
+  const external = target as ExternalClaudeRuntimeTarget;
+  if (target.accountId && external.externalProfile) throw unsafeHome();
+  if (isExternalClaudeTarget(external))
+    throw new Error('此外部配置由 Orca 管理，请在 Orca 中完成登录，PugPort 不会修改其凭据目录。');
   requireSupportedNative(target);
   assertTestProcess(target.command, target.args ?? [], true);
   const home = accountHome(target);
@@ -947,8 +973,15 @@ function cursorProfileFingerprint(home: string): string | undefined {
       : undefined;
 }
 
-export function nativeAccountFingerprint(target: RuntimeTarget): string | undefined {
+export function nativeAccountFingerprint(
+  target: RuntimeTarget,
+  externalOptions?: ExternalClaudeProfilesOptions,
+): string | undefined {
   try {
+    const external = target as ExternalClaudeRuntimeTarget;
+    if (target.accountId && external.externalProfile) return undefined;
+    if (isExternalClaudeTarget(external))
+      return claudeProfileFingerprint(assertValidExternalClaudeProfileTarget(external, externalOptions));
     if (!target.accountId) return undefined;
     const home = accountHome(target);
     if (target.provider === 'claude') return claudeProfileFingerprint(home);
@@ -970,12 +1003,20 @@ export class NativeAccountDisplayCache {
   private key(target: RuntimeTarget, paths?: Map<string, string>): string | undefined {
     const realpath = sharedRealpath(paths);
     try {
-      const home = target.accountId ? accountHome(target, realpath) : defaultNativeAccountHome(target);
+      const external = target as ExternalClaudeRuntimeTarget;
+      if (target.accountId && external.externalProfile) return undefined;
+      const isExternal = isExternalClaudeTarget(external);
+      const home = isExternal
+        ? assertValidExternalClaudeProfileTarget(external)
+        : target.accountId
+          ? accountHome(target, realpath)
+          : defaultNativeAccountHome(target);
       if (!home) return undefined;
       let files: [string, number][];
-      if (target.provider === 'claude' && target.accountId) {
+      if (target.provider === 'claude' && (target.accountId || isExternal)) {
         files = [[join(home, '.claude.json'), MAX_CLAUDE_PROFILE_BYTES]];
-        if (process.platform !== 'darwin') files.push([join(home, '.credentials.json'), MAX_AUTH_BYTES]);
+        // External profiles never inspect `.credentials.json` on any OS.
+        if (!isExternal && process.platform !== 'darwin') files.push([join(home, '.credentials.json'), MAX_AUTH_BYTES]);
       } else if (target.provider === 'cursor' && target.accountId) {
         files = [
           [join(home, '.cursor', 'cli-config.json'), 1024 * 1024],
