@@ -513,3 +513,33 @@ test('a card named as the topic of a question is not assigned when Laya sees no 
   );
   assert.equal(assigned.runtimeId, 'api-deepseek');
 });
+
+test('optional v6 orchestration and schedule_intent heads stay advice-only without granting permissions', () => {
+  const policy = layaPolicy(
+    state('帮我只读调研三个云厂商价格并每天早上八点追踪变化'),
+    inference({
+      task_type: 'research',
+      difficulty: 'complex',
+      project_access: 'none',
+      run_commands: 'no',
+      orchestration: 'swarm',
+      schedule_intent: 'recurring',
+    }),
+    {},
+    targets,
+  );
+  assert.equal(policy.suggestedOrchestration, 'swarm');
+  assert.equal(policy.suggestedScheduleIntent, 'recurring');
+  assert.equal(policy.permissionMode, 'read-only');
+  assert.equal(policy.prohibitCommands, undefined);
+
+  // Absent optional heads on v4 responses stay undefined cleanly
+  const v4Policy = layaPolicy(
+    state('Explain closures briefly'),
+    inference({ task_type: 'conversation', difficulty: 'simple' }),
+    {},
+    targets,
+  );
+  assert.equal(v4Policy.suggestedOrchestration, undefined);
+  assert.equal(v4Policy.suggestedScheduleIntent, undefined);
+});

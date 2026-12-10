@@ -304,7 +304,12 @@ export function routingInsights(
     const { device, reason } = workflow.laya!.inference;
     return device?.startsWith('cloud') || reason === 'cloud'
       ? 'cloud'
-      : device?.startsWith('cuda') || reason === 'local_cuda'
+      : device?.startsWith('cuda') ||
+          device === 'mps' ||
+          device?.startsWith('onnx:') ||
+          reason === 'local_cuda' ||
+          reason === 'local_mps' ||
+          reason === 'local_onnx'
         ? 'local'
         : 'unknown';
   };
