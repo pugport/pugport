@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 2,
+  "id": "example.english-coach",
+  "version": "1.0.0",
+  "title": "English Coach",
+  "description": "A calm daily English routine: active-recall review, spoken or text roleplay, a writing coach for natural phrasing, and pronunciation playback.",
+  "author": "PugPort contributors",
+  "category": "Learning",
+  "license": "Apache-2.0",
+  "icon": "languages",
+  "permissions": ["data:store", "model:run", "voice:session", "chat:read", "composer:draft"],
+  "state": {
+    "keys": [{ "id": "activeSession" }, { "id": "preferences" }]
+  },
+  "contributions": {
+    "mainView": { "kind": "web", "entry": "main" }
+  }
+}

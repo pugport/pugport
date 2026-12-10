@@ -1,0 +1,143 @@
+<div class="app" id="ec-app">
+<header class="top">
+<p class="brand">English Coach</p>
+<nav class="tabs" role="tablist" aria-label="Sections">
+<button type="button" role="tab" id="tab-today" data-action="tab" data-tab="today" aria-controls="view-today">Today</button>
+<button type="button" role="tab" id="tab-practice" data-action="tab" data-tab="practice" aria-controls="view-practice">Practice</button>
+<button type="button" role="tab" id="tab-notebook" data-action="tab" data-tab="notebook" aria-controls="view-notebook">Notebook</button>
+</nav>
+</header>
+<div class="status" id="status" role="status" aria-live="polite" hidden>
+<p id="status-text"></p>
+<button type="button" class="ghost" id="status-action" data-action="status" hidden></button>
+</div>
+<div class="banner" id="resume" hidden>
+<p>You have an unfinished practice session.</p>
+<p class="hint" id="resume-cost" hidden></p>
+<button type="button" data-action="resume" id="resume-go">Resume last session</button>
+<button type="button" class="ghost" data-action="finish-resume">End and get feedback</button>
+</div>
+<main>
+<section class="view" id="view-today" role="tabpanel" aria-labelledby="tab-today">
+<div id="today-plan">
+<h1>Today</h1>
+<p class="lede">A five-minute plan. Do what you can.</p>
+<ol class="plan" id="plan"></ol>
+<div class="banner done" id="done" hidden><p><strong>Done for today.</strong> Nice work. Come back tomorrow, or keep practicing if you like.</p></div>
+<div class="actions" id="today-actions"></div>
+</div>
+<div class="review" id="review" hidden>
+<div class="meta"><span id="review-progress"></span><button type="button" class="link" data-action="end-review">End review</button></div>
+<article class="flash" aria-live="polite">
+<p class="kind" id="flash-kind"></p>
+<p class="meaning" id="flash-meaning"></p>
+<p class="cloze" id="flash-cloze"></p>
+<form id="answer-form" class="row" autocomplete="off">
+<input id="answer" type="text" aria-label="Your answer" placeholder="Type the expression" spellcheck="false">
+<button type="submit" class="primary" id="check">Check</button>
+</form>
+<div class="back" id="flash-back" hidden></div>
+</article>
+<div class="rate" id="rate" role="group" aria-label="How well did you remember?" hidden>
+<button type="button" data-action="rate" data-rating="forgot">Forgot</button>
+<button type="button" data-action="rate" data-rating="fuzzy">Fuzzy</button>
+<button type="button" data-action="rate" data-rating="remembered">Remembered</button>
+</div>
+</div>
+</section>
+<section class="view" id="view-practice" role="tabpanel" aria-labelledby="tab-practice" hidden>
+<div class="seg" role="group" aria-label="Practice type">
+<button type="button" data-action="practice" data-practice="speak">Speak</button>
+<button type="button" data-action="practice" data-practice="write">Write</button>
+</div>
+<div id="speak">
+<div id="speak-setup">
+<h1>Speak</h1>
+<label class="field">Scenario <select id="scenario"></select></label>
+<p class="hint" id="scenario-goal"></p>
+<label class="field" id="custom-wrap" hidden>Describe your scenario
+<textarea id="custom-scenario" rows="2" maxlength="300" placeholder="e.g. Asking a neighbor to keep the noise down"></textarea></label>
+<fieldset class="field"><legend>Length</legend><div class="chips" id="durations"></div></fieldset>
+<fieldset class="field"><legend>Mode</legend><div class="modes" id="modes"></div></fieldset>
+<p class="notice" id="cost-notice" hidden></p>
+<div class="actions"><button type="button" class="primary" data-action="start-speak" id="start-speak">Start</button></div>
+</div>
+<div id="speak-live" hidden>
+<div class="meta"><span id="speak-meta"></span><button type="button" data-action="end-speak">End session</button></div>
+<ol class="turns" id="turns" aria-live="polite"></ol>
+<form id="reply-form" class="row" autocomplete="off">
+<textarea id="reply" rows="2" maxlength="600" aria-label="Your reply" placeholder="Type your reply, then press Enter"></textarea>
+<button type="submit" class="primary" id="send">Send</button>
+</form>
+</div>
+<div id="feedback" hidden><h2>Corrections</h2><ul class="cards" id="feedback-list"></ul></div>
+</div>
+<div id="write" hidden>
+<h1>Write</h1>
+<form id="write-form">
+<label class="field">Your draft
+<textarea id="draft" rows="6" maxlength="2000" placeholder="Paste a message you want to sound natural"></textarea></label>
+<div class="row between">
+<label class="inline">Tone <select id="tone"><option value="slack">Casual</option><option value="email">Polite</option><option value="neutral">Neutral</option></select></label>
+<span class="hint" id="draft-count">0 / 2000</span>
+</div>
+<div class="actions"><button type="submit" class="primary" id="polish">Polish</button></div>
+</form>
+<div id="write-result" hidden>
+<h2>Natural version</h2>
+<blockquote class="rewrite" id="rewrite"></blockquote>
+<div class="actions" id="rewrite-actions">
+<button type="button" data-action="insert-rewrite">Insert into Chat</button>
+<button type="button" class="ghost" data-action="say-rewrite" data-speak="1">🔊 Listen</button>
+</div>
+<ul class="cards" id="suggestions"></ul>
+</div>
+</div>
+</section>
+<section class="view" id="view-notebook" role="tabpanel" aria-labelledby="tab-notebook" hidden>
+<h1>Notebook</h1>
+<div class="filters">
+<input id="search" type="search" aria-label="Search" placeholder="Search your Notebook">
+<select id="filter-kind" aria-label="Kind"><option value="all">All kinds</option><option value="word">Words</option><option value="phrase">Phrases</option><option value="mistake">Mistakes</option></select>
+<select id="filter-due" aria-label="Due"><option value="all">Any time</option><option value="due">Due today</option><option value="new">New</option></select>
+</div>
+<div class="actions">
+<button type="button" class="primary" data-action="new-card" id="add-toggle" aria-expanded="false" aria-controls="card-form">Add expression</button>
+<button type="button" data-action="pull" id="pull">Pull from Chat</button>
+</div>
+<form class="editor" id="card-form" autocomplete="off" hidden>
+<h2 id="form-title">Add expression</h2>
+<label class="field">Expression <input id="f-term" maxlength="80" required></label>
+<div class="grid">
+<label class="field">Kind <select id="f-kind"><option value="phrase">Phrase</option><option value="word">Word</option><option value="mistake">Mistake</option></select></label>
+<label class="field">Register <select id="f-register"><option value="">—</option><option value="casual">Casual</option><option value="neutral">Neutral</option><option value="formal">Formal</option></select></label>
+</div>
+<label class="field">Meaning (中文) <input id="f-meaning" maxlength="120"></label>
+<label class="field">Example <textarea id="f-example" rows="2" maxlength="240"></textarea></label>
+<label class="field">Gapped sentence <span class="hint">use ____ for the gap</span> <input id="f-cloze" maxlength="200"></label>
+<label class="field">Collocations <span class="hint">comma separated</span> <input id="f-colloc" maxlength="240"></label>
+<div class="grid">
+<label class="field">IPA <input id="f-ipa" maxlength="60"></label>
+<label class="field">Stress <input id="f-stress" maxlength="60" placeholder="com·FORT·a·ble"></label>
+</div>
+<label class="field">Note <textarea id="f-note" rows="2" maxlength="240"></textarea></label>
+<div class="actions">
+<button type="submit" class="primary">Save</button>
+<button type="button" data-action="ai-fill" id="f-ai">AI Fill</button>
+<button type="button" class="ghost" data-action="cancel-card">Cancel</button>
+</div>
+</form>
+<div class="pull" id="pull-box" hidden>
+<h2>From this chat</h2>
+<ul class="picks" id="pull-list"></ul>
+<div class="actions">
+<button type="button" class="primary" data-action="save-pulled">Save selected</button>
+<button type="button" class="ghost" data-action="close-pull">Close</button>
+</div>
+</div>
+<p class="hint" id="nb-count"></p>
+<ul class="cards" id="nb-list"></ul>
+<div class="actions"><button type="button" class="ghost" data-action="more" id="nb-more" hidden>Show more</button></div>
+</section>
+</main>
+</div>

@@ -150,7 +150,7 @@ export const MOD_CLIENT_SHIM = String.raw`
     state: Object.freeze({get: () => call('state.get'), set: params => call('state.set',params)}),
     messages: Object.freeze({list: params => call('messages.list',params)}),
     composer: Object.freeze({insert: params => call('composer.insert',params)}),
-    ui: Object.freeze({chat: params => call('ui.chat',params), setDirty: dirty => call('ui.setDirty',{dirty}), notify: message => call('ui.notify',{message})}),
+    ui: Object.freeze({chat: params => call('ui.chat',params), setDirty: dirty => call('ui.setDirty',{dirty}), notify: message => call('ui.notify',{message}), speak: params => call('ui.speak',params)}),
     reminder: Object.freeze({get: () => call('reminder.get'), set: reminder => call('reminder.set',{reminder})}),
     model: Object.freeze({run: params => call('model.run',params), cancel: params => call('model.cancel',params)}),
     voice: Object.freeze({
