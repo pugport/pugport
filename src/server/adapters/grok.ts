@@ -35,6 +35,7 @@ import { safeToolEventText, toolEventCaptureLimit, toolEventDetails } from '../.
 import { auditNativeProcess, auditUnmappedSessionUpdate, auditPermissionConfig } from './execution-audit.ts';
 import { deviceFullAccess } from './device-access.ts';
 import { discoverNativeInHelper } from '../native-discovery-client.ts';
+import { hostBridgeToolNames } from './host-bridge.ts';
 
 type ObjectValue = Record<string, unknown>;
 const object = (value: unknown): ObjectValue =>
@@ -48,6 +49,7 @@ type Dependencies = {
   quota: typeof readGrokQuota;
   /** Grok Build 2.x has no `_x.ai/billing`; `grok usage --json` reports the plan's limit instead. */
   usage: typeof readGrokUsageQuota;
+  bridgeTools: typeof hostBridgeToolNames;
   handshakeTimeoutMs?: number;
 };
 const defaults: Dependencies = {
@@ -57,6 +59,7 @@ const defaults: Dependencies = {
   terminate: terminateProcess,
   quota: readGrokQuota,
   usage: readGrokUsageQuota,
+  bridgeTools: hostBridgeToolNames,
 };
 
 export function grokResultUsage(payload: unknown): Record<string, unknown> | undefined {

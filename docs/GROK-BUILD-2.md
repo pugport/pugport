@@ -82,7 +82,8 @@ limits its own flags and modes give, and PugPort uses ACP on 2.x only where thos
     - **Refused by ask mode:** `write` and `run_terminal_command`, which 2.0.15 was recorded refusing ("Ask mode cannot
       change files or run commands"). They may be asked for and fail, but one that starts or completes stops the
       turn.
-    - **Anything else**, or a call with no name, makes PugPort send `session/cancel` at once. It takes no further tool
+    - **Anything else**, a call with no name, or a call whose `toolName` and `_meta["x.ai/tool"].name` (or an earlier
+      event's name for the same call) disagree, makes PugPort send `session/cancel` at once. It takes no further tool
       event from the turn and fails it with `grok-tool-not-allowed`. The user is told, translated, that Grok tried a
       tool PugPort doesn't allow in a read-only task, and to try another executor or allow writing; the details name
       the tool. This covers the tools 2.x offered in ask mode without a recorded refusal: `Delete`, `GenerateImage`,
@@ -90,9 +91,10 @@ limits its own flags and modes give, and PugPort uses ACP on 2.x only where thos
       `FetchMcpResource`.
     - A call that 2.x runs without asking may have started by the time its first event arrives: the cancel stops the
       turn, and cannot take back a call already made.
-  - `pugport__mcp_auth` is not a PugPort tool. In the recorded load turn, 2.0.15's `search_tool` listed `mcp_auth`
-    under the bridge's name, beside the fixture bridge's one tool; the bridge served no such tool. No other extra name
-    appeared there. PugPort's host gate refuses it, and the list above does not allow it.
+  - **PugPort checks bridge tools against the run's own `tools/list`,** just as the Cursor adapter does. In the
+    recorded load turn, 2.0.15's `search_tool` listed `mcp_auth` under the bridge's name beside the fixture bridge's
+    one tool; because the bridge never served `mcp_auth` (or any other extra tool Grok might place under `pugport__`),
+    both PugPort's host gate and the read-only list refuse it automatically.
 - **Other limited tasks run headless,** where the tool lists were recorded to hold, without steering or pictures:
   - a task that must have no tools (other people's words);
   - a write task without commands;
