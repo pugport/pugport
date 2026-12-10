@@ -7,7 +7,7 @@ import { Theme } from '../src/cli/theme.ts';
 import type { Locale } from '../src/shared/i18n/index.ts';
 
 const cjk = /[㐀-鿿]/;
-const all: Locale[] = ['en', 'zh-CN', 'zh-TW'];
+const all: Locale[] = ['en', 'fr', 'zh-CN', 'zh-TW'];
 const commands = [
   'pugport ask',
   'pugport status',
@@ -36,17 +36,22 @@ const flags = [
 const examples = ['Claude', 'Codex', '90s', '25m', '9m', 'add', 'install', 'pair', 'uninstall', 'Linux / macOS'];
 
 test('the terminal locale picks the help language: LC_ALL, LC_MESSAGES, LANG, then the system locale', () => {
-  const system = () => 'fr-FR';
+  const system = () => 'de-DE';
   assert.equal(cliLocale({ LANG: 'zh_CN.UTF-8' }, system), 'zh-CN');
   assert.equal(cliLocale({ LANG: 'en_US.UTF-8' }, system), 'en');
+  assert.equal(cliLocale({ LANG: 'fr_CA.UTF-8' }, system), 'fr');
+  assert.equal(cliLocale({ LANG: 'fr_FR.UTF-8' }, system), 'fr');
+  assert.equal(cliLocale({ LANG: 'frr_DE.UTF-8' }, system), 'en');
   assert.equal(cliLocale({ LANG: 'de_DE.UTF-8' }, system), 'en');
   assert.equal(cliLocale({ LC_ALL: 'en_US.UTF-8', LC_MESSAGES: 'zh_CN.UTF-8', LANG: 'zh_CN.UTF-8' }, system), 'en');
   assert.equal(cliLocale({ LC_ALL: 'zh_CN.UTF-8', LANG: 'en_US.UTF-8' }, system), 'zh-CN');
   assert.equal(cliLocale({ LC_MESSAGES: 'zh_TW.UTF-8', LANG: 'en_US.UTF-8' }, system), 'zh-TW');
+  assert.equal(cliLocale({ LC_MESSAGES: 'fr_CA.UTF-8', LANG: 'en_US.UTF-8' }, system), 'fr');
   for (const tag of ['zh_TW.UTF-8', 'zh_HK', 'zh_MO', 'zh-Hant', 'zh_Hant_TW', 'zh-TW'])
     assert.equal(cliLocale({ LANG: tag }, system), 'zh-TW', tag);
   for (const tag of ['zh', 'zh_SG.UTF-8', 'zh-Hans', 'zh_CN.GB18030@pinyin'])
     assert.equal(cliLocale({ LANG: tag }, system), 'zh-CN', tag);
+  for (const tag of ['fr', 'fr_CA', 'fr-FR', 'fr_BE.UTF-8']) assert.equal(cliLocale({ LANG: tag }, system), 'fr', tag);
 
   // Empty, C and POSIX say nothing about the language: the next variable, then the system, decides.
   assert.equal(cliLocale({ LC_ALL: 'C', LC_MESSAGES: '', LANG: 'zh_CN.UTF-8' }, system), 'zh-CN');
@@ -65,6 +70,10 @@ test('the terminal locale picks the help language: LC_ALL, LC_MESSAGES, LANG, th
   assert.equal(
     cliLocale({}, () => 'en-GB'),
     'en',
+  );
+  assert.equal(
+    cliLocale({}, () => 'fr-FR'),
+    'fr',
   );
   assert.equal(cliLocale({}, system), 'en');
   // A named locale wins over the system's.
@@ -100,6 +109,10 @@ test('pugport --help reads in English and in Chinese with the same commands, fla
   assert.match(help.en, /\nOptions\n/);
   assert.match(help.en, /\nIn the chat\n/);
   assert.doesNotMatch(help.en, cjk, 'the English help has no untranslated text');
+  assert.match(help.fr, /Utilisation\n {2}pugport /);
+  assert.match(help.fr, /\nOptions\n/);
+  assert.match(help.fr, /\nDans la conversation\n/);
+  assert.doesNotMatch(help.fr, cjk, 'the French help has no untranslated text');
 
   for (const locale of all) {
     const text = help[locale];
@@ -128,6 +141,7 @@ test('pugport --help reads in English and in Chinese with the same commands, fla
       .map((line) => line.replace(/["<].*$/, '').replace(/ {2,}\S.*$/, ''));
   assert.equal(left(help['zh-CN']).length, 23);
   assert.deepEqual(left(help.en), left(help['zh-CN']));
+  assert.deepEqual(left(help.fr), left(help['zh-CN']));
   assert.deepEqual(left(help['zh-TW']), left(help['zh-CN']));
 
   // Colours wrap the same pieces in every language.
@@ -135,12 +149,15 @@ test('pugport --help reads in English and in Chinese with the same commands, fla
   const escapes = (text: string) => text.match(/\x1b\[[0-9;]*m/g);
   assert.ok((escapes(cliHelp(colored, 'en')) ?? []).length >= 8);
   assert.deepEqual(escapes(cliHelp(colored, 'en')), escapes(cliHelp(colored, 'zh-CN')));
+  assert.deepEqual(escapes(cliHelp(colored, 'fr')), escapes(cliHelp(colored, 'zh-CN')));
   assert.equal(cliHelp(colored, 'en').replace(/\x1b\[[0-9;]*m/g, ''), help.en);
+  assert.equal(cliHelp(colored, 'fr').replace(/\x1b\[[0-9;]*m/g, ''), help.fr);
 });
 
 test('/help in the chat reads in English and in Chinese with the same slash commands and keys', () => {
   const zh = chatHelp('zh-CN');
   const en = chatHelp('en');
+  const fr = chatHelp('fr');
   const hant = chatHelp('zh-TW');
   assert.match(zh, /^在下面输入问题，回车发送；Shift\+Enter 或 Alt\+Enter 换行。\n/);
   assert.match(
@@ -155,7 +172,8 @@ test('/help in the chat reads in English and in Chinese with the same slash comm
   );
   assert.match(en, /use \/model to fix the executor and model\./);
   assert.doesNotMatch(en, cjk);
-  for (const text of [zh, en, hant]) {
+  assert.doesNotMatch(fr, cjk);
+  for (const text of [zh, en, fr, hant]) {
     assert.equal(text.split('\n').length, 12);
     for (const command of slashCommands) assert.match(text, new RegExp(`\\n/${command.name} {2}\\S`));
     for (const key of ['Shift+Enter', 'Alt+Enter', 'Tab', 'Esc', 'Ctrl+C', 'Ctrl+D', 'PugPort', '@'])
@@ -168,11 +186,13 @@ test('/help in the chat reads in English and in Chinese with the same slash comm
     );
   assert.deepEqual(slashCommandsIn('zh-CN'), slashCommands);
   assert.equal(slashCommandsIn('en').at(-1)?.description, 'Quit');
+  assert.equal(slashCommandsIn('fr').at(-1)?.description, 'Quitter');
 });
 
 test('pugport --help exits 0 in each language and prints that language', async () => {
   for (const [locale, heading] of [
     ['en', 'Usage'],
+    ['fr', 'Utilisation'],
     ['zh-CN', '用法'],
     ['zh-TW', '選項'],
   ] as const) {

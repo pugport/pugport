@@ -106,7 +106,7 @@ import {
 } from './i18n';
 import { type ExternalAgentId } from '../shared/external-agents';
 import { Avatar } from './avatar';
-import { locales } from '../shared/i18n';
+import { locales, type Locale } from '../shared/i18n';
 import { UsagePage } from './UsagePage';
 import { ScheduledTasks } from './ScheduledTasks';
 import { ExtensionsHome, readExtensionsTab, type ExtensionsTab } from './ExtensionsHome';
@@ -195,11 +195,11 @@ const taskTabs = [
   ['runs', '执行记录'],
 ] as const;
 const usageTabs = [
-  ['resources', '额度', 'Quota'],
-  ['spend', '消耗', 'Spend'],
-  ['integrations', '连接', 'Connections'],
+  ['resources', '额度', { en: 'Quota', fr: 'Quota' }],
+  ['spend', '消耗', { en: 'Spend', fr: 'Dépenses' }],
+  ['integrations', '连接', { en: 'Connections', fr: 'Connexions' }],
 ] as const;
-const pageTabs: Partial<Record<Page, readonly (readonly [Page, string, string?])[]>> = {
+const pageTabs: Partial<Record<Page, readonly (readonly [Page, string, Partial<Record<Locale, string>>?])[]>> = {
   queue: taskTabs,
   runs: taskTabs,
   routines: taskTabs,
@@ -1348,7 +1348,14 @@ export default function Studio() {
       .map((id) => ({
         id: `page-${id}`,
         group: '页面',
-        label: id === 'integrations' && currentLocale() === 'en' ? 'Connections' : pages[id],
+        label:
+          id === 'integrations'
+            ? currentLocale() === 'en'
+              ? 'Connections'
+              : currentLocale() === 'fr'
+                ? 'Connexions'
+                : pages[id]
+            : pages[id],
         icon: <ArrowUpRight size={14} />,
         shortcut: id === 'settings' ? 'Ctrl+,' : undefined,
         run: () =>
@@ -2664,7 +2671,9 @@ export default function Studio() {
                   : (project?.name ?? '对话')
                 : page === 'integrations' && currentLocale() === 'en'
                   ? 'Connections'
-                  : pages[page]}
+                  : page === 'integrations' && currentLocale() === 'fr'
+                    ? 'Connexions'
+                    : pages[page]}
             </span>
             {page === 'workspace' && project && project.scope !== 'chat' && (
               <small title={project.path}>{project.path}</small>
@@ -2806,7 +2815,7 @@ export default function Studio() {
                       role="tablist"
                       aria-label={navGroups.find((group) => (group.pages as readonly Page[]).includes(page))?.label}
                     >
-                      {pageTabs[page]!.map(([id, label, english]) => (
+                      {pageTabs[page]!.map(([id, label, localized]) => (
                         <button
                           key={id}
                           type="button"
@@ -2815,7 +2824,7 @@ export default function Studio() {
                           className={page === id ? 'active' : ''}
                           onClick={() => openPage(id)}
                         >
-                          {currentLocale() === 'en' && english ? english : label}
+                          {localized?.[currentLocale()] ?? label}
                           {id === 'queue' && taskCount > 0 && <span className="nav-count">{taskCount}</span>}
                         </button>
                       ))}

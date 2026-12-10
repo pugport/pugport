@@ -1076,7 +1076,7 @@ app.post('/api/reveal', async (req, res) => {
 });
 // Skills and MCP tools installed once for every executor. Installing always goes through a preview.
 app.get('/api/extensions', (req, res) => {
-  const language = z.enum(['zh-CN', 'zh-TW', 'en']).optional().parse(req.query.language);
+  const language = z.enum(['zh-CN', 'zh-TW', 'en', 'fr']).optional().parse(req.query.language);
   if (language) extensions.requestSummaries(language);
   const items = extensions.list();
   res.json({ items, catalog: extensionCatalog, ...(items.error ? { error: items.error } : {}) });
@@ -1500,7 +1500,7 @@ app.patch('/api/settings', (req, res) => {
       composerSendKey: z.enum(['enter', 'ctrl-enter']).optional(),
       appearanceTheme: z.enum(['system', 'light', 'dark']).optional(),
       appearanceAccent: z.enum(['blue', 'violet', 'teal', 'pink']).optional(),
-      locale: z.enum(['zh-CN', 'zh-TW', 'en']).optional(),
+      locale: z.enum(['zh-CN', 'zh-TW', 'en', 'fr']).optional(),
       cursorUsageFromEditor: z.boolean().optional(),
       cursorFallback: z.boolean().optional(),
       keepAwake: z.boolean().optional(),

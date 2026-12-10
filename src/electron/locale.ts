@@ -3,6 +3,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createTranslator, isLocale, withSpacing, type Locale, type Translate } from '../shared/i18n/index.ts';
 import english from '../shared/i18n/en.json';
+import french from '../shared/i18n/fr.json';
 import traditional from '../shared/i18n/zh-Hant.json';
 import type { Host } from '../server/platform/host.ts';
 import { systemLanguagesArgument } from '../server/platform/system-languages.ts';
@@ -19,9 +20,11 @@ export function setMainLocale(locale: Locale, remember = true) {
   translate =
     locale === 'en'
       ? createTranslator(english as Record<string, string>)
-      : locale === 'zh-TW'
-        ? createTranslator(traditional as Record<string, string>)
-        : undefined;
+      : locale === 'fr'
+        ? createTranslator(french as Record<string, string>)
+        : locale === 'zh-TW'
+          ? createTranslator(traditional as Record<string, string>)
+          : undefined;
   version++;
   if (remember)
     try {

@@ -401,12 +401,12 @@ export function ConversationTurn({
   // The effective model is an object (model, effort, source); only its name belongs in the header.
   const model = runs.at(-1)?.effectiveModel?.model || runs.at(-1)?.route.model;
   const waiting = started ? undefined : projection.waiting;
-  const language = currentLocale() === 'en' ? 'en' : 'zh';
+  const language = currentLocale() === 'en' ? 'en' : currentLocale() === 'fr' ? 'fr' : 'zh';
   // The tail names who works now: the runs still going (parallel steps), else the latest one.
   const shownRuns = runs.filter((run) => !run.visualAssistant);
   const liveRuns = shownRuns.filter((run) => ['queued', 'running', 'waiting-approval'].includes(run.status));
   const current = liveRuns.length ? liveRuns : shownRuns.slice(-1);
-  const worker = [...new Set(current.map(runLabel))].join(language === 'en' ? ', ' : '、');
+  const worker = [...new Set(current.map(runLabel))].join(language === 'zh' ? '、' : ', ');
   const only = current.length === 1 ? current[0] : undefined;
   // The route is fixed when a run is created; until its first word, say where the task went.
   const silent =

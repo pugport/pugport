@@ -17,7 +17,9 @@ test('local context includes CPU RAM and rounded dedicated VRAM in both language
     /这台电脑：Windows 11 · Synthetic CPU（16 线程） · 32 GB 内存 · NVIDIA Synthetic GPU（8.3 GB 显存）/,
   );
   assert.match(computerSummary(computer, 'en'), /This computer:.*16 threads.*32 GB RAM.*8.3 GB VRAM/);
+  assert.match(computerSummary(computer, 'fr'), /Cet ordinateur :.*16 threads.*32 Go de RAM.*8\.3 Go de VRAM/);
   assert.equal(computerSummary(computer, 'en', true), '');
+  assert.equal(computerSummary(computer, 'fr', true), '');
   assert.equal(computerSummary(undefined), '');
 });
 test('cache prewarms once, never waits at dispatch, and refreshes at most daily', async () => {
