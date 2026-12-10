@@ -40,7 +40,16 @@ export function organizeUndoRoutes(app: Express, deps: { store: WorkspaceStore; 
         { id },
         { conversationId: conversation.id, appRoot: deps.appRoot, allowedRoots: [...roots], dataDir: deps.dataDir },
       );
-      res.json({ ok: true, alreadyUndone: !!journal.undoneAt, text });
+      // What actually moved back, from the journal as undo left it: a partial or blocked undo is not reported as done.
+      const after = (await findMoveJournal([journalDirectory(), ...legacyJournalDirectories()], id)) ?? journal;
+      const undone = after.moves.filter((move) => move.undo?.restoredAt).length;
+      res.json({
+        ok: true,
+        alreadyUndone: !!journal.undoneAt,
+        undone,
+        remaining: after.moves.length - undone,
+        text,
+      });
     } catch (error) {
       res.status(409).json({ error: error instanceof Error ? error.message : '撤销失败。' });
     }

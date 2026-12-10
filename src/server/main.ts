@@ -204,7 +204,12 @@ import { registerExternalClaudeProfileRoutes } from './external-claude-profiles.
 import { clearClaudeSubscriptionCache } from './claude-subscription.ts';
 import { BotsService } from './bots.ts';
 import { botRoutes } from './bot-routes.ts';
-import { PersonalMemoryService, fileProjectMemory, registerMemoryRoutes } from './personal-memory.ts';
+import {
+  PersonalMemoryService,
+  fileProjectMemory,
+  registerMemoryRoutes,
+  syncOwnerInstructions,
+} from './personal-memory.ts';
 import { organizeUndoRoutes } from './organize-undo-routes.ts';
 import { SessionRecallIndex } from './session-recall.ts';
 import type { SlackHandoverBot } from './node/peer-protocol.ts';
@@ -259,6 +264,9 @@ useProcessJobs();
 const controller = new Controller(root, dataDir);
 void mxcRuntime.probe().then(() => controller.broadcast());
 const workspace = new Workspace(controller, { purgeAllIncognito: process.env.PUGPORT_PURGE_INCOGNITO === '1' });
+// Curated USER.md / MEMORY.md (frozen into each conversation's first prompt) and on-demand past-chat recall.
+// The memory tool's project notes are kept apart from the project memory the user edits, at a lower trust level.
+const personalMemory = new PersonalMemoryService(dataDir, { projectMemory: fileProjectMemory(dataDir) });
 const account = new AccountService({
   workspace: workspace.store,
   directory: dataDir,
@@ -270,6 +278,8 @@ const account = new AccountService({
   changed: () => controller.broadcast(),
   applied: (settings) => {
     replaceSyncedSettings(controller.settings, settings);
+    // Synced personal instructions land in USER.md's owner block, the one source the prompt reads.
+    syncOwnerInstructions(personalMemory, controller.settings.globalInstructions);
     controller.broadcast();
   },
   assertIdle: () => {
@@ -431,9 +441,6 @@ const github = new GitHubConnection({ enabled: () => controller.settings.github 
 controller.githubToolNames = (write) => github.toolNames(write);
 github.warm();
 const agentBridge = new AgentBridge(workspace, controller, root, {}, connectors, mediaWorkflows, github);
-// Curated USER.md / MEMORY.md (frozen into each conversation's first prompt) and on-demand past-chat recall.
-// The memory tool's project notes are kept apart from the project memory the user edits, at a lower trust level.
-const personalMemory = new PersonalMemoryService(dataDir, { projectMemory: fileProjectMemory(dataDir) });
 let sessionRecall: SessionRecallIndex | undefined;
 try {
   sessionRecall = SessionRecallIndex.forDataDir(dataDir);

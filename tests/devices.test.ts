@@ -1085,15 +1085,22 @@ test('Slack switch confirms release before starting the next host, including fai
 test('changed Slack Bot bindings are re-sent to the device running Slack, and only to it', async (t) => {
   const peer = await startPeer(t);
   let bots = [{ botId: 'bot:synthetic', channel: 'C0SYNTH', enabled: false, presetId: 'investigation' }];
+  let failing: 'config' | 'bots' | undefined;
   const f = devicesFor(t, {
     slack: {
-      config: async () => ({
-        appToken: 'xapp-1-fixture-app-token-0000',
-        botToken: 'xoxb-fixture-bot-token-0000',
-        users: [],
-      }),
+      config: async () => {
+        if (failing === 'config') throw new Error('Synthetic unreadable Slack setup');
+        return {
+          appToken: 'xapp-1-fixture-app-token-0000',
+          botToken: 'xoxb-fixture-bot-token-0000',
+          users: [],
+        };
+      },
       standby: async () => {},
-      bots: () => bots,
+      bots: () => {
+        if (failing === 'bots') throw new Error('Synthetic bindings failure');
+        return bots;
+      },
     },
   });
   // Nothing hosts Slack yet: nothing is sent.
@@ -1110,6 +1117,14 @@ test('changed Slack Bot bindings are re-sent to the device running Slack, and on
   bots = [];
   assert.equal(await f.devices.syncSlackBots(), true);
   assert.deepEqual((peer.slackCalls.at(-1) as { bots?: unknown }).bots, []);
+  // Callers fire and forget it: a failing Slack setup read or bindings list resolves false, never rejects.
+  for (const failure of ['config', 'bots'] as const) {
+    failing = failure;
+    const before: number = peer.slackCalls.length;
+    assert.equal(await f.devices.syncSlackBots(), false);
+    assert.equal(peer.slackCalls.length, before);
+  }
+  failing = undefined;
   await f.devices.setSlackHost(null);
   const calls = peer.slackCalls.length;
   assert.equal(await f.devices.syncSlackBots(), false);

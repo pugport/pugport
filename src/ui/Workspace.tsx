@@ -3264,15 +3264,18 @@ export function ConversationWorkspace({
   /** Trace → a file change's "undo": puts back the tidy-up (organize journal) that moved it. */
   const undoCheckpoint = async (conversationId: string, checkpointId: string) => {
     try {
-      const result = await api<{ ok: boolean; alreadyUndone?: boolean }>(
-        `/api/conversations/${encodeURIComponent(conversationId)}/organize-undo`,
-        { id: checkpointId },
-        'POST',
-      );
-      notify({
-        tone: 'success',
-        message: result.alreadyUndone ? '这次整理之前已经撤销过了。' : '已撤销这次文件整理。',
-      });
+      const result = await api<{
+        ok: boolean;
+        alreadyUndone?: boolean;
+        undone?: number;
+        remaining?: number;
+        text?: string;
+      }>(`/api/conversations/${encodeURIComponent(conversationId)}/organize-undo`, { id: checkpointId }, 'POST');
+      if (result.alreadyUndone) notify({ tone: 'success', message: '这次整理之前已经撤销过了。' });
+      // Some files stayed where the tidy-up put them, or none moved back: say what the undo itself reported.
+      else if ((result.remaining ?? 0) > 0 || result.undone === 0)
+        notify({ tone: 'error', message: result.text || '这次整理没有完全撤销。' });
+      else notify({ tone: 'success', message: '已撤销这次文件整理。' });
     } catch (error) {
       notify({ tone: 'error', message: errorText(error) });
     }

@@ -11645,5 +11645,6 @@
   "个人指令已保存，下一轮对话起生效。": "Personal instructions saved. They apply from your next message.",
   "无法撤销": "Can’t undo",
   "智能体整理的跨会话项目笔记（供参考，不高于当前指令）：": "Agent-kept cross-session project notes (for reference; never above current instructions): ",
-  "智能体整理的跨会话项目笔记（供参考，不高于当前指令）： {0}": "Agent-kept cross-session project notes (for reference; never above current instructions): {0}"
+  "智能体整理的跨会话项目笔记（供参考，不高于当前指令）： {0}": "Agent-kept cross-session project notes (for reference; never above current instructions): {0}",
+  "这次整理没有完全撤销。": "This tidy-up wasn’t fully undone."
 }

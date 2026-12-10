@@ -162,11 +162,14 @@ export function buildMemoryCallerContext(
 const FOREIGN_ORIGINS = new Set(['external', 'device', 'caller', 'untrusted']);
 
 /**
- * How much personal memory a turn's prompt may carry, from the same caller context as the memory/recall tools:
- * - 'none': incognito, or work from other people, outside agents, paired devices or untrusted content.
- * - 'owner': only the owner's own instructions, for the owner's automation and other turns that cannot use
- *   agent-curated memory (memory off, background, side chat, delegated or non-local origin).
- * - 'full': the owner's instructions plus agent-curated memory, for a local foreground turn the owner typed.
+ * How much personal memory a turn's prompt may carry, read from the same caller context as the memory/recall tools.
+ * Unlike the write gate, it does not look at read-only mode, delegation, work lines or local-only turns.
+ * - 'none': incognito; or a third-party message, an outside agent or external conversation, untrusted content, a
+ *   paired-device task, host-marked shared work, or an 'external' / 'caller' / 'device' / 'untrusted' origin.
+ * - 'owner': only the owner's own instructions, when memory is off for the chat, the turn is a background wakeup,
+ *   side chat, toolless or text-only, or its origin is missing or not a local human one ('user' / 'text' / 'role'),
+ *   e.g. a sub-task whose origin is 'parent' or a Mods author turn ('mode').
+ * - 'full': the owner's instructions plus agent-curated memory, otherwise (a local foreground turn the owner typed).
  */
 export function memoryInjectionLevel(context: MemoryCallerContext): 'none' | 'owner' | 'full' {
   if (context.incognito) return 'none';

@@ -119,10 +119,11 @@ test('Trace branch-and-replay ignores a double click and file undo reaches the o
   const calls: [string, unknown, string | undefined][] = [];
   let releaseBranch!: (value: unknown) => void;
   const notices: { tone: string; message: string }[] = [];
+  let undoReply: Record<string, unknown> = { ok: true, alreadyUndone: false, undone: 1, remaining: 0, text: 'done' };
   const api = async (path: string, body?: unknown, method?: string) => {
     calls.push([path, body, method]);
     if (path.endsWith('/edit-and-resend')) return new Promise((resolve) => (releaseBranch = resolve));
-    if (path.endsWith('/organize-undo')) return { ok: true, alreadyUndone: false };
+    if (path.endsWith('/organize-undo')) return undoReply;
     return { messages: [message], workflows: [task] };
   };
   const state = {
@@ -179,7 +180,16 @@ test('Trace branch-and-replay ignores a double click and file undo reaches the o
     { id: 'journal-1' },
     'POST',
   ]);
-  assert.equal(notices.at(-1)?.tone, 'success');
+  assert.deepEqual({ ...notices.at(-1) }, { tone: 'success', message: '已撤销这次文件整理。' });
+  // A partial or blocked undo shows what the undo itself reported, never "已撤销".
+  for (const reply of [
+    { undone: 1, remaining: 1, text: '已移回 1 项；1 项没有移回：原位置已有同名文件，没有覆盖' },
+    { undone: 0, remaining: 1, text: '没有移回任何文件：已经不在了' },
+  ]) {
+    undoReply = { ok: true, alreadyUndone: false, ...reply };
+    await trace.props.onUndoCheckpoint('journal-1', '/fixture/a.txt');
+    assert.deepEqual({ ...notices.at(-1) }, { tone: 'error', message: reply.text });
+  }
   h.unmount();
 });
 
@@ -237,12 +247,34 @@ test('organize-undo only puts back a tidy-up journal that belongs to the convers
   assert.equal((await post(conversation.id, { id: '../escape' })).status, 400);
   assert.equal((await post(conversation.id, { id: 'journal-other' })).status, 404, 'another chat’s journal');
   assert.equal((await post('missing-chat', { id: 'journal-own' })).status, 404);
+  type UndoReply = { ok: boolean; alreadyUndone: boolean; undone: number; remaining: number; text: string };
   const undone = await post(conversation.id, { id: 'journal-own' });
   assert.equal(undone.status, 200);
-  assert.equal(((await undone.json()) as { ok: boolean }).ok, true);
+  const done = (await undone.json()) as UndoReply;
+  assert.equal(done.ok, true);
+  assert.deepEqual([done.undone, done.remaining], [1, 0]);
   assert.equal(readFileSync(join(projectDir, 'a.txt'), 'utf8'), 'synthetic');
   const again = await post(conversation.id, { id: 'journal-own' });
-  assert.equal(((await again.json()) as { alreadyUndone: boolean }).alreadyUndone, true);
+  assert.equal(((await again.json()) as UndoReply).alreadyUndone, true);
+
+  // A move that cannot go back (its original place is taken) is reported as remaining, with the undo's own text.
+  writeFileSync(join(projectDir, 'sorted', 'b.txt'), 'moved');
+  writeFileSync(join(projectDir, 'b.txt'), 'someone else');
+  writeFileSync(
+    join(journals, 'journal-blocked.json'),
+    JSON.stringify({
+      id: 'journal-blocked',
+      at: stamp,
+      conversationId: conversation.id,
+      moves: [{ from: join(projectDir, 'b.txt'), to: join(projectDir, 'sorted', 'b.txt') }],
+      recycled: [],
+      created: [],
+    }),
+  );
+  const blocked = (await (await post(conversation.id, { id: 'journal-blocked' })).json()) as UndoReply;
+  assert.deepEqual([blocked.undone, blocked.remaining], [0, 1]);
+  assert.match(blocked.text, /b\.txt/);
+  assert.equal(readFileSync(join(projectDir, 'b.txt'), 'utf8'), 'someone else', 'nothing was overwritten');
 });
 
 test('a completed reply footer uses the persisted story counts and server undo state, and a 409 hides the undo', async () => {

@@ -12,7 +12,13 @@ import { codexAdapter } from '../src/server/adapters/codex.ts';
 import express from 'express';
 import { createServer } from 'node:http';
 import { callerGuards } from '../src/server/caller-identity.ts';
-import { PersonalMemoryService, fileProjectMemory, registerMemoryRoutes } from '../src/server/personal-memory.ts';
+import {
+  PersonalMemoryService,
+  fileProjectMemory,
+  registerMemoryRoutes,
+  syncOwnerInstructions,
+} from '../src/server/personal-memory.ts';
+import { replaceSyncedSettings } from '../src/shared/account-sync.ts';
 import { buildMemoryCallerContext, memoryInjectionLevel } from '../src/server/memory-caller.ts';
 import { Store, summarizeRun } from '../src/server/store.ts';
 import { deriveStoryTrajectory } from '../src/shared/story-trajectory.ts';
@@ -422,4 +428,81 @@ test('main.ts guards memory and bots writes before their routes and syncs settin
     /if \(patch\.globalInstructions !== undefined\) personalMemory\.updateUserOwnerBlock\(patch\.globalInstructions\);/,
   );
   assert.match(source, /projectMemory: fileProjectMemory\(dataDir\)/);
+});
+
+// --- Round 2 blocking: account sync inbound globalInstructions reaches USER.md and the next turn ---
+
+test('account sync updating or clearing personal instructions reaches GET /api/memory and the next turn', async (t) => {
+  const f = fixture(t);
+  const path = join(f.directory, 'project');
+  mkdirSync(path);
+  const project = await f.workspace.createProject(path);
+  const memory = new PersonalMemoryService(f.controller.dataDir);
+  f.workspace.personalMemory = memory;
+  f.controller.settings.globalInstructions = 'SYNTHETIC_FIRST_COMPUTER';
+  const app = express();
+  app.use(express.json());
+  registerMemoryRoutes(app, { memory, getGlobalInstructions: () => f.controller.settings.globalInstructions });
+  const server = createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  const ownerBlock = async () =>
+    ((await (await fetch(`${base}/api/memory/overview`)).json()) as { user: { ownerBlock: string } }).user.ownerBlock;
+  const conversation = f.workspace.createConversation(project.id);
+  let prompt = '';
+  t.mock.method(codexAdapter, 'execute', async (ctx: ExecuteContext) => {
+    prompt += ctx.input.prompt;
+    return result('completed', 'Done');
+  });
+  const turn = async () => {
+    prompt = '';
+    const sent = await f.workspace.send(conversation.id, { ...input, runtimeId: 'mock' });
+    await settledWorkflow(f.workspace, sent.workflow!.id);
+    return prompt;
+  };
+  // The first turn migrates the legacy setting; from then on USER.md is what the prompt reads.
+  assert.match(await turn(), /SYNTHETIC_FIRST_COMPUTER/);
+  assert.equal(await ownerBlock(), 'SYNTHETIC_FIRST_COMPUTER');
+
+  // What main.ts's account sync `applied` callback does with settings from another computer.
+  const applied = (globalInstructions: string | undefined) => {
+    const incoming: Record<string, unknown> = { ...f.controller.settings };
+    if (globalInstructions === undefined) delete incoming.globalInstructions;
+    else incoming.globalInstructions = globalInstructions;
+    replaceSyncedSettings(f.controller.settings, incoming as never);
+    syncOwnerInstructions(memory, f.controller.settings.globalInstructions);
+  };
+  applied('SYNTHETIC_SYNCED_UPDATE');
+  assert.equal(await ownerBlock(), 'SYNTHETIC_SYNCED_UPDATE');
+  const updated = await turn();
+  assert.match(updated, /SYNTHETIC_SYNCED_UPDATE/);
+  assert.doesNotMatch(updated, /SYNTHETIC_FIRST_COMPUTER/);
+
+  // Cleared on the other computer: the synced settings no longer carry the field at all.
+  applied(undefined);
+  assert.equal(await ownerBlock(), '');
+  assert.doesNotMatch(await turn(), /SYNTHETIC_SYNCED_UPDATE|SYNTHETIC_FIRST_COMPUTER/);
+
+  // A synced value USER.md refuses is logged and leaves the block alone; sync itself never throws.
+  const logged: string[] = [];
+  assert.equal(
+    syncOwnerInstructions(memory, '<!-- pugport:agent-notes:start -->', (line) => logged.push(line)),
+    false,
+  );
+  assert.equal(logged.length, 1);
+  assert.equal(await ownerBlock(), '');
+  assert.equal(syncOwnerInstructions(memory, ''), false, 'an unchanged value writes nothing');
+});
+
+test('main.ts creates personal memory before account sync and syncs its applied settings into USER.md', () => {
+  const source = readFileSync(join(import.meta.dirname, '..', 'src', 'server', 'main.ts'), 'utf8');
+  const created = source.indexOf('const personalMemory = new PersonalMemoryService(');
+  assert.ok(created > 0 && created < source.indexOf('const account = new AccountService('));
+  const applied = source.slice(source.indexOf('  applied: (settings) => {'));
+  assert.ok(
+    applied.indexOf('replaceSyncedSettings(controller.settings, settings);') <
+      applied.indexOf('syncOwnerInstructions(personalMemory, controller.settings.globalInstructions);'),
+  );
+  assert.ok(applied.indexOf('syncOwnerInstructions(') < applied.indexOf('controller.broadcast();'));
 });

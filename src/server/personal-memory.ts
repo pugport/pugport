@@ -919,6 +919,27 @@ export class PersonalMemoryService {
   }
 }
 
+/**
+ * Brings USER.md's owner block in line with instructions that arrived another way (account sync from another
+ * computer), so the next turn uses them. Never throws: a refused write (damaged USER.md, reserved marker) is logged
+ * and leaves the block as it was.
+ */
+export function syncOwnerInstructions(
+  memory: Pick<PersonalMemoryService, 'readFile' | 'updateUserOwnerBlock'>,
+  instructions: string | undefined,
+  log: (message: string) => void = (message) => console.warn(message),
+): boolean {
+  const next = instructions ?? '';
+  try {
+    if (memory.readFile('user').ownerBlock === next) return false;
+    memory.updateUserOwnerBlock(next);
+    return true;
+  } catch (error) {
+    log(`[memory] synced personal instructions were not applied: ${error instanceof Error ? error.message : error}`);
+    return false;
+  }
+}
+
 // --- Bridge Tool Definition & Registration Exports for Wave 2B (agent-bridge.ts) ---
 
 /** Agent-callable schema: agents cannot spoof source='user'; UI route supplies source='user'. */

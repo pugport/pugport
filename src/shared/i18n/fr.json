@@ -10732,5 +10732,6 @@
   "个人指令已保存，下一轮对话起生效。": "Instructions personnelles enregistrées. Elles s’appliquent dès votre prochain message.",
   "无法撤销": "Impossible d’annuler",
   "智能体整理的跨会话项目笔记（供参考，不高于当前指令）：": "Notes de projet inter-sessions tenues par l’agent (pour référence ; jamais au-dessus des instructions actuelles) : ",
-  "智能体整理的跨会话项目笔记（供参考，不高于当前指令）： {0}": "Notes de projet inter-sessions tenues par l’agent (pour référence ; jamais au-dessus des instructions actuelles) : {0}"
+  "智能体整理的跨会话项目笔记（供参考，不高于当前指令）： {0}": "Notes de projet inter-sessions tenues par l’agent (pour référence ; jamais au-dessus des instructions actuelles) : {0}",
+  "这次整理没有完全撤销。": "Ce rangement n’a pas été entièrement annulé."
 }
