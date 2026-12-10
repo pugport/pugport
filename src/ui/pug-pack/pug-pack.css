@@ -1,0 +1,1256 @@
+/* Pug Pack (狗群模式) pixel-art avatar system & 4-tab dashboard styles.
+ * Respects PugPort's calm 3-surface hierarchy (--bg-app, --surface-1, --surface-2) and one-cue container rule.
+ */
+
+:root {
+  --pug-mask: #4a3a33;
+}
+
+:root[data-theme='dark'] {
+  --pug-mask: #6a5248;
+}
+
+/* Crisp integer-scaled pixel sprites */
+.pug-pixel-svg {
+  display: block;
+  flex: none;
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+}
+
+/* Soft rounded tile (`sprite + 8px` -> 24 / 40 / 56 / 72px) */
+.pug-avatar-tile {
+  position: relative;
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: var(--pug-tile-size, 40px);
+  height: var(--pug-tile-size, 40px);
+  padding: 4px;
+  border-radius: 10px;
+  background: var(--pug-tile-light, #fbefcf);
+  user-select: none;
+  transition: transform var(--dur-1, 100ms) var(--ease, ease);
+}
+
+.pug-avatar-tile.scale-1 {
+  border-radius: 6px;
+}
+
+:root[data-theme='dark'] .pug-avatar-tile {
+  background: var(--pug-tile-dark, #3d3216);
+}
+
+.pug-avatar-tile.selected {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.pug-avatar-tile.status-done .pug-pixel-svg,
+.pug-avatar-tile.status-stopped .pug-pixel-svg {
+  opacity: 0.78;
+}
+
+.pug-avatar-dot {
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  width: 10px;
+  height: 10px;
+  border: 2px solid var(--surface-1);
+  border-radius: 50%;
+  background: var(--faint);
+}
+
+.pug-avatar-tile.scale-1 .pug-avatar-dot {
+  width: 8px;
+  height: 8px;
+}
+
+.pug-avatar-dot.running {
+  background: var(--live);
+  animation: pug-status-breathe 1.8s ease-in-out infinite;
+}
+
+.pug-avatar-dot.waiting {
+  background: var(--warning);
+}
+
+.pug-avatar-dot.done {
+  background: var(--faint);
+}
+
+.pug-avatar-dot.stopped {
+  background: var(--danger);
+}
+
+@keyframes pug-status-breathe {
+  50% {
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--live) 24%, transparent);
+  }
+}
+
+/* Main-area Pug Pack dashboard shell */
+.pug-pack-dashboard {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background: var(--surface-1);
+  color: var(--text);
+}
+
+.pug-pack-header {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  height: 48px;
+  padding: 0 20px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface-1);
+}
+
+.pug-pack-header-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.pug-pack-title-group {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+
+.pug-pack-title-group h2 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+
+.pug-pack-summary-chip {
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.pug-pack-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 8px;
+  background: var(--surface-2);
+}
+
+.pug-pack-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+  transition:
+    background var(--dur-1, 100ms),
+    color var(--dur-1, 100ms);
+}
+
+.pug-pack-tab:hover {
+  color: var(--text);
+}
+
+.pug-pack-tab[aria-selected='true'] {
+  background: var(--surface-1);
+  color: var(--text);
+  font-weight: 600;
+}
+
+.pug-pack-tab-count {
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--hover);
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.pug-pack-header-actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+}
+
+.pug-pack-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 20px;
+}
+
+.pug-pack-container {
+  width: 100%;
+  max-width: 960px;
+  margin: 0 auto;
+}
+
+.pug-pack-error-banner {
+  margin: 0 0 16px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: var(--danger-soft);
+  color: var(--danger);
+  font-size: 13px;
+}
+
+/* Tab 1: Overview */
+.pug-overview {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.pug-goal-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px 20px;
+  border-radius: 10px;
+  background: var(--surface-2);
+}
+
+.pug-goal-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.pug-goal-head-text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.pug-goal-kicker {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.pug-goal-prompt {
+  margin: 0;
+  color: var(--text);
+  font-size: 14px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+.pug-goal-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.pug-goal-stat {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.pug-goal-stat.saved {
+  color: var(--live);
+  font-weight: 500;
+}
+
+.pug-overview-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 16px;
+  align-items: start;
+}
+
+@media (min-width: 900px) {
+  .pug-overview-grid {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  }
+}
+
+.pug-overview-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 16px;
+  border-radius: 10px;
+  background: var(--surface-2);
+}
+
+.pug-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.pug-section-head h3 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.pug-section-head span {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.pug-running-list,
+.pug-subtask-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.pug-running-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 10px 12px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--surface-1);
+  color: var(--text);
+  text-align: left;
+  transition: background var(--dur-1, 100ms);
+}
+
+.pug-running-row:hover {
+  background: var(--hover);
+}
+
+.pug-running-info {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.pug-running-top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.pug-running-top strong {
+  overflow: hidden;
+  font-size: 13px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pug-running-activity {
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pug-running-foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--faint);
+  font-size: 11.5px;
+}
+
+.pug-subtask-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--surface-1);
+  font-size: 13px;
+}
+
+.pug-subtask-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--faint);
+}
+
+.pug-subtask-dot.running {
+  background: var(--live);
+}
+
+.pug-subtask-dot.queued {
+  background: var(--warning);
+}
+
+.pug-subtask-dot.done {
+  background: var(--success);
+}
+
+.pug-subtask-dot.failed {
+  background: var(--danger);
+}
+
+.pug-subtask-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pug-subtask-row.done .pug-subtask-title {
+  color: var(--muted);
+}
+
+.pug-subtask-owner {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 6px;
+  border: 0;
+  border-radius: 6px;
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.pug-subtask-owner:hover {
+  color: var(--text);
+  background: var(--hover);
+}
+
+.pug-subtask-link {
+  flex: none;
+  padding: 2px 6px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--accent-text);
+  font-size: 12px;
+}
+
+.pug-subtask-link:hover {
+  background: var(--accent-soft);
+}
+
+.pug-subtask-kind {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+
+.pug-pack-tab:focus-visible,
+.pug-running-row:focus-visible,
+.pug-subtask-owner:focus-visible,
+.pug-subtask-link:focus-visible,
+.pug-template-card:focus-visible,
+.pug-board-target-btn:focus-visible,
+.pug-board-sender:focus-visible,
+.pug-mention-pill:focus-visible,
+.pug-team-item:focus-visible,
+.pug-graph-toggle:focus-visible,
+.pug-graph-node:focus-visible,
+.pug-graph-overflow:focus-visible,
+.pug-pack-sidebar-pill:focus-visible,
+.pug-pack-open-btn:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.pug-empty-note {
+  margin: 0;
+  padding: 12px 4px;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+/* Everyday templates strip */
+.pug-template-section {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 20px;
+  border-radius: 10px;
+  background: var(--surface-2);
+}
+
+.pug-template-header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.pug-template-header h3 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.pug-template-header p {
+  margin: 2px 0 0;
+  color: var(--muted);
+  font-size: 12.5px;
+}
+
+.pug-template-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 10px;
+}
+
+.pug-template-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 12px 14px;
+  border: 0;
+  border-radius: 10px;
+  background: var(--surface-1);
+  color: var(--text);
+  text-align: left;
+  transition:
+    background var(--dur-1, 100ms),
+    transform var(--dur-1, 100ms);
+}
+
+.pug-template-card:hover {
+  background: var(--hover);
+  transform: translateY(-1px);
+}
+
+.pug-template-pugs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.pug-template-card strong {
+  font-size: 13.5px;
+  font-weight: 600;
+}
+
+.pug-template-card span {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+/* Tab 2: Board */
+.pug-board-wrap {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  max-width: 720px;
+  min-height: 100%;
+  margin: 0 auto;
+  gap: 16px;
+}
+
+.pug-board-stream {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 12px;
+  padding-bottom: 12px;
+}
+
+.pug-board-message {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: var(--surface-2);
+}
+
+.pug-board-message.human {
+  background: var(--accent-soft);
+}
+
+.pug-board-user-badge {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  border-radius: 10px;
+  background: var(--surface-1);
+  color: var(--accent-text);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.pug-board-msg-main {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.pug-board-msg-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+}
+
+.pug-board-sender {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.pug-board-sender:hover {
+  color: var(--accent-text);
+}
+
+.pug-board-seq {
+  color: var(--faint);
+  font-family: var(--mono);
+  font-size: 11.5px;
+}
+
+.pug-mention-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 7px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--pug-pill-light, var(--surface-1));
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.pug-mention-pill.unavailable {
+  opacity: 0.72;
+  cursor: default;
+}
+
+.pug-board-load-earlier {
+  align-self: center;
+  padding: 4px 12px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.pug-board-load-earlier:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.pug-board-retry-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: var(--danger-soft);
+  color: var(--danger);
+  font-size: 12px;
+}
+
+:root[data-theme='dark'] .pug-mention-pill {
+  background: var(--pug-pill-dark, var(--surface-3));
+}
+
+.pug-board-msg-time {
+  margin-left: auto;
+  color: var(--faint);
+  font-size: 11.5px;
+}
+
+.pug-board-msg-status {
+  color: var(--muted);
+  font-size: 11.5px;
+}
+
+.pug-board-msg-body {
+  font-size: 13px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.pug-board-msg-body > :first-child {
+  margin-top: 0;
+}
+
+.pug-board-msg-body > :last-child {
+  margin-bottom: 0;
+}
+
+.pug-board-milestone {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 4px 12px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.pug-board-milestone::before,
+.pug-board-milestone::after {
+  flex: 1;
+  max-width: 80px;
+  height: 1px;
+  background: var(--border);
+  content: '';
+}
+
+.pug-board-milestone.done {
+  color: var(--success);
+}
+
+.pug-board-milestone.failed {
+  color: var(--danger);
+}
+
+.pug-board-composer {
+  position: sticky;
+  bottom: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: 12px;
+  background: var(--surface-1);
+}
+
+.pug-board-composer:focus-within {
+  border-color: var(--focus);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--focus) 20%, transparent);
+}
+
+.pug-board-targets {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.pug-board-target-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 8px 0 5px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.pug-board-target-btn:hover {
+  color: var(--text);
+}
+
+.pug-board-target-btn[aria-pressed='true'] {
+  background: var(--accent-soft-strong);
+  color: var(--accent-text);
+  font-weight: 600;
+}
+
+.pug-board-composer-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+}
+
+.pug-board-composer textarea {
+  flex: 1;
+  min-height: 40px;
+  max-height: 160px;
+  padding: 4px 0;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.55;
+  resize: none;
+}
+
+.pug-board-composer textarea:focus {
+  outline: none;
+}
+
+.pug-board-composer-note {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+/* Tab 3: Members */
+.pug-members-view {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-height: 100%;
+}
+
+.pug-team-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.pug-team-strip {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 6px 4px 10px;
+  overflow-x: auto;
+}
+
+.pug-team-item {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  width: 76px;
+  padding: 6px 4px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--text);
+  text-align: center;
+}
+
+.pug-team-item:hover {
+  background: var(--hover);
+}
+
+.pug-team-item-name {
+  width: 100%;
+  overflow: hidden;
+  font-size: 12px;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pug-team-item[aria-pressed='true'] .pug-team-item-name {
+  color: var(--accent-text);
+  font-weight: 600;
+}
+
+.pug-members-split {
+  display: grid;
+  flex: 1;
+  grid-template-columns: 1fr;
+  gap: 16px;
+  min-height: 360px;
+}
+
+@media (min-width: 820px) {
+  .pug-members-split {
+    grid-template-columns: 320px minmax(0, 1fr);
+  }
+}
+
+.pug-member-meta-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px;
+  border-radius: 10px;
+  background: var(--surface-2);
+}
+
+.pug-member-meta-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.pug-member-meta-title {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.pug-member-meta-title strong {
+  overflow: hidden;
+  font-size: 15px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pug-member-meta-title span {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.pug-member-kv {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  font-size: 12.5px;
+}
+
+.pug-member-kv-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.pug-member-kv-row dt {
+  color: var(--muted);
+}
+
+.pug-member-kv-row dd {
+  margin: 0;
+  color: var(--text);
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+
+.pug-member-task-box {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--surface-1);
+  font-size: 12.5px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+.pug-member-task-box > strong {
+  color: var(--muted);
+  font-size: 11.5px;
+  font-weight: 500;
+}
+
+.pug-member-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.pug-member-thread-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-height: 360px;
+  padding: 16px;
+  border-radius: 10px;
+  background: var(--surface-2);
+}
+
+.pug-member-nudge-disabled {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--surface-1);
+  color: var(--muted);
+  font-size: 12.5px;
+}
+
+/* Tab 4: Graph */
+.pug-graph-view {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.pug-graph-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+.pug-graph-legend {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 14px;
+}
+
+.pug-graph-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.pug-graph-legend-line {
+  display: inline-block;
+  width: 18px;
+  height: 0;
+  border-top: 2px solid var(--faint);
+}
+
+.pug-graph-legend-line.depends {
+  border-top-style: dashed;
+  border-top-color: var(--warning);
+}
+
+.pug-graph-legend-line.message {
+  border-top-style: dotted;
+  border-top-color: var(--accent-text);
+}
+
+.pug-graph-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border: 0;
+  border-radius: 6px;
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: 12px;
+}
+
+.pug-graph-toggle[aria-pressed='true'] {
+  background: var(--accent-soft-strong);
+  color: var(--accent-text);
+}
+
+.pug-graph-canvas-wrap {
+  position: relative;
+  overflow: auto;
+  padding: 20px;
+  border-radius: 10px;
+  background: var(--surface-2);
+}
+
+.pug-graph-stage {
+  position: relative;
+  margin: 0 auto;
+}
+
+.pug-graph-edges {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.pug-graph-edge-delegation {
+  fill: none;
+  stroke: var(--faint);
+  stroke-width: 1.5;
+}
+
+.pug-graph-edge-depends {
+  fill: none;
+  stroke: var(--warning);
+  stroke-width: 1.5;
+  stroke-dasharray: 5 4;
+}
+
+.pug-graph-edge-message {
+  fill: none;
+  stroke: var(--accent-text);
+  stroke-width: 1.25;
+  stroke-dasharray: 2 3;
+}
+
+.pug-graph-node {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 160px;
+  height: 48px;
+  padding: 4px 8px;
+  border: 0;
+  border-radius: 10px;
+  background: var(--surface-1);
+  color: var(--text);
+  text-align: left;
+  transition:
+    background var(--dur-1, 100ms),
+    transform var(--dur-1, 100ms);
+}
+
+.pug-graph-node:hover {
+  background: var(--hover);
+  transform: translateY(-1px);
+}
+
+.pug-graph-node.selected {
+  outline: 2px solid var(--accent);
+}
+
+.pug-graph-node-text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.pug-graph-node-text strong {
+  overflow: hidden;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.3;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pug-graph-node-text span {
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.3;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pug-graph-overflow {
+  position: absolute;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 72px;
+  height: 48px;
+  padding: 0 10px;
+  border: 1px dashed var(--border-strong);
+  border-radius: 10px;
+  background: var(--surface-1);
+  color: var(--accent-text);
+  font-family: var(--mono);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.pug-graph-overflow:hover {
+  background: var(--accent-soft);
+}
+
+/* Wave 2B Sidebar Live Pill & Workspace Inline Open Pack Button */
+.pug-pack-sidebar-pill {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 30px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 6px;
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 500;
+  text-align: left;
+}
+
+.pug-pack-sidebar-pill:hover {
+  background: var(--hover);
+}
+
+.pug-pack-sidebar-pill.active {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+.pug-pack-sidebar-pill-meta {
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+
+.pug-pack-sidebar-pill.running .pug-pack-sidebar-pill-meta {
+  color: var(--live);
+}
+
+.pug-pack-open-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 6px;
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.pug-pack-open-btn:hover {
+  background: var(--hover);
+}
+
+.pug-pack-open-btn.open {
+  background: var(--accent-soft-strong);
+  color: var(--accent-text);
+}
+
+.pug-pack-open-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--live);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pug-avatar-dot.running {
+    animation: none;
+  }
+}
