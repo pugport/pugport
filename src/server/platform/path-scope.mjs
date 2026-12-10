@@ -1,5 +1,5 @@
 import { lstatSync, readlinkSync, realpathSync } from 'node:fs';
-import { lstat, readlink, realpath } from 'node:fs/promises';
+import * as fsp from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -9,7 +9,8 @@ const foldDeny = (value) =>
   process.platform === 'win32' || process.platform === 'darwin' ? value.toLowerCase() : value;
 const MAX_SYMLINK_DEPTH = 32;
 
-const realpathNative = (target) => (typeof realpath.native === 'function' ? realpath.native(target) : realpath(target));
+const realpathNative = (target) =>
+  typeof fsp.realpath.native === 'function' ? fsp.realpath.native(target) : fsp.realpath(target);
 const realpathNativeSync = (target) =>
   typeof realpathSync.native === 'function' ? realpathSync.native(target) : realpathSync(target);
 
@@ -53,7 +54,7 @@ export async function canonicalDestination(targetPath, depth = 0) {
       continue;
     }
     const next = join(current, part);
-    const info = await lstat(next).catch(() => undefined);
+    const info = await fsp.lstat(next).catch(() => undefined);
     if (!info) {
       // Non-existent suffix: resolve remaining parts lexically (no symlink can exist inside a missing directory).
       let cursor = next;
@@ -64,7 +65,7 @@ export async function canonicalDestination(targetPath, depth = 0) {
       return cursor;
     }
     if (info.isSymbolicLink()) {
-      const linkTarget = await readlink(next);
+      const linkTarget = fsp.readlink ? await fsp.readlink(next) : readlinkSync(next);
       const remaining = parts.slice(i + 1);
       const resolvedLink =
         process.platform === 'win32' && linkTarget.startsWith('\\') && !linkTarget.startsWith('\\\\')

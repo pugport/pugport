@@ -200,7 +200,7 @@ export function grokAcpSessionMeta(ctx: ExecuteContext): ObjectValue {
       name: 'comborunner-grok',
       description: 'Grok task with the selected PugPort tool and permission policy',
       permissionMode: grokPermissionMode(ctx),
-      ...(readOnly && !toolless ? { tools: ['Read', 'Grep'] } : {}),
+      ...(readOnly ? { tools: ['Read', 'Grep'] } : {}),
       ...(!readOnly && ctx.input.prohibitCommands === true ? { tools: ['Read', 'Grep', 'Edit', 'Write'] } : {}),
       disallowedTools: toolless
         ? grokToolDenylist

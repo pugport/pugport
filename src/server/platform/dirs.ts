@@ -1,5 +1,5 @@
 import { tmpdir } from 'node:os';
-import { underTest, testDirectory, insideDirectory, canonicalTestPath } from './under-test.ts';
+import { underTest, testDirectory, insideDirectory, canonicalTestPath, isolatedUserPath } from './under-test.ts';
 import { userRuntimeRoot } from '../../../scripts/runtime-paths.mjs';
 import { currentHost, type Host } from './host.ts';
 
@@ -172,3 +172,6 @@ export function userFolders(host: Host = currentHost()): Record<UserFolder, stri
     return english;
   }
 }
+
+/** Per-user folder (outside the data folder) that holds API keys and other local secrets. */
+export const secretsDirectory = () => isolatedUserPath(process.env.COMBORUNNER_SECRETS_DIR || appDirs().secrets);

@@ -6,7 +6,7 @@ import { createRequire } from 'node:module';
 import { homedir, tmpdir } from 'node:os';
 import { insideRoots } from './local-files.ts';
 import { canonicalDestination, containsCanonicalPath, protectedPaths } from './platform/path-scope.mjs';
-import { secretsDirectory } from './api-providers.ts';
+import { secretsDirectory } from './platform/dirs.ts';
 import { extname, isAbsolute, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { runtimeDirectories } from '../../scripts/runtime-paths.mjs';

@@ -7575,7 +7575,7 @@ export class Controller extends EventEmitter {
         this.approvals.delete(id);
         recordApproval(status);
         const stillWaiting = [...this.approvals.values()].some((item) => item.value.runId === run.id);
-        const runAborted = (this.active.get(run.id)?.abort.signal ?? signal).aborted;
+        const runAborted = (this.active?.get(run.id)?.abort.signal ?? signal).aborted;
         if (!runAborted && !stillWaiting && run.status === 'waiting-approval') run.status = 'running';
         if (!this.closed) this.store.saveRun(run);
         this.broadcast();

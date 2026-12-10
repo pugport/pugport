@@ -62,7 +62,7 @@ import { listAgentPresets, type AgentPreset } from '../shared/agent-presets.ts';
 import { isThirdPartyExchange } from '../shared/external-agents.ts';
 import { moveToRecycleBin, recyclablePaths } from './recycle-bin.ts';
 import { currentHost, type Host } from './platform/host.ts';
-import { secretsDirectory } from './api-providers.ts';
+import { secretsDirectory } from './platform/dirs.ts';
 import { trashName } from './platform/trash.ts';
 import { findFiles, isProtectedDocumentPath, readDocument, searchText } from './local-tools.ts';
 import { insideRoots, outsideFolders } from './local-files.ts';
