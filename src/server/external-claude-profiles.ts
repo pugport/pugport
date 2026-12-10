@@ -1,5 +1,4 @@
 import type { Express, Request, Response } from 'express';
-import { z } from 'zod';
 import {
   EXTERNAL_CLAUDE_PROFILE_ID_RE,
   EXTERNAL_ORCA_CONCURRENT_REFRESH_NOTICE,
@@ -449,21 +448,38 @@ export type ExternalClaudeProfileRouteDeps = {
   options?: ExternalClaudeProfilesOptions;
 };
 
-const linkBodySchema = z
-  .object({
-    source: z.literal('orca'),
-    profileId: z.string().regex(EXTERNAL_CLAUDE_PROFILE_ID_RE),
-    label: z.string().trim().min(1).max(LABEL_LIMIT).optional(),
-  })
-  .strict();
+const ALLOWED_LINK_BODY_KEYS = new Set(['source', 'profileId', 'label']);
+
+function parseLinkBody(raw: unknown): {
+  source: ExternalClaudeProfileSource;
+  profileId: string;
+  label?: string;
+} {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw))
+    throw new ExternalClaudeProfileError('invalid-request', '外部配置参数无效。', 400);
+  const record = raw as Record<string, unknown>;
+  for (const key of Object.keys(record)) {
+    if (!ALLOWED_LINK_BODY_KEYS.has(key))
+      throw new ExternalClaudeProfileError('invalid-request', '外部配置参数无效。', 400);
+  }
+  if (record.source !== 'orca') throw new ExternalClaudeProfileError('invalid-request', '外部配置参数无效。', 400);
+  if (typeof record.profileId !== 'string' || !EXTERNAL_CLAUDE_PROFILE_ID_RE.test(record.profileId))
+    throw new ExternalClaudeProfileError('invalid-request', '外部配置参数无效。', 400);
+  let label: string | undefined;
+  if (record.label !== undefined) {
+    if (typeof record.label !== 'string')
+      throw new ExternalClaudeProfileError('invalid-request', '外部配置参数无效。', 400);
+    const trimmed = record.label.trim();
+    if (!trimmed || trimmed.length > LABEL_LIMIT || CONTROL_CHARS.test(trimmed))
+      throw new ExternalClaudeProfileError('invalid-request', '外部配置参数无效。', 400);
+    label = trimmed;
+  }
+  return { source: 'orca', profileId: record.profileId, ...(label !== undefined ? { label } : {}) };
+}
 
 function sendError(res: Response, error: unknown): void {
   if (error instanceof ExternalClaudeProfileError) {
     res.status(error.statusCode).json({ error: error.message, code: error.code });
-    return;
-  }
-  if (error instanceof z.ZodError) {
-    res.status(400).json({ error: '外部配置参数无效。', code: 'invalid-request' });
     return;
   }
   res.status(500).json({ error: '外部配置操作失败，请稍后重试。', code: 'internal-error' });
@@ -505,7 +521,7 @@ export function registerExternalClaudeProfileRoutes(
 
   app.post('/api/accounts/external-claude-profiles/link', async (req: Request, res: Response) => {
     try {
-      const body = linkBodySchema.parse(req.body ?? {});
+      const body = parseLinkBody(req.body ?? {});
       const linked = await serializeMutation(async () => {
         const targets = deps.getTargets();
         const base = targets.find(

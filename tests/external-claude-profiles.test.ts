@@ -199,7 +199,7 @@ test('symlinks at root, profile folder, or home folder are rejected on discovery
     [baseClaudeTarget],
     { orcaProfilesRoot: orcaRoot },
   );
-  rmSync(join(orcaRoot, validId, 'home'), { recursive: true, force: true });
+  rmSync(join(orcaRoot, validId, 'home'), removeTreeOptions);
   symlinkSync(join(outside, 'home'), join(orcaRoot, validId, 'home'), isPosix ? 'dir' : 'junction');
   assert.throws(() => nativeAccountEnvironment(linked, {}, { orcaProfilesRoot: orcaRoot }), /符号链接|重定向/);
 });
