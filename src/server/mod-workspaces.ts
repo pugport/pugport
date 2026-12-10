@@ -42,6 +42,7 @@ export type ModLoadResult = {
   version?: string;
   sha256?: string;
   bytes?: number;
+  packageBytes?: number;
   warnings: string[];
   issues?: string[];
   permissions?: ModPermission[];
@@ -202,13 +203,31 @@ export class ModWorkspaces {
   async load(conversationId: string, options: { bump?: 'patch' | 'none'; now?: number } = {}): Promise<ModLoadResult> {
     const record = this.forConversation(conversationId);
     if (!record) throw new Error('This chat has no Mod workspace yet.');
+    // One load per workspace at a time: a second call waits, then meets the cooldown the first one set.
+    const run = (this.loading.get(record.id) ?? Promise.resolve()).then(() => this.loadNow(conversationId, options));
+    const settled = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    this.loading.set(record.id, settled);
+    void settled.then(() => {
+      if (this.loading.get(record.id) === settled) this.loading.delete(record.id);
+    });
+    return run;
+  }
+  private loading = new Map<string, Promise<void>>();
+  private async loadNow(
+    conversationId: string,
+    options: { bump?: 'patch' | 'none'; now?: number },
+  ): Promise<ModLoadResult> {
+    const record = this.forConversation(conversationId);
+    if (!record) throw new Error('This chat has no Mod workspace yet.');
     const now = options.now ?? Date.now();
     const last = this.lastLoad.get(record.id);
     if (last !== undefined && now - last < loadInterval)
       throw new Error(
         `mod_load runs at most once every 10 seconds; try again in ${Math.ceil((loadInterval - (now - last)) / 1000)} s.`,
       );
-    this.lastLoad.set(record.id, now);
     const notes: string[] = [];
     const fail = (issues: string[]): ModLoadResult => {
       this.recordLoad(record.id, { ok: false, issues });
@@ -240,6 +259,8 @@ export class ModWorkspaces {
           : error.message,
       ]);
     }
+    // Only a valid import starts the cooldown, timed from when it finished; fixing a manifest typo retries right away.
+    this.lastLoad.set(record.id, options.now ?? Date.now());
     if (options.bump === 'patch') await saveDevVersion(packed);
     const permissions = normalizeModManifest(manifest).permissions ?? [];
     let needsApproval: ModPermission[] | undefined;
@@ -292,6 +313,7 @@ export class ModWorkspaces {
       version: manifest.version,
       sha256: packed.sha256,
       bytes: packed.bytes,
+      packageBytes: packed.bytes,
       warnings: packed.warnings,
       permissions,
       ...(needsApproval ? { needsApproval } : {}),

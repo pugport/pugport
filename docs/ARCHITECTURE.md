@@ -47,12 +47,12 @@ Precedence: **user pin → strict rule → Task Router advice (only for choices 
 
 ## 2. Task Router advice
 
-[Task Router](https://github.com/Waytrine/task-router) is a 322M classifier that answers ten routing questions in one pass. In code it is called Laya.
+[Task Router](https://github.com/Waytrine/task-router) is a 322M classifier that answers ten core routing questions (plus two optional advisory v6 heads: `orchestration` and `schedule_intent`, which never auto-enable Pug Pack or create schedules) in one pass. In code it is called Laya. Local inference supports manifest-verified ONNX Runtime bundles (`scripts/laya-worker.py`, `CPUExecutionProvider` default on macOS with `CoreML` opt-in, `DirectML`/`CUDA`/`CPU` on Windows) and PyTorch GPU fallback (`cuda` / Apple Silicon `mps` FP32).
 
 | What | Where | Start at |
 | --- | --- | --- |
-| Call the classifier with a deadline; any failure (busy, cooldown, timeout, invalid output) returns a rule fallback | [`src/server/laya-runtime.ts`](../src/server/laya-runtime.ts) | `LayaRuntime.predict()`, `fallback()`, `PREDICT_MS`, `COOLDOWN_MS` |
-| Turn answers into advice; only explicit message text can narrow to read-only; contradictions become recorded conflicts | [`src/server/laya-policy.ts`](../src/server/laya-policy.ts) | `layaPolicy()` |
+| Call the classifier with a deadline; pins `pugport-laya-v4` / `pugport-laya-v6` digests; any failure (busy, cooldown, timeout, invalid output) returns a rule fallback | [`src/server/laya-runtime.ts`](../src/server/laya-runtime.ts) | `LayaRuntime.predict()`, `fallback()`, `PREDICT_MS`, `COOLDOWN_MS` |
+| Turn answers into advice (including advisory `suggestedOrchestration` / `suggestedScheduleIntent`); only explicit message text can narrow to read-only; contradictions become recorded conflicts | [`src/server/laya-policy.ts`](../src/server/laya-policy.ts) | `layaPolicy()` |
 | Apply advice only where no pin, rule, confirmed route or coordinator decided | [`src/server/laya-workflow.ts`](../src/server/laya-workflow.ts) | `applyLayaRunHints()` |
 | Reply-or-task decision; the caller reapplies permission and scope | [`src/shared/laya-route-decision.ts`](../src/shared/laya-route-decision.ts) | `layaRouteDecision()` |
 | Optional read-only assessment for long input, 30 s cap, schema-checked output | [`src/server/laya-route-assessment.ts`](../src/server/laya-route-assessment.ts) | `assessLayaRoute()` |

@@ -572,3 +572,62 @@ test('reading-notes ignores state and queued input events after removal', async 
   assert.equal(f.elements.status.textContent, 'This Mod was removed from the chat.');
   assert.equal(f.timers.size, 0);
 });
+
+test('validator warns on unreferenced ui entries and >=85% byte budgets, while reading-notes stays clean', async (t) => {
+  const dir = await fixture(t);
+  const unusedPath = join(dir, 'unused.json');
+  await writeFile(
+    unusedPath,
+    JSON.stringify({
+      ...minimal,
+      ui: {
+        entries: {
+          main: { html: '<p>ok</p>', css: 'a'.repeat(56 * 1024) },
+          orphan: { html: '<p>unused</p>' },
+        },
+      },
+      contributions: { mainView: { kind: 'web', entry: 'main' } },
+    }),
+  );
+  const warned = await validateModFile(unusedPath);
+  assert.equal(warned.ok, true, warned.issues.join('\n'));
+  assert.ok(
+    warned.warnings.some((line) => /ui\.entries\.orphan: entry is not referenced/.test(line)),
+    warned.warnings.join('\n'),
+  );
+  assert.ok(
+    warned.warnings.some((line) => /ui\.entries\.main\.css: .*of 65536 bytes/.test(line)),
+    warned.warnings.join('\n'),
+  );
+
+  // Near-1-MiB package total triggers package budget warning.
+  const nearLimitPath = join(dir, 'near-limit.json');
+  await writeFile(
+    nearLimitPath,
+    JSON.stringify({
+      ...minimal,
+      ui: {
+        entries: {
+          a: { html: 'x'.repeat(120_000), js: 'y'.repeat(250_000) },
+          b: { html: 'x'.repeat(120_000), js: 'y'.repeat(250_000) },
+          c: { html: 'x'.repeat(120_000), js: 'y'.repeat(60_000) },
+        },
+      },
+      contributions: {
+        mainView: { kind: 'web', entry: 'a' },
+        rightPanel: { kind: 'web', entry: 'b' },
+        sidebarPanel: { kind: 'web', entry: 'c' },
+      },
+    }),
+  );
+  const big = await validateModFile(nearLimitPath);
+  assert.equal(big.ok, true, big.issues.join('\n'));
+  assert.ok(
+    big.warnings.some((line) => /warn: package: .*of 1048576 bytes/.test(line)),
+    big.warnings.join('\n'),
+  );
+
+  // reading-notes has zero warnings.
+  const packedNotes = await packMod(example, { out: join(dir, 'reading-notes.json') });
+  assert.deepEqual(packedNotes.warnings, []);
+});

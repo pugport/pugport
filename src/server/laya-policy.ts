@@ -250,6 +250,8 @@ export function layaPolicy(
             choices.difficulty
           ] as LayaPolicy['suggestedEffort'];
       }
+      if (choices.orchestration) policy.suggestedOrchestration = choices.orchestration;
+      if (choices.schedule_intent) policy.suggestedScheduleIntent = choices.schedule_intent;
     }
   } else policy.reasons.push('Incomplete or unavailable model judgment; semantic choices are not applied.');
   const unjudged =

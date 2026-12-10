@@ -2,14 +2,30 @@ import { uncheckedSpawn as spawn, type ChildProcessWithoutNullStreams } from './
 import { randomUUID } from 'node:crypto';
 import { existsSync, statSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
-import type { LayaChoices, LayaInference, LayaSettings, LayaState, LayaStatus } from '../shared/laya.ts';
+import type {
+  LayaChoices,
+  LayaInference,
+  LayaModelVersion,
+  LayaOrchestration,
+  LayaScheduleIntent,
+  LayaSettings,
+  LayaState,
+  LayaStatus,
+} from '../shared/laya.ts';
 import { windowsTreeKill } from './adapters/process.ts';
 import { launchSettled } from './platform/launcher-thread.ts';
 import { sanitizeLayaCloudValue } from './laya-cloud-privacy.ts';
 import { underTest } from './platform/under-test.ts';
 
-const MODEL_VERSION = 'pugport-laya-v4';
+const MODEL_VERSION: LayaModelVersion = 'pugport-laya-v4';
 const MODEL_SHA256 = '4445f9401b321a94ebc3614d231847dc08beaa0c9ccc3fded8dc39f90e8bb4b9';
+const V6_MODEL_SHA256 = 'a8d2094d9ea54f1a124c65f741826782d2eb97570a0c69d71c84476e709204d0';
+const KNOWN_MODELS: Readonly<Record<LayaModelVersion, string>> = {
+  'pugport-laya-v4': MODEL_SHA256,
+  'pugport-laya-v6': V6_MODEL_SHA256,
+};
+const LOCAL_DEVICE_PATTERN = /^(?:cuda(?::\d+)?|mps|onnx:(?:coreml|dml|cuda|cpu))$/;
+const CLOUD_DEVICE_PATTERN = /^(?:cpu|mps|cuda(?::\d+)?|onnx:(?:coreml|dml|cuda|cpu))$/;
 const REQUEST_BYTES = 64 * 1024;
 const RESPONSE_BYTES = 256 * 1024;
 // Laya now decides reply vs task: cloud answers took up to ~2.7 s (p90), so 3 s cut off too many. Execution waits, sending does not.
@@ -19,7 +35,8 @@ const LATE_RESULT_MS = 30_000;
 const STARTUP_MS = 120_000;
 const COOLDOWN_MS = 30_000;
 const CLOUD_URL = 'https://laya.pugport.com/v1/judge';
-const CHOICES: { [K in keyof LayaChoices]: readonly LayaChoices[K][] } = {
+type CoreChoiceKey = Exclude<keyof LayaChoices, 'orchestration' | 'schedule_intent'>;
+const CHOICES: { [K in CoreChoiceKey]: readonly LayaChoices[K][] } = {
   task_type: [
     'conversation',
     'coding',
@@ -52,6 +69,21 @@ const CHOICES: { [K in keyof LayaChoices]: readonly LayaChoices[K][] } = {
   browser_use: ['yes', 'no', 'unclear'],
   executor_intent: ['none', 'assign', 'exclude', 'reassign', 'mention_only', 'unclear'],
 };
+const OPTIONAL_CHOICES: {
+  orchestration: readonly LayaOrchestration[];
+  schedule_intent: readonly LayaScheduleIntent[];
+} = {
+  orchestration: ['direct', 'single_agent', 'swarm'],
+  schedule_intent: ['none', 'once', 'recurring'],
+};
+
+function verifiedModelVersion(version: unknown, sha256: unknown): LayaModelVersion | undefined {
+  if (typeof version !== 'string' || typeof sha256 !== 'string') return;
+  if (!Object.hasOwn(KNOWN_MODELS, version)) return;
+  const expected = KNOWN_MODELS[version as LayaModelVersion];
+  if (sha256 !== expected) return;
+  return version as LayaModelVersion;
+}
 
 type Worker = {
   child: ChildProcessWithoutNullStreams;
@@ -110,31 +142,51 @@ function finiteTree(value: unknown, depth = 0): boolean {
   return true;
 }
 
+function parseChoice(answer: unknown, allowed: readonly string[]): string | undefined {
+  if (!record(answer) || answer.type !== 'choice' || answer.abstention === 'abstained') return;
+  if (typeof answer.choice !== 'string' || !allowed.includes(answer.choice)) return;
+  if (!record(answer.probabilities) || Object.keys(answer.probabilities).length !== allowed.length) return;
+  let total = 0;
+  for (const choice of allowed) {
+    const probability = answer.probabilities[choice];
+    if (typeof probability !== 'number' || !Number.isFinite(probability) || probability < 0 || probability > 1) return;
+    total += probability;
+  }
+  if (Math.abs(total - 1) > 0.02) return;
+  return answer.choice;
+}
+
 function choicesFromRaw(raw: unknown): LayaChoices | undefined {
   if (!record(raw) || !record(raw.answers) || !finiteTree(raw)) return;
-  if (Object.keys(raw.answers).length !== Object.keys(CHOICES).length) return;
+  const answerKeys = Object.keys(raw.answers);
+  const coreKeys = Object.keys(CHOICES);
+  const optionalKeys = Object.keys(OPTIONAL_CHOICES);
+  if (
+    answerKeys.length < coreKeys.length ||
+    answerKeys.length > coreKeys.length + optionalKeys.length ||
+    !answerKeys.every((key) => Object.hasOwn(CHOICES, key) || Object.hasOwn(OPTIONAL_CHOICES, key))
+  )
+    return;
   const choices: Record<string, string> = {};
   for (const [key, allowed] of Object.entries(CHOICES)) {
-    const answer = raw.answers[key];
-    if (!record(answer) || answer.type !== 'choice' || answer.abstention === 'abstained') return;
-    if (typeof answer.choice !== 'string' || !(allowed as readonly string[]).includes(answer.choice)) return;
-    if (!record(answer.probabilities) || Object.keys(answer.probabilities).length !== allowed.length) return;
-    let total = 0;
-    for (const choice of allowed) {
-      const probability = answer.probabilities[choice];
-      if (typeof probability !== 'number' || !Number.isFinite(probability) || probability < 0 || probability > 1)
-        return;
-      total += probability;
-    }
-    if (Math.abs(total - 1) > 0.02) return;
-    choices[key] = answer.choice;
+    const parsed = parseChoice(raw.answers[key], allowed);
+    if (!parsed) return;
+    choices[key] = parsed;
+  }
+  for (const [key, allowed] of Object.entries(OPTIONAL_CHOICES)) {
+    if (!Object.hasOwn(raw.answers, key)) continue;
+    const parsed = parseChoice(raw.answers[key], allowed);
+    // Optional advisory heads degrade independently: abstention or invalid value drops only that head.
+    if (!parsed) continue;
+    choices[key] = parsed;
   }
   return choices as LayaChoices;
 }
 
-/** Cloud inference or one local CUDA worker, under the same request deadline. */
+/** Cloud inference or one local worker (ONNX Runtime primary, PyTorch CUDA fallback), under the same request deadline. */
 export class LayaRuntime {
   private current: LayaStatus = { state: 'disabled', modelVersion: MODEL_VERSION, reason: 'disabled' };
+  private activeSha256 = MODEL_SHA256;
   private configKey = '';
   private generation = 0;
   private cooldownUntil = 0;
@@ -387,12 +439,14 @@ export class LayaRuntime {
             reader.releaseLock();
           }
           const message: unknown = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+          const modelVersion = record(message)
+            ? verifiedModelVersion(message.modelVersion, message.modelSha256)
+            : undefined;
           if (
             !record(message) ||
-            message.modelVersion !== MODEL_VERSION ||
-            message.modelSha256 !== MODEL_SHA256 ||
+            !modelVersion ||
             typeof message.device !== 'string' ||
-            !/^(?:cpu|mps|cuda(?::\d+)?)$/.test(message.device) ||
+            !CLOUD_DEVICE_PATTERN.test(message.device) ||
             typeof message.latencyMs !== 'number' ||
             !Number.isFinite(message.latencyMs) ||
             message.latencyMs < 0 ||
@@ -405,11 +459,12 @@ export class LayaRuntime {
             failure = 'invalid_prediction';
             throw new Error(failure);
           }
+          const modelSha256 = KNOWN_MODELS[modelVersion];
           const inference: LayaInference = {
             status: 'ok',
             reason: 'cloud',
-            modelVersion: MODEL_VERSION,
-            modelSha256: MODEL_SHA256,
+            modelVersion,
+            modelSha256,
             device: `cloud:${message.device}`,
             latencyMs: performance.now() - started,
             choices,
@@ -428,7 +483,7 @@ export class LayaRuntime {
       this.region = region;
       this.current = {
         state: 'ready',
-        modelVersion: MODEL_VERSION,
+        modelVersion: result.modelVersion,
         device: result.device,
         lastLatencyMs: result.latencyMs,
       };
@@ -614,16 +669,13 @@ export class LayaRuntime {
     if (message.type === 'unsupported') return this.fail('cuda_unsupported');
     if (message.type === 'error') return this.fail('worker_error');
     if (message.type === 'ready' && this.current.state === 'starting') {
-      if (
-        message.modelVersion !== MODEL_VERSION ||
-        message.modelSha256 !== MODEL_SHA256 ||
-        typeof message.device !== 'string' ||
-        !/^cuda(?::\d+)?$/.test(message.device)
-      ) {
+      const modelVersion = verifiedModelVersion(message.modelVersion, message.modelSha256);
+      if (!modelVersion || typeof message.device !== 'string' || !LOCAL_DEVICE_PATTERN.test(message.device)) {
         return this.fail('invalid_model_identity');
       }
       clearTimeout(this.worker!.startup);
-      this.current = { state: 'ready', modelVersion: MODEL_VERSION, device: message.device };
+      this.activeSha256 = KNOWN_MODELS[modelVersion];
+      this.current = { state: 'ready', modelVersion, device: message.device };
       return;
     }
     const pending = this.pending;
@@ -637,9 +689,13 @@ export class LayaRuntime {
     if (!choices) return this.fail('invalid_prediction');
     this.settle({
       status: 'ok',
-      reason: 'local_cuda',
-      modelVersion: MODEL_VERSION,
-      modelSha256: MODEL_SHA256,
+      reason: this.current.device?.startsWith('onnx:')
+        ? 'local_onnx'
+        : this.current.device === 'mps'
+          ? 'local_mps'
+          : 'local_cuda',
+      modelVersion: this.current.modelVersion,
+      modelSha256: this.activeSha256,
       device: this.current.device,
       latencyMs,
       choices,

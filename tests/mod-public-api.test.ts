@@ -9,6 +9,7 @@ import {
   type ModHostInfo as HostInfo,
   type ModState as HostState,
   type ModMessage as HostMessage,
+  type ModVoiceStatus as HostVoiceStatus,
   modEventSchemas,
 } from '../src/ui/mods/mod-host-bridge';
 import type { ModVoiceEvent as ModVoiceEventType } from '../src/ui/mods/mod-voice';
@@ -24,7 +25,8 @@ const contracts: [
   Same<ModModelEvent, z.infer<(typeof modEventSchemas)['model']>>,
   Same<ModVoiceEvent, ModVoiceEventType>,
   Same<ModError['code'], ModBridgeError['code']>,
-] = [true, true, true, true, true, true, true];
+  Same<ModVoiceStatus, HostVoiceStatus>,
+] = [true, true, true, true, true, true, true, true];
 
 test('shim forwards Ctrl or Command J without exposing a new public API', () => {
   const listeners = new Map<string, (event: any) => void>();
@@ -113,6 +115,7 @@ test('public author types match bridge payloads and shim calls, events and error
   await api.ui.chat({ open: true });
   await api.ui.setDirty(true);
   await api.ui.notify('Saved');
+  await api.ui.speak({ text: 'comfortable', language: 'en-US', rate: 0.8 });
   await api.model.run({ prompt: 'Correct this sentence.', saveTo: 'feedback', format: 'json' });
   await api.model.cancel({ runId: 'run' });
   await api.model.run({ prompt: 'Detailed correction', tier: 'strong' });
@@ -147,6 +150,7 @@ test('public author types match bridge payloads and shim calls, events and error
       ['ui.chat', { open: true }],
       ['ui.setDirty', { dirty: true }],
       ['ui.notify', { message: 'Saved' }],
+      ['ui.speak', { text: 'comfortable', language: 'en-US', rate: 0.8 }],
       ['model.run', { prompt: 'Correct this sentence.', saveTo: 'feedback', format: 'json' }],
       ['model.cancel', { runId: 'run' }],
       ['model.run', { prompt: 'Detailed correction', tier: 'strong' }],
