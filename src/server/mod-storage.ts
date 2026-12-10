@@ -10,6 +10,13 @@ import {
   type ModStorageItem,
 } from '../shared/mod-data.ts';
 
+/** Page byte budget (JSON-escaped UTF-8) kept below the 600 KiB bridge reply ceiling. */
+export const MOD_STORAGE_LIST_MAX_BYTES = 512 * 1024;
+const MOD_STORAGE_LIST_ITEM_OVERHEAD = 64;
+const MOD_STORAGE_LIST_ENVELOPE_BYTES = 32;
+/** `,"cursor":""` around the base64url cursor, which needs no JSON escaping. */
+const MOD_STORAGE_LIST_CURSOR_OVERHEAD = 16;
+
 export class ModStorageError extends Error {
   readonly status: number;
   constructor(readonly code: 'E_INVALID' | 'E_LIMIT') {
@@ -68,16 +75,40 @@ export class ModStorage {
     const limit = Math.min(input.limit ?? 100, MOD_STORAGE_LIST_MAX);
     const prefix = input.prefix ?? '';
     // `prefix || char(0x10FFFF)` bounds the range, so the primary key serves both the prefix and the cursor.
+    // Rows stream one at a time; the first row that does not fit is the lookahead that says another page exists.
     const rows = this.db
       .prepare(
         `SELECT key,value,updated_at FROM mod_items WHERE mod_id=? AND collection=? AND key>? AND key>=? AND key<?
         ORDER BY key LIMIT ?`,
       )
-      .all(modId, input.collection, after, prefix, `${prefix}\u{10FFFF}`, limit + 1) as Row[];
-    const page = rows.slice(0, limit);
+      .iterate(modId, input.collection, after, prefix, `${prefix}\u{10FFFF}`, limit + 1);
+    // Cap each page, cursor included, by JSON-escaped UTF-8 bytes so it stays under the 600 KiB bridge limit.
+    const page: Row[] = [];
+    let pageBytes = MOD_STORAGE_LIST_ENVELOPE_BYTES;
+    let more = false;
+    for (const raw of rows) {
+      const row = raw as Row;
+      if (page.length >= limit) {
+        more = true;
+        break;
+      }
+      const itemBytes =
+        Buffer.byteLength(JSON.stringify(row.key)) +
+        Buffer.byteLength(JSON.stringify(row.value)) +
+        Buffer.byteLength(JSON.stringify(row.updated_at)) +
+        MOD_STORAGE_LIST_ITEM_OVERHEAD;
+      // Reserve the cursor this row would become, so `{items, cursor}` fits even when more rows follow.
+      const cursorBytes = MOD_STORAGE_LIST_CURSOR_OVERHEAD + encodeCursor(input.collection, row.key).length;
+      if (page.length > 0 && pageBytes + itemBytes + cursorBytes > MOD_STORAGE_LIST_MAX_BYTES) {
+        more = true;
+        break;
+      }
+      page.push(row);
+      pageBytes += itemBytes;
+    }
     return {
       items: page.map((row) => ({ key: row.key, value: row.value, updatedAt: row.updated_at })),
-      ...(rows.length > limit ? { cursor: encodeCursor(input.collection, page.at(-1)!.key) } : {}),
+      ...(more && page.length ? { cursor: encodeCursor(input.collection, page.at(-1)!.key) } : {}),
     };
   }
 

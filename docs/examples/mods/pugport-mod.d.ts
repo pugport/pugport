@@ -55,7 +55,10 @@ declare global {
   }
   interface ModVoiceStatus {
     provider: ModVoiceProvider;
+    /** GPT Live or a local voice session could start now. */
     available: boolean;
+    /** A local system voice session could start now, independent of GPT Live. */
+    localAvailable: boolean;
     gptLive: { available: boolean; reason?: 'setting' | 'no-card' | 'budget' | 'cooldown' | 'busy' };
   }
   interface ModModelEvent {
@@ -147,6 +150,8 @@ declare global {
       chat(input: { open: boolean }): Promise<Record<string, never>>;
       setDirty(dirty: boolean): Promise<Record<string, never>>;
       notify(message: string): Promise<Record<string, never>>;
+      /** One-shot local pronunciation playback while visible; no microphone or permission needed. */
+      speak(input: { text: string; language?: string; rate?: number }): Promise<Record<string, never>>;
     };
     model: {
       run(input: {

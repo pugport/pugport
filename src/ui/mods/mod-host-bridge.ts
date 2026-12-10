@@ -24,11 +24,22 @@ import {
 export type ModVoiceStatus = {
   provider: ModVoiceProvider;
   available: boolean;
+  /** A local system voice session could start, independent of GPT Live. */
+  localAvailable: boolean;
   gptLive: { available: boolean; reason?: ModVoiceLiveUnavailable };
 };
 
 export const MOD_BRIDGE_MAX_BYTES = 600 * 1024;
 export const MOD_BRIDGE_MAX_IN_FLIGHT = 16;
+export const MOD_UI_SPEAK_MAX = 300;
+export const MOD_UI_SPEAK_RATE_MIN = 0.5;
+export const MOD_UI_SPEAK_RATE_MAX = 1.2;
+export const MOD_UI_SPEAK_LIMIT = 10;
+export const MOD_UI_SPEAK_WINDOW_MS = 10_000;
+/** BCP-47 (RFC 5646) tag in any case: language[-script][-region](-variant)*(-extension)*[-x-private]. */
+export const MOD_LANGUAGE_TAG =
+  /^[a-z]{2,3}(?:-[a-z]{4})?(?:-(?:[a-z]{2}|\d{3}))?(?:-(?:[a-z\d]{5,8}|\d[a-z\d]{3}))*(?:-[a-wyz\d](?:-[a-z\d]{2,8})+)*(?:-x(?:-[a-z\d]{1,8})+)?$/i;
+const pageHidden = () => typeof document !== 'undefined' && document.hidden;
 const empty = z.object({}).strict();
 const tokens = z.record(z.string().max(80), z.string().max(200));
 const theme = z.enum(['light', 'dark']);
@@ -79,6 +90,11 @@ export type ModHostContext = {
   chat?(open: boolean): void;
   toggleChat?(): void;
   notify(title: string, message: string): void;
+  /** One-shot local pronunciation playback (no microphone, no API spend). */
+  speak?: {
+    speak(text: string, language: string, rate: number): void;
+    cancel(): void;
+  };
   /** Declared permissions this binding may use now; approval permissions only after the user approved them. */
   granted?(): readonly ModPermission[];
   reminder?: {
@@ -142,6 +158,13 @@ const schemas = {
   'ui.setDirty': z.object({ dirty: z.boolean() }).strict(),
   'ui.chat': z.object({ open: z.boolean() }).strict(),
   'ui.notify': z.object({ message: z.string().min(1).max(200) }).strict(),
+  'ui.speak': z
+    .object({
+      text: z.string().trim().min(1).max(MOD_UI_SPEAK_MAX),
+      language: z.string().max(35).regex(MOD_LANGUAGE_TAG).optional(),
+      rate: z.number().finite().min(MOD_UI_SPEAK_RATE_MIN).max(MOD_UI_SPEAK_RATE_MAX).optional(),
+    })
+    .strict(),
   'reminder.get': empty,
   'reminder.set': z.object({ reminder: modReminderSchema.nullable() }).strict(),
   'model.run': modelRun,
@@ -272,6 +295,7 @@ export type ModHostEvent = keyof typeof events;
 export const modEventSchemas = events;
 const manifests = new Map<string, ModManifestV2>();
 const notices = new Map<string, number[]>();
+const speaks = new Map<string, number[]>();
 /** Installed versions are immutable; eviction only drops a parsed copy, never live capabilities. */
 export function invalidateModManifestCache(id?: string): void {
   for (const key of manifests.keys()) if (!id || key.startsWith(`${id}@`)) manifests.delete(key);
@@ -344,6 +368,10 @@ function bounded(value: unknown): boolean {
     return false;
   }
 }
+export function isModBridgePayloadBounded(value: unknown): boolean {
+  return bounded(value);
+}
+
 function errorCode(error: unknown): ErrorCode {
   const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined;
   return typeof code === 'string' && Object.hasOwn(errors, code) ? (code as ErrorCode) : 'E_UNAVAILABLE';
@@ -363,8 +391,16 @@ export function createModHostBridge(
   let unblock: (() => void) | undefined;
   let pending = new Set<string>();
   let voice: ModVoiceSession | undefined;
+  /** Held while voice.start awaits the devices, so ui.speak cannot slip in before the session exists. */
+  let voiceStarting = false;
   let visible = true;
+  let spoken = false;
   const stopVoice = (reason: 'user' | 'hidden' | 'detached') => voice?.stop(reason);
+  const stopSpeak = () => {
+    if (!spoken) return;
+    spoken = false;
+    context.speak?.cancel();
+  };
   const current = () =>
     !detached &&
     context.isCurrent() &&
@@ -406,6 +442,7 @@ export function createModHostBridge(
   }
   function clean() {
     stopVoice('detached');
+    stopSpeak();
     clearInterval(watching);
     watching = undefined;
     generation++;
@@ -504,6 +541,21 @@ export function createModHostBridge(
         context.notify(manifest.title, text);
         return {};
       }
+      case 'ui.speak': {
+        const args = schemas[method].parse(input);
+        if (!visible || pageHidden() || !context.speak || voice || voiceStarting)
+          throw new ModBridgeError('E_UNAVAILABLE');
+        const now = Date.now();
+        for (const [id, times] of speaks)
+          if (times.every((time) => now - time >= MOD_UI_SPEAK_WINDOW_MS)) speaks.delete(id);
+        const times = (speaks.get(manifest.id) ?? []).filter((time) => now - time < MOD_UI_SPEAK_WINDOW_MS);
+        if (times.length >= MOD_UI_SPEAK_LIMIT) throw new ModBridgeError('E_LIMIT');
+        speaks.set(manifest.id, [...times, now]);
+        spoken = true;
+        context.speak.cancel();
+        context.speak.speak(args.text, args.language ?? 'en-US', args.rate ?? 1);
+        return {};
+      }
       case 'reminder.get':
       case 'reminder.set': {
         permission('reminder:set');
@@ -529,6 +581,7 @@ export function createModHostBridge(
           (await context.voice?.status().catch(() => undefined)) ?? {
             provider: 'local',
             available: false,
+            localAvailable: false,
             gptLive: { available: false },
           }
         );
@@ -538,8 +591,10 @@ export function createModHostBridge(
         const options = schemas[method].parse(input);
         // The microphone only runs while the user can see the Mod; one session per frame.
         if (!context.voice || !visible) throw new ModBridgeError('E_UNAVAILABLE');
-        if (voice) throw new ModBridgeError('E_LIMIT');
+        if (voice || voiceStarting) throw new ModBridgeError('E_LIMIT');
+        stopSpeak();
         let started: ModVoiceSession | undefined;
+        voiceStarting = true;
         try {
           started = await context.voice.start(options, (event) => {
             if (event.kind === 'state' && event.state === 'stopped' && voice?.id === event.sessionId) {
@@ -550,6 +605,8 @@ export function createModHostBridge(
           });
         } catch {
           throw new ModBridgeError('E_UNAVAILABLE');
+        } finally {
+          voiceStarting = false;
         }
         if (!started) throw new ModBridgeError('E_LIMIT');
         if (!current() || !visible || voice) {
@@ -592,7 +649,10 @@ export function createModHostBridge(
   function emit(event: ModHostEvent, data: unknown) {
     if (event === 'visibility' && data && typeof data === 'object' && 'visible' in data) {
       visible = data.visible === true;
-      if (!visible) stopVoice('hidden');
+      if (!visible) {
+        stopVoice('hidden');
+        stopSpeak();
+      }
     }
     if (!port || !current() || !Object.hasOwn(events, event)) return;
     if (event === 'messages' && !manifest.permissions?.includes('chat:read')) return;
