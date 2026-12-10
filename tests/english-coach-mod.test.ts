@@ -506,6 +506,38 @@ test('GPT Live Resume keeps the remaining cap, needs explicit confirmation and n
   assert.equal(ctl.getState().speak.mode, 'text', 'a spent GPT Live session continues as text');
   assert.equal(f.calls.filter((c) => c.method === 'voice.start').length, 2, 'never a fresh paid session');
   ctl.destroy();
+
+  // When GPT Live is unavailable, resumeCap() returns null so Resume shows the text-roleplay label instead of a paid cap.
+  const fOff = fakeApi({
+    voiceStatus: {
+      provider: 'local',
+      available: false,
+      localAvailable: false,
+      gptLive: { available: false, reason: 'budget' },
+    },
+  });
+  await fOff.api.state.set({
+    expectedRevision: 0,
+    values: {
+      activeSession: JSON.stringify({
+        id: 'paused-live',
+        mode: 'gpt-live',
+        duration: 3,
+        elapsedMs: 60000,
+        scenario: C.SCENARIOS[0],
+        turns: [{ role: 'user', text: 'Could I have an oat latte?' }],
+      }),
+    },
+  });
+  const ctlOff = C.createCoachController(fOff.api, { now: () => new Date(clock) });
+  await ctlOff.start();
+  await flush();
+  assert.ok(ctlOff.getState().resume);
+  assert.equal(ctlOff.resumeCap(), null, 'unavailable GPT Live does not ask for paid confirmation');
+  assert.equal(await ctlOff.resumeSession(), true);
+  assert.equal(ctlOff.getState().speak.mode, 'text');
+  assert.equal(fOff.calls.filter((c) => c.method === 'voice.start').length, 0);
+  ctlOff.destroy();
 });
 
 test('forgotten cards stay in due reviews and never use the daily new-card allowance', async () => {

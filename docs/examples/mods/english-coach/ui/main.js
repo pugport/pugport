@@ -363,7 +363,7 @@ function createCoachController(api, options = {}) {
 	/** null unless Resume would start GPT Live; then the cap the learner must confirm. */
 	function resumeCap() {
 		const t = s.resume;
-		if (t?.mode !== 'gpt-live') return null;
+		if (t?.mode !== 'gpt-live' || !modeAvailable('gpt-live')) return null;
 		const cap = remainingCap(t);
 		return cap.minutes >= 1 ? cap : { minutes: 0, costUsd: 0, exhausted: true };
 	}

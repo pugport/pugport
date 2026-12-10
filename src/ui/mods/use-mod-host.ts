@@ -80,6 +80,7 @@ type SpeakerEnv = {
 };
 /** The one-shot utterance playing in this window, by the speaker that started it; frames never cancel each other. */
 let activeSpeakerToken: symbol | undefined;
+let activeUtterance: SpeechSynthesisUtterance | undefined;
 let activeSpeech: SpeakerEnv['speech'] | undefined;
 const watchedDocuments = new WeakSet<object>();
 
@@ -94,11 +95,14 @@ export function browserOneShotSpeaker(env?: SpeakerEnv): ModHostContext['speak']
     };
   }
   const { speech, Utterance, document: doc } = env;
+  // Chromium/Electron populate speechSynthesis voices lazily after the first getVoices() call.
+  speech.getVoices();
   if (doc && !watchedDocuments.has(doc)) {
     watchedDocuments.add(doc);
     doc.addEventListener('visibilitychange', () => {
       if (!doc.hidden || !activeSpeakerToken) return;
       activeSpeakerToken = undefined;
+      activeUtterance = undefined;
       activeSpeech?.cancel();
     });
   }
@@ -121,19 +125,23 @@ export function browserOneShotSpeaker(env?: SpeakerEnv): ModHostContext['speak']
       utterance.rate = rate;
       utterance.voice = voice;
       const release = () => {
-        if (activeSpeakerToken === token) activeSpeakerToken = undefined;
+        if (activeUtterance !== utterance) return;
+        activeSpeakerToken = undefined;
+        activeUtterance = undefined;
       };
       utterance.onend = release;
       utterance.onerror = release;
       // One utterance per window: the newest request replaces any earlier one.
       if (activeSpeakerToken) speech.cancel();
       activeSpeakerToken = token;
+      activeUtterance = utterance;
       activeSpeech = speech;
       speech.speak(utterance);
     },
     cancel() {
       if (activeSpeakerToken !== token) return;
       activeSpeakerToken = undefined;
+      activeUtterance = undefined;
       speech.cancel();
     },
   };

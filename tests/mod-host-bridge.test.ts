@@ -982,8 +982,12 @@ test('one-shot speaker: local voices only, BCP-47 matching, per-frame ownership 
     let voices = [voice('fil-PH', true), voice('fi-FI', false), voice('en-US', true, true), voice('en-GB', false)];
     const queue: any[] = [];
     let cancels = 0;
+    let getVoicesCalls = 0;
     const speech = {
-      getVoices: () => voices,
+      getVoices: () => {
+        getVoicesCalls++;
+        return voices;
+      },
       speak: (utterance: unknown) => queue.push(utterance),
       cancel: () => cancels++,
     };
@@ -999,6 +1003,7 @@ test('one-shot speaker: local voices only, BCP-47 matching, per-frame ownership 
     const doc = { hidden: false, addEventListener: (_name: string, fn: () => void) => listeners.push(fn) };
     const make = () => h.exports.browserOneShotSpeaker({ speech, Utterance, document: doc });
     const a = make();
+    assert.equal(getVoicesCalls, 1, 'creating a speaker warms up Chromium/Electron voice discovery');
     const b = make();
     const code = (fn: () => void) => {
       try {
@@ -1039,19 +1044,39 @@ test('one-shot speaker: local voices only, BCP-47 matching, per-frame ownership 
     a.cancel();
     assert.equal(cancels, 2);
 
+    // Two consecutive speak() calls from the same frame: A's delayed onerror/onend must not clear B's ownership.
+    a.speak('first', 'en-US', 1);
+    const first = queue.at(-1);
+    a.speak('second', 'en-US', 1);
+    assert.equal(cancels, 3);
+    first.onerror();
+    first.onend();
+    a.cancel();
+    assert.equal(cancels, 4, 'cancel still stops B after A emits async onerror/onend');
+    a.speak('third', 'en-US', 1);
+    const third = queue.at(-1);
+    a.speak('fourth', 'en-US', 1);
+    assert.equal(cancels, 5);
+    third.onerror();
+    doc.hidden = true;
+    listeners[0]!();
+    assert.equal(cancels, 6, 'visibilitychange still stops fourth after third emits async onerror');
+    doc.hidden = false;
+    listeners[0]!();
+
     // Hiding the window cancels the active utterance and refuses new ones until visible again.
     assert.equal(listeners.length, 1, 'one listener per document, not per frame');
     b.speak('playing', 'en-US', 1);
     doc.hidden = true;
     listeners[0]!();
-    assert.equal(cancels, 3);
+    assert.equal(cancels, 7);
     assert.equal(
       code(() => a.speak('hidden', 'en-US', 1)),
       'E_UNAVAILABLE',
     );
     doc.hidden = false;
     listeners[0]!();
-    assert.equal(cancels, 3);
+    assert.equal(cancels, 7);
 
     // No local voice at all: refuse rather than fall back to a remote browser voice.
     voices = [voice('en-US', false, true)];
