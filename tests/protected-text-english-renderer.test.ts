@@ -455,7 +455,7 @@ void app.whenReady().then(async()=>{
   assert.equal(await count('#trace .route-details'),0);
   await evaluate('window.openTraceOverview()');
   await wait('!!document.querySelector("#trace-overview [role=tab][aria-selected=true]")');
-  assert.equal(await textOf('#trace-overview [role=tab][aria-selected=true]'),'Overview');
+  assert.equal(await textOf('#trace-overview [role=tab][aria-selected=true]'),'Story');
   // The route reasons moved to the Context tab's "why" card; its raw view opens the same full-text dialog.
   await click('#trace-overview [role=tab]','Context');
   const routeRow='[...document.querySelectorAll("#trace-overview .trace-context-card dt")].find(node=>node.textContent==="Route")';
