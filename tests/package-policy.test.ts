@@ -420,17 +420,17 @@ test(
       mkdirSync(join(resources, `${locale}.lproj`), { recursive: true });
       writeFileSync(join(resources, `${locale}.lproj`, 'locale.pak'), text);
     };
-    for (const locale of ['en', 'zh_CN', 'zh_TW', 'fr', 'de', 'en_GB']) pak(locale);
+    for (const locale of ['en', 'zh_CN', 'zh_TW', 'fr', 'es', 'de', 'en_GB']) pak(locale);
     pak('fr_FEMININE', 'overlay');
     symlinkSync('A', join(framework, 'Versions', 'Current'));
     symlinkSync('Versions/Current/Resources', join(framework, 'Resources'));
-    mkdirSync(join(bundle, 'Contents', 'Resources', 'fr.lproj'), { recursive: true });
+    mkdirSync(join(bundle, 'Contents', 'Resources', 'es.lproj'), { recursive: true });
 
     assert.deepEqual(linkMacChromiumLocales(bundle), {
       linked: 3,
-      bytes: 'fr strings'.length * 2 + 'en_GB strings'.length,
+      bytes: 'es strings'.length * 2 + 'en_GB strings'.length,
     });
-    for (const locale of ['fr', 'de', 'en_GB']) {
+    for (const locale of ['es', 'de', 'en_GB']) {
       const file = join(resources, `${locale}.lproj`, 'locale.pak');
       assert.equal(readlinkSync(file), '../en.lproj/locale.pak');
       assert.equal(readFileSync(file, 'utf8'), 'en strings');
@@ -441,7 +441,7 @@ test(
       assert.equal(readFileSync(file, 'utf8'), `${locale} strings`);
     }
     assert.equal(readFileSync(join(resources, 'fr_FEMININE.lproj', 'locale.pak'), 'utf8'), 'overlay');
-    assert.ok(existsSync(join(bundle, 'Contents', 'Resources', 'fr.lproj')), 'the app bundle keeps every locale');
+    assert.ok(existsSync(join(bundle, 'Contents', 'Resources', 'es.lproj')), 'the app bundle keeps every locale');
     assert.deepEqual(linkMacChromiumLocales(bundle), { linked: 0, bytes: 0 });
 
     rmSync(join(resources, 'zh_TW.lproj'), { recursive: true });
@@ -656,12 +656,12 @@ test('Windows packages keep Chromium strings only in the interface languages', (
   const output = mkdtempSync(join(tmpdir(), 'pugport-win-locales-'));
   t.after(() => rmSync(output, removeTreeOptions));
   mkdirSync(join(output, 'locales'));
-  for (const locale of ['en-US', 'en-GB', 'zh-CN', 'zh-TW', 'fr', 'de', 'pt-BR'])
+  for (const locale of ['en-US', 'en-GB', 'zh-CN', 'zh-TW', 'fr', 'es', 'de', 'pt-BR'])
     writeFileSync(join(output, 'locales', `${locale}.pak`), `${locale} strings`);
   writeFileSync(join(output, 'locales', 'README'), 'not a pak');
   assert.deepEqual(trimWindowsChromiumLocales(output), {
     removed: 4,
-    bytes: ['en-GB', 'fr', 'de', 'pt-BR'].reduce((sum, locale) => sum + `${locale} strings`.length, 0),
+    bytes: ['en-GB', 'es', 'de', 'pt-BR'].reduce((sum, locale) => sum + `${locale} strings`.length, 0),
   });
   assert.deepEqual(
     readdirSync(join(output, 'locales')).sort(),

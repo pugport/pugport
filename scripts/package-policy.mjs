@@ -201,8 +201,8 @@ export function missingMacLinks(app, inspect = machOLinks) {
   return missing;
 }
 
-/** Chromium's own strings ship whole in the interface's languages (src/shared/i18n): English and both Chineses. */
-export const MAC_CHROMIUM_LOCALES = ['en', 'zh_CN', 'zh_TW'];
+/** Chromium's own strings ship whole in the interface's languages (src/shared/i18n): English, both Chineses and French. */
+export const MAC_CHROMIUM_LOCALES = ['en', 'zh_CN', 'zh_TW', 'fr'];
 
 /**
  * Mac only. The app bundle's empty .lproj folders decide Chromium's locale, and with it navigator.languages and so
@@ -262,8 +262,8 @@ export function removeEmptyRuntimeFolders(app) {
   return removed;
 }
 
-/** Windows names Chromium's string files by BCP 47 tag; the same three languages as on a Mac. */
-export const WINDOWS_CHROMIUM_LOCALES = ['en-US', 'zh-CN', 'zh-TW'];
+/** Windows names Chromium's string files by BCP 47 tag; the same four languages as on a Mac. */
+export const WINDOWS_CHROMIUM_LOCALES = ['en-US', 'zh-CN', 'zh-TW', 'fr'];
 
 /**
  * Windows only: Chromium's own strings ship in the interface's languages and every other locales/<tag>.pak is left

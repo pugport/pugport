@@ -22,7 +22,7 @@ function fixture(t: TestContext, platform = 'win32') {
   for (const path of [
     ...(platform === 'darwin'
       ? ['PugPort.app/Contents/MacOS/PugPort', 'PugPort.app/Contents/Info.plist']
-      : ['PugPort.exe', 'locales/en-US.pak', 'locales/zh-CN.pak', 'locales/zh-TW.pak']),
+      : ['PugPort.exe', 'locales/en-US.pak', 'locales/zh-CN.pak', 'locales/zh-TW.pak', 'locales/fr.pak']),
     `${resources}/app/dist/electron/main.cjs`,
     `${resources}/app/package-lock.json`,
     `${resources}/app/LICENSE`,
@@ -38,16 +38,16 @@ test('lightweight package inventory contains the shipped version and files', (t)
   const inventory = verifyLitePackage(f.root);
   assert.equal(inventory.version, '0.0.30');
   assert.equal(inventory.optionalModelsIncluded, false);
-  assert.equal(inventory.fileCount, 9);
+  assert.equal(inventory.fileCount, 10);
   assert.ok(inventory.totalBytes > 0);
 });
 
 test('a Windows package keeps Chromium strings only in the interface languages', (t) => {
   const f = fixture(t);
-  f.put('locales/fr.pak');
+  f.put('locales/es.pak');
   assert.throws(
     () => verifyLitePackage(f.root),
-    /Chromium strings outside the interface's languages: locales\/fr\.pak/,
+    /Chromium strings outside the interface's languages: locales\/es\.pak/,
   );
   const g = fixture(t);
   rmSync(join(g.root, 'locales', 'zh-TW.pak'));

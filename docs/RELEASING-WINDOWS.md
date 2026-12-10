@@ -24,11 +24,11 @@ Installed Windows copies read the update feed at `https://download.pugport.com/w
 The Windows package follows the Mac package's rules (`packageIgnore` in `scripts/package-policy.mjs`, described in
 [Mac releases](RELEASING-MAC.md)): no source maps, type declarations, TypeScript sources, dependency documentation, test
 folders or C/C++ sources, no code of packages Vite compiled into the interface, and only the interface builds the
-packaged backend can serve. Chromium's own strings ship in English and both Chineses (`locales/en-US.pak`, `zh-CN.pak`,
-`zh-TW.pak`); Chromium runs other languages in English, and the page still takes its language from the system's list
-(`src/shared/system-languages.ts`), so the interface language is unchanged. ONNX Runtime, sherpa-onnx and OpenCV are
-downloaded on first use ([optional runtimes](OPTIONAL-RUNTIMES.md)). `scripts/verify-lite-package.mjs` checks all of
-this on the packaged folder.
+packaged backend can serve. Chromium's own strings ship in English, both Chineses and French (`locales/en-US.pak`,
+`zh-CN.pak`, `zh-TW.pak`, `fr.pak`); Chromium runs other languages in English, and the page still takes its language
+from the system's list (`src/shared/system-languages.ts`), so the interface language is unchanged. ONNX Runtime,
+sherpa-onnx and OpenCV are downloaded on first use ([optional runtimes](OPTIONAL-RUNTIMES.md)).
+`scripts/verify-lite-package.mjs` checks all of this on the packaged folder.
 
 ## Build locally
 
