@@ -1,8 +1,17 @@
 import './bots.css';
-import { Plus } from 'lucide-react';
-import type { KeyboardEvent, MouseEvent } from 'react';
-import { botStatusLabels, findBotTemplate, type BotStatus, type BotView } from '../../shared/bots';
+import { ChevronDown, Plus } from 'lucide-react';
+import { useState, type KeyboardEvent, type MouseEvent } from 'react';
+import {
+  botStatusLabels,
+  builtinBotTemplates,
+  findBotTemplate,
+  type BotStatus,
+  type BotTemplate,
+  type BotTemplateId,
+  type BotView,
+} from '../../shared/bots';
 import { translateInterfaceText, withNames } from '../i18n';
+import { BotPugAvatar } from './BotAvatar';
 
 export { BotAvatarPicker, BotPugAvatar } from './BotAvatar';
 
@@ -52,18 +61,38 @@ export function BotSwitch({
   );
 }
 
+/** Everyday templates offered as one-click starters while no Bot exists yet; nothing is saved until confirmed. */
+export const BOT_STARTER_TEMPLATE_IDS: readonly BotTemplateId[] = [
+  'morning-brief',
+  'file-organizer',
+  'study-coach',
+  'weekly-digest',
+];
+const COLLAPSED_KEY = 'pugport-bots-collapsed';
+
+function readCollapsed() {
+  try {
+    return localStorage.getItem(COLLAPSED_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
 export type BotsSidebarSectionProps = {
   bots: readonly BotView[];
+  templates?: readonly BotTemplate[];
   selectedBotId?: string;
   loading?: boolean;
   busyBotId?: string | null;
   onSelect: (botId: string) => void;
-  onCreate: () => void;
+  /** Opens the create dialog, preselecting a template when a starter was picked. */
+  onCreate: (templateId?: BotTemplateId) => void;
   onToggleEnabled?: (botId: string, enabled: boolean) => void;
 };
 
 export function BotsSidebarSection({
   bots,
+  templates = builtinBotTemplates,
   selectedBotId,
   loading,
   busyBotId,
@@ -72,10 +101,39 @@ export function BotsSidebarSection({
   onToggleEnabled,
 }: BotsSidebarSectionProps) {
   const needsYou = bots.filter((bot) => bot.status === 'needs-you').length;
+  const [collapsed, setCollapsed] = useState(readCollapsed);
+  const toggleCollapsed = () =>
+    setCollapsed((old) => {
+      try {
+        localStorage.setItem(COLLAPSED_KEY, old ? '0' : '1');
+      } catch {
+        // Private windows may refuse storage; the section still toggles for this session.
+      }
+      return !old;
+    });
+  const starters = BOT_STARTER_TEMPLATE_IDS.map((id) => templates.find((template) => template.id === id)).filter(
+    (template): template is BotTemplate => !!template && template.availability === 'active',
+  );
   return (
-    <section className="bots-section" aria-labelledby="bots-section-title">
+    <section className={`bots-section${collapsed ? ' is-collapsed' : ''}`} aria-labelledby="bots-section-title">
       <div className="bots-section-heading">
-        <h3 id="bots-section-title">Bots</h3>
+        <h3 id="bots-section-title" className="bots-section-title">
+          <button
+            type="button"
+            className="bots-section-toggle"
+            aria-expanded={!collapsed}
+            aria-controls="bots-section-body"
+            onClick={toggleCollapsed}
+          >
+            <ChevronDown size={13} className="bots-section-chevron" aria-hidden="true" />
+            <span>Bots</span>
+            {bots.length > 0 && (
+              <span className="bots-total" aria-hidden="true">
+                {bots.length}
+              </span>
+            )}
+          </button>
+        </h3>
         {needsYou > 0 && (
           <span className="bots-count" aria-label={`${needsYou} 个 Bot 需要你`}>
             {needsYou}
@@ -86,62 +144,89 @@ export function BotsSidebarSection({
           className="bot-icon-btn bots-add"
           aria-label="新建 Bot"
           title="新建 Bot"
-          onClick={onCreate}
+          onClick={() => onCreate()}
         >
           <Plus size={15} aria-hidden="true" />
         </button>
       </div>
-      {!loading && bots.length === 0 ? (
-        <button type="button" className="bots-empty" onClick={onCreate}>
-          <Plus size={14} aria-hidden="true" />
-          添加第一个 Bot
-        </button>
-      ) : (
-        <ul className="bots-list" aria-busy={loading || undefined}>
-          {bots.map((bot) => {
-            const name = shownBotName(bot);
-            const selected = bot.id === selectedBotId;
-            const busy = busyBotId === bot.id;
-            const showQuick = (bot.status === 'idle' || bot.status === 'paused') && !!onToggleEnabled;
-            return (
-              <li
-                key={bot.id}
-                className={`bot-row bot-row-${bot.status}${selected ? ' is-selected' : ''}${busy ? ' is-busy' : ''}${showQuick ? ' has-quick' : ''}`}
-              >
-                <button
-                  type="button"
-                  className="bot-row-main"
-                  aria-current={selected ? 'page' : undefined}
-                  title={
-                    bot.statusReason ? withNames('{0} · {1}', [name, translateInterfaceText(bot.statusReason)]) : name
-                  }
-                  data-names
-                  onClick={() => onSelect(bot.id)}
+      <div id="bots-section-body" className="bots-section-body" hidden={collapsed}>
+        {!loading && bots.length === 0 ? (
+          <div className="bots-starters">
+            <p className="bots-starters-hint">挑一只巴哥，一键开工</p>
+            <ul className="bots-list">
+              {starters.map((template) => (
+                <li key={template.id} className="bot-row bot-row-starter">
+                  <button
+                    type="button"
+                    className="bot-row-main bot-starter"
+                    data-template={template.id}
+                    title={translateInterfaceText(template.description)}
+                    onClick={() => onCreate(template.id)}
+                  >
+                    <span className="bot-row-avatar">
+                      <BotPugAvatar avatar={template.avatar} templateId={template.id} scale={1} />
+                    </span>
+                    <span className="bot-row-name">{template.name}</span>
+                    <Plus size={13} className="bot-starter-plus" aria-hidden="true" />
+                  </button>
+                </li>
+              ))}
+            </ul>
+            <button type="button" className="bots-empty" onClick={() => onCreate()}>
+              <Plus size={14} aria-hidden="true" />
+              {`全部 ${templates.length} 个模板`}
+            </button>
+          </div>
+        ) : (
+          <ul className="bots-list" aria-busy={loading || undefined}>
+            {bots.map((bot) => {
+              const name = shownBotName(bot);
+              const selected = bot.id === selectedBotId;
+              const busy = busyBotId === bot.id;
+              const showQuick = (bot.status === 'idle' || bot.status === 'paused') && !!onToggleEnabled;
+              return (
+                <li
+                  key={bot.id}
+                  className={`bot-row bot-row-${bot.status}${selected ? ' is-selected' : ''}${busy ? ' is-busy' : ''}${showQuick ? ' has-quick' : ''}`}
                 >
-                  <BotStatusDot status={bot.status} />
-                  <span className="bot-row-name" translate="no">
-                    {name}
-                  </span>
-                  {bot.status !== 'idle' && (
-                    <span className={`bot-row-meta bot-row-meta-${bot.status}`}>{botStatusLabels[bot.status]}</span>
+                  <button
+                    type="button"
+                    className="bot-row-main"
+                    aria-current={selected ? 'page' : undefined}
+                    title={
+                      bot.statusReason ? withNames('{0} · {1}', [name, translateInterfaceText(bot.statusReason)]) : name
+                    }
+                    data-names
+                    onClick={() => onSelect(bot.id)}
+                  >
+                    <span className="bot-row-avatar">
+                      <BotPugAvatar avatar={bot.avatar} templateId={bot.templateId} scale={1} />
+                      <BotStatusDot status={bot.status} />
+                    </span>
+                    <span className="bot-row-name" translate="no">
+                      {name}
+                    </span>
+                    {bot.status !== 'idle' && (
+                      <span className={`bot-row-meta bot-row-meta-${bot.status}`}>{botStatusLabels[bot.status]}</span>
+                    )}
+                  </button>
+                  {showQuick && (
+                    <span className="bot-row-quick">
+                      <BotSwitch
+                        checked={bot.enabled}
+                        label="启用 {0}"
+                        names={[name]}
+                        disabled={busy}
+                        onChange={(enabled) => onToggleEnabled!(bot.id, enabled)}
+                      />
+                    </span>
                   )}
-                </button>
-                {showQuick && (
-                  <span className="bot-row-quick">
-                    <BotSwitch
-                      checked={bot.enabled}
-                      label="启用 {0}"
-                      names={[name]}
-                      disabled={busy}
-                      onChange={(enabled) => onToggleEnabled!(bot.id, enabled)}
-                    />
-                  </span>
-                )}
-              </li>
-            );
-          })}
-        </ul>
-      )}
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </div>
     </section>
   );
 }

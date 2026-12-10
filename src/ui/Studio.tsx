@@ -164,8 +164,15 @@ import { defaultRequestMethod } from './backend-session';
 import { BotsSidebarSection } from './bots/BotsSidebarSection';
 import { BotCreateDialog } from './bots/BotCreateDialog';
 import { BotDetailView } from './bots/BotDetailView';
-import type { BotCreateInput, BotRunResponse, BotUpdateInput, BotView, BotsListResponse } from '../shared/bots';
-import { PugPackSidebarPill, pugPackPresence } from './pug-pack';
+import type {
+  BotCreateInput,
+  BotRunResponse,
+  BotTemplateId,
+  BotUpdateInput,
+  BotView,
+  BotsListResponse,
+} from '../shared/bots';
+import { PugPackClusterSprite, PugPackSidebarPill, pugPackPresence } from './pug-pack';
 import { CuratedMemorySettings } from './memory';
 import { listAgentPresets } from '../shared/agent-presets';
 import {
@@ -776,6 +783,8 @@ export default function Studio() {
   const project = allProjects.find((item) => item.id === (conversation?.projectId ?? projectId));
   // The pack of the open chat, as one sidebar pill; its workers are never listed as chats of their own.
   const [packOpenFor, setPackOpenFor] = useState<string>();
+  // The sidebar's always-visible 狗群模式 entry asks the first pane to show its Pug Pack templates.
+  const [packTemplatesRequest, setPackTemplatesRequest] = useState(false);
   // Same gate as the workspace's Pug Pack dashboard, so the pill only shows when clicking it can open the pack.
   const packChatId =
     conversation && !conversation.incognito && canUseConversationCollaboration(project, conversation)
@@ -1543,6 +1552,11 @@ export default function Studio() {
   const [botsLoading, setBotsLoading] = useState(true);
   const [selectedBotId, setSelectedBotId] = useState<string>();
   const [botCreateOpen, setBotCreateOpen] = useState(false);
+  const [botCreateTemplate, setBotCreateTemplate] = useState<BotTemplateId>();
+  const openBotCreate = useCallback((templateId?: BotTemplateId) => {
+    setBotCreateTemplate(templateId);
+    setBotCreateOpen(true);
+  }, []);
   const [botBusyId, setBotBusyId] = useState<string | null>(null);
   const botsRequest = useRef(0);
   const loadBots = useCallback(async () => {
@@ -2487,6 +2501,24 @@ export default function Studio() {
           </div>
         </div>
         <div className="mod-sidebar-slot" ref={setModSidebarTarget} />
+        {state && !(packChatId && packPresence.memberCount > 0) && (
+          <div className="sidebar-pack-slot">
+            <button
+              type="button"
+              className="pug-pack-sidebar-pill pug-pack-launcher"
+              title="用狗群模式模板分工协作"
+              onClick={() => {
+                setPackOpenFor(undefined);
+                setPackTemplatesRequest(true);
+                if (page !== 'workspace') void openPage('workspace');
+              }}
+            >
+              <PugPackClusterSprite scale={1} />
+              <span>狗群模式</span>
+              <span className="pug-pack-sidebar-pill-meta">模板</span>
+            </button>
+          </div>
+        )}
         {packChatId && packPresence.memberCount > 0 && (
           <div className="sidebar-pack-slot">
             <PugPackSidebarPill
@@ -2519,6 +2551,22 @@ export default function Studio() {
                 });
             }}
           />
+          {state && !filtering && (
+            <BotsSidebarSection
+              bots={botViews}
+              templates={botList?.templates}
+              loading={botsLoading}
+              selectedBotId={page === 'bots' ? selectedBotId : undefined}
+              busyBotId={botBusyId}
+              onSelect={openBot}
+              onCreate={openBotCreate}
+              onToggleEnabled={(id, enabled) =>
+                void patchBot(id, { enabled }).catch((failure) =>
+                  notify({ tone: 'error', message: readableError(failure) }),
+                )
+              }
+            />
+          )}
           {filtering && !filteredConversations.length && <p className="sidebar-activity-empty">没有匹配的对话</p>}
           {state && (
             <div className="general-conversations pinned-conversations">
@@ -2554,21 +2602,6 @@ export default function Studio() {
                 onHeadingMenu={showChatHeadingMenu}
               />
             </div>
-          )}
-          {state && !filtering && (
-            <BotsSidebarSection
-              bots={botViews}
-              loading={botsLoading}
-              selectedBotId={page === 'bots' ? selectedBotId : undefined}
-              busyBotId={botBusyId}
-              onSelect={openBot}
-              onCreate={() => setBotCreateOpen(true)}
-              onToggleEnabled={(id, enabled) =>
-                void patchBot(id, { enabled }).catch((failure) =>
-                  notify({ tone: 'error', message: readableError(failure) }),
-                )
-              }
-            />
           )}
           {(!filtering ||
             filteredConversations.some(
@@ -2890,6 +2923,9 @@ export default function Studio() {
                             onConversationMenu={item ? (event) => showMenu(event, conversationMenu(item)) : undefined}
                             packOpen={!!item && packOpenFor === item.id}
                             onPackOpen={(open) => setPackOpenFor(open && item ? item.id : undefined)}
+                            packTemplatesRequest={index === 0 && packTemplatesRequest}
+                            onPackTemplatesHandled={() => setPackTemplatesRequest(false)}
+                            onCreateBot={() => openBotCreate()}
                             onInspect={(id) => inspectRun(id, item?.id)}
                             paneActions={
                               item && (
@@ -3134,6 +3170,7 @@ export default function Studio() {
           projects={allProjects
             .filter((item) => !item.removedAt && item.scope !== 'chat')
             .map(({ id, name, path }) => ({ id, name, path }))}
+          initialTemplateId={botCreateTemplate}
           onCreate={createBot}
           onClose={() => setBotCreateOpen(false)}
         />

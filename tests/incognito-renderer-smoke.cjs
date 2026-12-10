@@ -163,7 +163,7 @@ createRoot(document.getElementById('root')).render(<><Studio/><ConfirmDialogHost
         "[...document.querySelectorAll('button')].find(item=>item.textContent.includes('切换主题')).click()",
       );
       await frame();
-      await check("getComputedStyle(document.documentElement).getPropertyValue('--bg').trim()", '#1a1b1f');
+      await check("getComputedStyle(document.documentElement).getPropertyValue('--bg').trim()", '#141518');
       await screenshot('incognito-dark');
       window.setSize(420, 850);
       await frame();

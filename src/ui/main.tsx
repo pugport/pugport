@@ -36,6 +36,7 @@ import './memory/memory.css';
 import './trajectory/story-trajectory.css';
 import './pug-pack/pug-pack.css';
 import './bots/bots.css';
+import './WorkspaceWelcome.css';
 
 import { startInterfaceLanguage } from './i18n';
 

@@ -14,15 +14,15 @@
 @import './SwarmPlanPanel.css';
 
 :root {
-  --bg-app: #f3f3f5;
-  --surface-0: #f3f3f5;
+  --bg-app: #f6f6f4;
+  --surface-0: #f6f6f4;
   --surface-1: #ffffff;
-  --surface-2: #f6f6f8;
-  --surface-3: #ececf0;
-  --hover: rgba(16, 18, 28, 0.045);
+  --surface-2: #f3f3f0;
+  --surface-3: #eaeae6;
+  --hover: rgba(15, 23, 42, 0.045);
   --selected: var(--accent-soft-strong);
-  --border: rgba(16, 18, 28, 0.08);
-  --border-strong: rgba(16, 18, 28, 0.16);
+  --border: rgba(15, 23, 42, 0.07);
+  --border-strong: rgba(15, 23, 42, 0.15);
   --text: #1b1c20;
   --muted: #5f6270;
   --faint: #686b76;
@@ -64,8 +64,8 @@
   /* Literal aliases are read by theme-contrast.test.ts; keep in sync with the surfaces. */
   --bg: #ffffff;
   --panel: #ffffff;
-  --sidebar: #f3f3f5;
-  --raised: #f6f6f8;
+  --sidebar: #f6f6f4;
+  --raised: #f3f3f0;
   --live: var(--success);
   --shadow: var(--shadow-md);
   --effort-top: var(--accent-text);
@@ -87,14 +87,15 @@
   letter-spacing: normal;
 }
 :root[data-theme='dark'] {
-  --bg-app: #121316;
-  --surface-0: #121316;
+  /* Elevation climbs with lightness: L0 #131416 < canvas --bg < sidebar < surface-1 (menus, settings cards). */
+  --bg-app: #131416;
+  --surface-0: #131416;
   --surface-1: #1a1b1f;
-  --surface-2: #212228;
-  --surface-3: #2a2b32;
+  --surface-2: #1f2024;
+  --surface-3: #2a2b30;
   --hover: rgba(255, 255, 255, 0.05);
   --selected: var(--accent-soft-strong);
-  --border: rgba(255, 255, 255, 0.08);
+  --border: rgba(255, 255, 255, 0.075);
   --border-strong: rgba(255, 255, 255, 0.14);
   --text: #e6e7eb;
   --muted: #a3a6b1;
@@ -126,10 +127,10 @@
   --scrollbar: rgba(255, 255, 255, 0.16);
   --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23a3a6b1' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
   /* Literal aliases are read by theme-contrast.test.ts; keep in sync with the surfaces. */
-  --bg: #1a1b1f;
-  --panel: #1a1b1f;
-  --sidebar: #121316;
-  --raised: #212228;
+  --bg: #141518;
+  --panel: #141518;
+  --sidebar: #18191c;
+  --raised: #1f2024;
   color-scheme: dark;
   --control-color-scheme: dark;
 }
@@ -1819,9 +1820,9 @@ kbd {
 }
 .conversation-empty {
   min-height: 100%;
-  max-width: 700px;
+  max-width: 760px;
   margin: 0 auto;
-  padding: 40px 24px 60px;
+  padding: 48px 24px 56px;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1829,10 +1830,10 @@ kbd {
   text-align: center;
 }
 .conversation-empty h1 {
-  font-size: clamp(23px, 2.3vw, 31px);
-  font-weight: 500;
-  letter-spacing: normal;
-  line-height: 1.5;
+  font-size: clamp(24px, 2.4vw, 32px);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  line-height: 1.35;
   overflow-wrap: anywhere;
 }
 .conversation-empty p {
@@ -10472,4 +10473,78 @@ button.message-attachment-link:hover {
 }
 .reply-story-footer:empty {
   display: none;
+}
+
+/* v0.2.1 shell polish: warm-neutral sidebar beside a clean canvas, hairline dividers, a raised new-chat button
+   and calmer section headings. One cue per surface. */
+.studio-sidebar {
+  border-right-color: var(--border);
+}
+.new-conversation-row > .new-conversation-button:first-child {
+  background: var(--surface-1);
+  box-shadow:
+    0 1px 2px rgba(15, 23, 42, 0.05),
+    0 0 0 1px rgba(15, 23, 42, 0.06);
+  border-radius: var(--radius-md);
+  min-height: 34px;
+  transition:
+    box-shadow var(--dur-2) var(--ease),
+    background-color var(--dur-2) var(--ease);
+}
+.new-conversation-row > .new-conversation-button:first-child:hover:not(:disabled) {
+  background: var(--surface-1);
+  box-shadow:
+    0 2px 6px -1px rgba(15, 23, 42, 0.1),
+    0 0 0 1px rgba(15, 23, 42, 0.09);
+}
+:root[data-theme='dark'] .new-conversation-row > .new-conversation-button:first-child {
+  background: var(--surface-2);
+  box-shadow:
+    0 1px 2px rgba(0, 0, 0, 0.35),
+    0 0 0 1px rgba(255, 255, 255, 0.07);
+}
+:root[data-theme='dark'] .new-conversation-row > .new-conversation-button:first-child:hover:not(:disabled) {
+  background: var(--surface-3);
+}
+.new-conversation-row {
+  margin: 12px 0 10px;
+}
+.project-heading {
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+.conversation-link,
+.nav-item {
+  border-radius: 8px;
+  transition:
+    background-color var(--dur-1) var(--ease),
+    color var(--dur-1) var(--ease);
+}
+.conversation-link.selected,
+.nav-item.active {
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 14%, transparent);
+}
+.sidebar-tools {
+  margin-top: 4px;
+  padding-top: 10px;
+}
+.sidebar-pack-slot {
+  padding: 0 0 8px;
+}
+.pug-pack-launcher {
+  background: transparent;
+  color: var(--muted);
+  box-shadow: inset 0 0 0 1px var(--border);
+  border-radius: var(--radius-md);
+}
+.pug-pack-launcher:hover {
+  color: var(--text);
+  background: var(--hover);
+}
+.pug-pack-launcher .pug-pack-sidebar-pill-meta {
+  color: var(--faint);
+}
+.pug-pack-launcher:hover .pug-pack-sidebar-pill-meta {
+  color: var(--muted);
 }

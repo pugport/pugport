@@ -168,23 +168,62 @@
 
 /* ---------- Sidebar section ---------- */
 
+/* Orca-style: every Bot is its pixel Pug on a tinted tile with a status badge in the corner. */
 .bots-section {
   display: flex;
   flex-direction: column;
   gap: 2px;
+  flex-shrink: 0;
+  margin: 2px 0 10px;
 }
 .bots-section-heading {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
   min-height: 28px;
-  padding: 0 2px 0 8px;
+  padding: 0 2px 0 0;
 }
-.bots-section-heading h3 {
+.bots-section-toggle {
+  display: inline-flex;
+  flex: 1;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  min-height: 26px;
+  padding: 0 6px 0 4px;
+  border: 0;
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--faint);
+  text-align: left;
+}
+.bots-section-toggle:hover {
+  color: var(--text);
+}
+.bots-section-toggle:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+.bots-section-chevron {
+  flex: none;
+  transition: transform var(--dur-2) var(--ease);
+}
+.bots-section.is-collapsed .bots-section-chevron {
+  transform: rotate(-90deg);
+}
+.bots-section-title {
+  display: flex;
+  flex: 1;
+  min-width: 0;
   margin: 0;
   font-size: 12px;
   font-weight: 600;
-  color: var(--muted);
+}
+.bots-total {
+  font-size: 11px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  color: var(--faint);
 }
 .bots-count {
   min-width: 16px;
@@ -203,6 +242,11 @@
   height: 26px;
   margin-left: auto;
 }
+.bots-section-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
 .bots-list {
   display: flex;
   flex-direction: column;
@@ -215,8 +259,8 @@
   position: relative;
   display: flex;
   align-items: center;
-  min-height: 30px;
-  border-radius: var(--radius);
+  min-height: 34px;
+  border-radius: var(--radius-md);
   transition: background-color var(--dur-1) var(--ease);
 }
 .bot-row:hover {
@@ -232,18 +276,57 @@
   display: flex;
   flex: 1;
   align-items: center;
-  gap: 8px;
+  gap: 9px;
   min-width: 0;
-  min-height: 30px;
-  padding: 0 8px;
+  min-height: 34px;
+  padding: 0 8px 0 5px;
   border: 0;
-  border-radius: var(--radius);
+  border-radius: var(--radius-md);
   background: transparent;
   color: var(--text);
   font: inherit;
   font-size: 13px;
   text-align: left;
   cursor: pointer;
+}
+.bot-row-avatar {
+  position: relative;
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+}
+.bot-row-avatar .bot-avatar.pug-avatar-tile {
+  box-shadow: inset 0 0 0 1px rgba(16, 18, 28, 0.06);
+  transition: transform var(--dur-2) var(--ease);
+}
+:root[data-theme='dark'] .bot-row-avatar .bot-avatar.pug-avatar-tile {
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.06);
+}
+.bot-row:hover .bot-row-avatar .bot-avatar.pug-avatar-tile {
+  transform: translateY(-1px);
+}
+.bot-row-paused .bot-row-avatar .bot-avatar.pug-avatar-tile {
+  filter: grayscale(0.7);
+  opacity: 0.7;
+}
+/* The status dot sits as a badge on the avatar's lower-right corner, ringed in the sidebar colour. */
+.bot-row-avatar .bot-dot {
+  position: absolute;
+  right: -3px;
+  bottom: -3px;
+  width: 10px;
+  height: 10px;
+  box-shadow: 0 0 0 2px var(--sidebar);
+}
+.bot-row:hover .bot-row-avatar .bot-dot {
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--sidebar) 92%, var(--text));
+}
+.bot-row.is-selected .bot-row-avatar .bot-dot {
+  box-shadow: 0 0 0 2px var(--selected);
+}
+.bot-row-avatar .bot-dot-paused {
+  background: var(--sidebar);
+  border-width: 2px;
 }
 .bot-row-name {
   flex: 1;
@@ -291,6 +374,36 @@
 .bot-row:focus-within .bot-row-quick {
   opacity: 1;
 }
+
+/* Empty state: a short list of starter Pugs; picking one opens the create dialog on that template. */
+.bots-starters {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.bots-starters-hint {
+  margin: 0 0 2px;
+  padding: 0 8px;
+  font-size: 11.5px;
+  color: var(--faint);
+}
+.bot-row-starter .bot-row-name {
+  color: var(--muted);
+}
+.bot-row-starter:hover .bot-row-name {
+  color: var(--text);
+}
+.bot-starter-plus {
+  flex: none;
+  color: var(--faint);
+  opacity: 0;
+  transition: opacity var(--dur-1) var(--ease);
+}
+.bot-row-starter:hover .bot-starter-plus,
+.bot-starter:focus-visible .bot-starter-plus {
+  opacity: 1;
+  color: var(--accent-text);
+}
 .bots-empty {
   display: flex;
   align-items: center;
@@ -300,15 +413,15 @@
   border: 0;
   border-radius: var(--radius);
   background: transparent;
-  color: var(--muted);
+  color: var(--accent-text);
   font: inherit;
-  font-size: 13px;
+  font-size: 12.5px;
+  font-weight: 500;
   text-align: left;
   cursor: pointer;
 }
 .bots-empty:hover {
-  background: var(--hover);
-  color: var(--text);
+  background: var(--accent-soft);
 }
 
 /* ---------- Shared bits ---------- */
@@ -712,6 +825,10 @@
 }
 .bot-template-card.is-selected {
   background: var(--accent-soft-strong);
+  box-shadow: inset 0 0 0 1.5px var(--accent);
+}
+:root[data-theme='dark'] .bot-template-card.is-selected {
+  box-shadow: inset 0 0 0 1.5px var(--accent-text);
 }
 .bot-template-card:disabled {
   cursor: progress;
