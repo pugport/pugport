@@ -4,7 +4,7 @@ import { codexAdapter } from '../src/server/adapters/codex.ts';
 import { fixture, input, finished, result } from './helpers/session-workspace.ts';
 import type { ExecuteContext, RunRecord, Workflow } from '../src/shared/types.ts';
 
-test('auto note follows owner memory in the stable prefix and is isolated from chat scope and untrusted tasks', async (t) => {
+test('auto note follows owner memory in the stable prefix, applies to chat scope, and is isolated from untrusted tasks', async (t) => {
   const f = fixture(t, false);
   f.controller.snapshots[0]!.capabilities.toolless = true;
   const calls: ExecuteContext[] = [];
@@ -49,8 +49,13 @@ test('auto note follows owner memory in the stable prefix and is isolated from c
       content: 'Explain this text',
     });
     await finished(f.workspace, sent.workflow.id);
-    assert.doesNotMatch(sent.workflow.memoryExcerpt, /AUTO_NOTE/);
-    assert.doesNotMatch(calls.at(-1)!.input.prompt, /AUTO_NOTE/);
+    if (untrusted) {
+      assert.doesNotMatch(sent.workflow.memoryExcerpt, /AUTO_NOTE/);
+      assert.doesNotMatch(calls.at(-1)!.input.prompt, /AUTO_NOTE/);
+    } else {
+      assert.match(sent.workflow.memoryExcerpt, /AUTO_NOTE/);
+      assert.match(calls.at(-1)!.input.prompt, /AUTO_NOTE/);
+    }
   }
 });
 

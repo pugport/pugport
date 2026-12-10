@@ -20,6 +20,12 @@ export type LayaState = {
   candidate_executors: string[];
 };
 
+export type LayaModelVersion = 'pugport-laya-v4' | 'pugport-laya-v6';
+
+export type LayaOrchestration = 'direct' | 'single_agent' | 'swarm';
+
+export type LayaScheduleIntent = 'none' | 'once' | 'recurring';
+
 export type LayaChoices = {
   task_type:
     | 'conversation'
@@ -50,12 +56,16 @@ export type LayaChoices = {
   run_commands: 'yes' | 'no' | 'unclear';
   browser_use: 'yes' | 'no' | 'unclear';
   executor_intent: 'none' | 'assign' | 'exclude' | 'reassign' | 'mention_only' | 'unclear';
+  /** Optional v6 advisory head; missing values default safely and never auto-enable Pack mode. */
+  orchestration?: LayaOrchestration;
+  /** Optional v6 advisory head; missing values default safely and never auto-create routines. */
+  schedule_intent?: LayaScheduleIntent;
 };
 
 export type LayaInference = {
   status: 'ok' | 'fallback' | 'skipped';
   reason: string;
-  modelVersion: 'pugport-laya-v4';
+  modelVersion: LayaModelVersion;
   modelSha256?: string;
   device?: string;
   latencyMs: number;
@@ -65,7 +75,7 @@ export type LayaInference = {
 
 export type LayaStatus = {
   state: 'disabled' | 'starting' | 'ready' | 'error';
-  modelVersion: 'pugport-laya-v4';
+  modelVersion: LayaModelVersion;
   device?: string;
   reason?: string;
   lastLatencyMs?: number;
@@ -82,6 +92,10 @@ export type LayaPolicy = {
   prohibitCommands?: boolean;
   suggestedTier?: 'light' | 'standard' | 'strong';
   suggestedEffort?: 'low' | 'medium' | 'high';
+  /** Optional v6 advisory topology suggestion; never auto-enables Pack or widens permissions. */
+  suggestedOrchestration?: LayaOrchestration;
+  /** Optional v6 advisory schedule intent; never auto-creates a bot or routine. */
+  suggestedScheduleIntent?: LayaScheduleIntent;
   /** Classification saw a compacted input; start cautiously and assess without blocking the reply. */
   needsAssessment?: boolean;
   category?: { id: string; confidence: 'high' | 'low'; reason: string };

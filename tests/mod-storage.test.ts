@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
-import { ModStorage } from '../src/server/mod-storage.ts';
+import { MOD_STORAGE_LIST_MAX_BYTES, ModStorage } from '../src/server/mod-storage.ts';
+import { modDataMethodSchemas } from '../src/shared/mod-data.ts';
+import { isModBridgePayloadBounded } from '../src/ui/mods/mod-host-bridge.ts';
 
 const storage = (quota?: number) => new ModStorage(new DatabaseSync(':memory:'), quota);
 
@@ -90,4 +92,89 @@ test('backup restores into the same Mod only, and delete needs the Mod ID repeat
   assert.deepEqual(s.backup('example.finance').items, backup.items);
   assert.deepEqual(s.owners(), [{ modId: 'example.finance', items: 3, bytes: s.usage('example.finance').bytes }]);
   assert.throws(() => s.restore('example.finance', { ...backup, format: 'other' }), { code: 'E_INVALID' });
+});
+
+test('list caps pages by JSON-escaped UTF-8 bytes so large quote-heavy items pass the real bridge bound', () => {
+  const s = storage();
+  const quoteHeavy = JSON.stringify({ text: '"\\'.repeat(16_000) }).slice(0, 64 * 1024);
+  const largeKeys = Array.from({ length: 10 }, (_, i) => `big-${String(i).padStart(2, '0')}`);
+  s.put(
+    'example.coach',
+    'days',
+    largeKeys.map((key) => ({ key, value: quoteHeavy })),
+  );
+  const seen: string[] = [];
+  let pages = 0;
+  let cursor: string | undefined;
+  do {
+    const page = s.list('example.coach', { collection: 'days', limit: 500, ...(cursor ? { cursor } : {}) });
+    assert.ok(page.items.length > 0 && page.items.length < 10, 'split into multiple bounded pages');
+    assert.equal(isModBridgePayloadBounded(page), true, 'every page fits the real 600 KiB bridge ceiling');
+    seen.push(...page.items.map((item) => item.key));
+    cursor = page.cursor;
+    pages++;
+  } while (cursor);
+  assert.ok(pages >= 2);
+  assert.deepEqual(seen, largeKeys);
+
+  // 500 small items still fit in a single page with no trailing cursor.
+  const smallItems = Array.from({ length: 500 }, (_, i) => ({
+    key: `card:${String(i).padStart(4, '0')}`,
+    value: JSON.stringify({ term: `word-${i}`, note: 'short' }),
+  }));
+  s.put('example.coach', 'cards', smallItems);
+  const onePage = s.list('example.coach', { collection: 'cards', prefix: 'card:', limit: 500 });
+  assert.equal(onePage.items.length, 500);
+  assert.equal(onePage.cursor, undefined);
+  assert.equal(isModBridgePayloadBounded(onePage), true);
+});
+
+// 200 CJK characters, the longest legal key: 600 UTF-8 bytes before base64.
+const cjkKey = (last: string) => `${'字'.repeat(199)}${last}`;
+
+test('a cursor after a 200-character CJK key passes the frame schema and continues the list', () => {
+  const s = storage();
+  const keys = ['一', '二', '三'].map(cjkKey).sort();
+  s.put(
+    'example.coach',
+    'words',
+    keys.map((key) => ({ key, value: 'x' })),
+  );
+  const schema = modDataMethodSchemas['storage.list'];
+  const seen: string[] = [];
+  let cursor: string | undefined;
+  do {
+    const args = schema.parse({ collection: 'words', limit: 1, ...(cursor ? { cursor } : {}) });
+    const page = s.list('example.coach', args);
+    seen.push(...page.items.map((item) => item.key));
+    cursor = page.cursor;
+    if (cursor) assert.ok(cursor.length > 600, `cursor is ${cursor.length} characters`);
+  } while (cursor);
+  assert.deepEqual(seen, keys);
+});
+
+test('the next-page cursor counts toward the 512 KiB page budget', () => {
+  const s = storage();
+  // Eight items whose estimated size fills the budget exactly: only a page without its cursor would fit.
+  const value = 'v'.repeat(64_838);
+  const keys = Array.from({ length: 10 }, (_, i) => cjkKey(String.fromCharCode(0x4e00 + i)));
+  s.put(
+    'example.coach',
+    'big',
+    keys.map((key) => ({ key, value })),
+  );
+  const seen: string[] = [];
+  let cursor: string | undefined;
+  do {
+    const page = s.list('example.coach', { collection: 'big', limit: 500, ...(cursor ? { cursor } : {}) });
+    assert.ok(page.items.length > 0, 'every page returns at least one item');
+    assert.ok(
+      Buffer.byteLength(JSON.stringify(page)) <= MOD_STORAGE_LIST_MAX_BYTES,
+      `page with cursor is ${Buffer.byteLength(JSON.stringify(page))} bytes`,
+    );
+    assert.equal(isModBridgePayloadBounded(page), true);
+    seen.push(...page.items.map((item) => item.key));
+    cursor = page.cursor;
+  } while (cursor);
+  assert.deepEqual(seen, keys);
 });

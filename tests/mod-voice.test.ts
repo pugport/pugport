@@ -358,6 +358,7 @@ function bridge(declared: ModPermission[], granted: ModPermission[], live?: ModV
       status: async () => ({
         provider: live ?? 'local',
         available: true,
+        localAvailable: true,
         gptLive: { available: live === 'gpt-live', ...(live === 'gpt-live' ? {} : { reason: 'no-card' as const }) },
       }),
       start: (options, emit) => startModVoice(d.fake, options, emit),
@@ -398,6 +399,7 @@ test('bridge: voice stops when hidden, on the host Stop control and on detach', 
   assert.deepEqual((await b.port.request('voice.status', {})).result, {
     provider: 'local',
     available: true,
+    localAvailable: true,
     gptLive: { available: false, reason: 'no-card' },
   });
   const started = await b.port.request('voice.start', { language: 'en-US' });

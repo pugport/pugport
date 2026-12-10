@@ -24,7 +24,7 @@ ROOT = Path(__file__).resolve().parents[2]
 _spec = importlib.util.spec_from_file_location("laya_cloud_worker", ROOT / "scripts/laya-worker.py")
 worker = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(worker)
-MODEL_VERSION = worker.MODEL_VERSION
+MODEL_VERSION = os.environ.get("LAYA_MODEL_VERSION", worker.MODEL_VERSION)
 MAX_BODY = worker.MAX_INPUT
 KEEPWARM_SECONDS = 60.0
 MAX_QUEUE_WAIT_SECONDS = 2.5
@@ -88,11 +88,16 @@ class Runtime:
     device: str = "cpu"
     inference_context: object = nullcontext
     synchronize: object = lambda: None
+    model_version: str = MODEL_VERSION
     _lock: object = field(default_factory=threading.Lock, repr=False)
+    _tok_lock: object = field(default_factory=threading.Lock, repr=False)
 
     def predict(self, state):
-        with self._lock, quiet_model(), self.inference_context():
+        # Pack under a dedicated tokenizer lock + quiet_model so HF fast-tokenizer never races
+        # across concurrent callers and never leaks warnings, without blocking GPU/ONNX inference.
+        with self._tok_lock, quiet_model():
             packed, packing = worker.pack_state(state, self.agent.tok, self.state_budget)
+        with self._lock, quiet_model(), self.inference_context():
             raw = self.agent.predict(packed, self.questions)
             raw.setdefault("usage", {}).update(packing)
             self.synchronize()
@@ -102,29 +107,43 @@ class Runtime:
             return raw, packing["packed_state_tokens"]
 
 
+def _load_validated_questions(checkpoint, model_version):
+    question_file = checkpoint / "questions_v6.json" if model_version == worker.V6_MODEL_VERSION else checkpoint / "questions.json"
+    if not question_file.is_file():
+        question_file = checkpoint / "questions.json"
+    with question_file.open("rb") as handle:
+        question_bytes = handle.read(MAX_BODY + 1)
+    if len(question_bytes) > MAX_BODY:
+        raise ValueError("questions_too_large")
+    return worker.validate_questions(strict_json(question_bytes))
+
+
 def load_runtime():
     """Load exactly once at startup; imports stay lazy for model-free local tests."""
     with quiet_model():
         checkpoint = Path(os.environ["LAYA_CHECKPOINT"]).expanduser().resolve(strict=True)
         device = os.environ.get("LAYA_DEVICE", "mps")
-        if device not in {"mps", "cpu"}:
+        if device not in {"mps", "cpu", "onnx", "onnx:coreml", "onnx:cpu", "onnx:dml", "onnx:cuda"}:
             raise ValueError("invalid_device")
-        question_file = checkpoint / "questions.json"
-        with question_file.open("rb") as handle:
-            question_bytes = handle.read(MAX_BODY + 1)
-        if len(question_bytes) > MAX_BODY:
-            raise ValueError("questions_too_large")
-        questions = strict_json(question_bytes)
-        if not isinstance(questions, dict) or set(questions) != set(worker.CHOICES):
-            raise ValueError("invalid_questions")
-        for key, choices in worker.CHOICES.items():
-            question = questions[key]
-            if (not isinstance(question, dict) or question.get("type") != "choice"
-                    or not isinstance(question.get("criteria"), dict)
-                    or set(question["criteria"]) != set(choices)):
-                raise ValueError("invalid_questions")
+        env_version = os.environ.get("LAYA_MODEL_VERSION", "").strip()
+        if device.startswith("onnx"):
+            provider_override = device.split(":", 1)[1] if ":" in device else None
+            agent, questions, state_budget, verified_version, model_sha256, active_device, sync = worker._load_onnx_agent(
+                checkpoint, provider_override=provider_override
+            )
+            if env_version and env_version != verified_version:
+                raise ValueError("model_version_mismatch")
+            if state_budget <= 0:
+                raise ValueError("state_budget_too_small")
+            return Runtime(agent, questions, state_budget, model_sha256, active_device, nullcontext, sync, verified_version)
         with (checkpoint / "model.safetensors").open("rb") as handle:
             model_sha256 = hashlib.file_digest(handle, "sha256").hexdigest()
+        if model_sha256 not in worker.KNOWN_MODELS:
+            raise ValueError("unknown_model_sha256")
+        verified_version = worker.KNOWN_MODELS[model_sha256]
+        if env_version and env_version != verified_version:
+            raise ValueError("model_version_mismatch")
+        questions = _load_validated_questions(checkpoint, verified_version)
         import torch
         import laya
         from laya.common import state_room
@@ -144,7 +163,7 @@ def load_runtime():
         if state_budget <= 0:
             raise ValueError("state_budget_too_small")
         return Runtime(agent, questions, state_budget, model_sha256, str(agent.device),
-                       torch.inference_mode, torch.mps.synchronize if device == "mps" else lambda: None)
+                       torch.inference_mode, torch.mps.synchronize if device == "mps" else lambda: None, verified_version)
 
 
 @dataclass(eq=False)
@@ -409,14 +428,14 @@ class LayaApp:
                 if self.runtime is None or self._closing or self._worker_task is None:
                     raise _HttpError(503, "unavailable", 1)
                 status = 200
-                payload = {"modelVersion": MODEL_VERSION, "device": self.runtime.device,
+                payload = {"modelVersion": self.runtime.model_version, "device": self.runtime.device,
                            "queueLength": self.queue_length}
             elif scope["path"] == "/v1/judge" and scope["method"] == "POST":
                 self._rate_check(client)
                 state = await self._read_body(receive, scope.get("headers", []))
                 raw, packed_count = await self._wait_result(self._admit(state), receive)
                 status = 200
-                payload = {"modelVersion": MODEL_VERSION, "modelSha256": self.runtime.model_sha256,
+                payload = {"modelVersion": self.runtime.model_version, "modelSha256": self.runtime.model_sha256,
                            "device": self.runtime.device, "latencyMs": round((self.clock() - started) * 1000, 3),
                            "raw": raw, "region": "eu" if country in EU_COUNTRIES else "other"}
             else:

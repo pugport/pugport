@@ -46,39 +46,29 @@ const small = (id: string) => ({
 });
 const stats: DistillationStats = { workflows: Array.from({ length: 5 }, (_, i) => small(String(i))) };
 
-test('distillation thresholds, new text, deduplication and project/global cooldowns', () => {
+test('distillation retires legacy size/scope gates while enforcing fresh text, deduplication and cooldowns', () => {
   assert.equal(shouldDistill(project, stats, now), true);
-  assert.equal(shouldDistill({ ...project, scope: 'chat' }, stats, now), false);
-  assert.equal(shouldDistill(project, { workflows: stats.workflows.slice(1) }, now), false);
+  // Legacy scope !== 'chat', 20k-char, and 5-tool-run gates are retired.
+  assert.equal(shouldDistill({ ...project, scope: 'chat' }, stats, now), true);
+  assert.equal(shouldDistill(project, { workflows: stats.workflows.slice(1) }, now), true);
   assert.equal(
     shouldDistill(project, { workflows: stats.workflows.map((item) => ({ ...item, toolEvents: 0 })) }, now),
-    false,
+    true,
   );
   assert.equal(
-    shouldDistill(project, { workflows: stats.workflows.map((item) => ({ ...item, usableCharacters: 3999 })) }, now),
-    false,
+    shouldDistill(project, { workflows: [{ ...small('tiny'), toolEvents: 0, usableCharacters: 120 }] }, now),
+    true,
   );
-  assert.equal(
-    shouldDistill(project, { workflows: stats.workflows.map((item) => ({ ...item, id: 'same' })) }, now),
-    false,
-  );
+  // Empty / zero-character or duplicate-zero work still does not distill.
+  assert.equal(shouldDistill(project, { workflows: [] }, now), false);
+  assert.equal(shouldDistill(project, { workflows: [{ ...small('empty'), usableCharacters: 0 }] }, now), false);
   const long = { ...small('long'), durationMs: 20 * 60000, usableCharacters: 20000 };
   assert.equal(shouldDistill(project, { workflows: [long] }, now), true);
   assert.equal(
     shouldDistill(project, { workflows: [{ ...long, finishedAt: undefined, updatedAt: iso(-1) }] }, now),
     true,
   );
-  assert.equal(
-    shouldDistill(
-      project,
-      { workflows: stats.workflows.map((item) => ({ ...item, finishedAt: undefined, updatedAt: iso(-1) })) },
-      now,
-    ),
-    false,
-  );
-  assert.equal(shouldDistill(project, { workflows: [{ ...long, durationMs: long.durationMs - 1 }] }, now), false);
-  assert.equal(shouldDistill(project, { workflows: [{ ...long, durationMs: 1, eventCount: 300 }] }, now), true);
-  assert.equal(shouldDistill(project, { workflows: [{ ...long, usableCharacters: 19999 }] }, now), false);
+  // Per-project 24h cooldown, watermark, and 3/day global cap remain enforced.
   assert.equal(shouldDistill(project, stats, now, [{ projectId: 'p', at: iso(-day + 1) }]), false);
   assert.equal(shouldDistill(project, stats, now, [{ projectId: 'p', at: iso(-day) }]), true);
   assert.equal(
@@ -177,7 +167,7 @@ test('distiller intersects waste and executor checklist; Claude and paid APIs re
   );
 });
 
-test('stale, future, unknown and non-wasting quota never select a distiller', () => {
+test('stale, future, unknown and exhausted quota never select a distiller; non-wasting headroom is eligible', () => {
   const codex = snapshot('codex');
   const targets = [target(codex)];
   for (const observedAt of [iso(-180000), iso(1000), null, 'invalid'])
@@ -194,8 +184,12 @@ test('stale, future, unknown and non-wasting quota never select a distiller', ()
     undefined,
   );
   assert.equal(pickDistiller([], targets, settings, undefined, now), undefined);
+  // Exhausted / at-reserve quota is still excluded.
+  const exhausted = { ...codex, quota: { ...codex.quota, windows: [{ ...codex.quota.windows[0]!, usedPercent: 92 }] } };
+  assert.equal(pickDistiller([exhausted], targets, settings, undefined, now), undefined);
+  // Non-wasting quota with healthy headroom above reserve is now eligible (legacy >=20% waste gate retired).
   const lowWaste = { ...codex, quota: { ...codex.quota, windows: [{ ...codex.quota.windows[0]!, usedPercent: 70 }] } };
-  assert.equal(pickDistiller([lowWaste], targets, settings, undefined, now), undefined);
+  assert.equal(pickDistiller([lowWaste], targets, settings, undefined, now)?.runtimeId, 'codex');
 });
 
 test('input excludes third-party, untrusted and side chats, payloads, attachments and absolute paths', (t) => {
@@ -271,7 +265,7 @@ test('input excludes third-party, untrusted and side chats, payloads, attachment
     input,
     /TASK_(?:third|untrusted|side|tainted|origin|other-project)|RAW_|FILE_CONTENT|ATTACHMENT_SECRET|SECRET_CODE|synthetic-secret|C:|outside|\/etc/,
   );
-  assert.equal(distillationInput({ ...project, scope: 'chat' }, { store, run: (id) => runs.get(id) }), '');
+  assert.match(distillationInput({ ...project, scope: 'chat' }, { store, run: (id) => runs.get(id) }), /TASK_trusted/);
   trusted.input.content = 'Usable text '.repeat(10000);
   store.save('workflow', trusted.id, trusted.conversationId, trusted);
   assert.ok(distillationInput(project, { store, run: (id) => runs.get(id) }).length <= 40000);

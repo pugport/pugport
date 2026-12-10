@@ -1,5 +1,5 @@
 ﻿import { HybridRunNote } from './HybridMode';
-import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Fragment, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import { X, ExternalLink, FolderOpen } from 'lucide-react';
 import type { AppState, ConversationMessage, RunRecord, Workflow } from '../shared/types';
 import { sentParts, traceRecords } from '../shared/conversation-trace';
@@ -15,13 +15,16 @@ import { executionSelectionLabel } from './executor-selection';
 import { WorkflowElapsed } from './WorkflowElapsed';
 import { isExecutingWorkflow, workflowDisplayStatus } from './queue-utils';
 import { TrajectoryDetailDialog, TrajectoryPanel } from './Trajectory';
+import { StoryTrajectoryView, type StoryExportPayload } from './trajectory/StoryTrajectoryView';
+import { deriveStoryTrajectory } from '../shared/story-trajectory';
 import { TraceContext } from './TraceContext';
 import { generatedImageCaption, MessageAttachments } from './MessageAttachments';
 import { revealReplyPath } from './ReplyPaths';
 import { currentLocale, routeTranslator, shownName, shownTitle, translateInterfaceText, withNames } from './i18n';
 
-export type TraceTab = 'overview' | 'context' | 'calls' | 'result';
+export type TraceTab = 'story' | 'overview' | 'context' | 'calls' | 'result';
 const traceTabs: [TraceTab, string][] = [
+  ['story', '故事'],
   ['overview', '概览'],
   ['context', '上下文'],
   ['calls', '过程'],
@@ -37,10 +40,13 @@ export type ConversationTraceProps = {
   notify: Notify;
   initialWorkflowId?: string;
   initialRunId?: string;
-  /** Sub-page to open first; Usage › Spend opens Context. */
+  /** Sub-page to open first; defaults to Story View ('story'). Usage › Spend opens Context. */
   initialTab?: TraceTab;
   onClose: () => void;
   onInspect: (runId: string) => void;
+  onBranchAndReplay?: (target: { conversationId: string; workflowId?: string; runId: string; stepId?: string }) => void;
+  onUndoCheckpoint?: (checkpointId: string, path: string) => void | Promise<void>;
+  onExportStory?: (payload: StoryExportPayload) => void | Promise<void>;
 };
 
 const activeRun = (run: RunRecord) => ['queued', 'running', 'waiting-approval'].includes(run.status);
@@ -77,12 +83,16 @@ export function ConversationTrace({
   notify,
   initialWorkflowId,
   initialRunId,
-  initialTab = 'overview',
+  initialTab = 'story',
   onClose,
   onInspect,
+  onBranchAndReplay,
+  onUndoCheckpoint,
+  onExportStory,
 }: ConversationTraceProps) {
   const [tab, setTab] = useState<TraceTab>(initialTab);
   const [callsFilter, setCallsFilter] = useState<{ filter: 'tools'; id: number }>();
+  const [auditAnchor, setAuditAnchor] = useState<{ key: string; nonce: number }>();
   const tabId = useId();
   const [loadedFamily, setLoadedFamily] = useState<{ workflows: Workflow[]; messages: ConversationMessage[] }>({
     workflows: [],
@@ -258,6 +268,7 @@ export function ConversationTrace({
     auditGeneration.current++;
     setAudit(undefined);
     setAuditLoading(false);
+    setAuditAnchor(undefined);
     return () => {
       auditGeneration.current++;
     };
@@ -416,6 +427,28 @@ export function ConversationTrace({
     );
   const fileName = (path: string) => path.split(/[\\/]/).at(-1) || path;
   const finalOutput = safe(run?.id === runs.at(-1)?.id ? (snapshot?.finalOutput ?? run?.output) : run?.output);
+  const story = useMemo(
+    () =>
+      run
+        ? deriveStoryTrajectory({
+            run,
+            workflow,
+            userInput: snapshot?.userInput ?? selected?.text,
+            executorLabel: executor(run),
+          })
+        : undefined,
+    [
+      run?.id,
+      run?.status,
+      run?.events.length,
+      lastEvent?.seq,
+      run?.output,
+      run?.endedAt,
+      workflow?.id,
+      snapshot?.userInput,
+      selected?.text,
+    ],
+  );
   const inspectId = run?.id ?? (selected?.runIds.includes(runId ?? '') ? runId : selected?.runIds.at(-1));
   const busy = request && request.workflowId === workflowId && request.status === 'loading';
   const failure =
@@ -548,21 +581,63 @@ export function ConversationTrace({
                 event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]')[next]?.focus();
               }}
             >
-              {traceTabs.map(([id, label]) => (
-                <button
-                  type="button"
-                  role="tab"
-                  key={id}
-                  id={`${tabId}-${id}`}
-                  aria-selected={tab === id}
-                  aria-controls={`${tabId}-${id}-panel`}
-                  tabIndex={tab === id ? 0 : -1}
-                  onClick={() => setTab(id)}
-                >
-                  {label}
-                </button>
+              {traceTabs.map(([id, label], index) => (
+                <Fragment key={id}>
+                  {index === 1 && <span className="conversation-trace-tabs-divider" aria-hidden="true" />}
+                  <button
+                    type="button"
+                    role="tab"
+                    id={`${tabId}-${id}`}
+                    aria-selected={tab === id}
+                    aria-controls={`${tabId}-${id}-panel`}
+                    tabIndex={tab === id ? 0 : -1}
+                    onClick={() => setTab(id)}
+                  >
+                    {label}
+                  </button>
+                </Fragment>
               ))}
             </div>
+            <section
+              className="conversation-trace-panel"
+              role="tabpanel"
+              id={`${tabId}-story-panel`}
+              aria-labelledby={`${tabId}-story`}
+              hidden={tab !== 'story'}
+            >
+              {selected.runIds.length > 0 && story ? (
+                <StoryTrajectoryView
+                  story={story}
+                  conversationTitle={shownTitle(conversation.title)}
+                  onLocateInAudit={({ auditRowKey }) => {
+                    if (auditRowKey) {
+                      setAuditAnchor((previous) => ({ key: auditRowKey, nonce: (previous?.nonce ?? 0) + 1 }));
+                    }
+                    setTab('calls');
+                  }}
+                  onBranchAndReplay={
+                    onBranchAndReplay
+                      ? ({ runId: targetRunId, workflowId: targetWorkflowId, stepId }) =>
+                          onBranchAndReplay({
+                            conversationId: conversation.id,
+                            workflowId: targetWorkflowId,
+                            runId: targetRunId,
+                            stepId,
+                          })
+                      : undefined
+                  }
+                  onUndoCheckpoint={
+                    onUndoCheckpoint ? (checkpointId, change) => onUndoCheckpoint(checkpointId, change.path) : undefined
+                  }
+                  onRevealPath={reveal}
+                  onExport={onExportStory}
+                />
+              ) : (
+                !busy && (
+                  <p className="conversation-trace-note">这条任务还没有运行记录；开始执行后这里会展示逐步故事视图。</p>
+                )
+              )}
+            </section>
             <section
               className="conversation-trace-panel"
               role="tabpanel"
@@ -768,6 +843,8 @@ export function ConversationTrace({
                   onInspectRun={(id) => (runs.some((item) => item.id === id) ? setRunId(id) : onInspect(id))}
                   hideContextRows
                   filterRequest={callsFilter}
+                  focusRowRequest={auditAnchor}
+                  onBackToStory={() => setTab('story')}
                   onLoadFullAudit={() => void loadFullAudit()}
                   auditLoading={auditLoading}
                 />

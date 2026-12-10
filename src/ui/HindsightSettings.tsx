@@ -10,12 +10,15 @@ export function HindsightSettingsPanel({
   disabled,
   api,
   onChange,
+  placement = 'advanced',
 }: {
   state: AppState;
   settings?: HindsightSettings;
   disabled?: boolean;
   api: Api;
   onChange(value: HindsightSettings): void;
+  /** Wave 2 demotes Hindsight to the Advanced external recall backend slot (hidden/collapsed by default). */
+  placement?: 'advanced' | 'legacy';
 }) {
   const saved = settings ?? defaultHindsightSettings;
   const signature = JSON.stringify(saved);
@@ -109,10 +112,18 @@ export function HindsightSettingsPanel({
     }
   };
   return (
-    <SettingsGroup id="settings-hindsight" title="可选记忆服务">
+    <SettingsGroup
+      id="settings-hindsight"
+      title={placement === 'advanced' ? '外部记忆（高级 · 可选）' : '可选记忆服务'}
+      description={
+        placement === 'advanced'
+          ? '内置双层精选记忆与本地 FTS5 检索已默认可用；仅在需要额外外部检索后端时再展开配置。'
+          : undefined
+      }
+    >
       <SettingsRow
-        title="Hindsight 项目记忆（试用）"
-        description="为选定项目保存和检索记忆。不可用或超时后继续使用本地记忆。"
+        title="Hindsight 外部记忆后端（可选）"
+        description="作为外部 recall 后端为选定项目补充检索记忆。不可用或超时后继续使用本地记忆。"
         status={statusLabel}
         tone={saved.enabled ? (status?.state === 'ready' ? 'live' : 'warning') : undefined}
         control={

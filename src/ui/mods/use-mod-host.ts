@@ -9,7 +9,7 @@ import {
   type ModModelRun,
   type ModState,
 } from './mod-host-bridge';
-import { startModVoice, type ModVoiceDevices } from './mod-voice';
+import { hasActiveModVoice, startModVoice, type ModVoiceDevices } from './mod-voice';
 import { createModDataHost } from './mod-data-host';
 
 export function modTheme(): Pick<ModHostInfo, 'theme' | 'tokens'> {
@@ -72,6 +72,80 @@ const bridgeError = (error: unknown) =>
   error instanceof ModBridgeError
     ? error
     : new ModBridgeError(publicCodes[error instanceof Error ? error.message : ''] ?? 'E_UNAVAILABLE');
+
+type SpeakerEnv = {
+  speech: Pick<SpeechSynthesis, 'getVoices' | 'speak' | 'cancel'>;
+  Utterance: new (text: string) => SpeechSynthesisUtterance;
+  document?: Pick<Document, 'hidden' | 'addEventListener'>;
+};
+/** The one-shot utterance playing in this window, by the speaker that started it; frames never cancel each other. */
+let activeSpeakerToken: symbol | undefined;
+let activeUtterance: SpeechSynthesisUtterance | undefined;
+let activeSpeech: SpeakerEnv['speech'] | undefined;
+const watchedDocuments = new WeakSet<object>();
+
+/** Local system voices only: a remote browser voice would send the Mod's text off the machine. */
+export function browserOneShotSpeaker(env?: SpeakerEnv): ModHostContext['speak'] {
+  if (!env) {
+    if (typeof speechSynthesis === 'undefined' || typeof SpeechSynthesisUtterance === 'undefined') return undefined;
+    env = {
+      speech: speechSynthesis,
+      Utterance: SpeechSynthesisUtterance,
+      ...(typeof document !== 'undefined' ? { document } : {}),
+    };
+  }
+  const { speech, Utterance, document: doc } = env;
+  // Chromium/Electron populate speechSynthesis voices lazily after the first getVoices() call.
+  speech.getVoices();
+  if (doc && !watchedDocuments.has(doc)) {
+    watchedDocuments.add(doc);
+    doc.addEventListener('visibilitychange', () => {
+      if (!doc.hidden || !activeSpeakerToken) return;
+      activeSpeakerToken = undefined;
+      activeUtterance = undefined;
+      activeSpeech?.cancel();
+    });
+  }
+  const token = Symbol('speaker');
+  return {
+    speak(text, language, rate) {
+      if (hasActiveModVoice() || doc?.hidden) throw new ModBridgeError('E_UNAVAILABLE');
+      const localVoices = speech.getVoices().filter((item) => item.localService === true);
+      if (!localVoices.length) throw new ModBridgeError('E_UNAVAILABLE');
+      const wanted = language.toLowerCase();
+      const prefix = wanted.split('-')[0]!;
+      const lang = (item: SpeechSynthesisVoice) => item.lang.toLowerCase().replace(/_/g, '-');
+      const voice =
+        localVoices.find((item) => lang(item) === wanted) ??
+        localVoices.find((item) => lang(item) === prefix || lang(item).startsWith(`${prefix}-`)) ??
+        localVoices.find((item) => item.default) ??
+        localVoices[0]!;
+      const utterance = new Utterance(text);
+      utterance.lang = language;
+      utterance.rate = rate;
+      utterance.voice = voice;
+      const release = () => {
+        if (activeUtterance !== utterance) return;
+        activeSpeakerToken = undefined;
+        activeUtterance = undefined;
+      };
+      utterance.onend = release;
+      utterance.onerror = release;
+      // One utterance per window: the newest request replaces any earlier one.
+      if (activeSpeakerToken) speech.cancel();
+      activeSpeakerToken = token;
+      activeUtterance = utterance;
+      activeSpeech = speech;
+      speech.speak(utterance);
+    },
+    cancel() {
+      if (activeSpeakerToken !== token) return;
+      activeSpeakerToken = undefined;
+      activeUtterance = undefined;
+      speech.cancel();
+    },
+  };
+}
 
 /** Only this adapter sees host models. The bridge receives an explicit, bounded projection. */
 export function useModHost(input: Input): ModHostContext | undefined {
@@ -169,6 +243,7 @@ export function useModHost(input: Input): ModHostContext | undefined {
         if (isCurrent()) latest.current.toggleChat?.();
       },
       notify: (title, message) => latest.current.notify(title, message),
+      speak: browserOneShotSpeaker(),
       granted: () => (isCurrent() ? (latest.current.view?.granted ?? []) : []),
       runModel: async (run) => {
         if (!isCurrent() || !latest.current.runModel) throw new ModBridgeError('E_UNAVAILABLE');
@@ -234,6 +309,7 @@ export function useModHost(input: Input): ModHostContext | undefined {
                 return {
                   provider: live.provider,
                   available: live.provider === 'gpt-live' || local,
+                  localAvailable: local,
                   gptLive: {
                     available: live.provider === 'gpt-live',
                     ...(live.provider !== 'gpt-live' && live.reason ? { reason: live.reason } : {}),

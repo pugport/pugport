@@ -6,19 +6,31 @@ import {
   Clock,
   ExternalLink,
   KeyRound,
+  Link2,
   Loader2,
   LogIn,
   MoreHorizontal,
   Plus,
   RefreshCw,
   Trash2,
+  Unlink,
   X,
 } from 'lucide-react';
-import type { AppState, RuntimeSnapshot, RuntimeTarget } from '../shared/types';
+import type { AppState, QuotaWindow, RuntimeSnapshot, RuntimeTarget } from '../shared/types';
 import { systemTrashName } from '../shared/trash';
 import { saveSettings } from './settings-permissions';
 import { confirmDialog } from './confirm-dialog';
-import type { NativeAccountsState, NativeAccountView } from '../shared/accounts';
+import {
+  accountKindOf,
+  accountSourceDetail,
+  accountSourcePill,
+  EXTERNAL_ORCA_CONCURRENT_REFRESH_NOTICE,
+  isExternalClaudeTarget,
+  type ExternalClaudeProfilesDiscovery,
+  type ExternalClaudeRuntimeTarget,
+  type NativeAccountsState,
+  type NativeAccountView,
+} from '../shared/accounts';
 import {
   apiLimitDefaults,
   apiLimitRange,
@@ -35,10 +47,14 @@ import {
   type ApiProviderView,
   type ApiConnection,
 } from '../shared/api-providers';
-import { quotaOverviewWindows } from '../shared/quota-summary';
+import { quotaOverviewWindows, quotaPlan } from '../shared/quota-summary';
 import { ProviderMark, TargetEditor, dateLabel, readableError, runtimeLabels } from './App';
+import { AccountQuotaDiagnostics, quotaFreshnessLabel } from './AccountQuotaDiagnostics';
 import { CardName } from './CardName';
 import { LocalServerNote } from './LocalServers';
+import { ResetCardExpiryBadge, ResetCreditsSummary } from './ResetCreditsSummary';
+import { SubscriptionSummary } from './SubscriptionSummary';
+import { compactResetLabel } from './UsageQuota';
 import { cliReadiness, hasUsableAccount, showDiscoveredCli } from '../shared/runtime-readiness';
 import {
   externalAgentCatalog,
@@ -276,7 +292,15 @@ export function CliConnectionAction({
     pending.current = true;
     setBusy(true);
     try {
-      if (login && !providerSpec(target.provider)?.loginArgs) {
+      if (isExternalClaudeTarget(target)) {
+        if (login) {
+          props.notify({
+            tone: 'info',
+            message: '此外部配置由 Orca 管理，请在 Orca 中完成登录后点“检查”。',
+          });
+        }
+        await props.api(`/api/accounts/external-claude-profiles/${encodeURIComponent(target.id)}/check`, {});
+      } else if (login && !providerSpec(target.provider)?.loginArgs) {
         // Antigravity: the owner signs in inside agy itself; PugPort never handles its login.
         props.notify({
           tone: 'info',
@@ -786,6 +810,719 @@ function CliRow({
         <TargetEditor embedded target={target} snapshot={snapshot} {...props} />
       </details>
     </Row>
+  );
+}
+
+const CLAUDE_MANUAL_REDEEM_URL = 'https://claude.ai/settings/usage';
+
+function claudeQuotaWindow(windows: QuotaWindow[], kind: 'five_hour' | 'seven_day'): QuotaWindow | undefined {
+  const shared = windows.filter((window) => !window.modelFamily && !window.modelPool);
+  if (kind === 'five_hour') return shared.find((window) => window.id === 'five_hour' || window.durationMinutes === 300);
+  // Exclude Apps-only weekly window (`seven_day_oauth_apps`) so it never masquerades as account-wide weekly quota.
+  return (
+    shared.find((window) => window.id === 'seven_day') ??
+    shared.find((window) => window.durationMinutes === 10080 && window.id !== 'seven_day_oauth_apps')
+  );
+}
+
+function claudeBarColor(usedPercent: number): string {
+  if (usedPercent >= 90) return 'var(--danger)';
+  if (usedPercent >= 70) return 'var(--warning)';
+  return 'var(--accent)';
+}
+
+function ClaudeCompactQuotaBar({ label, window, now }: { label: string; window?: QuotaWindow; now: number }) {
+  const used =
+    typeof window?.usedPercent === 'number' &&
+    Number.isFinite(window.usedPercent) &&
+    window.usedPercent >= 0 &&
+    window.usedPercent <= 100
+      ? window.usedPercent
+      : undefined;
+  const remaining = used === undefined ? undefined : Math.max(0, Math.round(100 - used));
+  const reset = window?.resetsAt && !window.resetNotReported ? compactResetLabel(window.resetsAt, now) : undefined;
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 3, minWidth: 0 }}>
+      <div
+        style={{
+          display: 'flex',
+          alignItems: 'baseline',
+          justifyContent: 'space-between',
+          gap: 6,
+          fontSize: 11.5,
+          color: 'var(--muted)',
+        }}
+      >
+        <span>{label}</span>
+        <strong
+          translate="no"
+          style={{
+            fontWeight: 500,
+            color: remaining === undefined ? 'var(--faint)' : claudeBarColor(used!),
+          }}
+        >
+          {remaining === undefined ? '—' : withNames('剩余 {0}%', [String(remaining)])}
+        </strong>
+      </div>
+      <div
+        {...(remaining === undefined
+          ? { 'aria-hidden': true }
+          : {
+              role: 'progressbar',
+              'aria-label': withNames('{0}剩余额度', [translateInterfaceText(label)]),
+              'aria-valuemin': 0,
+              'aria-valuemax': 100,
+              'aria-valuenow': remaining,
+            })}
+        style={{
+          height: 5,
+          borderRadius: 999,
+          background: 'var(--raised)',
+          border: '1px solid var(--border)',
+          overflow: 'hidden',
+        }}
+      >
+        {remaining !== undefined && (
+          <div
+            style={{
+              height: '100%',
+              width: `${remaining}%`,
+              borderRadius: 999,
+              background: claudeBarColor(used!),
+            }}
+          />
+        )}
+      </div>
+      {reset && (
+        <span
+          style={{
+            fontSize: 11,
+            color: 'var(--faint)',
+            whiteSpace: 'nowrap',
+            overflow: 'hidden',
+            textOverflow: 'ellipsis',
+          }}
+        >
+          {reset}
+        </span>
+      )}
+    </div>
+  );
+}
+
+/**
+ * Compact multi-account row for Claude accounts (local native, PugPort-managed, or external Orca).
+ * Renders plan badge, source pill, 5h & weekly quota bars with live freshness timestamp,
+ * gentle <=3d reset-card expiry warning badge with manual redeem link (auto-redemption strictly OFF),
+ * inline rename in the expanded body, and non-destructive unlink for external Orca profiles.
+ */
+export function ClaudeAccountRow({
+  target,
+  snapshot,
+  account,
+  accounts,
+  usage,
+  now: fixedNow,
+  onExternalChanged,
+  ...props
+}: Props & {
+  target: ExternalClaudeRuntimeTarget;
+  snapshot?: RuntimeSnapshot;
+  account?: NativeAccountView;
+  accounts: NativeAccountView[];
+  usage?: { runs: number; totalTokens: number | null };
+  now?: number;
+  onExternalChanged?: () => void;
+}) {
+  const [liveNow, setLiveNow] = useState(() => fixedNow ?? Date.now());
+  useEffect(() => {
+    if (fixedNow !== undefined) return;
+    const timer = setInterval(() => setLiveNow(Date.now()), 60_000);
+    return () => clearInterval(timer);
+  }, [fixedNow]);
+  const now = fixedNow ?? liveNow;
+
+  const kind = accountKindOf(target, account);
+  const isExternal = kind === 'externalProfile';
+  const isManaged = kind === 'managed';
+  const trash = systemTrashName(props.state.app.platform);
+  const [purging, setPurging] = useState(false);
+  const [purgeName, setPurgeName] = useState('');
+  const [checkingExternal, setCheckingExternal] = useState(false);
+
+  const apiBilling = snapshot?.authMode === 'apiKey';
+  const plan = quotaPlan(snapshot) ?? account?.subscription;
+  const left = quotaLeft(snapshot);
+  const windows = snapshot?.quota.status === 'known' ? snapshot.quota.windows : [];
+  const fiveHour = claudeQuotaWindow(windows, 'five_hour');
+  const sevenDay = claudeQuotaWindow(windows, 'seven_day');
+  const quotaObservedAt = snapshot?.quota.status === 'known' ? snapshot.quota.observedAt : null;
+  const freshness = quotaFreshnessLabel(quotaObservedAt, now);
+  const duplicate = account?.duplicateOf && accounts.find((item) => item.runtimeId === account.duplicateOf);
+  const busyAccount = !!(account?.inUse || account?.loginPending);
+
+  const patch = (body: object) =>
+    props
+      .api(`/api/targets/${encodeURIComponent(target.id)}`, body, 'PATCH')
+      .then(props.reload)
+      .catch((error) => props.notify({ tone: 'error', message: readableError(error) }));
+
+  const accountAction = (action: 'login' | 'check') =>
+    props
+      .api(`/api/accounts/${encodeURIComponent(target.id)}/${action}`, {})
+      .then(() =>
+        props.notify({
+          tone: 'info',
+          message: action === 'login' ? '已打开官方登录窗口，登录完成后会自动检查。' : '登录状态已检查。',
+        }),
+      )
+      .then(props.reload)
+      .catch((error) => props.notify({ tone: 'error', message: readableError(error) }));
+
+  const checkExternalAccount = async () => {
+    if (checkingExternal || busyAccount) return;
+    setCheckingExternal(true);
+    try {
+      await props.api(`/api/accounts/external-claude-profiles/${encodeURIComponent(target.id)}/check`, {});
+      props.notify({ tone: 'info', message: '外部配置状态已检查。' });
+      await props.reload();
+    } catch (error) {
+      props.notify({ tone: 'error', message: readableError(error) });
+    } finally {
+      setCheckingExternal(false);
+    }
+  };
+
+  const unlinkExternal = async () => {
+    if (
+      !(await confirmDialog({
+        title: '取消关联 {0}？',
+        names: [shownName(target.label)],
+        summary: '仅移除 PugPort 中的引用；不会删除、修改或退出 Orca 的目录与登录状态。',
+        action: '取消关联',
+        tone: 'danger',
+      }))
+    )
+      return;
+    void props
+      .api(`/api/accounts/external-claude-profiles/${encodeURIComponent(target.id)}`, undefined, 'DELETE')
+      .then(() => {
+        props.notify({
+          tone: 'success',
+          message: '已取消关联 {0}，Orca 目录与登录未受影响。',
+          names: [shownName(target.label)],
+        });
+        onExternalChanged?.();
+      })
+      .then(props.reload)
+      .catch((error) => props.notify({ tone: 'error', message: readableError(error) }));
+  };
+
+  const removeAccount = async () => {
+    if (
+      !(await confirmDialog({
+        title: '移除 {0}？',
+        names: [shownName(target.label)],
+        summary: `登录信息移到${trash}，执行记录和用量保留。`,
+        action: '移除账号',
+        tone: 'danger',
+      }))
+    )
+      return;
+    void props
+      .api<{ loginFolderRecycled: boolean }>(`/api/accounts/${encodeURIComponent(target.id)}`, undefined, 'DELETE')
+      .then((result) =>
+        props.notify({
+          tone: 'success',
+          message: result.loginFolderRecycled
+            ? '已移除 {0}，登录信息在{1}里，需要时可以还原。'
+            : '已移除 {0}。登录文件夹没能移到{1}，仍留在原处。',
+          names: [shownName(target.label), translateInterfaceText(trash)],
+        }),
+      )
+      .then(props.reload)
+      .catch((error) => props.notify({ tone: 'error', message: readableError(error) }));
+  };
+
+  const removable =
+    !isExternal &&
+    target.id === `${target.provider}-native` &&
+    target.environment === 'native' &&
+    !target.accountId &&
+    !target.gateway;
+
+  const removeCard = async () => {
+    if (
+      !(await confirmDialog({
+        title: `从 PugPort 移除 ${target.label}？`,
+        summary: '只移除 PugPort 里的这张卡；本机的命令行工具和它的登录都不动。',
+        action: '移除',
+        tone: 'danger',
+      }))
+    )
+      return;
+    void props
+      .api(`/api/accounts/${encodeURIComponent(target.id)}`, undefined, 'DELETE')
+      .then(() => props.notify({ tone: 'success', message: `已移除 ${target.label}。` }))
+      .then(props.reload)
+      .catch((error) => props.notify({ tone: 'error', message: readableError(error) }));
+  };
+
+  const menu = isExternal
+    ? [{ label: '取消关联', disabled: busyAccount, onSelect: () => void unlinkExternal() }]
+    : isManaged
+      ? [{ label: '移除账号', disabled: busyAccount, onSelect: () => void removeAccount() }]
+      : removable
+        ? [{ label: '移除', disabled: busyAccount, onSelect: () => void removeCard() }]
+        : [];
+
+  const sourcePill = accountSourcePill(kind);
+  const sourceDetail = accountSourceDetail(kind);
+  const authNeeded = snapshot?.status === 'auth-required' || snapshot?.availability?.reason === 'authentication';
+
+  return (
+    <Row
+      menu={menu}
+      mark={<ProviderMark provider="claude" small />}
+      name={
+        <span style={{ display: 'inline-flex', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+          <strong translate="no">{shownName(target.label)}</strong>
+          {!apiBilling && plan?.label && (
+            <span className="plan-badge" title={plan.source} style={{ marginLeft: 0 }}>
+              {plan.label}
+            </span>
+          )}
+          <span
+            title={sourceDetail}
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              padding: '1px 7px',
+              borderRadius: 999,
+              fontSize: 11,
+              fontWeight: 500,
+              color: 'var(--muted)',
+              border: isExternal ? '1px dashed var(--border)' : '1px solid var(--border)',
+              background: 'var(--raised)',
+            }}
+          >
+            {sourcePill}
+          </span>
+        </span>
+      }
+      detail={
+        <>
+          {[
+            snapshot ? runtimeLabels[snapshot.status] : '尚未发现',
+            account?.loginPending ? '登录中' : '',
+            isExternal ? '外部 · 由 Orca 管理' : '',
+            target.sharedConfigNote ?? '',
+            usage?.runs ? `${usage.runs} 次任务` : '',
+            usage?.totalTokens ? `${tokens(usage.totalTokens)} tokens` : '',
+          ]
+            .filter(Boolean)
+            .join(' · ')}
+        </>
+      }
+      metric={
+        apiBilling ? (
+          <span className="exec-tag">API 计费</span>
+        ) : left !== undefined ? (
+          <span className={`quota-chip ${tone(left)}`} translate="no">
+            {withNames('剩余 {0}%', [String(Math.round(left))])}
+          </span>
+        ) : (
+          <span className="exec-tag" style={{ color: 'var(--faint)' }}>
+            暂无读数
+          </span>
+        )
+      }
+      summary={
+        !apiBilling ? (
+          <div style={{ padding: '0 14px 10px 54px', display: 'flex', flexDirection: 'column', gap: 6 }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 12 }}>
+              <ClaudeCompactQuotaBar label="5 小时额度" window={fiveHour} now={now} />
+              <ClaudeCompactQuotaBar label="每周额度" window={sevenDay} now={now} />
+            </div>
+            <div
+              style={{
+                display: 'flex',
+                flexWrap: 'wrap',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 8,
+                fontSize: 11.5,
+                color: 'var(--faint)',
+              }}
+            >
+              <span>{freshness}</span>
+              <ResetCardExpiryBadge
+                credits={snapshot?.quota.resetCredits}
+                now={now}
+                redeemHref={CLAUDE_MANUAL_REDEEM_URL}
+              />
+            </div>
+          </div>
+        ) : undefined
+      }
+      enabled={target.enabled}
+      onEnabled={(enabled) => void patch({ enabled })}
+    >
+      {duplicate && (
+        <p className="inline-warning" translate="no">
+          {withNames('与 {0} 是同一个账号，不算独立额度。', [shownName(duplicate.label)])}
+        </p>
+      )}
+      {isExternal && (
+        <p
+          style={{
+            margin: '10px 0 0',
+            padding: '8px 10px',
+            borderRadius: 6,
+            background: 'var(--raised)',
+            color: 'var(--muted)',
+            fontSize: 12,
+            lineHeight: 1.5,
+          }}
+        >
+          <strong style={{ color: 'var(--text)', marginRight: 6 }}>外部 · 由 Orca 管理</strong>
+          {EXTERNAL_ORCA_CONCURRENT_REFRESH_NOTICE}
+        </p>
+      )}
+      {isExternal && authNeeded && (
+        <p className="inline-warning">此外部配置由 Orca 管理，请在 Orca 中完成登录后点“检查”。</p>
+      )}
+      <div className="exec-actions">
+        <CardName as="strong" label={target.label} onRename={(label) => patch({ label })} />
+        {snapshot?.version && (
+          <span className="exec-version" translate="no">
+            v{snapshot.version.replace(/^v/, '')}
+          </span>
+        )}
+        {isExternal ? (
+          <>
+            <button
+              type="button"
+              className="button secondary tiny"
+              disabled={checkingExternal || busyAccount || props.state.refreshing}
+              onClick={() => void checkExternalAccount()}
+            >
+              {checkingExternal ? <Loader2 size={12} className="spinning" /> : <RefreshCw size={12} />}
+              检查
+            </button>
+            <button
+              type="button"
+              className="button quiet tiny danger-text"
+              disabled={busyAccount}
+              onClick={() => void unlinkExternal()}
+            >
+              <Unlink size={12} />
+              取消关联
+            </button>
+          </>
+        ) : (
+          <CliConnectionAction {...props} target={target} snapshot={snapshot} account={account} />
+        )}
+      </div>
+      <SubscriptionSummary
+        plan={plan}
+        usage={apiBilling}
+        identity={snapshot?.accountFingerprint}
+        sourceLabel={sourceDetail}
+        quotaObservedAt={quotaObservedAt}
+        now={now}
+      />
+      {snapshot && <AccountQuotaDiagnostics account={snapshot} now={now} hideBilling />}
+      {snapshot?.quota.resetCredits && (
+        <ResetCreditsSummary
+          credits={snapshot.quota.resetCredits}
+          now={now}
+          accountLabel={target.label}
+          autoUseResetCards={props.state.settings.autoUseResetCards === true}
+          manualRedeemUrl={CLAUDE_MANUAL_REDEEM_URL}
+        />
+      )}
+      <details className="target-advanced">
+        <summary>高级设置</summary>
+        {isManaged && (
+          <div className="exec-actions">
+            <button
+              type="button"
+              className="button secondary tiny"
+              disabled={busyAccount}
+              onClick={() => void accountAction('login')}
+            >
+              <LogIn size={12} />
+              {account?.status === 'auth-required' ? '登录' : '重新登录'}
+            </button>
+            <button
+              type="button"
+              className="button secondary tiny"
+              disabled={busyAccount}
+              onClick={() => void accountAction('check')}
+            >
+              <RefreshCw size={12} />
+              检查登录
+            </button>
+            <button
+              type="button"
+              className="button quiet tiny danger-text"
+              disabled={busyAccount}
+              onClick={() => void removeAccount()}
+            >
+              <Trash2 size={12} />
+              移除账号
+            </button>
+            <button
+              type="button"
+              className="button quiet tiny danger-text"
+              disabled={busyAccount}
+              title="彻底删掉它在这台电脑上的登录和配置，不能还原"
+              aria-expanded={purging}
+              onClick={() => {
+                setPurging(!purging);
+                setPurgeName('');
+              }}
+            >
+              <Trash2 size={12} />
+              彻底清空
+            </button>
+          </div>
+        )}
+        {isManaged && purging && (
+          <div className="purge-confirm" role="group" aria-label={withNames('彻底清空 {0}', [target.label])} data-names>
+            <p translate="no">
+              {withNames('会删掉 {0} 在这台电脑上的登录文件和配置，无法还原；执行记录和用量保留。输入账号名确认：', [
+                target.label,
+              ])}
+            </p>
+            <div className="purge-confirm-row">
+              <input
+                value={purgeName}
+                placeholder={target.label}
+                aria-label={translateInterfaceText('输入账号名确认')}
+                data-names
+                onChange={(event) => setPurgeName(event.target.value)}
+              />
+              <button type="button" className="button quiet tiny" onClick={() => setPurging(false)}>
+                取消
+              </button>
+              <button
+                type="button"
+                className="button tiny danger"
+                disabled={purgeName.trim() !== target.label}
+                onClick={() => {
+                  setPurging(false);
+                  void props
+                    .api<{ loginFolderDeleted: boolean }>(
+                      `/api/accounts/${encodeURIComponent(target.id)}?purge=1`,
+                      undefined,
+                      'DELETE',
+                    )
+                    .then((result) =>
+                      props.notify({
+                        tone: 'success',
+                        message: result.loginFolderDeleted
+                          ? '已彻底清空 {0}。'
+                          : '已移除 {0}，但它的登录文件夹没能删掉，仍留在原处。',
+                        names: [shownName(target.label)],
+                      }),
+                    )
+                    .then(props.reload)
+                    .catch((error) => props.notify({ tone: 'error', message: readableError(error) }));
+                }}
+              >
+                彻底清空
+              </button>
+            </div>
+          </div>
+        )}
+        {removable && (
+          <div className="exec-actions">
+            <button
+              type="button"
+              className="button quiet tiny danger-text"
+              disabled={busyAccount}
+              onClick={() => void removeCard()}
+            >
+              <Trash2 size={12} />
+              移除
+            </button>
+          </div>
+        )}
+        <TargetEditor embedded target={target} snapshot={snapshot} {...props} />
+      </details>
+    </Row>
+  );
+}
+
+/**
+ * Safe opt-in panel for linking discovered Orca-managed Claude profiles in 1 click.
+ * Discovery lists directory names only and reads zero files inside any profile until clicked.
+ */
+export function ExternalClaudeProfileLinker({
+  api,
+  reload,
+  notify,
+  discovery: providedDiscovery,
+  existingTargets,
+  autoLoad = true,
+  refreshKey = 0,
+  onLinked,
+}: {
+  api: Api;
+  reload: () => Promise<void>;
+  notify: Notify;
+  /** Optional preloaded discovery payload (used by tests or parent views). */
+  discovery?: ExternalClaudeProfilesDiscovery;
+  /** Optional current target list used to filter out already-linked profiles immediately. */
+  existingTargets?: readonly RuntimeTarget[];
+  autoLoad?: boolean;
+  refreshKey?: number;
+  onLinked?: () => void;
+}) {
+  const [loaded, setLoaded] = useState<ExternalClaudeProfilesDiscovery | undefined>(providedDiscovery);
+  const [linkingId, setLinkingId] = useState<string>();
+  const apiRef = useRef(api);
+  apiRef.current = api;
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  useEffect(() => {
+    if (providedDiscovery !== undefined) {
+      setLoaded(providedDiscovery);
+      return;
+    }
+    if (!autoLoad) return;
+    let active = true;
+    void apiRef
+      .current<ExternalClaudeProfilesDiscovery>('/api/accounts/external-claude-profiles', undefined, 'GET')
+      .then((result) => {
+        if (active && result && Array.isArray(result.profiles)) setLoaded(result);
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [autoLoad, providedDiscovery, refreshKey]);
+
+  const discovery = providedDiscovery ?? loaded;
+  const linkedIds = new Set((existingTargets ?? []).filter((t) => isExternalClaudeTarget(t)).map((t) => t.id));
+  const linkable = (discovery?.profiles ?? []).filter(
+    (profile) =>
+      profile.linkable && !profile.linked && !linkedIds.has(`claude-external-${profile.source}-${profile.profileId}`),
+  );
+  if (!linkable.length) return null;
+
+  async function linkProfile(profileId: string, label: string) {
+    if (linkingId) return;
+    setLinkingId(profileId);
+    try {
+      await api('/api/accounts/external-claude-profiles/link', { source: 'orca', profileId, label });
+      if (mounted.current) {
+        notify({
+          tone: 'success',
+          message: '已关联 {0}（仅保存引用，不复制凭据）。',
+          names: [label],
+        });
+      }
+      await reload();
+      if (mounted.current) {
+        setLoaded((current) =>
+          current
+            ? {
+                ...current,
+                profiles: current.profiles.map((item) =>
+                  item.profileId === profileId ? { ...item, linked: true, linkable: false } : item,
+                ),
+              }
+            : current,
+        );
+        onLinked?.();
+      }
+    } catch (error) {
+      if (mounted.current) notify({ tone: 'error', message: readableError(error) });
+    } finally {
+      if (mounted.current) setLinkingId(undefined);
+    }
+  }
+
+  return (
+    <div
+      className="external-claude-linker"
+      style={{
+        marginTop: 8,
+        padding: '10px 14px',
+        borderRadius: 'var(--radius)',
+        border: '1px dashed var(--border)',
+        background: 'var(--panel)',
+        display: 'flex',
+        flexDirection: 'column',
+        gap: 8,
+      }}
+    >
+      <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+        <strong style={{ fontSize: 13, fontWeight: 500 }}>关联现有配置</strong>
+        <span
+          style={{
+            padding: '1px 7px',
+            borderRadius: 999,
+            fontSize: 11,
+            color: 'var(--muted)',
+            background: 'var(--raised)',
+            border: '1px dashed var(--border)',
+          }}
+        >
+          外部 · 由 Orca 管理
+        </span>
+      </div>
+      <p style={{ margin: 0, fontSize: 12, color: 'var(--muted)', lineHeight: 1.45 }}>
+        {discovery?.concurrentRefreshNotice || EXTERNAL_ORCA_CONCURRENT_REFRESH_NOTICE}
+      </p>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+        {linkable.map((profile) => {
+          const busy = linkingId === profile.profileId;
+          return (
+            <div
+              key={profile.profileId}
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 10,
+                padding: '6px 10px',
+                borderRadius: 6,
+                background: 'var(--raised)',
+              }}
+            >
+              <div style={{ minWidth: 0, display: 'flex', flexDirection: 'column', gap: 1 }}>
+                <strong style={{ fontSize: 12.5, fontWeight: 500 }} translate="no">
+                  {profile.suggestedLabel}
+                </strong>
+                <small style={{ fontSize: 11, color: 'var(--faint)' }}>
+                  外部 · Orca · <span translate="no">{profile.profileId.slice(0, 8)}</span>
+                </small>
+              </div>
+              <button
+                type="button"
+                className="button secondary tiny"
+                aria-label={withNames('关联 {0}', [profile.suggestedLabel])}
+                data-names
+                disabled={!!linkingId}
+                onClick={() => void linkProfile(profile.profileId, profile.suggestedLabel)}
+              >
+                {busy ? <Loader2 size={12} className="spinning" /> : <Link2 size={12} />}
+                关联现有配置
+              </button>
+            </div>
+          );
+        })}
+      </div>
+    </div>
   );
 }
 
@@ -1641,7 +2378,6 @@ function ApiRow({
     </Row>
   );
 }
-
 /** Why the workspace was not filled in by itself, in words the user can act on. */
 function workspaceLookupText(lookup: NonNullable<ApiProviderView['workspaceLookup']>) {
   if (lookup.outcome === 'refused')
@@ -1793,12 +2529,14 @@ export function AddDialog({
   accounts,
   onClose,
   onBotAdded,
+  onExternalLinked,
   initialKind = 'cli',
   ...props
 }: Props & {
   accounts?: NativeAccountsState;
   onClose: () => void;
   onBotAdded?: () => void;
+  onExternalLinked?: () => void;
   initialKind?: AddKind;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
@@ -2458,6 +3196,18 @@ export function AddDialog({
                   </select>
                 </label>
                 <p className="quiet-text">登录另一个订阅账号，额度用完时自动接力。原来的本机登录不受影响。</p>
+                {provider === 'claude' && (
+                  <ExternalClaudeProfileLinker
+                    api={props.api}
+                    reload={props.reload}
+                    notify={props.notify}
+                    existingTargets={props.state.targets}
+                    onLinked={() => {
+                      onExternalLinked?.();
+                      onClose();
+                    }}
+                  />
+                )}
               </>
             )}
             {kind !== 'bot' && (
@@ -2526,6 +3276,7 @@ export function ExecutorsPage({
     return () => document.removeEventListener('pointerdown', outside);
   }, [addMenuOpen]);
   const [botRefreshKey, setBotRefreshKey] = useState(0);
+  const [externalProfileRefreshKey, setExternalProfileRefreshKey] = useState(0);
   const [connecting, setConnecting] = useState(false);
   const snapshot = (id: string) => state.runtimes.find((runtime) => runtime.id === id);
   const usage = (id: string) => state.usage?.byRuntime.find((item) => item.runtimeId === id);
@@ -2535,6 +3286,9 @@ export function ExecutorsPage({
       !target.gateway &&
       target.environment !== 'wsl' &&
       showDiscoveredCli(target, snapshot(target.id)),
+  );
+  const hasClaudeTarget = state.targets.some(
+    (target) => target.provider === 'claude' && !target.gateway && target.environment === 'native',
   );
   const paid = (state.apiProviders ?? []).filter((item) => item.tier !== 'free');
   // A one-time credit that has run out and switched its card off folds away; turning it back on brings it back.
@@ -2612,7 +3366,9 @@ export function ExecutorsPage({
         </h2>
         {cli.length ? (
           cli.map((target) =>
-            snapshot(target.id)?.status === 'missing' && !snapshot(target.id)?.installed ? (
+            snapshot(target.id)?.status === 'missing' &&
+            !snapshot(target.id)?.installed &&
+            !isExternalClaudeTarget(target) ? (
               <div className="setting-row" key={target.id}>
                 <span className="setting-label" translate="no">
                   {shownName(target.label)}
@@ -2622,6 +3378,18 @@ export function ExecutorsPage({
                   <CliConnectionAction {...props} reload={reload} target={target} snapshot={snapshot(target.id)} />
                 </div>
               </div>
+            ) : target.provider === 'claude' ? (
+              <ClaudeAccountRow
+                key={target.id}
+                {...props}
+                reload={reload}
+                target={target}
+                snapshot={snapshot(target.id)}
+                account={accounts?.accounts.find((account) => account.runtimeId === target.id)}
+                accounts={accounts?.accounts ?? []}
+                usage={usage(target.id)}
+                onExternalChanged={() => setExternalProfileRefreshKey((value) => value + 1)}
+              />
             ) : (
               <CliRow
                 key={target.id}
@@ -2639,6 +3407,16 @@ export function ExecutorsPage({
           )
         ) : (
           <p className="exec-empty">尚未发现本机客户端。安装后会自动发现，也可以点“刷新”立即检查。</p>
+        )}
+        {hasClaudeTarget && (
+          <ExternalClaudeProfileLinker
+            api={props.api}
+            reload={reload}
+            notify={props.notify}
+            existingTargets={state.targets}
+            refreshKey={externalProfileRefreshKey}
+            onLinked={() => setExternalProfileRefreshKey((value) => value + 1)}
+          />
         )}
         <button type="button" className="button quiet tiny" onClick={() => setConnecting(true)}>
           安装或连接客户端
@@ -2717,6 +3495,7 @@ export function ExecutorsPage({
           reload={reload}
           accounts={accounts}
           onBotAdded={() => setBotRefreshKey((value) => value + 1)}
+          onExternalLinked={() => setExternalProfileRefreshKey((value) => value + 1)}
           onClose={() => setAdding(undefined)}
         />
       )}

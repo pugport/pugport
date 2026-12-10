@@ -24,6 +24,10 @@ for key, value in {
 CHECKPOINT = Path(os.environ.get("LAYA_CHECKPOINT_DIR", Path.home() / "laya-routing-dataset/checkpoints/pugport-laya-v4"))
 OUTPUT = Path.home() / ".cache/pp-laya/onnx/pugport-laya-v4"
 MODEL_SHA256 = "4445f9401b321a94ebc3614d231847dc08beaa0c9ccc3fded8dc39f90e8bb4b9"
+KNOWN_MODELS = {
+    "pugport-laya-v4": MODEL_SHA256,
+    "pugport-laya-v6": "a8d2094d9ea54f1a124c65f741826782d2eb97570a0c69d71c84476e709204d0",
+}
 INPUTS = ["input_ids", "attention_mask", "marker_pos", "marker_mask", "qtype"]
 OUTPUTS = ["logits", "act_logits"]
 UPSTREAM = "https://github.com/NandhaKishorM/laya/blob/main/scripts/export_onnx.py"
@@ -66,6 +70,8 @@ def copy_metadata(source, destination):
     destination.mkdir(parents=True, exist_ok=True)
     for name in ("rl_agent_config.json", "questions.json"):
         shutil.copy2(source / name, destination / name)
+    if (source / "questions_v6.json").is_file():
+        shutil.copy2(source / "questions_v6.json", destination / "questions_v6.json")
     for name in ("tokenizer", "encoder"):
         shutil.copytree(source / name, destination / name)
 
@@ -154,6 +160,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--checkpoint", type=Path, default=CHECKPOINT)
     parser.add_argument("--output", type=Path, default=OUTPUT)
+    parser.add_argument("--model-version", choices=sorted(KNOWN_MODELS), default="pugport-laya-v4")
+    parser.add_argument("--expected-sha256", default=None)
     parser.add_argument("--verify-existing", action="store_true",
                         help="Recheck existing graphs and write manifests without exporting or quantizing again")
     parser.add_argument("--self-test", action="store_true")
@@ -162,9 +170,10 @@ def main():
         self_test()
         return
     checkpoint, output = args.checkpoint.resolve(strict=True), args.output.resolve()
+    expected_sha256 = args.expected_sha256 or KNOWN_MODELS[args.model_version]
     check_destination(checkpoint, output, args.verify_existing)
-    if sha256(checkpoint / "model.safetensors") != MODEL_SHA256:
-        raise ValueError("Checkpoint SHA256 does not match production v4")
+    if sha256(checkpoint / "model.safetensors") != expected_sha256:
+        raise ValueError(f"Checkpoint SHA256 does not match expected {args.model_version}")
     original_files = inventory(checkpoint)
     reference = output / "reference"
     # Laya can fix tokenizer metadata during load; it must only touch this private copy.
@@ -172,8 +181,8 @@ def main():
         output.mkdir(parents=True)
         copy_metadata(checkpoint, reference)
         shutil.copy2(checkpoint / "model.safetensors", reference / "model.safetensors")
-    elif sha256(reference / "model.safetensors") != MODEL_SHA256:
-        raise ValueError("Existing reference checkpoint SHA256 differs from v4")
+    elif sha256(reference / "model.safetensors") != expected_sha256:
+        raise ValueError(f"Existing reference checkpoint SHA256 differs from {args.model_version}")
 
     import psutil
     import torch
@@ -188,7 +197,7 @@ def main():
         raise RuntimeError("System CPU is already at least 65%; retry when idle")
     started = time.perf_counter()
     agent = laya.load(str(reference), device="cpu", compile=False,
-                      expected_sha256={"model.safetensors": MODEL_SHA256})
+                      expected_sha256={"model.safetensors": expected_sha256})
     model = agent.model.float().eval()
     if agent.cfg.get("option_layout", "sequential") != "sequential":
         raise ValueError("ONNXAgent requires sequential option layout")
@@ -229,7 +238,8 @@ def main():
         operators = dict(sorted(Counter(f"{n.domain or 'ai.onnx'}::{n.op_type}" for n in graph.graph.node).items()))
         manifest = {
             "created_utc": datetime.now(timezone.utc).isoformat(),
-            "source_model_sha256": MODEL_SHA256, "versions": versions,
+            "model_version": args.model_version,
+            "source_model_sha256": expected_sha256, "versions": versions,
             "export_contract_source": UPSTREAM, "variant": variant,
             "quantization": {"operator": "MatMul", "weight_type": "QInt8", "per_channel": False} if variant == "int8" else None,
             "providers_verified": ["CPUExecutionProvider"], "intra_op_threads": 2,

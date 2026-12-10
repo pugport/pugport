@@ -500,6 +500,7 @@ test('dropping the final item removes the automatic record without clearing atte
 test('synthetic 500 MiB audit workload: ineligible checks read zero archives and cache dialog stats for 60 seconds', async (t) => {
   const f = fixture(t);
   const projects = [f.project, ...Array.from({ length: 9 }, (_, n) => f.addProject('pressure-' + n))];
+  f.controller.snapshots[0]!.quota.windows[0]!.usedPercent = 100;
   for (const project of projects)
     for (const workflow of f.store.workflows(project.id)) {
       workflow.input.content = 'small synthetic task';
@@ -628,7 +629,8 @@ test('an automatic check yields between projects and never runs twice at once', 
 test('a project with many unread tasks is read a little at a time, and work arriving in between ends the check', async (t) => {
   const f = fixture(t);
   const projects = [f.project, ...Array.from({ length: 4 }, (_, n) => f.addProject('large-' + n))];
-  // Too little new text to qualify, so the check looks at every project and starts no run.
+  // Exhausted quota prevents launching a run so the check scans every project incrementally.
+  f.controller.snapshots[0]!.quota.windows[0]!.usedPercent = 100;
   for (const project of projects)
     for (const workflow of f.store.workflows(project.id))
       f.store.save('workflow', workflow.id, project.id, { ...workflow, input: { content: 'small synthetic task' } });
@@ -679,7 +681,8 @@ test('the numbers survive a restart in a file that holds no task text', async (t
   const dataDir = mkdtempSync(join(tmpdir(), 'pugport-distillation-scan-'));
   t.after(() => rmSync(dataDir, removeTreeOptions));
   (f.controller as unknown as { dataDir: string }).dataDir = dataDir;
-  // Too little new text to qualify: the check only gathers numbers and starts no run.
+  // Exhausted quota prevents launching a run: the check only gathers numbers and starts no run.
+  f.controller.snapshots[0]!.quota.windows[0]!.usedPercent = 100;
   for (const workflow of f.store.workflows(f.project.id))
     f.store.save('workflow', workflow.id, f.project.id, { ...workflow, input: { content: 'small synthetic task' } });
   const read = t.mock.method(f.controller.store, 'storedRun');
