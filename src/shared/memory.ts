@@ -290,7 +290,7 @@ export function parseCuratedMemoryMarkdown(raw: string, target: MemoryTarget, up
     const agent = extractBetweenFrom(raw, AGENT_BLOCK_START, AGENT_BLOCK_END, 0);
     if (agent) {
       const outside = [raw.slice(0, agent.startIndex), raw.slice(agent.endIndex)];
-      if (hasUnexpectedOutsideContent(outside, ['# Memory'])) {
+      if (RESERVED_MARKER_RE.test(agent.body) || hasUnexpectedOutsideContent(outside, ['# Memory'])) {
         return {
           target,
           ownerBlock: '',
@@ -358,6 +358,7 @@ export function parseCuratedMemoryMarkdown(raw: string, target: MemoryTarget, up
     !owner ||
     !agent ||
     RESERVED_MARKER_RE.test(owner.body) ||
+    RESERVED_MARKER_RE.test(agent.body) ||
     hasUnexpectedOutsideContent(
       [raw.slice(0, owner.startIndex), raw.slice(owner.endIndex, agent.startIndex), raw.slice(agent.endIndex)],
       [heading, '## 我写的', '## 自动记住的偏好与笔记'],

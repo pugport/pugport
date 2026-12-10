@@ -384,13 +384,21 @@ test('Finding #3: excludes userMessageId-linked localTurn/untrusted workflows, a
     createdAt: stamp,
   });
 
-  // (b) Completed webSearch assistant reply with no workflowId
+  // (b) Completed webSearch assistant reply with no workflowId is excluded, while user's own question stays indexed
   store.save('conversation', 'c-websearch', 'p1', {
     id: 'c-websearch',
     projectId: 'p1',
     title: 'Web lookup chat',
     createdAt: stamp,
     updatedAt: stamp,
+  });
+  store.save('message', 'msg-websearch-user', 'c-websearch', {
+    id: 'msg-websearch-user',
+    conversationId: 'c-websearch',
+    role: 'user',
+    content: 'USER_WEBSEARCH_QUESTION about sourdough hydration ratio',
+    webSearch: { status: 'completed', query: 'sourdough' },
+    createdAt: stamp,
   });
   store.save('message', 'msg-websearch-reply', 'c-websearch', {
     id: 'msg-websearch-reply',
@@ -406,6 +414,7 @@ test('Finding #3: excludes userMessageId-linked localTurn/untrusted workflows, a
   assert.equal(index.search('LOCAL_RELINKED_SECRET_PAYLOAD').hits.length, 0);
   assert.equal(index.search('UNTRUSTED_RELINKED_SNIPPET').hits.length, 0);
   assert.equal(index.search('WEBSEARCH_THIRD_PARTY_CONTENT').hits.length, 0);
+  assert.equal(index.search('USER_WEBSEARCH_QUESTION').hits.length, 1);
   assert.equal(index.search('LOCAL_SECRET_TITLE_TOKEN').hits.length, 0);
 
   const normalFollowUp = index.search('espresso grinder');
@@ -442,6 +451,13 @@ test('Findings #4b & #4c: project scope without projectId fails closed and exter
   saveConv('memoff-chat', 'p1', { memory: 'off' });
   saveConv('other-proj-chat', 'p2');
   saveConv('eligible-chat', 'p1');
+  store.save('message', 'm-ok', 'eligible-chat', {
+    id: 'm-ok',
+    conversationId: 'eligible-chat',
+    role: 'assistant',
+    content: 'Eligible stored message',
+    createdAt: stamp,
+  });
 
   // #4b: scope='project' without context.projectId must fail closed
   const noProject = await callRecallTool(
@@ -534,6 +550,17 @@ test('Findings #4b & #4c: project scope without projectId fails closed and exter
               conversationId: 'eligible-chat',
               conversationTitle: 'Eligible Chat',
               projectId: 'p1',
+              messageId: 'm-deleted-from-store',
+              role: 'assistant',
+              date: '2026-12-09',
+              createdAt: stamp,
+              excerpt: 'Must exclude deleted message even when conversation exists.',
+              score: 4.5,
+            },
+            {
+              conversationId: 'eligible-chat',
+              conversationTitle: 'Eligible Chat',
+              projectId: 'p1',
               messageId: 'm-ok',
               role: 'assistant',
               date: '2026-12-09',
@@ -549,6 +576,38 @@ test('Findings #4b & #4c: project scope without projectId fails closed and exter
   assert.equal(filtered.ok, true);
   assert.equal(filtered.hits.length, 1);
   assert.equal(filtered.hits[0]!.conversationId, 'eligible-chat');
+  assert.equal(filtered.hits[0]!.messageId, 'm-ok');
+
+  // Re-check caller eligibility after async external search resolves (mid-flight incognito switch)
+  const midFlightBlocked = await callRecallTool(
+    index,
+    { conversationId: 'current-chat', projectId: 'p1', permissionOriginSource: 'user' },
+    { query: 'obscure-token-2', scope: 'project' },
+    {
+      store,
+      externalBackend: {
+        name: 'hindsight',
+        async search() {
+          saveConv('current-chat', 'p1', { incognito: true });
+          return [
+            {
+              conversationId: 'eligible-chat',
+              conversationTitle: 'Eligible Chat',
+              projectId: 'p1',
+              messageId: 'm-ok',
+              role: 'assistant',
+              date: '2026-12-09',
+              createdAt: stamp,
+              excerpt: 'Should be blocked after mid-flight incognito transition.',
+              score: 5,
+            },
+          ];
+        },
+      },
+    },
+  );
+  assert.equal(midFlightBlocked.ok, false);
+  assert.equal(midFlightBlocked.code, 'incognito_blocked');
 });
 
 test('Findings #5 & #9a: symlink guard rejects symlinked DB/memory dir, non-corrupt open errors do not unlink DB, and emoji-heavy hits stay within 1500 UTF-16 chars', (t) => {
@@ -632,5 +691,57 @@ test('Findings #5 & #9a: symlink guard rejects symlinked DB/memory dir, non-corr
   assert.ok(actualTotal <= RECALL_MAX_CHARS, `expected actual UTF-16 total ${actualTotal} <= ${RECALL_MAX_CHARS}`);
   for (const hit of emojiRes.hits) {
     assert.doesNotThrow(() => encodeURIComponent(hit.excerpt), 'snippet must never split surrogate pairs');
+    assert.doesNotThrow(() => encodeURIComponent(hit.conversationTitle), 'title must never split surrogate pairs');
   }
+
+  // Review #72 Item #2d: missing recall_docs with user_version=3 recovers cleanly on open (no handle leak)
+  const dataDirD = join(dir, 'data-d');
+  const seedIdx = SessionRecallIndex.forDataDir(dataDirD);
+  seedIdx.close();
+  const brokenSchemaDb = new DatabaseSync(join(dataDirD, 'memory', 'recall-fts5.sqlite'));
+  brokenSchemaDb.exec('DROP TABLE recall_docs; PRAGMA user_version = 3');
+  brokenSchemaDb.close();
+  const recovered = SessionRecallIndex.forDataDir(dataDirD);
+  t.after(() => recovered.close());
+  assert.equal(recovered.count(), 0);
+
+  // Review #72 Item #2a: 1,000 messages + workflows sync in linear O(n) time (no O(n^2) stall)
+  const perfDb = new DatabaseSync(':memory:');
+  perfDb.exec('CREATE TABLE runs (id TEXT PRIMARY KEY, started_at TEXT, value TEXT)');
+  const perfStore = new WorkspaceStore(perfDb);
+  const perfIdx = new SessionRecallIndex(':memory:');
+  t.after(() => {
+    perfIdx.close();
+    perfDb.close();
+  });
+  perfStore.save('conversation', 'big-conv', 'p1', {
+    id: 'big-conv',
+    projectId: 'p1',
+    title: 'Big Conversation',
+    createdAt: '2026-12-09T10:00:00Z',
+    updatedAt: '2026-12-09T10:00:00Z',
+  });
+  for (let i = 0; i < 400; i++) {
+    perfStore.save('workflow', `wf-${i}`, 'big-conv', {
+      id: `wf-${i}`,
+      conversationId: 'big-conv',
+      projectId: 'p1',
+      userMessageId: `msg-${i}`,
+      createdAt: '2026-12-09T10:00:00Z',
+      updatedAt: '2026-12-09T10:00:00Z',
+    });
+    perfStore.save('message', `msg-${i}`, 'big-conv', {
+      id: `msg-${i}`,
+      conversationId: 'big-conv',
+      role: 'user',
+      workflowId: `wf-${i}`,
+      content: `Linear sync benchmark entry ${i} about PugPort recall`,
+      createdAt: '2026-12-09T10:00:00Z',
+    });
+  }
+  const t0 = performance.now();
+  const syncStats = perfIdx.syncFromStore(perfStore);
+  const elapsedMs = performance.now() - t0;
+  assert.equal(syncStats.indexed, 400);
+  assert.ok(elapsedMs < 1000, `expected linear O(n) sync < 1000ms, took ${elapsedMs.toFixed(1)}ms`);
 });

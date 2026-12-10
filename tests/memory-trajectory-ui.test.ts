@@ -458,32 +458,81 @@ test('Findings #6a/d & #9b/d: Story i18n translates without translate=no, raw to
   assert.equal(exported.length, 1);
   assert.equal(exported[0]!.includeRawToolPayloads, false);
   assert.doesNotMatch(exported[0]!.fileName, /alice|sk-live1234567890abcdef/);
+
+  // #5c: When live story drops the previously selected step, a valid option retains tabIndex=0
+  const trimmedStory = { ...storyB, steps: [] };
+  tree = h.render('StoryTrajectoryView', {
+    story: trimmedStory,
+    conversationTitle: 'Trimmed',
+  });
+  const inputOption = findNode(tree, (n) => n.props.role === 'option' && n.props['data-kind'] === 'input')!;
+  assert.equal(inputOption.props.tabIndex, 0);
+  assert.equal(inputOption.props['aria-selected'], true);
   h.unmount();
 
-  // #9c: TrajectoryPanel raises protocolLimit past 100 when anchoring to a protocol row > 100
+  // #5a: Literal tool output (e.g. "保存") stays translate="no" while routeDecision.reasons is translatable
+  const rawOutcomeStory = deriveStoryTrajectory({
+    run: {
+      ...withCp.run,
+      events: [
+        {
+          seq: 1,
+          at: stamp,
+          type: 'tool',
+          data: {
+            tool: 'read_file',
+            toolCallId: 'c1',
+            status: 'completed',
+            arguments: { path: 'a.txt' },
+            result: '保存',
+          },
+        },
+      ],
+    },
+    workflow: withCp.workflow,
+  });
+  const rawOutcomeHtml = renderToStaticMarkup(createElement(StoryTrajectoryView, { story: rawOutcomeStory }));
+  assert.match(rawOutcomeHtml, /<p translate="no">保存<\/p>/);
+  const routingOnlyStory = { ...rawOutcomeStory, steps: [] };
+  const routingHtml = renderToStaticMarkup(createElement(StoryTrajectoryView, { story: routingOnlyStory }));
+  assert.match(routingHtml, /<li>Auto route<\/li>/);
+
+  // #5b & #9c: TrajectoryPanel raises protocolLimit past 100 on real protocol rows AND resolves live-arriving anchors
   const protocolEvents = Array.from({ length: 115 }, (_, idx) => ({
     seq: idx + 1,
     at: new Date(Date.parse(stamp) + idx * 100).toISOString(),
     type: 'status' as const,
-    data: { message: `Protocol tick ${idx + 1}`, native: true, kind: 'protocol', phase: 'stream' },
+    text: `Protocol tick ${idx + 1}`,
+    data: { source: 'native', kind: 'protocol-observation', executor: 'codex' },
   }));
   const protoRun: RunRecord = { ...withCp.run, id: 'run-proto-115', events: protocolEvents };
   const trajBundle = await uiBundle('src/ui/Trajectory.tsx');
   const th = uiHarness(trajBundle);
-  const { deriveTrajectory } = await import('../src/shared/trajectory.ts');
-  const protoRows = deriveTrajectory(protoRun).rows;
+  const { deriveTrajectory, isProtocolTrajectoryRow } = await import('../src/shared/trajectory.ts');
+  const protoRows = deriveTrajectory(protoRun).rows.filter(isProtocolTrajectoryRow);
+  assert.ok(protoRows.length > 100, `expected > 100 real protocol rows, got ${protoRows.length}`);
   const deepTarget = protoRows.at(-1)!;
+  assert.equal(isProtocolTrajectoryRow(deepTarget), true);
+
+  // First render before deepTarget exists (live arrival race) -> anchorMissing, NOT permanently dropped
+  const partialRun: RunRecord = { ...protoRun, events: protocolEvents.slice(0, 5) };
+  th.render('TrajectoryPanel', {
+    run: partialRun,
+    focusRowRequest: { key: deepTarget.key, nonce: 7 },
+  });
+  await nextTurn();
+  // Next render delivers all 115 protocol events with same nonce=7 -> resolves, raises protocolLimit, and highlights!
   th.render('TrajectoryPanel', {
     run: protoRun,
-    focusRowRequest: { key: deepTarget.key, nonce: 1 },
+    focusRowRequest: { key: deepTarget.key, nonce: 7 },
   });
   await nextTurn();
   const trajTree = th.render('TrajectoryPanel', {
     run: protoRun,
-    focusRowRequest: { key: deepTarget.key, nonce: 1 },
+    focusRowRequest: { key: deepTarget.key, nonce: 7 },
   });
   const highlighted = findNode(trajTree, (n) => n.props['data-trajectory-row-key'] === deepTarget.key);
-  assert.ok(highlighted, 'deep protocol row past 100 must be rendered after raising protocolLimit');
+  assert.ok(highlighted, 'deep protocol row past 100 must render & resolve after live arrival');
   assert.match(String(highlighted!.props.className), /trajectory-row-highlighted/);
   th.unmount();
 });

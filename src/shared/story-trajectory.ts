@@ -48,6 +48,8 @@ export type StoryStep = {
   actionSummary: string;
   /** Human-readable Output / Outcome block for step inspector. */
   outputSummary: string;
+  /** True when outputSummary carries literal tool/model/error text rather than a translatable UI label. */
+  outputIsRaw?: boolean;
   /** Strictly structural/generic status summary safe for default (non-raw) exports; never carries raw tool payloads. */
   exportOutputSummary?: string;
   status: StoryStepStatus;
@@ -143,10 +145,32 @@ function baseName(path: string): string {
   return `${parts[parts.length - 2]}/${parts[parts.length - 1]}`;
 }
 
+function isWindowsLikePath(value: string): boolean {
+  return /^[A-Za-z]:[\\/]/.test(value) || value.startsWith('\\\\');
+}
+
+function truncateUtf16Safe(text: string, maxUtf16: number): string {
+  if (maxUtf16 <= 0) return '';
+  if (text.length <= maxUtf16) return text;
+  let end = maxUtf16;
+  if (end > 0) {
+    const prev = text.charCodeAt(end - 1);
+    if (prev >= 0xd800 && prev <= 0xdbff) end--;
+  }
+  return text.slice(0, end);
+}
+
 function normalizeDisplayPath(rawPath: string, projectPath?: string): string {
-  const clean = rawPath.replace(/\\/g, '/').trim();
-  if (!clean) return '';
-  const root = projectPath?.replace(/\\/g, '/').replace(/\/+$/, '');
+  const trimmed = rawPath.trim();
+  if (!trimmed) return '';
+  const winMode = isWindowsLikePath(trimmed) || (projectPath ? isWindowsLikePath(projectPath) : false);
+  let clean = winMode ? trimmed.replace(/\\/g, '/') : trimmed;
+  while (clean.startsWith('./')) {
+    clean = clean.slice(2);
+  }
+  const root = projectPath
+    ? (winMode ? projectPath.replace(/\\/g, '/') : projectPath).trim().replace(/\/+$/, '')
+    : undefined;
   if (root && clean.startsWith(`${root}/`)) {
     return clean.slice(root.length + 1);
   }
@@ -154,16 +178,24 @@ function normalizeDisplayPath(rawPath: string, projectPath?: string): string {
 }
 
 function canonicalRawPathKey(rawPath: string, projectPath?: string): string {
-  const clean = rawPath.replace(/\\/g, '/').trim().replace(/\/+$/, '');
+  const trimmed = rawPath.trim();
+  if (!trimmed) return '';
+  const winMode = isWindowsLikePath(trimmed) || (projectPath ? isWindowsLikePath(projectPath) : false);
+  let clean = (winMode ? trimmed.replace(/\\/g, '/') : trimmed).replace(/\/+$/, '');
+  while (clean.startsWith('./')) {
+    clean = clean.slice(2);
+  }
   if (!clean) return '';
-  const root = projectPath?.replace(/\\/g, '/').replace(/\/+$/, '');
+  const root = projectPath
+    ? (winMode ? projectPath.replace(/\\/g, '/') : projectPath).trim().replace(/\/+$/, '')
+    : undefined;
   if (root && !clean.startsWith('/') && !/^[A-Za-z]:\//.test(clean) && !clean.startsWith('~')) {
     return `${root}/${clean}`;
   }
   return clean;
 }
 
-/** Replace macOS, Linux and Windows home directory prefixes (including JSON-escaped backslashes) with `~` without OS branching. */
+/** Replace macOS, Linux and Windows home directory prefixes (including spaces and JSON-escaped backslashes) with `~` without OS branching. */
 export function redactHomePaths(text: string, extraHomeDirs: readonly string[] = []): string {
   let out = text;
   for (const dir of extraHomeDirs) {
@@ -177,26 +209,30 @@ export function redactHomePaths(text: string, extraHomeDirs: readonly string[] =
   return out
     .replace(/(?:\/Users|\/home)\/[^/\s"'`<>|,;)\]]+(?=[\\/]|$|[\s"'`<>|,;)\]])/g, '~')
     .replace(
-      /[A-Za-z]:(?:\\\\|[\\/])Users(?:\\\\|[\\/])[^\\/\s"'`<>|,;)\]]+(?=(?:\\\\|[\\/])|$|[\s"'`<>|,;)\]])/gi,
+      /[A-Za-z]:(?:\\\\|[\\/])Users(?:\\\\|[\\/])(?:[^\\/"'`<>|,;)\]\r\n]+(?=(?:\\\\|[\\/]))|[^\\/\s"'`<>|,;)\]\r\n]+(?=$|[\s"'`<>|,;)\]\r\n]))/gi,
       '~',
     );
 }
 
 /**
  * Redact home paths, secrets, tokens, keys, and private headers for safe local file export.
+ * Always performs full redaction BEFORE applying `options.limit` so truncation never hides an `@` or token suffix.
  */
 export function redactExportText(raw: string, options: { homeDirs?: readonly string[]; limit?: number } = {}): string {
   if (!raw) return '';
-  const safe = safeToolEventText(raw, options.limit ?? Math.max(raw.length + 1024, 16_000));
+  const safe = safeToolEventText(raw, Math.max(raw.length + 1024, 16_000));
   const noSecrets = safe
     .replace(/\bAKIA[A-Z0-9]{16}\b/g, '[redacted]')
     .replace(/\bAIza[0-9A-Za-z_-]{20,}\b/g, '[redacted]')
-    .replace(/\b(https?:\/\/)[^\s/@:]+:[^\s/@]+@([^\s/]+)/gi, '$1[redacted]@$2')
+    .replace(/\b(https?:\/\/)[^\s/@]+@([^\s/]+)/gi, '$1[redacted]@$2')
     .replace(
       /(["']?(?:x-api-key|authorization|cookie|set-cookie|client_secret|private_key)["']?\s*[:=]\s*)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s,;]+)/gi,
       '$1[redacted]',
     );
-  return redactHomePaths(noSecrets, options.homeDirs);
+  const redacted = redactHomePaths(noSecrets, options.homeDirs);
+  return options.limit !== undefined && redacted.length > options.limit
+    ? truncateUtf16Safe(redacted, options.limit)
+    : redacted;
 }
 
 function classifyToolKind(toolName: string, args: Record<string, unknown>): StoryStepKind {
@@ -299,16 +335,23 @@ function parseRowToolDetails(row: TrajectoryRow): {
     const result = side.result ?? side.output;
     const command = asString(side.command) || asString(args.command) || asString(args.cmd) || undefined;
     // Only trust checkpoint/journal/operation identifiers emitted by PugPort's own host tool layer, never raw native CLI output.
+    // Note: recycle_files emits non-undoable receipt UUIDs in structuredContent.operationIds — only organize_files operationIds are undoable journals.
     const pugportResult = asObject(pugportSide.result ?? pugportSide.output);
     const pugportStructured = asObject(pugportResult.structuredContent ?? pugportSide.structuredContent);
     const isTrustedHostRow = row.source === 'pugport' || row.source === 'linked';
-    const operationIds = isTrustedHostRow
-      ? [
-          ...nonEmptyStringList(pugportStructured.operationIds),
-          ...nonEmptyStringList(pugportResult.operationIds),
-          ...nonEmptyStringList(pugportSide.operationIds),
-        ]
-      : [];
+    const lowerTool = row.label.toLowerCase().replace(/^pugport__/, '');
+    const organizeHasUndoableMoves =
+      lowerTool === 'organize_files' &&
+      pugportStructured.succeeded !== 0 &&
+      (!Array.isArray(pugportStructured.moves) || pugportStructured.moves.length > 0);
+    const operationIds =
+      isTrustedHostRow && organizeHasUndoableMoves
+        ? [
+            ...nonEmptyStringList(pugportStructured.operationIds),
+            ...nonEmptyStringList(pugportResult.operationIds),
+            ...nonEmptyStringList(pugportSide.operationIds),
+          ]
+        : [];
     const explicitCheckpoint = isTrustedHostRow
       ? asString(pugportSide.checkpointId) ||
         asString(pugportResult.checkpointId) ||
@@ -326,7 +369,17 @@ function parseRowToolDetails(row: TrajectoryRow): {
   }
 }
 
-function extractPaths(args: Record<string, unknown>): string[] {
+function extractMovePaths(moves: unknown, out: string[]): void {
+  if (!Array.isArray(moves)) return;
+  for (const item of moves) {
+    const rec = asObject(item);
+    const dest =
+      asString(rec.to) || asString(rec.destination) || asString(rec.from) || asString(rec.source) || asString(rec.path);
+    if (dest.trim()) out.push(dest.trim());
+  }
+}
+
+function extractPaths(args: Record<string, unknown>, result?: unknown): string[] {
   const paths: string[] = [];
   for (const key of ['path', 'file_path', 'filePath', 'target_file', 'file', 'folder', 'cwd']) {
     const val = args[key];
@@ -340,6 +393,10 @@ function extractPaths(args: Record<string, unknown>): string[] {
       }
     }
   }
+  extractMovePaths(args.moves, paths);
+  const resObj = asObject(result);
+  extractMovePaths(asObject(resObj.structuredContent).moves, paths);
+  extractMovePaths(resObj.moves, paths);
   return [...new Set(paths)];
 }
 
@@ -396,7 +453,7 @@ function lookupCheckpoint(
 function mapStepStatus(status: TrajectoryRow['status']): StoryStepStatus {
   if (status === 'failed') return 'failed';
   if (status === 'running') return 'running';
-  if (status === 'pending') return 'pending';
+  if (status === 'pending' || status === 'info') return 'pending';
   return 'completed';
 }
 
@@ -506,32 +563,50 @@ export function formatStorySummaryStrip(
   return parts.join(' · ');
 }
 
+function statusScopedOutput(status: TrajectoryRow['status'], completedText: string, failedText: string): string {
+  if (status === 'failed') return failedText;
+  if (status === 'running') return '步骤执行中';
+  if (status === 'pending') return '步骤等待中';
+  if (status !== 'completed') return '步骤状态未确认';
+  return completedText;
+}
+
 function buildStepDescriptions(
   kind: StoryStepKind,
   toolName: string,
   args: Record<string, unknown>,
+  result: unknown,
   command: string | undefined,
   row: TrajectoryRow,
   projectPath: string,
-): { title: string; inputSummary: string; actionSummary: string; outputSummary: string; exportOutputSummary: string } {
-  const paths = extractPaths(args).map((p) => normalizeDisplayPath(p, projectPath));
+): {
+  title: string;
+  inputSummary: string;
+  actionSummary: string;
+  outputSummary: string;
+  outputIsRaw: boolean;
+  exportOutputSummary: string;
+} {
+  const paths = extractPaths(args, result).map((p) => normalizeDisplayPath(p, projectPath));
   const query = asString(args.query) || asString(args.pattern) || asString(args.q);
   const url = asString(args.url);
   const targetName = paths[0] ? baseName(paths[0]) : '';
   const outcome = shortSnippet(row.outcome, 200);
+  const outputIsRaw = outcome.length > 0;
 
   if (kind === 'read') {
     if (toolName.toLowerCase().includes('recall')) {
-      const genericOutput = row.status === 'failed' ? '检索失败' : '已返回相关历史片段';
+      const genericOutput = statusScopedOutput(row.status, '已返回相关历史片段', '检索失败');
       return {
         title: query ? `检索历史记忆「${shortSnippet(query, 36)}」` : '检索过往对话记忆',
         inputSummary: query ? `检索关键词：${shortSnippet(query, 120)}` : '按需检索过往非隐身对话',
         actionSummary: '使用本地 FTS5 索引查找相关历史片段（最多 5 条）',
         outputSummary: outcome || genericOutput,
+        outputIsRaw,
         exportOutputSummary: genericOutput,
       };
     }
-    const genericOutput = row.status === 'failed' ? '读取失败' : '读取完成';
+    const genericOutput = statusScopedOutput(row.status, '读取完成', '读取失败');
     return {
       title: targetName ? `读取 ${targetName}` : `查看资料（${toolName}）`,
       inputSummary: paths.length
@@ -539,11 +614,12 @@ function buildStepDescriptions(
         : shortSnippet(row.argumentPreview, 160) || '读取工作区信息',
       actionSummary: `调用 ${toolName} 读取内容`,
       outputSummary: outcome || genericOutput,
+      outputIsRaw,
       exportOutputSummary: genericOutput,
     };
   }
   if (kind === 'search') {
-    const genericOutput = row.status === 'failed' ? '搜索失败' : '已获取参考结果';
+    const genericOutput = statusScopedOutput(row.status, '已获取参考结果', '搜索失败');
     const label = query
       ? `搜索「${shortSnippet(query, 36)}」`
       : url
@@ -558,6 +634,7 @@ function buildStepDescriptions(
           : shortSnippet(row.argumentPreview, 160) || '执行检索',
       actionSummary: `调用 ${toolName} 搜集参考来源`,
       outputSummary: outcome || genericOutput,
+      outputIsRaw,
       exportOutputSummary: genericOutput,
     };
   }
@@ -565,17 +642,22 @@ function buildStepDescriptions(
     if (toolName.toLowerCase() === 'memory') {
       const action = asString(args.action) || 'update';
       const content = shortSnippet(asString(args.content), 80);
-      const genericOutput = row.status === 'failed' ? '记忆写入被安全守卫或容量上限拦截' : '记忆已更新，可一键撤销';
+      const genericOutput = statusScopedOutput(
+        row.status,
+        '记忆已更新，可一键撤销',
+        '记忆写入被安全守卫或容量上限拦截',
+      );
       return {
         title: action === 'remove' ? '移除一条精选记忆' : content ? `更新记忆：${content}` : '更新精选记忆',
         inputSummary: content || `条目编号：${asString(args.entry_id) || '未指定'}`,
         actionSummary: `执行记忆工具（${action}）并记录可回滚日志`,
         outputSummary: outcome || genericOutput,
+        outputIsRaw,
         exportOutputSummary: genericOutput,
       };
     }
     const isDelete = toolName.toLowerCase().includes('recycle') || toolName.toLowerCase().includes('delete');
-    const genericOutput = row.status === 'failed' ? '修改未成功' : '已写入变更';
+    const genericOutput = statusScopedOutput(row.status, '已写入变更', '修改未成功');
     return {
       title: targetName ? `${isDelete ? '移至废纸篓' : '修改'} ${targetName}` : `修改文件（${toolName}）`,
       inputSummary: paths.length
@@ -583,35 +665,38 @@ function buildStepDescriptions(
         : shortSnippet(row.argumentPreview, 160) || '更新工作区文件',
       actionSummary: `调用 ${toolName} 应用变更`,
       outputSummary: outcome || genericOutput,
+      outputIsRaw,
       exportOutputSummary: genericOutput,
     };
   }
   if (kind === 'ask') {
     const question = shortSnippet(asString(args.question) || asString(args.prompt) || row.text, 120);
-    const genericOutput = row.status === 'failed' ? '确认未通过或已取消' : '已收到确认';
+    const genericOutput = statusScopedOutput(row.status, '已收到确认', '确认未通过或已取消');
     return {
       title: '向你确认问题',
       inputSummary: question || '等待你的确认或补充信息',
       actionSummary: `通过 ${toolName} 暂停并询问用户`,
       outputSummary: outcome || genericOutput,
+      outputIsRaw,
       exportOutputSummary: genericOutput,
     };
   }
   if (kind === 'delegate') {
     const target = asString(args.agent) || asString(args.role) || asString(args.name) || '子任务成员';
     const taskBrief = shortSnippet(asString(args.task) || asString(args.prompt) || asString(args.message), 140);
-    const genericOutput = row.status === 'failed' ? '子任务委派失败' : '已提交协作任务';
+    const genericOutput = statusScopedOutput(row.status, '已提交协作任务', '子任务委派失败');
     return {
       title: `委派给 ${shortSnippet(target, 32)}`,
       inputSummary: taskBrief || shortSnippet(row.argumentPreview, 160) || '分配独立子任务',
       actionSummary: `调用 ${toolName} 协调协作任务`,
       outputSummary: outcome || genericOutput,
+      outputIsRaw,
       exportOutputSummary: genericOutput,
     };
   }
   // 'run'
   const cmdText = command ? shortSnippet(command, 56) : '';
-  const genericOutput = row.status === 'failed' ? '执行返回错误' : '执行完成';
+  const genericOutput = statusScopedOutput(row.status, '执行完成', '执行返回错误');
   return {
     title: cmdText ? `运行 ${cmdText}` : `执行 ${toolName}`,
     inputSummary: command
@@ -619,6 +704,7 @@ function buildStepDescriptions(
       : shortSnippet(row.argumentPreview, 160) || `调用 ${toolName}`,
     actionSummary: `运行 ${toolName} 检查或执行操作`,
     outputSummary: outcome || genericOutput,
+    outputIsRaw,
     exportOutputSummary: genericOutput,
   };
 }
@@ -654,7 +740,7 @@ export function deriveStoryTrajectory(input: DeriveStoryInput): StoryTrajectory 
     if (row.lane === 'tools') {
       const { args, result, command, checkpointId: explicitCheckpoint, operationIds } = parseRowToolDetails(row);
       const kind = classifyToolKind(row.label, args);
-      const rawPaths = extractPaths(args);
+      const rawPaths = extractPaths(args, result);
       const stepSources: StorySource[] = [];
       const stepFilePaths: string[] = [];
 
@@ -702,8 +788,8 @@ export function deriveStoryTrajectory(input: DeriveStoryInput): StoryTrajectory 
         }
       }
 
-      let stepCheckpoint: string | undefined = row.status === 'failed' ? undefined : explicitCheckpoint;
-      if (kind === 'edit' && row.status !== 'failed') {
+      let stepCheckpoint: string | undefined = row.status === 'completed' ? explicitCheckpoint : undefined;
+      if (kind === 'edit' && row.status === 'completed') {
         const lower = row.label.toLowerCase();
         const action: StoryFileChange['action'] =
           lower.includes('recycle') || lower.includes('delete')
@@ -746,7 +832,7 @@ export function deriveStoryTrajectory(input: DeriveStoryInput): StoryTrajectory 
         }
       }
 
-      const desc = buildStepDescriptions(kind, row.label, args, command, row, effectiveRun.projectPath);
+      const desc = buildStepDescriptions(kind, row.label, args, result, command, row, effectiveRun.projectPath);
       steps.push({
         id: `step-${steps.length + 1}`,
         index: steps.length + 1,
@@ -755,6 +841,7 @@ export function deriveStoryTrajectory(input: DeriveStoryInput): StoryTrajectory 
         inputSummary: desc.inputSummary,
         actionSummary: desc.actionSummary,
         outputSummary: desc.outputSummary,
+        outputIsRaw: desc.outputIsRaw,
         exportOutputSummary: desc.exportOutputSummary,
         status: mapStepStatus(row.status),
         startedAt: row.startedAt,
@@ -847,6 +934,7 @@ export function deriveStoryTrajectory(input: DeriveStoryInput): StoryTrajectory 
         answerStatus === 'failed'
           ? shortSnippet(effectiveRun.error || finalAnswer || '执行失败', 200)
           : shortSnippet(finalAnswer, 200) || '回复已生成',
+      outputIsRaw: Boolean(answerStatus === 'failed' ? effectiveRun.error || finalAnswer : finalAnswer),
       exportOutputSummary: answerStatus === 'failed' ? '任务未完成' : '回复已生成',
       status: answerStatus,
       startedAt: lastReply?.startedAt ?? effectiveRun.endedAt,
@@ -1057,9 +1145,17 @@ export function exportStoryShareGPT(story: StoryTrajectory, options: StoryExport
     }
   }
 
+  const answerStep = story.steps.find((s) => s.kind === 'answer');
+  const gptValue = story.finalAnswer
+    ? story.finalAnswer
+    : answerStep
+      ? includeRaw
+        ? answerStep.outputSummary
+        : defaultExportOutputSummary(answerStep)
+      : '';
   conversations.push({
     from: 'gpt',
-    value: redact(story.finalAnswer || story.steps.find((s) => s.kind === 'answer')?.outputSummary || ''),
+    value: redact(gptValue),
   });
 
   return {

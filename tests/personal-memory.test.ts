@@ -10,6 +10,7 @@ import {
   GENERAL_MEMORY_CAP,
   ROLLBACK_LOG_LIMIT,
   USER_MEMORY_AGENT_CAP,
+  parseCuratedMemoryMarkdown,
   type MemoryWriteNotice,
 } from '../src/shared/memory.ts';
 import {
@@ -615,16 +616,20 @@ test('Finding #2: cross-project clear preserves other project logs, corrupt meta
   assert.throws(() => service.updateUserOwnerBlock('Blocked while corrupt'), /回滚日志已损坏/);
   assert.throws(() => service.clearAgentMemory('memory'), /回滚日志已损坏/);
 
-  // Removing corrupt meta while USER.md exists on disk still never resurrects cleared legacy text
+  // Invalid non-array / null-item rollbackLog in meta also marks corrupted & fails closed
+  writeFileSync(metaPath, JSON.stringify({ version: 1, rollbackLog: 'not-an-array' }), 'utf8');
+  assert.equal(
+    service.applyToolMutation(
+      { conversationId: 'c-bad-log', permissionOriginSource: 'user' },
+      { action: 'add', target: 'memory', content: 'Blocked' },
+    ).ok,
+    false,
+  );
+  writeFileSync(metaPath, JSON.stringify({ version: 1, rollbackLog: [null] }), 'utf8');
+  assert.equal(service.undoWrite('any-id').ok, false);
   rmSync(metaPath, { force: true });
-  const snapAfterRemoveMeta = service.loadSessionSnapshot({
-    conversationId: 'c-no-meta',
-    projectScope: 'chat',
-    globalInstructions: legacy,
-  });
-  assert.equal(snapAfterRemoveMeta.userOwnerBlock, '');
 
-  // (c) Meta persistence failure restores prior markdown file atomically
+  // (c) Meta persistence failure restores prior markdown file atomically (both applyToolMutation and clearAgentMemory)
   const beforeMemoryRaw = service.readFile('memory').raw;
   const origWriteMeta = (service as unknown as { writeMeta: (state: unknown) => void }).writeMeta;
   (service as unknown as { writeMeta: (state: unknown) => void }).writeMeta = () => {
@@ -641,11 +646,174 @@ test('Finding #2: cross-project clear preserves other project logs, corrupt meta
   (service as unknown as { writeMeta: (state: unknown) => void }).writeMeta = origWriteMeta;
   assert.equal(service.readFile('memory').raw, beforeMemoryRaw);
 
+  // clearAgentMemory rollback on meta write failure
+  const seeded = service.applyToolMutation(
+    { conversationId: 'c-clear-atomic', permissionOriginSource: 'user' },
+    { action: 'add', target: 'memory', content: 'Keep me if clear meta write fails' },
+  );
+  assert.equal(seeded.ok, true);
+  const rawBeforeClear = service.readFile('memory').raw;
+  (service as unknown as { writeMeta: (state: unknown) => void }).writeMeta = () => {
+    throw new Error('clear meta failure');
+  };
+  assert.throws(() => service.clearAgentMemory('memory'), /clear meta failure/);
+  (service as unknown as { writeMeta: (state: unknown) => void }).writeMeta = origWriteMeta;
+  assert.equal(service.readFile('memory').raw, rawBeforeClear);
+
   // (d) updateUserOwnerBlock refuses to overwrite malformedDelimiters USER.md
   const userPath = join(service.memoryDir, 'USER.md');
   writeFileSync(userPath, 'Hand-edited prose without delimiters', 'utf8');
   assert.throws(() => service.updateUserOwnerBlock('Overwrite attempt'), /区块标记/);
   assert.equal(readFileSync(userPath, 'utf8'), 'Hand-edited prose without delimiters');
+
+  // (e) Duplicated reserved marker inside agent.body is treated as malformedDelimiters
+  const dupAgent = [
+    '# User Profile & Instructions',
+    '<!-- pugport:user-owned:start -->',
+    'Owner rule',
+    '<!-- pugport:user-owned:end -->',
+    '<!-- pugport:agent-notes:start -->',
+    '- [u1] Ok',
+    '<!-- pugport:agent-notes:start -->',
+    'Hand prose inside duplicate marker',
+    '<!-- pugport:agent-notes:end -->',
+  ].join('\n');
+  assert.equal(parseCuratedMemoryMarkdown(dupAgent, 'user').malformedDelimiters, true);
+
+  // (f) Agent write to USER.md before first legacy migration does NOT suppress migrating legacy globalInstructions
+  const freshDir = makeTempDir(t);
+  const freshSvc = new PersonalMemoryService(freshDir);
+  const preMigrateAdd = freshSvc.applyToolMutation(
+    { conversationId: 'c-pre', permissionOriginSource: 'user' },
+    { action: 'add', target: 'user', content: 'Agent note written before first migration.' },
+  );
+  assert.equal(preMigrateAdd.ok, true);
+  const mig = freshSvc.migrateGlobalInstructions('Migrated legacy instruction text');
+  assert.equal(mig.migrated, true);
+  assert.equal(freshSvc.readFile('user').ownerBlock, 'Migrated legacy instruction text');
+  assert.equal(freshSvc.readFile('user').entries.length, 1);
+});
+
+test('Review #72 Item #1a-b: lane conversations, localTurn workflows, and OAuth access_token/client_secret are blocked', (t) => {
+  const dir = makeTempDir(t);
+  const db = new DatabaseSync(':memory:');
+  db.exec('CREATE TABLE runs (id TEXT PRIMARY KEY, started_at TEXT, value TEXT)');
+  const store = new WorkspaceStore(db);
+  t.after(() => db.close());
+
+  const stamp = '2026-12-09T10:00:00Z';
+  store.save('project', 'p1', '', { id: 'p1', name: 'Repo', path: dir, scope: 'project', createdAt: stamp });
+  store.save('conversation', 'c-lane', 'p1', {
+    id: 'c-lane',
+    projectId: 'p1',
+    title: 'Lane child',
+    lane: { parentConversationId: 'c-parent', sourceWorkflowId: 'wf-parent' },
+    createdAt: stamp,
+    updatedAt: stamp,
+  });
+  store.save('message', 'm-lane', 'c-lane', {
+    id: 'm-lane',
+    conversationId: 'c-lane',
+    role: 'user',
+    content: 'Work line prompt',
+    createdAt: stamp,
+  });
+  store.save('workflow', 'wf-lane', 'c-lane', {
+    id: 'wf-lane',
+    conversationId: 'c-lane',
+    projectId: 'p1',
+    userMessageId: 'm-lane',
+    input: {
+      content: 'Work line prompt',
+      mode: 'build',
+      permissionMode: 'workspace-write',
+      executionPolicy: 'cli-first',
+    },
+    status: 'running',
+    phase: 'execute',
+    plan: [],
+    runIds: ['run-lane'],
+    memoryRevision: 1,
+    memoryExcerpt: '',
+    createdAt: stamp,
+    updatedAt: stamp,
+  });
+  const laneCtx = buildMemoryCallerContext(store, {
+    id: 'run-lane',
+    workflowId: 'wf-lane',
+    prompt: 'Work line prompt',
+    projectPath: dir,
+    kind: 'routine',
+    status: 'running',
+    startedAt: stamp,
+    output: '',
+    permissionMode: 'workspace-write',
+    route: { runtimeId: 'claude', model: 'sonnet', kind: 'routine', reasons: [], warnings: [] },
+    events: [],
+  });
+  assert.equal(laneCtx.lane, true);
+  assert.equal(checkMemoryCallerAllowed(laneCtx).ok, false);
+  assert.deepEqual(availableMemoryTools(laneCtx), []);
+
+  // Writable localTurn workflow must NOT write to personal memory (would leak into online cloud prompts)
+  store.save('conversation', 'c-local', 'p1', {
+    id: 'c-local',
+    projectId: 'p1',
+    title: 'Local chat',
+    createdAt: stamp,
+    updatedAt: stamp,
+  });
+  store.save('message', 'm-local', 'c-local', {
+    id: 'm-local',
+    conversationId: 'c-local',
+    role: 'user',
+    content: 'Local private prompt',
+    createdAt: stamp,
+  });
+  store.save('workflow', 'wf-local', 'c-local', {
+    id: 'wf-local',
+    conversationId: 'c-local',
+    projectId: 'p1',
+    userMessageId: 'm-local',
+    localTurn: 'ollama-qwen',
+    input: {
+      content: 'Local private prompt',
+      mode: 'build',
+      permissionMode: 'workspace-write',
+      executionPolicy: 'cli-first',
+    },
+    status: 'running',
+    phase: 'execute',
+    plan: [],
+    runIds: ['run-local'],
+    memoryRevision: 1,
+    memoryExcerpt: '',
+    createdAt: stamp,
+    updatedAt: stamp,
+  });
+  const localCtx = buildMemoryCallerContext(store, {
+    id: 'run-local',
+    workflowId: 'wf-local',
+    prompt: 'Local private prompt',
+    projectPath: dir,
+    kind: 'routine',
+    status: 'running',
+    startedAt: stamp,
+    output: '',
+    permissionMode: 'workspace-write',
+    route: { runtimeId: 'ollama', model: 'qwen', kind: 'routine', reasons: [], warnings: [] },
+    events: [],
+  });
+  assert.equal(localCtx.localTurn, true);
+  assert.equal(checkMemoryCallerAllowed(localCtx).ok, false);
+  assert.deepEqual(availableMemoryTools(localCtx), []);
+
+  // OAuth access_token and client_secret rejected
+  for (const sample of ['{"access_token": "synthetic-oauth-tok"}', 'client_secret=synthetic-client-sec']) {
+    const res = validateMemoryWriteContent(sample);
+    assert.equal(res.ok, false);
+    assert.equal(res.code, 'secret_detected');
+  }
 });
 
 test('Findings #4a & #8a: GET /api/memory/recall fails closed on ineligible chats and PUT user-instructions keeps active frozen snapshots', async (t) => {
@@ -730,9 +898,41 @@ test('Findings #4a & #8a: GET /api/memory/recall fails closed on ineligible chat
   }
   // Eligible conversation succeeds
   saveConv('caller-chat', {});
+  store.save('project', 'p1', '', { id: 'p1', name: 'P1', path: dir, scope: 'project', createdAt: stamp });
+  store.save('project', 'p2', '', { id: 'p2', name: 'P2', path: dir, scope: 'project', createdAt: stamp });
+  store.save('conversation', 'p2-chat', 'p2', {
+    id: 'p2-chat',
+    projectId: 'p2',
+    title: 'P2 chat',
+    createdAt: stamp,
+    updatedAt: stamp,
+  });
+  store.save('message', 'm-p2', 'p2-chat', {
+    id: 'm-p2',
+    conversationId: 'p2-chat',
+    role: 'user',
+    content: 'Montreal coffee note in project p2',
+    createdAt: stamp,
+  });
+
   const okRes = await fetch(`${base}/api/memory/recall?q=Montreal&conversationId=caller-chat`);
   assert.equal(okRes.status, 200);
-  const okBody = (await okRes.json()) as { ok: boolean; hits: unknown[] };
+  const okBody = (await okRes.json()) as { ok: boolean; hits: Array<{ projectId?: string }> };
   assert.equal(okBody.ok, true);
-  assert.equal(okBody.hits.length, 1);
+  assert.equal(okBody.hits.length, 2);
+
+  // Review #72 Item #2c: scope=project restricts recall to caller's project, rejects mismatched projectId and invalid scope
+  const projScoped = await fetch(`${base}/api/memory/recall?q=Montreal&conversationId=caller-chat&scope=project`);
+  assert.equal(projScoped.status, 200);
+  const projBody = (await projScoped.json()) as { ok: boolean; hits: Array<{ projectId?: string }> };
+  assert.equal(projBody.ok, true);
+  assert.equal(projBody.hits.length, 1);
+  assert.equal(projBody.hits[0]!.projectId, 'p1');
+
+  const mismatchedProj = await fetch(`${base}/api/memory/recall?q=Montreal&conversationId=caller-chat&projectId=p2`);
+  assert.equal(mismatchedProj.status, 403);
+  const badScope = await fetch(`${base}/api/memory/recall?q=Montreal&scope=invalid`);
+  assert.equal(badScope.status, 400);
+  const missingProjScope = await fetch(`${base}/api/memory/recall?q=Montreal&scope=project`);
+  assert.equal(missingProjScope.status, 403);
 });

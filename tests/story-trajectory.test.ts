@@ -361,7 +361,7 @@ test('Findings #6 & #7: default exports omit raw tool outcomes, URL creds & JSON
           result: { error: 'permission denied' },
         },
       },
-      // PugPort host file operation with structuredContent.operationIds
+      // PugPort recycle_files emits non-undoable receipt UUID -> must NOT be treated as undoable checkpointId
       {
         seq: 6,
         at: at(8),
@@ -377,7 +377,56 @@ test('Findings #6 & #7: default exports omit raw tool outcomes, URL creds & JSON
           },
         },
       },
+      // PugPort organize_files with actual moves + operationIds IS undoable
+      {
+        seq: 7,
+        at: at(9),
+        type: 'tool',
+        data: {
+          source: 'pugport',
+          tool: 'organize_files',
+          toolCallId: 'call-org',
+          status: 'completed',
+          arguments: { moves: [{ from: '/work/repo/inbox/a.pdf', to: '/work/repo/docs/a.pdf' }] },
+          result: {
+            structuredContent: {
+              status: 'completed',
+              succeeded: 1,
+              operationIds: ['op-org-77'],
+              moves: [{ from: '/work/repo/inbox/a.pdf', to: '/work/repo/docs/a.pdf' }],
+            },
+          },
+        },
+      },
+      // Running edit must NOT appear in fileChanges yet and must report running status in default export
+      {
+        seq: 8,
+        at: at(10),
+        type: 'tool',
+        data: {
+          source: 'pugport',
+          tool: 'edit_file',
+          toolCallId: 'call-running-edit',
+          status: 'started',
+          arguments: { path: './in-progress.ts' },
+        },
+      },
+      // Relative ./merged.ts should merge cleanly with host-measured merged.ts
+      {
+        seq: 9,
+        at: at(11),
+        type: 'tool',
+        data: {
+          source: 'pugport',
+          tool: 'edit_file',
+          toolCallId: 'call-rel-edit',
+          status: 'completed',
+          arguments: { path: './merged.ts' },
+          result: { status: 'ok', checkpointId: 'cp-merged' },
+        },
+      },
     ],
+    measuredFileChanges: { source: 'pugport-scope-snapshot', paths: ['merged.ts'] },
   };
 
   const story = deriveStoryTrajectory({ run });
@@ -408,14 +457,83 @@ test('Findings #6 & #7: default exports omit raw tool outcomes, URL creds & JSON
   assert.equal(aliceChange.checkpointId, 'cp-alice-only');
   assert.equal(bobChange.checkpointId, undefined);
 
-  // #7(b): Failed edit is excluded from fileChanges
+  // #7(b) & #4b: Failed AND uncompleted edits are excluded from fileChanges and report accurate non-completed status
   assert.equal(
-    story.fileChanges.some((c) => c.path.includes('failed-edit.ts')),
+    story.fileChanges.some((c) => c.path.includes('failed-edit.ts') || c.path.includes('in-progress.ts')),
     false,
   );
+  const uncompletedStep = story.steps.find((s) => s.title.includes('in-progress.ts'));
+  assert.ok(uncompletedStep);
+  assert.equal(uncompletedStep.exportOutputSummary, '步骤状态未确认');
 
-  // #7(c): Host structuredContent.operationIds recognized as checkpointId
+  // Actively running run with a started edit also excludes it from fileChanges and reports 步骤执行中
+  const activeRun: RunRecord = {
+    ...run,
+    id: 'run-live-edit',
+    status: 'running',
+    endedAt: undefined,
+    output: '',
+    measuredFileChanges: undefined,
+    events: [
+      {
+        seq: 1,
+        at: at(1),
+        type: 'tool',
+        data: {
+          source: 'pugport',
+          tool: 'edit_file',
+          toolCallId: 'call-live-1',
+          status: 'started',
+          arguments: { path: './live-edit.ts' },
+        },
+      },
+    ],
+  };
+  const liveStory = deriveStoryTrajectory({ run: activeRun });
+  assert.equal(liveStory.fileChanges.length, 0);
+  assert.equal(liveStory.steps[0]!.exportOutputSummary, '步骤执行中');
+
+  // #4a: recycle_files receipt UUID is NOT undoable; organize_files operationId IS undoable
   const recycleChange = story.fileChanges.find((c) => c.path === '/work/repo/old-draft.md');
   assert.ok(recycleChange);
-  assert.equal(recycleChange.checkpointId, 'op-recycle-99');
+  assert.equal(recycleChange.checkpointId, undefined);
+  const orgChange = story.fileChanges.find((c) => c.path === '/work/repo/docs/a.pdf');
+  assert.ok(orgChange);
+  assert.equal(orgChange.checkpointId, 'op-org-77');
+
+  // #4c: ./merged.ts merges cleanly with host-measured merged.ts into one verified entry
+  const mergedMatches = story.fileChanges.filter((c) => c.displayPath === 'merged.ts');
+  assert.equal(mergedMatches.length, 1);
+  assert.equal(mergedMatches[0]!.verified, true);
+  assert.equal(mergedMatches[0]!.checkpointId, 'cp-merged');
+
+  // #3a: Redaction runs BEFORE truncation so long URL credentials & token-only auth never leak
+  const longSecretUrl = `https://alice:${'s'.repeat(180)}@docs.example.com/guide`;
+  const truncatedUrl = redactExportText(longSecretUrl, { limit: 120 });
+  assert.doesNotMatch(truncatedUrl, /alice|sssss/);
+  assert.match(truncatedUrl, /^https:\/\/\[redacted\]@docs\.example\.com\/guide/);
+  assert.equal(redactExportText('https://ghp_tokenonly@example.com/repo'), 'https://[redacted]@example.com/repo');
+  assert.equal(redactExportText('https://:passonly@example.com/repo'), 'https://[redacted]@example.com/repo');
+
+  // #3b: Windows usernames with spaces (plain + JSON-escaped) are fully redacted
+  const winSpace = redactExportText(
+    'C:\\Users\\Jane Doe\\docs\\a.txt {"p":"C:\\\\Users\\\\Jane Doe\\\\docs\\\\b.txt"}',
+  );
+  assert.doesNotMatch(winSpace, /Jane|Doe/);
+  assert.match(winSpace, /~\\docs\\a\.txt/);
+  assert.match(winSpace, /~\\\\docs\\\\b\.txt/);
+
+  // #3c: Failed run with raw run.error and empty finalAnswer omits raw run.error in default ShareGPT export
+  const failedRun: RunRecord = {
+    ...run,
+    id: 'run-failed-err',
+    status: 'failed',
+    output: '',
+    error: 'RAW_INTERNAL_STACK_SECRET_DIAGNOSTIC',
+    events: [],
+  };
+  const failedStory = deriveStoryTrajectory({ run: failedRun });
+  const failedSgpt = exportStoryShareGPT(failedStory, { exportedAt: '2026-12-09T10:15:00Z' });
+  assert.doesNotMatch(JSON.stringify(failedSgpt), /RAW_INTERNAL_STACK_SECRET_DIAGNOSTIC/);
+  assert.equal(failedSgpt.conversations.at(-1)!.value, '任务未完成');
 });

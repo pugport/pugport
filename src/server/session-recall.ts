@@ -187,13 +187,21 @@ function sliceCodePointsWithinUtf16(
   return { text: codePoints.slice(startCp, endCp).join(''), endCp };
 }
 
+function safeBoundedTitle(rawTitle: string, maxUtf16 = 80): string {
+  const safe = safeToolEventText(rawTitle, Math.max(rawTitle.length + 128, 2048))
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (safe.length <= maxUtf16) return safe;
+  return sliceCodePointsWithinUtf16([...safe], 0, maxUtf16).text.trim();
+}
+
 function isSqliteCorruptionError(error: unknown): boolean {
   if (!error || typeof error !== 'object') return false;
   const err = error as { errcode?: number; errstr?: string; code?: string; message?: string };
   // SQLite SQLITE_CORRUPT (11) and SQLITE_NOTADB (26)
   if (err.errcode === 11 || err.errcode === 26) return true;
   const combined = `${err.errstr ?? ''} ${err.code ?? ''} ${err.message ?? ''}`;
-  return /SQLITE_CORRUPT|SQLITE_NOTADB|database disk image is malformed|file is not a database|malformed database schema/i.test(
+  return /SQLITE_CORRUPT|SQLITE_NOTADB|database disk image is malformed|file is not a database|malformed database schema|no such table:\s*recall_/i.test(
     combined,
   );
 }
@@ -336,7 +344,6 @@ export class SessionRecallIndex {
     this.isMemory = dbPath === ':memory:';
     this.dbPath = this.isMemory ? ':memory:' : assertSafeSqlitePath(dbPath);
     this.db = this.openAndInit();
-    this.prepareStatements();
   }
 
   static forDataDir(dataDir: string): SessionRecallIndex {
@@ -349,6 +356,7 @@ export class SessionRecallIndex {
     try {
       db = new DatabaseSync(this.dbPath);
       this.initializeSchema(db);
+      this.prepareStatements(db);
       return db;
     } catch (error) {
       if (db?.isOpen) {
@@ -368,6 +376,7 @@ export class SessionRecallIndex {
       const rebuilt = new DatabaseSync(this.dbPath);
       try {
         this.initializeSchema(rebuilt);
+        this.prepareStatements(rebuilt);
         return rebuilt;
       } catch (rebuildError) {
         if (rebuilt.isOpen) {
@@ -426,26 +435,26 @@ export class SessionRecallIndex {
     }
   }
 
-  private prepareStatements(): void {
-    this.stmtFindDoc = this.db.prepare(
+  private prepareStatements(db: DatabaseSync): void {
+    this.stmtFindDoc = db.prepare(
       'SELECT id, text, conversation_title, project_id FROM recall_docs WHERE message_id = ?',
     );
-    this.stmtCheckFresh = this.db.prepare(
+    this.stmtCheckFresh = db.prepare(
       'SELECT updated_at, conversation_title, project_id FROM recall_docs WHERE message_id = ?',
     );
-    this.stmtUpdateDoc = this.db.prepare(
+    this.stmtUpdateDoc = db.prepare(
       `UPDATE recall_docs
        SET conversation_id = ?, conversation_title = ?, project_id = ?, role = ?, created_at = ?, updated_at = ?, text = ?
        WHERE id = ?`,
     );
-    this.stmtInsertDoc = this.db.prepare(
+    this.stmtInsertDoc = db.prepare(
       `INSERT INTO recall_docs(message_id, conversation_id, conversation_title, project_id, role, created_at, updated_at, text)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
     );
-    this.stmtDeleteFts = this.db.prepare('DELETE FROM recall_fts WHERE rowid = ?');
-    this.stmtInsertFts = this.db.prepare('INSERT INTO recall_fts(rowid, tokens) VALUES (?, ?)');
-    this.stmtDeleteDoc = this.db.prepare('DELETE FROM recall_docs WHERE id = ?');
-    this.stmtAllMessageIds = this.db.prepare('SELECT message_id FROM recall_docs');
+    this.stmtDeleteFts = db.prepare('DELETE FROM recall_fts WHERE rowid = ?');
+    this.stmtInsertFts = db.prepare('INSERT INTO recall_fts(rowid, tokens) VALUES (?, ?)');
+    this.stmtDeleteDoc = db.prepare('DELETE FROM recall_docs WHERE id = ?');
+    this.stmtAllMessageIds = db.prepare('SELECT message_id FROM recall_docs');
   }
 
   close(): void {
@@ -577,16 +586,49 @@ export class SessionRecallIndex {
       return { indexed: 0, removed: 0, skipped: true };
     }
 
+    // Single linear O(W) scan over workflows avoids O(M * W) correlated subqueries during store sync.
+    const wfRows = store.db
+      .prepare(
+        `SELECT
+           id,
+           owner AS conversationId,
+           json_extract(value, '$.userMessageId') AS userMessageId,
+           json_extract(value, '$.localTurn') IS NOT NULL AS isLocalTurn,
+           COALESCE(json_extract(value, '$.input.untrustedContent'), 0) <> 0 AS isUntrusted
+         FROM workspace_records
+         WHERE kind = 'workflow'`,
+      )
+      .all() as Array<{
+      id: string;
+      conversationId: string;
+      userMessageId: string | null;
+      isLocalTurn: number;
+      isUntrusted: number;
+    }>;
+
+    const blockedWorkflowKeys = new Set<string>();
+    const blockedUserMessageKeys = new Set<string>();
+    const localTurnConversationIds = new Set<string>();
+    for (const wf of wfRows) {
+      if (wf.isLocalTurn) localTurnConversationIds.add(wf.conversationId);
+      if (wf.isLocalTurn || wf.isUntrusted) {
+        blockedWorkflowKeys.add(`${wf.conversationId}\0${wf.id}`);
+        if (wf.userMessageId) {
+          blockedUserMessageKeys.add(`${wf.conversationId}\0${wf.userMessageId}`);
+        }
+      }
+    }
+
     type EligibleRow = {
       messageId: string;
       conversationId: string;
       conversationTitle: string;
       projectId: string;
       role: string;
+      workflowId: string | null;
       createdAt: string;
       updatedAt: string;
       content: string;
-      hasLocalTurn: number;
     };
 
     const rows = store.db
@@ -597,22 +639,20 @@ export class SessionRecallIndex {
            COALESCE(json_extract(conversation.value, '$.title'), '新对话') AS conversationTitle,
            conversation.owner AS projectId,
            json_extract(message.value, '$.role') AS role,
+           json_extract(message.value, '$.workflowId') AS workflowId,
            COALESCE(json_extract(message.value, '$.createdAt'), message.updated_at) AS createdAt,
            message.updated_at AS updatedAt,
-           COALESCE(json_extract(message.value, '$.content'), '') AS content,
-           EXISTS (
-             SELECT 1 FROM workspace_records lwf
-             WHERE lwf.kind = 'workflow'
-               AND lwf.owner = conversation.id
-               AND json_extract(lwf.value, '$.localTurn') IS NOT NULL
-           ) AS hasLocalTurn
+           COALESCE(json_extract(message.value, '$.content'), '') AS content
          FROM workspace_records message
          JOIN workspace_records conversation
            ON conversation.kind = 'conversation' AND conversation.id = message.owner
          WHERE message.kind = 'message'
            AND json_extract(message.value, '$.role') IN ('user', 'assistant')
            AND json_extract(message.value, '$.replacedBy') IS NULL
-           AND json_extract(message.value, '$.webSearch') IS NULL
+           AND NOT (
+             json_extract(message.value, '$.role') = 'assistant'
+             AND json_extract(message.value, '$.webSearch') IS NOT NULL
+           )
            AND COALESCE(json_extract(message.value, '$.systemNotice'), 0) = 0
            AND COALESCE(json_extract(message.value, '$.untrustedContent'), 0) = 0
            AND COALESCE(json_extract(conversation.value, '$.incognito'), 0) = 0
@@ -623,19 +663,6 @@ export class SessionRecallIndex {
            AND NOT EXISTS (
              SELECT 1 FROM workspace_records ext
              WHERE ext.kind = 'external-conversation' AND ext.id = conversation.id
-           )
-           AND NOT EXISTS (
-             SELECT 1 FROM workspace_records wf
-             WHERE wf.kind = 'workflow'
-               AND wf.owner = conversation.id
-               AND (
-                 wf.id = json_extract(message.value, '$.workflowId')
-                 OR json_extract(wf.value, '$.userMessageId') = message.id
-               )
-               AND (
-                 json_extract(wf.value, '$.localTurn') IS NOT NULL
-                 OR COALESCE(json_extract(wf.value, '$.input.untrustedContent'), 0) <> 0
-               )
            )
            AND ${notThirdParty('message.value')}`,
       )
@@ -648,6 +675,8 @@ export class SessionRecallIndex {
     for (const row of rows) {
       if (row.role !== 'user' && row.role !== 'assistant') continue;
       if (!row.content || !row.content.trim()) continue;
+      if (row.workflowId && blockedWorkflowKeys.has(`${row.conversationId}\0${row.workflowId}`)) continue;
+      if (blockedUserMessageKeys.has(`${row.conversationId}\0${row.messageId}`)) continue;
       let convUntrusted = untrustedCache.get(row.conversationId);
       if (convUntrusted === undefined) {
         convUntrusted = store.untrustedConversation(row.conversationId);
@@ -656,7 +685,7 @@ export class SessionRecallIndex {
       if (convUntrusted) continue;
 
       liveIds.add(row.messageId);
-      const hasLocalTurn = Boolean(row.hasLocalTurn);
+      const hasLocalTurn = localTurnConversationIds.has(row.conversationId);
       const effectiveTitle = hasLocalTurn ? LOCAL_TURN_MASKED_TITLE : row.conversationTitle;
       const existing = this.stmtCheckFresh.get(row.messageId) as
         { updated_at: string; conversation_title: string; project_id: string } | undefined;
@@ -788,7 +817,7 @@ export class SessionRecallIndex {
         break;
       }
       const date = row.created_at.slice(0, 10);
-      const safeTitle = safeToolEventText(row.conversation_title, 80);
+      const safeTitle = safeBoundedTitle(row.conversation_title, 80);
       const headerOverhead = safeTitle.length + date.length + 12;
       const remaining = maxChars - totalChars - headerOverhead;
       if (remaining < 40) {
@@ -1001,6 +1030,40 @@ export async function callRecallTool(
   if (local.ok && !local.hits.length && options.externalBackend) {
     try {
       const externalHits = await options.externalBackend.search(parsed.data.query, { limit: limit * 2, projectId });
+      // Re-verify caller eligibility after awaiting the async external backend in case conversation state changed mid-flight.
+      if (options.store && context.conversationId) {
+        const callerConv = options.store.get<Conversation>('conversation', context.conversationId);
+        if (!callerConv || callerConv.deletedAt || callerConv.closedAt) {
+          return {
+            ok: false,
+            code: 'unavailable',
+            message: '当前对话不存在或已关闭，禁止检索历史记忆。',
+            hits: [],
+          };
+        }
+        if (callerConv.incognito) {
+          return {
+            ok: false,
+            code: 'incognito_blocked',
+            message: '隐身对话禁止检索历史记忆。',
+            hits: [],
+          };
+        }
+        if (
+          callerConv.memory === 'off' ||
+          callerConv.sideChat ||
+          callerConv.untrustedContent ||
+          options.store.untrustedConversation(callerConv.id) ||
+          !!options.store.get('external-conversation', callerConv.id)
+        ) {
+          return {
+            ok: false,
+            code: 'unavailable',
+            message: '当前对话状态不允许检索历史记忆。',
+            hits: [],
+          };
+        }
+      }
       if (externalHits.length) {
         const bounded: RecallHit[] = [];
         let total = 0;
@@ -1037,43 +1100,43 @@ export async function callRecallTool(
             if (hasLocalTurn) titleSource = LOCAL_TURN_MASKED_TITLE;
             if (hit.messageId) {
               const msg = options.store.get<ConversationMessage>('message', hit.messageId);
-              if (msg) {
-                if (
-                  msg.conversationId !== conv.id ||
-                  msg.replacedBy ||
-                  msg.systemNotice ||
-                  msg.untrustedContent ||
-                  msg.webSearch ||
-                  msg.externalAgent ||
-                  msg.externalRequest ||
-                  msg.device ||
-                  msg.importedFrom ||
-                  msg.combinedFrom
-                ) {
-                  continue;
-                }
-                const blockedWf = options.store.db
-                  .prepare(
-                    `SELECT 1 FROM workspace_records wf
-                     WHERE wf.kind = 'workflow'
-                       AND wf.owner = ?
-                       AND (wf.id = ? OR json_extract(wf.value, '$.userMessageId') = ?)
-                       AND (
-                         json_extract(wf.value, '$.localTurn') IS NOT NULL
-                         OR COALESCE(json_extract(wf.value, '$.input.untrustedContent'), 0) <> 0
-                       )
-                     LIMIT 1`,
-                  )
-                  .get(conv.id, msg.workflowId ?? '', msg.id);
-                if (blockedWf) continue;
+              if (!msg) continue;
+              if (
+                msg.conversationId !== conv.id ||
+                (msg.role !== 'user' && msg.role !== 'assistant') ||
+                msg.replacedBy ||
+                msg.systemNotice ||
+                msg.untrustedContent ||
+                (msg.role === 'assistant' && msg.webSearch) ||
+                msg.externalAgent ||
+                msg.externalRequest ||
+                msg.device ||
+                msg.importedFrom ||
+                msg.combinedFrom
+              ) {
+                continue;
               }
+              const blockedWf = options.store.db
+                .prepare(
+                  `SELECT 1 FROM workspace_records wf
+                   WHERE wf.kind = 'workflow'
+                     AND wf.owner = ?
+                     AND (wf.id = ? OR json_extract(wf.value, '$.userMessageId') = ?)
+                     AND (
+                       json_extract(wf.value, '$.localTurn') IS NOT NULL
+                       OR COALESCE(json_extract(wf.value, '$.input.untrustedContent'), 0) <> 0
+                     )
+                   LIMIT 1`,
+                )
+                .get(conv.id, msg.workflowId ?? '', msg.id);
+              if (blockedWf) continue;
             }
           } else if (projectId && !hit.projectId) {
             continue;
           }
           eligibleCount++;
           if (bounded.length >= limit) continue;
-          const safeTitle = safeToolEventText(titleSource, 80);
+          const safeTitle = safeBoundedTitle(titleSource, 80);
           const date = hit.date.slice(0, 10);
           const overhead = safeTitle.length + date.length + 12;
           const remaining = RECALL_MAX_CHARS - total - overhead;

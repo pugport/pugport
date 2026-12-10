@@ -154,9 +154,12 @@ export function StoryTrajectoryView({
   }, [story.runId]);
 
   const orderedNodeIds = useMemo(() => ['input', 'routing', ...story.steps.map((s) => s.id)], [story.steps]);
-  const activeIndex = Math.max(0, orderedNodeIds.indexOf(selectedNode));
+  const effectiveSelectedNode = orderedNodeIds.includes(selectedNode) ? selectedNode : (orderedNodeIds[0] ?? 'input');
+  const activeIndex = Math.max(0, orderedNodeIds.indexOf(effectiveSelectedNode));
   const selectedStep =
-    selectedNode === 'input' || selectedNode === 'routing' ? undefined : story.steps.find((s) => s.id === selectedNode);
+    effectiveSelectedNode === 'input' || effectiveSelectedNode === 'routing'
+      ? undefined
+      : story.steps.find((s) => s.id === effectiveSelectedNode);
   const answerStep = story.steps.find((s) => s.kind === 'answer');
   const toolSteps = story.steps.filter((s) => s.kind !== 'answer');
 
@@ -250,9 +253,9 @@ export function StoryTrajectoryView({
   };
 
   const activeStage: 'input' | 'routing' | 'steps' | 'output' =
-    selectedNode === 'input'
+    effectiveSelectedNode === 'input'
       ? 'input'
-      : selectedNode === 'routing'
+      : effectiveSelectedNode === 'routing'
         ? 'routing'
         : selectedStep?.kind === 'answer'
           ? 'output'
@@ -265,7 +268,7 @@ export function StoryTrajectoryView({
         <button
           type="button"
           className={`story-stage-chip${activeStage === 'input' ? ' is-active' : ''}`}
-          aria-pressed={selectedNode === 'input'}
+          aria-pressed={effectiveSelectedNode === 'input'}
           onClick={() => setSelectedNode('input')}
         >
           <span className="story-stage-index">1</span>
@@ -275,7 +278,7 @@ export function StoryTrajectoryView({
         <button
           type="button"
           className={`story-stage-chip${activeStage === 'routing' ? ' is-active' : ''}`}
-          aria-pressed={selectedNode === 'routing'}
+          aria-pressed={effectiveSelectedNode === 'routing'}
           onClick={() => setSelectedNode('routing')}
         >
           <span className="story-stage-index">2</span>
@@ -412,10 +415,10 @@ export function StoryTrajectoryView({
               ref={setNodeRef('input')}
               type="button"
               role="option"
-              tabIndex={selectedNode === 'input' ? 0 : -1}
+              tabIndex={effectiveSelectedNode === 'input' ? 0 : -1}
               className="story-node-item"
               data-kind="input"
-              aria-selected={selectedNode === 'input'}
+              aria-selected={effectiveSelectedNode === 'input'}
               onClick={() => setSelectedNode('input')}
             >
               <span className="story-node-badge">
@@ -437,10 +440,10 @@ export function StoryTrajectoryView({
               ref={setNodeRef('routing')}
               type="button"
               role="option"
-              tabIndex={selectedNode === 'routing' ? 0 : -1}
+              tabIndex={effectiveSelectedNode === 'routing' ? 0 : -1}
               className="story-node-item"
               data-kind="routing"
-              aria-selected={selectedNode === 'routing'}
+              aria-selected={effectiveSelectedNode === 'routing'}
               onClick={() => setSelectedNode('routing')}
             >
               <span className="story-node-badge">
@@ -463,11 +466,11 @@ export function StoryTrajectoryView({
                   type="button"
                   role="option"
                   key={step.id}
-                  tabIndex={selectedNode === step.id ? 0 : -1}
+                  tabIndex={effectiveSelectedNode === step.id ? 0 : -1}
                   className="story-node-item"
                   data-kind={step.kind}
                   data-status={step.status}
-                  aria-selected={selectedNode === step.id}
+                  aria-selected={effectiveSelectedNode === step.id}
                   onClick={() => setSelectedNode(step.id)}
                 >
                   <span className="story-node-badge">
@@ -491,7 +494,7 @@ export function StoryTrajectoryView({
         </nav>
 
         <article className="story-inspector" aria-label="当前节点详情">
-          {selectedNode === 'input' ? (
+          {effectiveSelectedNode === 'input' ? (
             <div className="story-inspector-body">
               <div className="story-inspector-head">
                 <span className="story-kind-tag">任务输入</span>
@@ -508,7 +511,7 @@ export function StoryTrajectoryView({
                 </section>
               </div>
             </div>
-          ) : selectedNode === 'routing' ? (
+          ) : effectiveSelectedNode === 'routing' ? (
             <div className="story-inspector-body">
               <div className="story-inspector-head">
                 <span className="story-kind-tag">决策路由</span>
@@ -532,18 +535,14 @@ export function StoryTrajectoryView({
                   {story.routeDecision.reasons.length > 0 && (
                     <ul className="story-reason-list">
                       {story.routeDecision.reasons.map((reason, idx) => (
-                        <li key={idx} translate="no">
-                          {reason}
-                        </li>
+                        <li key={idx}>{reason}</li>
                       ))}
                     </ul>
                   )}
                   {story.routeDecision.warnings.length > 0 && (
                     <ul className="story-warning-list">
                       {story.routeDecision.warnings.map((warning, idx) => (
-                        <li key={idx} translate="no">
-                          {warning}
-                        </li>
+                        <li key={idx}>{warning}</li>
                       ))}
                     </ul>
                   )}
@@ -582,9 +581,7 @@ export function StoryTrajectoryView({
                 </section>
                 <section className="story-io-block">
                   <h5>输出</h5>
-                  <p translate={selectedStep.kind === 'answer' && story.finalAnswer ? 'no' : undefined}>
-                    {selectedStep.outputSummary}
-                  </p>
+                  <p translate={selectedStep.outputIsRaw ? 'no' : undefined}>{selectedStep.outputSummary}</p>
                 </section>
               </div>
 

@@ -295,7 +295,6 @@ export function TrajectoryPanel({
   useEffect(() => {
     if (!focusRowRequest?.key) return;
     if (handledFocusNonce.current === focusRowRequest.nonce) return;
-    handledFocusNonce.current = focusRowRequest.nonce;
     const targetRow = trajectory.rows.find(
       (row) => row.key === focusRowRequest.key || row.children?.some((child) => child.key === focusRowRequest.key),
     );
@@ -305,6 +304,7 @@ export function TrajectoryPanel({
       setPendingScroll(undefined);
       return;
     }
+    handledFocusNonce.current = focusRowRequest.nonce;
     setAnchorMissing(false);
     setFilter('all');
     if (isProtocolTrajectoryRow(targetRow)) {

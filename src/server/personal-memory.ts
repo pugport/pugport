@@ -80,6 +80,10 @@ export type MemoryCallerContext = {
   permissionMode?: 'read-only' | 'workspace-write';
   /** True when invoked from a delegated sub-agent (scout/worker/reviewer). */
   delegated?: boolean;
+  /** True when invoked from an agent-spawned work line (conversation.lane). */
+  lane?: boolean;
+  /** True when invoked from a local-only model turn (workflow.localTurn) that must not spill into cloud prompts. */
+  localTurn?: boolean;
   /** Explicit origin source; must be local human ('user' | 'text' | 'role'). Undefined is rejected (fail-closed). */
   permissionOriginSource?: string;
   webInformationUsed?: boolean;
@@ -103,7 +107,7 @@ const SECRET_PATTERNS: readonly RegExp[] = [
   /\bAIza[0-9A-Za-z_-]{20,}\b/,
   /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/,
   /\b(?:Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/i,
-  /(?:^|[\s,{;"'])(?:api[_-]?key|access[_-]?key|secret|password|passwd|credential|authorization|cookie|refresh[_-]?token|auth[_-]?token|private[_-]?key)["']?\s*[:=]\s*\S+/i,
+  /(?:^|[\s,{;"'])(?:api[_-]?key|access[_-]?key|access[_-]?token|client[_-]?secret|secret|password|passwd|credential|authorization|cookie|refresh[_-]?token|auth[_-]?token|private[_-]?key)["']?\s*[:=]\s*\S+/i,
   // URL with embedded user:pass@ credentials
   /\bhttps?:\/\/[^\s/@:]+:[^\s/@]+@[^\s/]+/i,
   // High-entropy opaque token (40+ contiguous base64/url-safe characters containing mixed char classes)
@@ -265,11 +269,11 @@ export function checkMemoryCallerAllowed(
   if (context.memoryDisabled) {
     return { ok: false, code: 'untrusted_blocked', message: '当前对话已关闭记忆功能。' };
   }
-  if (context.permissionMode === 'read-only' || context.delegated) {
+  if (context.permissionMode === 'read-only' || context.delegated || context.lane || context.localTurn) {
     return {
       ok: false,
       code: 'untrusted_blocked',
-      message: '只读模式或委派子任务禁止写入个人记忆。',
+      message: '只读模式、本地专用轮次或委派子任务禁止写入个人记忆。',
     };
   }
   if (
@@ -358,6 +362,8 @@ export function buildMemoryCallerContext(
     background: isBackground,
     permissionMode,
     delegated: Boolean(workflow?.delegation),
+    lane: Boolean(conversation?.lane),
+    localTurn: Boolean(workflow?.localTurn),
     permissionOriginSource,
     webInformationUsed: !!run.webInformationUsed,
     untrustedSnippets: options.untrustedSnippets,
@@ -437,16 +443,41 @@ export class PersonalMemoryService {
       if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
         return { version: 1, rollbackLog: [], corrupted: true };
       }
-      const record = parsed as Partial<MemoryMetaState>;
+      const record = parsed as Record<string, unknown>;
+      if (record.rollbackLog !== undefined && !Array.isArray(record.rollbackLog)) {
+        return { version: 1, rollbackLog: [], corrupted: true };
+      }
+      const rawLog = Array.isArray(record.rollbackLog) ? record.rollbackLog : [];
+      const validTargets = new Set<string>(['user', 'memory', 'project']);
+      const validActions = new Set<string>(['add', 'replace', 'remove']);
+      for (const item of rawLog) {
+        if (!item || typeof item !== 'object' || Array.isArray(item)) {
+          return { version: 1, rollbackLog: [], corrupted: true };
+        }
+        const entry = item as Record<string, unknown>;
+        if (
+          typeof entry.id !== 'string' ||
+          typeof entry.target !== 'string' ||
+          !validTargets.has(entry.target) ||
+          typeof entry.action !== 'string' ||
+          !validActions.has(entry.action) ||
+          typeof entry.entryId !== 'string'
+        ) {
+          return { version: 1, rollbackLog: [], corrupted: true };
+        }
+      }
+      if (
+        record.nextSeq !== undefined &&
+        (!record.nextSeq || typeof record.nextSeq !== 'object' || Array.isArray(record.nextSeq))
+      ) {
+        return { version: 1, rollbackLog: [], corrupted: true };
+      }
       return {
         version: 1,
         globalInstructionsMigratedHash:
           typeof record.globalInstructionsMigratedHash === 'string' ? record.globalInstructionsMigratedHash : undefined,
-        nextSeq:
-          record.nextSeq && typeof record.nextSeq === 'object' && !Array.isArray(record.nextSeq)
-            ? { ...record.nextSeq }
-            : undefined,
-        rollbackLog: Array.isArray(record.rollbackLog) ? record.rollbackLog.slice(0, ROLLBACK_LOG_LIMIT) : [],
+        nextSeq: record.nextSeq ? { ...(record.nextSeq as Partial<Record<MemoryTarget, number>>) } : undefined,
+        rollbackLog: (rawLog as MemoryRollbackEntry[]).slice(0, ROLLBACK_LOG_LIMIT),
       };
     } catch {
       return { version: 1, rollbackLog: [], corrupted: true };
@@ -551,13 +582,12 @@ export class PersonalMemoryService {
     if (meta.globalInstructionsMigratedHash !== undefined) {
       return { migrated: false, verified: true };
     }
-    const userFileExists = existsSync(this.userFilePath());
     const existing = this.readFile('user');
     if (existing.malformedDelimiters) {
       return { migrated: false, verified: false };
     }
-    // If USER.md already exists on disk (even with an intentionally cleared ownerBlock), keep it verbatim and never resurrect legacy text.
-    if (userFileExists) {
+    // If USER.md already holds hand-written owner content (e.g., rollback-log.json was missing), keep it verbatim.
+    if (existing.ownerBlock.trim()) {
       this.writeMeta({ ...meta, globalInstructionsMigratedHash: sha256(existing.ownerBlock) });
       return { migrated: false, verified: true };
     }
@@ -647,11 +677,9 @@ export class PersonalMemoryService {
     const project = includeProject ? this.readFile('project', params.projectId) : undefined;
 
     // Never promote malformed USER.md raw bytes into instruction-level userOwnerBlock; keep unverified content in reference slot.
-    // Never fall back to legacy globalInstructions if USER.md already exists on disk or rollback-log.json is corrupted.
-    const userFileExists = existsSync(this.userFilePath());
+    // Never fall back to legacy globalInstructions if already migrated or rollback-log.json is corrupted.
     const canFallbackLegacy =
       !meta.corrupted &&
-      !userFileExists &&
       meta.globalInstructionsMigratedHash === undefined &&
       !user.malformedDelimiters &&
       !RESERVED_MARKER_RE.test(params.globalInstructions ?? '');
@@ -967,20 +995,33 @@ export class PersonalMemoryService {
     const targets: MemoryTarget[] = target
       ? [target]
       : ['user', 'memory', ...(projectId ? (['project'] as const) : [])];
-    const clearedTargets = new Set<MemoryTarget>();
+    const plan: Array<{ target: MemoryTarget; ownerBlock: string; prior: { existed: boolean; raw: string } }> = [];
     for (const item of targets) {
       if (item === 'project' && (!projectId || !this.options.projectMemory)) continue;
       const file = this.readFile(item, projectId);
       if (file.malformedDelimiters) continue;
-      this.writeCuratedFile(item, file.ownerBlock, [], projectId);
-      clearedTargets.add(item);
+      plan.push({ target: item, ownerBlock: file.ownerBlock, prior: this.captureRawFile(item, projectId) });
     }
-    meta.rollbackLog = meta.rollbackLog.filter((item) => {
-      if (!clearedTargets.has(item.target)) return true;
-      if (item.target === 'project') return item.projectId !== projectId;
-      return false;
-    });
-    this.writeMeta(meta);
+    const clearedTargets = new Set<MemoryTarget>();
+    const written: Array<{ target: MemoryTarget; prior: { existed: boolean; raw: string } }> = [];
+    try {
+      for (const step of plan) {
+        this.writeCuratedFile(step.target, step.ownerBlock, [], projectId);
+        written.push({ target: step.target, prior: step.prior });
+        clearedTargets.add(step.target);
+      }
+      meta.rollbackLog = meta.rollbackLog.filter((item) => {
+        if (!clearedTargets.has(item.target)) return true;
+        if (item.target === 'project') return item.projectId !== projectId;
+        return false;
+      });
+      this.writeMeta(meta);
+    } catch (error) {
+      for (const item of written.reverse()) {
+        this.restoreRawFile(item.target, item.prior, projectId);
+      }
+      throw error;
+    }
     this.invalidateSessionSnapshot();
   }
 }
@@ -1177,11 +1218,25 @@ export function registerMemoryRoutes(
       return;
     }
     const query = typeof req.query.q === 'string' ? req.query.q : '';
+    const hasScopeParam = req.query.scope !== undefined;
+    const rawScope = typeof req.query.scope === 'string' && req.query.scope.trim() ? req.query.scope.trim() : undefined;
+    if (hasScopeParam && rawScope !== 'all' && rawScope !== 'project') {
+      res.status(400).json({ ok: false, code: 'unavailable', message: '无效的历史记忆检索范围。', hits: [] });
+      return;
+    }
+    const rawProjectId =
+      typeof req.query.projectId === 'string' && req.query.projectId.trim() ? req.query.projectId.trim() : undefined;
+    const resolvedProject = resolveVerifiedProject(rawProjectId);
+    if (resolvedProject.invalid) {
+      res.status(404).json({ ok: false, code: 'unavailable', message: '项目不存在。', hits: [] });
+      return;
+    }
     const hasConversationParam = req.query.conversationId !== undefined;
     const conversationId =
       typeof req.query.conversationId === 'string' && req.query.conversationId.trim()
         ? req.query.conversationId.trim()
         : undefined;
+    let verifiedConversation: Conversation | undefined;
     if (hasConversationParam) {
       if (!conversationId || !deps.store) {
         res.status(403).json({
@@ -1227,9 +1282,37 @@ export function registerMemoryRoutes(
         });
         return;
       }
+      verifiedConversation = conversation;
+    }
+    if (
+      verifiedConversation &&
+      resolvedProject.project &&
+      verifiedConversation.projectId !== resolvedProject.project.id
+    ) {
+      res.status(403).json({
+        ok: false,
+        code: 'untrusted_blocked',
+        message: '不允许跨项目检索其他项目的历史记忆。',
+        hits: [],
+      });
+      return;
+    }
+    const projectId =
+      rawScope === 'project'
+        ? (resolvedProject.project?.id ?? verifiedConversation?.projectId)
+        : resolvedProject.project?.id;
+    if (rawScope === 'project' && !projectId) {
+      res.status(403).json({
+        ok: false,
+        code: 'unavailable',
+        message: '当前上下文缺少项目标识，无法按项目范围检索历史记忆。',
+        hits: [],
+      });
+      return;
     }
     if (deps.store) deps.recall.syncFromStore(deps.store);
     const result = deps.recall.search(query, {
+      projectId,
       excludeConversationId: conversationId,
       incognito: false,
     });
