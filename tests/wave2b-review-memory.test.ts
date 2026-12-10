@@ -301,8 +301,11 @@ test('a run summary keeps bounded story counts and memory notices that its dropp
   assert.equal(summarizeRun({ ...run, status: 'running' }).storySummary, undefined);
   // An unusual run shape never stops saveRun.
   const store = new Store(join(fixture(t).directory, 'store'));
-  t.after(() => store.close());
-  assert.doesNotThrow(() => store.saveRun({ ...run, id: 'odd', route: {} as RunRecord['route'] }));
+  try {
+    assert.doesNotThrow(() => store.saveRun({ ...run, id: 'odd', route: {} as RunRecord['route'] }));
+  } finally {
+    store.close();
+  }
 });
 
 test('undo state follows the server: an undone notice stays undone after reload and refused undos are not offered', async (t) => {

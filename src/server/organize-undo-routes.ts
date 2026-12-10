@@ -1,8 +1,20 @@
+import { readdir } from 'node:fs/promises';
 import type { Express } from 'express';
 import { findMoveJournal } from './file-manager-journals.ts';
 import { journalDirectory, legacyJournalDirectories, undoOrganize } from './file-manager.ts';
 import type { Conversation, Project } from '../shared/types.ts';
 import type { WorkspaceStore } from './workspace-store.ts';
+
+/** Resolve a requested journal id strictly against existing directory entries so request text never enters a file path. */
+async function resolveExistingJournalId(folders: string[], requestedId: string): Promise<string | undefined> {
+  const expectedFile = `${requestedId}.json`;
+  for (const folder of folders) {
+    const names = await readdir(folder).catch(() => [] as string[]);
+    const match = names.find((name) => name === expectedFile);
+    if (match) return match.slice(0, -'.json'.length);
+  }
+  return undefined;
+}
 
 /**
  * Story Trajectory → "undo" on a file change: puts back one tidy-up (organize_files journal) that ran in this
@@ -27,8 +39,10 @@ export function organizeUndoRoutes(app: Express, deps: { store: WorkspaceStore; 
       res.status(404).json({ error: '项目不存在或已移除。' });
       return;
     }
-    const journal = await findMoveJournal([journalDirectory(), ...legacyJournalDirectories()], id);
-    if (!journal || journal.conversationId !== conversation.id) {
+    const folders = [journalDirectory(), ...legacyJournalDirectories()];
+    const safeId = await resolveExistingJournalId(folders, id);
+    const journal = safeId ? await findMoveJournal(folders, safeId) : undefined;
+    if (!safeId || !journal || journal.conversationId !== conversation.id) {
       res.status(404).json({ error: `这个对话里没有编号为 ${id} 的整理记录。` });
       return;
     }
@@ -37,11 +51,11 @@ export function organizeUndoRoutes(app: Express, deps: { store: WorkspaceStore; 
       if (workflow.executionWorkspace?.directory) roots.add(workflow.executionWorkspace.directory);
     try {
       const text = await undoOrganize(
-        { id },
+        { id: safeId },
         { conversationId: conversation.id, appRoot: deps.appRoot, allowedRoots: [...roots], dataDir: deps.dataDir },
       );
       // What actually moved back, from the journal as undo left it: a partial or blocked undo is not reported as done.
-      const after = (await findMoveJournal([journalDirectory(), ...legacyJournalDirectories()], id)) ?? journal;
+      const after = (await findMoveJournal(folders, safeId)) ?? journal;
       const undone = after.moves.filter((move) => move.undo?.restoredAt).length;
       res.json({
         ok: true,
