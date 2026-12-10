@@ -1082,6 +1082,40 @@ test('Slack switch confirms release before starting the next host, including fai
   assert.deepEqual(events, ['node:stop', 'desktop:start']);
 });
 
+test('changed Slack Bot bindings are re-sent to the device running Slack, and only to it', async (t) => {
+  const peer = await startPeer(t);
+  let bots = [{ botId: 'bot:synthetic', channel: 'C0SYNTH', enabled: false, presetId: 'investigation' }];
+  const f = devicesFor(t, {
+    slack: {
+      config: async () => ({
+        appToken: 'xapp-1-fixture-app-token-0000',
+        botToken: 'xoxb-fixture-bot-token-0000',
+        users: [],
+      }),
+      standby: async () => {},
+      bots: () => bots,
+    },
+  });
+  // Nothing hosts Slack yet: nothing is sent.
+  assert.equal(await f.devices.syncSlackBots(), false);
+  assert.equal(peer.slackCalls.length, 0);
+  const { code } = peer.registry.createCode();
+  const id = (await f.devices.add({ address: peer.address, code, name: 'box' })).devices[0]!.id;
+  await f.devices.setSlackHost(id);
+  assert.deepEqual((peer.slackCalls.at(-1) as { bots?: unknown }).bots, bots);
+  bots = [{ ...bots[0]!, enabled: true }];
+  assert.equal(await f.devices.syncSlackBots(), true);
+  assert.deepEqual((peer.slackCalls.at(-1) as { bots?: unknown }).bots, bots);
+  // The last Slack Bot deleted: an empty list clears the node's bindings.
+  bots = [];
+  assert.equal(await f.devices.syncSlackBots(), true);
+  assert.deepEqual((peer.slackCalls.at(-1) as { bots?: unknown }).bots, []);
+  await f.devices.setSlackHost(null);
+  const calls = peer.slackCalls.length;
+  assert.equal(await f.devices.syncSlackBots(), false);
+  assert.equal(peer.slackCalls.length, calls);
+});
+
 test('only one PugPort runs Slack: handing it to a device and taking it back', async (t) => {
   const peer = await startPeer(t);
   const f = devicesFor(t);

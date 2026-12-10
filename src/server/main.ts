@@ -204,7 +204,8 @@ import { registerExternalClaudeProfileRoutes } from './external-claude-profiles.
 import { clearClaudeSubscriptionCache } from './claude-subscription.ts';
 import { BotsService } from './bots.ts';
 import { botRoutes } from './bot-routes.ts';
-import { PersonalMemoryService, registerMemoryRoutes } from './personal-memory.ts';
+import { PersonalMemoryService, fileProjectMemory, registerMemoryRoutes } from './personal-memory.ts';
+import { organizeUndoRoutes } from './organize-undo-routes.ts';
 import { SessionRecallIndex } from './session-recall.ts';
 import type { SlackHandoverBot } from './node/peer-protocol.ts';
 import type { AccountMainMessage } from '../shared/account-ui.ts';
@@ -431,13 +432,8 @@ controller.githubToolNames = (write) => github.toolNames(write);
 github.warm();
 const agentBridge = new AgentBridge(workspace, controller, root, {}, connectors, mediaWorkflows, github);
 // Curated USER.md / MEMORY.md (frozen into each conversation's first prompt) and on-demand past-chat recall.
-// Project memory stays the project's own record; the memory tool edits it through the workspace.
-const personalMemory = new PersonalMemoryService(dataDir, {
-  projectMemory: {
-    read: (projectId) => workspace.store.memory(projectId).content,
-    write: (projectId, content) => void workspace.updateMemory(projectId, content),
-  },
-});
+// The memory tool's project notes are kept apart from the project memory the user edits, at a lower trust level.
+const personalMemory = new PersonalMemoryService(dataDir, { projectMemory: fileProjectMemory(dataDir) });
 let sessionRecall: SessionRecallIndex | undefined;
 try {
   sessionRecall = SessionRecallIndex.forDataDir(dataDir);
@@ -513,11 +509,21 @@ app.get('/api/session', (_req, res) => res.json({ token }));
 const uiReleases = new UiReleases(root);
 uiReleaseRoutes(app, uiReleases);
 hindsightRoutes(app, workspace);
+// Memory edits act as the owner: PugPort's own executors holding the session token must use the bridge's gated tool.
+app.use('/api/memory', refuseExecutors);
 registerMemoryRoutes(app, {
   memory: personalMemory,
   recall: sessionRecall,
   store: workspace.store,
   getGlobalInstructions: () => controller.settings.globalInstructions,
+  // USER.md's owner block is the one source; the legacy setting mirrors it for older clients and account sync.
+  onUserInstructionsSaved: (content) => {
+    if ((controller.settings.globalInstructions ?? '') !== content)
+      controller.updateSettings({ globalInstructions: content });
+  },
+  onRollbackUndone: (entry) => {
+    if (entry.runId && entry.undoneAt) controller.markMemoryNoticeUndone(entry.runId, entry.id, entry.undoneAt);
+  },
 });
 if (connectors) connectorRoutes(app, connectors, workspace);
 githubRoutes(app, controller, github, new AdmissionRules(workspace.store, 'github'));
@@ -539,6 +545,9 @@ app.delete('/api/conversations/:id', refuseExecutors);
 app.delete('/api/projects/:id', refuseExecutors);
 app.post('/api/workflows/:id/cancel', refuseExecutors);
 app.post('/api/workflows/:id/dismiss-attention', refuseExecutors);
+// Story Trajectory's file undo puts files back as the owner; executors use their own undo_organize tool.
+app.post('/api/conversations/:id/organize-undo', refuseExecutors);
+organizeUndoRoutes(app, { store: workspace.store, appRoot: root, dataDir });
 conversationAutomationRoutes(app, conversationAutomation);
 app.get('/api/projects/:id/cli-context', (req, res) =>
   res.json(projectCliContext.get(z.string().uuid().parse(req.params.id))),
@@ -892,8 +901,12 @@ const bots = new BotsService({
   // On a node the handed-over bindings (restoreSlackBots) answer Slack, not this node's own Bot records.
   slackGateway: role === 'desktop' ? slack : { view: () => slack.view() },
   externalEvents: new ExternalEvents(workspace.store),
+  // The device running Slack answers with the bindings handed over with it; keep them current.
+  onSlackBindingsChanged: devices ? () => void devices.syncSlackBots() : undefined,
 });
 slackHandoverBots = () => bots.slackHandoverBindings();
+// Bot writes (create, change, delete, run, stop) act as the owner: PugPort's own executors cannot make them.
+app.use('/api/bots', refuseExecutors);
 botRoutes(app, bots);
 app.post('/mcp', async (req, res) => {
   await sendMcpReply(res, req.headers.accept, (signal) =>
@@ -1609,6 +1622,9 @@ app.patch('/api/settings', (req, res) => {
     throw new Error('隐私关卡只在 macOS 上可用。');
   assertSettingsNarrowing(controller.settings, patch);
   assertCallerNarrowing(controller.settings.externalCallers, patch.externalCallers);
+  // Legacy and API callers that still send globalInstructions edit the same USER.md owner block the Memory settings
+  // edit, and the change applies from the next turn; a refused write (reserved markers, damaged file) saves nothing.
+  if (patch.globalInstructions !== undefined) personalMemory.updateUserOwnerBlock(patch.globalInstructions);
   controller.updateSettings(patch);
   if (patch.locale) extensions.requestSummaries(patch.locale);
   if (patch.hindsight !== undefined) workspace.configureHindsight();

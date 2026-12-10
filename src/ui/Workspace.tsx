@@ -121,7 +121,7 @@ import {
 } from './pug-pack';
 import { StorySummaryStrip } from './trajectory/StorySummaryStrip';
 import { MemoryWriteToast } from './memory/MemoryWriteToast';
-import type { MemoryWriteNotice } from '../shared/memory';
+import { runMemoryNotices } from '../shared/memory';
 import { captureReplyIdentity, namedIdentity, replyIdentity } from '../shared/reply-identity';
 import { ReplyIdentity } from './ReplyIdentity';
 import {
@@ -3235,13 +3235,17 @@ export function ConversationWorkspace({
    * Trace → "branch and replay": a new branch from just before that task's message, sending the same words again
    * (the server's edit-and-resend path), then opens the branch. The original conversation is left untouched.
    */
+  // One branch per click: a double-click while the first request is in flight must not create a second branch.
+  const branchingRef = useRef(false);
   const branchAndReplay = async (target: { conversationId: string; workflowId?: string }) => {
+    if (branchingRef.current) return;
     const workflow = workflows.find((item) => item.id === target.workflowId && !item.delegation);
     const message = workflow && messages.find((item) => item.id === workflow.userMessageId && item.role === 'user');
     if (!workflow || !message?.content.trim()) {
       notify({ tone: 'error', message: '找不到这一步对应的原始消息，无法分支重放。' });
       return;
     }
+    branchingRef.current = true;
     try {
       const result = await api<{ conversation: Conversation; error?: string }>(
         `/api/conversations/${encodeURIComponent(target.conversationId)}/messages/${encodeURIComponent(message.id)}/edit-and-resend`,
@@ -3251,6 +3255,24 @@ export function ConversationWorkspace({
       setTraceFor(undefined);
       onConversation(result.conversation);
       if (result.error) notify({ tone: 'error', message: result.error });
+    } catch (error) {
+      notify({ tone: 'error', message: errorText(error) });
+    } finally {
+      branchingRef.current = false;
+    }
+  };
+  /** Trace → a file change's "undo": puts back the tidy-up (organize journal) that moved it. */
+  const undoCheckpoint = async (conversationId: string, checkpointId: string) => {
+    try {
+      const result = await api<{ ok: boolean; alreadyUndone?: boolean }>(
+        `/api/conversations/${encodeURIComponent(conversationId)}/organize-undo`,
+        { id: checkpointId },
+        'POST',
+      );
+      notify({
+        tone: 'success',
+        message: result.alreadyUndone ? '这次整理之前已经撤销过了。' : '已撤销这次文件整理。',
+      });
     } catch (error) {
       notify({ tone: 'error', message: errorText(error) });
     }
@@ -5124,6 +5146,7 @@ export function ConversationWorkspace({
                 onClose={() => setTraceFor(undefined)}
                 onInspect={onInspect}
                 onBranchAndReplay={conversation.incognito ? undefined : (target) => void branchAndReplay(target)}
+                onUndoCheckpoint={(checkpointId) => undoCheckpoint(conversation.id, checkpointId)}
               />
             )}
           </div>
@@ -6569,6 +6592,8 @@ export const ConversationHistory = memo(function ConversationHistory({
   onAnswer?: (text: string) => void;
 }) {
   const byId = useMemo(() => new Map(workflows.map((workflow) => [workflow.id, workflow])), [workflows]);
+  // One pass over the run list per state change, not one filter-and-sort per reply footer.
+  const runsById = useMemo(() => new Map(state.runs.map((run) => [run.id, run])), [state.runs]);
   const attempts = useMemo(() => replyAttempts(workflows), [workflows]);
   const [selectedAttempts, setSelectedAttempts] = useState<Record<string, string>>({});
   const replyCache = useRef(new Map<string, CachedWorkflowReply>());
@@ -7012,7 +7037,7 @@ export const ConversationHistory = memo(function ConversationHistory({
               <ReplyStoryFooter
                 key={`story:${owner.id}`}
                 workflow={owner}
-                runs={state.runs}
+                run={latestReplyRun(owner, runsById)}
                 api={api}
                 onOpenStory={onTrace ? () => onTrace(owner) : undefined}
               />
@@ -7053,67 +7078,75 @@ export const ConversationHistory = memo(function ConversationHistory({
   );
 });
 
-const memoryTargets = new Set(['user', 'memory', 'project']);
 /** Memory writes PugPort's own memory tool reported during a run (never text from the executor's output). */
-export function runMemoryNotices(run: RunRecord | undefined): MemoryWriteNotice[] {
-  const notices = new Map<string, MemoryWriteNotice>();
-  for (const event of run?.events ?? []) {
-    const data = event.data as { source?: unknown; kind?: unknown; detail?: unknown } | undefined;
-    if (data?.source !== 'pugport' || data.kind !== 'memory-write') continue;
-    const detail = data.detail as Partial<MemoryWriteNotice> | undefined;
-    if (
-      typeof detail?.rollbackId !== 'string' ||
-      typeof detail.summary !== 'string' ||
-      !memoryTargets.has(String(detail.target))
-    )
-      continue;
-    notices.set(detail.rollbackId, {
-      rollbackId: detail.rollbackId,
-      target: detail.target!,
-      action: detail.action ?? 'add',
-      summary: detail.summary,
-      at: typeof detail.at === 'string' ? detail.at : event.at,
-      ...(detail.webTainted ? { webTainted: true } : {}),
-    });
+export { runMemoryNotices } from '../shared/memory';
+
+/** A task's newest run that wrote its reply (a visual assistant's side run does not). */
+export function latestReplyRun(workflow: Workflow, runsById: ReadonlyMap<string, RunRecord>): RunRecord | undefined {
+  let latest: RunRecord | undefined;
+  for (const id of workflow.runIds) {
+    const run = runsById.get(id);
+    if (!run || run.visualAssistant) continue;
+    if (!latest || run.startedAt > latest.startedAt || (run.startedAt === latest.startedAt && run.id > latest.id))
+      latest = run;
   }
-  return [...notices.values()];
+  return latest;
 }
 
+type UndoState = { undoneAt?: string; unavailable?: string };
+
 /** Under a task's final reply: what it remembered (with undo) and a one-line story that opens the Trace. */
-function ReplyStoryFooter({
+export function ReplyStoryFooter({
   workflow,
-  runs,
+  run,
   api,
   onOpenStory,
 }: {
   workflow: Workflow;
-  runs: RunRecord[];
+  run: RunRecord | undefined;
   api: Api;
   onOpenStory?: () => void;
 }) {
-  const run = useMemo(() => {
-    const ids = new Set(workflow.runIds);
-    return runs
-      .filter((item) => ids.has(item.id) && !item.visualAssistant)
-      .sort((a, b) => a.startedAt.localeCompare(b.startedAt) || a.id.localeCompare(b.id))
-      .at(-1);
-  }, [runs, workflow.runIds]);
   const notices = useMemo(() => runMemoryNotices(run), [run]);
-  const [undone, setUndone] = useState<Record<string, string>>({});
+  // Only bridges the moment between a click and the next state broadcast; the server's undoneAt on the run wins.
+  const [local, setLocal] = useState<Record<string, UndoState>>({});
   if (!run) return null;
+  // A summary from before story counts were kept has no events to count: show no strip rather than a wrong "1 步".
+  const showStrip = !run.summary || !!run.storySummary;
   return (
     <div className="reply-story-footer">
-      {notices.map((notice) => (
-        <MemoryWriteToast
-          key={notice.rollbackId}
-          notice={undone[notice.rollbackId] ? { ...notice, undoneAt: undone[notice.rollbackId] } : notice}
-          onUndo={async (rollbackId) => {
-            await api(`/api/memory/rollback/${encodeURIComponent(rollbackId)}/undo`, {}, 'POST');
-            setUndone((current) => ({ ...current, [rollbackId]: new Date().toISOString() }));
-          }}
-        />
-      ))}
-      <StorySummaryStrip run={run} workflow={workflow} userInput={workflow.input.content} onOpenStory={onOpenStory} />
+      {notices.map((notice) => {
+        const state = local[notice.rollbackId];
+        const undoneAt = notice.undoneAt ?? state?.undoneAt;
+        return (
+          <MemoryWriteToast
+            key={notice.rollbackId}
+            notice={undoneAt ? { ...notice, undoneAt } : notice}
+            unavailable={undoneAt ? undefined : state?.unavailable}
+            onUndo={async (rollbackId) => {
+              try {
+                const result = await api<{ entry?: { undoneAt?: string } }>(
+                  `/api/memory/rollback/${encodeURIComponent(rollbackId)}/undo`,
+                  {},
+                  'POST',
+                );
+                const at = result?.entry?.undoneAt ?? new Date().toISOString();
+                setLocal((current) => ({ ...current, [rollbackId]: { undoneAt: at } }));
+              } catch (error) {
+                // 409: already undone, changed later or no longer in the undo log. Never offer the button again.
+                if ((error as { status?: number }).status !== 409) throw error;
+                setLocal((current) => ({
+                  ...current,
+                  [rollbackId]: { unavailable: String((error as { message?: unknown }).message ?? '') },
+                }));
+              }
+            }}
+          />
+        );
+      })}
+      {showStrip && (
+        <StorySummaryStrip run={run} workflow={workflow} userInput={workflow.input.content} onOpenStory={onOpenStory} />
+      )}
     </div>
   );
 }

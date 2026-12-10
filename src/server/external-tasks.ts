@@ -9,6 +9,7 @@ import { refuseUnknownCaller, type CallerKind } from './caller-identity.ts';
 import { mentionItems } from '../cli/mentions.ts';
 import { messageRouting } from '../cli/routing.ts';
 import { externalAgentCatalog, isExternalAgentId, isThirdPartyExchange } from '../shared/external-agents.ts';
+import { availableAgentPresetId } from '../shared/agent-presets.ts';
 import { calledFields, freeChainMentionId, namedIn } from '../shared/participants.ts';
 import type {
   Approval,
@@ -238,6 +239,10 @@ export class ExternalTasks {
     const previous = input.conversationId ? this.ownConversation(input.conversationId, input.caller) : undefined;
     if (previous && this.untrusted(previous)) input = { ...input, untrusted: true, readOnly: true };
     const writable = input.owner === true && !input.readOnly && !input.untrusted;
+    const botPresetId = availableAgentPresetId(
+      input.agentPresetId,
+      this.workspace.controller.settings.agentPresets ?? [],
+    );
     return this.dispatch({
       ownerVisible: true,
       task: input.task,
@@ -246,7 +251,8 @@ export class ExternalTasks {
       readOnly: !writable,
       untrusted: input.untrusted,
       conversationId: input.conversationId,
-      ...(input.agentPresetId ? { agentPresetId: input.agentPresetId } : {}),
+      // A Bot naming a role that no longer exists here answers with the built-in default role instead of failing.
+      ...(botPresetId ? { agentPresetId: botPresetId } : {}),
       ...(writable
         ? {
             [slackOwner]: true as const,

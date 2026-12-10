@@ -367,7 +367,7 @@
 }
 .bot-avatar-picker {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-columns: repeat(var(--bot-avatar-columns, 5), minmax(0, 1fr));
   gap: 6px;
 }
 .bot-avatar-option {

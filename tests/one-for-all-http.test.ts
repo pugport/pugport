@@ -319,6 +319,33 @@ await import(${JSON.stringify(pathToFileURL(join(sourceRoot, 'src/server/main.ts
       const cleared = await request<AppState>('/api/settings', { globalInstructions: '' }, 'PATCH');
       assert.equal(cleared.settings.globalInstructions, '');
     });
+    await t.test(
+      'personal instructions have one source: settings API and Memory settings edit the same USER.md block',
+      async () => {
+        // A legacy or API caller's PATCH lands in USER.md's owner block, which the prompt reads.
+        await request('/api/settings', { globalInstructions: 'Synthetic legacy preference' }, 'PATCH');
+        const overview = await request<{ user: { ownerBlock: string } }>('/api/memory/overview', undefined, 'GET');
+        assert.equal(overview.user.ownerBlock, 'Synthetic legacy preference');
+        // The Memory settings editor mirrors back into the legacy setting, so older clients and sync agree.
+        await request('/api/memory/user-instructions', { content: 'Synthetic edited preference' }, 'PUT');
+        assert.equal((await getState()).settings.globalInstructions, 'Synthetic edited preference');
+        // A write USER.md refuses (reserved block marker) saves nothing anywhere.
+        const { response } = await call(
+          'PATCH /api/settings (reserved marker)',
+          '/api/settings',
+          {
+            method: 'PATCH',
+            headers: json,
+            body: JSON.stringify({ globalInstructions: '<!-- pugport:agent-notes:start -->' }),
+          },
+          (response) => response.json(),
+        );
+        assert.ok(response.status >= 400);
+        assert.equal((await getState()).settings.globalInstructions, 'Synthetic edited preference');
+        await request('/api/memory/user-instructions', { content: '' }, 'PUT');
+        assert.equal((await getState()).settings.globalInstructions, '');
+      },
+    );
     const conversation = await request<Conversation>('/api/conversations', {});
     const project = (await getState()).projects!.find((project) => project.id === conversation.projectId)!;
     await t.test('HTTP cannot grant trust or widen caller settings; narrowing remains allowed', async () => {

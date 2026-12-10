@@ -1071,7 +1071,9 @@ export function Why({
               <span className="muted">这个任务没有检索记忆</span>
             )}
             <br />
-            <small translate="no">{withNames('项目记忆版本 {0}', [String(workflow.memoryRevision)])}</small>
+            {workflow.memoryRevision !== undefined && (
+              <small translate="no">{withNames('项目记忆版本 {0}', [String(workflow.memoryRevision)])}</small>
+            )}
             {memory && (
               <button type="button" className="link-button" onClick={() => onShow('记忆检索', json(memory))}>
                 查看原文

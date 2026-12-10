@@ -1792,46 +1792,7 @@ function SettingsPage({
         )}
         {category === 'personal' && (
           <>
-            <SettingsGroup
-              id="settings-personal-instructions"
-              title="个人指令"
-              description={<span id="global-instructions-hint">对所有对话生效；项目规则优先</span>}
-            >
-              <div className="settings-row-body">
-                <textarea
-                  id="global-instructions"
-                  className="personal-instructions-input"
-                  aria-label="个人指令"
-                  aria-describedby={
-                    (form.globalInstructions?.length ?? 0) > 3500
-                      ? 'global-instructions-hint global-instructions-count'
-                      : 'global-instructions-hint'
-                  }
-                  value={form.globalInstructions ?? ''}
-                  maxLength={4000}
-                  rows={5}
-                  placeholder="例如：先给结论，再用简短的步骤解释。"
-                  onBlur={() => void flush('globalInstructions')}
-                  onChange={(event) => edit('globalInstructions', event.target.value)}
-                />
-                {(edited.current.has('globalInstructions') ||
-                  (form.globalInstructions ?? '') !== (current.current.globalInstructions ?? '')) && (
-                  <button
-                    type="button"
-                    className="button secondary tiny"
-                    disabled={pending.current.has('globalInstructions')}
-                    onClick={() => void flush('globalInstructions')}
-                  >
-                    保存
-                  </button>
-                )}
-                {(form.globalInstructions?.length ?? 0) > 3500 && (
-                  <p id="global-instructions-count" className="personal-instructions-count">
-                    {form.globalInstructions?.length ?? 0} / 4000
-                  </p>
-                )}
-              </div>
-            </SettingsGroup>
+            {/* Personal instructions are edited in one place: the 个人记忆 group below (USER.md's owner block). */}
             <SettingsGroup id="settings-memory" title="记忆与对话">
               <MemoryDistillationSwitch
                 settings={form}

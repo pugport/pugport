@@ -1503,6 +1503,40 @@ export class Devices {
     });
   }
 
+  /**
+   * Re-sends the desktop's current Slack Bot bindings to the device running Slack, after a Bot was created, changed,
+   * toggled or deleted. Same handover request (the node keeps its connection when the tokens did not change); a node
+   * that is offline gets the bindings again with its next handover. Returns whether the node confirmed it.
+   */
+  syncSlackBots(): Promise<boolean> {
+    return this.slackExclusive(async () => {
+      const id = this.store.current().slackHost;
+      const device = id ? this.device(id) : undefined;
+      if (!device || !this.options.slack) return false;
+      const local = await this.options.slack.config();
+      if (!local.appToken || !local.botToken) return false;
+      const bots = this.options.slack.bots?.() ?? [];
+      try {
+        const reply = await this.call(device, {
+          method: 'PUT',
+          path: '/peer/v1/slack',
+          body: {
+            host: true,
+            appToken: local.appToken,
+            botToken: local.botToken,
+            users: local.users,
+            bots,
+          },
+          schema: slackHostReplySchema,
+          timeoutMs: 20_000,
+        });
+        return reply.slackHost === true;
+      } catch {
+        return false;
+      }
+    });
+  }
+
   /** Hands Slack to a device (with this computer's Slack setup) or takes it back; only one PugPort runs it. */
   setSlackHost(id: string | null): Promise<DevicesView & { note?: string }> {
     return this.slackExclusive(() => this.switchSlackHost(id));

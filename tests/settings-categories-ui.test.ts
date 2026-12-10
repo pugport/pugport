@@ -395,7 +395,7 @@ test('each settings field belongs to its requested category', async () => {
   const code = await uiBundle('src/ui/App.tsx');
   const fields: Record<string, string[]> = {
     general: ['AppSection', '发送快捷键', '任务完成通知', '播放提示音'],
-    personal: ['global-instructions', 'MemoryDistillationSwitch', '自动插话'],
+    personal: ['MemoryDistillationSwitch', '自动插话'],
     routing: ['ExecutorChecklist', '路由目标', '默认调度方式'],
     permissions: ['工具确认方式', '删除文件时直接移到', 'SandboxSettings', 'section":"sharing'],
     advanced: [

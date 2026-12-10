@@ -390,7 +390,7 @@ export function journalDirectory() {
 }
 
 /** Where older releases kept tidy-up records (Linux: ~/.local/share/ComboRunner); read for undo, never written. */
-function legacyJournalDirectories(): string[] {
+export function legacyJournalDirectories(): string[] {
   if (process.env.COMBORUNNER_FILE_MOVES_DIR) return [];
   return appDirs().legacy.fileMoves;
 }

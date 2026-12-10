@@ -294,13 +294,13 @@ test('adopting learned access uses the desktop channel instead of HTTP', async (
   assert.deepEqual(changes, [{ kind: 'sandbox-adopt', provider: 'pi', ids: [entry.id] }]);
 });
 
-test('a failed text write keeps the draft for the small save button to retry', async () => {
+test('a failed text write keeps the draft and the next blur retries it', async () => {
   let fail = true;
   const writes: unknown[] = [];
   const h = uiHarness(code, { Error });
   const props = {
     state: state(),
-    category: 'personal',
+    category: 'advanced',
     notify() {},
     reload: async () => {},
     api: async (_path: string, body: unknown) => {
@@ -308,22 +308,17 @@ test('a failed text write keeps the draft for the small save button to retry', a
       writes.push(plain(body));
     },
   };
-  const field = () => findNode(h.render('SettingsPage', props), (node) => node.props.id === 'global-instructions')!;
-  const saveButton = () =>
-    findNode(h.render('SettingsPage', props), (node) => node.type === 'button' && node.props.children === '保存');
-  assert.equal(saveButton(), undefined);
-  field().props.onChange({ target: { value: 'Keep this draft' } });
+  // Personal instructions moved to the curated memory editor; the work folder is the remaining blur-saved text field.
+  const field = () =>
+    findNode(h.render('SettingsPage', props), (node) => node.props['aria-label'] === '默认工作文件夹')!;
+  field().props.onChange({ target: { value: 'C:/Synthetic draft' } });
   field().props.onBlur();
   await nextTurn();
-  assert.equal(field().props.value, 'Keep this draft');
+  assert.equal(field().props.value, 'C:/Synthetic draft');
   fail = false;
-  findNode(
-    h.render('SettingsPage', props),
-    (node) => node.type === 'button' && node.props.children === '保存',
-  )!.props.onClick();
+  field().props.onBlur();
   await nextTurn();
-  assert.deepEqual(writes, [{ globalInstructions: 'Keep this draft' }]);
-  assert.equal(saveButton(), undefined);
+  assert.deepEqual(writes, [{ defaultProjectPath: 'C:/Synthetic draft' }]);
   h.unmount();
 });
 
@@ -432,20 +427,19 @@ for (const first of ['text blur', 'another switch']) {
     };
     const render = () => h.render('SettingsPage', props);
     const field = (label: string) => findNode(render(), (node) => node.props['aria-label'] === label)!;
+    const keepAwake = () => findNode(render(), (node) => node.props['aria-labelledby'] === 'keep-awake-label')!;
     if (first === 'text blur') {
-      const input = findNode(render(), (node) => node.props.id === 'global-instructions')!;
-      input.props.onChange({ target: { value: 'Synthetic instructions' } });
+      props.category = 'advanced';
+      const input = findNode(render(), (node) => node.props['aria-label'] === '默认工作文件夹')!;
+      input.props.onChange({ target: { value: 'C:/Synthetic folder' } });
       input.props.onBlur();
-      findNode(render(), (node) => node.type?.name === 'MemoryDistillationSwitch')!.props.onChange({ enabled: true });
+      keepAwake().props.onChange({ target: { checked: false } });
     } else {
       findNode(render(), (node) => node.type?.name === 'MemoryDistillationSwitch')!.props.onChange({ enabled: true });
       field('自动插话').props.onChange({ target: { checked: true } });
     }
     const queuedValue = () =>
-      first === 'text blur'
-        ? findNode(render(), (node) => node.type?.name === 'MemoryDistillationSwitch')!.props.settings
-            .memoryDistillation?.enabled === true
-        : field('自动插话').props.checked;
+      first === 'text blur' ? keepAwake().props.checked === false : field('自动插话').props.checked;
     assert.equal(queuedValue(), true);
     await nextTurn();
     assert.equal(writes.length, 1);
@@ -460,6 +454,7 @@ for (const first of ['text blur', 'another switch']) {
     props.state = state();
     props.state.settings.steerOnSend = false;
     props.state.settings.memoryDistillation = { enabled: false };
+    props.state.settings.keepAwake = true;
     assert.equal(queuedValue(), false);
     h.unmount();
   });

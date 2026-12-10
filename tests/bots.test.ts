@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
+import { readFileSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -23,6 +24,7 @@ import type { ExternalAgentId, ExternalAgentView } from '../src/shared/external-
 import type { Conversation, MessageInput, Project, RunRecord, Workflow } from '../src/shared/types.ts';
 import { BotError, BotsService } from '../src/server/bots.ts';
 import { botRoutes } from '../src/server/bot-routes.ts';
+import { callerGuards } from '../src/server/caller-identity.ts';
 import { ConversationAutomation } from '../src/server/conversation-automation.ts';
 import { invalidExternalAgentConfigMessage } from '../src/server/external-agents/config.ts';
 import { ExternalEvents } from '../src/server/external-events.ts';
@@ -150,7 +152,7 @@ function botFixture(
     db.close();
   });
 
-  const makeService = () =>
+  const makeService = (extra: Pick<ConstructorParameters<typeof BotsService>[0], 'onSlackBindingsChanged'> = {}) =>
     new BotsService({
       store,
       scheduledTasks,
@@ -158,6 +160,7 @@ function botFixture(
       slackGateway,
       externalEvents,
       now: () => now,
+      ...extra,
     });
 
   return {
@@ -342,6 +345,43 @@ test('everyday study, weekly digest, renewal watch and trip prep templates run r
   const routines = f.scheduledTasks.list();
   assert.equal(routines.length, 4);
   assert.ok(routines.every((routine) => routine.permissionMode === 'read-only'));
+});
+
+test('study and weekly digest templates promise only what a scheduled turn can use: curated memory, project notes and web search', () => {
+  for (const id of ['study-coach', 'weekly-digest']) {
+    const template = builtinBotTemplates.find((item) => item.id === id)!;
+    for (const text of [template.defaultPrompt, template.description]) {
+      // Scheduled background turns cannot search other chats, so the copy never claims to review them.
+      assert.doesNotMatch(text, /recall|回顾这一周的对话|本周对话|之前的对话|历史对话/i);
+    }
+    assert.match(template.defaultPrompt, /精选记忆/);
+    assert.match(template.defaultPrompt, /项目文件夹/);
+    assert.match(template.defaultPrompt, /网页搜索/);
+    assert.match(template.defaultPrompt, /不会翻看其他对话的历史/);
+  }
+});
+
+test('Slack Bot binding changes (create, edit, toggle, delete) notify the Slack node observer; cosmetic edits do not', async (t) => {
+  const f = botFixture(t);
+  const pushed: { botId: string; channel?: string; enabled: boolean; presetId?: string }[][] = [];
+  const bots = f.makeService({ onSlackBindingsChanged: (bindings) => void pushed.push(bindings) });
+  assert.equal(pushed.length, 0);
+  const created = await bots.create({ trigger: 'slack', name: 'Synthetic Q&A', slackChannel: 'C0SYNTH01' });
+  assert.deepEqual(pushed.at(-1), [
+    { botId: created.id, channel: 'C0SYNTH01', enabled: false, presetId: 'investigation' },
+  ]);
+  await bots.update(created.id, { name: 'Renamed Q&A', avatar: 'scout' });
+  assert.equal(pushed.length, 1, 'a name or avatar change does not re-send the bindings');
+  await bots.setEnabled(created.id, true);
+  assert.equal(pushed.at(-1)?.[0]?.enabled, true);
+  await bots.update(created.id, { slackChannel: 'C0SYNTH02' });
+  assert.equal(pushed.at(-1)?.[0]?.channel, 'C0SYNTH02');
+  await bots.remove(created.id);
+  assert.deepEqual(pushed.at(-1), []);
+  assert.equal(pushed.length, 4);
+  // Scheduled Bots are not Slack bindings and never trigger a Slack re-sync.
+  await bots.create({ templateId: 'study-coach' });
+  assert.equal(pushed.length, 4);
 });
 
 test('1-to-1 auto-migration converts Routines and added ExternalAgents idempotently without resurrecting deleted Bots', async (t) => {
@@ -733,6 +773,49 @@ test('deriveBotStatus enforces exact precedence across attention, working, pause
     }).status,
     'needs-you',
   );
+});
+
+test('Bot writes are refused to PugPort executors; reads stay open (refuseExecutors before botRoutes)', async (t) => {
+  const f = botFixture(t);
+  const bots = f.makeService();
+  const app = express();
+  app.use(express.json());
+  const { refuseExecutors } = callerGuards(async () => false);
+  app.use('/api/bots', refuseExecutors);
+  botRoutes(app, bots);
+  const server = await listenForFetch(app);
+  t.after(() => server.close());
+  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const executor = { 'Content-Type': 'application/json', 'x-pugport-executor': '1' };
+  const created = (await (
+    await fetch(`${url}/api/bots`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ templateId: 'morning-brief' }),
+    })
+  ).json()) as BotView;
+  const id = encodeURIComponent(created.id);
+  for (const [method, path] of [
+    ['POST', '/api/bots'],
+    ['PATCH', `/api/bots/${id}`],
+    ['DELETE', `/api/bots/${id}`],
+    ['POST', `/api/bots/${id}/run`],
+    ['POST', `/api/bots/${id}/stop`],
+  ] as const) {
+    const res = await fetch(`${url}${path}`, {
+      method,
+      headers: executor,
+      body: method === 'DELETE' ? undefined : JSON.stringify({ templateId: 'morning-brief', name: 'Hijacked' }),
+    });
+    assert.equal(res.status, 403, `${method} ${path}`);
+  }
+  assert.equal((await fetch(`${url}/api/bots`, { headers: executor })).status, 200);
+  assert.equal((await bots.list()).length, 1);
+  assert.equal((await bots.get(created.id)).name, created.name);
+
+  const source = readFileSync(new URL('../src/server/main.ts', import.meta.url), 'utf8');
+  const refusal = source.indexOf("app.use('/api/bots', refuseExecutors);");
+  assert.ok(refusal > 0 && refusal < source.indexOf('botRoutes(app, bots);'));
 });
 
 test('botRoutes HTTP API supports full CRUD, run, stop, and structured error codes', async (t) => {

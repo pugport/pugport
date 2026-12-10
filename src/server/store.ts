@@ -3,6 +3,8 @@ import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { runOutputTail } from '../shared/run-output.ts';
 import { summarizeNativeDenied } from '../shared/permission-reason.ts';
+import { runMemoryNotices } from '../shared/memory.ts';
+import { runStorySummary } from '../shared/story-trajectory.ts';
 import type { RunEvent, RunRecord, RuntimeTarget, Settings } from '../shared/types.ts';
 import type { ResponseLatencySample } from './response-latency.ts';
 import { WalCheckpointer } from './wal-checkpointer.ts';
@@ -21,8 +23,19 @@ const latencyFields = [
   'firstTextMs',
   'observedAt',
 ] as const;
+/** Best effort: a run with an unusual or partial shape still saves, just without story counts. */
+function storyCounts(run: RunRecord) {
+  try {
+    return runStorySummary(run);
+  } catch {
+    return undefined;
+  }
+}
 export function summarizeRun(run: RunRecord): RunRecord {
   const nativeDenied = run.nativeDenied ?? summarizeNativeDenied(run.events, run.webDriven);
+  // Events are dropped below, so keep what a completed reply's footer shows: its story counts and memory notices.
+  const storySummary = storyCounts(run) ?? run.storySummary;
+  const memoryNotices = runMemoryNotices(run);
   return {
     ...run,
     summary: true,
@@ -30,6 +43,8 @@ export function summarizeRun(run: RunRecord): RunRecord {
     output: runOutputTail(run.output, runSummaryOutputChars),
     reasoning: undefined,
     ...(nativeDenied ? { nativeDenied } : {}),
+    ...(storySummary ? { storySummary } : {}),
+    ...(memoryNotices.length ? { memoryNotices } : {}),
   };
 }
 function newest(runs: Map<string, RunRecord>): RunRecord[] {

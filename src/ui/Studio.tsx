@@ -776,13 +776,18 @@ export default function Studio() {
   const project = allProjects.find((item) => item.id === (conversation?.projectId ?? projectId));
   // The pack of the open chat, as one sidebar pill; its workers are never listed as chats of their own.
   const [packOpenFor, setPackOpenFor] = useState<string>();
-  const packChatId = conversation && !conversation.incognito ? conversation.id : '';
+  // Same gate as the workspace's Pug Pack dashboard, so the pill only shows when clicking it can open the pack.
+  const packChatId =
+    conversation && !conversation.incognito && canUseConversationCollaboration(project, conversation)
+      ? conversation.id
+      : '';
   const packPresence = useMemo(
     () =>
       pugPackPresence(
         packChatId ? (state?.workflows ?? []).filter((workflow) => workflow.conversationId === packChatId) : [],
+        now,
       ),
-    [packChatId, state?.workflows],
+    [packChatId, state?.workflows, now],
   );
   useEffect(() => {
     const remember = () => {
@@ -1221,26 +1226,26 @@ export default function Studio() {
     const box = event.type === 'click' && event.detail === 0 ? event.currentTarget.getBoundingClientRect() : undefined;
     setMenu({ x: box?.left ?? event.clientX, y: box?.bottom ?? event.clientY, items });
   };
-  const historyShortcut = (count?: number) => (historyError || count === undefined ? undefined : String(count));
+  const historyCount = (count?: number) => (historyError || count === undefined ? undefined : String(count));
   const chatHeadingMenu = (): MenuItem[] => [
     { label: '全部标为已读', icon: <MailOpen size={14} />, onSelect: markAllRead },
     'separator',
     {
       label: '已归档',
       icon: <Archive size={14} />,
-      shortcut: historyShortcut(historyCounts.archived),
+      count: historyCount(historyCounts.archived),
       onSelect: () => setArchiveList('archived'),
     },
     {
       label: '最近删除',
       icon: <Trash2 size={14} />,
-      shortcut: historyShortcut(historyCounts.deleted),
+      count: historyCount(historyCounts.deleted),
       onSelect: () => setArchiveList('deleted'),
     },
     {
       label: '已移除的项目',
       icon: <FolderOpen size={14} />,
-      shortcut: String(listedRemovedProjects(state?.removedProjects, state?.settings?.removedProjectsClearedAt).length),
+      count: String(listedRemovedProjects(state?.removedProjects, state?.settings?.removedProjectsClearedAt).length),
       onSelect: () => setRemovedProjectsOpen(true),
     },
   ];

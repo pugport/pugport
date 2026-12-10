@@ -7,6 +7,65 @@ import { createRequire } from 'node:module';
 import { spawn } from 'node:child_process';
 import { build } from 'esbuild';
 import { electronArgs } from './helpers/electron-app.cjs';
+import { findNode, nextTurn, uiBundle, uiHarness } from './helpers/ui-harness.ts';
+
+test('Bot avatar picker: clicks save at once, arrow picks flush when leaving, locked disables it, columns drive arrows', async () => {
+  const h = uiHarness(await uiBundle('src/ui/bots/BotDetailView.tsx'));
+  const patches: unknown[] = [];
+  const bot = {
+    id: 'bot:synthetic',
+    name: 'Synthetic',
+    avatar: 'scout',
+    enabled: false,
+    presetId: 'investigation',
+    trigger: 'slack',
+    permissionMode: 'read-only',
+    delivery: { kind: 'slack', channel: '' },
+    status: 'paused',
+    recentRuns: [],
+    createdAt: '2026-12-09T00:00:00Z',
+    updatedAt: '2026-12-09T00:00:00Z',
+  };
+  const props = (extra: Record<string, unknown> = {}) => ({
+    bot,
+    onPatch: async (patch: unknown) => void patches.push(JSON.parse(JSON.stringify(patch))),
+    onDelete: () => {},
+    ...extra,
+  });
+  const avatarButton = (tree: unknown) =>
+    findNode(tree, (node) => node.props?.['aria-controls'] === 'bot-avatar-panel');
+  const avatarPicker = (extra: Record<string, unknown> = {}) => {
+    const panel = findNode(h.render('BotDetailView', props(extra)), (node) => node.props?.id === 'bot-avatar-panel')!;
+    return findNode(panel.props.children, (node) => typeof node.props?.onChange === 'function')!;
+  };
+  avatarButton(h.render('BotDetailView', props()))!.props.onClick();
+  avatarPicker().props.onChange('designer', 'pointer');
+  await nextTurn();
+  assert.deepEqual(patches, [{ avatar: 'designer' }], 'a click saves without waiting for the arrow-key debounce');
+  // While the Bot is busy the open picker is disabled too.
+  assert.equal(avatarPicker({ busy: true }).props.disabled, true);
+  assert.equal(avatarPicker().props.disabled, false);
+  // An arrow-key pick waits for the keys to settle, but leaving the Bot saves it right away.
+  avatarPicker().props.onChange('helper', 'keyboard');
+  await nextTurn();
+  assert.equal(patches.length, 1);
+  h.unmount();
+  await nextTurn();
+  assert.deepEqual(patches.at(-1), { avatar: 'helper' });
+
+  // Up/Down move by the picker's column count, not a fixed number.
+  const avatars = uiHarness(await uiBundle('src/ui/bots/BotAvatar.tsx'));
+  const picked: unknown[] = [];
+  const grid = avatars.render('BotAvatarPicker', {
+    value: 'lead',
+    columns: 3,
+    onChange: (avatar: unknown, source: unknown) => void picked.push(JSON.parse(JSON.stringify([avatar, source]))),
+  });
+  assert.equal(grid.props.style['--bot-avatar-columns'], 3);
+  const first = findNode(grid, (node) => node.props?.['data-avatar'] === 'lead')!;
+  first.props.onKeyDown({ key: 'ArrowDown', preventDefault() {}, currentTarget: { parentElement: null } });
+  assert.deepEqual(picked, [['builder', 'keyboard']], 'three columns: lead → builder (4th Pug)');
+});
 
 test('offline Electron renders Bots sidebar, 1-click template dialog, detail view, and Light/Dark layouts', async (t) => {
   const root = process.cwd();
@@ -431,8 +490,8 @@ app.whenReady().then(async () => {
     await frame();
     assert.equal(await evaluate('document.querySelectorAll(".bot-avatar-picker [role=radio]").length'), 10);
     assert.equal(await evaluate('document.querySelector(".bot-avatar-picker [aria-checked=true]").dataset.avatar'), 'scout');
+    // A click saves at once (no debounce), so leaving right after still keeps the choice.
     await evaluate('document.querySelector(".bot-avatar-picker [data-avatar=designer]").click()');
-    await new Promise((done) => setTimeout(done, 500));
     await frame();
     assert.equal(
       await evaluate('window.events.some((e) => e.kind === "patch" && e.patch.avatar === "designer")'),

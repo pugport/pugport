@@ -451,3 +451,63 @@ export function summarizeMemoryChange(action: MemoryAction, text: string, maxCha
   if (action === 'replace') return clipped ? `已更新：${clipped}` : '已更新一条记忆';
   return clipped;
 }
+
+/** A run keeps at most this many memory-write notices on its summary. */
+export const RUN_MEMORY_NOTICE_LIMIT = 20;
+const RUN_MEMORY_NOTICE_SUMMARY_CHARS = 200;
+const noticeTargets = new Set<string>(['user', 'memory', 'project']);
+const noticeActions = new Set<string>(['add', 'replace', 'remove']);
+
+/** The notice a PugPort memory-write status event carries, or undefined for any other event. */
+export function memoryNoticeFromEvent(event: {
+  at?: string;
+  data?: Record<string, unknown> | unknown;
+}): MemoryWriteNotice | undefined {
+  const data = event.data as { source?: unknown; kind?: unknown; detail?: unknown } | undefined;
+  if (data?.source !== 'pugport' || data.kind !== 'memory-write') return undefined;
+  const detail = data.detail as Partial<Record<keyof MemoryWriteNotice, unknown>> | undefined;
+  if (
+    typeof detail?.rollbackId !== 'string' ||
+    !detail.rollbackId ||
+    detail.rollbackId.length > 100 ||
+    typeof detail.summary !== 'string' ||
+    !noticeTargets.has(String(detail.target))
+  )
+    return undefined;
+  return {
+    rollbackId: detail.rollbackId,
+    target: detail.target as MemoryTarget,
+    action: noticeActions.has(String(detail.action)) ? (detail.action as MemoryAction) : 'add',
+    summary: detail.summary.slice(0, RUN_MEMORY_NOTICE_SUMMARY_CHARS),
+    at: typeof detail.at === 'string' ? detail.at : (event.at ?? ''),
+    ...(detail.webTainted === true ? { webTainted: true } : {}),
+    ...(typeof detail.undoneAt === 'string' ? { undoneAt: detail.undoneAt } : {}),
+  };
+}
+
+/** Adds or refreshes one notice (by rollback ID), keeping the newest RUN_MEMORY_NOTICE_LIMIT. */
+export function withMemoryNotice(
+  notices: readonly MemoryWriteNotice[] | undefined,
+  notice: MemoryWriteNotice,
+): MemoryWriteNotice[] {
+  const prior = notices?.find((item) => item.rollbackId === notice.rollbackId);
+  const merged = { ...notice, ...(prior?.undoneAt && !notice.undoneAt ? { undoneAt: prior.undoneAt } : {}) };
+  const rest = (notices ?? []).filter((item) => item.rollbackId !== notice.rollbackId);
+  return [...rest, merged].slice(-RUN_MEMORY_NOTICE_LIMIT);
+}
+
+/**
+ * Memory writes PugPort's own memory tool reported during a run: the notices kept on the run (which survive the
+ * event-free summaries that state broadcasts carry) merged with any still visible in its live events.
+ */
+export function runMemoryNotices(
+  run:
+    { memoryNotices?: readonly MemoryWriteNotice[]; events?: readonly { at?: string; data?: unknown }[] } | undefined,
+): MemoryWriteNotice[] {
+  let notices: MemoryWriteNotice[] = [...(run?.memoryNotices ?? [])];
+  for (const event of run?.events ?? []) {
+    const notice = memoryNoticeFromEvent(event);
+    if (notice) notices = withMemoryNotice(notices, notice);
+  }
+  return notices;
+}

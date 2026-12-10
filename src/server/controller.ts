@@ -1,4 +1,5 @@
 import { antigravityAdapter } from './adapters/antigravity.ts';
+import { memoryNoticeFromEvent, runMemoryNotices, withMemoryNotice } from '../shared/memory.ts';
 import { baselineCheckCommand, failingCheckFiles, preexistingCheckFailure } from './check-baseline.ts';
 import { workflowAttention } from '../shared/conversation-activity.ts';
 import { StartupMaintenance } from './startup-maintenance.ts';
@@ -3854,12 +3855,16 @@ export class Controller extends EventEmitter {
     if (this.closed) return;
     const audited: RunEvent = { ...event, data: { ...event.data, hostAudit: true } };
     const active = this.active.get(runId);
+    // Kept on the run itself, so the notice (and its undo) outlives the event window and event-free summaries.
+    const notice = memoryNoticeFromEvent(audited);
     if (active?.record) {
+      if (notice) active.run.memoryNotices = withMemoryNotice(active.run.memoryNotices, notice);
       active.record(audited);
       return;
     }
     const run = active?.run ?? this.store.storedRun(runId);
     if (!run) return;
+    if (notice) run.memoryNotices = withMemoryNotice(run.memoryNotices, notice);
     if (audited.data?.kind === 'web-driven-turn') run.webDriven = true;
     const nextDenied = mergeNativeDenied(run.nativeDenied, audited, Boolean(run.webDriven));
     if (nextDenied) run.nativeDenied = nextDenied;
@@ -3867,6 +3872,16 @@ export class Controller extends EventEmitter {
     this.store.appendRunAuditEvent(runId, retained);
     this.store.saveRun(run);
     this.emit('run', { runId, event: retained });
+  }
+  /** Marks a run's memory notice as undone, so its reply never offers the undo again, even after reload. */
+  markMemoryNoticeUndone(runId: string, rollbackId: string, undoneAt: string) {
+    if (this.closed) return;
+    const run = this.active.get(runId)?.run ?? this.store.storedRun(runId);
+    const notice = run && runMemoryNotices(run).find((item) => item.rollbackId === rollbackId);
+    if (!run || !notice || notice.undoneAt) return;
+    run.memoryNotices = withMemoryNotice(run.memoryNotices, { ...notice, undoneAt });
+    this.store.saveRun(run);
+    this.broadcast();
   }
   hybridAvailable(): boolean {
     return hybridModeAvailable(this.host);

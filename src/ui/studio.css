@@ -3623,21 +3623,6 @@ kbd {
   border-radius: 0;
   background: transparent;
 }
-.personal-instructions-input {
-  display: block;
-  width: 100%;
-  min-height: 120px;
-  padding: 10px 12px;
-  resize: vertical;
-  line-height: 1.6;
-}
-.personal-instructions-count {
-  margin-top: 6px;
-  color: var(--faint);
-  font-size: 12px;
-  text-align: right;
-  font-variant-numeric: tabular-nums;
-}
 .section-title {
   display: flex;
   align-items: flex-start;
@@ -6596,6 +6581,15 @@ kbd {
   border-radius: 5px;
   color: var(--faint);
   font: 11px var(--font);
+}
+.context-menu-count {
+  margin-left: auto;
+  min-width: 18px;
+  padding: 0 2px;
+  color: var(--muted);
+  font: 12px var(--font);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
 }
 .context-menu hr {
   margin: 4px 0;

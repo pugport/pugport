@@ -1,4 +1,4 @@
-import type { KeyboardEvent } from 'react';
+import type { CSSProperties, KeyboardEvent } from 'react';
 import { botAvatarIds, resolveBotAvatar, type BotAvatarId } from '../../shared/bots';
 import { PugAvatarTile, type PugScale } from '../pug-pack/PugPixelAvatars';
 import { PUG_ARCHETYPES } from '../pug-pack/pug-roster';
@@ -45,20 +45,28 @@ export function BotPugAvatar({
   );
 }
 
+/** Pugs per picker row; the grid and the Up/Down arrow keys both follow it. */
+export const BOT_AVATAR_PICKER_COLUMNS = 5;
+
+/** How a Pug was picked: a click is final, arrow keys may still be passing through. */
+export type BotAvatarPickSource = 'pointer' | 'keyboard';
+
 /** Radio-group picker over the 10 pixel Pugs; arrow keys move between them. */
 export function BotAvatarPicker({
   value,
   disabled,
   label = '头像',
+  columns = BOT_AVATAR_PICKER_COLUMNS,
   onChange,
 }: {
   value: BotAvatarId;
   disabled?: boolean;
   label?: string;
-  onChange: (avatar: BotAvatarId) => void;
+  columns?: number;
+  onChange: (avatar: BotAvatarId, source: BotAvatarPickSource) => void;
 }) {
   function onKeyDown(event: KeyboardEvent<HTMLButtonElement>) {
-    const columns = 5;
+    if (disabled) return;
     const delta =
       event.key === 'ArrowRight'
         ? 1
@@ -73,12 +81,18 @@ export function BotAvatarPicker({
     event.preventDefault();
     const count = botAvatarIds.length;
     const next = (botAvatarIds.indexOf(value) + delta + count) % count;
-    onChange(botAvatarIds[next]!);
+    onChange(botAvatarIds[next]!, 'keyboard');
     event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>('[role="radio"]')[next]?.focus();
   }
 
   return (
-    <div className="bot-avatar-picker" role="radiogroup" aria-label={label}>
+    <div
+      className="bot-avatar-picker"
+      role="radiogroup"
+      aria-label={label}
+      aria-disabled={disabled || undefined}
+      style={{ '--bot-avatar-columns': columns } as CSSProperties}
+    >
       {botAvatarIds.map((id) => {
         const checked = id === value;
         return (
@@ -94,7 +108,7 @@ export function BotAvatarPicker({
             disabled={disabled}
             data-avatar={id}
             onKeyDown={onKeyDown}
-            onClick={() => onChange(id)}
+            onClick={() => onChange(id, 'pointer')}
           >
             <BotPugAvatar avatar={id} scale={2} selected={checked} />
             <span className="bot-avatar-option-label">{botAvatarLabels[id]}</span>

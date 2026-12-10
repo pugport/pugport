@@ -645,9 +645,9 @@ else {
       await frame();
       assert.equal(await current(), 'advanced');
       assert.equal(await evaluate("localStorage.getItem('pugport-settings-category')"), 'advanced');
-      // Text blur and immediate selects use partial settings writes.
+      // Personal instructions have one editor (the curated memory group, USER.md); no legacy settings textarea.
       await category('personal');
-      await setText('#global-instructions', 'Synthetic instructions');
+      assert.equal(await evaluate("!!document.querySelector('#global-instructions')"), false);
       await evaluate('window.fixture.holdSettings=true');
       const memorySwitch = '.settings-fields .switch input';
       await pointer(memorySwitch, 'mouseDown');
@@ -660,10 +660,8 @@ else {
       assert.equal(await evaluate('window.fixture.state.settings.memoryDistillation.enabled'), true);
       await category('general');
       assert.equal(
-        await evaluate(
-          "window.fixture.calls.some(c=>c.path==='/api/settings'&&c.body?.globalInstructions==='Synthetic instructions'&&Object.keys(c.body).length===1)",
-        ),
-        true,
+        await evaluate("window.fixture.calls.some(c=>c.path==='/api/settings'&&'globalInstructions' in (c.body??{}))"),
+        false,
       );
       assert.equal(await evaluate("!!document.querySelector('select[aria-label=任务完成通知]')"), false);
       await segment('任务完成通知', '不通知');

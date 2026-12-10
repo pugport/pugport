@@ -153,11 +153,11 @@ const editableSettings = {
   maxConcurrentRuns: 1,
 };
 
-test('personal instructions count characters and save only that field on blur or category unmount', async () => {
+test('personal settings keep one personal-instructions editor: the curated memory group, not a legacy textarea', async () => {
   const writes: any[] = [];
   const props = {
     category: 'personal',
-    state: { ...state, settings: { ...editableSettings } },
+    state: { ...state, settings: { ...editableSettings, globalInstructions: 'Legacy text' } },
     api: async (...args: any[]) => {
       writes.push(args);
     },
@@ -165,29 +165,22 @@ test('personal instructions count characters and save only that field on blur or
     notify() {},
   };
   const h = uiHarness(await appBundle);
-  const render = () => h.render('SettingsPage', props);
-  const field = () => findNode(render(), (node) => node.props.id === 'global-instructions')!;
-  field().props.onChange({ target: { value: 'First line\nSecond line' } });
-  assert.doesNotMatch(text(render()), /22 \/ 4000/);
-  assert.equal(writes.length, 0);
-  field().props.onBlur();
-  await nextTurn();
-  assert.deepEqual(JSON.parse(JSON.stringify(writes[0])), [
-    '/api/settings',
-    { globalInstructions: 'First line\nSecond line' },
-    'PATCH',
-  ]);
-  field().props.onChange({ target: { value: 'x'.repeat(3500) } });
+  const tree = h.render('SettingsPage', props);
+  // The old field wrote Settings.globalInstructions while USER.md's owner block went unread: two sources of truth.
   assert.equal(
-    findNode(render(), (node) => node.props.id === 'global-instructions-count'),
+    findNode(tree, (node) => node.props.id === 'global-instructions'),
     undefined,
   );
-  field().props.onChange({ target: { value: 'x'.repeat(3501) } });
-  assert.match(text(render()), /3501 \/ 4000/);
-  field().props.onChange({ target: { value: '' } });
+  assert.equal(
+    findNode(tree, (node) => node.props.id === 'settings-personal-instructions'),
+    undefined,
+  );
   h.unmount();
   await nextTurn();
-  assert.equal(writes.at(-1)[1].globalInstructions, '');
+  assert.equal(
+    writes.some((call) => call[0] === '/api/settings' && 'globalInstructions' in (call[1] ?? {})),
+    false,
+  );
 });
 
 for (const failureAt of ['write', 'reload']) {
@@ -442,7 +435,7 @@ test('the chat menu counts history, keeps purge retries and preserves full remov
   const h = uiHarness(await studioBundle, { __backend: backend });
   const render = () => h.render('default');
   const items = () => findNode(render(), (node) => node.type?.name === 'ContextMenu')!.props.items;
-  const counts = () => ['已归档', '最近删除', '已移除的项目'].map((label) => menuItem(items(), label).shortcut);
+  const counts = () => ['已归档', '最近删除', '已移除的项目'].map((label) => menuItem(items(), label).count);
   try {
     openChatMenu(render);
     render();

@@ -447,6 +447,19 @@ export type FactCheckReport = {
   reason?: string;
 };
 
+/** Bounded counts derived from a finished run's events; no prompts, outputs or paths. */
+export type RunStorySummary = {
+  stepCount: number;
+  toolCallCount: number;
+  sourceCount: number;
+  fileChangeCount: number;
+  failedStepCount: number;
+  durationMs?: number;
+  estimatedCostUsd?: number;
+  outcome: RunRecord['status'];
+  /** Who answered, e.g. "Claude"; already shown in the reply header. */
+  routeLabel?: string;
+};
 export type RunRecord = {
   apiProvider?: string;
   context?: { tokens: number; window?: number; at: string };
@@ -475,6 +488,13 @@ export type RunRecord = {
   /** Thinking text the CLI streamed, when it exposes any. */
   reasoning?: string;
   summary?: boolean;
+  /**
+   * Compact counts of a finished run's story, kept on the summary that state broadcasts carry (which drop events),
+   * so a completed reply still shows its real step, source and file counts after reload.
+   */
+  storySummary?: RunStorySummary;
+  /** Memory writes PugPort's memory tool made during this run (bounded; summaries only, never raw tool text). */
+  memoryNotices?: import('./memory.ts').MemoryWriteNotice[];
   toolApprovalMode?: 'auto' | 'ask';
   connectorRevision?: string;
   /** The tool scope used to create this native session, kept for safe continuation. */
@@ -1720,7 +1740,8 @@ export type Workflow = {
   /** Check commands whose last run failed although the executor reported completion. */
   failedChecks?: string[];
   error?: string;
-  memoryRevision: number;
+  /** The project memory revision the prompt read; absent when this turn read no project memory. */
+  memoryRevision?: number;
   memoryExcerpt: string;
   createdAt: string;
   updatedAt: string;

@@ -816,7 +816,7 @@ test('Review #72 Item #1a-b: lane conversations, localTurn workflows, and OAuth 
   }
 });
 
-test('Findings #4a & #8a: GET /api/memory/recall fails closed on ineligible chats and PUT user-instructions keeps active frozen snapshots', async (t) => {
+test('Findings #4a & #8a: GET /api/memory/recall fails closed on ineligible chats and PUT user-instructions applies from the next turn', async (t) => {
   const dir = makeTempDir(t);
   const db = new DatabaseSync(':memory:');
   db.exec('CREATE TABLE runs (id TEXT PRIMARY KEY, started_at TEXT, value TEXT)');
@@ -870,7 +870,7 @@ test('Findings #4a & #8a: GET /api/memory/recall fails closed on ineligible chat
   const port = (server.address() as { port: number }).port;
   const base = `http://127.0.0.1:${port}`;
 
-  // #8a: PUT user-instructions must NOT invalidate active frozen snapshots
+  // The owner's own instructions apply from the very next turn: PUT invalidates even active frozen snapshots.
   const putRes = await fetch(`${base}/api/memory/user-instructions`, {
     method: 'PUT',
     headers: { 'content-type': 'application/json' },
@@ -878,7 +878,8 @@ test('Findings #4a & #8a: GET /api/memory/recall fails closed on ineligible chat
   });
   assert.equal(putRes.status, 200);
   const activeAfter = memory.loadSessionSnapshot({ conversationId: 'active-conv', projectScope: 'chat' });
-  assert.equal(activeAfter.promptPrefix, activeBefore.promptPrefix);
+  assert.notEqual(activeAfter.promptPrefix, activeBefore.promptPrefix);
+  assert.match(activeAfter.promptPrefix, /Updated instructions for next session/);
   const nextSession = memory.loadSessionSnapshot({ conversationId: 'new-conv', projectScope: 'chat' });
   assert.match(nextSession.promptPrefix, /Updated instructions for next session/);
 

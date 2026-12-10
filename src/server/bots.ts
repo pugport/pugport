@@ -139,8 +139,12 @@ export interface BotsDependencies {
   externalAgents?: Pick<ExternalAgents, 'list' | 'view' | 'update'>;
   slackGateway?: Pick<SlackGateway, 'view'> & Partial<Pick<SlackGateway, 'setBots'>>;
   externalEvents?: Pick<ExternalEvents, 'list'>;
+  /** Called after a Slack Bot binding is created, changed, toggled or deleted, e.g. to re-send it to the Slack node. */
+  onSlackBindingsChanged?: (bindings: SlackHandoverBinding[]) => void;
   now?: () => Date;
 }
+
+export type SlackHandoverBinding = { botId: string; channel?: string; enabled: boolean; presetId?: string };
 
 const invalidExternalConfigReason = invalidExternalAgentConfigMessage.replace(/。$/, '');
 
@@ -157,6 +161,7 @@ function isKnownExternalValidationError(error: unknown): error is Error {
 export class BotsService {
   private readonly now: () => Date;
   private creatingRoutineForBot = false;
+  private slackSignature?: string;
 
   constructor(private readonly deps: BotsDependencies) {
     this.now = deps.now ?? (() => new Date());
@@ -167,6 +172,7 @@ export class BotsService {
     };
     deps.slackGateway?.setBots?.(this.slackResolver());
     this.reconcile();
+    this.slackSignature = JSON.stringify(this.slackHandoverBindings());
   }
 
   private presets(): AgentPreset[] {
@@ -185,7 +191,23 @@ export class BotsService {
 
   private saveBot(bot: Bot): Bot {
     this.deps.store.save(BOT_KIND, bot.id, bot.id, bot);
+    if (bot.trigger === 'slack') this.slackBindingsChanged();
     return bot;
+  }
+
+  private deleteBot(bot: Pick<Bot, 'id' | 'trigger'>) {
+    this.deps.store.deleteRecord(BOT_KIND, bot.id);
+    if (bot.trigger === 'slack') this.slackBindingsChanged();
+  }
+
+  /** Tells the observer only when what a Slack node would apply actually changed (not on name or avatar edits). */
+  private slackBindingsChanged() {
+    if (!this.deps.onSlackBindingsChanged) return;
+    const bindings = this.slackHandoverBindings();
+    const signature = JSON.stringify(bindings);
+    if (signature === this.slackSignature) return;
+    this.slackSignature = signature;
+    this.deps.onSlackBindingsChanged(bindings);
   }
 
   private hasTombstone(id: string): boolean {
@@ -393,7 +415,7 @@ export class BotsService {
   }
 
   /** Slack Bot bindings with their roles, handed to the device node chosen to run Slack. */
-  slackHandoverBindings(): { botId: string; channel?: string; enabled: boolean; presetId?: string }[] {
+  slackHandoverBindings(): SlackHandoverBinding[] {
     return this.storedBots()
       .filter((bot) => bot.trigger === 'slack')
       .map((bot) => ({
@@ -1046,7 +1068,7 @@ export class BotsService {
     if (routine) {
       this.deps.scheduledTasks.remove(routine.id);
     }
-    this.deps.store.deleteRecord(BOT_KIND, id);
+    this.deleteBot(bot);
   }
 
   async runNow(id: string): Promise<BotRunResponse> {

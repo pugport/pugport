@@ -12,6 +12,8 @@ const targetLabels: Record<MemoryTarget, string> = {
 export type MemoryWriteToastProps = {
   notice: MemoryWriteNotice;
   busy?: boolean;
+  /** Set when the server refused the undo (already undone, changed later, or out of the undo log): no button. */
+  unavailable?: string;
   onUndo?: (rollbackId: string) => void | Promise<void>;
 };
 
@@ -19,11 +21,11 @@ export type MemoryWriteToastProps = {
  * Compact inline chat notification emitted whenever the agent records a curated memory entry:
  *   "已记住：… [撤销]"
  */
-export function MemoryWriteToast({ notice, busy = false, onUndo }: MemoryWriteToastProps) {
+export function MemoryWriteToast({ notice, busy = false, unavailable, onUndo }: MemoryWriteToastProps) {
   const [pending, setPending] = useState(false);
   const [error, setError] = useState('');
   const undone = Boolean(notice.undoneAt);
-  const disabled = busy || pending || undone || !onUndo;
+  const disabled = busy || pending || undone || unavailable !== undefined || !onUndo;
 
   const handleUndo = async () => {
     if (disabled || !onUndo) return;
@@ -69,7 +71,12 @@ export function MemoryWriteToast({ notice, busy = false, onUndo }: MemoryWriteTo
           联网轮次
         </span>
       )}
-      {!undone && onUndo && (
+      {!undone && unavailable !== undefined && (
+        <span className="memory-write-toast-tag" title={unavailable || undefined}>
+          无法撤销
+        </span>
+      )}
+      {!undone && unavailable === undefined && onUndo && (
         <button
           type="button"
           className="memory-write-toast-undo"

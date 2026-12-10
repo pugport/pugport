@@ -81,15 +81,26 @@ export function nodeSlackHost(deps: {
             // Checked before anything is saved, so a bad token changes nothing here.
             validAppToken(request.appToken);
             validBotToken(request.botToken);
-            await store.update((config) => {
+            const hosting = readFlag().host === true;
+            // A repeat handover with the same tokens (the desktop re-sending changed Bot bindings) keeps the
+            // running Slack connection; only the users and Bot bindings change.
+            const unchanged = await store.update((config) => {
+              const same =
+                hosting &&
+                config.enabled === true &&
+                config.appToken === request.appToken &&
+                config.botToken === request.botToken;
               config.users = request.users;
+              return same;
             });
-            await gateway.saveTokens({ appToken: request.appToken, botToken: request.botToken });
+            if (!unchanged) await gateway.saveTokens({ appToken: request.appToken, botToken: request.botToken });
             const bots = request.bots?.length ? request.bots : undefined;
             writeFileSync(flagFile, JSON.stringify({ host: true, ...(bots ? { bots } : {}) }) + '\n');
             applyBots(bots);
-            await gateway.setStandby(undefined);
-            await gateway.setEnabled(true);
+            if (!unchanged) {
+              await gateway.setStandby(undefined);
+              await gateway.setEnabled(true);
+            }
           } else {
             writeFileSync(flagFile, JSON.stringify({ host: false }) + '\n');
             applyBots(undefined);
