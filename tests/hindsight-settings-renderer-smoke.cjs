@@ -161,7 +161,7 @@ void startInterfaceLanguage().then(()=>createRoot(document.getElementById('root'
       await screenshot('narrow.png');
       await evaluate('window.english()');
       await frame();
-      assert.match(await evaluate('document.body.textContent'), /Hindsight project memory \(pilot\)/);
+      assert.match(await evaluate('document.body.textContent'), /Hindsight external memory backend \(optional\)/);
       assert.equal(await evaluate('document.documentElement.scrollWidth <= innerWidth'), true);
       await screenshot('narrow-en.png');
       win.setContentSize(960, 1300);

@@ -247,13 +247,19 @@ test('syncFromStore excludes incognito, deleted, memory-off, sideChat, and untru
 
 test('external recall backend fallback works cleanly and corrupted disk index rebuilds', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'pugport-recall-corrupt-'));
-  t.after(() => rmSync(dir, removeTreeOptions));
+  let index: SessionRecallIndex | undefined;
+  t.after(() => {
+    try {
+      index?.close();
+    } finally {
+      rmSync(dir, removeTreeOptions);
+    }
+  });
   const dbPath = join(dir, 'recall-fts5.sqlite');
   writeFileSync(dbPath, 'not a valid sqlite database bytes', 'utf8');
 
   // Derived index recovers from corruption on open
-  const index = new SessionRecallIndex(dbPath);
-  t.after(() => index.close());
+  index = new SessionRecallIndex(dbPath);
   assert.equal(index.count(), 0);
 
   const extRes = await callRecallTool(
@@ -613,7 +619,17 @@ test('Findings #4b & #4c: project scope without projectId fails closed and exter
 test('Findings #5 & #9a: symlink guard rejects symlinked DB/memory dir, non-corrupt open errors do not unlink DB, and emoji-heavy hits stay within 1500 UTF-16 chars', (t) => {
   // #5: Symlink guard on forDataDir
   const dir = mkdtempSync(join(tmpdir(), 'pugport-recall-symlink-'));
-  t.after(() => rmSync(dir, removeTreeOptions));
+  const cleanups: Array<() => void> = [];
+  t.after(() => {
+    for (let i = cleanups.length - 1; i >= 0; i--) {
+      try {
+        cleanups[i]!();
+      } catch {
+        /* ignore */
+      }
+    }
+    rmSync(dir, removeTreeOptions);
+  });
   const outside = join(dir, 'outside');
   mkdirSync(outside, { recursive: true });
   const dataDirA = join(dir, 'data-a');
@@ -631,20 +647,30 @@ test('Findings #5 & #9a: symlink guard rejects symlinked DB/memory dir, non-corr
   // #5: Non-corruption error (read-only DB triggering SQLITE_READONLY on schema migration) must NOT unlink existing DB
   const dataDirC = join(dir, 'data-c');
   const validIdx = SessionRecallIndex.forDataDir(dataDirC);
-  validIdx.upsertMessage({
-    messageId: 'm-live',
-    conversationId: 'c-live',
-    conversationTitle: 'Live',
-    projectId: 'p1',
-    role: 'user',
-    createdAt: '2026-12-09T10:00:00Z',
-    text: 'Preserved live indexed message',
-  });
-  validIdx.close();
+  cleanups.push(() => validIdx.close());
+  try {
+    validIdx.upsertMessage({
+      messageId: 'm-live',
+      conversationId: 'c-live',
+      conversationTitle: 'Live',
+      projectId: 'p1',
+      role: 'user',
+      createdAt: '2026-12-09T10:00:00Z',
+      text: 'Preserved live indexed message',
+    });
+  } finally {
+    validIdx.close();
+  }
   const dbFile = join(dataDirC, 'memory', 'recall-fts5.sqlite');
   const downgrade = new DatabaseSync(dbFile);
-  downgrade.exec('PRAGMA user_version = 1');
-  downgrade.close();
+  cleanups.push(() => {
+    if (downgrade.isOpen) downgrade.close();
+  });
+  try {
+    downgrade.exec('PRAGMA user_version = 1');
+  } finally {
+    downgrade.close();
+  }
   const restorePerms = () => {
     for (const candidate of [dbFile, `${dbFile}-wal`, `${dbFile}-shm`]) {
       try {
@@ -654,21 +680,34 @@ test('Findings #5 & #9a: symlink guard rejects symlinked DB/memory dir, non-corr
       }
     }
   };
+  cleanups.push(restorePerms);
   chmodSync(dbFile, 0o444);
-  t.after(restorePerms);
-  assert.throws(() => SessionRecallIndex.forDataDir(dataDirC));
-  assert.equal(existsSync(dbFile), true, 'non-corruption error must NOT unlink the SQLite file');
-  restorePerms();
+  try {
+    assert.throws(() => SessionRecallIndex.forDataDir(dataDirC));
+    assert.equal(existsSync(dbFile), true, 'non-corruption error must NOT unlink the SQLite file');
+  } finally {
+    restorePerms();
+  }
   const restoreVersion = new DatabaseSync(dbFile);
-  restoreVersion.exec('PRAGMA user_version = 3');
-  restoreVersion.close();
+  cleanups.push(() => {
+    if (restoreVersion.isOpen) restoreVersion.close();
+  });
+  try {
+    restoreVersion.exec('PRAGMA user_version = 3');
+  } finally {
+    restoreVersion.close();
+  }
   const reopened = SessionRecallIndex.forDataDir(dataDirC);
-  t.after(() => reopened.close());
-  assert.equal(reopened.search('Preserved live').hits.length, 1);
+  cleanups.push(() => reopened.close());
+  try {
+    assert.equal(reopened.search('Preserved live').hits.length, 1);
+  } finally {
+    reopened.close();
+  }
 
   // #9a: Emoji-heavy hits strictly stay <= RECALL_MAX_CHARS UTF-16 code units with exact totalChars and no broken surrogates
   const emojiIdx = new SessionRecallIndex(':memory:');
-  t.after(() => emojiIdx.close());
+  cleanups.push(() => emojiIdx.close());
   for (let i = 0; i < 6; i++) {
     emojiIdx.upsertMessage({
       messageId: `emoji-${i}`,
@@ -693,26 +732,37 @@ test('Findings #5 & #9a: symlink guard rejects symlinked DB/memory dir, non-corr
     assert.doesNotThrow(() => encodeURIComponent(hit.excerpt), 'snippet must never split surrogate pairs');
     assert.doesNotThrow(() => encodeURIComponent(hit.conversationTitle), 'title must never split surrogate pairs');
   }
+  emojiIdx.close();
 
   // Review #72 Item #2d: missing recall_docs with user_version=3 recovers cleanly on open (no handle leak)
   const dataDirD = join(dir, 'data-d');
   const seedIdx = SessionRecallIndex.forDataDir(dataDirD);
   seedIdx.close();
   const brokenSchemaDb = new DatabaseSync(join(dataDirD, 'memory', 'recall-fts5.sqlite'));
-  brokenSchemaDb.exec('DROP TABLE recall_docs; PRAGMA user_version = 3');
-  brokenSchemaDb.close();
+  cleanups.push(() => {
+    if (brokenSchemaDb.isOpen) brokenSchemaDb.close();
+  });
+  try {
+    brokenSchemaDb.exec('DROP TABLE recall_docs; PRAGMA user_version = 3');
+  } finally {
+    brokenSchemaDb.close();
+  }
   const recovered = SessionRecallIndex.forDataDir(dataDirD);
-  t.after(() => recovered.close());
-  assert.equal(recovered.count(), 0);
+  cleanups.push(() => recovered.close());
+  try {
+    assert.equal(recovered.count(), 0);
+  } finally {
+    recovered.close();
+  }
 
   // Review #72 Item #2a: 1,000 messages + workflows sync in linear O(n) time (no O(n^2) stall)
   const perfDb = new DatabaseSync(':memory:');
   perfDb.exec('CREATE TABLE runs (id TEXT PRIMARY KEY, started_at TEXT, value TEXT)');
   const perfStore = new WorkspaceStore(perfDb);
   const perfIdx = new SessionRecallIndex(':memory:');
-  t.after(() => {
+  cleanups.push(() => {
     perfIdx.close();
-    perfDb.close();
+    if (perfDb.isOpen) perfDb.close();
   });
   perfStore.save('conversation', 'big-conv', 'p1', {
     id: 'big-conv',
