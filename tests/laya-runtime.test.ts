@@ -951,11 +951,13 @@ test('local ONNX/MPS worker devices, verified v6 identity, and optional v6 heads
     assert.equal(result.choices?.schedule_intent, 'recurring');
   }
 
+  // Invalid/abstained optional head drops only that advisory head while preserving all 10 valid core heads.
   const bad = await fixture(t, { device: 'onnx:coreml', mode: 'bad-optional' });
   await until(() => bad.runtime.status().state === 'ready');
-  const failed = await bad.runtime.predict(state);
-  assert.equal(failed.status, 'fallback');
-  assert.equal(failed.reason, 'invalid_prediction');
+  const degraded = await bad.runtime.predict(state);
+  assert.equal(degraded.status, 'ok');
+  assert.equal(degraded.choices?.task_type, 'conversation');
+  assert.equal(degraded.choices?.orchestration, undefined);
 });
 
 test(

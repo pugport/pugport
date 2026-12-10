@@ -86,7 +86,9 @@ This is a per-user LaunchAgent. It starts in the user's login session; unattende
 
 ## Update the checkpoint
 
-Place a complete new checkpoint in a new directory. Do not overwrite files used by the running process. Verify its source and expected SHA-256 before switching. Keep the old directory for rollback. The service validates the ten question definitions, hashes `model.safetensors`, and gives that hash to Laya's loader. The response reports that hash rather than a hard-coded value.
+> **Legacy client compatibility warning:** Do **not** deploy `pugport-laya-v6` (which returns the v6 SHA-256 and 12 heads when `questions_v6.json` is present) directly onto the legacy `/v1/judge` endpoint used by PugPort ≤0.0.40 clients without versioned routing or explicit opt-in. Older clients strictly require 10 answers and the pinned `pugport-laya-v4` digest and will fall back to local rules if served v6 responses.
+
+Place a complete new checkpoint in a new directory. Do not overwrite files used by the running process. Verify its source and expected SHA-256 before switching. Keep the old directory for rollback. The service validates the checkpoint digest against `KNOWN_MODELS` (refusing unknown digests or mismatched `LAYA_MODEL_VERSION` overrides), loads `questions_v6.json` only for verified `pugport-laya-v6` checkpoints, and passes that hash to Laya's loader. The response reports the verified version and hash rather than an unvalidated override.
 
 Stop the LaunchAgent, change `LAYA_CHECKPOINT` in the installed plist to the new directory, lint it, and bootstrap again. Check health and run a synthetic judge request; compare `modelSha256` with the expected file hash. To roll back, stop it and restore the previous checkpoint path. Startup failures intentionally omit exception details; verify paths, environment, dependency installation, and device availability locally without enabling request-body logging.
 

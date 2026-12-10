@@ -174,7 +174,7 @@ class OnnxAndSchemaTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             worker.validate_questions(bad_missing)
 
-    def test_verify_onnx_manifest_validates_digests_and_rejects_tampering(self):
+    def test_verify_onnx_manifest_requires_pinned_manifest_and_rejects_self_attestation(self):
         import hashlib
         import tempfile
 
@@ -191,42 +191,51 @@ class OnnxAndSchemaTest(unittest.TestCase):
                 p.write_bytes(raw)
                 files_meta[name] = {"sha256": hashlib.sha256(raw).hexdigest(), "bytes": len(raw)}
             manifest = {
-                "model_version": worker.MODEL_VERSION,
-                "source_model_sha256": worker.MODEL_SHA256,
-                "files": files_meta,
-            }
-            (root / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
-            ver, sha, _ = worker.verify_onnx_manifest(root)
-            self.assertEqual((ver, sha), (worker.MODEL_VERSION, worker.MODEL_SHA256))
-
-            # Verified v6 bundle is accepted cleanly too
-            manifest_v6 = {
                 "model_version": worker.V6_MODEL_VERSION,
                 "source_model_sha256": worker.V6_MODEL_SHA256,
                 "files": files_meta,
             }
-            (root / "manifest.json").write_text(json.dumps(manifest_v6), encoding="utf-8")
-            ver6, sha6, _ = worker.verify_onnx_manifest(root)
-            self.assertEqual((ver6, sha6), (worker.V6_MODEL_VERSION, worker.V6_MODEL_SHA256))
-            (root / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+            manifest_bytes = json.dumps(manifest).encode("utf-8")
+            (root / "manifest.json").write_bytes(manifest_bytes)
+            manifest_sha = hashlib.sha256(manifest_bytes).hexdigest()
+
+            # Unpinned self-attesting manifest MUST be refused by default KNOWN_ONNX_MANIFESTS.
+            with self.assertRaisesRegex(ValueError, "unknown_onnx_manifest_sha256"):
+                worker.verify_onnx_manifest(root)
+
+            # Pinned manifest digest passes cleanly.
+            pinned = {manifest_sha: (worker.V6_MODEL_VERSION, worker.V6_MODEL_SHA256)}
+            ver, sha, _ = worker.verify_onnx_manifest(root, known_manifests=pinned)
+            self.assertEqual((ver, sha), (worker.V6_MODEL_VERSION, worker.V6_MODEL_SHA256))
 
             # Tamper with payload
             (root / "laya.onnx").write_bytes(b"tampered-onnx-graph!")
             with self.assertRaisesRegex(ValueError, "onnx_payload_digest_mismatch"):
-                worker.verify_onnx_manifest(root)
+                worker.verify_onnx_manifest(root, known_manifests=pinned)
             (root / "laya.onnx").write_bytes(payloads["laya.onnx"])
 
             # Untracked extra file refused
             (root / "extra.bin").write_bytes(b"extra")
             with self.assertRaisesRegex(ValueError, "onnx_manifest_inventory_mismatch"):
-                worker.verify_onnx_manifest(root)
+                worker.verify_onnx_manifest(root, known_manifests=pinned)
             (root / "extra.bin").unlink()
 
-            # Unknown source SHA refused
-            manifest["source_model_sha256"] = "0" * 64
-            (root / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
-            with self.assertRaisesRegex(ValueError, "unknown_model_sha256"):
-                worker.verify_onnx_manifest(root)
+            # Version mismatch against pinned tuple refused
+            wrong_pin = {manifest_sha: (worker.MODEL_VERSION, worker.V6_MODEL_SHA256)}
+            with self.assertRaisesRegex(ValueError, "model_version_mismatch"):
+                worker.verify_onnx_manifest(root, known_manifests=wrong_pin)
+
+    def test_load_questions_binds_questions_v6_strictly_to_verified_v6_version(self):
+        import tempfile
+
+        core = {k: {"type": "choice", "criteria": {v: v for v in vals}} for k, vals in worker.CHOICES.items()}
+        extended = dict(core, **{k: {"type": "choice", "criteria": {v: v for v in vals}} for k, vals in worker.OPTIONAL_CHOICES.items()})
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "questions.json").write_text(json.dumps(core), encoding="utf-8")
+            (root / "questions_v6.json").write_text(json.dumps(extended), encoding="utf-8")
+            self.assertEqual(set(worker.load_questions(root, worker.MODEL_VERSION)), set(worker.CHOICES))
+            self.assertEqual(set(worker.load_questions(root, worker.V6_MODEL_VERSION)), set(extended))
 
 
 if __name__ == "__main__":

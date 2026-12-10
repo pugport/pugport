@@ -79,8 +79,9 @@ const OPTIONAL_CHOICES: {
 
 function verifiedModelVersion(version: unknown, sha256: unknown): LayaModelVersion | undefined {
   if (typeof version !== 'string' || typeof sha256 !== 'string') return;
+  if (!Object.hasOwn(KNOWN_MODELS, version)) return;
   const expected = KNOWN_MODELS[version as LayaModelVersion];
-  if (!expected || expected === '0'.repeat(64) || sha256 !== expected) return;
+  if (sha256 !== expected) return;
   return version as LayaModelVersion;
 }
 
@@ -163,7 +164,7 @@ function choicesFromRaw(raw: unknown): LayaChoices | undefined {
   if (
     answerKeys.length < coreKeys.length ||
     answerKeys.length > coreKeys.length + optionalKeys.length ||
-    !answerKeys.every((key) => key in CHOICES || key in OPTIONAL_CHOICES)
+    !answerKeys.every((key) => Object.hasOwn(CHOICES, key) || Object.hasOwn(OPTIONAL_CHOICES, key))
   )
     return;
   const choices: Record<string, string> = {};
@@ -173,9 +174,10 @@ function choicesFromRaw(raw: unknown): LayaChoices | undefined {
     choices[key] = parsed;
   }
   for (const [key, allowed] of Object.entries(OPTIONAL_CHOICES)) {
-    if (!(key in raw.answers)) continue;
+    if (!Object.hasOwn(raw.answers, key)) continue;
     const parsed = parseChoice(raw.answers[key], allowed);
-    if (!parsed) return;
+    // Optional advisory heads degrade independently: abstention or invalid value drops only that head.
+    if (!parsed) continue;
     choices[key] = parsed;
   }
   return choices as LayaChoices;

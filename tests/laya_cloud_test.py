@@ -561,16 +561,18 @@ runpy.run_path("services/laya-cloud/app.py", run_name="__main__")
                                     mps=SimpleNamespace(synchronize=Mock()))
             laya = SimpleNamespace(load=Mock(return_value=agent))
             room = Mock(side_effect=lambda tok, question, max_len, head_len: question["room"])
+            expected_hash = hashlib.sha256(payload).hexdigest()
             with patch.dict(os.environ, {"LAYA_CHECKPOINT": directory}, clear=True), \
+                    patch.dict(cloud.worker.KNOWN_MODELS, {expected_hash: cloud.MODEL_VERSION}, clear=False), \
                     patch.dict(sys.modules, {"torch": torch, "laya": laya, "laya.common": SimpleNamespace(state_room=room)}):
                 runtime = cloud.load_runtime()
-            expected_hash = hashlib.sha256(payload).hexdigest()
             laya.load.assert_called_once_with(str(checkpoint.resolve()), device="mps", backend="eager", fast=False,
                                               compile=False, expected_sha256={"model.safetensors": expected_hash})
             agent.model.float.assert_called_once_with()
             self.assertFalse(agent.amp_enabled)
             self.assertIs(agent.dtype, torch.float32)
             self.assertEqual(runtime.model_sha256, expected_hash)
+            self.assertEqual(runtime.model_version, cloud.MODEL_VERSION)
             self.assertEqual(runtime.questions, questions)
             self.assertEqual(runtime.state_budget, 874)
             self.assertEqual(runtime.device, "mps")
@@ -578,12 +580,25 @@ runpy.run_path("services/laya-cloud/app.py", run_name="__main__")
             for args in room.call_args_list:
                 self.assertEqual(args.args[2:], (1024, 192))
 
+            # Unknown digest is refused
+            with patch.dict(os.environ, {"LAYA_CHECKPOINT": directory}, clear=True):
+                with self.assertRaisesRegex(ValueError, "unknown_model_sha256"):
+                    cloud.load_runtime()
+
+            # Mismatched LAYA_MODEL_VERSION override is refused
+            with patch.dict(os.environ, {"LAYA_CHECKPOINT": directory, "LAYA_MODEL_VERSION": "pugport-laya-v6"}, clear=True), \
+                    patch.dict(cloud.worker.KNOWN_MODELS, {expected_hash: cloud.MODEL_VERSION}, clear=False):
+                with self.assertRaisesRegex(ValueError, "model_version_mismatch"):
+                    cloud.load_runtime()
+
     def test_predict_packs_state_outside_inference_lock(self):
         lock_held_during_pack = []
+        tok_lock_held_during_pack = []
 
         class InspectingTokenizer(CharacterTokenizer):
             def __call__(self, text, *, add_special_tokens, truncation):
                 lock_held_during_pack.append(runtime._lock.locked())
+                tok_lock_held_during_pack.append(runtime._tok_lock.locked())
                 return super().__call__(text, add_special_tokens=add_special_tokens, truncation=truncation)
 
         agent = FakeAgent()
@@ -593,6 +608,7 @@ runpy.run_path("services/laya-cloud/app.py", run_name="__main__")
         self.assertGreater(tokens, 0)
         self.assertTrue(lock_held_during_pack)
         self.assertFalse(any(lock_held_during_pack))
+        self.assertTrue(all(tok_lock_held_during_pack))
         self.assertIn("input_compacted", raw["usage"])
 
     def test_launcher_keeps_loopback_one_worker_and_content_logs_disabled(self):

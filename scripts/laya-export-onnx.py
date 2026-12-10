@@ -24,6 +24,10 @@ for key, value in {
 CHECKPOINT = Path(os.environ.get("LAYA_CHECKPOINT_DIR", Path.home() / "laya-routing-dataset/checkpoints/pugport-laya-v4"))
 OUTPUT = Path.home() / ".cache/pp-laya/onnx/pugport-laya-v4"
 MODEL_SHA256 = "4445f9401b321a94ebc3614d231847dc08beaa0c9ccc3fded8dc39f90e8bb4b9"
+KNOWN_MODELS = {
+    "pugport-laya-v4": MODEL_SHA256,
+    "pugport-laya-v6": "a8d2094d9ea54f1a124c65f741826782d2eb97570a0c69d71c84476e709204d0",
+}
 INPUTS = ["input_ids", "attention_mask", "marker_pos", "marker_mask", "qtype"]
 OUTPUTS = ["logits", "act_logits"]
 UPSTREAM = "https://github.com/NandhaKishorM/laya/blob/main/scripts/export_onnx.py"
@@ -156,8 +160,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--checkpoint", type=Path, default=CHECKPOINT)
     parser.add_argument("--output", type=Path, default=OUTPUT)
-    parser.add_argument("--model-version", default="pugport-laya-v4")
-    parser.add_argument("--expected-sha256", default=MODEL_SHA256)
+    parser.add_argument("--model-version", choices=sorted(KNOWN_MODELS), default="pugport-laya-v4")
+    parser.add_argument("--expected-sha256", default=None)
     parser.add_argument("--verify-existing", action="store_true",
                         help="Recheck existing graphs and write manifests without exporting or quantizing again")
     parser.add_argument("--self-test", action="store_true")
@@ -166,7 +170,7 @@ def main():
         self_test()
         return
     checkpoint, output = args.checkpoint.resolve(strict=True), args.output.resolve()
-    expected_sha256 = args.expected_sha256
+    expected_sha256 = args.expected_sha256 or KNOWN_MODELS[args.model_version]
     check_destination(checkpoint, output, args.verify_existing)
     if sha256(checkpoint / "model.safetensors") != expected_sha256:
         raise ValueError(f"Checkpoint SHA256 does not match expected {args.model_version}")

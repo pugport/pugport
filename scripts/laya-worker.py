@@ -12,10 +12,15 @@ MODEL_VERSION = "pugport-laya-v4"
 MODEL_SHA256 = "4445f9401b321a94ebc3614d231847dc08beaa0c9ccc3fded8dc39f90e8bb4b9"
 V6_MODEL_VERSION = "pugport-laya-v6"
 V6_MODEL_SHA256 = "a8d2094d9ea54f1a124c65f741826782d2eb97570a0c69d71c84476e709204d0"
+V6_ONNX_FP32_MANIFEST_SHA256 = "3168980571da2fceb2b0aaeb520b6a8c8160552bd713277633b7c87e48c2a4e1"
 # Populated with verified checkpoints only; untrusted weight digests are always refused.
 KNOWN_MODELS = {
     MODEL_SHA256: MODEL_VERSION,
     V6_MODEL_SHA256: V6_MODEL_VERSION,
+}
+# Pin exact verified ONNX bundle manifest.json digests so a tampered ONNX graph cannot self-attest.
+KNOWN_ONNX_MANIFESTS = {
+    V6_ONNX_FP32_MANIFEST_SHA256: (V6_MODEL_VERSION, V6_MODEL_SHA256),
 }
 MAX_INPUT = 64 * 1024
 MAX_OUTPUT = 256 * 1024
@@ -105,9 +110,9 @@ def validate_questions(questions):
     return questions
 
 
-def load_questions(checkpoint):
-    """Prefer questions_v6.json when present beside a v6 checkpoint, else questions.json."""
-    question_file = checkpoint / "questions_v6.json"
+def load_questions(checkpoint, model_version=MODEL_VERSION):
+    """Load questions_v6.json only for verified v6 checkpoints; v4 always uses 10-head questions.json."""
+    question_file = checkpoint / "questions_v6.json" if model_version == V6_MODEL_VERSION else checkpoint / "questions.json"
     if not question_file.is_file():
         question_file = checkpoint / "questions.json"
     if question_file.stat().st_size > MAX_INPUT:
@@ -120,18 +125,21 @@ def file_sha256(path):
         return hashlib.file_digest(handle, "sha256").hexdigest()
 
 
-def verify_onnx_manifest(checkpoint, known_models=None):
-    """Verify ONNX bundle manifest and every payload file digest before loading."""
-    models = KNOWN_MODELS if known_models is None else known_models
+def verify_onnx_manifest(checkpoint, known_manifests=None):
+    """Verify pinned ONNX manifest digest and every payload file digest before loading."""
+    manifests = KNOWN_ONNX_MANIFESTS if known_manifests is None else known_manifests
     manifest_path = checkpoint / "manifest.json"
     if not manifest_path.is_file() or manifest_path.stat().st_size > 4 * MAX_INPUT:
         raise ValueError("invalid_onnx_manifest")
+    manifest_sha = file_sha256(manifest_path)
+    if manifest_sha not in manifests:
+        raise ValueError("unknown_onnx_manifest_sha256")
+    expected_version, expected_source_sha = manifests[manifest_sha]
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     source_sha = manifest.get("source_model_sha256")
-    if not isinstance(source_sha, str) or source_sha not in models:
+    if source_sha != expected_source_sha:
         raise ValueError("unknown_model_sha256")
-    model_version = models[source_sha]
-    if "model_version" in manifest and manifest["model_version"] != model_version:
+    if manifest.get("model_version") != expected_version:
         raise ValueError("model_version_mismatch")
     files = manifest.get("files")
     if not isinstance(files, dict) or not {"laya.onnx", "questions.json", "rl_agent_config.json"} <= set(files):
@@ -152,7 +160,7 @@ def verify_onnx_manifest(checkpoint, known_models=None):
         if (not isinstance(meta, dict) or meta.get("bytes") != resolved.stat().st_size
                 or meta.get("sha256") != file_sha256(resolved)):
             raise ValueError("onnx_payload_digest_mismatch")
-    return model_version, source_sha, manifest
+    return expected_version, expected_source_sha, manifest
 
 
 def select_onnx_providers(available_providers, platform_name=None, requested=None):
@@ -269,12 +277,13 @@ def _create_onnx_session(ort, onnx_path, options, providers):
         raise
 
 
-def _load_onnx_agent(checkpoint, questions, provider_override=None):
+def _load_onnx_agent(checkpoint, questions=None, provider_override=None):
     import onnxruntime as ort
     from laya.common import state_room
     from laya.onnx_agent import ONNXAgent
 
     model_version, model_sha256, _manifest = verify_onnx_manifest(checkpoint)
+    resolved_questions = load_questions(checkpoint, model_version) if questions is None else questions
     onnx_path = checkpoint / "laya.onnx"
     providers = select_onnx_providers(ort.get_available_providers(), requested=provider_override)
     options = ort.SessionOptions()
@@ -285,19 +294,25 @@ def _load_onnx_agent(checkpoint, questions, provider_override=None):
     options.add_session_config_entry("session.intra_op.allow_spinning", "0")
     options.add_session_config_entry("session.inter_op.allow_spinning", "0")
 
-    agent = ONNXAgent(str(checkpoint), onnx_path=str(onnx_path))
-    # Release ONNXAgent's default session before allocating the configured provider session.
-    agent.session = None
-    gc.collect()
-    agent.session = _create_onnx_session(ort, onnx_path, options, providers)
+    # Construct the configured InferenceSession once inside ONNXAgent instead of loading the 1.3 GB graph twice.
+    orig_session_cls = ort.InferenceSession
+    def _configured_session(path, **_ignored):
+        ort.InferenceSession = orig_session_cls
+        return _create_onnx_session(ort, path, options, providers)
+
+    ort.InferenceSession = _configured_session
+    try:
+        agent = ONNXAgent(str(checkpoint), onnx_path=str(onnx_path))
+    finally:
+        ort.InferenceSession = orig_session_cls
     device = onnx_device_label(agent.session.get_providers())
     state_budget = min(state_room(agent.tok, agent._to_internal(question),
                                   agent.cfg.get("max_len", 512),
                                   agent.cfg.get("head_max_len", 192))
-                       for question in questions.values())
+                       for question in resolved_questions.values())
     agent.predict({"message": "Hello.", "recent_context": "", "reference_text": "",
-                   "attachments": [], "candidate_executors": []}, questions)
-    return agent, state_budget, model_version, model_sha256, device, lambda: None
+                   "attachments": [], "candidate_executors": []}, resolved_questions)
+    return agent, resolved_questions, state_budget, model_version, model_sha256, device, lambda: None
 
 
 def _mps_available(torch):
@@ -306,7 +321,7 @@ def _mps_available(torch):
     return bool(mps is not None and callable(getattr(mps, "is_available", None)) and mps.is_available())
 
 
-def _load_cuda_agent(checkpoint, questions):
+def _load_cuda_agent(checkpoint, questions=None):
     """Load PyTorch GPU fallback (CUDA on NVIDIA, MPS FP32 on Apple Silicon)."""
     import torch
     torch.set_num_threads(2)
@@ -329,6 +344,7 @@ def _load_cuda_agent(checkpoint, questions):
         # Delegate missing-file refusal to laya.load's expected_sha256 guard (preserves stubbed tests).
         model_sha256 = MODEL_SHA256
         model_version = MODEL_VERSION
+    resolved_questions = load_questions(checkpoint, model_version) if questions is None else questions
     proof = torch.tensor([1.0, 2.0, 3.0], device=target)
     if proof.device.type != target or proof.sum().item() != 6.0:
         raise RuntimeError(f"{target}_verification_failed")
@@ -348,12 +364,12 @@ def _load_cuda_agent(checkpoint, questions):
     state_budget = min(state_room(agent.tok, agent._to_internal(question),
                                   agent.cfg.get("max_len", 512),
                                   agent.cfg.get("head_max_len", 192))
-                       for question in questions.values())
+                       for question in resolved_questions.values())
     with torch.inference_mode():
         agent.predict({"message": "Hello.", "recent_context": "", "reference_text": "",
-                       "attachments": [], "candidate_executors": []}, questions)
+                       "attachments": [], "candidate_executors": []}, resolved_questions)
     sync()
-    return agent, state_budget, model_version, model_sha256, str(agent.device), sync
+    return agent, resolved_questions, state_budget, model_version, model_sha256, str(agent.device), sync
 
 
 def main():
@@ -363,16 +379,15 @@ def main():
     parser.add_argument("--provider", default=None, help="Optional ONNX provider override (coreml|dml|cuda|cpu)")
     args = parser.parse_args()
     checkpoint = Path(args.checkpoint).resolve(strict=True)
-    questions = load_questions(checkpoint)
     use_onnx = args.backend == "onnx" or (args.backend == "auto" and (checkpoint / "laya.onnx").is_file())
 
     # Dependency output is fully redacted; only the bounded protocol reaches the parent.
     with open(os.devnull, "w", encoding="utf-8") as quiet, redirect_stdout(quiet), redirect_stderr(quiet):
         if use_onnx:
-            loaded = _load_onnx_agent(checkpoint, questions, provider_override=args.provider)
+            loaded = _load_onnx_agent(checkpoint, provider_override=args.provider)
             inference_ctx = None
         else:
-            loaded = _load_cuda_agent(checkpoint, questions)
+            loaded = _load_cuda_agent(checkpoint)
             if loaded is not None:
                 import torch
                 inference_ctx = torch.inference_mode
@@ -382,7 +397,7 @@ def main():
     if loaded is None:
         emit({"type": "unsupported", "reason": "cuda_unavailable"})
         return
-    agent, state_budget, model_version, model_sha256, device, sync = loaded
+    agent, questions, state_budget, model_version, model_sha256, device, sync = loaded
     emit({"type": "ready", "modelVersion": model_version, "modelSha256": model_sha256, "device": device})
 
     while True:
