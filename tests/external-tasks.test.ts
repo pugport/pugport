@@ -102,6 +102,30 @@ test('GitHub host dispatch preserves local owner writes and tool-less third-part
   }
 });
 
+test('a Slack Bot naming a missing custom role answers with the built-in default role instead of failing', async (t) => {
+  const f = fixture(t);
+  const created = await f.tasks.dispatchSlack({
+    task: 'Answer a synthetic Slack question',
+    caller: 'slack:U0SYNTH',
+    title: 'Synthetic question',
+    readOnly: true,
+    agentPresetId: 'custom:deleted-synthetic-role',
+  });
+  const workflow = f.workspace.store.get<Workflow>('workflow', created.taskId)!;
+  assert.equal(workflow.input.agentPresetId, undefined);
+  assert.equal(workflow.agentPreset?.id, 'standard');
+  assert.equal(workflow.input.permissionMode, 'read-only');
+  // A role that exists is still applied as named.
+  const named = await f.tasks.dispatchSlack({
+    task: 'Answer another synthetic Slack question',
+    caller: 'slack:U0SYNTH2',
+    title: 'Synthetic question 2',
+    readOnly: true,
+    agentPresetId: 'investigation',
+  });
+  assert.equal(f.workspace.store.get<Workflow>('workflow', named.taskId)!.agentPreset?.id, 'investigation');
+});
+
 test('device dispatch validates before creation and uses the typed path with read-only chat', async (t) => {
   const f = fixture(t);
   const device = { id: '00000000-0000-4000-8000-000000000001', name: 'Mac-mini' };

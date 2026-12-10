@@ -200,6 +200,19 @@ import { resolveDataLocation } from '../shared/data-location.ts';
 import { serveUiReleases, UiReleases, uiReleaseRoutes } from './ui-release.ts';
 import { AccountService, accountCliProviders } from './account-service.ts';
 import { accountRoutes } from './account-routes.ts';
+import { registerExternalClaudeProfileRoutes } from './external-claude-profiles.ts';
+import { clearClaudeSubscriptionCache } from './claude-subscription.ts';
+import { BotsService } from './bots.ts';
+import { botRoutes } from './bot-routes.ts';
+import {
+  PersonalMemoryService,
+  fileProjectMemory,
+  registerMemoryRoutes,
+  syncOwnerInstructions,
+} from './personal-memory.ts';
+import { organizeUndoRoutes } from './organize-undo-routes.ts';
+import { SessionRecallIndex } from './session-recall.ts';
+import type { SlackHandoverBot } from './node/peer-protocol.ts';
 import type { AccountMainMessage } from '../shared/account-ui.ts';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -251,6 +264,9 @@ useProcessJobs();
 const controller = new Controller(root, dataDir);
 void mxcRuntime.probe().then(() => controller.broadcast());
 const workspace = new Workspace(controller, { purgeAllIncognito: process.env.PUGPORT_PURGE_INCOGNITO === '1' });
+// Curated USER.md / MEMORY.md (frozen into each conversation's first prompt) and on-demand past-chat recall.
+// The memory tool's project notes are kept apart from the project memory the user edits, at a lower trust level.
+const personalMemory = new PersonalMemoryService(dataDir, { projectMemory: fileProjectMemory(dataDir) });
 const account = new AccountService({
   workspace: workspace.store,
   directory: dataDir,
@@ -261,7 +277,14 @@ const account = new AccountService({
   providers: () => accountCliProviders(controller.nativeAccounts().accounts, controller.snapshots),
   changed: () => controller.broadcast(),
   applied: (settings) => {
+    const previousInstructions = controller.settings.globalInstructions ?? '';
     replaceSyncedSettings(controller.settings, settings);
+    const nextInstructions = controller.settings.globalInstructions ?? '';
+    // Synced personal instructions land in USER.md's owner block only when sync actually changed them,
+    // preserving hand-edited USER.md files during unrelated sync pulls.
+    if (nextInstructions !== previousInstructions) {
+      syncOwnerInstructions(personalMemory, controller.settings.globalInstructions);
+    }
     controller.broadcast();
   },
   assertIdle: () => {
@@ -423,6 +446,18 @@ const github = new GitHubConnection({ enabled: () => controller.settings.github 
 controller.githubToolNames = (write) => github.toolNames(write);
 github.warm();
 const agentBridge = new AgentBridge(workspace, controller, root, {}, connectors, mediaWorkflows, github);
+let sessionRecall: SessionRecallIndex | undefined;
+try {
+  sessionRecall = SessionRecallIndex.forDataDir(dataDir);
+} catch (error) {
+  // An old SQLite build or an unsafe memory folder leaves recall off; everything else keeps working.
+  console.warn('[recall] past-chat search is unavailable:', error instanceof Error ? error.message : error);
+}
+workspace.personalMemory = personalMemory;
+workspace.sessionRecall = sessionRecall;
+agentBridge.personalMemory = personalMemory;
+agentBridge.sessionRecall = sessionRecall;
+controller.personalMemoryToolNames = ['memory', ...(sessionRecall ? ['recall'] : [])];
 const app = express();
 app.use(timeStateRequest);
 app.disable('x-powered-by');
@@ -486,6 +521,22 @@ app.get('/api/session', (_req, res) => res.json({ token }));
 const uiReleases = new UiReleases(root);
 uiReleaseRoutes(app, uiReleases);
 hindsightRoutes(app, workspace);
+// Memory edits act as the owner: PugPort's own executors holding the session token must use the bridge's gated tool.
+app.use('/api/memory', refuseExecutors);
+registerMemoryRoutes(app, {
+  memory: personalMemory,
+  recall: sessionRecall,
+  store: workspace.store,
+  getGlobalInstructions: () => controller.settings.globalInstructions,
+  // USER.md's owner block is the one source; the legacy setting mirrors it for older clients and account sync.
+  onUserInstructionsSaved: (content) => {
+    if ((controller.settings.globalInstructions ?? '') !== content)
+      controller.updateSettings({ globalInstructions: content });
+  },
+  onRollbackUndone: (entry) => {
+    if (entry.runId && entry.undoneAt) controller.markMemoryNoticeUndone(entry.runId, entry.id, entry.undoneAt);
+  },
+});
 if (connectors) connectorRoutes(app, connectors, workspace);
 githubRoutes(app, controller, github, new AdmissionRules(workspace.store, 'github'));
 conversationFolderRoutes(app, conversationFolders);
@@ -506,6 +557,9 @@ app.delete('/api/conversations/:id', refuseExecutors);
 app.delete('/api/projects/:id', refuseExecutors);
 app.post('/api/workflows/:id/cancel', refuseExecutors);
 app.post('/api/workflows/:id/dismiss-attention', refuseExecutors);
+// Story Trajectory's file undo puts files back as the owner; executors use their own undo_organize tool.
+app.post('/api/conversations/:id/organize-undo', refuseExecutors);
+organizeUndoRoutes(app, { store: workspace.store, appRoot: root, dataDir });
 conversationAutomationRoutes(app, conversationAutomation);
 app.get('/api/projects/:id/cli-context', (req, res) =>
   res.json(projectCliContext.get(z.string().uuid().parse(req.params.id))),
@@ -563,12 +617,20 @@ scheduledTasks.backgroundTick = () => externalDigests.tick();
 externalDigestRoutes(app, externalDigests);
 // A chosen node keeps the handed-over Slack setup in slack-gateway-node.json, separate from this machine's desktop.
 const desktopName = '桌面版 PugPort';
-const { hostsSlack, host: hostSlackHere } = nodeSlackHost({
+const {
+  hostsSlack,
+  host: hostSlackHere,
+  restoreBots: restoreSlackBots,
+} = nodeSlackHost({
   store: slackStore,
   gateway: slack,
   flagFile: join(dataDir, 'slack-host.json'),
   desktopName,
 });
+// A node running Slack answers with the Bot bindings the desktop handed over with it.
+if (role === 'node') restoreSlackBots();
+/** The desktop's Slack Bot bindings, sent along when a device node takes over Slack; set once Bots exist. */
+let slackHandoverBots: () => SlackHandoverBot[] = () => [];
 const githubHostFlag = join(dataDir, 'github-host.json');
 const maintainerConfigFile = join(dataDir, 'maintainer.json');
 let desktopMaintainerConfig: DesktopMaintainerConfig | undefined;
@@ -699,7 +761,11 @@ const devices: Devices | undefined =
           ...agentDirectory(controller.targets).map((agent) => agent.label),
           ...Object.values(externalAgentCatalog).map((agent) => agent.name),
         ],
-        slack: { config: () => slackStore.read(), standby: (hostedBy) => slack.setStandby(hostedBy) },
+        slack: {
+          config: () => slackStore.read(),
+          standby: (hostedBy) => slack.setStandby(hostedBy),
+          bots: () => slackHandoverBots(),
+        },
         github: {
           config: githubHostingConfig,
           standby: async () => {
@@ -838,6 +904,22 @@ externalAgentRoutes(app, externalAgents, () => {
   const address = server.address();
   return address && typeof address !== 'string' ? address.port : 0;
 });
+// Bots bind existing routines, external agents and Slack channels; they add no scheduler or gateway of their own.
+const bots = new BotsService({
+  store: workspace.store,
+  scheduledTasks,
+  customPresets: () => controller.settings.agentPresets ?? [],
+  externalAgents,
+  // On a node the handed-over bindings (restoreSlackBots) answer Slack, not this node's own Bot records.
+  slackGateway: role === 'desktop' ? slack : { view: () => slack.view() },
+  externalEvents: new ExternalEvents(workspace.store),
+  // The device running Slack answers with the bindings handed over with it; keep them current.
+  onSlackBindingsChanged: devices ? () => void devices.syncSlackBots() : undefined,
+});
+slackHandoverBots = () => bots.slackHandoverBindings();
+// Bot writes (create, change, delete, run, stop) act as the owner: PugPort's own executors cannot make them.
+app.use('/api/bots', refuseExecutors);
+botRoutes(app, bots);
 app.post('/mcp', async (req, res) => {
   await sendMcpReply(res, req.headers.accept, (signal) =>
     agentBridge.handle(req.headers.authorization, req.body, signal),
@@ -849,6 +931,20 @@ app.all('/mcp', (_req, res) => {
 });
 // A device node on this computer reads `role` to hand its tasks to the desktop app (src/server/node/desktop-app.ts).
 app.get('/api/health', (_req, res) => res.json({ ok: true, name: APP_NAME, version: APP_VERSION, role }));
+// Registered before the `/api/accounts/:id` routes so `external-claude-profiles` is never read as an account id.
+registerExternalClaudeProfileRoutes(app, {
+  getTargets: () => controller.targets,
+  isAccountBusy: (id) => controller.nativeAccountBusy(id),
+  addLinkedTarget: (target) => controller.addExternalClaudeTarget(target),
+  removeLinkedTarget: (id) => controller.removeExternalClaudeTarget(id),
+  refreshAccounts: () => controller.nativeAccounts(),
+  checkAccount: async (id) => {
+    const result = await controller.checkNativeAccount(id);
+    workspace.wake();
+    return result;
+  },
+  onCacheInvalidate: (id) => clearClaudeSubscriptionCache(id),
+});
 app.get('/api/accounts', (_req, res) => res.json(controller.nativeAccounts()));
 app.post('/api/free-sources', async (req, res) => {
   const body = z
@@ -1538,6 +1634,9 @@ app.patch('/api/settings', (req, res) => {
     throw new Error('隐私关卡只在 macOS 上可用。');
   assertSettingsNarrowing(controller.settings, patch);
   assertCallerNarrowing(controller.settings.externalCallers, patch.externalCallers);
+  // Legacy and API callers that still send globalInstructions edit the same USER.md owner block the Memory settings
+  // edit, and the change applies from the next turn; a refused write (reserved markers, damaged file) saves nothing.
+  if (patch.globalInstructions !== undefined) personalMemory.updateUserOwnerBlock(patch.globalInstructions);
   controller.updateSettings(patch);
   if (patch.locale) extensions.requestSummaries(patch.locale);
   if (patch.hindsight !== undefined) workspace.configureHindsight();
@@ -2440,8 +2539,20 @@ app.use((error: unknown, _req: express.Request, res: express.Response, next: exp
     return;
   }
   const text = error instanceof Error ? error.message : '请求失败';
+  // Body-parser and route errors that already say 413 (too large) or 500 (server fault) keep that status.
+  const declared = (error ?? {}) as { status?: unknown; statusCode?: unknown; type?: unknown };
+  const statusCode =
+    typeof declared.status === 'number'
+      ? declared.status
+      : typeof declared.statusCode === 'number'
+        ? declared.statusCode
+        : undefined;
+  const preserved =
+    declared.type === 'entity.too.large' || statusCode === 413 ? 413 : statusCode === 500 ? 500 : undefined;
   res
-    .status(error instanceof DesktopPermissionRequired ? 403 : error instanceof ComponentConflict ? 409 : 400)
+    .status(
+      preserved ?? (error instanceof DesktopPermissionRequired ? 403 : error instanceof ComponentConflict ? 409 : 400),
+    )
     .json({ error: text.slice(0, 4000) });
 });
 // A listen error goes only to the 'error' handler below; nothing here runs.
@@ -2576,6 +2687,9 @@ async function stop(exitCode = 0) {
         // decoder/native-process shutdown; one failure must not skip the other.
         await conversationWebSearch.close();
         const results = await Promise.allSettled([agentBridge.close(), workspace.close(), github.close()]);
+        try {
+          sessionRecall?.close();
+        } catch {}
         const errors = results.filter((result) => result.status === 'rejected').map((result) => result.reason);
         if (errors.length) throw new AggregateError(errors, 'Workspace cleanup failed');
       },

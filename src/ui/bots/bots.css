@@ -313,21 +313,98 @@
 
 /* ---------- Shared bits ---------- */
 
-.bot-tile {
+.bot-avatar.pug-avatar-tile {
+  position: relative;
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: var(--pug-tile-size, 40px);
+  height: var(--pug-tile-size, 40px);
+  padding: 4px;
+  border-radius: 10px;
+  background: var(--pug-tile-light, #fbefcf);
+  user-select: none;
+}
+.bot-avatar.pug-avatar-tile.scale-1 {
+  border-radius: 6px;
+}
+:root[data-theme='dark'] .bot-avatar.pug-avatar-tile {
+  background: var(--pug-tile-dark, #3d3216);
+}
+.bot-avatar.pug-avatar-tile.selected {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.bot-avatar .pug-pixel-svg {
+  display: block;
+  image-rendering: pixelated;
+}
+.bot-avatar-button {
   display: inline-flex;
   flex: none;
-  align-items: center;
-  justify-content: center;
-  width: 32px;
-  height: 32px;
-  border-radius: var(--radius);
-  background: var(--accent-soft);
-  color: var(--accent-text);
+  padding: 0;
+  border: 0;
+  border-radius: 12px;
+  background: none;
+  cursor: pointer;
 }
-.bot-tile-lg {
-  width: 44px;
-  height: 44px;
-  border-radius: 10px;
+.bot-avatar-button:hover:not(:disabled) .bot-avatar {
+  transform: translateY(-1px);
+}
+.bot-avatar-button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.bot-avatar-button[aria-expanded='true'] .bot-avatar {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.bot-avatar-panel {
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface-2);
+}
+.bot-avatar-picker {
+  display: grid;
+  grid-template-columns: repeat(var(--bot-avatar-columns, 5), minmax(0, 1fr));
+  gap: 6px;
+}
+.bot-avatar-option {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  padding: 6px 2px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-md);
+  background: none;
+  color: var(--muted);
+  font-size: 11px;
+  cursor: pointer;
+}
+.bot-avatar-option:hover:not(:disabled) {
+  background: var(--hover);
+}
+.bot-avatar-option[aria-checked='true'] {
+  border-color: var(--border-strong);
+  color: var(--text);
+  font-weight: 600;
+}
+.bot-avatar-option:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.bot-avatar-option:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+.bot-avatar-option-label {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .bot-pill {
   display: inline-flex;
@@ -643,7 +720,7 @@
   opacity: 0.62;
   cursor: default;
 }
-.bot-template-card[aria-busy='true'] .bot-tile {
+.bot-template-card[aria-busy='true'] .bot-avatar {
   animation: bot-pulse 1.2s var(--ease) infinite;
 }
 .bot-template-name {
@@ -854,7 +931,7 @@
 
 @media (prefers-reduced-motion: reduce) {
   .bot-dot-working,
-  .bot-template-card[aria-busy='true'] .bot-tile {
+  .bot-template-card[aria-busy='true'] .bot-avatar {
     animation: none;
   }
   .bot-dialog[open] {

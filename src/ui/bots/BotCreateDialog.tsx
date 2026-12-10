@@ -4,13 +4,15 @@ import { builtinAgentPresets, type AgentPreset } from '../../shared/agent-preset
 import {
   botLimits,
   builtinBotTemplates,
+  type BotAvatarId,
   type BotCreateInput,
   type BotTemplate,
   type BotTemplateId,
   type BotTrigger,
 } from '../../shared/bots';
 import type { RoutineSchedule } from '../../shared/scheduled-tasks';
-import { BotAvatarIcon, BotSwitch } from './BotsSidebarSection';
+import { BotAvatarPicker, BotPugAvatar } from './BotAvatar';
+import { BotSwitch } from './BotsSidebarSection';
 
 export type BotCreateProjectOption = { id: string; name: string; path: string };
 export type BotPresetOption = Pick<AgentPreset, 'id' | 'name' | 'permissionMode'>;
@@ -200,6 +202,7 @@ const projectInput = (choice: ProjectChoice): Pick<BotCreateInput, 'projectId' |
 
 type CustomDraft = {
   name: string;
+  avatar: BotAvatarId;
   trigger: Exclude<BotTrigger, 'external'>;
   schedule: RoutineSchedule;
   presetId: string;
@@ -213,6 +216,7 @@ type CustomDraft = {
 function makeCustomDraft(roles: readonly BotPresetOption[], initialProject: ProjectChoice): CustomDraft {
   return {
     name: '',
+    avatar: 'helper',
     trigger: 'schedule',
     schedule: { type: 'daily', time: '09:00' },
     presetId: roles[0]?.id ?? 'standard',
@@ -328,6 +332,7 @@ export function BotCreateDialog({
     event.preventDefault();
     const input: BotCreateInput = {
       name: custom.name.trim(),
+      avatar: custom.avatar,
       trigger: custom.trigger,
       presetId: custom.presetId,
       permissionMode: writable ? 'workspace-write' : 'read-only',
@@ -445,9 +450,7 @@ export function BotCreateDialog({
                         disabled={active && locked}
                         onClick={() => pickTemplate(template)}
                       >
-                        <span className="bot-tile">
-                          <BotAvatarIcon avatar={template.avatar} size={18} />
-                        </span>
+                        <BotPugAvatar avatar={template.avatar} scale={2} />
                         <span className="bot-template-name">{template.name}</span>
                         <span className="bot-template-desc">{template.description}</span>
                         <span className={`bot-pill${active ? '' : ' bot-pill-muted'}`}>
@@ -487,6 +490,10 @@ export function BotCreateDialog({
                     onChange={(event) => patchCustom({ name: event.target.value })}
                   />
                 </label>
+                <div className="bot-field">
+                  <span>头像</span>
+                  <BotAvatarPicker value={custom.avatar} onChange={(avatar) => patchCustom({ avatar })} />
+                </div>
                 <div className="bot-field-row">
                   <label className="bot-field">
                     <span>触发方式</span>

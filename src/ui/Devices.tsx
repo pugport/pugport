@@ -9,8 +9,40 @@ import { confirmDialog } from './confirm-dialog';
 import { desktopBridge } from './desktop';
 import { withNames } from './i18n';
 
-type Notify = (notice: Notice) => void;
+export type Notify = (notice: Notice) => void;
 export const failure = (error: unknown) => (error instanceof Error ? error.message : '操作没有完成，请重试。');
+
+/**
+ * Asks before forgetting a device, then removes it and says so. Shared by Settings → 设备 and the usage cards' ⋯
+ * menu so both read the same. Undefined when the owner cancels; a failed request throws for the caller to show.
+ */
+export async function confirmAndRemoveDevice(
+  api: Api,
+  device: DeviceView,
+  notify: Notify,
+): Promise<DevicesView | undefined> {
+  if (
+    !(await confirmDialog({
+      title: '移除设备「{0}」？',
+      names: [device.name],
+      summary: '它会忘掉这台电脑，再用时需要重新配对。',
+      action: '移除设备',
+      tone: 'danger',
+    }))
+  )
+    return undefined;
+  const next = await api<DevicesView & { note?: string }>(
+    `/api/devices/${encodeURIComponent(device.id)}`,
+    undefined,
+    'DELETE',
+  );
+  notify(
+    next.note
+      ? { tone: 'info', message: next.note }
+      : { tone: 'success', message: '已移除「{0}」。', names: [device.name] },
+  );
+  return next;
+}
 
 export async function sendFilesToDevice(api: Api, device: DeviceView): Promise<string[]> {
   const pick = desktopBridge()?.pickFiles;
@@ -146,33 +178,14 @@ export function DevicesCard({ api, notify }: { api: Api; notify: Notify }) {
       setName('');
       notify({ tone: 'success', message: '已添加。在对话里输入 @@ 就能选它。' });
     });
-  const remove = async (device: DeviceView) => {
-    if (
-      !(await confirmDialog({
-        title: '移除设备「{0}」？',
-        names: [device.name],
-        summary: '它会忘掉这台电脑，再用时需要重新配对。',
-        action: '移除设备',
-        tone: 'danger',
-      }))
-    )
-      return;
-    return run(`remove:${device.id}`, async () => {
-      const next = await api<DevicesView & { note?: string }>(
-        `/api/devices/${encodeURIComponent(device.id)}`,
-        undefined,
-        'DELETE',
-      );
+  const remove = (device: DeviceView) =>
+    run(`remove:${device.id}`, async () => {
+      const next = await confirmAndRemoveDevice(api, device, notify);
+      if (!next) return;
       sequence.current++;
       setView(next);
       setLoadError('');
-      notify(
-        next.note
-          ? { tone: 'info', message: next.note }
-          : { tone: 'success', message: '已移除「{0}」。', names: [device.name] },
-      );
     });
-  };
   const sendFiles = (device: DeviceView) =>
     run(`files:${device.id}`, async () => {
       const paths = await sendFilesToDevice(api, device);

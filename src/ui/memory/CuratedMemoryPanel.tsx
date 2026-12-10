@@ -148,7 +148,7 @@ export function CuratedMemoryPanel({
     setStatusMessage('');
     try {
       await onSaveOwnerInstructions(ownerDraft);
-      setStatusMessage('个人指令已保存，将在下次新会话中生效。');
+      setStatusMessage('个人指令已保存，下一轮对话起生效。');
     } catch {
       setStatusMessage('保存个人指令失败，请重试。');
     } finally {

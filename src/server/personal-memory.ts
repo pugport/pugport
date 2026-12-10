@@ -43,13 +43,21 @@ import {
   type MemoryToolResult,
   type MemoryWriteNotice,
 } from '../shared/memory.ts';
-import type { Conversation, ConversationMessage, Project, RunRecord, Workflow } from '../shared/types.ts';
+import type { Conversation, Project } from '../shared/types.ts';
+import { checkMemoryCallerAllowed, type MemoryCallerContext } from './memory-caller.ts';
 import type { SessionRecallIndex } from './session-recall.ts';
 import type { WorkspaceStore } from './workspace-store.ts';
 
+export {
+  buildMemoryCallerContext,
+  checkMemoryCallerAllowed,
+  memoryInjectionLevel,
+  type MemoryCallerContext,
+  type MemoryCallerRun,
+} from './memory-caller.ts';
+
 const MAX_FROZEN_SESSIONS = 256;
 const MAX_SINGLE_ENTRY_CHARS = 500;
-const LOCAL_ORIGINS = new Set(['user', 'text', 'role']);
 
 type MemoryMetaState = {
   version: 1;
@@ -59,36 +67,6 @@ type MemoryMetaState = {
   rollbackLog: MemoryRollbackEntry[];
   /** Runtime-only flag when rollback-log.json exists on disk but fails to parse; never persisted. */
   corrupted?: boolean;
-};
-
-export type MemoryCallerContext = {
-  conversationId?: string;
-  workflowId?: string;
-  runId?: string;
-  projectId?: string;
-  projectScope?: Project['scope'];
-  incognito?: boolean;
-  memoryDisabled?: boolean;
-  untrustedContent?: boolean;
-  thirdParty?: boolean;
-  externalAgent?: boolean;
-  sideChat?: boolean;
-  toolless?: boolean;
-  textOnly?: boolean;
-  background?: boolean;
-  /** Explicit run/workflow permission mode; read-only runs never get mutating memory writes. */
-  permissionMode?: 'read-only' | 'workspace-write';
-  /** True when invoked from a delegated sub-agent (scout/worker/reviewer). */
-  delegated?: boolean;
-  /** True when invoked from an agent-spawned work line (conversation.lane). */
-  lane?: boolean;
-  /** True when invoked from a local-only model turn (workflow.localTurn) that must not spill into cloud prompts. */
-  localTurn?: boolean;
-  /** Explicit origin source; must be local human ('user' | 'text' | 'role'). Undefined is rejected (fail-closed). */
-  permissionOriginSource?: string;
-  webInformationUsed?: boolean;
-  /** Untrusted web/file text observed during this run, used for deterministic copy-paste overlap checks. */
-  untrustedSnippets?: readonly string[];
 };
 
 export type ProjectMemoryAdapter = {
@@ -259,117 +237,6 @@ export function validateMemoryWriteContent(
   return { ok: true, cleaned };
 }
 
-/** Fail-closed caller gate: requires an explicit local human origin and trusted foreground context. */
-export function checkMemoryCallerAllowed(
-  context: MemoryCallerContext,
-): { ok: true } | { ok: false; code: 'incognito_blocked' | 'untrusted_blocked'; message: string } {
-  if (context.incognito) {
-    return { ok: false, code: 'incognito_blocked', message: '隐身对话禁止读取或写入个人记忆。' };
-  }
-  if (context.memoryDisabled) {
-    return { ok: false, code: 'untrusted_blocked', message: '当前对话已关闭记忆功能。' };
-  }
-  if (context.permissionMode === 'read-only' || context.delegated || context.lane || context.localTurn) {
-    return {
-      ok: false,
-      code: 'untrusted_blocked',
-      message: '只读模式、本地专用轮次或委派子任务禁止写入个人记忆。',
-    };
-  }
-  if (
-    context.untrustedContent ||
-    context.thirdParty ||
-    context.externalAgent ||
-    context.sideChat ||
-    context.toolless ||
-    context.textOnly ||
-    context.background
-  ) {
-    return {
-      ok: false,
-      code: 'untrusted_blocked',
-      message: '不可信内容、外部代理、侧聊、纯聊天或后台唤醒轮次禁止写入记忆。',
-    };
-  }
-  if (!context.permissionOriginSource || !LOCAL_ORIGINS.has(context.permissionOriginSource)) {
-    return {
-      ok: false,
-      code: 'untrusted_blocked',
-      message: '仅本机用户的受信任会话允许写入个人记忆。',
-    };
-  }
-  return { ok: true };
-}
-
-/** Derive a fail-closed MemoryCallerContext from WorkspaceStore + RunRecord (helper for Wave 2B bridge wiring). */
-export function buildMemoryCallerContext(
-  store: WorkspaceStore,
-  run: RunRecord,
-  options: { background?: boolean; untrustedSnippets?: readonly string[] } = {},
-): MemoryCallerContext {
-  const workflow = run.workflowId ? store.get<Workflow>('workflow', run.workflowId) : undefined;
-  const conversation = workflow ? store.get<Conversation>('conversation', workflow.conversationId) : undefined;
-  const project = conversation ? store.get<Project>('project', conversation.projectId) : undefined;
-  const userMessage = workflow ? store.get<ConversationMessage>('message', workflow.userMessageId) : undefined;
-  const externalConversation = conversation ? !!store.get('external-conversation', conversation.id) : false;
-  const isBackground = Boolean(
-    options.background ||
-    workflow?.input?.backgroundTrigger ||
-    workflow?.input?.routineId ||
-    workflow?.input?.deviceId ||
-    workflow?.remoteProgress,
-  );
-  // A foreground task typed directly in PugPort has no external permissionOrigin; require a matching local user message.
-  const explicitOrigin = run.permissionOrigin?.source ?? workflow?.input.permissionOrigin?.source;
-  const isLocalHumanTyped =
-    !explicitOrigin &&
-    !isBackground &&
-    !externalConversation &&
-    !!workflow &&
-    !!conversation &&
-    !!userMessage &&
-    userMessage.role === 'user' &&
-    userMessage.conversationId === conversation.id &&
-    !userMessage.externalAgent &&
-    !userMessage.externalRequest &&
-    !userMessage.device &&
-    !userMessage.importedFrom;
-  const permissionOriginSource = explicitOrigin ?? (isLocalHumanTyped ? 'user' : undefined);
-
-  const permissionMode =
-    run.permissionMode === 'read-only' || workflow?.input?.permissionMode === 'read-only'
-      ? 'read-only'
-      : (run.permissionMode ?? workflow?.input?.permissionMode);
-
-  return {
-    conversationId: conversation?.id,
-    workflowId: workflow?.id,
-    runId: run.id,
-    projectId: project?.id,
-    projectScope: project?.scope,
-    incognito: !!conversation?.incognito,
-    memoryDisabled: conversation?.memory === 'off',
-    untrustedContent:
-      !!workflow?.input?.untrustedContent ||
-      !!conversation?.untrustedContent ||
-      !!userMessage?.untrustedContent ||
-      (conversation ? store.untrustedConversation(conversation.id) : false),
-    thirdParty: !!userMessage?.externalRequest?.thirdParty || !!userMessage?.combinedFrom,
-    externalAgent: !!userMessage?.externalAgent || externalConversation,
-    sideChat: !!conversation?.sideChat,
-    toolless: !!run.toolless,
-    textOnly: !!run.textOnly,
-    background: isBackground,
-    permissionMode,
-    delegated: Boolean(workflow?.delegation),
-    lane: Boolean(conversation?.lane),
-    localTurn: Boolean(workflow?.localTurn),
-    permissionOriginSource,
-    webInformationUsed: !!run.webInformationUsed,
-    untrustedSnippets: options.untrustedSnippets,
-  };
-}
-
 function sha256(value: string): string {
   return createHash('sha256').update(value, 'utf8').digest('hex');
 }
@@ -397,6 +264,26 @@ function safeMemoryPath(dataDir: string, fileName?: string): string {
     throw new Error('Memory file must not be a symlink outside the memory directory.');
   }
   return target;
+}
+
+const projectIdPattern = /^[A-Za-z0-9_-]{1,100}$/;
+
+/**
+ * Agent-written project notes live in their own file in the memory folder (memory/project-<id>.md), never inside the
+ * project memory the user edits: the user's text keeps its own trust level and never gains PugPort's block markers.
+ */
+export function fileProjectMemory(dataDir: string): ProjectMemoryAdapter {
+  const file = (projectId: string) => {
+    if (!projectIdPattern.test(projectId)) throw new Error('Invalid project id for memory notes.');
+    return safeMemoryPath(dataDir, `project-${projectId}.md`);
+  };
+  return {
+    read: (projectId) => {
+      const target = file(projectId);
+      return existsSync(target) ? readFileSync(target, 'utf8') : '';
+    },
+    write: (projectId, content) => atomicWriteUtf8(file(projectId), content),
+  };
 }
 
 function atomicWriteUtf8(filePath: string, content: string): void {
@@ -629,6 +516,8 @@ export class PersonalMemoryService {
       this.restoreRawFile('user', prior);
       throw error;
     }
+    // The owner's own words apply from the very next turn, not the next session.
+    this.invalidateSessionSnapshot();
     return saved;
   }
 
@@ -908,6 +797,8 @@ export class PersonalMemoryService {
       at: rollback.at,
       webTainted: rollback.webTainted,
     };
+    // A change the owner made by hand applies from the next turn; agent writes keep the session's frozen prefix.
+    if (rollback.source === 'user') this.invalidateSessionSnapshot();
     onNotice?.(notice);
     return {
       ok: true,
@@ -980,6 +871,8 @@ export class PersonalMemoryService {
       this.restoreRawFile(record.target, prior, record.projectId);
       throw error;
     }
+    // An undo is the owner's correction: the next turn must not still see the undone entry.
+    this.invalidateSessionSnapshot();
     return { ok: true, entry: record };
   }
 
@@ -1023,6 +916,27 @@ export class PersonalMemoryService {
       throw error;
     }
     this.invalidateSessionSnapshot();
+  }
+}
+
+/**
+ * Brings USER.md's owner block in line with instructions that arrived another way (account sync from another
+ * computer), so the next turn uses them. Never throws: a refused write (damaged USER.md, reserved marker) is logged
+ * and leaves the block as it was.
+ */
+export function syncOwnerInstructions(
+  memory: Pick<PersonalMemoryService, 'readFile' | 'updateUserOwnerBlock'>,
+  instructions: string | undefined,
+  log: (message: string) => void = (message) => console.warn(message),
+): boolean {
+  const next = instructions ?? '';
+  try {
+    if (memory.readFile('user').ownerBlock === next) return false;
+    memory.updateUserOwnerBlock(next);
+    return true;
+  } catch (error) {
+    log(`[memory] synced personal instructions were not applied: ${error instanceof Error ? error.message : error}`);
+    return false;
   }
 }
 
@@ -1105,6 +1019,10 @@ export function registerMemoryRoutes(
     recall?: SessionRecallIndex;
     store?: WorkspaceStore;
     getGlobalInstructions?: () => string | undefined;
+    /** Mirrors saved instructions into Settings.globalInstructions so older clients and sync read the same text. */
+    onUserInstructionsSaved?: (content: string) => void;
+    /** Reports an undone write so the run that made it can show it as undone after reload. */
+    onRollbackUndone?: (entry: MemoryRollbackEntry) => void;
   },
 ): void {
   const resolveVerifiedProject = (projectId: string | undefined): { project?: Project; invalid: boolean } => {
@@ -1135,6 +1053,7 @@ export function registerMemoryRoutes(
     }
     try {
       const updated = deps.memory.updateUserOwnerBlock(body.data.content);
+      deps.onUserInstructionsSaved?.(body.data.content);
       res.json(updated);
     } catch (error) {
       res.status(400).json({ error: error instanceof Error ? error.message : '保存个人指令失败。' });
@@ -1181,9 +1100,10 @@ export function registerMemoryRoutes(
     }
     const outcome = deps.memory.undoWrite(id);
     if (!outcome.ok) {
-      res.status(409).json(outcome);
+      res.status(409).json({ ...outcome, error: outcome.message });
       return;
     }
+    deps.onRollbackUndone?.(outcome.entry);
     res.json(outcome);
   });
 

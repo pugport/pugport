@@ -1,12 +1,14 @@
 import type { ConversationMessage, MessageInput, Workflow } from '../shared/types.ts';
 
 /** Messages of turns kept on a local model (marked when sent) left out, for anything that leaves this computer. */
-export function withoutLocalTurns<T extends Pick<ConversationMessage, 'workflowId'>>(
+export function withoutLocalTurns<T extends Pick<ConversationMessage, 'workflowId' | 'localTurn'>>(
   store: { get<V>(kind: string, id: string): V | undefined },
   messages: T[],
 ): T[] {
   return messages.filter(
-    (message) => !message.workflowId || !store.get<Workflow>('workflow', message.workflowId)?.localTurn,
+    (message) =>
+      message.localTurn === undefined &&
+      (!message.workflowId || !store.get<Workflow>('workflow', message.workflowId)?.localTurn),
   );
 }
 

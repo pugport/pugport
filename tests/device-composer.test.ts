@@ -107,7 +107,7 @@ async function composer(allowWrite: boolean | undefined = undefined, folder = ''
 
 test('a device folder is optional, offers ten recent folders and blank permits auto writes', async () => {
   const view = await composer();
-  assert.equal(view.permission()!.props.children, '可写入');
+  assert.equal(view.permission(), undefined);
   assert.equal(view.permissionToggle().props.disabled, false);
   assert.equal(view.permissionToggle().props['aria-checked'], false);
   const folder = view.node((node) => node.props['aria-label'] === '设备上的文件夹');
@@ -116,7 +116,7 @@ test('a device folder is optional, offers ten recent folders and blank permits a
   assert.equal(list.props.children.length, 10);
   folder.props.onChange({ target: { value: '~/synthetic project' } });
   assert.equal(view.session.getSnapshot().drafts['conversation:chat']!.deviceFolder, '~/synthetic project');
-  assert.equal(view.permission()!.props.children, '可写入');
+  assert.equal(view.permission(), undefined);
   assert.equal(view.permissionToggle().props.disabled, false);
   folder.props.onChange({ target: { value: '  ' } });
   const body = await view.send();
@@ -135,7 +135,7 @@ test('folder plus write access is sent, remote writes off overrides it, unknown 
     if (allowWrite === false) {
       assert.equal(view.permission()!.props.disabled, true);
       assert.match(text(view.render()), /这台设备已关闭写入/);
-    } else assert.equal(view.permission()!.props.children, '可写入');
+    } else assert.equal(view.permission(), undefined);
     const body = await view.send();
     assert.equal(body.deviceFolder, '~/synthetic project');
     assert.equal(body.explicitWrite, allowWrite !== false);
@@ -168,7 +168,7 @@ test('build mode permits folderless writes and the shared read-only switch still
   );
   if (!advancedControl.props['aria-expanded']) advancedControl.props.onClick();
   view.node((node) => node.props.ariaLabel === '任务理解方式').props.onChange('build');
-  assert.equal(view.permission()!.props.children, '可写入');
+  assert.equal(view.permission(), undefined);
   const body = await view.send();
   assert.equal(body.mode, 'build');
   assert.equal(body.explicitWrite, true);
@@ -235,7 +235,7 @@ test('a device restored from read-only history uses the current composer permiss
     ),
     content: 'Install synthetic software',
   }));
-  assert.equal(view.permission()!.props.children, '可写入');
+  assert.equal(view.permission(), undefined);
   const body = await view.send();
   assert.equal(body.deviceId, 'synthetic-device');
   assert.equal(body.deviceFolder, undefined);

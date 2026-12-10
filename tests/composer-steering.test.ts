@@ -116,7 +116,7 @@ test('newer queued messages cannot hide this conversation’s executing steer ch
     assert.match(html, /title="Enter：补充给当前任务 · Ctrl\+Enter：排在后面/);
     assert.doesNotMatch(html, /composer-shortcuts|composer-caption/);
     assert.doesNotMatch(html, /aria-label="排在后面"/);
-    assert.match(html, /aria-label="文件权限"|>可写入<\/button>/);
+    assert.doesNotMatch(html, /aria-label="文件权限"/, 'writing is the quiet default');
     assert.match(html, /aria-label="停止最近进行中的任务"/);
     assert.doesNotMatch(html, /当前输入通道尚不能 steer|有任务在运行；/);
   }

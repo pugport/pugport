@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
+import { Send, Trash2, Unlink } from 'lucide-react';
 import { isApiHarness } from '../shared/provider-registry';
 import type { DeviceView, DevicesView } from '../shared/devices';
+import type { RemoteServersView } from '../shared/remote-servers';
 import { quotaTotals, type QuotaLine } from '../shared/quota-summary';
 import { quotaWindowLabel } from '../shared/quota-label';
 import { providerNames } from '../shared/delegation';
@@ -11,6 +13,62 @@ import { compactResetLabel, quotaTone, UsageBar } from './UsageQuota';
 import { EvenCards, QuotaZoom } from './QuotaZoom';
 import { translateInterfaceText, withNames } from './i18n';
 import { RemoteServers } from './RemoteServers';
+import { CardMenu, type CardMenuItem } from './controls';
+import { confirmAndRemoveDevice, failure, sendFilesToDevice } from './Devices';
+import { confirmDialog } from './confirm-dialog';
+import { desktopBridge } from './desktop';
+
+/** What a device card's ⋯ menu can do; a card without any of these has no menu. */
+export type DeviceCardActions = {
+  onSendFiles?: (device: DeviceView) => void;
+  onDisconnect?: (device: DeviceView) => void;
+  onRemove?: (device: DeviceView) => void;
+  busy?: boolean;
+};
+
+function deviceMenuItems(
+  device: DeviceView,
+  { onSendFiles, onDisconnect, onRemove, busy }: DeviceCardActions,
+): CardMenuItem[] {
+  const actions: CardMenuItem[] = [];
+  if (onSendFiles) {
+    const reason =
+      device.online !== true
+        ? '设备不在线，无法发送文件。'
+        : !desktopBridge()?.pickFiles
+          ? '请在桌面应用中选择要发送的文件。'
+          : undefined;
+    actions.push({
+      id: 'send-files',
+      label: '发送文件…',
+      icon: <Send size={14} />,
+      disabled: !!busy || !!reason,
+      title: reason,
+      onSelect: () => onSendFiles(device),
+    });
+  }
+  if (device.tunnel && onDisconnect)
+    actions.push({
+      id: 'disconnect',
+      label: '断开',
+      icon: <Unlink size={14} />,
+      disabled: !!busy,
+      onSelect: () => onDisconnect(device),
+    });
+  if (!onRemove) return actions;
+  return [
+    ...actions,
+    ...(actions.length ? (['separator'] as const) : []),
+    {
+      id: 'remove',
+      label: '移除设备…',
+      icon: <Trash2 size={14} />,
+      danger: true,
+      disabled: !!busy,
+      onSelect: () => onRemove(device),
+    },
+  ];
+}
 
 export function deviceBytes(value: number): string {
   const unit = value < 1024 ** 3 ? 'MB' : 'GB';
@@ -47,11 +105,12 @@ export function DeviceUsageCards({
   devices,
   now,
   onOpen,
+  ...actions
 }: {
   devices: DeviceView[];
   now: number;
   onOpen: (id: string, from: DOMRect) => void;
-}) {
+} & DeviceCardActions) {
   // shortcut: unlisted tunnel devices stay in Settings; revisit if servers need a fallback section.
   const visible = devices.filter((device) => !device.tunnel);
   if (!visible.length) return null;
@@ -60,7 +119,7 @@ export function DeviceUsageCards({
       <h2>设备</h2>
       <EvenCards onOpen={onOpen}>
         {visible.map((device) => (
-          <DeviceQuotaCard key={device.id} device={device} now={now} compact />
+          <DeviceQuotaCard key={device.id} device={device} now={now} compact {...actions} />
         ))}
       </EvenCards>
     </section>
@@ -216,11 +275,12 @@ export function DeviceQuotaCard({
   device,
   now,
   compact = false,
+  ...actions
 }: {
   device: DeviceView;
   now: number;
   compact?: boolean;
-}) {
+} & DeviceCardActions) {
   const offline = device.online === false;
   const arch = device.arch === 'x64' ? 'x86_64' : device.arch === 'ia32' ? 'x86' : device.arch;
   const system = [device.hardware?.os, arch, !compact && device.version ? `PugPort ${device.version}` : '']
@@ -241,6 +301,7 @@ export function DeviceQuotaCard({
         <span className={`plan-badge device-status ${device.online === true ? 'online' : ''}`}>
           {device.online === undefined ? '正在检查…' : offline ? '离线' : '在线'}
         </span>
+        <CardMenu label={withNames('更多操作：{0}', [device.name])} hasNames items={deviceMenuItems(device, actions)} />
       </div>
       <div className="quota-body" style={device.online !== true ? { opacity: 0.55 } : undefined}>
         {compact ? (
@@ -342,6 +403,8 @@ export function DeviceUsage({
     );
   }, [devices, onUpdated]);
   const [zoomed, setZoomed] = useState<{ id: string; from: DOMRect }>();
+  const [acting, setActing] = useState(false);
+  const [serverRevision, setServerRevision] = useState(0);
   const device = devices.find((item) => item.id === zoomed?.id);
   useEffect(() => {
     if (zoomed && !device) setZoomed(undefined);
@@ -382,11 +445,57 @@ export function DeviceUsage({
       clearInterval(timer);
     };
   }, []);
+  const act = async (work: () => Promise<void>) => {
+    if (acting) return;
+    setActing(true);
+    try {
+      await work();
+    } catch (error) {
+      notify({ tone: 'error', message: failure(error) });
+    } finally {
+      setActing(false);
+    }
+  };
+  const closeZoom = (target: DeviceView) => setZoomed((current) => (current?.id === target.id ? undefined : current));
+  const actions: DeviceCardActions = {
+    busy: acting,
+    onSendFiles: (target) =>
+      void act(async () => {
+        const paths = await sendFilesToDevice(api, target);
+        if (paths.length)
+          notify({ tone: 'success', message: '已保存到「{0}」：{1}', names: [target.name, paths.join('\n')] });
+      }),
+    onRemove: (target) =>
+      void act(async () => {
+        if (!(await confirmAndRemoveDevice(api, target, notify))) return;
+        closeZoom(target);
+        await reload.current();
+      }),
+    // A server's node is disconnected the way its server card does it: by the listed entry or instabox machine.
+    onDisconnect: (target) =>
+      void act(async () => {
+        const ssh = target.tunnel?.ssh;
+        if (!ssh || !(await confirmDialog({ title: '断开服务器？', action: '断开', tone: 'danger' }))) return;
+        const list = await api<RemoteServersView>('/api/remote-servers', undefined, 'GET');
+        const server = list.servers.find((item) => item.ssh === ssh);
+        const machine = server ? undefined : list.instabox?.machines.find((item) => item.ssh === ssh);
+        if (!server && !machine) throw new Error('找不到这台服务器。');
+        const result = await api<DevicesView & { note?: string }>(
+          '/api/remote-servers/disconnect',
+          server ? { name: server.name, purge: false } : { machineId: machine!.machineId, purge: false },
+          'POST',
+        );
+        if (result.note) notify({ tone: 'info', message: result.note });
+        closeZoom(target);
+        await reload.current();
+        setServerRevision((value) => value + 1);
+      }),
+  };
   return (
     <>
-      <DeviceUsageCards devices={devices} now={now} onOpen={(id, from) => setZoomed({ id, from })} />
+      <DeviceUsageCards devices={devices} now={now} onOpen={(id, from) => setZoomed({ id, from })} {...actions} />
       <RemoteServers
-        refreshRevision={refreshRevision}
+        refreshRevision={(refreshRevision ?? 0) + serverRevision}
         api={api}
         notify={notify}
         now={now}
@@ -396,7 +505,7 @@ export function DeviceUsage({
       />
       {zoomed && device && (
         <QuotaZoom from={zoomed.from} label={device.name} onClose={() => setZoomed(undefined)}>
-          <DeviceQuotaCard device={device} now={now} />
+          <DeviceQuotaCard device={device} now={now} {...actions} />
         </QuotaZoom>
       )}
     </>

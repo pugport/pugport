@@ -96,6 +96,22 @@ test('hosting opens exactly one node socket and releasing closes it', async (t) 
   assert.equal(f.sockets[0]!.closed, true);
 });
 
+test('re-sent Bot bindings with the same tokens keep the running node socket', async (t) => {
+  const f = await fixture(t);
+  const host = nodeSlackHost({ store: f.node, gateway: f.gateway, flagFile: f.flagFile, desktopName });
+  await host.host({ host: true, ...setup });
+  await f.gateway.start();
+  for (let i = 0; i < 500 && f.sockets.length === 0; i++) await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(f.sockets.length, 1);
+  const bots = [{ botId: 'bot:synthetic', channel: 'C0SYNTH', enabled: true }];
+  await host.host({ host: true, ...setup, bots });
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(f.sockets.length, 1, 'no reconnect for a bindings-only update');
+  assert.equal(f.sockets[0]!.closed, false);
+  assert.deepEqual(JSON.parse(await readFile(f.flagFile, 'utf8')), { host: true, bots });
+  await host.host({ host: false });
+});
+
 test('migration copies the old shared setup once and never changes the shared bytes', async (t) => {
   const f = await fixture(t);
   await f.desktop.update((config) => Object.assign(config, setup));

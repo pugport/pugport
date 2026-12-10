@@ -153,11 +153,11 @@ const editableSettings = {
   maxConcurrentRuns: 1,
 };
 
-test('personal instructions count characters and save only that field on blur or category unmount', async () => {
+test('personal settings keep one personal-instructions editor: the curated memory group, not a legacy textarea', async () => {
   const writes: any[] = [];
   const props = {
     category: 'personal',
-    state: { ...state, settings: { ...editableSettings } },
+    state: { ...state, settings: { ...editableSettings, globalInstructions: 'Legacy text' } },
     api: async (...args: any[]) => {
       writes.push(args);
     },
@@ -165,29 +165,22 @@ test('personal instructions count characters and save only that field on blur or
     notify() {},
   };
   const h = uiHarness(await appBundle);
-  const render = () => h.render('SettingsPage', props);
-  const field = () => findNode(render(), (node) => node.props.id === 'global-instructions')!;
-  field().props.onChange({ target: { value: 'First line\nSecond line' } });
-  assert.doesNotMatch(text(render()), /22 \/ 4000/);
-  assert.equal(writes.length, 0);
-  field().props.onBlur();
-  await nextTurn();
-  assert.deepEqual(JSON.parse(JSON.stringify(writes[0])), [
-    '/api/settings',
-    { globalInstructions: 'First line\nSecond line' },
-    'PATCH',
-  ]);
-  field().props.onChange({ target: { value: 'x'.repeat(3500) } });
+  const tree = h.render('SettingsPage', props);
+  // The old field wrote Settings.globalInstructions while USER.md's owner block went unread: two sources of truth.
   assert.equal(
-    findNode(render(), (node) => node.props.id === 'global-instructions-count'),
+    findNode(tree, (node) => node.props.id === 'global-instructions'),
     undefined,
   );
-  field().props.onChange({ target: { value: 'x'.repeat(3501) } });
-  assert.match(text(render()), /3501 \/ 4000/);
-  field().props.onChange({ target: { value: '' } });
+  assert.equal(
+    findNode(tree, (node) => node.props.id === 'settings-personal-instructions'),
+    undefined,
+  );
   h.unmount();
   await nextTurn();
-  assert.equal(writes.at(-1)[1].globalInstructions, '');
+  assert.equal(
+    writes.some((call) => call[0] === '/api/settings' && 'globalInstructions' in (call[1] ?? {})),
+    false,
+  );
 });
 
 for (const failureAt of ['write', 'reload']) {
@@ -205,8 +198,12 @@ for (const failureAt of ['write', 'reload']) {
     };
     const h = uiHarness(await appBundle, { Error });
     const field = () =>
-      findNode(h.render('SettingsPage', props), (node) => node.props['aria-label'] === '任务完成通知')!;
-    field().props.onChange({ target: { value: 'always' } });
+      findNode(
+        h.render('SettingsPage', props),
+        (node) => node.type?.name === 'SegmentedControl' && node.props.ariaLabel === '任务完成通知',
+      )!;
+    assert.equal(field().props.value, 'background');
+    field().props.onChange('always');
     await nextTurn();
     assert.equal(field().props.value, failureAt === 'write' ? 'background' : 'always');
     assert.equal(notices.at(-1).tone, 'error');
@@ -317,12 +314,33 @@ for (const component of ['SettingsFolder']) {
     await nextTurn();
     tree = harness.render(component, props);
     assert.equal(status(), null);
-    assert.match(text(tree), /C:\/Fixture\/data/);
+    // The folder path is the row's description, beside its open button.
+    const row = findNode(tree, (node) => node.type?.name === 'SettingsRow')!;
+    assert.equal(row.props.title, '数据目录');
+    const path = findNode(row.props.description, (node) => node.type === 'code')!;
+    assert.equal(text(path), 'C:/Fixture/data');
+    assert.equal(path.props.title, 'C:/Fixture/data');
+    assert.equal(text(findNode(row.props.control, (node) => node.type === 'button')), '打开');
     harness.unmount();
   });
 }
 
-test('Store plus existing footer items, settings archives, and scheduled-first shared task tabs', async () => {
+/** Opens the sidebar 对话 ⋯ menu the way its button does and returns the menu's items. */
+function openChatMenu(render: () => UiNode) {
+  findNode(render(), (node) => node.type?.name === 'ChatFolders')!.props.onHeadingMenu({
+    defaultPrevented: false,
+    preventDefault() {},
+    type: 'click',
+    detail: 0,
+    clientX: 0,
+    clientY: 0,
+    currentTarget: { getBoundingClientRect: () => ({ left: 0, bottom: 0 }) },
+  });
+  return findNode(render(), (node) => node.type?.name === 'ContextMenu')!.props.items;
+}
+const menuItem = (items: any[], label: string) => items.find((item) => item !== 'separator' && item.label === label);
+
+test('Store plus existing footer items, sidebar chat-menu archives, and scheduled-first shared task tabs', async () => {
   const active = { ...state, runs: [{ ...state.runs[0], status: 'running' }] };
   const h = uiHarness(await studioBundle, {
     __backend: { state: active, api: async () => ({}), reload: async () => {}, connection: 'connected' },
@@ -339,19 +357,22 @@ test('Store plus existing footer items, settings archives, and scheduled-first s
     assert.equal(text(tabs()), '定时任务任务队列1执行记录');
   }
   button(footer(), '设置').props.onClick();
-  findNode(render(), (node) => node.type?.name === 'SettingsShell')!.props.onCategory('conversation');
-  const history = () => findNode(render(), (node) => node.props.id === 'settings-conversations')!;
-  assert.deepEqual(
-    ['管理已归档', '管理最近删除', '管理已移除的项目'].map(
-      (label) => findNode(history(), (node) => node.props['aria-label'] === label)?.type,
-    ),
-    ['button', 'button', 'button'],
+  assert.equal(
+    findNode(render(), (node) => node.props.id === 'settings-conversations'),
+    undefined,
+    'archives left Settings',
+  );
+  // Archived, Recently deleted and Removed projects live in the sidebar 对话 ⋯ menu.
+  const items = openChatMenu(render);
+  assert.equal(
+    JSON.stringify(items.filter((item: any) => item !== 'separator').map((item: any) => item.label)),
+    JSON.stringify(['全部标为已读', '已归档', '最近删除', '已移除的项目']),
   );
   assert.equal(
-    findNode(history(), (node) => node.type?.name === 'RemovedProjectsSheet'),
+    findNode(render(), (node) => node.type?.name === 'RemovedProjectsSheet'),
     undefined,
   );
-  findNode(render(), (node) => node.props['aria-label'] === '管理已移除的项目')!.props.onClick();
+  menuItem(items, '已移除的项目').onSelect();
   assert.equal(
     findNode(render(), (node) => node.type?.name === 'RemovedProjectsSheet')?.type?.name,
     'RemovedProjectsSheet',
@@ -362,10 +383,10 @@ test('Store plus existing footer items, settings archives, and scheduled-first s
     undefined,
   );
   for (const [label, kind] of [
-    ['管理已归档', 'archived'],
-    ['管理最近删除', 'deleted'],
+    ['已归档', 'archived'],
+    ['最近删除', 'deleted'],
   ]) {
-    findNode(render(), (node) => node.props['aria-label'] === label)!.props.onClick();
+    menuItem(openChatMenu(render), label).onSelect();
     const panel = findNode(render(), (node) => node.type?.name === 'ConversationArchive')!;
     assert.equal(panel.props.kind, kind);
     panel.props.onClose();
@@ -388,7 +409,7 @@ test('connector callback stays stable across Studio renders and opens Connection
   h.unmount();
 });
 
-test('Chats history has three counted rows, keeps purge retries and preserves full removed project state', async () => {
+test('the chat menu counts history, keeps purge retries and preserves full removed project state', async () => {
   const removedProjects = [
     { id: 'hidden', name: 'Hidden', path: 'C:/Synthetic/hidden', removedAt: '2026-10-26T00:00:00Z' },
     { id: 'retry', name: 'Retry', path: 'C:/Synthetic/retry', removedAt: '2026-10-26T00:00:00Z', purgePending: true },
@@ -413,26 +434,15 @@ test('Chats history has three counted rows, keeps purge retries and preserves fu
   };
   const h = uiHarness(await studioBundle, { __backend: backend });
   const render = () => h.render('default');
-  const group = () => findNode(render(), (node) => node.props.id === 'settings-conversations')!;
-  const row = (title: string) =>
-    findNode(group(), (node) => node.type?.name === 'SettingsRow' && node.props.title === title)!;
+  const items = () => findNode(render(), (node) => node.type?.name === 'ContextMenu')!.props.items;
+  const counts = () => ['已归档', '最近删除', '已移除的项目'].map((label) => menuItem(items(), label).count);
   try {
-    button(render(), '设置').props.onClick();
-    findNode(render(), (node) => node.type?.name === 'SettingsShell')!.props.onCategory('conversation');
+    openChatMenu(render);
     render();
     await nextTurn();
-    assert.deepEqual(
-      ['已归档', '最近删除', '已移除的项目'].map((title) => row(title).props.status),
-      ['7 个对话', '3 个对话', '2 个项目'],
-    );
-    const rows = group().props.children.flat();
-    assert.equal(rows.length, 3);
-    assert.ok(rows.every((node: UiNode) => node.type.name === 'SettingsRow'));
-    assert.equal(
-      findNode(group(), (node) => node.type?.name === 'RemovedProjects'),
-      undefined,
-    );
-    findNode(group(), (node) => node.props['aria-label'] === '管理已移除的项目')!.props.onClick();
+    assert.deepEqual(counts(), ['7', '3', '2']);
+    assert.equal(items().filter((item: any) => item !== 'separator').length, 4);
+    menuItem(items(), '已移除的项目').onSelect();
     const sheet = findNode(render(), (node) => node.type?.name === 'RemovedProjectsSheet')!;
     assert.equal(
       JSON.stringify(sheet.props.projects.map((project: any) => project.id)),
@@ -441,23 +451,24 @@ test('Chats history has three counted rows, keeps purge retries and preserves fu
     assert.equal(
       backend.state.removedProjects,
       removedProjects,
-      'Settings filtering never replaces the full state list',
+      'The menu count filtering never replaces the full state list',
     );
     assert.equal(backend.state.removedProjects.length, 3);
     sheet.props.onClose();
 
+    // An offline count read leaves the counts out instead of showing stale numbers; removed projects stay local.
     fail = true;
-    findNode(group(), (node) => node.props['aria-label'] === '管理已归档')!.props.onClick();
+    openChatMenu(render);
     render();
     await nextTurn();
-    assert.equal(row('已归档').props.status, '数量暂不可用');
-    assert.equal(row('最近删除').props.status, '数量暂不可用');
-    assert.equal(row('已移除的项目').props.status, '2 个项目');
+    assert.deepEqual(counts(), [undefined, undefined, '2']);
+    menuItem(items(), '已归档').onSelect();
     fail = false;
-    findNode(render(), (node) => node.type?.name === 'ConversationArchive')!.props.onClose();
+    findNode(render(), (node) => node.type?.name === 'ConversationArchive')!.props.onChanged();
     render();
     await nextTurn();
-    assert.equal(row('已归档').props.status, '7 个对话');
+    assert.deepEqual(counts(), ['7', '3', '2']);
+    findNode(render(), (node) => node.type?.name === 'ConversationArchive')!.props.onClose();
   } finally {
     h.unmount();
   }

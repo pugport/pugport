@@ -20,6 +20,8 @@ export type MenuItem =
       label: ReactNode;
       icon?: ReactNode;
       shortcut?: string;
+      /** A plain item count (e.g. archived chats), shown as a quiet number rather than a keyboard shortcut. */
+      count?: string;
       danger?: boolean;
       disabled?: boolean;
       onSelect: (event?: ReactMouseEvent<HTMLButtonElement>) => void;
@@ -85,7 +87,11 @@ export function ContextMenu({
           >
             <span className="context-icon">{item.icon}</span>
             <span>{item.label}</span>
-            {item.shortcut && <kbd>{item.shortcut}</kbd>}
+            {item.count !== undefined ? (
+              <span className="context-menu-count">{item.count}</span>
+            ) : (
+              item.shortcut && <kbd>{item.shortcut}</kbd>
+            )}
           </button>
         ),
       )}

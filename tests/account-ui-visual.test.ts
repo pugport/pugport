@@ -93,8 +93,7 @@ test(
       });
       const markup = renderToStaticMarkup(
         createElement(SettingsShell, {
-          category: 'account',
-          accountConfigured: true,
+          category: 'devices',
           onCategory: () => {},
           target: { id: 'account', request: 1 },
           children: account,

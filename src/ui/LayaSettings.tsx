@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { LayaSettings as LayaConfiguration, LayaStatus } from '../shared/laya';
 import { layaSharesTraining } from '../shared/laya';
 import { SettingsGroup, SettingsRow } from './SettingsRow';
+import { Select } from './controls';
 import { useUiUpdateBlocker } from './ui-update-guard';
 import { saveSettings } from './settings-permissions';
 import type { Api, Notice } from './Workspace';
@@ -180,6 +181,7 @@ export function LayaSettings({
         section === 'advanced' ? '选择如何分析问题，为自动路由提供建议；服务不可用时使用本地规则。' : undefined
       }
       id={section === 'sharing' ? 'settings-laya-sharing' : 'settings-laya'}
+      itemId={section === 'sharing' ? 'settings-laya-sharing' : 'settings-laya'}
     >
       {error && (
         <p className="inline-error" role="alert">
@@ -239,18 +241,19 @@ export function LayaSettings({
         <SettingsRow
           title="路由判断"
           control={
-            <select
-              aria-label="路由判断"
+            <Select<NonNullable<LayaConfiguration['mode']>>
+              ariaLabel="路由判断"
               value={mode}
               disabled={!view || saving}
-              aria-busy={saving}
-              onChange={(event) => void save({ mode: event.target.value as LayaConfiguration['mode'] })}
-            >
-              <option value="cloud">PugPort 云端（默认）</option>
-              <option value="local">本机 Task Router</option>
-              <option value="jev">Jev</option>
-              <option value="rules">只用本地规则</option>
-            </select>
+              busy={saving}
+              options={[
+                { value: 'cloud', label: 'PugPort 云端（默认）' },
+                { value: 'local', label: '本机 Task Router' },
+                { value: 'jev', label: 'Jev' },
+                { value: 'rules', label: '只用本地规则' },
+              ]}
+              onChange={(next) => void save({ mode: next })}
+            />
           }
         />
       )}

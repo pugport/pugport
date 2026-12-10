@@ -27,7 +27,7 @@ test('the first-use notice stays dismissed after remount and opens the sharing s
     assert.equal(render(), null);
     h.remount();
     assert.equal(render(), null);
-    assert.deepEqual(opened, action === 'settings' ? [['routing', 'settings-laya-sharing']] : []);
+    assert.deepEqual(opened, action === 'settings' ? [['permissions', 'settings-laya-sharing']] : []);
     h.unmount();
   }
 });

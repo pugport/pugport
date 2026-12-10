@@ -62,7 +62,14 @@ function fixture(
     settings: {},
   };
   const h = uiHarness(code, {
-    __backend: { state, api, reload: async () => {}, connection: 'connected' },
+    __backend: {
+      state,
+      // The sidebar Bots list is read once at startup; only Mod metadata reads count here.
+      api: (path: string, ...rest: [unknown?, string?, AbortSignal?]) =>
+        path === '/api/bots' ? Promise.resolve({ bots: [], templates: [] }) : api(path, ...rest),
+      reload: async () => {},
+      connection: 'connected',
+    },
     location: { search: solo ? '?view=conversation&id=a' : '' },
     localStorage: { getItem: (key: string) => (key === 'agent-studio-conversation' ? 'a' : null), setItem() {} },
   });

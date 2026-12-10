@@ -65,7 +65,22 @@ function fixture() {
     assert.ok(found);
     return found;
   };
-  const field = (label: string) => node((n) => ['input', 'select'].includes(n.type) && n.props['aria-label'] === label);
+  const field = (label: string) =>
+    node(
+      (n) =>
+        (n.type === 'input' && n.props['aria-label'] === label) ||
+        (typeof n.type === 'function' && n.type.name === 'Select' && n.props.ariaLabel === label),
+    );
+  /** Picks an option of the unified Select, which reports the value itself rather than a change event. */
+  const choose = (label: string, value: string) => {
+    const select = field(label);
+    assert.equal(select.type.name, 'Select');
+    assert.ok(
+      select.props.options.some((option: { value: string }) => option.value === value),
+      `${label} offers ${value}`,
+    );
+    select.props.onChange(value);
+  };
   const button = (label: string) => node((n) => n.type === 'button' && text(n) === label);
   return {
     h,
@@ -75,6 +90,7 @@ function fixture() {
     props,
     render,
     field,
+    choose,
     button,
     readFailure(value: boolean) {
       readFailure = value;
@@ -98,7 +114,7 @@ test('Laya settings delegate to the shared permission boundary and cancellation 
     saves.push(structuredClone({ current, update }));
     return false;
   });
-  f.field('路由判断').props.onChange({ target: { value: 'local' } });
+  f.choose('路由判断', 'local');
   await nextTurn();
   assert.deepEqual(saves, [{ current: { laya: {} }, update: { laya: { mode: 'local' } } }]);
   assert.equal(f.calls.filter((call) => call.path === '/api/settings').length, 0);
@@ -279,7 +295,7 @@ test('cloud is the default and switching providers preserves the sharing prefere
     undefined,
   );
   for (const mode of ['local', 'jev', 'rules', 'cloud']) {
-    f.field('路由判断').props.onChange({ target: { value: mode } });
+    f.choose('路由判断', mode);
     await nextTurn();
     assert.equal(f.field('路由判断').props.value, mode);
     assert.equal(!!findNode(f.render(), (node) => node.props.type === 'password'), mode === 'jev');
@@ -292,7 +308,7 @@ test('cloud is the default and switching providers preserves the sharing prefere
       undefined,
     );
     assert.equal(
-      findNode(f.render(), (node) => node.props['aria-label'] === '路由判断'),
+      findNode(f.render(), (node) => node.props['aria-label'] === '路由判断' || node.props.ariaLabel === '路由判断'),
       undefined,
     );
     f.props.section = 'advanced';
@@ -348,7 +364,7 @@ test('Jev keeps a failed password draft and saves it only through the secret end
     f.calls.some((call) => call.path === '/api/settings'),
     false,
   );
-  f.field('路由判断').props.onChange({ target: { value: 'rules' } });
+  f.choose('路由判断', 'rules');
   await nextTurn();
   assert.equal(
     findNode(f.render(), (node) => node.props.type === 'password'),
@@ -491,10 +507,11 @@ await win.loadFile(path.join(__dirname,'index.html'));const read=async code=>{tr
 const click=async selector=>{await read('document.querySelector('+JSON.stringify(selector)+').click()');await frame();};
 const button=async label=>{await read('[...document.querySelectorAll("button")].find(b=>b.textContent.trim()==='+JSON.stringify(label)+').click()');await frame();};
 const type=async(selector,value)=>{await read('(()=>{const el=document.querySelector('+JSON.stringify(selector)+');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value").set.call(el,'+JSON.stringify(value)+');el.dispatchEvent(new Event("input",{bubbles:true}));})()');await frame();};
-const choose=async value=>{await read('(()=>{const el=document.querySelector("select");el.value='+JSON.stringify(value)+';el.dispatchEvent(new Event("change",{bubbles:true}));})()');await frame();};
+const modeLabels={cloud:'PugPort 云端（默认）',local:'本机 Task Router',jev:'Jev',rules:'只用本地规则'},mode='[role=combobox][aria-label="路由判断"]';
+const choose=async value=>{await click(mode);assert.equal(await read('document.querySelector('+JSON.stringify(mode)+').getAttribute("aria-expanded")'),'true');assert.deepEqual(await read('[...document.querySelectorAll("[role=listbox] [role=option]")].map(o=>o.textContent.trim())'),Object.values(modeLabels));await read('[...document.querySelectorAll("[role=listbox] [role=option]")].find(o=>o.textContent.trim()==='+JSON.stringify(modeLabels[value])+').click()');await frame();assert.equal(await read('document.querySelector("[role=listbox]")'),null);};
 const shot=async name=>{await frame();await fs.writeFile(path.join(${JSON.stringify(artifacts)},name+'.png'),(await win.webContents.capturePage()).toPNG());};
-for(let i=0;i<30;i++){await frame();if(await read('!!document.querySelector("select:not(:disabled)")'))break;}
-assert.equal(await read('document.querySelector("select").value'),'cloud');
+for(let i=0;i<30;i++){await frame();if(await read('!!document.querySelector('+JSON.stringify(mode+':not(:disabled)')+')'))break;}
+assert.equal(await read('document.querySelector("select")'),null);assert.equal(await read('document.querySelector('+JSON.stringify(mode)+').dataset.value'),'cloud');assert.equal(await read('document.querySelector('+JSON.stringify(mode)+').textContent.trim()'),modeLabels.cloud);
 assert.equal(await read('document.querySelectorAll("[role=note]").length'),1);await shot('cloud-light-zh');
 await read('window.language("en")');await frame();assert.doesNotMatch(await read('document.body.textContent'),/[\\u3400-\\u9fff]/);await shot('cloud-light-en');await read('window.language("zh-CN")');await frame();
 await choose('local');assert.equal(await read('window.fixture.view.settings.mode'),'local');
@@ -546,3 +563,18 @@ assert.equal(remote,0);assert.equal(await read('window.fixture.calls.some(c=>c.p
     }
   },
 );
+
+test('LayaSettings sets itemId so SettingsShell target links focus settings-laya-sharing and settings-laya', (t) => {
+  const sharing = fixture();
+  sharing.props.section = 'sharing';
+  t.after(() => sharing.h.unmount());
+  const sharingGroup = findNode(sharing.render(), (node) => node.type?.name === 'SettingsGroup');
+  assert.equal(sharingGroup?.props.id, 'settings-laya-sharing');
+  assert.equal(sharingGroup?.props.itemId, 'settings-laya-sharing');
+
+  const advanced = fixture();
+  t.after(() => advanced.h.unmount());
+  const advancedGroup = findNode(advanced.render(), (node) => node.type?.name === 'SettingsGroup');
+  assert.equal(advancedGroup?.props.id, 'settings-laya');
+  assert.equal(advancedGroup?.props.itemId, 'settings-laya');
+});

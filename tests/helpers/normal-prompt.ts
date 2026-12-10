@@ -8,7 +8,11 @@ import { idleMachineReading } from './machine-reading.ts';
 import { fixture, settled, input, result } from './session-workspace.ts';
 
 /** Capture the real Normal dispatch, replacing only volatile fixture identity and the clock line. */
-export async function normalPrompt(t: TestContext, mode: 'chat' | 'build') {
+export async function normalPrompt(
+  t: TestContext,
+  mode: 'chat' | 'build',
+  prepare?: (f: ReturnType<typeof fixture>) => void,
+) {
   t.mock.method(localComputer, 'summary', () => 'Synthetic computer: 8 CPUs, 32 GiB RAM.');
   t.mock.method(localComputer, 'refresh', async () => {});
   const f = fixture(t, false);
@@ -16,6 +20,7 @@ export async function normalPrompt(t: TestContext, mode: 'chat' | 'build') {
   f.controller.targets = f.controller.targets.slice(0, 1);
   f.controller.snapshots = f.controller.snapshots.slice(0, 1);
   f.controller.settings.globalInstructions = 'PERSONAL_FIXTURE';
+  prepare?.(f);
   let captured = '';
   t.mock.method(codexAdapter, 'execute', async (ctx: ExecuteContext) => {
     captured = ctx.input.prompt;

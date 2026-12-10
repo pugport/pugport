@@ -158,7 +158,7 @@ export class MemoryDistillationScheduler {
    */
   private async warm(project: Project) {
     const { controller, store } = this.host;
-    if (controller.settings.memoryDistillation?.enabled !== true || project.scope === 'chat') return;
+    if (controller.settings.memoryDistillation?.enabled !== true) return;
     const since = this.since(project, this.history());
     const steps = distillationStatsSteps(
       project,
@@ -193,7 +193,6 @@ export class MemoryDistillationScheduler {
     if (controller.settings.memoryDistillation?.enabled !== true) return { reason: '请先开启自动整理项目记忆。' };
     if (this.closed || (this.active && !ownAttempt) || !this.host.idle())
       return { reason: '有任务正在运行或等待，请空闲后再试。' };
-    if (project.scope === 'chat') return { reason: '普通聊天不整理项目记忆。' };
     const history = this.history().filter((item) => item.id !== ownAttempt);
     const since = this.since(project, history);
     const previous = cached ? this.views.get(project.id) : undefined;
@@ -222,7 +221,7 @@ export class MemoryDistillationScheduler {
       controller.quotaHistory.burnRates(),
       now,
     );
-    if (!candidate) return { reason: '暂无读数新鲜且预计浪费至少 20 点额度的已勾选执行器。' };
+    if (!candidate) return { reason: '暂无读数新鲜且额度高于保留线的已勾选执行器。' };
     if (!supportsToolless(controller.snapshots.find((item) => item.id === candidate.runtimeId)))
       return { reason: '选中的执行器暂不支持无工具整理。' };
     const runInput: RunInput = {

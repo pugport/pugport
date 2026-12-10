@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
+import { readFileSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -7,8 +8,14 @@ import type { AddressInfo } from 'node:net';
 import { DatabaseSync } from 'node:sqlite';
 import express from 'express';
 import {
+  botAvatarIds,
   builtinBotTemplates,
   deriveBotStatus,
+  isAcceptedBotAvatar,
+  legacyBotAvatarMap,
+  normalizeBotAvatar,
+  resolveBotAvatar,
+  type Bot,
   type BotView,
   type BotsListResponse,
   type BotRunResponse,
@@ -17,6 +24,7 @@ import type { ExternalAgentId, ExternalAgentView } from '../src/shared/external-
 import type { Conversation, MessageInput, Project, RunRecord, Workflow } from '../src/shared/types.ts';
 import { BotError, BotsService } from '../src/server/bots.ts';
 import { botRoutes } from '../src/server/bot-routes.ts';
+import { callerGuards } from '../src/server/caller-identity.ts';
 import { ConversationAutomation } from '../src/server/conversation-automation.ts';
 import { invalidExternalAgentConfigMessage } from '../src/server/external-agents/config.ts';
 import { ExternalEvents } from '../src/server/external-events.ts';
@@ -144,7 +152,7 @@ function botFixture(
     db.close();
   });
 
-  const makeService = () =>
+  const makeService = (extra: Pick<ConstructorParameters<typeof BotsService>[0], 'onSlackBindingsChanged'> = {}) =>
     new BotsService({
       store,
       scheduledTasks,
@@ -152,6 +160,7 @@ function botFixture(
       slackGateway,
       externalEvents,
       now: () => now,
+      ...extra,
     });
 
   return {
@@ -176,13 +185,34 @@ function botFixture(
   };
 }
 
-test('builtin templates include 4 everyday active templates and 2 connector-ready stubs', () => {
+test('builtin templates include 8 everyday active templates and 2 connector-ready stubs', () => {
   const active = builtinBotTemplates.filter((template) => template.availability === 'active');
   const stubs = builtinBotTemplates.filter((template) => template.availability === 'connector-required');
   assert.deepEqual(
     active.map((t) => t.id),
-    ['morning-brief', 'file-organizer', 'watch-and-track', 'team-slack-qa'],
+    [
+      'morning-brief',
+      'file-organizer',
+      'watch-and-track',
+      'team-slack-qa',
+      'study-coach',
+      'weekly-digest',
+      'bill-and-deal-watch',
+      'trip-and-event-planner',
+    ],
   );
+  assert.deepEqual(Object.fromEntries(builtinBotTemplates.map((t) => [t.id, t.avatar])), {
+    'morning-brief': 'scout',
+    'file-organizer': 'helper',
+    'watch-and-track': 'researcher',
+    'team-slack-qa': 'lead',
+    'study-coach': 'researcher',
+    'weekly-digest': 'writer',
+    'bill-and-deal-watch': 'analyst',
+    'trip-and-event-planner': 'planner',
+    'inbox-triage': 'writer',
+    'meeting-prep': 'planner',
+  });
   assert.deepEqual(
     stubs.map((t) => t.id),
     ['inbox-triage', 'meeting-prep'],
@@ -191,6 +221,167 @@ test('builtin templates include 4 everyday active templates and 2 connector-read
   assert.equal(stubs[0]!.access, 'draft-only');
   assert.equal(stubs[1]!.connectorRequired, 'calendar');
   assert.equal(stubs[1]!.access, 'draft-only');
+});
+
+test('Bot avatars are exactly the 10 pixel-art Pug archetypes', () => {
+  assert.deepEqual(
+    [...botAvatarIds],
+    ['lead', 'researcher', 'reviewer', 'builder', 'writer', 'scout', 'planner', 'analyst', 'designer', 'helper'],
+  );
+  for (const id of botAvatarIds) {
+    assert.equal(normalizeBotAvatar(id), id);
+    assert.equal(isAcceptedBotAvatar(id), true);
+  }
+  for (const template of builtinBotTemplates) assert.ok(botAvatarIds.includes(template.avatar), template.id);
+});
+
+test('legacy and unknown stored Bot avatar ids map deterministically onto a Pug archetype', () => {
+  assert.deepEqual(
+    Object.fromEntries(
+      [
+        'bot',
+        'sunrise',
+        'folder-kanban',
+        'radar',
+        'messages-square',
+        'mail',
+        'calendar-check',
+        'calendar-clock',
+        'sparkles',
+        'globe',
+      ].map((id) => [id, normalizeBotAvatar(id)]),
+    ),
+    {
+      bot: 'helper',
+      sunrise: 'scout',
+      'folder-kanban': 'helper',
+      radar: 'researcher',
+      'messages-square': 'lead',
+      mail: 'writer',
+      'calendar-check': 'planner',
+      'calendar-clock': 'planner',
+      sparkles: 'researcher',
+      globe: 'scout',
+    },
+  );
+  for (const legacy of Object.keys(legacyBotAvatarMap)) assert.equal(isAcceptedBotAvatar(legacy), true);
+
+  // Unknown strings (including prototype keys) still render as a stable Pug, but are not accepted as input.
+  for (const unknown of ['toString', '__proto__', 'rocket-ship', 'some-future-id']) {
+    const mapped = normalizeBotAvatar(unknown);
+    assert.ok(mapped && botAvatarIds.includes(mapped), unknown);
+    assert.equal(normalizeBotAvatar(unknown), mapped);
+    assert.equal(isAcceptedBotAvatar(unknown), false);
+  }
+  assert.equal(normalizeBotAvatar(''), undefined);
+  assert.equal(normalizeBotAvatar(undefined), undefined);
+  assert.equal(normalizeBotAvatar(42), undefined);
+
+  assert.equal(resolveBotAvatar({ avatar: 'designer', templateId: 'morning-brief' }), 'designer');
+  assert.equal(resolveBotAvatar({ avatar: 'mail' }), 'writer');
+  assert.equal(resolveBotAvatar({ templateId: 'weekly-digest' }), 'writer');
+  assert.equal(resolveBotAvatar({}), 'helper');
+});
+
+test('server stores Pug avatars, accepts legacy input ids, and renders legacy stored records as Pugs', async (t) => {
+  const f = botFixture(t);
+  const bots = f.makeService();
+
+  const fromTemplate = await bots.create({ templateId: 'study-coach' });
+  assert.equal(fromTemplate.avatar, 'researcher');
+
+  const picked = await bots.create({ templateId: 'weekly-digest', avatar: 'designer' });
+  assert.equal(picked.avatar, 'designer');
+  assert.equal(f.store.get<Bot>('bot', picked.id)!.avatar, 'designer');
+
+  // An older client may still send a Lucide id; it is stored as its mapped Pug.
+  const legacyInput = await bots.create({ templateId: 'morning-brief', avatar: 'calendar-clock' });
+  assert.equal(legacyInput.avatar, 'planner');
+  assert.equal(f.store.get<Bot>('bot', legacyInput.id)!.avatar, 'planner');
+
+  const updated = await bots.update(picked.id, { avatar: 'analyst' });
+  assert.equal(updated.avatar, 'analyst');
+  await assert.rejects(
+    bots.update(picked.id, { avatar: 'rocket-ship' }),
+    (error: unknown) => error instanceof BotError && error.status === 422,
+  );
+
+  // A record written before the Pug avatars keeps loading and shows its mapped Pug.
+  const stored = f.store.get<Bot>('bot', fromTemplate.id)!;
+  f.store.save('bot', stored.id, stored.id, { ...stored, avatar: 'radar' });
+  assert.equal((await bots.get(stored.id)).avatar, 'researcher');
+  f.store.save('bot', stored.id, stored.id, { ...stored, avatar: 'no-longer-exists' });
+  const unknownView = await bots.get(stored.id);
+  assert.ok(botAvatarIds.includes(unknownView.avatar as (typeof botAvatarIds)[number]));
+});
+
+test('everyday study, weekly digest, renewal watch and trip prep templates run read-only on the scheduled-task runtime', async (t) => {
+  const f = botFixture(t);
+  const bots = f.makeService();
+  const expected = {
+    'study-coach': { type: 'daily', time: '20:00' },
+    'weekly-digest': { type: 'weekly', weekday: 5, time: '17:30' },
+    'bill-and-deal-watch': { type: 'daily', time: '09:30' },
+    'trip-and-event-planner': { type: 'daily', time: '19:00' },
+  } as const;
+  for (const [templateId, schedule] of Object.entries(expected) as [
+    keyof typeof expected,
+    (typeof expected)[keyof typeof expected],
+  ][]) {
+    const template = builtinBotTemplates.find((item) => item.id === templateId)!;
+    assert.equal(template.availability, 'active');
+    assert.equal(template.access, 'read-only');
+    assert.equal(template.presetId, 'investigation');
+    assert.equal(template.requiresProject, undefined);
+    assert.match(template.defaultPrompt, /只读/);
+
+    const bot = await bots.create({ templateId, permissionMode: 'workspace-write', projectPath: syntheticFolder });
+    assert.equal(bot.trigger, 'schedule');
+    assert.equal(bot.permissionMode, 'read-only');
+    assert.deepEqual(bot.schedule, schedule);
+    assert.equal(bot.prompt, template.defaultPrompt);
+    assert.ok(bot.routineId);
+  }
+  const routines = f.scheduledTasks.list();
+  assert.equal(routines.length, 4);
+  assert.ok(routines.every((routine) => routine.permissionMode === 'read-only'));
+});
+
+test('study and weekly digest templates promise only what a scheduled turn can use: curated memory, project notes and web search', () => {
+  for (const id of ['study-coach', 'weekly-digest']) {
+    const template = builtinBotTemplates.find((item) => item.id === id)!;
+    for (const text of [template.defaultPrompt, template.description]) {
+      // Scheduled background turns cannot search other chats, so the copy never claims to review them.
+      assert.doesNotMatch(text, /recall|回顾这一周的对话|本周对话|之前的对话|历史对话/i);
+    }
+    assert.match(template.defaultPrompt, /精选记忆/);
+    assert.match(template.defaultPrompt, /项目文件夹/);
+    assert.match(template.defaultPrompt, /网页搜索/);
+    assert.match(template.defaultPrompt, /不会翻看其他对话的历史/);
+  }
+});
+
+test('Slack Bot binding changes (create, edit, toggle, delete) notify the Slack node observer; cosmetic edits do not', async (t) => {
+  const f = botFixture(t);
+  const pushed: { botId: string; channel?: string; enabled: boolean; presetId?: string }[][] = [];
+  const bots = f.makeService({ onSlackBindingsChanged: (bindings) => void pushed.push(bindings) });
+  assert.equal(pushed.length, 0);
+  const created = await bots.create({ trigger: 'slack', name: 'Synthetic Q&A', slackChannel: 'C0SYNTH01' });
+  assert.deepEqual(pushed.at(-1), [
+    { botId: created.id, channel: 'C0SYNTH01', enabled: false, presetId: 'investigation' },
+  ]);
+  await bots.update(created.id, { name: 'Renamed Q&A', avatar: 'scout' });
+  assert.equal(pushed.length, 1, 'a name or avatar change does not re-send the bindings');
+  await bots.setEnabled(created.id, true);
+  assert.equal(pushed.at(-1)?.[0]?.enabled, true);
+  await bots.update(created.id, { slackChannel: 'C0SYNTH02' });
+  assert.equal(pushed.at(-1)?.[0]?.channel, 'C0SYNTH02');
+  await bots.remove(created.id);
+  assert.deepEqual(pushed.at(-1), []);
+  assert.equal(pushed.length, 4);
+  // Scheduled Bots are not Slack bindings and never trigger a Slack re-sync.
+  await bots.create({ templateId: 'study-coach' });
+  assert.equal(pushed.length, 4);
 });
 
 test('1-to-1 auto-migration converts Routines and added ExternalAgents idempotently without resurrecting deleted Bots', async (t) => {
@@ -584,6 +775,49 @@ test('deriveBotStatus enforces exact precedence across attention, working, pause
   );
 });
 
+test('Bot writes are refused to PugPort executors; reads stay open (refuseExecutors before botRoutes)', async (t) => {
+  const f = botFixture(t);
+  const bots = f.makeService();
+  const app = express();
+  app.use(express.json());
+  const { refuseExecutors } = callerGuards(async () => false);
+  app.use('/api/bots', refuseExecutors);
+  botRoutes(app, bots);
+  const server = await listenForFetch(app);
+  t.after(() => server.close());
+  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const executor = { 'Content-Type': 'application/json', 'x-pugport-executor': '1' };
+  const created = (await (
+    await fetch(`${url}/api/bots`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ templateId: 'morning-brief' }),
+    })
+  ).json()) as BotView;
+  const id = encodeURIComponent(created.id);
+  for (const [method, path] of [
+    ['POST', '/api/bots'],
+    ['PATCH', `/api/bots/${id}`],
+    ['DELETE', `/api/bots/${id}`],
+    ['POST', `/api/bots/${id}/run`],
+    ['POST', `/api/bots/${id}/stop`],
+  ] as const) {
+    const res = await fetch(`${url}${path}`, {
+      method,
+      headers: executor,
+      body: method === 'DELETE' ? undefined : JSON.stringify({ templateId: 'morning-brief', name: 'Hijacked' }),
+    });
+    assert.equal(res.status, 403, `${method} ${path}`);
+  }
+  assert.equal((await fetch(`${url}/api/bots`, { headers: executor })).status, 200);
+  assert.equal((await bots.list()).length, 1);
+  assert.equal((await bots.get(created.id)).name, created.name);
+
+  const source = readFileSync(new URL('../src/server/main.ts', import.meta.url), 'utf8');
+  const refusal = source.indexOf("app.use('/api/bots', refuseExecutors);");
+  assert.ok(refusal > 0 && refusal < source.indexOf('botRoutes(app, bots);'));
+});
+
 test('botRoutes HTTP API supports full CRUD, run, stop, and structured error codes', async (t) => {
   const f = botFixture(t);
   const bots = f.makeService();
@@ -596,7 +830,7 @@ test('botRoutes HTTP API supports full CRUD, run, stop, and structured error cod
 
   const listBefore = (await (await fetch(`${url}/api/bots`)).json()) as BotsListResponse;
   assert.equal(listBefore.bots.length, 0);
-  assert.equal(listBefore.templates.length, 6);
+  assert.equal(listBefore.templates.length, 10);
 
   // Create from 1-click template.
   const createdRes = await fetch(`${url}/api/bots`, {

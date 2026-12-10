@@ -46,6 +46,8 @@ function fixture() {
     readError = false;
   const listeners = new Map<string, Set<(event: any) => void>>();
   const api = async (path: string, body?: any, method = 'POST') => {
+    // The sidebar Bots list is read once at startup; it is not part of the new-chat flow under test.
+    if (path === '/api/bots') return { bots: [], templates: [] };
     calls.push({ path, body, method });
     if (path === '/api/modes') return { catalog: [], installed: [] };
     if (path === '/api/conversations' && method === 'POST') {

@@ -56,6 +56,16 @@ else {
         );
         assert.equal(await evaluate(`document.querySelectorAll('${selector} [role=radio][tabindex="0"]').length`), 1);
       };
+      const segment = async (group, label) => {
+        await evaluate(
+          `[...document.querySelectorAll('[role=radiogroup][aria-label="${group}"] [role=radio]')].find(b=>b.textContent.trim()===${JSON.stringify(label)}).click()`,
+        );
+        await frame();
+      };
+      const checkedSegment = (group) =>
+        evaluate(
+          `document.querySelector('[role=radiogroup][aria-label="${group}"] [role=radio][aria-checked=true]')?.textContent.trim()`,
+        );
       const current = () =>
         evaluate("document.querySelector('[data-settings-category][aria-current=page]').dataset.settingsCategory");
       const counts = () =>
@@ -97,7 +107,10 @@ else {
       assert.equal(await evaluate("!!document.querySelector('[data-settings-item=skills]')"), false);
       assert.equal(await evaluate("window.fixture.calls.filter(c=>c.path==='/api/extensions').length"), extensionReads);
       await nav('设置');
-      assert.equal(await evaluate("document.querySelectorAll('[data-settings-category]').length"), 7);
+      assert.deepEqual(
+        await evaluate("[...document.querySelectorAll('[data-settings-category]')].map(e=>e.dataset.settingsCategory)"),
+        ['general', 'devices', 'personal', 'routing', 'permissions', 'advanced'],
+      );
       assert.equal(
         await evaluate(
           "!!document.querySelector('[data-settings-category=extensions],[data-settings-category=connect]')",
@@ -190,7 +203,7 @@ else {
         win.setContentSize(1280, 800);
         await frame();
         await evaluate('document.documentElement.dataset.theme=' + JSON.stringify(theme));
-        for (const id of ['general', 'personal', 'conversation', 'routing', 'devices', 'permissions', 'advanced']) {
+        for (const id of ['general', 'personal', 'routing', 'devices', 'permissions', 'advanced']) {
           await category(id);
           await fits();
           assert.equal(await current(), id);
@@ -539,7 +552,7 @@ else {
         await fits();
         assert.equal(await evaluate("document.querySelector('.settings-shell').dataset.view"), 'list');
         await screenshot(theme + '-list-380.png');
-        for (const id of ['general', 'personal', 'conversation', 'routing', 'devices', 'permissions', 'advanced']) {
+        for (const id of ['general', 'personal', 'routing', 'devices', 'permissions', 'advanced']) {
           await category(id);
           await fits();
           assert.equal(
@@ -632,9 +645,9 @@ else {
       await frame();
       assert.equal(await current(), 'advanced');
       assert.equal(await evaluate("localStorage.getItem('pugport-settings-category')"), 'advanced');
-      // Text blur and immediate selects use partial settings writes.
+      // Personal instructions have one editor (the curated memory group, USER.md); no legacy settings textarea.
       await category('personal');
-      await setText('#global-instructions', 'Synthetic instructions');
+      assert.equal(await evaluate("!!document.querySelector('#global-instructions')"), false);
       await evaluate('window.fixture.holdSettings=true');
       const memorySwitch = '.settings-fields .switch input';
       await pointer(memorySwitch, 'mouseDown');
@@ -647,25 +660,21 @@ else {
       assert.equal(await evaluate('window.fixture.state.settings.memoryDistillation.enabled'), true);
       await category('general');
       assert.equal(
-        await evaluate(
-          "window.fixture.calls.some(c=>c.path==='/api/settings'&&c.body?.globalInstructions==='Synthetic instructions'&&Object.keys(c.body).length===1)",
-        ),
-        true,
+        await evaluate("window.fixture.calls.some(c=>c.path==='/api/settings'&&'globalInstructions' in (c.body??{}))"),
+        false,
       );
-      await evaluate(
-        "document.querySelector('select[aria-label=任务完成通知]').value='never';document.querySelector('select[aria-label=任务完成通知]').dispatchEvent(new Event('change',{bubbles:true}))",
-      );
-      await frame();
+      assert.equal(await evaluate("!!document.querySelector('select[aria-label=任务完成通知]')"), false);
+      await segment('任务完成通知', '不通知');
       assert.equal(await evaluate('window.fixture.state.settings.notifyOnFinish'), 'never');
+      assert.equal(await checkedSegment('任务完成通知'), '不通知');
+      assert.equal(await evaluate("!!document.querySelector('#notify-sound-label')"), false);
       // Bank and Mod data controls live with installed Mods, not Settings.
       assert.equal(await evaluate("!!document.querySelector('[data-settings-category=data]')"), false);
       assert.equal(await evaluate("!!document.querySelector('[data-settings-item=plaid-keys]')"), false);
       await category('permissions');
-      await evaluate(
-        "const el=document.querySelector('select[aria-label=工具确认方式]');el.value='auto';el.dispatchEvent(new Event('change',{bubbles:true}))",
-      );
-      await frame();
-      assert.equal(await evaluate("document.querySelector('select[aria-label=工具确认方式]').value"), 'ask');
+      assert.equal(await checkedSegment('工具确认方式'), '逐项确认');
+      await segment('工具确认方式', '自动执行');
+      assert.equal(await checkedSegment('工具确认方式'), '逐项确认');
       assert.deepEqual(await evaluate('window.permissionCalls.at(-1)'), {
         kind: 'settings',
         patch: { toolApprovalMode: 'auto' },
@@ -674,20 +683,41 @@ else {
         await evaluate("window.fixture.calls.some(c=>c.path==='/api/settings'&&c.body?.toolApprovalMode)"),
         false,
       );
-      // Tabbing during the refresh write keeps the next numeric field ready for typing.
+      // Tabbing out of the reserve field during its write saves it once and leaves the next control ready.
       await category('advanced');
-      await setText('input[max="600"]', '90');
+      assert.deepEqual(
+        await evaluate(
+          "[...document.querySelectorAll('details.settings-advanced-group')].map(d=>[d.querySelector(':scope>summary').textContent.trim(),d.open])",
+        ),
+        [
+          ['路由与额度策略', false],
+          ['记忆引擎', false],
+          ['路由判断引擎', false],
+          ['运行环境', false],
+          ['云端与系统', false],
+        ],
+      );
+      assert.equal(await evaluate('!!document.querySelector(\'input[max="600"],input[max="1800"]\')'), false);
+      await click('details.settings-advanced-group > summary');
+      assert.equal(await evaluate("document.querySelector('details.settings-advanced-group').open"), true);
+      const reserve = '[role=spinbutton][aria-label="保留额度"]';
+      const reserveWrites = () =>
+        evaluate("window.fixture.calls.filter(c=>c.path==='/api/settings'&&'reservePercent' in (c.body??{})).length");
+      const reserveWritesBefore = await reserveWrites();
+      await setText(reserve, '90');
       await evaluate('window.fixture.holdSettings=true');
       win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Tab' });
       win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Tab' });
       await frame();
-      assert.equal(await evaluate('document.activeElement.max'), '1800');
-      await win.webContents.insertText('91');
-      await frame();
-      assert.equal(await evaluate('document.activeElement.value'), '91');
+      assert.equal(await evaluate('document.activeElement.getAttribute("aria-label")'), '订阅额度未报告时');
+      assert.equal(await evaluate('document.activeElement.getAttribute("role")'), 'combobox');
+      assert.equal(await evaluate(`document.querySelector('${reserve}').value`), '90');
+      assert.equal(await evaluate(`document.querySelector('${reserve}').disabled`), false);
       await evaluate('window.fixture.holdSettings=false;window.fixture.releaseSettings()');
       await frame();
-      assert.equal(await evaluate('document.activeElement.value'), '91');
+      assert.equal(await reserveWrites(), reserveWritesBefore + 1);
+      assert.equal(await evaluate('window.fixture.state.settings.reservePercent'), 90);
+      assert.equal(await evaluate(`document.querySelector('${reserve}').getAttribute('aria-valuenow')`), '90');
       // Emulate the actual media feature, so this verifies the CSS suppression.
       await win.webContents.debugger.sendCommand('Emulation.setEmulatedMedia', {
         features: [{ name: 'prefers-reduced-motion', value: 'reduce' }],
@@ -741,7 +771,7 @@ else {
       for (let i = 0; i < 30 && !(await evaluate("!!document.querySelector('.project-more')")); i++) await frame();
       await nav('\u8bbe\u7f6e');
       await evaluate('window.english()');
-      await category('conversation');
+      await category('personal');
       await click(`input[aria-label="${english['自动插话']}"]`);
       for (let i = 0; i < 30 && !(await evaluate("!!document.querySelector('.notice-success')")); i++) await frame();
       const switchToast = await evaluate("document.querySelector('.notice-success').textContent");

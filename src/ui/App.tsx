@@ -45,7 +45,6 @@ import {
   CheckCircle2,
   Clock,
   Cloud,
-  Sparkles,
   Command,
   Copy,
   Download,
@@ -53,7 +52,6 @@ import {
   GitBranch,
   Layers,
   Loader2,
-  MessageSquare,
   MousePointer2,
   Play,
   RefreshCw,
@@ -72,11 +70,13 @@ import {
 } from './core-runtime';
 import { RunAccountSummary } from './RunAccountSummary';
 import { PrivacyGateSettings } from './HybridMode';
-import { LocalModelSettings, LocalServerSettings } from './LocalServers';
+import { LocalModelSettings } from './LocalServers';
 import { CardName } from './CardName';
 import type { SettingsCategory } from './settings-categories';
-import { AppSection, SettingsFolder } from './AppSettings';
-import { SettingsRow } from './SettingsRow';
+import { AppSection, BlackoutSettingsRow, SettingsFolder } from './AppSettings';
+import { SettingsGroup, SettingsRow } from './SettingsRow';
+import { GcloudSettings } from './GcloudSettings';
+import { NumberField, SegmentedControl, Select } from './controls';
 import { SandboxSettings } from './SandboxSettings';
 import { RoutePolicyEditor, routeOptions } from './RoutePolicyEditor';
 import { RoutingProfilesSettings } from './RoutingProfilesSettings';
@@ -252,15 +252,18 @@ function useBackend() {
           ...(localizedBody === undefined ? {} : { body: binary ? (body as BodyInit) : JSON.stringify(localizedBody) }),
         });
         const payload = await response.json().catch(() => ({}));
-        // Slack views include a connection error even when the settings request succeeds.
+        // Slack views and remote-server list views can carry a diagnostic error alongside a 2xx response.
         const slackView =
           path.startsWith('/api/slack') && typeof payload.enabled === 'boolean' && Array.isArray(payload.users);
-        if (!response.ok || (payload.error && !slackView))
+        const remoteServersView =
+          path.startsWith('/api/remote-servers') && Array.isArray(payload.servers) && typeof payload.file === 'string';
+        if (!response.ok || (payload.error && !slackView && !remoteServersView))
           throw Object.assign(
             new Error(typeof payload.error === 'string' ? payload.error : `请求失败（${response.status}）`),
             {
               code: typeof payload.code === 'string' ? payload.code : undefined,
               status: response.status,
+              ...(typeof payload.errorAt === 'string' ? { errorAt: payload.errorAt } : {}),
             },
           );
         return payload as T;
@@ -1704,205 +1707,118 @@ function SettingsPage({
     queue.current = queue.current.then(work);
     return queue.current;
   }
+  const concurrencyOptions = concurrencyChoices.map((value) => ({
+    value,
+    label: value ? `最多 ${value} 个` : '自动',
+  }));
+  const switchControl = (
+    key: keyof Settings,
+    checked: boolean,
+    onChange: (checked: boolean) => void,
+    labelProps: { 'aria-label'?: string; 'aria-labelledby'?: string },
+  ) => (
+    <label className="switch">
+      <input
+        type="checkbox"
+        {...labelProps}
+        checked={checked}
+        aria-busy={pendingSwitch === key}
+        onChange={(event) => onChange(event.target.checked)}
+      />
+      <span />
+    </label>
+  );
   return (
     <div className="settings-form">
       <fieldset className="settings-fields" aria-busy={saving}>
         {category === 'general' && (
-          <>
-            <AppSection
-              api={api}
-              notify={notify}
-              state={state}
-              updateCheck={form.updateCheck !== false}
-              updatePending={pendingSwitch === 'updateCheck'}
-              onUpdateCheck={(value) => change('updateCheck', value)}
-            >
-              <SettingsRow
-                title={<span id="keep-awake-label">任务运行时不让电脑休眠</span>}
-                control={
-                  <label className="switch">
-                    <input
-                      type="checkbox"
-                      aria-labelledby="keep-awake-label"
-                      checked={form.keepAwake !== false}
-                      aria-busy={pendingSwitch === 'keepAwake'}
-                      onChange={(event) => void toggle('keepAwake', event.target.checked, '任务运行时不让电脑休眠')}
-                    />
-                    <span />
-                  </label>
-                }
-              />
-              <SettingsRow
-                title="完成通知"
-                control={
-                  <select
-                    aria-label="任务完成通知"
-                    value={form.notifyOnFinish ?? 'background'}
-                    onChange={(event) => change('notifyOnFinish', event.target.value as Settings['notifyOnFinish'])}
-                  >
-                    <option value="background">离开时通知</option>
-                    <option value="always">总是通知</option>
-                    <option value="never">不通知</option>
-                  </select>
-                }
-              />
-              {form.notifyOnFinish !== 'never' && (
-                <SettingsRow
-                  title={<span id="notify-sound-label">播放提示音</span>}
-                  control={
-                    <label className="switch">
-                      <input
-                        type="checkbox"
-                        aria-labelledby="notify-sound-label"
-                        checked={form.notifySound !== false}
-                        aria-busy={pendingSwitch === 'notifySound'}
-                        onChange={(event) => change('notifySound', event.target.checked)}
-                      />
-                      <span />
-                    </label>
-                  }
+          <AppSection
+            api={api}
+            notify={notify}
+            state={state}
+            updateCheck={form.updateCheck !== false}
+            updatePending={pendingSwitch === 'updateCheck'}
+            onUpdateCheck={(value) => change('updateCheck', value)}
+          >
+            <SettingsRow
+              title="发送快捷键"
+              description="Shift+Enter 换行"
+              control={
+                <SegmentedControl<NonNullable<Settings['composerSendKey']>>
+                  ariaLabel="发送快捷键"
+                  value={form.composerSendKey ?? 'enter'}
+                  busy={pendingSwitch === 'composerSendKey'}
+                  options={[
+                    { value: 'enter', label: 'Enter' },
+                    {
+                      value: 'ctrl-enter',
+                      label: translateInterfaceText('Ctrl+Enter').replaceAll(
+                        'Ctrl+',
+                        state.app.platform === 'darwin' ? 'Cmd+' : 'Ctrl+',
+                      ),
+                    },
+                  ]}
+                  onChange={(value) => void toggle('composerSendKey', value, '发送快捷键', '发送快捷键已保存。')}
                 />
-              )}
-            </AppSection>
-          </>
+              }
+            />
+            <SettingsRow
+              title="完成通知"
+              control={
+                <SegmentedControl<NonNullable<Settings['notifyOnFinish']>>
+                  ariaLabel="任务完成通知"
+                  value={form.notifyOnFinish ?? 'background'}
+                  busy={pendingSwitch === 'notifyOnFinish'}
+                  options={[
+                    { value: 'background', label: '离开时通知' },
+                    { value: 'always', label: '总是通知' },
+                    { value: 'never', label: '不通知' },
+                  ]}
+                  onChange={(value) => change('notifyOnFinish', value)}
+                />
+              }
+              footer={
+                form.notifyOnFinish !== 'never' && (
+                  <div className="settings-sub-option">
+                    <span id="notify-sound-label">播放提示音</span>
+                    {switchControl('notifySound', form.notifySound !== false, (on) => change('notifySound', on), {
+                      'aria-labelledby': 'notify-sound-label',
+                    })}
+                  </div>
+                )
+              }
+            />
+          </AppSection>
         )}
         {category === 'personal' && (
           <>
-            <section id="settings-personal-instructions" className="panel settings-section">
-              <div className="section-title">
-                <MessageSquare size={18} />
-                <div>
-                  <h2>
-                    <label htmlFor="global-instructions">个人指令</label>
-                  </h2>
-                  <p id="global-instructions-hint">对所有对话生效；项目规则优先</p>
-                </div>
-              </div>
-              <textarea
-                id="global-instructions"
-                className="personal-instructions-input"
-                aria-describedby={
-                  (form.globalInstructions?.length ?? 0) > 3500
-                    ? 'global-instructions-hint global-instructions-count'
-                    : 'global-instructions-hint'
-                }
-                value={form.globalInstructions ?? ''}
-                maxLength={4000}
-                rows={5}
-                placeholder="例如：先给结论，再用简短的步骤解释。"
-                onBlur={() => void flush('globalInstructions')}
-                onChange={(event) => edit('globalInstructions', event.target.value)}
+            {/* Personal instructions are edited in one place: the 个人记忆 group below (USER.md's owner block). */}
+            <SettingsGroup id="settings-memory" title="记忆与对话">
+              <MemoryDistillationSwitch
+                settings={form}
+                onChange={(value) => void toggle('memoryDistillation', value, '自动整理项目记忆')}
               />
-              {(edited.current.has('globalInstructions') ||
-                (form.globalInstructions ?? '') !== (current.current.globalInstructions ?? '')) && (
-                <button
-                  type="button"
-                  className="button secondary tiny"
-                  disabled={pending.current.has('globalInstructions')}
-                  onClick={() => void flush('globalInstructions')}
-                >
-                  保存
-                </button>
-              )}
-              {(form.globalInstructions?.length ?? 0) > 3500 && (
-                <p id="global-instructions-count" className="personal-instructions-count">
-                  {form.globalInstructions?.length ?? 0} / 4000
-                </p>
-              )}
-            </section>
-            <MemoryDistillationSwitch
-              settings={form}
-              onChange={(value) => void toggle('memoryDistillation', value, '自动整理项目记忆')}
-            />
-            <HindsightSettingsPanel
-              state={state}
-              settings={form.hindsight}
-              disabled={pendingSwitch === 'hindsight'}
-              api={api}
-              onChange={(value) => void toggle('hindsight', value, 'Hindsight 项目记忆', 'Hindsight 设置已保存。')}
-            />
-            <SettingsFolder api={api} notify={notify} kind="memory" />
-          </>
-        )}
-        {category === 'conversation' && (
-          <>
-            <section className="panel settings-section">
-              <label className="setting-row">
-                <span className="setting-label">
-                  发送快捷键
-                  <small>Shift+Enter 换行</small>
-                </span>
-                <select
-                  aria-label="发送快捷键"
-                  value={form.composerSendKey ?? 'enter'}
-                  onChange={(event) =>
-                    void toggle(
-                      'composerSendKey',
-                      event.target.value as Settings['composerSendKey'],
-                      '发送快捷键',
-                      '发送快捷键已保存。',
-                    )
-                  }
-                >
-                  <option value="enter">Enter</option>
-                  <option value="ctrl-enter">
-                    {translateInterfaceText('Ctrl+Enter').replaceAll(
-                      'Ctrl+',
-                      state.app.platform === 'darwin' ? 'Cmd+' : 'Ctrl+',
-                    )}
-                  </option>
-                </select>
-              </label>
-              <label className="setting-row">
-                <span className="setting-label">
-                  自动插话
-                  <small>任务运行时，发送即补充给当前任务。</small>
-                </span>
-                <span className="switch">
-                  <input
-                    type="checkbox"
-                    checked={form.steerOnSend !== false}
-                    aria-busy={pendingSwitch === 'steerOnSend'}
-                    aria-label="自动插话"
-                    onChange={(e) => void toggle('steerOnSend', e.target.checked, '自动插话')}
-                  />
-                  <span />
-                </span>
-              </label>
-              <label className="setting-row">
-                <span className="setting-label">显示自动回复的执行器、模型和强度</span>
-                <span className="switch">
-                  <input
-                    type="checkbox"
-                    checked={form.showAutomaticReplyIdentity !== false}
-                    aria-label="显示自动回复的执行器、模型和强度"
-                    aria-busy={pendingSwitch === 'showAutomaticReplyIdentity'}
-                    onChange={(event) =>
-                      void toggle(
-                        'showAutomaticReplyIdentity',
-                        event.target.checked,
-                        '显示自动回复的执行器、模型和强度',
-                      )
-                    }
-                  />
-                  <span />
-                </span>
-              </label>
-            </section>
+              <SettingsRow
+                title="自动插话"
+                description="任务运行时，发送即补充给当前任务。"
+                control={switchControl(
+                  'steerOnSend',
+                  form.steerOnSend !== false,
+                  (on) => void toggle('steerOnSend', on, '自动插话'),
+                  { 'aria-label': '自动插话' },
+                )}
+              />
+            </SettingsGroup>
           </>
         )}
         {category === 'routing' && (
           <>
-            <section id="settings-routing" className="panel settings-section">
-              <div className="section-title">
-                <Sparkles size={18} />
-                <div>
-                  <h2>自动路由</h2>
-                  <p>从本机已连接且可用的 CLI 和 API 中，自动选择执行器、模型和强度。</p>
-                </div>
-              </div>
-              <details className="routing-options">
-                <summary>允许自动选择的执行器</summary>
+            <SettingsGroup
+              id="settings-routing"
+              title="自动路由"
+              description="从本机已连接且可用的 CLI 和 API 中，自动选择执行器、模型和强度。"
+            >
+              <SettingsRow title="允许自动选择的执行器">
                 <ExecutorChecklist
                   state={state}
                   value={state.targets
@@ -1925,201 +1841,87 @@ function SettingsPage({
                     ])
                   }
                 />
-              </details>
-              <div className="goal-picker" role="radiogroup" aria-label="路由目标" onKeyDown={radioKeys}>
-                {(
-                  [
-                    ['save', '轻量', '简单任务优先用轻量或免费模型。'],
-                    ['balanced', '均衡', '按任务难度自动调整。'],
-                    ['quality', '质量', '优先用最强模型和更高强度。'],
-                  ] as const
-                ).map(([value, label, detail]) => (
-                  <button
-                    type="button"
-                    key={value}
-                    role="radio"
-                    aria-checked={(form.routeGoal ?? 'balanced') === value}
-                    tabIndex={(form.routeGoal ?? 'balanced') === value ? 0 : -1}
-                    className={(form.routeGoal ?? 'balanced') === value ? 'on' : ''}
-                    onClick={() => change('routeGoal', value)}
-                  >
-                    <strong>{label}</strong>
-                    <small>{detail}</small>
-                  </button>
-                ))}
+              </SettingsRow>
+              <div className="settings-row-body">
+                <div className="goal-picker" role="radiogroup" aria-label="路由目标" onKeyDown={radioKeys}>
+                  {(
+                    [
+                      ['save', '轻量', '简单任务优先用轻量或免费模型。'],
+                      ['balanced', '均衡', '按任务难度自动调整。'],
+                      ['quality', '质量', '优先用最强模型和更高强度。'],
+                    ] as const
+                  ).map(([value, label, detail]) => (
+                    <button
+                      type="button"
+                      key={value}
+                      role="radio"
+                      aria-checked={(form.routeGoal ?? 'balanced') === value}
+                      tabIndex={(form.routeGoal ?? 'balanced') === value ? 0 : -1}
+                      className={(form.routeGoal ?? 'balanced') === value ? 'on' : ''}
+                      onClick={() => change('routeGoal', value)}
+                    >
+                      <strong>{label}</strong>
+                      <small>{detail}</small>
+                    </button>
+                  ))}
+                </div>
               </div>
-            </section>
-            <RoutingProfilesSettings state={state} api={api} reload={reload} notify={notify} />
-            <LayaSettings api={api} reload={reload} notify={notify} section="sharing" />
-            <section className="panel settings-section">
-              <div className="section-title">
-                <h2>任务处理方式</h2>
-              </div>
-              <p className="quiet-text">设置会应用于之后发送的任务。</p>
-              <label className="field">
-                <span>默认调度方式</span>
-                <select
-                  aria-label="默认调度方式"
-                  value={form.decisionMode ?? 'auto'}
-                  onChange={(event) => change('decisionMode', event.target.value as Settings['decisionMode'])}
-                >
-                  <option value="auto">自动选择并运行</option>
-                  <option value="confirm">先给建议，确认后运行</option>
-                </select>
-              </label>
-              <p className="quiet-text">建议后确认：先展示执行器、模型和思考强度，确认后再运行。</p>
-            </section>
-            <section className="panel settings-section">
-              <div className="section-title">
-                <h2>连接与协作</h2>
-              </div>
-              <label className="field">
-                <span>账号使用顺序</span>
-                <select
-                  aria-label="账号使用顺序"
-                  value={form.preferCli ? 'subscription' : 'auto'}
-                  onChange={(event) => change('preferCli', event.target.value === 'subscription')}
-                >
-                  <option value="subscription">订阅账号优先，API 补充</option>
-                  <option value="auto">按任务选择所有账号</option>
-                </select>
-              </label>
-              <label className="setting-row">
-                <span className="setting-label">
-                  允许执行器互相调用
-                  <small>
-                    在任务里点名卡片名称（如“让 Codex B
-                    检查”），执行器可把子任务交给它并取回结果；子任务默认只读，不能再往下调用。
-                  </small>
-                </span>
-                <span className="switch">
-                  <input
-                    type="checkbox"
-                    checked={form.agentBridge !== false}
-                    aria-busy={pendingSwitch === 'agentBridge'}
-                    onChange={(e) => void toggle('agentBridge', e.target.checked, '允许执行器互相调用')}
+              <SettingsRow
+                title="默认调度方式"
+                description="建议后确认：先展示执行器、模型和思考强度，确认后再运行。"
+                control={
+                  <SegmentedControl<NonNullable<Settings['decisionMode']>>
+                    ariaLabel="默认调度方式"
+                    value={form.decisionMode ?? 'auto'}
+                    busy={pendingSwitch === 'decisionMode'}
+                    options={[
+                      { value: 'auto', label: '自动运行' },
+                      { value: 'confirm', label: '先给建议' },
+                    ]}
+                    onChange={(value) => change('decisionMode', value)}
                   />
-                  <span />
-                </span>
-              </label>
-            </section>
+                }
+              />
+            </SettingsGroup>
             {(state.app?.localModelSources || state.apiProviders?.some((provider) => provider.local)) && (
               <LocalModelSettings state={state} api={api} reload={reload} notify={notify} />
             )}
-            {state.app?.localModelSources && (
-              <LocalServerSettings
-                settings={form}
-                busy={pendingSwitch === 'localServerAutoStart'}
-                onAutoStart={(on) => void toggle('localServerAutoStart', on, '需要时自动启动本地模型服务')}
-                onIdleStop={(minutes) => change('localServerIdleStopMinutes', minutes)}
-              />
-            )}
-            <details className="panel settings-section">
-              <summary>
-                <strong>额度策略</strong>
-              </summary>
-              <p className="quiet-text">仅适用于订阅额度。API 另行累计调用消耗。</p>
-              <label className="setting-row">
-                <span className="setting-label">
-                  额度用完时自动用重置卡
-                  <small>
-                    默认关闭。开启后，有任务等待且额度耗尽时用一张；卡片到期前 10
-                    分钟内，只要额度用过就用掉它。优先用最早到期的卡，不改变路由排序。
-                  </small>
-                </span>
-                <span className="switch">
-                  <input
-                    type="checkbox"
-                    checked={form.autoUseResetCards === true}
-                    aria-busy={pendingSwitch === 'autoUseResetCards'}
-                    onChange={(e) => void toggle('autoUseResetCards', e.target.checked, '自动用重置卡')}
-                  />
-                  <span />
-                </span>
-              </label>
-              <div className="fields-grid two">
-                <label className="field">
-                  <span>
-                    保留额度 <span className="field-en">%</span>
-                  </span>
-                  <input
-                    type="number"
-                    min={0}
-                    max={95}
-                    step={1}
-                    value={form.reservePercent}
-                    onBlur={() => void flush('reservePercent')}
-                    onChange={(e) => edit('reservePercent', e.target.valueAsNumber)}
-                    required
-                  />
-                  <small>
-                    各额度窗口分别计算：平时保留上述额度；距重置 24 小时内最多保留 2%，最后 6
-                    小时可用完。重置时间或剩余额度不明确时，仍保留上述额度。
-                  </small>
-                </label>
-              </div>
-              <label className="field">
-                <span>订阅额度未报告时</span>
-                <select
-                  value={form.unknownQuotaPolicy}
-                  onChange={(e) => change('unknownQuotaPolicy', e.target.value as Settings['unknownQuotaPolicy'])}
-                >
-                  <option value="manual-only">已检查的订阅账号有限尝试，其他账号需单次允许</option>
-                  <option value="allow">允许执行（无法保证剩余额度）</option>
-                </select>
-              </label>
-              {form.unknownQuotaPolicy === 'allow' && (
-                <div className="inline-warning">
-                  <AlertCircle size={15} />
-                  <span>额度未知的执行器可能在运行时触及供应商限额。</span>
-                </div>
-              )}
-            </details>
           </>
         )}
         {category === 'permissions' && (
           <>
-            <section className="panel settings-section">
-              <div className="section-title">
-                <Terminal size={18} />
-                <div>
-                  <h2>工具执行</h2>
-                </div>
-              </div>
-              <label className="field">
-                <span>命令与文件操作</span>
-                <select
-                  aria-label="工具确认方式"
-                  value={form.toolApprovalMode ?? 'auto'}
-                  onChange={(event) => change('toolApprovalMode', event.target.value as Settings['toolApprovalMode'])}
-                >
-                  <option value="auto">自动执行 · 默认</option>
-                  <option value="ask">需要时逐项确认</option>
-                </select>
-              </label>
-              <p className="quiet-text">自动执行：日常操作直接进行，超出任务权限的操作会被拒绝并在执行记录里说明。</p>
-            </section>
-            <section className="panel settings-section">
-              <label className="setting-row">
-                <span className="setting-label">
-                  {`删除文件时直接移到${trash}`}
-                  <small>
-                    {`对任务已授权的删除，PugPort 直接移到系统${trash}，不额外确认；原生 CLI 仍会检查权限。可在${trash}还原；放不进${trash}的文件会跳过，不会永久删除。`}
-                  </small>
-                </span>
-                <span className="switch">
-                  <input
-                    type="checkbox"
-                    checked={form.recycleWithoutAsking !== false}
-                    aria-busy={pendingSwitch === 'recycleWithoutAsking'}
-                    onChange={(e) =>
-                      void toggle('recycleWithoutAsking', e.target.checked, `删除文件时直接移到${trash}`)
-                    }
+            <SettingsGroup id="settings-permissions" title="权限与安全">
+              <SettingsRow
+                title="命令与文件操作"
+                description={
+                  (form.toolApprovalMode ?? 'auto') === 'auto'
+                    ? '日常操作直接进行，超出任务权限的操作会被拒绝并在执行记录里说明。'
+                    : '运行命令或修改文件前逐项征求你的确认。'
+                }
+                control={
+                  <SegmentedControl<NonNullable<Settings['toolApprovalMode']>>
+                    ariaLabel="工具确认方式"
+                    value={form.toolApprovalMode ?? 'auto'}
+                    busy={pendingSwitch === 'toolApprovalMode'}
+                    options={[
+                      { value: 'auto', label: '自动执行' },
+                      { value: 'ask', label: '逐项确认' },
+                    ]}
+                    onChange={(value) => change('toolApprovalMode', value)}
                   />
-                  <span />
-                </span>
-              </label>
-            </section>{' '}
+                }
+              />
+              <SettingsRow
+                title={`删除文件时直接移到${trash}`}
+                description={`对任务已授权的删除，PugPort 直接移到系统${trash}，不额外确认；原生 CLI 仍会检查权限。可在${trash}还原；放不进${trash}的文件会跳过，不会永久删除。`}
+                control={switchControl(
+                  'recycleWithoutAsking',
+                  form.recycleWithoutAsking !== false,
+                  (on) => void toggle('recycleWithoutAsking', on, `删除文件时直接移到${trash}`),
+                  { 'aria-label': `删除文件时直接移到${trash}` },
+                )}
+              />
+            </SettingsGroup>
             <SandboxSettings
               status={state.sandboxStatus}
               settings={form}
@@ -2131,181 +1933,271 @@ function SettingsPage({
             {state.app?.hybridMode && (
               <PrivacyGateSettings settings={form} onChange={(policy) => change('privacyPolicy', policy)} />
             )}
+            <LayaSettings api={api} reload={reload} notify={notify} section="sharing" />
             <p className="quiet-text">PugPort 不会生成涉及未成年人的性内容。</p>
           </>
         )}
         {category === 'advanced' && (
           <>
-            <section className="panel settings-section">
-              <label className="setting-row">
-                <span className="setting-label">
-                  显示其他 Agent 派来的对话
-                  <small>侧栏不列出这些对话，任务页、搜索和链接仍可打开。</small>
-                </span>
-                <span className="switch">
-                  <input
-                    type="checkbox"
-                    checked={form.showAgentConversations === true}
-                    aria-label="显示其他 Agent 派来的对话"
-                    aria-busy={pendingSwitch === 'showAgentConversations'}
-                    onChange={(event) =>
-                      void toggle('showAgentConversations', event.target.checked, '显示其他 Agent 派来的对话')
-                    }
-                  />
-                  <span />
-                </span>
-              </label>
-            </section>
-            <LayaSettings api={api} reload={reload} notify={notify} />
-            <section className="panel settings-section">
-              <div className="section-title">
-                <GitBranch size={18} />
-                <div>
-                  <h2>路由偏好</h2>
-                  <p>可选的固定平台与顺序偏好；关闭时由自动路由选择，命名方案仍可单独使用。</p>
-                </div>
-              </div>
-              <label className="setting-row" style={{ gridTemplateColumns: 'minmax(0, 1fr) auto' }}>
-                <span className="setting-label">启用固定路由偏好</span>
-                <span className="switch">
-                  <input
-                    type="checkbox"
-                    aria-label="启用固定路由偏好"
-                    checked={form.routePreferencesEnabled === true}
-                    aria-busy={pendingSwitch === 'routePreferencesEnabled'}
-                    onChange={(event) => void toggle('routePreferencesEnabled', event.target.checked, '固定路由偏好')}
-                  />
-                  <span />
-                </span>
-              </label>
-              <p className="quiet-text">默认关闭。已保存的偏好会保留，开启后才用于后续自动任务。</p>
-              {form.routePreferencesEnabled === true && (
-                <>
-                  {hasUnavailablePreference && (
-                    <p className="unavailable-runtime" role="alert">
-                      部分已保存的平台偏好不可用，请重新连接或移除。
-                    </p>
-                  )}
-                  <RoutePolicyEditor
-                    value={routePolicy(form)}
-                    options={routeOptions(state.targets, state.runtimes)}
-                    onChange={(next) => change('routePolicy', next)}
-                  />
-                </>
-              )}
-            </section>
-            <section className="panel settings-section">
-              <div className="section-title">
-                <FolderOpen size={18} />
-                <div>
-                  <h2>工作环境</h2>
-                </div>
-              </div>
-              <div className="settings-work-folder">
-                <label className="field">
-                  <span>默认工作文件夹</span>
-                  <input
-                    aria-label="默认工作文件夹"
-                    value={form.defaultProjectPath}
-                    onBlur={() => void flush('defaultProjectPath')}
-                    onChange={(e) => edit('defaultProjectPath', e.target.value)}
-                    spellCheck={false}
-                    placeholder="选择你的日常工作目录"
-                  />
-                </label>
-                <button
-                  type="button"
-                  className="button secondary"
-                  disabled={pickingFolder || !desktopBridge()?.pickDirectory}
-                  onClick={async () => {
-                    setPickingFolder(true);
-                    try {
-                      const path = await desktopBridge()?.pickDirectory();
-                      if (path && mounted.current) {
-                        edit('defaultProjectPath', path);
-                        await flush('defaultProjectPath');
-                      }
-                    } catch (error) {
-                      notify({ tone: 'error', message: readableError(error) });
-                    } finally {
-                      if (mounted.current) setPickingFolder(false);
-                    }
-                  }}
+            <details className="settings-advanced-group">
+              <summary className="settings-advanced-summary">路由与额度策略</summary>
+              <div className="settings-advanced-body">
+                <RoutingProfilesSettings state={state} api={api} reload={reload} notify={notify} />
+                <SettingsGroup
+                  id="settings-route-preferences"
+                  title="路由偏好"
+                  description="可选的固定平台与顺序偏好；关闭时由自动路由选择，命名方案仍可单独使用。"
                 >
-                  <FolderOpen size={15} />
-                  选择文件夹
-                </button>
-              </div>
-              <details className="routing-options">
-                <summary>
-                  {!(form.maxConcurrentRuns ?? 0) && !(form.maxRunsPerAccount ?? 0)
-                    ? '任务并发：自动'
-                    : '任务并发：自定义'}
-                </summary>
-                <div className="fields-grid two">
-                  <label className="field">
-                    <span>同时运行的任务</span>
-                    <select
-                      value={form.maxConcurrentRuns}
-                      onChange={(e) => change('maxConcurrentRuns', Number(e.target.value))}
-                    >
-                      {concurrencyChoices.map((value) => (
-                        <option key={value} value={value}>
-                          {value ? `最多 ${value} 个` : '自动'}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <label className="field">
-                    <span>每个账号同时运行</span>
-                    <select
-                      value={form.maxRunsPerAccount ?? 0}
-                      onChange={(e) => change('maxRunsPerAccount', Number(e.target.value))}
-                    >
-                      {concurrencyChoices.map((value) => (
-                        <option key={value} value={value}>
-                          {value ? `最多 ${value} 个` : '自动'}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                </div>
-              </details>
-              <p className="quiet-text">按电脑负载自动排队，同一对话依次执行，并避免同一目录中的写入冲突。</p>
-            </section>
-            <section className="panel settings-section">
-              <div className="fields-grid two">
-                <label className="field">
-                  <span>
-                    刷新间隔 <span className="field-en">秒</span>
-                  </span>
-                  <input
-                    type="number"
-                    min={30}
-                    max={600}
-                    value={form.refreshSeconds}
-                    onBlur={() => void flush('refreshSeconds')}
-                    onChange={(e) => edit('refreshSeconds', e.target.valueAsNumber)}
-                    required
+                  <SettingsRow
+                    title="启用固定路由偏好"
+                    description="默认关闭。已保存的偏好会保留，开启后才用于后续自动任务。"
+                    control={switchControl(
+                      'routePreferencesEnabled',
+                      form.routePreferencesEnabled === true,
+                      (on) => void toggle('routePreferencesEnabled', on, '固定路由偏好'),
+                      { 'aria-label': '启用固定路由偏好' },
+                    )}
                   />
-                </label>
-                <label className="field">
-                  <span>
-                    额度最长有效期 <span className="field-en">秒</span>
-                  </span>
-                  <input
-                    type="number"
-                    min={30}
-                    max={1800}
-                    value={form.maxQuotaAgeSeconds}
-                    onBlur={() => void flush('maxQuotaAgeSeconds')}
-                    onChange={(e) => edit('maxQuotaAgeSeconds', e.target.valueAsNumber)}
-                    required
+                  {form.routePreferencesEnabled === true && (
+                    <div className="settings-row-body">
+                      {hasUnavailablePreference && (
+                        <p className="unavailable-runtime" role="alert">
+                          部分已保存的平台偏好不可用，请重新连接或移除。
+                        </p>
+                      )}
+                      <RoutePolicyEditor
+                        value={routePolicy(form)}
+                        options={routeOptions(state.targets, state.runtimes)}
+                        onChange={(next) => change('routePolicy', next)}
+                      />
+                    </div>
+                  )}
+                </SettingsGroup>
+                <SettingsGroup
+                  id="settings-quota-policy"
+                  title="账号与额度策略"
+                  description="仅适用于订阅额度。API 另行累计调用消耗。"
+                >
+                  <SettingsRow
+                    title="账号使用顺序"
+                    control={
+                      <SegmentedControl
+                        ariaLabel="账号使用顺序"
+                        value={form.preferCli ? 'subscription' : 'auto'}
+                        busy={pendingSwitch === 'preferCli'}
+                        options={[
+                          { value: 'subscription', label: '订阅优先' },
+                          { value: 'auto', label: '按任务选择' },
+                        ]}
+                        onChange={(value) => change('preferCli', value === 'subscription')}
+                      />
+                    }
                   />
-                </label>
+                  <SettingsRow
+                    title="允许执行器互相调用"
+                    description="在任务里点名卡片名称（如“让 Codex B 检查”），执行器可把子任务交给它并取回结果；子任务默认只读，不能再往下调用。"
+                    control={switchControl(
+                      'agentBridge',
+                      form.agentBridge !== false,
+                      (on) => void toggle('agentBridge', on, '允许执行器互相调用'),
+                      { 'aria-label': '允许执行器互相调用' },
+                    )}
+                  />
+                  <SettingsRow
+                    title="额度用完时自动用重置卡"
+                    description="默认关闭。开启后，有任务等待且额度耗尽时用一张；卡片到期前 10 分钟内，只要额度用过就用掉它。优先用最早到期的卡，不改变路由排序。"
+                    control={switchControl(
+                      'autoUseResetCards',
+                      form.autoUseResetCards === true,
+                      (on) => void toggle('autoUseResetCards', on, '自动用重置卡'),
+                      { 'aria-label': '额度用完时自动用重置卡' },
+                    )}
+                  />
+                  <SettingsRow
+                    title="保留额度"
+                    description="各额度窗口分别计算：平时保留上述额度；距重置 24 小时内最多保留 2%，最后 6 小时可用完。重置时间或剩余额度不明确时，仍保留上述额度。"
+                    control={
+                      <NumberField
+                        ariaLabel="保留额度"
+                        value={form.reservePercent ?? 10}
+                        min={0}
+                        max={95}
+                        step={1}
+                        unit="%"
+                        busy={pendingSwitch === 'reservePercent'}
+                        onCommit={(next) => void toggle('reservePercent', next, '保留额度', '设置已保存。')}
+                        onInvalid={() => notify({ tone: 'error', message: '请输入范围内的整数。' })}
+                      />
+                    }
+                  />
+                  <SettingsRow
+                    title="订阅额度未报告时"
+                    control={
+                      <Select<Settings['unknownQuotaPolicy']>
+                        ariaLabel="订阅额度未报告时"
+                        value={form.unknownQuotaPolicy}
+                        busy={pendingSwitch === 'unknownQuotaPolicy'}
+                        options={[
+                          { value: 'manual-only', label: '已检查的订阅账号有限尝试，其他账号需单次允许' },
+                          { value: 'allow', label: '允许执行（无法保证剩余额度）' },
+                        ]}
+                        onChange={(value) => change('unknownQuotaPolicy', value)}
+                      />
+                    }
+                    footer={
+                      form.unknownQuotaPolicy === 'allow' && (
+                        <div className="inline-warning">
+                          <AlertCircle size={15} />
+                          <span>额度未知的执行器可能在运行时触及供应商限额。</span>
+                        </div>
+                      )
+                    }
+                  />
+                </SettingsGroup>
               </div>
-            </section>
-            <SettingsFolder api={api} notify={notify} kind="data" />
+            </details>
+            <details className="settings-advanced-group">
+              <summary className="settings-advanced-summary">记忆引擎</summary>
+              <div className="settings-advanced-body">
+                <HindsightSettingsPanel
+                  state={state}
+                  settings={form.hindsight}
+                  disabled={pendingSwitch === 'hindsight'}
+                  api={api}
+                  onChange={(value) => void toggle('hindsight', value, 'Hindsight 项目记忆', 'Hindsight 设置已保存。')}
+                />
+                <SettingsFolder api={api} notify={notify} kind="memory" />
+              </div>
+            </details>
+            <details className="settings-advanced-group">
+              <summary className="settings-advanced-summary">路由判断引擎</summary>
+              <div className="settings-advanced-body">
+                <LayaSettings api={api} reload={reload} notify={notify} section="advanced" />
+              </div>
+            </details>
+            <details className="settings-advanced-group">
+              <summary className="settings-advanced-summary">运行环境</summary>
+              <div className="settings-advanced-body">
+                <SettingsGroup
+                  id="settings-work-environment"
+                  title="工作环境"
+                  description="按电脑负载自动排队，同一对话依次执行，并避免同一目录中的写入冲突。"
+                >
+                  <SettingsRow
+                    title="默认工作文件夹"
+                    control={
+                      <button
+                        type="button"
+                        className="button secondary"
+                        disabled={pickingFolder || !desktopBridge()?.pickDirectory}
+                        onClick={async () => {
+                          setPickingFolder(true);
+                          try {
+                            const path = await desktopBridge()?.pickDirectory();
+                            if (path && mounted.current) {
+                              edit('defaultProjectPath', path);
+                              await flush('defaultProjectPath');
+                            }
+                          } catch (error) {
+                            notify({ tone: 'error', message: readableError(error) });
+                          } finally {
+                            if (mounted.current) setPickingFolder(false);
+                          }
+                        }}
+                      >
+                        <FolderOpen size={15} />
+                        选择文件夹
+                      </button>
+                    }
+                    footer={
+                      <div className="settings-row-body settings-work-folder">
+                        <input
+                          aria-label="默认工作文件夹"
+                          value={form.defaultProjectPath}
+                          onBlur={() => void flush('defaultProjectPath')}
+                          onChange={(e) => edit('defaultProjectPath', e.target.value)}
+                          spellCheck={false}
+                          placeholder="选择你的日常工作目录"
+                        />
+                      </div>
+                    }
+                  />
+                  <SettingsRow
+                    title={
+                      !(form.maxConcurrentRuns ?? 0) && !(form.maxRunsPerAccount ?? 0)
+                        ? '任务并发：自动'
+                        : '任务并发：自定义'
+                    }
+                  >
+                    <SettingsRow
+                      title="同时运行的任务"
+                      control={
+                        <Select
+                          ariaLabel="同时运行的任务"
+                          value={form.maxConcurrentRuns ?? 0}
+                          busy={pendingSwitch === 'maxConcurrentRuns'}
+                          options={concurrencyOptions}
+                          onChange={(value) => change('maxConcurrentRuns', value)}
+                        />
+                      }
+                    />
+                    <SettingsRow
+                      title="每个账号同时运行"
+                      control={
+                        <Select
+                          ariaLabel="每个账号同时运行"
+                          value={form.maxRunsPerAccount ?? 0}
+                          busy={pendingSwitch === 'maxRunsPerAccount'}
+                          options={concurrencyOptions}
+                          onChange={(value) => change('maxRunsPerAccount', value)}
+                        />
+                      }
+                    />
+                  </SettingsRow>
+                  <SettingsRow
+                    title="显示其他 Agent 派来的对话"
+                    description="侧栏不列出这些对话，任务页、搜索和链接仍可打开。"
+                    control={switchControl(
+                      'showAgentConversations',
+                      form.showAgentConversations === true,
+                      (on) => void toggle('showAgentConversations', on, '显示其他 Agent 派来的对话'),
+                      { 'aria-label': '显示其他 Agent 派来的对话' },
+                    )}
+                  />
+                  {form.localServerAutoStart === false && (
+                    <SettingsRow
+                      title="需要时自动启动本地模型服务"
+                      description="当前已关闭。本地模型服务未运行时，开启后会自动启动它。"
+                      control={switchControl(
+                        'localServerAutoStart',
+                        false,
+                        (on) => void toggle('localServerAutoStart', on, '需要时自动启动本地模型服务'),
+                        { 'aria-label': '需要时自动启动本地模型服务' },
+                      )}
+                    />
+                  )}
+                </SettingsGroup>
+                <SettingsFolder api={api} notify={notify} kind="data" />
+              </div>
+            </details>
+            <details className="settings-advanced-group">
+              <summary className="settings-advanced-summary">云端与系统</summary>
+              <div className="settings-advanced-body">
+                <GcloudSettings api={api} />
+                <SettingsGroup id="settings-system" title="系统行为">
+                  <SettingsRow
+                    title={<span id="keep-awake-label">任务运行时不让电脑休眠</span>}
+                    control={switchControl(
+                      'keepAwake',
+                      form.keepAwake !== false,
+                      (on) => void toggle('keepAwake', on, '任务运行时不让电脑休眠'),
+                      { 'aria-labelledby': 'keep-awake-label' },
+                    )}
+                  />
+                  <BlackoutSettingsRow notify={notify} />
+                </SettingsGroup>
+              </div>
+            </details>
           </>
         )}
       </fieldset>

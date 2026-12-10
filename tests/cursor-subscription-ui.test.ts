@@ -287,6 +287,8 @@ test('instant settings stay editable during writes and preserve committed values
   let writes = 0;
   const notices: Array<{ message: string }> = [];
   const props = {
+    // The keep-awake switch lives in Advanced → 云端与系统.
+    category: 'advanced',
     state,
     api: async () => {
       writes++;
@@ -302,7 +304,7 @@ test('instant settings stay editable during writes and preserve committed values
     notify: (notice: { message: string }) => notices.push(notice),
   };
   const toggle = (tree: unknown) =>
-    findNode(tree, (node) => node.type === 'input' && String(node.props.onChange).includes('keepAwake'))!;
+    findNode(tree, (node) => node.type === 'input' && node.props['aria-labelledby'] === 'keep-awake-label')!;
   let tree = harness.render('SettingsPage', props);
   const first = toggle(tree);
   first.props.onChange({ target: { checked: false } });

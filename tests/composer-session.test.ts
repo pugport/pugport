@@ -313,7 +313,7 @@ test('permission, channel and review follow the conversation and the permission 
   );
   const permission = () =>
     findNode(view.render(), (node) => node.type === 'button' && node.props['aria-label'] === '文件权限');
-  assert.equal(permission()!.props.children, '可写入');
+  assert.equal(permission(), undefined, 'writing is the quiet default');
   view.node((node) => node.props['aria-label'] === '添加和更多').props.onClick();
   view
     .node(
@@ -334,7 +334,7 @@ test('permission, channel and review follow the conversation and the permission 
     )
     .props.onClick();
   view.props.conversation = conversation('b');
-  assert.equal(permission()!.props.children, '可写入');
+  assert.equal(permission(), undefined, 'writing is the quiet default');
   view.type('B');
   view.submit();
   await nextTurn();
@@ -363,7 +363,7 @@ test('permission, channel and review follow the conversation and the permission 
   assert.equal(bodies[2].mode, 'auto');
   assert.equal(bodies[2].permissionMode, 'workspace-write');
   view.props.conversation = undefined;
-  assert.equal(permission()!.props.children, '可写入');
+  assert.equal(permission(), undefined, 'writing is the quiet default');
   session.dispose();
 });
 

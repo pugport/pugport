@@ -1,7 +1,7 @@
 import { mergeRunEventSnapshots } from './run-events.ts';
 import { safeToolEventText } from './tool-event-data.ts';
 import { deriveTrajectory, type TrajectoryRow } from './trajectory.ts';
-import type { RunEvent, RunRecord, Workflow } from './types.ts';
+import type { RunEvent, RunRecord, RunStorySummary, Workflow } from './types.ts';
 
 export type StoryStepKind = 'read' | 'search' | 'edit' | 'run' | 'ask' | 'delegate' | 'answer';
 export type StoryStepStatus = 'pending' | 'running' | 'completed' | 'failed';
@@ -966,9 +966,21 @@ export function deriveStoryTrajectory(input: DeriveStoryInput): StoryTrajectory 
     estimatedCostUsd,
     failedStepCount,
   };
+  // A broadcast summary has no events: its counts come from the bounded summary the server kept at completion.
+  const stored = !mergedEvents.length ? effectiveRun.storySummary : undefined;
+  const shownBase = stored
+    ? {
+        stepCount: stored.stepCount,
+        sourceCount: stored.sourceCount,
+        fileChangeCount: stored.fileChangeCount,
+        durationMs: stored.durationMs ?? durationMs,
+        estimatedCostUsd: stored.estimatedCostUsd,
+        failedStepCount: stored.failedStepCount,
+      }
+    : summaryBase;
   const summary: StorySummary = {
-    ...summaryBase,
-    compactText: formatStorySummaryStrip(summaryBase),
+    ...shownBase,
+    compactText: formatStorySummaryStrip(shownBase),
   };
 
   const incomplete = Boolean(
@@ -991,6 +1003,28 @@ export function deriveStoryTrajectory(input: DeriveStoryInput): StoryTrajectory 
     startedAt: effectiveRun.startedAt,
     endedAt: effectiveRun.endedAt,
     incomplete,
+  };
+}
+
+const terminalRunStatuses = new Set<RunRecord['status']>(['completed', 'failed', 'cancelled', 'interrupted']);
+
+/**
+ * The bounded counts a finished run's story shows, derived once from its full events so the event-free summary that
+ * state broadcasts carry can still show them. Undefined while the run is unfinished or has no events.
+ */
+export function runStorySummary(run: RunRecord): RunStorySummary | undefined {
+  if (!run.events.length || !terminalRunStatuses.has(run.status)) return undefined;
+  const story = deriveStoryTrajectory({ run });
+  return {
+    stepCount: story.summary.stepCount,
+    toolCallCount: story.steps.filter((step) => step.rawToolName).length,
+    sourceCount: story.summary.sourceCount,
+    fileChangeCount: story.summary.fileChangeCount,
+    failedStepCount: story.summary.failedStepCount,
+    ...(story.summary.durationMs !== undefined ? { durationMs: story.summary.durationMs } : {}),
+    ...(story.summary.estimatedCostUsd !== undefined ? { estimatedCostUsd: story.summary.estimatedCostUsd } : {}),
+    outcome: run.status,
+    ...(story.routeDecision.executorLabel ? { routeLabel: story.routeDecision.executorLabel.slice(0, 80) } : {}),
   };
 }
 

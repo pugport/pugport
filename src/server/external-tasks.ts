@@ -9,6 +9,7 @@ import { refuseUnknownCaller, type CallerKind } from './caller-identity.ts';
 import { mentionItems } from '../cli/mentions.ts';
 import { messageRouting } from '../cli/routing.ts';
 import { externalAgentCatalog, isExternalAgentId, isThirdPartyExchange } from '../shared/external-agents.ts';
+import { availableAgentPresetId } from '../shared/agent-presets.ts';
 import { calledFields, freeChainMentionId, namedIn } from '../shared/participants.ts';
 import type {
   Approval,
@@ -200,6 +201,8 @@ type DispatchInput = z.infer<typeof dispatchSchema> & {
   title?: string;
   readOnly?: boolean;
   conversationId?: string;
+  /** In-process only (a Slack Bot's role): applied like a chosen role, which may only narrow permissions. */
+  agentPresetId?: string;
   /**
    * In-process only (the maintainer's pinned judge): exactly this card and model. The run is never moved to another
    * executor, relayed or escalated; when routing cannot place it there, it fails instead.
@@ -236,6 +239,10 @@ export class ExternalTasks {
     const previous = input.conversationId ? this.ownConversation(input.conversationId, input.caller) : undefined;
     if (previous && this.untrusted(previous)) input = { ...input, untrusted: true, readOnly: true };
     const writable = input.owner === true && !input.readOnly && !input.untrusted;
+    const botPresetId = availableAgentPresetId(
+      input.agentPresetId,
+      this.workspace.controller.settings.agentPresets ?? [],
+    );
     return this.dispatch({
       ownerVisible: true,
       task: input.task,
@@ -244,6 +251,8 @@ export class ExternalTasks {
       readOnly: !writable,
       untrusted: input.untrusted,
       conversationId: input.conversationId,
+      // A Bot naming a role that no longer exists here answers with the built-in default role instead of failing.
+      ...(botPresetId ? { agentPresetId: botPresetId } : {}),
       ...(writable
         ? {
             [slackOwner]: true as const,
@@ -467,6 +476,7 @@ export class ExternalTasks {
       ...(input.source === 'device' ? { toolApprovalMode: 'auto' as const } : {}),
       permissionOrigin: { ...ceiling.origin, mode: write ? 'workspace-write' : 'read-only' },
       ...(untrusted ? { untrustedContent: true } : {}),
+      ...(input.agentPresetId ? { agentPresetId: input.agentPresetId } : {}),
       // Subscriptions first, API keys only when no subscription can take it; no runtime pinned unless named.
       executionPolicy: 'cli-first',
       autoEscalate: true,

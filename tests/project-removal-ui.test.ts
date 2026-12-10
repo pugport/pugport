@@ -84,6 +84,8 @@ test('sidebar exposes the project menu, missing-folder shortcut and restore API'
       settings: {},
     },
     api: async (path: string) => {
+      // The sidebar Bots list is read at startup; only project actions count here.
+      if (path === '/api/bots') return { bots: [], templates: [] };
       calls.push(path);
       if (rejectMove && path.endsWith('/move-to-chats')) throw Error('文件夹还在，不需要移到对话。');
       if (path.endsWith('/move-to-chats'))
@@ -133,15 +135,20 @@ test('sidebar exposes the project menu, missing-folder shortcut and restore API'
       undefined,
       'removed projects no longer appear in the sidebar',
     );
-    findNode(tree, (node) => node.props.className?.includes('nav-item') && text(node) === '设置')!.props.onClick();
-    tree = harness.render('default');
-    findNode(tree, (node) => node.type?.name === 'SettingsShell')!.props.onCategory('conversation');
+    // Removed projects open from the sidebar 对话 ⋯ menu.
+    findNode(tree, (node) => node.type?.name === 'ChatFolders')!.props.onHeadingMenu({
+      preventDefault() {},
+      clientX: 1,
+      clientY: 1,
+    });
     tree = harness.render('default');
     assert.equal(
       findNode(tree, (node) => node.type?.name === 'RemovedProjectsSheet'),
       undefined,
     );
-    findNode(tree, (node) => node.props['aria-label'] === '管理已移除的项目')!.props.onClick();
+    findNode(tree, (node) => node.type?.name === 'ContextMenu')!
+      .props.items.find((item: any) => item.label === '已移除的项目')
+      .onSelect();
     tree = harness.render('default');
     const removed = findNode(tree, (node) => node.type?.name === 'RemovedProjectsSheet')!;
     assert.equal(removed.props.projects[0].id, 'removed');

@@ -609,6 +609,14 @@ export class SessionRecallIndex {
     const blockedWorkflowKeys = new Set<string>();
     const blockedUserMessageKeys = new Set<string>();
     const localTurnConversationIds = new Set<string>();
+    // A fork's copies of local-only turns carry the mark on the message itself; their chat's title stays masked too.
+    for (const row of store.db
+      .prepare(
+        `SELECT DISTINCT owner AS conversationId FROM workspace_records
+         WHERE kind = 'message' AND json_extract(value, '$.localTurn') IS NOT NULL`,
+      )
+      .all() as Array<{ conversationId: string }>)
+      localTurnConversationIds.add(row.conversationId);
     for (const wf of wfRows) {
       if (wf.isLocalTurn) localTurnConversationIds.add(wf.conversationId);
       if (wf.isLocalTurn || wf.isUntrusted) {
@@ -654,6 +662,7 @@ export class SessionRecallIndex {
              AND json_extract(message.value, '$.webSearch') IS NOT NULL
            )
            AND COALESCE(json_extract(message.value, '$.systemNotice'), 0) = 0
+           AND json_extract(message.value, '$.localTurn') IS NULL
            AND COALESCE(json_extract(message.value, '$.untrustedContent'), 0) = 0
            AND COALESCE(json_extract(conversation.value, '$.incognito'), 0) = 0
            AND json_extract(conversation.value, '$.deletedAt') IS NULL
@@ -1092,7 +1101,7 @@ export async function callRecallTool(
               options.store.db
                 .prepare(
                   `SELECT 1 FROM workspace_records
-                   WHERE kind = 'workflow' AND owner = ? AND json_extract(value, '$.localTurn') IS NOT NULL
+                   WHERE kind IN ('workflow', 'message') AND owner = ? AND json_extract(value, '$.localTurn') IS NOT NULL
                    LIMIT 1`,
                 )
                 .get(conv.id),
@@ -1112,7 +1121,8 @@ export async function callRecallTool(
                 msg.externalRequest ||
                 msg.device ||
                 msg.importedFrom ||
-                msg.combinedFrom
+                msg.combinedFrom ||
+                msg.localTurn !== undefined
               ) {
                 continue;
               }

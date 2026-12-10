@@ -68,6 +68,16 @@ const slackUser = z
     isOwner: z.boolean().optional(),
   })
   .strict();
+/** A desktop Slack Bot binding handed to the node that runs Slack: which role answers which channel. */
+export const slackHandoverBotSchema = z
+  .object({
+    botId: z.string().min(1).max(100),
+    channel: z.string().max(100).optional(),
+    enabled: z.boolean(),
+    presetId: z.string().min(1).max(80).optional(),
+  })
+  .strict();
+export type SlackHandoverBot = z.infer<typeof slackHandoverBotSchema>;
 /** Choosing which PugPort runs the Slack gateway: the chosen node gets the desktop's Slack setup once. */
 export const slackHostRequestSchema = z.discriminatedUnion('host', [
   z
@@ -76,6 +86,8 @@ export const slackHostRequestSchema = z.discriminatedUnion('host', [
       appToken: z.string().max(1000),
       botToken: z.string().max(1000),
       users: z.array(slackUser).max(100),
+      /** Sent only when the desktop has Slack Bots, so a node without Bot support still accepts a plain handover. */
+      bots: z.array(slackHandoverBotSchema).max(50).optional(),
     })
     .strict(),
   z.object({ host: z.literal(false) }).strict(),

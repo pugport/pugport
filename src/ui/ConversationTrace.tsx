@@ -662,7 +662,9 @@ export function ConversationTrace({
                   </span>
                 )}
                 <span>{policyLabels[workflow.input.executionPolicy]}</span>
-                <span>{withNames('项目记忆版本 {0}', [String(workflow.memoryRevision)])}</span>
+                {workflow.memoryRevision !== undefined && (
+                  <span>{withNames('项目记忆版本 {0}', [String(workflow.memoryRevision)])}</span>
+                )}
               </div>
               {pipeline && (
                 <p className="conversation-trace-pipeline" aria-label="图片管线">

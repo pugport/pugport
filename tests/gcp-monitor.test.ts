@@ -1248,20 +1248,53 @@ test('Settings picks gcloud from what was found, by id, and other places only th
   const tree = h.render('GcloudSettings', props);
   const selects = [] as any[];
   findNode(tree, (node) => {
-    if (node.type === 'select') selects.push(node);
+    if (typeof node.type === 'function' && node.type.name === 'Select') selects.push(node);
     return false;
   });
-  assert.equal(selects.length, 2);
-  selects[0].props.onChange({ target: { value: 'a'.repeat(16) } });
+  assert.deepEqual(
+    selects.map((node) => node.props.ariaLabel),
+    ['gcloud 位置', '配置目录'],
+  );
+  assert.equal(
+    findNode(tree, (node) => node.type === 'select'),
+    undefined,
+  );
+  // Options are picked by id; the path is only the visible, untranslated label.
+  assert.equal(
+    JSON.stringify(selects[0].props.options),
+    JSON.stringify([
+      { value: 'auto', label: '自动查找' },
+      { value: 'a'.repeat(16), label: '/Users/fixture/google-cloud-sdk/bin/gcloud', translate: 'no' },
+    ]),
+  );
+  assert.equal(
+    JSON.stringify(selects[1].props.options),
+    JSON.stringify([
+      { value: 'default', label: 'gcloud 默认位置' },
+      { value: 'b'.repeat(16), label: '/Users/fixture/.config/gcloud', translate: 'no' },
+    ]),
+  );
+  assert.equal(selects[0].props.value, 'auto');
+  assert.equal(selects[1].props.value, 'default');
+  selects[0].props.onChange('a'.repeat(16));
   await nextTurn();
   assert.equal(
     JSON.stringify(calls.filter((call) => call.method === 'PUT')),
     JSON.stringify([{ method: 'PUT', body: { program: 'a'.repeat(16) } }]),
   );
-  const button = findNode(h.render('GcloudSettings', props), (node) => node.type === 'button')!;
+  const button = findNode(
+    h.render('GcloudSettings', props),
+    (node) => node.type === 'button' && node.props.children === '选择其他位置…',
+  )!;
   button.props.onClick();
   await nextTurn();
   assert.deepEqual(picks, ['program']);
+  findNode(
+    h.render('GcloudSettings', props),
+    (node) => node.type === 'button' && node.props.children === '选择文件夹…',
+  )!.props.onClick();
+  await nextTurn();
+  assert.deepEqual(picks, ['program', 'config']);
   // No input box: nothing in the page takes a typed path.
   assert.equal(
     findNode(h.render('GcloudSettings', props), (node) => node.type === 'input'),

@@ -126,7 +126,6 @@ import {
   type SettingsCategory,
 } from './settings-categories';
 import { DevicesCard } from './Devices';
-import { GcloudSettings } from './GcloudSettings';
 import { ChatFolders, FolderMoveDialog } from './ConversationFolders';
 import { ConnectAccounts, ExecutorsPage } from './Executors';
 import { hasUsableAccount } from '../shared/runtime-readiness';
@@ -162,6 +161,13 @@ import { isActiveWorkflow } from './queue-utils';
 import { ActivityDot } from './ActivityDot';
 import { useModReminders } from './mods/use-mod-reminders';
 import { defaultRequestMethod } from './backend-session';
+import { BotsSidebarSection } from './bots/BotsSidebarSection';
+import { BotCreateDialog } from './bots/BotCreateDialog';
+import { BotDetailView } from './bots/BotDetailView';
+import type { BotCreateInput, BotRunResponse, BotUpdateInput, BotView, BotsListResponse } from '../shared/bots';
+import { PugPackSidebarPill, pugPackPresence } from './pug-pack';
+import { CuratedMemorySettings } from './memory';
+import { listAgentPresets } from '../shared/agent-presets';
 import {
   confirmProjectRemoval,
   projectManagementItems,
@@ -170,7 +176,16 @@ import {
 } from './ProjectManagement';
 
 type Page =
-  'workspace' | 'queue' | 'runs' | 'routines' | 'resources' | 'spend' | 'integrations' | 'settings' | 'extensions';
+  | 'workspace'
+  | 'queue'
+  | 'runs'
+  | 'routines'
+  | 'resources'
+  | 'spend'
+  | 'integrations'
+  | 'settings'
+  | 'extensions'
+  | 'bots';
 const updatePageKey = 'pugport-ui-page';
 const pages: Record<Page, string> = {
   workspace: '工作区',
@@ -182,6 +197,7 @@ const pages: Record<Page, string> = {
   integrations: '连接',
   settings: '设置',
   extensions: '扩展',
+  bots: 'Bots',
 };
 /** Three places in the sidebar; related pages share one and switch with tabs at the top. */
 const navGroups = [
@@ -374,7 +390,6 @@ export default function Studio() {
   const [openedArchived, setOpenedArchived] = useState<Conversation>();
   const [archiveList, setArchiveList] = useState<'archived' | 'deleted'>();
   const [removedProjectsOpen, setRemovedProjectsOpen] = useState(false);
-  const [historyRevision, setHistoryRevision] = useState(0);
   const [historyCounts, setHistoryCounts] = useState<{ archived?: number; deleted?: number }>({});
   const [historyError, setHistoryError] = useState(false);
   useEffect(() => {
@@ -429,7 +444,8 @@ export default function Studio() {
   );
   const [paneSizes, setPaneSizes] = useState<number[]>([1]);
   const account = useAccount(api, !!state, state?.account);
-  const [menu, setMenu] = useState<{ x: number; y: number; items: MenuItem[] }>();
+  /** 'chat-heading' is built at render time, so counts that arrive after the menu opens still show. */
+  const [menu, setMenu] = useState<{ x: number; y: number; items: MenuItem[] | 'chat-heading' }>();
   const [removingMode, setRemovingMode] = useState(false);
   const modeRemovalRequest = useRef(false);
   const [palette, setPalette] = useState(false);
@@ -482,29 +498,24 @@ export default function Studio() {
   const [settingsCategory, setSettingsCategory] = useState<SettingsCategory>(() =>
     restoreSettingsCategory(stored('pugport-settings-category')),
   );
-  useEffect(() => {
-    if (account.view && !account.view.configured && settingsCategory === 'account') setSettingsCategory('general');
-  }, [account.view?.configured, settingsCategory]);
   const [extensionsTab, setExtensionsTab] = useState<ExtensionsTab>(readExtensionsTab);
   const [extensionsTarget, setExtensionsTarget] = useState<{ id: string; request: number }>();
   const [settingsTarget, setSettingsTarget] = useState<{ id: string; request: number }>();
   useEffect(() => saveSelection('pugport-settings-category', settingsCategory), [settingsCategory]);
-  useEffect(() => {
-    if (page !== 'settings' || settingsCategory !== 'conversation') return;
-    let cancelled = false;
-    setHistoryCounts({});
+  /** Archived and recently deleted counts for the sidebar 对话 ⋯ menu; read when the menu opens or a list changes. */
+  const historyRequest = useRef(0);
+  const loadHistoryCounts = useCallback(() => {
+    const request = ++historyRequest.current;
     setHistoryError(false);
     void api<{ archived: number; deleted: number }>('/api/conversation-history', undefined, 'GET')
       .then((counts) => {
-        if (!cancelled) setHistoryCounts({ archived: counts.archived, deleted: counts.deleted });
+        if (request === historyRequest.current)
+          setHistoryCounts({ archived: counts.archived, deleted: counts.deleted });
       })
       .catch(() => {
-        if (!cancelled) setHistoryError(true);
+        if (request === historyRequest.current) setHistoryError(true);
       });
-    return () => {
-      cancelled = true;
-    };
-  }, [api, page, settingsCategory, archiveList, historyRevision]);
+  }, [api]);
   const [connecting, setConnecting] = useState(false);
   const mainRef = useRef<HTMLElement>(null);
   useLayoutEffect(() => {
@@ -763,6 +774,21 @@ export default function Studio() {
     };
   }, [api, boundModesKey]);
   const project = allProjects.find((item) => item.id === (conversation?.projectId ?? projectId));
+  // The pack of the open chat, as one sidebar pill; its workers are never listed as chats of their own.
+  const [packOpenFor, setPackOpenFor] = useState<string>();
+  // Same gate as the workspace's Pug Pack dashboard, so the pill only shows when clicking it can open the pack.
+  const packChatId =
+    conversation && !conversation.incognito && canUseConversationCollaboration(project, conversation)
+      ? conversation.id
+      : '';
+  const packPresence = useMemo(
+    () =>
+      pugPackPresence(
+        packChatId ? (state?.workflows ?? []).filter((workflow) => workflow.conversationId === packChatId) : [],
+        now,
+      ),
+    [packChatId, state?.workflows, now],
+  );
   useEffect(() => {
     const remember = () => {
       if (state)
@@ -1194,14 +1220,40 @@ export default function Studio() {
       setSavingProject(false);
     }
   }
-  const showMenu = (event: React.MouseEvent, items: MenuItem[]) => {
+  const showMenu = (event: React.MouseEvent, items: MenuItem[] | 'chat-heading') => {
     if (event.defaultPrevented) return;
     event.preventDefault();
     const box = event.type === 'click' && event.detail === 0 ? event.currentTarget.getBoundingClientRect() : undefined;
     setMenu({ x: box?.left ?? event.clientX, y: box?.bottom ?? event.clientY, items });
   };
-  const chatHeadingMenu: MenuItem[] = [{ label: '全部标为已读', icon: <MailOpen size={14} />, onSelect: markAllRead }];
-  const showMenuKey = (event: React.KeyboardEvent, items: MenuItem[]) => {
+  const historyCount = (count?: number) => (historyError || count === undefined ? undefined : String(count));
+  const chatHeadingMenu = (): MenuItem[] => [
+    { label: '全部标为已读', icon: <MailOpen size={14} />, onSelect: markAllRead },
+    'separator',
+    {
+      label: '已归档',
+      icon: <Archive size={14} />,
+      count: historyCount(historyCounts.archived),
+      onSelect: () => setArchiveList('archived'),
+    },
+    {
+      label: '最近删除',
+      icon: <Trash2 size={14} />,
+      count: historyCount(historyCounts.deleted),
+      onSelect: () => setArchiveList('deleted'),
+    },
+    {
+      label: '已移除的项目',
+      icon: <FolderOpen size={14} />,
+      count: String(listedRemovedProjects(state?.removedProjects, state?.settings?.removedProjectsClearedAt).length),
+      onSelect: () => setRemovedProjectsOpen(true),
+    },
+  ];
+  const showChatHeadingMenu = (event: React.MouseEvent) => {
+    loadHistoryCounts();
+    showMenu(event, 'chat-heading');
+  };
+  const showMenuKey = (event: React.KeyboardEvent, items: MenuItem[] | 'chat-heading') => {
     if (event.altKey || event.ctrlKey || event.metaKey) return;
     if (event.key !== 'ContextMenu' && !(event.key === 'F10' && event.shiftKey)) return;
     // Chromium on macOS does not synthesize contextmenu for Shift+F10.
@@ -1449,7 +1501,7 @@ export default function Studio() {
   // The merge step can arrive while the owner is still in the browser: keep the notice until it is merged.
   const mergeNotice = useRef<{ session?: string; notice?: Notice }>({});
   const accountView = account.view;
-  const onAccountSettings = page === 'settings' && settingsCategory === 'account';
+  const onAccountSettings = page === 'settings' && settingsCategory === 'devices';
   useEffect(() => {
     if (soloId) return;
     const shown = mergeNotice.current;
@@ -1467,7 +1519,7 @@ export default function Studio() {
       message: accountView!.merge!.accountChange
         ? '这台电脑曾同步到另一个账号。请确认是否合并本地数据。'
         : '同步正在等待你确认合并这台电脑的数据。',
-      action: { label: '查看', run: () => openSettings('account', accountMergeTarget) },
+      action: { label: '查看', run: () => openSettings('devices', accountMergeTarget) },
     };
     shown.notice = notice;
     if (timer.current) clearTimeout(timer.current);
@@ -1486,6 +1538,72 @@ export default function Studio() {
     [openExtensions],
   );
   const openModeStore = useCallback(() => openExtensions('mods'), [openExtensions]);
+  // Bots: scheduled and external helpers listed in the sidebar, backed by /api/bots.
+  const [botList, setBotList] = useState<BotsListResponse>();
+  const [botsLoading, setBotsLoading] = useState(true);
+  const [selectedBotId, setSelectedBotId] = useState<string>();
+  const [botCreateOpen, setBotCreateOpen] = useState(false);
+  const [botBusyId, setBotBusyId] = useState<string | null>(null);
+  const botsRequest = useRef(0);
+  const loadBots = useCallback(async () => {
+    const request = ++botsRequest.current;
+    try {
+      const result = await api<BotsListResponse>('/api/bots', undefined, 'GET');
+      if (request === botsRequest.current && Array.isArray(result?.bots)) setBotList(result);
+    } catch {
+      // The section keeps the last list it read and its add button.
+    } finally {
+      if (request === botsRequest.current) setBotsLoading(false);
+    }
+  }, [api]);
+  const backendReady = Boolean(state);
+  // A Bot's status follows its runs: reread when tasks start or finish rather than polling.
+  const activeTaskCount = state?.workflows?.filter(isActiveWorkflow).length ?? 0;
+  useEffect(() => {
+    if (!backendReady || soloId) return;
+    void loadBots();
+  }, [backendReady, activeTaskCount, loadBots]);
+  const botViews: readonly BotView[] = botList?.bots ?? [];
+  const selectedBot = botViews.find((bot) => bot.id === selectedBotId);
+  const openBot = (id: string) => {
+    setSelectedBotId(id);
+    void openPage('bots');
+  };
+  async function botAction<T>(id: string, work: () => Promise<T>): Promise<T> {
+    setBotBusyId(id);
+    try {
+      const result = await work();
+      await loadBots();
+      return result;
+    } finally {
+      setBotBusyId((current) => (current === id ? null : current));
+    }
+  }
+  const botPath = (id: string) => `/api/bots/${encodeURIComponent(id)}`;
+  async function createBot(input: BotCreateInput) {
+    const bot = await api<BotView>('/api/bots', input, 'POST');
+    setBotCreateOpen(false);
+    await loadBots();
+    openBot(bot.id);
+  }
+  const patchBot = (id: string, patch: BotUpdateInput) =>
+    botAction(id, () => api<BotView>(botPath(id), patch, 'PATCH'));
+  async function runBot(id: string) {
+    const result = await botAction(id, () => api<BotRunResponse>(`${botPath(id)}/run`, {}, 'POST'));
+    const conversationId = result?.conversationId;
+    notify({
+      tone: 'success',
+      message: '已开始运行。',
+      ...(conversationId
+        ? { action: { label: '打开对话', run: () => void openConversationById(conversationId) } }
+        : {}),
+    });
+  }
+  async function deleteBot(id: string) {
+    await botAction(id, () => api(botPath(id), undefined, 'DELETE'));
+    setSelectedBotId((current) => (current === id ? undefined : current));
+    if (selectedBotId === id) void openPage('workspace');
+  }
   async function openMod(mode: { id: string; version: string; title: string }) {
     if (!(await leaveIncognito())) return;
     const gate = creationGate.current;
@@ -1894,7 +2012,6 @@ export default function Studio() {
     if (!state) return null;
     return (
       <SettingsShell
-        accountConfigured={account.view?.configured}
         category={settingsCategory}
         onCategory={(category) => openSettings(category)}
         target={settingsTarget}
@@ -2028,69 +2145,24 @@ export default function Studio() {
             </SettingsGroup>
           </>
         )}
-        {settingsCategory === 'account' ? (
-          <AccountSettings
-            view={account.view}
-            action={account.action}
-            busy={account.busy}
-            state={state}
-            api={api}
-            reload={reload}
-            notify={notify}
-            onOpenAccounts={() => setConnecting(true)}
-          />
-        ) : settingsCategory === 'devices' ? (
+        {settingsCategory === 'devices' ? (
           <>
+            <AccountSettings
+              view={account.view}
+              action={account.action}
+              busy={account.busy}
+              state={state}
+              api={api}
+              reload={reload}
+              notify={notify}
+              onOpenAccounts={() => setConnecting(true)}
+            />
             <DevicesCard api={api} notify={notify} />
-            <GcloudSettings api={api} />
           </>
         ) : (
           <SettingsPage category={settingsCategory} state={state} api={api} reload={reload} notify={notify} />
         )}
-        {settingsCategory === 'conversation' && (
-          <SettingsGroup id="settings-conversations" title="对话记录">
-            {(
-              [
-                ['archived', '已归档', historyCounts.archived],
-                ['deleted', '最近删除', historyCounts.deleted],
-              ] as const
-            ).map(([kind, label, count]) => (
-              <SettingsRow
-                key={kind}
-                title={label}
-                status={
-                  historyError ? '数量暂不可用' : count === undefined ? '…' : withNames('{0} 个对话', [String(count)])
-                }
-                control={
-                  <button
-                    type="button"
-                    className="button secondary tiny"
-                    aria-label={`管理${label}`}
-                    onClick={() => setArchiveList(kind)}
-                  >
-                    管理
-                  </button>
-                }
-              />
-            ))}
-            <SettingsRow
-              title="已移除的项目"
-              status={withNames('{0} 个项目', [
-                String(listedRemovedProjects(state?.removedProjects, state?.settings?.removedProjectsClearedAt).length),
-              ])}
-              control={
-                <button
-                  type="button"
-                  className="button secondary tiny"
-                  aria-label="管理已移除的项目"
-                  onClick={() => setRemovedProjectsOpen(true)}
-                >
-                  管理
-                </button>
-              }
-            />
-          </SettingsGroup>
-        )}
+        {settingsCategory === 'personal' && <CuratedMemorySettings api={api} notify={notify} />}
       </SettingsShell>
     );
   }
@@ -2136,7 +2208,7 @@ export default function Studio() {
                 view: account.view,
                 dismissed: account.dismissed,
                 onSkip: account.skip,
-                onOpen: () => openSettings('account'),
+                onOpen: () => openSettings('devices'),
               }}
             >
               <StartChecklistVisibilityContext.Provider value={checklistVisibility}>
@@ -2415,6 +2487,20 @@ export default function Studio() {
           </div>
         </div>
         <div className="mod-sidebar-slot" ref={setModSidebarTarget} />
+        {packChatId && packPresence.memberCount > 0 && (
+          <div className="sidebar-pack-slot">
+            <PugPackSidebarPill
+              activeCount={packPresence.activeCount}
+              memberCount={packPresence.memberCount}
+              isOpen={page === 'workspace' && packOpenFor === packChatId}
+              onOpen={() => {
+                const open = !(page === 'workspace' && packOpenFor === packChatId);
+                setPackOpenFor(open ? packChatId : undefined);
+                if (page !== 'workspace') void openPage('workspace');
+              }}
+            />
+          </div>
+        )}
         <div className="sidebar-conversations">
           <NeedsYou
             now={now}
@@ -2447,11 +2533,12 @@ export default function Studio() {
               className="sidebar-chat-section"
               onContextMenu={(event) => {
                 if ((event.target as HTMLElement).closest('.chat-folders > .project-heading'))
-                  showMenu(event, chatHeadingMenu);
+                  showChatHeadingMenu(event);
               }}
               onKeyDown={(event) => {
-                if ((event.target as HTMLElement).closest('.chat-folders > .project-heading'))
-                  showMenuKey(event, chatHeadingMenu);
+                if (!(event.target as HTMLElement).closest('.chat-folders > .project-heading')) return;
+                showMenuKey(event, 'chat-heading');
+                if (event.defaultPrevented) loadHistoryCounts();
               }}
             >
               <ChatFolders
@@ -2464,9 +2551,24 @@ export default function Studio() {
                 reload={reload}
                 notify={notify}
                 onVisibleOrder={setFolderOrder}
-                onHeadingMenu={(event) => showMenu(event, chatHeadingMenu)}
+                onHeadingMenu={showChatHeadingMenu}
               />
             </div>
+          )}
+          {state && !filtering && (
+            <BotsSidebarSection
+              bots={botViews}
+              loading={botsLoading}
+              selectedBotId={page === 'bots' ? selectedBotId : undefined}
+              busyBotId={botBusyId}
+              onSelect={openBot}
+              onCreate={() => setBotCreateOpen(true)}
+              onToggleEnabled={(id, enabled) =>
+                void patchBot(id, { enabled }).catch((failure) =>
+                  notify({ tone: 'error', message: readableError(failure) }),
+                )
+              }
+            />
           )}
           {(!filtering ||
             filteredConversations.some(
@@ -2599,7 +2701,7 @@ export default function Studio() {
         <div className="sidebar-status">
           <AccountSyncPill
             view={account.view}
-            onOpen={() => openSettings('account', accountMergeWaiting(account.view) ? accountMergeTarget : undefined)}
+            onOpen={() => openSettings('devices', accountMergeWaiting(account.view) ? accountMergeTarget : undefined)}
           />
           <AppUpdatePill update={state?.appUpdate} enabled={state?.settings.updateCheck !== false} />
           <span
@@ -2711,7 +2813,7 @@ export default function Studio() {
                 view: account.view,
                 dismissed: account.dismissed,
                 onSkip: account.skip,
-                onOpen: () => openSettings('account'),
+                onOpen: () => openSettings('devices'),
               }}
             >
               <StartChecklistVisibilityContext.Provider value={checklistVisibility}>
@@ -2786,6 +2888,8 @@ export default function Studio() {
                             onOpenModeStore={openModeStore}
                             onModDetails={(modId) => openExtensions('mods', modId)}
                             onConversationMenu={item ? (event) => showMenu(event, conversationMenu(item)) : undefined}
+                            packOpen={!!item && packOpenFor === item.id}
+                            onPackOpen={(open) => setPackOpenFor(open && item ? item.id : undefined)}
                             onInspect={(id) => inspectRun(id, item?.id)}
                             paneActions={
                               item && (
@@ -2809,6 +2913,34 @@ export default function Studio() {
                     </SplitView>
                   )}
                   {page === 'extensions' && renderExtensions()}
+                  {page === 'bots' &&
+                    (selectedBot ? (
+                      <BotDetailView
+                        bot={selectedBot}
+                        presets={listAgentPresets(state.settings.agentPresets)}
+                        projects={allProjects
+                          .filter((item) => !item.removedAt && item.scope !== 'chat')
+                          .map(({ id, name, path }) => ({ id, name, path }))}
+                        runtimes={state.targets.map(({ id, label }) => ({ id, label }))}
+                        busy={botBusyId === selectedBot.id}
+                        onPatch={async (patch) => void (await patchBot(selectedBot.id, patch))}
+                        onRunNow={() => runBot(selectedBot.id)}
+                        onStop={async () =>
+                          void (await botAction(selectedBot.id, () =>
+                            api(`${botPath(selectedBot.id)}/stop`, {}, 'POST'),
+                          ))
+                        }
+                        onDelete={() => deleteBot(selectedBot.id)}
+                        onOpenConversation={(id) => void openConversationById(id)}
+                        onOpenSlackSettings={() => openExtensions('connections')}
+                        onOpenExternalSettings={() => openExtensions('connections')}
+                      />
+                    ) : (
+                      <EmptyState
+                        title={botsLoading ? '正在读取 Bots' : '选择一个 Bot'}
+                        detail="从左侧 Bots 列表选择一个，或新建一个。"
+                      />
+                    ))}
                   {pageTabs[page] && (
                     <div
                       className="page-tabs"
@@ -2981,12 +3113,31 @@ export default function Studio() {
           )}
         </main>
       </div>
-      {menu && <ContextMenu {...menu} onClose={() => setMenu(undefined)} />}
+      {menu && (
+        <ContextMenu
+          x={menu.x}
+          y={menu.y}
+          items={menu.items === 'chat-heading' ? chatHeadingMenu() : menu.items}
+          onClose={() => setMenu(undefined)}
+        />
+      )}
       {palette && <CommandPalette entries={paletteEntries} onClose={() => setPalette(false)} />}
       {historySearchOpen && (
         <SearchDialog api={api} onSelect={openSearchResult} onClose={() => setHistorySearchOpen(false)} />
       )}
       {shortcutsOpen && <ShortcutHelp onClose={() => setShortcutsOpen(false)} />}
+      {state && botCreateOpen && (
+        <BotCreateDialog
+          open
+          templates={botList?.templates}
+          presets={listAgentPresets(state.settings.agentPresets)}
+          projects={allProjects
+            .filter((item) => !item.removedAt && item.scope !== 'chat')
+            .map(({ id, name, path }) => ({ id, name, path }))}
+          onCreate={createBot}
+          onClose={() => setBotCreateOpen(false)}
+        />
+      )}
       {archiveList && (
         <ConversationArchive
           key={archiveList}
@@ -2994,7 +3145,7 @@ export default function Studio() {
           api={api}
           notify={notify}
           projects={allProjects}
-          onChanged={() => setHistoryRevision((value) => value + 1)}
+          onChanged={loadHistoryCounts}
           onClose={() => setArchiveList(undefined)}
         />
       )}

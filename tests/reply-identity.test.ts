@@ -126,7 +126,7 @@ const state = {
 } as unknown as AppState;
 const actions = { api: async <T>() => ({}) as T, notify() {}, reload: async () => {}, onInspect() {} };
 
-test('reply identity defaults on, can be disabled in settings, and remains hidden for manual routing', () => {
+test('reply identity defaults on, honours a saved off choice, and remains hidden for manual routing', () => {
   const saved = { ...message, replyIdentity: captureReplyIdentity(workflow, [run]) };
   const render = (enabled?: boolean, row = saved) =>
     renderToStaticMarkup(
@@ -144,37 +144,43 @@ test('reply identity defaults on, can be disabled in settings, and remains hidde
     render(true, { ...saved, replyIdentity: { ...saved.replyIdentity, automatic: false } }),
     /actual-model/,
   );
-  const settings = renderToStaticMarkup(createElement(SettingsPage, { category: 'conversation', ...actions, state }));
-  assert.match(settings, /显示自动回复的执行器、模型和强度/);
-  assert.doesNotMatch(settings, /默认关闭/);
-  assert.doesNotMatch(settings, /开启后标注/);
 });
 
-test('reply identity settings switch writes immediately and can be turned off again', async () => {
+test('settings no longer offer the redundant reply identity switch, whatever was saved', async () => {
+  const categories = ['general', 'devices', 'personal', 'routing', 'permissions', 'advanced'] as const;
+  for (const showAutomaticReplyIdentity of [undefined, true, false]) {
+    const saved = { ...state, settings: { ...state.settings, showAutomaticReplyIdentity } } as AppState;
+    for (const category of categories)
+      assert.doesNotMatch(
+        renderToStaticMarkup(createElement(SettingsPage, { category, ...actions, state: saved })),
+        /显示自动回复的执行器、模型和强度|开启后标注/,
+        `${category} / ${showAutomaticReplyIdentity}`,
+      );
+  }
+  // Nothing in Settings writes the legacy key; the saved value stays readable by the conversation views.
   const writes: unknown[] = [];
+  const harness = uiHarness(await uiBundle('src/ui/App.tsx', true));
   const props = {
     ...actions,
-    state,
+    state: { ...state, settings: { ...state.settings, showAutomaticReplyIdentity: false } },
     api: async (path: string, body: unknown, method: string) => {
       writes.push(structuredClone({ path, body, method }));
       return {};
     },
   };
-  const harness = uiHarness(await uiBundle('src/ui/App.tsx', true));
-  let tree = harness.render('SettingsPage', { ...props, category: 'conversation' });
-  const checkbox = () => findNode(tree, (node) => node.props['aria-label'] === '显示自动回复的执行器、模型和强度')!;
-  assert.equal(checkbox().props.checked, true);
-  checkbox().props.onChange({ target: { checked: false } });
-  await new Promise<void>((resolve) => setImmediate(resolve));
-  tree = harness.render('SettingsPage', { ...props, category: 'conversation' });
-  assert.equal(checkbox().props.checked, false);
-  assert.deepEqual(writes[0], { path: '/api/settings', body: { showAutomaticReplyIdentity: false }, method: 'PATCH' });
-  checkbox().props.onChange({ target: { checked: true } });
-  await new Promise<void>((resolve) => setImmediate(resolve));
-  tree = harness.render('SettingsPage', { ...props, category: 'conversation' });
-  assert.equal(checkbox().props.checked, true);
-  assert.deepEqual(writes[1], { path: '/api/settings', body: { showAutomaticReplyIdentity: true }, method: 'PATCH' });
+  for (const category of categories)
+    assert.equal(
+      findNode(
+        harness.render('SettingsPage', { ...props, category }),
+        (node) =>
+          node.props['aria-label'] === '显示自动回复的执行器、模型和强度' ||
+          node.props.ariaLabel === '显示自动回复的执行器、模型和强度',
+      ),
+      undefined,
+      category,
+    );
   harness.unmount();
+  assert.deepEqual(writes, []);
 });
 
 test('runs without an account label show the card name, never the internal executor id', () => {

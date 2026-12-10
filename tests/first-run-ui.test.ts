@@ -267,9 +267,17 @@ test('settings mount only the selected category and preserve untouched saved val
   const routing = renderToStaticMarkup(createElement(SettingsPage, { ...props, category: 'routing' }));
   const advanced = renderToStaticMarkup(createElement(SettingsPage, { ...props, category: 'advanced' }));
   assert.doesNotMatch(normal, /默认调度方式|账号使用顺序|同时运行的任务/);
-  assert.match(routing, /value="confirm" selected/);
-  assert.match(routing, /value="auto" selected="">按任务选择所有账号/);
+  assert.match(routing, /role="radio"[^>]*aria-checked="true"[^>]*>先给建议<\/button>/);
+  assert.doesNotMatch(routing, /账号使用顺序|同时运行的任务/);
+  // Account order moved to Advanced → 路由与额度策略; preferCli: false shows 按任务选择.
+  assert.match(advanced, /role="radiogroup" aria-label="账号使用顺序"/);
+  assert.match(advanced, /role="radio"[^>]*aria-checked="true"[^>]*>按任务选择<\/button>/);
+  assert.match(advanced, /role="radio"[^>]*aria-checked="false"[^>]*>订阅优先<\/button>/);
   assert.match(advanced, /同时运行的任务/);
+  assert.match(advanced, /role="combobox"[^>]*aria-label="同时运行的任务"[^>]*data-value="6"/);
+  assert.match(advanced, /role="combobox"[^>]*aria-label="每个账号同时运行"[^>]*data-value="2"/);
+  assert.match(advanced, /role="combobox"[^>]*aria-label="订阅额度未报告时"[^>]*data-value="allow"/);
+  assert.match(advanced, /任务并发：自定义/);
   for (const html of [normal, routing, advanced])
     assert.doesNotMatch(html, /优先使用本机运行环境|保存设置|本地工具|全盘搜索/);
   const writes: any[] = [];
@@ -281,9 +289,10 @@ test('settings mount only the selected category and preserve untouched saved val
       return {};
     },
   };
-  findNode(h.render('SettingsPage', callbacks), (node) => node.props['aria-label'] === '任务完成通知')!.props.onChange({
-    target: { value: 'never' },
-  });
+  findNode(
+    h.render('SettingsPage', callbacks),
+    (node) => node.type?.name === 'SegmentedControl' && node.props.ariaLabel === '任务完成通知',
+  )!.props.onChange('never');
   await nextTurn();
   assert.deepEqual(JSON.parse(JSON.stringify(writes)), [{ notifyOnFinish: 'never' }]);
   h.unmount();

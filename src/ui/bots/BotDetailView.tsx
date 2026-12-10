@@ -5,6 +5,8 @@ import {
   botLimits,
   botStatusLabels,
   findBotTemplate,
+  resolveBotAvatar,
+  type BotAvatarId,
   type BotRecentRun,
   type BotUpdateInput,
   type BotView,
@@ -21,7 +23,8 @@ import {
   type BotPresetOption,
   type ProjectChoice,
 } from './BotCreateDialog';
-import { BotAvatarIcon, BotStatusDot, BotSwitch, shownBotName } from './BotsSidebarSection';
+import { BotAvatarPicker, BotPugAvatar } from './BotAvatar';
+import { BotStatusDot, BotSwitch, shownBotName } from './BotsSidebarSection';
 
 export type BotDetailViewProps = {
   bot: BotView;
@@ -137,6 +140,12 @@ export function BotDetailView({
   const [channel, setChannel] = useState(bot.slackChannel ?? '');
   const [project, setProject] = useState<ProjectChoice>(() => projectChoiceOf(bot, projects));
   const [permissionDraft, setPermissionDraft] = useState<'read-only' | 'workspace-write'>(bot.permissionMode);
+  const [avatarOpen, setAvatarOpen] = useState(false);
+  const storedAvatar = resolveBotAvatar(bot);
+  const [avatarDraft, setAvatarDraft] = useState<BotAvatarId>(storedAvatar);
+  const avatarTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  /** An arrow-key pick not yet saved; saved when the keys settle, or right away when this Bot is left. */
+  const pendingAvatarRef = useRef<BotAvatarId | undefined>(undefined);
 
   // Server updates (or switching to another Bot) replace drafts only when serialized values actually change,
   // so routine background polls do not wipe unsaved user edits.
@@ -146,6 +155,18 @@ export function BotDetailView({
     setName(bot.name);
   }, [bot.id, bot.name]);
   useEffect(() => setPermissionDraft(bot.permissionMode), [bot.id, bot.permissionMode]);
+  useEffect(() => {
+    setAvatarOpen(false);
+    // onPatch is bound to this Bot here; switching Bots or leaving the page still saves its last arrow-key pick.
+    const save = onPatch;
+    return () => {
+      clearTimeout(avatarTimerRef.current);
+      const pending = pendingAvatarRef.current;
+      pendingAvatarRef.current = undefined;
+      if (pending) void Promise.resolve(save({ avatar: pending })).catch(() => undefined);
+    };
+  }, [bot.id]);
+  useEffect(() => setAvatarDraft(storedAvatar), [bot.id, storedAvatar]);
   useEffect(() => {
     setSchedule(bot.schedule ?? defaultSchedule);
     setPrompt(bot.prompt ?? '');
@@ -326,9 +347,18 @@ export function BotDetailView({
   return (
     <article className="bot-detail" aria-busy={locked || undefined}>
       <header className="bot-detail-header">
-        <span className="bot-tile bot-tile-lg">
-          <BotAvatarIcon avatar={bot.avatar ?? template?.avatar} size={20} />
-        </span>
+        <button
+          type="button"
+          className="bot-avatar-button"
+          aria-label="更换头像"
+          title="更换头像"
+          aria-expanded={avatarOpen}
+          aria-controls="bot-avatar-panel"
+          disabled={locked}
+          onClick={() => setAvatarOpen((open) => !open)}
+        >
+          <BotPugAvatar avatar={bot.avatar} templateId={bot.templateId} scale={3} />
+        </button>
         <div className="bot-detail-heading">
           <input
             className="bot-name-input"
@@ -390,6 +420,33 @@ export function BotDetailView({
                 ))}
         </div>
       </header>
+
+      {avatarOpen && (
+        <div id="bot-avatar-panel" className="bot-avatar-panel">
+          <BotAvatarPicker
+            value={avatarDraft}
+            disabled={locked}
+            onChange={(next, source) => {
+              setAvatarDraft(next);
+              clearTimeout(avatarTimerRef.current);
+              pendingAvatarRef.current = undefined;
+              if (next === storedAvatar) return;
+              // A click is final and saves at once; arrow keys pass through several Pugs, so only the one
+              // they settle on is saved (or saved right away if the user leaves first).
+              if (source === 'pointer') {
+                void patch({ avatar: next });
+                return;
+              }
+              pendingAvatarRef.current = next;
+              avatarTimerRef.current = setTimeout(() => {
+                const pending = pendingAvatarRef.current;
+                pendingAvatarRef.current = undefined;
+                if (pending) void patch({ avatar: pending });
+              }, 350);
+            }}
+          />
+        </div>
+      )}
 
       {shownError && (
         <div className="bot-alert" role="alert">
