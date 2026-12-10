@@ -4,7 +4,7 @@ import { trustedCommandTurn } from '../../shared/permission-reason.ts';
 /**
  * A write task a paired PugPort sent to this computer, which the owner runs as their own.
  */
-export const deviceFullAccess = (ctx: ExecuteContext): boolean =>
+export const deviceFullAccess = (ctx: Pick<ExecuteContext, 'input' | 'trustedProject'>): boolean =>
   trustedCommandTurn(ctx.input, ctx.trustedProject === true) && ctx.input.permissionOrigin?.source === 'device';
 
 /**

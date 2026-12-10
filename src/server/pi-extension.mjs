@@ -6,7 +6,9 @@ import {
   canonicalDestination,
   containsCanonicalPath,
   expandToolPath,
+  isExactAllowedFile,
   isProtectedPath,
+  isSafeSearchPattern,
 } from './platform/path-scope.mjs';
 
 export const permissionCommand = 'studio-permissions-v1';
@@ -299,8 +301,19 @@ export default function studioPermissions(pi) {
   // Set by PugPort for a local model card only: its read-only file tools read the project and these folders (PugPort's
   // attachments), nothing else. Other cards' read-only file tools are unchanged.
   const readRoots = readRootsFrom(process.env.COMBORUNNER_PI_READ_ROOTS);
+  const attachmentFiles = readRootsFrom(process.env.COMBORUNNER_PI_ATTACHMENT_FILES) ?? [];
   const attachmentRoots = readRootsFrom(process.env.COMBORUNNER_PI_ATTACHMENT_ROOTS) ?? [];
-  const protectedExtraRoots = readRootsFrom(process.env.COMBORUNNER_PI_PROTECTED_ROOTS) ?? [];
+  // Host-computed protected read/write lists cover the owner's real HOME/APPDATA/CLI env even when API cards
+  // isolate HOME/USERPROFILE to target.agentDir; child's own protectedPaths() are merged by isProtectedPath().
+  const legacyProtected = readRootsFrom(process.env.COMBORUNNER_PI_PROTECTED_ROOTS) ?? [];
+  const protectedReadRoots = [
+    ...(readRootsFrom(process.env.COMBORUNNER_PI_PROTECTED_READ_ROOTS) ?? []),
+    ...legacyProtected,
+  ];
+  const protectedWriteRoots = [
+    ...(readRootsFrom(process.env.COMBORUNNER_PI_PROTECTED_WRITE_ROOTS) ?? []),
+    ...protectedReadRoots,
+  ];
   const prohibitCommands = process.env.COMBORUNNER_PI_PROHIBIT_COMMANDS === '1';
   const webDriven = process.env.COMBORUNNER_PI_WEB_DRIVEN === '1';
   // A trusted project's writable turn runs commands like Codex and Claude do there (decided by PugPort, never a tool).
@@ -310,44 +323,61 @@ export default function studioPermissions(pi) {
   if (process.env.COMBORUNNER_PI_API_BUDGET)
     registerPiBudgetGuard(pi, JSON.parse(process.env.COMBORUNNER_PI_API_BUDGET));
   let hostTools = new Set();
+  const isAuthorizedAttachment = async (destination, recursive) => {
+    if (!recursive && attachmentFiles.length && (await isExactAllowedFile(destination, attachmentFiles))) return true;
+    if (attachmentRoots.length && (await withinReadRoots(destination, attachmentRoots))) return true;
+    return false;
+  };
   const checkReadTool = async (event, ctx) => {
-    const hasPath = typeof event.input?.path === 'string' && event.input.path.trim().length > 0;
-    if (!readRoots && readOnly && !hasPath) return undefined;
     const request = await describePiToolCall(event, ctx.cwd);
     if (ctx.signal?.aborted) return blocked('PugPort cancelled this tool call.');
+    const recursive = ['grep', 'find', 'ls'].includes(event.toolName);
+    const input = event.input && typeof event.input === 'object' ? event.input : {};
+    // Validate filesystem glob parameters (find.pattern, grep.glob) — never content regex grep.pattern.
+    const unsafeGlob =
+      (event.toolName === 'find' && !isSafeSearchPattern(input.pattern)) ||
+      (event.toolName === 'grep' && !isSafeSearchPattern(input.glob));
     if (readRoots) {
-      if (request.outside && !(await withinReadRoots(request.destination, readRoots))) {
+      if (
+        unsafeGlob ||
+        (request.outside &&
+          !(await withinReadRoots(request.destination, readRoots)) &&
+          !(await isAuthorizedAttachment(request.destination, recursive)))
+      ) {
         if (approvalMode === 'auto') ctx.ui?.notify?.(`pugport-outside-denied:${event.toolCallId ?? ''}`, 'info');
         return blocked(
           'PugPort 只让本机模型读这次的项目文件夹和 PugPort 的附件文件夹；这个路径在它们之外，本次没有读。',
         );
       }
-      if (await isProtectedPath(request.destination, 'read', protectedExtraRoots)) {
+      if (await isProtectedPath(request.destination, 'read', protectedReadRoots, process.env, recursive)) {
         ctx.ui?.notify?.(`pugport-secret-denied:${event.toolCallId ?? ''}`, 'info');
         return blocked('PugPort 保护系统凭据与账号目录，本次读取未执行。');
       }
       return undefined;
     }
-    if (await isProtectedPath(request.destination, 'read', protectedExtraRoots)) {
+    if (await isProtectedPath(request.destination, 'read', protectedReadRoots, process.env, recursive)) {
       ctx.ui?.notify?.(`pugport-secret-denied:${event.toolCallId ?? ''}`, 'info');
       return blocked('PugPort 保护系统凭据与账号目录，本次读取未执行。');
     }
-    if (readOnly) return undefined;
-    if (approvalMode === 'auto') {
-      // On web-driven turns, keep untrusted automatic reads inside the project or attachments to prevent exfiltration.
+    if (readOnly || approvalMode === 'auto') {
+      // On web-driven turns (both read-only and untrusted auto), restrict outside reads to authorized attachments.
       if (
         webDriven &&
         !trustedCommands &&
-        request.outside &&
-        !(await withinReadRoots(request.destination, attachmentRoots))
+        (unsafeGlob || (request.outside && !(await isAuthorizedAttachment(request.destination, recursive))))
       ) {
         ctx.ui?.notify?.(`pugport-outside-denied:${event.toolCallId ?? ''}`, 'info');
         return blocked('本轮上下文含网页结果，PugPort 自动模式只允许读取工作区和附件目录内的文件。');
       }
+      if (unsafeGlob) {
+        ctx.ui?.notify?.(`pugport-outside-denied:${event.toolCallId ?? ''}`, 'info');
+        return blocked('PugPort 自动模式拒绝了超出范围的检索模式。');
+      }
       return undefined;
     }
-    // Ask mode: reads inside the workspace or PugPort attachments run without popping up a confirmation card.
-    if (!request.outside || (await withinReadRoots(request.destination, attachmentRoots))) return undefined;
+    // Ask mode: reads inside the workspace or this turn's authorized attachments run without prompting.
+    if (!unsafeGlob && (!request.outside || (await isAuthorizedAttachment(request.destination, recursive))))
+      return undefined;
     const allowed = await ctx.ui.confirm(request.title, request.message, { signal: ctx.signal, timeout: 600_000 });
     if (!allowed || ctx.signal?.aborted) return blocked('PugPort denied or cancelled this tool call.');
     return undefined;
@@ -392,14 +422,15 @@ export default function studioPermissions(pi) {
       }
       const request = await describePiToolCall(event, ctx.cwd);
       if (ctx.signal?.aborted) return blocked('PugPort cancelled this tool call.');
+      // Hard-block protected credential/config writes across BOTH auto and ask modes.
+      if (request.kind === 'file' && (await isProtectedPath(request.destination, 'write', protectedWriteRoots))) {
+        ctx.ui?.notify?.(`pugport-secret-denied:${event.toolCallId ?? ''}`, 'info');
+        return blocked('PugPort 保护系统凭据与配置目录，本次写入未执行。');
+      }
       if (approvalMode === 'auto') {
         if (request.kind !== 'file') {
           ctx.ui?.notify?.(`pugport-outside-denied:${event.toolCallId ?? ''}`, 'info');
           return blocked('PugPort 自动模式不允许执行此工具操作；本次未执行。');
-        }
-        if (await isProtectedPath(request.destination, 'write', protectedExtraRoots)) {
-          ctx.ui?.notify?.(`pugport-secret-denied:${event.toolCallId ?? ''}`, 'info');
-          return blocked('PugPort 保护系统凭据与配置目录，本次写入未执行。');
         }
         if (request.outside && !trustedCommands) {
           ctx.ui?.notify?.(`pugport-outside-denied:${event.toolCallId ?? ''}`, 'info');

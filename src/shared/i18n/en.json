@@ -10954,5 +10954,8 @@
   "，已停止执行；请检查 CLI 的权限模式支持情况。": ", so execution stopped. Check the CLI's permission mode support.",
   "Pi 在可信项目里自动执行文件工具和命令；命令看不到 API 密钥和 PugPort 内部变量但无操作系统沙箱，文件工具仍拒绝受保护的凭据和配置目录，本轮不提供 PugPort 网页搜索。": "Pi runs file tools and commands automatically in this trusted project. Commands cannot see API keys or PugPort internal variables but have no OS sandbox; file tools still refuse protected credential and config directories, and PugPort web search is not offered this turn.",
   "信任此项目：可写自动任务可不经询问运行命令和修改文件（命令行无沙箱）；内置文件工具仍拦截受保护凭据路径，网页结果与只读任务仍受限制。": "Trust this project: writable automatic tasks can run commands and edit files without asking (commands run unsandboxed); built-in file tools still block protected credential paths, and web results and read-only tasks stay restricted.",
-  "在你自己的项目里，可写自动任务可直接运行命令与改文件（命令行无沙箱）；网页结果、别人的文字和只读任务仍受限制": "In your own project, writable automatic tasks can run commands and edit files directly (commands run unsandboxed); web results, others' text, and read-only tasks stay restricted"
+  "在你自己的项目里，可写自动任务可直接运行命令与改文件（命令行无沙箱）；网页结果、别人的文字和只读任务仍受限制": "In your own project, writable automatic tasks can run commands and edit files directly (commands run unsandboxed); web results, others' text, and read-only tasks stay restricted",
+  "Cursor 拒绝访问受保护的凭据或配置路径。": "Cursor refused access to a protected credential or config path.",
+  "Grok 当前无界面协议不支持逐次确认；请信任此项目或切换执行器后重试。": "Grok's current headless protocol doesn't support per-operation confirmation. Trust this project or switch executors and try again.",
+  "此对话含网页内容，信任项目的完全访问本轮不生效；可切换执行器或新建对话。": "This conversation includes web content, so trusted-project full access does not apply this turn; switch executors or start a new chat."
 }

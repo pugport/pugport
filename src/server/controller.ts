@@ -4832,7 +4832,9 @@ export class Controller extends EventEmitter {
           input,
         ) &&
       run.connectorRevision === input.connectorRevision &&
-      run.toolApprovalMode === (input.toolApprovalMode ?? this.settings.toolApprovalMode ?? 'auto')
+      run.toolApprovalMode === (input.toolApprovalMode ?? this.settings.toolApprovalMode ?? 'auto') &&
+      // A native session previously tainted by web results must not be resumed into a clean bypass turn.
+      !(run.webDriven && !input.webDriven)
     );
   }
   /**
@@ -6000,6 +6002,7 @@ export class Controller extends EventEmitter {
       permissionMode: effective.permissionMode ?? 'workspace-write',
       permissionOrigin: effective.permissionOrigin,
       ...(input.untrustedContent ? { toolless: true } : {}),
+      ...(effective.webDriven || parent?.webDriven ? { webDriven: true } : {}),
       ...(effective.hybrid
         ? {
             hybrid: {
@@ -6479,10 +6482,11 @@ export class Controller extends EventEmitter {
       const trustedProject = this.projectTrusted(input);
       // Codex full access, Claude/Grok/Pi trusted auto turns, or a device's bypass: turns PugPort leaves open.
       const unnarrowedTarget =
-        target.provider === 'codex' ||
-        ((target.provider === 'pi' || target.provider === 'claude' || target.provider === 'grok') &&
-          run.toolApprovalMode === 'auto') ||
-        input.permissionOrigin?.source === 'device';
+        input.hybrid?.role !== 'cloud' &&
+        (target.provider === 'codex' ||
+          ((target.provider === 'pi' || target.provider === 'claude' || target.provider === 'grok') &&
+            run.toolApprovalMode === 'auto') ||
+          input.permissionOrigin?.source === 'device');
       const agentBridge = this.issueBridgeToken(
         run,
         input,
@@ -6522,6 +6526,7 @@ export class Controller extends EventEmitter {
       const { network: _network, gitWritePaths: _gitWritePaths, ...plain } = hinted;
       const fullAccess = target.provider === 'codex' && codexFullAccess({ input: plain, trustedProject });
       const cliBypass =
+        plain.hybrid?.role !== 'cloud' &&
         (target.provider === 'claude' || target.provider === 'grok') &&
         run.toolApprovalMode === 'auto' &&
         !(target.provider === 'claude' && run.nativeToolMode === 'none') &&
@@ -7509,7 +7514,8 @@ export class Controller extends EventEmitter {
         this.approvals.delete(id);
         recordApproval(status);
         const stillWaiting = [...this.approvals.values()].some((item) => item.value.runId === run.id);
-        if (!signal.aborted && !stillWaiting && run.status === 'waiting-approval') run.status = 'running';
+        const runAborted = (this.active.get(run.id)?.abort.signal ?? signal).aborted;
+        if (!runAborted && !stillWaiting && run.status === 'waiting-approval') run.status = 'running';
         if (!this.closed) this.store.saveRun(run);
         this.broadcast();
         if (status === 'expired') options?.onExpired?.();

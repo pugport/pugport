@@ -12,18 +12,28 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { Controller } from '../src/server/controller.ts';
 import { Workspace } from '../src/server/workspace.ts';
-import { createClaudeAdapter, claudeExecutionArgs } from '../src/server/adapters/claude.ts';
+import { summarizeRun } from '../src/server/store.ts';
+import { route } from '../src/server/routing.ts';
+import { apiEnvironment } from '../src/server/api-providers.ts';
+import { apiPreset } from '../src/shared/api-providers.ts';
+import { trustedCommandTurn } from '../src/shared/permission-reason.ts';
+import { createClaudeAdapter, claudeExecutionArgs, claudeSecretRule } from '../src/server/adapters/claude.ts';
 import { createCursorAdapter, cursorAccountFingerprint } from '../src/server/adapters/cursor.ts';
-import { grokAcpSessionMeta } from '../src/server/adapters/grok-acp.ts';
+import { grokExecutionArgs } from '../src/server/adapters/grok.ts';
+import { grokAcpSessionMeta, grokUnifiedAcpAllowed } from '../src/server/adapters/grok-acp.ts';
 import { createPiAdapter } from '../src/server/adapters/pi.ts';
 import { attachmentDirectory } from '../src/server/attachments.ts';
 import {
+  canonicalDestination,
+  expandToolPath,
   isPathWithinAllowedRoots,
   isProtectedPath,
   isSafeSearchPattern,
   protectedPaths,
 } from '../src/server/platform/path-scope.mjs';
 import { desktopPermissionChange } from '../src/server/permission-change.ts';
+import { createTranslator } from '../src/shared/i18n/index.ts';
+import englishCatalog from '../src/shared/i18n/en.json' with { type: 'json' };
 import { WorkflowTrace } from '../src/ui/Workspace.tsx';
 import { electronModule } from './helpers/electron-harness.ts';
 import { findNode, nextTurn, text, uiBundle, uiHarness } from './helpers/ui-harness.ts';
@@ -176,11 +186,10 @@ test('electron permission IPC lets concurrent approvals resolve independently of
   const window = { isDestroyed: () => false, webContents: { mainFrame: frame } };
   const event = { sender: window.webContents, senderFrame: frame };
   let releaseDialog!: (value: { response: number }) => void;
-  const dialogOpened = new Promise<void>((resolve) => {
-    void resolve;
-  });
   let openModal!: () => void;
   const modalStarted = new Promise<void>((resolve) => (openModal = resolve));
+  let holdIdC: (() => void) | undefined;
+  let failOnceC = false;
   const handler = createPermissionChange(
     () => window,
     new URL(frame.url).origin,
@@ -190,13 +199,21 @@ test('electron permission IPC lets concurrent approvals resolve independently of
         releaseDialog = resolve;
       });
     },
-    async (value: unknown, apply: boolean, expected?: string) =>
-      desktopPermissionChange(workspace, value, apply, expected),
+    async (value: unknown, apply: boolean, expected?: string) => {
+      const change = value as { kind?: string; id?: string };
+      if (change.kind === 'approval' && change.id === 'c' && !apply) {
+        if (holdIdC) await new Promise<void>((resolve) => (holdIdC = resolve));
+        if (failOnceC) {
+          failOnceC = false;
+          throw new Error('transient-failure');
+        }
+      }
+      return desktopPermissionChange(workspace, value, apply, expected);
+    },
   );
   // Start a blocking modal permission dialog (project trust), then resolve two approvals concurrently.
   const modal = handler(event, { kind: 'project', id: 'proj', trusted: true });
   await modalStarted;
-  void dialogOpened;
   const [okA, okB] = await Promise.all([
     handler(event, { kind: 'approval', id: 'a', allow: true }),
     handler(event, { kind: 'approval', id: 'b', allow: true }),
@@ -204,6 +221,42 @@ test('electron permission IPC lets concurrent approvals resolve independently of
   assert.equal(okA, true);
   assert.equal(okB, true);
   assert.deepEqual(answered.sort(), ['a', 'b']);
+
+  // Overlapping clicks on the SAME approval ID deduplicate cleanly; failure releases the lock for retry.
+  approvals.set('c', {});
+  let releaseC!: () => void;
+  holdIdC = () => {};
+  const slowHandler = createPermissionChange(
+    () => window,
+    new URL(frame.url).origin,
+    async () => ({ response: 0 }),
+    async (value: unknown, apply: boolean, expected?: string) => {
+      const change = value as { kind?: string; id?: string };
+      if (change.kind === 'approval' && change.id === 'c' && !apply) {
+        await new Promise<void>((resolve) => {
+          releaseC = resolve;
+        });
+        if (failOnceC) {
+          failOnceC = false;
+          throw new Error('transient-failure');
+        }
+      }
+      return desktopPermissionChange(workspace, value, apply, expected);
+    },
+  );
+  failOnceC = true;
+  const firstC = slowHandler(event, { kind: 'approval', id: 'c', allow: true });
+  const duplicateC = await slowHandler(event, { kind: 'approval', id: 'c', allow: true });
+  assert.equal(duplicateC, false, 'overlapping click on same approval ID must deduplicate');
+  releaseC();
+  await assert.rejects(firstC, /transient-failure/);
+  // Retry after failure succeeds cleanly because finally cleared pendingApprovals.
+  const retryC = slowHandler(event, { kind: 'approval', id: 'c', allow: true });
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  releaseC();
+  assert.equal(await retryC, true);
+  assert.ok(answered.includes('c'));
+
   // A second modal dialog while one is open is still rejected, then closing the modal finishes cleanly.
   assert.equal(await handler(event, { kind: 'project', id: 'proj', trusted: true }), false);
   releaseDialog({ response: 0 });
@@ -372,14 +425,17 @@ test('Claude ask mode skips prompts for in-scope reads/attachments while prompti
     for (const dir of [project, attachments, outside]) await mkdir(dir, { recursive: true });
     await writeFile(join(project, 'inside.ts'), 'ok');
     await writeFile(join(attachments, 'doc.txt'), 'attached');
+    await writeFile(join(attachments, 'other-chat.txt'), 'other-conversation');
     await writeFile(join(outside, 'external.ts'), 'outside');
 
-    // Part A: ask mode skips prompts for project + attachments Read/Glob/Grep, prompts for outside Read.
+    // Part A: ask mode skips prompts for project + THIS turn's attachment + Grep regex (including /api/v1 and \d+),
+    // while prompting for another conversation's attachment in the same directory and outside reads.
     const requests = [
       { id: 'r1', tool: 'Read', input: { file_path: join(project, 'inside.ts') } },
       { id: 'r2', tool: 'Read', input: { file_path: join(attachments, 'doc.txt') } },
-      { id: 'r3', tool: 'Grep', input: { pattern: 'ok' } },
-      { id: 'r4', tool: 'Read', input: { file_path: join(outside, 'external.ts') } },
+      { id: 'r3', tool: 'Grep', input: { pattern: '/api/v1/\\d+', glob: '*.ts' } },
+      { id: 'r4', tool: 'Read', input: { file_path: join(attachments, 'other-chat.txt') } },
+      { id: 'r5', tool: 'Read', input: { file_path: join(outside, 'external.ts') } },
     ];
     let step = 0;
     const decisions: Array<{ id: string; behavior: string }> = [];
@@ -420,7 +476,22 @@ test('Claude ask mode skips prompts for in-scope reads/attachments while prompti
         environment: 'native',
         enabled: true,
       },
-      input: { prompt: 'Test', projectPath: project, kind: 'general', permissionMode: 'workspace-write' },
+      input: {
+        prompt: 'Test',
+        projectPath: project,
+        kind: 'general',
+        permissionMode: 'workspace-write',
+        attachments: [
+          {
+            id: 'att-1',
+            name: 'doc.txt',
+            mimeType: 'text/plain',
+            size: 8,
+            kind: 'file',
+            path: join(attachments, 'doc.txt'),
+          },
+        ],
+      },
       route: { runtimeId: 'claude', model: 'claude-sonnet-4-6', kind: 'general', reasons: [], warnings: [] },
       approvalMode: 'ask',
       signal: new AbortController().signal,
@@ -436,9 +507,11 @@ test('Claude ask mode skips prompts for in-scope reads/attachments while prompti
       { id: 'r2', behavior: 'allow' },
       { id: 'r3', behavior: 'allow' },
       { id: 'r4', behavior: 'deny' },
+      { id: 'r5', behavior: 'deny' },
     ]);
-    assert.equal(prompted.length, 1);
-    assert.match(prompted[0]!, /external\.ts/);
+    assert.equal(prompted.length, 2);
+    assert.match(prompted[0]!, /other-chat\.txt/);
+    assert.match(prompted[1]!, /external\.ts/);
 
     // Part B: local trusted project requesting bypassPermissions accepts auto fallback instead of crashing.
     const events: RunEvent[] = [];
@@ -482,6 +555,7 @@ test('Cursor ask mode skips prompts for in-scope read/search paths while keeping
     for (const dir of [project, attachments, outside]) await mkdir(dir, { recursive: true });
     await writeFile(join(project, 'app.ts'), 'ok');
     await writeFile(join(attachments, 'brief.md'), 'brief');
+    await writeFile(join(attachments, 'other-chat.md'), 'foreign');
     await writeFile(join(outside, 'secret.txt'), 'out');
 
     const decisions = new Map<string, string>();
@@ -492,7 +566,7 @@ test('Cursor ask mode skips prompts for in-scope read/search paths while keeping
       if (!method && typeof id === 'string') {
         const outcome = (packet.result as { outcome?: { optionId?: string } } | undefined)?.outcome?.optionId;
         decisions.set(id, outcome ?? 'unknown');
-        if (decisions.size === 4 && promptId !== undefined) {
+        if (decisions.size === 6 && promptId !== undefined) {
           send({ jsonrpc: '2.0', id: promptId, result: { stopReason: 'end_turn' } });
         }
         return;
@@ -542,9 +616,12 @@ test('Cursor ask mode skips prompts for in-scope read/search paths while keeping
             },
           });
         sendPerm('p1', 'read', { rawInput: { path: join(project, 'app.ts') } });
-        sendPerm('p2', 'search', { locations: [{ path: join(attachments, 'brief.md') }] });
+        sendPerm('p2', 'read', { locations: [{ path: join(attachments, 'brief.md') }] });
         sendPerm('p3', 'read', { rawInput: { path: join(outside, 'secret.txt') } });
         sendPerm('p4', 'fetch', { rawInput: { url: 'https://example.test', path: join(project, 'app.ts') } });
+        sendPerm('p5', 'read', { rawInput: { path: join(attachments, 'other-chat.md') } });
+        // Protected path in ask mode is hard-blocked (reject_once without prompting).
+        sendPerm('p6', 'read', { rawInput: { path: join(homedir(), '.ssh', 'id_rsa') } });
       }
     });
 
@@ -581,7 +658,22 @@ test('Cursor ask mode skips prompts for in-scope read/search paths while keeping
         enabled: true,
         accountFingerprint: fingerprint,
       },
-      input: { prompt: 'Inspect', projectPath: project, kind: 'general', permissionMode: 'workspace-write' },
+      input: {
+        prompt: 'Inspect',
+        projectPath: project,
+        kind: 'general',
+        permissionMode: 'workspace-write',
+        attachments: [
+          {
+            id: 'att-brief',
+            name: 'brief.md',
+            mimeType: 'text/markdown',
+            size: 5,
+            kind: 'file',
+            path: join(attachments, 'brief.md'),
+          },
+        ],
+      },
       route: { runtimeId: 'cursor', model: 'composer-2.5', kind: 'general', reasons: [], warnings: [] },
       approvalMode: 'ask',
       signal: new AbortController().signal,
@@ -591,10 +683,20 @@ test('Cursor ask mode skips prompts for in-scope read/search paths while keeping
         return true;
       },
     });
-    assert.deepEqual([...prompted].sort(), ['Cursor fetch', 'Cursor read']);
+    // p1 (project read) and p2 (this turn's attachment) auto-allow without prompting;
+    // p3 (outside read), p4 (fetch), and p5 (other conversation's attachment) prompt;
+    // p6 (~/.ssh/id_rsa) is hard-blocked without prompting.
+    assert.deepEqual([...prompted].sort(), ['Cursor fetch', 'Cursor read', 'Cursor read']);
     assert.deepEqual(
-      [decisions.get('p1'), decisions.get('p2'), decisions.get('p3'), decisions.get('p4')],
-      ['allow', 'allow', 'allow', 'allow'],
+      [
+        decisions.get('p1'),
+        decisions.get('p2'),
+        decisions.get('p3'),
+        decisions.get('p4'),
+        decisions.get('p5'),
+        decisions.get('p6'),
+      ],
+      ['allow', 'allow', 'allow', 'allow', 'allow', 'deny'],
     );
   } finally {
     await rm(root, { recursive: true, force: true });
@@ -865,7 +967,7 @@ test('WorkflowTrace renders provider-accurate native-denied banners and hides re
   assert.match(claudeHtml, /Claude 自动模式拒绝了额外权限：Classifier blocked/);
   assert.match(claudeHtml, /按逐次确认重跑/);
 
-  // Grok denial uses sanitized detail instead of generic 'permission'.
+  // Grok denial uses sanitized detail instead of generic 'permission' and hides rerun-ask (unsupported natively).
   const grokHtml = render([
     {
       at: stamp,
@@ -874,7 +976,7 @@ test('WorkflowTrace renders provider-accurate native-denied banners and hides re
     },
   ]);
   assert.match(grokHtml, /Grok 自动模式拒绝了额外权限：rm -rf outside/);
-  assert.match(grokHtml, /按逐次确认重跑/);
+  assert.doesNotMatch(grokHtml, /按逐次确认重跑/);
 
   // Secret denial: shows protected notice and NO recovery buttons.
   const secretHtml = render([
@@ -978,49 +1080,78 @@ test('ConversationWorkspace keeps pending approval cards visible even when Trace
   const wrap = findNode(tree, (node) => node.props.className === 'conversation-composer-wrap');
   assert.ok(wrap);
   assert.equal(wrap.props.hidden, false, 'composer wrap stays unhidden while an approval is pending');
+  assert.equal(wrap.props['data-trace-covers'], 'true', 'non-approval children hide via CSS without unmounting');
+  assert.ok(
+    findNode(wrap, (node) => node.type?.name === 'ConversationQueue'),
+    'ConversationQueue stays mounted while Trace is open so drafts are not lost',
+  );
   const composerAnchor = findNode(wrap, (node) => node.props.className === 'composer-anchor');
   assert.equal(composerAnchor?.props.hidden, true, 'composer form stays hidden while Trace is open');
   assert.ok(findNode(wrap, (node) => node.props.approval?.id === 'approval-trace'));
   harness.unmount();
 });
 
-test('Pi adapter passes attachment and protected secret roots to the extension environment', async () => {
-  let capturedEnv: NodeJS.ProcessEnv | undefined;
-  const adapter = createPiAdapter({
-    permissionExtension: async () => 'synthetic-extension.mjs',
-    key: () => 'SYNTHETIC_KEY',
-    environment: () => ({ PI_OFFLINE: '1' }),
-    spawn: async (_target, _args, options) => {
-      capturedEnv = options?.env;
-      throw new Error('stop-after-spawn');
-    },
-    bridgeTools: async () => [],
-  });
-  const dataDir = join(tmpdir(), 'pugport-pi-env-data');
-  await assert.rejects(
-    adapter.execute({
-      dataDir,
-      target: {
-        id: 'pi',
-        provider: 'pi',
-        label: 'Pi',
-        command: 'pi',
-        environment: 'native',
-        enabled: true,
-        gateway: 'api',
+test('Pi adapter passes exact attachment files and real host protected roots even under apiEnvironment HOME isolation', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'pugport-pi-env-'));
+  try {
+    const agentDir = join(root, 'agent-dir');
+    const attFile = join(root, 'attachments', 'one.txt');
+    await Promise.all([mkdir(agentDir, { recursive: true }), mkdir(join(root, 'attachments'), { recursive: true })]);
+    await writeFile(attFile, 'ok');
+    let capturedEnv: NodeJS.ProcessEnv | undefined;
+    const preset = apiPreset('openai')!;
+    const target: RuntimeTarget = {
+      id: 'pi',
+      provider: 'pi',
+      label: 'Pi',
+      command: 'pi',
+      environment: 'native',
+      enabled: true,
+      gateway: 'api',
+      apiProvider: 'openai',
+      agentDir,
+    };
+    const adapter = createPiAdapter({
+      permissionExtension: async () => 'synthetic-extension.mjs',
+      key: () => 'SYNTHETIC_KEY',
+      environment: () => apiEnvironment(target, preset, 'SYNTHETIC_KEY'),
+      spawn: async (_target, _args, options) => {
+        capturedEnv = options?.env;
+        throw new Error('stop-after-spawn');
       },
-      input: { prompt: 'Test', projectPath: process.cwd(), kind: 'general', permissionMode: 'workspace-write' },
-      route: { runtimeId: 'pi', model: 'openai/gpt-5', kind: 'general', reasons: [], warnings: [] },
-      approvalMode: 'auto',
-      signal: new AbortController().signal,
-      emit() {},
-      approve: async () => false,
-    }),
-    /stop-after-spawn/,
-  );
-  assert.ok(capturedEnv?.COMBORUNNER_PI_ATTACHMENT_ROOTS?.includes(attachmentDirectory(dataDir)));
-  assert.ok(JSON.parse(capturedEnv?.COMBORUNNER_PI_PROTECTED_ROOTS ?? '[]').length >= 1);
-  assert.equal(capturedEnv?.COMBORUNNER_PI_WEB_DRIVEN, '0');
+      bridgeTools: async () => [],
+    });
+    const dataDir = join(root, 'data');
+    await assert.rejects(
+      adapter.execute({
+        dataDir,
+        target,
+        input: {
+          prompt: 'Test',
+          projectPath: process.cwd(),
+          kind: 'general',
+          permissionMode: 'workspace-write',
+          attachments: [{ id: 'a1', name: 'one.txt', mimeType: 'text/plain', size: 2, kind: 'file', path: attFile }],
+        },
+        route: { runtimeId: 'pi', model: 'openai/gpt-5', kind: 'general', reasons: [], warnings: [] },
+        approvalMode: 'auto',
+        signal: new AbortController().signal,
+        emit() {},
+        approve: async () => false,
+      }),
+      /stop-after-spawn/,
+    );
+    assert.equal(capturedEnv?.HOME, agentDir, 'apiEnvironment isolates HOME to target.agentDir');
+    const attFiles = JSON.parse(capturedEnv?.COMBORUNNER_PI_ATTACHMENT_FILES ?? '[]') as string[];
+    assert.deepEqual(attFiles, [attFile]);
+    const readProtected = JSON.parse(capturedEnv?.COMBORUNNER_PI_PROTECTED_READ_ROOTS ?? '[]') as string[];
+    const writeProtected = JSON.parse(capturedEnv?.COMBORUNNER_PI_PROTECTED_WRITE_ROOTS ?? '[]') as string[];
+    assert.ok(readProtected.includes(join(homedir(), '.ssh')), 'real owner ~/.ssh is passed into isolated Pi child');
+    assert.ok(writeProtected.includes(join(homedir(), '.codex')), 'real owner ~/.codex is passed for write protection');
+    assert.equal(capturedEnv?.COMBORUNNER_PI_WEB_DRIVEN, '0');
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });
 
 test('hardening: safe search patterns, expanded secret paths, web-driven Pi read guard, Grok hostGated, Claude rule tagging, and unknown provider label', async () => {
@@ -1224,4 +1355,566 @@ test('hardening: safe search patterns, expanded secret paths, web-driven Pi read
   );
   assert.match(html, /执行器 自动模式拒绝了额外权限：Custom block/);
   assert.doesNotMatch(html, /Codex/);
+});
+
+test('verifier-3 hardening: macOS case-folding, dangling symlinks, brace globs, no-trim, explicitNoTools, exact-file Claude rules, startup fallback, and paired-device strictness', async () => {
+  // #4a: Case-insensitivity on macOS/Windows protects uppercase variants of secret files.
+  if (process.platform === 'darwin' || process.platform === 'win32') {
+    assert.equal(await isProtectedPath(join(homedir(), '.CLAUDE', '.CREDENTIALS.JSON'), 'read'), true);
+    assert.equal(await isProtectedPath(join(homedir(), '.NETRC'), 'write'), true);
+  }
+  // #4b: Brace expansion & tilde/drive inside glob segments are rejected.
+  assert.equal(isSafeSearchPattern('{../.ssh/*,*.ts}'), false);
+  assert.equal(isSafeSearchPattern('{/etc/passwd,*.ts}'), false);
+  assert.equal(isSafeSearchPattern('{~/.ssh/*,*.ts}'), false);
+
+  // #4c & #4d: Dangling symlink pointing outside fails containment; leading/trailing spaces are NOT trimmed.
+  const root = await mkdtemp(join(tmpdir(), 'pugport-dangling-'));
+  try {
+    const project = join(root, 'project');
+    const outside = join(root, 'outside');
+    await Promise.all([mkdir(project, { recursive: true }), mkdir(outside, { recursive: true })]);
+    const dangling = join(project, 'dangling-out');
+    await symlink(join(outside, 'not-created-yet.txt'), dangling);
+    const resolved = await canonicalDestination(dangling);
+    assert.ok(resolved.endsWith('not-created-yet.txt'));
+    assert.equal(await isPathWithinAllowedRoots(dangling, project), false);
+    assert.equal(expandToolPath(' spaced.txt ', project), join(project, ' spaced.txt '));
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+
+  // #2: Exact-file Claude deny rule omits /** while dir rule keeps /**; managed CLAUDE_CONFIG_DIR appears in --settings.
+  assert.equal(
+    claudeSecretRule('/Users/synthetic/.claude/.credentials.json', 'Read', 'file'),
+    'Read(//Users/synthetic/.claude/.credentials.json)',
+  );
+  assert.equal(claudeSecretRule('/Users/synthetic/.ssh', 'Read', 'dir'), 'Read(//Users/synthetic/.ssh/**)');
+  const managedHome = join(tmpdir(), 'pugport-managed-claude-test');
+  const managedArgs = claudeExecutionArgs({
+    dataDir: tmpdir(),
+    target: {
+      id: 'claude-m',
+      provider: 'claude',
+      label: 'Claude M',
+      command: 'claude',
+      environment: 'native',
+      enabled: true,
+      accountId: '00000000-0000-4000-8000-000000000001',
+      agentDir: managedHome,
+    },
+    input: { prompt: 'Go', projectPath: process.cwd(), kind: 'general', permissionMode: 'workspace-write' },
+    route: { runtimeId: 'claude-m', model: 'claude-sonnet-4-6', kind: 'general', reasons: [], warnings: [] },
+    approvalMode: 'auto',
+    trustedProject: true,
+    signal: new AbortController().signal,
+    emit() {},
+    approve: async () => false,
+  });
+  const settingsJson = JSON.parse(managedArgs[managedArgs.indexOf('--settings') + 1]!) as {
+    permissions: { deny: string[] };
+  };
+  assert.ok(
+    settingsJson.permissions.deny.some((rule) => rule.startsWith('Read(') && rule.endsWith('.credentials.json)')),
+    'managed account exact .credentials.json Read deny rule must be included',
+  );
+
+  // #3: explicitNoTools excludes trustedCommandTurn and routes headless & ACP Grok to toolless/dontAsk/yoloMode:false.
+  assert.equal(trustedCommandTurn({ permissionMode: 'workspace-write', explicitNoTools: true }, true), false);
+  const grokNoToolsCtx: ExecuteContext = {
+    dataDir: tmpdir(),
+    target: { id: 'grok', provider: 'grok', label: 'Grok', command: 'grok', environment: 'native', enabled: true },
+    input: {
+      prompt: 'Hi',
+      projectPath: process.cwd(),
+      kind: 'general',
+      permissionMode: 'workspace-write',
+      explicitNoTools: true,
+    },
+    route: { runtimeId: 'grok', model: 'grok-4', kind: 'general', reasons: [], warnings: [] },
+    approvalMode: 'auto',
+    trustedProject: true,
+    signal: new AbortController().signal,
+    emit() {},
+    approve: async () => false,
+  };
+  const grokArgs = grokExecutionArgs(grokNoToolsCtx, '/tmp/p.txt', 's1');
+  assert.equal(grokArgs[grokArgs.indexOf('--permission-mode') + 1], 'dontAsk');
+  assert.ok(grokArgs.includes('--deny'));
+  assert.equal(grokUnifiedAcpAllowed(grokNoToolsCtx), false);
+  assert.equal(grokAcpSessionMeta(grokNoToolsCtx).yoloMode, false);
+
+  // #7: Paired-device missing permissionMode fails closed; local trusted startup failure retries once with auto.
+  const deviceChild = claudeFakeChild((packet, send) => {
+    if (packet.type === 'control_request') {
+      send({ type: 'control_response', response: { subtype: 'success', request_id: packet.request_id, response: {} } });
+    } else if (packet.type === 'user') {
+      send({ type: 'system', subtype: 'init', session_id: 'dev-1' });
+    }
+  });
+  await assert.rejects(
+    createClaudeAdapter({ spawn: async () => deviceChild, terminate: async () => {} }).execute({
+      dataDir: tmpdir(),
+      target: {
+        id: 'claude',
+        provider: 'claude',
+        label: 'Claude',
+        command: 'claude',
+        environment: 'native',
+        enabled: true,
+      },
+      input: {
+        prompt: 'Write',
+        projectPath: process.cwd(),
+        kind: 'general',
+        permissionMode: 'workspace-write',
+        permissionOrigin: { mode: 'workspace-write', source: 'device' },
+      },
+      route: { runtimeId: 'claude', model: 'claude-sonnet-4-6', kind: 'general', reasons: [], warnings: [] },
+      approvalMode: 'auto',
+      trustedProject: true,
+      signal: new AbortController().signal,
+      emit() {},
+      approve: async () => false,
+    }),
+    /runtime-permission-or-sandbox-error/,
+  );
+
+  const spawnedModes: string[] = [];
+  const retryEvents: RunEvent[] = [];
+  const retryResult = await createClaudeAdapter({
+    spawn: async (_t, args) => {
+      const mode = args[args.indexOf('--permission-mode') + 1]!;
+      spawnedModes.push(mode);
+      if (spawnedModes.length === 1) {
+        const failChild = claudeFakeChild(() => {});
+        setTimeout(() => failChild.emit('close', 1, null), 5);
+        return failChild;
+      }
+      return claudeFakeChild((packet, send) => {
+        if (packet.type === 'control_request')
+          send({
+            type: 'control_response',
+            response: { subtype: 'success', request_id: packet.request_id, response: {} },
+          });
+        if (packet.type === 'user') {
+          send({ type: 'system', subtype: 'init', session_id: 'retry-1', permissionMode: 'auto' });
+          send({ type: 'result', subtype: 'success', session_id: 'retry-1', result: 'Recovered via auto' });
+        }
+      });
+    },
+    terminate: async () => {},
+  }).execute({
+    dataDir: tmpdir(),
+    target: {
+      id: 'claude',
+      provider: 'claude',
+      label: 'Claude',
+      command: 'claude',
+      environment: 'native',
+      enabled: true,
+    },
+    input: { prompt: 'Go', projectPath: process.cwd(), kind: 'general', permissionMode: 'workspace-write' },
+    route: { runtimeId: 'claude', model: 'claude-sonnet-4-6', kind: 'general', reasons: [], warnings: [] },
+    approvalMode: 'auto',
+    trustedProject: true,
+    signal: new AbortController().signal,
+    emit: (e) => retryEvents.push(e),
+    approve: async () => false,
+  });
+  assert.deepEqual(spawnedModes, ['bypassPermissions', 'auto']);
+  assert.equal(retryResult.output, 'Recovered via auto');
+  assert.ok(retryEvents.some((e) => e.data?.kind === 'permission-fallback'));
+});
+
+test('verifier-3 hardening: Pi read-only webDriven/ancestor/ask-write, per-request approval abort, summarizeRun nativeDenied, routing dontAsk Haiku, fork webSearch, automatic continue, and English denial banner', async (t: TestContext) => {
+  // #6: Pi read-only webDriven blocks outside reads; recursive search at homedir blocked; ask-mode write to protected path hard-blocked.
+  const root = await mkdtemp(join(tmpdir(), 'pugport-pi-v3-'));
+  const saved = { ...process.env };
+  try {
+    const project = join(root, 'project');
+    const outside = join(root, 'outside');
+    await Promise.all([mkdir(project, { recursive: true }), mkdir(outside, { recursive: true })]);
+    await writeFile(join(outside, 'x.txt'), 'out');
+    process.env.COMBORUNNER_TOOL_APPROVAL_MODE = 'auto';
+    process.env.COMBORUNNER_PI_PERMISSION_MODE = 'read-only';
+    process.env.COMBORUNNER_PI_WEB_DRIVEN = '1';
+    process.env.COMBORUNNER_PI_TRUSTED_COMMANDS = '0';
+    delete process.env.COMBORUNNER_PI_READ_ROOTS;
+    delete process.env.COMBORUNNER_PI_ATTACHMENT_ROOTS;
+    delete process.env.COMBORUNNER_PI_ATTACHMENT_FILES;
+    let roHandler!: (
+      event: Record<string, unknown>,
+      ctx: Record<string, unknown>,
+    ) => Promise<{ block?: boolean } | undefined>;
+    piExtension({
+      on(name: string, fn: typeof roHandler) {
+        if (name === 'tool_call') roHandler = fn;
+      },
+      registerCommand() {},
+      registerTool() {},
+    });
+    const roCtx = { cwd: project, hasUI: false, ui: { notify() {} } };
+    assert.equal((await roHandler({ toolName: 'read', input: { path: join(outside, 'x.txt') } }, roCtx))?.block, true);
+    assert.equal(
+      (await roHandler({ toolName: 'grep', input: { path: homedir(), pattern: 'KEY' } }, roCtx))?.block,
+      true,
+    );
+    assert.equal(
+      (await roHandler({ toolName: 'find', input: { path: project, pattern: '{../.ssh/*,*.ts}' } }, roCtx))?.block,
+      true,
+    );
+
+    // Ask mode hard-blocks writing to protected paths without calling confirm.
+    process.env.COMBORUNNER_TOOL_APPROVAL_MODE = 'ask';
+    process.env.COMBORUNNER_PI_PERMISSION_MODE = 'workspace-write';
+    process.env.COMBORUNNER_PI_WEB_DRIVEN = '0';
+    let askHandler!: typeof roHandler;
+    piExtension({
+      on(name: string, fn: typeof askHandler) {
+        if (name === 'tool_call') askHandler = fn;
+      },
+      registerCommand() {},
+      registerTool() {},
+    });
+    let confirmed = false;
+    const askWriteBlocked = await askHandler(
+      { toolName: 'write', input: { path: join(homedir(), '.ssh', 'authorized_keys'), content: 'x' } },
+      { cwd: project, hasUI: true, ui: { notify() {}, confirm: async () => ((confirmed = true), true) } },
+    );
+    assert.equal(askWriteBlocked?.block, true);
+    assert.equal(confirmed, false);
+  } finally {
+    process.env = saved;
+    await rm(root, { recursive: true, force: true });
+  }
+
+  // #9: Per-request disconnect on the last approval restores run.status = 'running' when run's own abort is live.
+  const dir = realpathSync.native(mkdtempSync(join(tmpdir(), 'pugport-v3-ctrl-')));
+  const controller = new Controller(dir, join(dir, 'data'));
+  clearInterval(controller.timer);
+  controller.settings.toolApprovalMode = 'auto';
+  controller.targets = [
+    { id: 'codex', provider: 'codex', label: 'Codex', command: 'unused', environment: 'native', enabled: true },
+    { id: 'grok', provider: 'grok', label: 'Grok', command: 'unused', environment: 'native', enabled: true },
+  ];
+  const workspace = new Workspace(controller, { autoTick: false });
+  t.after(async () => {
+    await workspace.close();
+    await controller.close();
+    rmSync(dir, removeTreeOptions);
+  });
+  const at = new Date().toISOString();
+  const liveRun: RunRecord = {
+    id: 'run-req-abort',
+    projectPath: dir,
+    prompt: 'Two approvals',
+    kind: 'general',
+    status: 'running',
+    route: { runtimeId: 'codex', model: 'gpt-5', kind: 'general', reasons: [], warnings: [] },
+    startedAt: at,
+    output: '',
+    events: [],
+  };
+  const runAbort = new AbortController();
+  const reqAbort = new AbortController();
+  (controller as unknown as { active: Map<string, { run: RunRecord; abort: AbortController }> }).active.set(
+    liveRun.id,
+    {
+      run: liveRun,
+      abort: runAbort,
+    },
+  );
+  const p1 = controller.approve(liveRun, 'Bash', 'first', runAbort.signal);
+  const p2 = controller.approve(liveRun, 'Bash', 'second', reqAbort.signal);
+  const [id1] = [...controller.approvals.keys()];
+  controller.answerApproval(id1!, true);
+  assert.equal(await p1, true);
+  assert.equal(liveRun.status, 'waiting-approval');
+  reqAbort.abort();
+  assert.equal(await p2, false);
+  assert.equal(liveRun.status, 'running', 'per-request disconnect on last approval restores live run to running');
+
+  // #8 & #11 & #13: fork preserves webSearch; resend preserves explicitWrite: false; automatic continue preserves ask; Grok rerunWithApproval rejected.
+  const project = await workspace.createProject(dir, 'V3Proj');
+  const chat = workspace.createConversation(project.id, 'WebChat');
+  workspace.store.save('message', 'msg-web', chat.id, {
+    id: 'msg-web',
+    conversationId: chat.id,
+    role: 'assistant',
+    content: 'Search answer',
+    webSearch: { status: 'completed', query: 'q', sources: [] },
+    createdAt: at,
+  });
+  const forked = workspace.forkConversation(chat.id, 'msg-web');
+  const forkedMsgs = workspace.store.allMessages(forked.id);
+  assert.equal(forkedMsgs[0]?.webSearch?.status, 'completed', 'forked conversation must preserve webSearch provenance');
+
+  // sameNativePermissions rejects resuming a webDriven run into a non-webDriven turn.
+  const webRun: RunRecord = {
+    ...liveRun,
+    id: 'run-web-prev',
+    permissionMode: 'workspace-write',
+    toolApprovalMode: 'auto',
+    webDriven: true,
+  };
+  const samePerms = (
+    controller as unknown as { sameNativePermissions(run: RunRecord, input: Record<string, unknown>): boolean }
+  ).sameNativePermissions(webRun, { permissionMode: 'workspace-write', toolApprovalMode: 'auto', webDriven: false });
+  assert.equal(samePerms, false);
+
+  // resendInput preserves explicitWrite: false on a build workflow (never upgrading to undefined -> true).
+  const chatFalse = workspace.createConversation(project.id, 'FalseWrite');
+  workspace.store.save('message', 'msg-fw', chatFalse.id, {
+    id: 'msg-fw',
+    conversationId: chatFalse.id,
+    role: 'user',
+    content: '只读',
+    workflowId: 'wf-fw',
+    createdAt: at,
+  });
+  workspace.store.save('workflow', 'wf-fw', chatFalse.id, {
+    id: 'wf-fw',
+    conversationId: chatFalse.id,
+    projectId: project.id,
+    userMessageId: 'msg-fw',
+    status: 'completed',
+    phase: 'summarize',
+    plan: [],
+    runIds: [],
+    input: {
+      content: '只读',
+      mode: 'build',
+      permissionMode: 'workspace-write',
+      explicitWrite: false,
+      executionPolicy: 'cli-first',
+    },
+    memoryRevision: 0,
+    memoryExcerpt: '',
+    createdAt: at,
+    updatedAt: at,
+  } satisfies Workflow);
+  const resentFalse = await workspace.resendMessage(chatFalse.id, 'msg-fw');
+  assert.equal(resentFalse.workflow.input.explicitWrite, false);
+
+  // automatic: true continuation keeps toolApprovalMode: 'ask'.
+  const chatAuto = workspace.createConversation(project.id, 'AutoCont');
+  workspace.store.save('message', 'msg-ac', chatAuto.id, {
+    id: 'msg-ac',
+    conversationId: chatAuto.id,
+    role: 'user',
+    content: 'Fix bug',
+    workflowId: 'wf-ac',
+    createdAt: at,
+  });
+  workspace.store.save('workflow', 'wf-ac', chatAuto.id, {
+    id: 'wf-ac',
+    conversationId: chatAuto.id,
+    projectId: project.id,
+    userMessageId: 'msg-ac',
+    status: 'completed',
+    phase: 'summarize',
+    plan: [],
+    runIds: [],
+    input: {
+      content: 'Fix bug',
+      mode: 'build',
+      permissionMode: 'workspace-write',
+      toolApprovalMode: 'ask',
+      executionPolicy: 'cli-first',
+    },
+    memoryRevision: 0,
+    memoryExcerpt: '',
+    createdAt: at,
+    updatedAt: at,
+  } satisfies Workflow);
+  const autoCont = await workspace.continue('wf-ac', 'Review fix', {}, { automatic: true });
+  assert.equal(autoCont.workflow.input.toolApprovalMode, 'ask');
+
+  // Grok rerunWithApproval is rejected because Grok headless does not support interactive ask.
+  const grokRun: RunRecord = {
+    ...liveRun,
+    id: 'run-grok-denied',
+    workflowId: 'wf-grok-denied',
+    status: 'completed',
+    route: { runtimeId: 'grok', model: 'grok-4', kind: 'general', reasons: [], warnings: [] },
+    events: [
+      { at, type: 'status', text: 'Denied', data: { kind: 'native-denied', provider: 'grok', reason: 'Outside' } },
+    ],
+  };
+  controller.store.saveRun(grokRun);
+  workspace.store.save('workflow', 'wf-grok-denied', chatAuto.id, {
+    id: 'wf-grok-denied',
+    conversationId: chatAuto.id,
+    projectId: project.id,
+    userMessageId: 'msg-ac',
+    status: 'completed',
+    phase: 'summarize',
+    plan: [],
+    runIds: ['run-grok-denied'],
+    input: { content: 'Fix', mode: 'build', permissionMode: 'workspace-write', executionPolicy: 'cli-first' },
+    memoryRevision: 0,
+    memoryExcerpt: '',
+    createdAt: at,
+    updatedAt: at,
+  } satisfies Workflow);
+  await assert.rejects(() => workspace.rerunWithApproval('wf-grok-denied'), /Grok 当前无界面协议不支持逐次确认/);
+
+  // #10 & #13: summarizeRun persists nativeDenied even with events: [] AND mixed secret + non-secret stays recoverable,
+  // AND English locale translates nested Chinese denial reasons with zero CJK leaks.
+  const mixedFull: RunRecord = {
+    ...liveRun,
+    id: 'run-mixed-summary',
+    workflowId: 'wf-mixed',
+    status: 'completed',
+    route: { runtimeId: 'claude', model: 'claude-sonnet-4-6', kind: 'general', reasons: [], warnings: [] },
+    events: [
+      { at, type: 'status', data: { kind: 'native-denied', provider: 'claude', reason: 'Claude Bash 请求人工确认' } },
+      {
+        at,
+        type: 'status',
+        data: { kind: 'native-denied', provider: 'claude', reason: 'Secret rule', blockedByPolicy: 'secret' },
+      },
+    ],
+  };
+  const summarized = summarizeRun(mixedFull);
+  assert.deepEqual(summarized.events, []);
+  assert.equal(summarized.nativeDenied?.provider, 'claude');
+  assert.equal(summarized.nativeDenied?.reason, 'Claude Bash 请求人工确认');
+  assert.equal(summarized.nativeDenied?.blockedByPolicy, undefined);
+
+  const mixedWf: Workflow = {
+    id: 'wf-mixed',
+    conversationId: chatAuto.id,
+    projectId: project.id,
+    userMessageId: 'msg-ac',
+    input: { content: 'Go', mode: 'build', permissionMode: 'workspace-write', executionPolicy: 'cli-first' },
+    status: 'completed',
+    phase: 'summarize',
+    plan: [],
+    runIds: ['run-mixed-summary'],
+    memoryRevision: 0,
+    memoryExcerpt: '',
+    createdAt: at,
+    updatedAt: at,
+  };
+  const summaryHtml = renderToStaticMarkup(
+    createElement(WorkflowTrace, {
+      workflow: mixedWf,
+      state: {
+        app: { name: 'PugPort', version: 'test', platform: 'darwin', dataDir: 'fixture' },
+        projects: [{ id: project.id, name: 'V3', path: dir, trusted: false, createdAt: at, updatedAt: at }],
+        conversations: [],
+        workflows: [mixedWf],
+        runs: [summarized],
+        targets: [
+          {
+            id: 'claude',
+            provider: 'claude',
+            label: 'Claude',
+            command: 'claude',
+            environment: 'native',
+            enabled: true,
+          },
+        ],
+        runtimes: [],
+        approvals: [],
+        plugins: [],
+        refreshing: false,
+        settings: {
+          preferCli: true,
+          designProvider: 'claude',
+          architectureProvider: 'claude',
+          routineProvider: 'codex',
+          unknownQuotaPolicy: 'allow',
+          defaultProjectPath: dir,
+          maxConcurrentRuns: 4,
+          maxQuotaAgeSeconds: 120,
+          reservePercent: 10,
+          refreshSeconds: 60,
+          toolApprovalMode: 'auto',
+        },
+      },
+      api: async <T>() => ({}) as T,
+      notify() {},
+      onInspect() {},
+    }),
+  );
+  assert.match(summaryHtml, /<p translate="no">Claude 自动模式拒绝了额外权限：Claude Bash 请求人工确认<\/p>/);
+  assert.match(summaryHtml, /按逐次确认重跑/);
+  // Verify the exact withNames + translateInterfaceText two-step translation produces clean English with zero CJK leaks.
+  const tr = createTranslator(englishCatalog);
+  const enSentence = (tr('{0} 自动模式拒绝了额外权限：{1}') ?? '{0} 自动模式拒绝了额外权限：{1}')
+    .replace('{0}', tr('Claude') ?? 'Claude')
+    .replace('{1}', tr('Claude Bash 请求人工确认') ?? 'Claude Bash 请求人工确认');
+  assert.equal(enSentence, 'Claude automatic mode denied extra permissions: Claude Bash requested manual confirmation');
+  assert.doesNotMatch(enSentence, /[\u4e00-\u9fff]/);
+
+  // #12: Routing allows a noAutoApproval Claude model (Haiku) on deterministic read-only dontAsk turns,
+  // while still rejecting it on writable automatic turns.
+  const haikuSnapshot = {
+    id: 'claude',
+    provider: 'claude' as const,
+    label: 'Claude',
+    environment: 'native' as const,
+    installed: true,
+    status: 'ready' as const,
+    refreshedAt: at,
+    models: [{ id: 'claude-haiku-4-5', label: 'Claude Haiku 4.5', efforts: ['low', 'medium'], noAutoApproval: true }],
+    quota: {
+      status: 'known' as const,
+      source: 'fixture',
+      observedAt: at,
+      windows: [
+        {
+          id: 'five_hour',
+          label: '5h',
+          remainingPercent: 80,
+          usedPercent: 20,
+          resetsAt: new Date(Date.now() + 3_600_000).toISOString(),
+        },
+      ],
+    },
+    capabilities: { execute: true, resume: true, cancel: true, approvals: true },
+  };
+  const baseSettings = {
+    preferCli: true,
+    designProvider: 'claude' as const,
+    architectureProvider: 'claude' as const,
+    routineProvider: 'claude' as const,
+    unknownQuotaPolicy: 'allow' as const,
+    defaultProjectPath: dir,
+    maxConcurrentRuns: 4,
+    maxQuotaAgeSeconds: 300,
+    reservePercent: 10,
+    refreshSeconds: 60,
+    toolApprovalMode: 'auto' as const,
+  };
+  const roRoute = route(
+    {
+      prompt: 'Read README',
+      projectPath: dir,
+      kind: 'general',
+      permissionMode: 'read-only',
+      model: 'claude-haiku-4-5',
+    },
+    [haikuSnapshot],
+    baseSettings,
+  );
+  assert.equal(roRoute.model, 'claude-haiku-4-5');
+  assert.throws(
+    () =>
+      route(
+        {
+          prompt: 'Edit README',
+          projectPath: dir,
+          kind: 'general',
+          permissionMode: 'workspace-write',
+          model: 'claude-haiku-4-5',
+        },
+        [haikuSnapshot],
+        baseSettings,
+      ),
+    /不支持自动执行模式/,
+  );
 });

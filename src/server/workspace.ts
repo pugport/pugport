@@ -90,6 +90,7 @@ import {
   isExternalPermissionOrigin,
   permissionLine,
   runNetworkAllowed,
+  summarizeNativeDenied,
   trustedCommandTurn,
 } from '../shared/permission-reason.ts';
 import { branchPublishAvailable } from './branch-publish.ts';
@@ -3399,6 +3400,7 @@ ${report.text}`,
           content: message.content,
           createdAt: message.createdAt,
           ...(isThirdPartyExchange(message) ? { untrustedContent: true } : {}),
+          ...(message.webSearch ? { webSearch: structuredClone(message.webSearch) } : {}),
           ...(message.role === 'user' && message.externalRequest
             ? {
                 externalRequest: {
@@ -3463,7 +3465,7 @@ ${report.text}`,
       content: resumedInput?.content ?? message.content,
       mode: workflow?.originalIntent?.mode ?? previous?.mode ?? 'auto',
       permissionMode: previous?.permissionMode ?? 'read-only',
-      ...(previous?.explicitWrite === true ? { explicitWrite: true } : {}),
+      ...(previous?.explicitWrite !== undefined ? { explicitWrite: previous.explicitWrite } : {}),
       executionPolicy: previous?.executionPolicy ?? 'cli-first',
       freeChain: local ? undefined : previous?.freeChain,
       automaticExecutors: structuredClone(previous?.automaticExecutors),
@@ -7819,10 +7821,15 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
       throw new Error('这条任务的安全边界不允许改为逐次确认。');
     const latestId = old.runIds.at(-1);
     const latest = latestId ? this.controller.runWithAudit(latestId) : undefined;
-    const deniedEvents = latest?.events.filter((event) => event.data?.kind === 'native-denied') ?? [];
-    if (!deniedEvents.length) throw new Error('这条任务的最近一次运行没有被自动模式拒绝的额外权限。');
-    if (deniedEvents.every((event) => event.data?.blockedByPolicy === 'secret'))
-      throw new Error('受保护的凭据或配置路径不能通过逐次确认放行。');
+    const denied = summarizeNativeDenied(latest?.events) ?? latest?.nativeDenied;
+    if (!denied) throw new Error('这条任务的最近一次运行没有被自动模式拒绝的额外权限。');
+    if (denied.blockedByPolicy === 'secret') throw new Error('受保护的凭据或配置路径不能通过逐次确认放行。');
+    const deniedProvider =
+      denied.provider ??
+      latest?.account?.provider ??
+      this.controller.targets.find((target) => target.id === latest?.route.runtimeId)?.provider;
+    if (deniedProvider === 'grok')
+      throw new Error('Grok 当前无界面协议不支持逐次确认；请信任此项目或切换执行器后重试。');
     const originalRequest =
       this.store.get<ConversationMessage>('message', old.userMessageId)?.content || taskRequest(old).originalRequest;
     const result = await this.continue(
@@ -8010,8 +8017,10 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
     if (content?.trim()) request.supplements.push(content.trim());
     if (reauthorized)
       request.supplements.push('本次用户明确重新授予可写权限；仅继续剩余工作，其他范围限制和撤销的具体操作仍然有效。');
-    // Drop a one-shot rerun-ask override so normal continuations follow Settings unless explicitly overridden.
-    const { toolApprovalMode: _previousApprovalMode, ...previousInput } = old.input;
+    // Drop a one-shot rerun-ask override on fresh user continuations so normal follow-ups follow Settings;
+    // automatic continuations (such as review corrections) keep the active approval mode intact.
+    const { toolApprovalMode: _previousApprovalMode, ...strippedInput } = old.input;
+    const previousInput = options.automatic ? old.input : strippedInput;
     const created = await this.send(
       old.conversationId,
       {

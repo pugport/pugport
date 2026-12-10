@@ -107,13 +107,15 @@ const hasGrokBridge = (ctx: ExecuteContext): boolean =>
 // and remembered tool/server grants run before asking, outside our control, like Codex's per-server auto-approve.
 const hostGated = (ctx: ExecuteContext) => ctx.input.permissionMode === 'read-only' && hasGrokBridge(ctx);
 const grokPermissionMode = (ctx: ExecuteContext) =>
-  hostGated(ctx)
-    ? 'default'
-    : ctx.approvalMode === 'auto'
-      ? trustedFullAccess(ctx)
-        ? 'bypassPermissions'
-        : 'auto'
-      : 'dontAsk';
+  ctx.input.untrustedContent || ctx.input.explicitNoTools === true
+    ? 'dontAsk'
+    : hostGated(ctx)
+      ? 'default'
+      : ctx.approvalMode === 'auto'
+        ? trustedFullAccess(ctx)
+          ? 'bypassPermissions'
+          : 'auto'
+        : 'dontAsk';
 
 /**
  * Grok Build 2.x keeps no agent profile on its ACP sessions, so a session there can hold only the limits its own
@@ -123,6 +125,7 @@ const grokPermissionMode = (ctx: ExecuteContext) =>
  */
 export const grokUnifiedAcpAllowed = (ctx: ExecuteContext): boolean =>
   !ctx.input.untrustedContent &&
+  ctx.input.explicitNoTools !== true &&
   (ctx.input.permissionMode === 'read-only' ? hasGrokBridge(ctx) : ctx.input.prohibitCommands !== true);
 const grokUnifiedAskMode = (ctx: ExecuteContext) =>
   grokUnified(ctx.runtimeVersion) && ctx.input.permissionMode === 'read-only';
@@ -155,8 +158,9 @@ export function grokAcpArgs(ctx: ExecuteContext): string[] {
   const args = ['--permission-mode', grokPermissionMode(ctx)];
   if (grokUnified(ctx.runtimeVersion))
     args.push('--no-subagents', ...(grokUnifiedAskMode(ctx) ? ['--mode', 'ask'] : []));
-  if (ctx.input.permissionMode === 'read-only' || ctx.input.untrustedContent) args.push('--disable-web-search');
-  if (ctx.input.untrustedContent) args.push('--deny', '*');
+  if (ctx.input.permissionMode === 'read-only' || ctx.input.untrustedContent || ctx.input.explicitNoTools === true)
+    args.push('--disable-web-search');
+  if (ctx.input.untrustedContent || ctx.input.explicitNoTools === true) args.push('--deny', '*');
   // Allow direct PugPort MCP calls. Grok's use_tool wrapper can still undergo its native auto review.
   else if (hasGrokBridge(ctx) && ctx.input.permissionMode !== 'read-only') args.push('--allow', 'MCPTool(pugport__*)');
   // A private process prevents this host's restrictions or cancellation from touching another client.
@@ -181,12 +185,13 @@ export function grokAcpMcpServers(ctx: ExecuteContext): ObjectValue[] {
 }
 
 export function grokAcpSessionMeta(ctx: ExecuteContext): ObjectValue {
-  const readOnly = ctx.input.permissionMode === 'read-only' || !!ctx.input.untrustedContent;
+  const toolless = !!ctx.input.untrustedContent || ctx.input.explicitNoTools === true;
+  const readOnly = ctx.input.permissionMode === 'read-only' || toolless;
   // ACP's own switch for skipping the classifier; it must agree with the bypass in the profile and arguments.
-  const bypass = ctx.approvalMode === 'auto' && !hostGated(ctx) && trustedFullAccess(ctx);
+  const bypass = !toolless && ctx.approvalMode === 'auto' && !hostGated(ctx) && trustedFullAccess(ctx);
   return {
     yoloMode: bypass,
-    autoMode: ctx.approvalMode === 'auto' && !hostGated(ctx) && !bypass,
+    autoMode: !toolless && ctx.approvalMode === 'auto' && !hostGated(ctx) && !bypass,
     restoreCode: false,
     // AgentDefinition's native filter is shared with headless --tools/--disallowed-tools.
     // Without the guarded bridge, read-only sessions also deny both MCP meta-tools.
@@ -194,9 +199,9 @@ export function grokAcpSessionMeta(ctx: ExecuteContext): ObjectValue {
       name: 'comborunner-grok',
       description: 'Grok task with the selected PugPort tool and permission policy',
       permissionMode: grokPermissionMode(ctx),
-      ...(readOnly ? { tools: ['Read', 'Grep'] } : {}),
+      ...(readOnly && !toolless ? { tools: ['Read', 'Grep'] } : {}),
       ...(!readOnly && ctx.input.prohibitCommands === true ? { tools: ['Read', 'Grep', 'Edit', 'Write'] } : {}),
-      disallowedTools: ctx.input.untrustedContent
+      disallowedTools: toolless
         ? grokToolDenylist
         : readOnly
           ? [

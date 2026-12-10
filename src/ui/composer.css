@@ -6,6 +6,16 @@
   letter-spacing: normal;
 }
 
+.conversation-composer-wrap[data-trace-covers='true'] > :not(.conversation-approvals) {
+  display: none !important;
+}
+.mod-drawer-approvals {
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
+  z-index: 40;
+  max-width: min(460px, calc(100vw - 32px));
+}
 .composer-anchor {
   position: relative;
 }

@@ -46,7 +46,7 @@ import { archiveConversation } from './ConversationArchive';
 import { MemoryTabs, MemoryAutoPanel } from './MemoryAuto';
 import { FindBar } from './FindBar';
 import type { MemoryAutoView } from '../shared/types';
-import { permissionLine } from '../shared/permission-reason.ts';
+import { permissionLine, summarizeNativeDenied } from '../shared/permission-reason.ts';
 import { verificationLimitedChecks } from '../shared/verification-limited.ts';
 import {
   lazy,
@@ -1711,13 +1711,10 @@ export function WorkflowTrace({
     latest &&
     latest.id === workflow.runIds.at(-1) &&
     !['queued', 'running', 'waiting-approval'].includes(latest.status)
-      ? [...latest.events].reverse().find((event) => event.data?.kind === 'native-denied')
+      ? (summarizeNativeDenied(latest.events) ?? latest.nativeDenied)
       : undefined;
   const deniedTarget = state.targets.find((target) => target.id === latest?.route.runtimeId);
-  const deniedProvider =
-    typeof denied?.data?.provider === 'string'
-      ? denied.data.provider
-      : (latest?.account?.provider ?? deniedTarget?.provider);
+  const deniedProvider = denied?.provider ?? latest?.account?.provider ?? deniedTarget?.provider;
   const deniedProviderName =
     deniedProvider === 'claude'
       ? 'Claude'
@@ -1734,15 +1731,12 @@ export function WorkflowTrace({
                 : deniedProvider === 'antigravity'
                   ? 'Antigravity'
                   : deniedTarget?.label || '执行器';
-  const denialReason =
-    (typeof denied?.data?.detail === 'string' && denied.data.detail) ||
-    (typeof denied?.data?.reason === 'string' && denied.data.reason !== 'permission'
-      ? denied.data.reason
-      : '额外权限请求');
-  const deniedPolicy = typeof denied?.data?.blockedByPolicy === 'string' ? denied.data.blockedByPolicy : undefined;
-  const deniedSecret = deniedPolicy === 'secret';
+  const denialReason = denied?.reason || '额外权限请求';
+  const deniedSecret = denied?.blockedByPolicy === 'secret';
   const deniedWebDriven =
-    deniedPolicy === 'web-driven' || Boolean(latest?.events.some((event) => event.data?.kind === 'web-driven-turn'));
+    denied?.blockedByPolicy === 'web-driven' ||
+    Boolean(denied?.webDriven) ||
+    Boolean(latest?.events.some((event) => event.data?.kind === 'web-driven-turn'));
   const workflowProject = state.projects?.find((item) => item.id === workflow.projectId);
   const canTrustDeniedProject =
     !!denied &&
@@ -1756,9 +1750,11 @@ export function WorkflowTrace({
     workflowProject.scope !== 'chat' &&
     workflowProject.trusted !== true &&
     Boolean(desktopBridge()?.changePermission);
+  // Grok's headless/ACP protocol does not support interactive per-operation confirmation.
   const canRerunAsk =
     !!denied &&
     !deniedSecret &&
+    deniedProvider !== 'grok' &&
     !continuation &&
     !readOnly &&
     !workflow.input.untrustedContent &&
@@ -1893,13 +1889,18 @@ export function WorkflowTrace({
       )}
       {denied && (
         <div className="workflow-read-only" role="status">
-          <p>
-            {deniedSecret
-              ? `${deniedProviderName} 拒绝访问受保护的路径：${denialReason}`
-              : `${deniedProviderName} 自动模式拒绝了额外权限：${denialReason}`}
+          <p translate="no">
+            {withNames(deniedSecret ? '{0} 拒绝访问受保护的路径：{1}' : '{0} 自动模式拒绝了额外权限：{1}', [
+              translateInterfaceText(deniedProviderName),
+              translateInterfaceText(denialReason),
+            ])}
           </p>
           {deniedWebDriven && !deniedSecret && (
-            <p>此对话含网页内容，信任项目的完全访问本轮不生效；可按逐次确认重跑或新建对话。</p>
+            <p>
+              {deniedProvider === 'grok'
+                ? '此对话含网页内容，信任项目的完全访问本轮不生效；可切换执行器或新建对话。'
+                : '此对话含网页内容，信任项目的完全访问本轮不生效；可按逐次确认重跑或新建对话。'}
+            </p>
           )}
           {(canTrustDeniedProject || canRerunAsk) && (
             <div className="workflow-actions">
@@ -4324,6 +4325,13 @@ export function ConversationWorkspace({
             )}
           </div>
         )}
+        {modWorkspace && !modChatOpen && ownApprovals.length > 0 && (
+          <div className="conversation-approvals mod-drawer-approvals">
+            {ownApprovals.map((approval) => (
+              <ApprovalCard key={approval.id} approval={approval} api={api} notify={notify} />
+            ))}
+          </div>
+        )}
         <section
           ref={modDrawerRef}
           id={modChatId}
@@ -4966,8 +4974,12 @@ export function ConversationWorkspace({
             }
             onSideChat={conversation?.incognito ? undefined : (text, messageId) => openSideChat(text, messageId)}
           />
-          <div className="conversation-composer-wrap" hidden={traceCovers && ownApprovals.length === 0}>
-            {!traceCovers && !following && messages.length > 0 && (
+          <div
+            className="conversation-composer-wrap"
+            data-trace-covers={traceCovers ? 'true' : undefined}
+            hidden={traceCovers && ownApprovals.length === 0}
+          >
+            {!following && messages.length > 0 && (
               <button
                 className="scroll-latest icon-button"
                 onClick={() => {
@@ -4979,14 +4991,14 @@ export function ConversationWorkspace({
                 <ArrowDown size={17} />
               </button>
             )}
-            {ownApprovals.length > 0 && (
+            {ownApprovals.length > 0 && !(modWorkspace && !modChatOpen) && (
               <div className="conversation-approvals">
                 {ownApprovals.map((approval) => (
                   <ApprovalCard key={approval.id} approval={approval} api={api} notify={notify} />
                 ))}
               </div>
             )}
-            {!traceCovers && conversation && (
+            {conversation && (
               <ConversationQueue
                 key={conversation.id}
                 conversation={conversation}
@@ -5007,7 +5019,7 @@ export function ConversationWorkspace({
                 }}
               />
             )}
-            {!traceCovers && conversation && (
+            {conversation && (
               <BackgroundTasks
                 tasks={state.backgroundTasks}
                 conversationId={conversation.id}
@@ -5016,7 +5028,7 @@ export function ConversationWorkspace({
                 onClose={(id) => backgroundTask(id, 'close')}
               />
             )}
-            {!traceCovers && tasteTest && (
+            {tasteTest && (
               <TasteTestCard
                 key={tasteTest.id}
                 test={tasteTest}
@@ -5039,15 +5051,13 @@ export function ConversationWorkspace({
                 }}
               />
             )}
-            {!traceCovers && currentGrokSync?.result && (
+            {currentGrokSync?.result && (
               <p className="memory-meta" role="status">
                 已同步。继续输入任务会携带近期记录；不会接管原 CLI 进程。
               </p>
             )}
-            {!traceCovers && onOpenSettings && !conversation?.incognito && (
-              <LayaFirstUseNotice onOpenSettings={onOpenSettings} />
-            )}
-            {!traceCovers && <ConversationTaskDock workflows={workflows} state={displayState} />}
+            {onOpenSettings && !conversation?.incognito && <LayaFirstUseNotice onOpenSettings={onOpenSettings} />}
+            <ConversationTaskDock workflows={workflows} state={displayState} />
             <div className="composer-anchor" hidden={traceCovers}>
               {slashOpen && (
                 <SlashCommands
@@ -6125,9 +6135,9 @@ export function ConversationWorkspace({
                 </div>
               </form>
             </div>
-            {!traceCovers && <ConversationTaskDock workflows={workflows} state={displayState} stats />}
+            <ConversationTaskDock workflows={workflows} state={displayState} stats />
             {/* Persistent hints only describe confirmation and read-only mode. */}
-            {!traceCovers && hint && (
+            {hint && (
               <div className="composer-caption">
                 <span className="composer-shortcuts">{hint}</span>
               </div>

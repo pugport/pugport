@@ -1,7 +1,12 @@
 import { executorImage } from '../attachment-image.ts';
-import { attachmentDirectory } from '../attachments.ts';
+import { authorizedAttachmentPaths } from '../attachments.ts';
 import { appDirs } from '../platform/dirs.ts';
-import { isPathWithinAllowedRoots, isSafeSearchPattern } from '../platform/path-scope.mjs';
+import {
+  expandToolPath,
+  isPathWithinAllowedRoots,
+  isProtectedPath,
+  isSafeSearchPattern,
+} from '../platform/path-scope.mjs';
 import { deferredBridgeToolNames } from '../../shared/bridge-catalog.ts';
 import { createHash } from 'node:crypto';
 import { readFile, stat } from 'node:fs/promises';
@@ -1035,34 +1040,57 @@ async function execute(ctx: ExecuteContext, deps: Dependencies): Promise<Execute
           : object(object(tool._meta)['x.ai/tool']).name;
       const deferredTool =
         hostTool && deferredBridgeToolNames.some((name) => `mcp__pugport__${name}` === nativeToolName);
-      // In ask mode, read/search calls whose explicit path(s) stay inside the project or PugPort attachments run
-      // without popping up a confirmation card. Fetch and missing/out-of-scope/protected paths still prompt.
-      const inScopeRead = async () => {
-        if (ctx.approvalMode === 'auto' || !['read', 'search'].includes(kind)) return false;
+      const cursorToolPaths = (): string[] => {
         const locations = Array.isArray(tool.locations)
           ? tool.locations.map((entry) => text(object(entry).path)).filter(Boolean)
           : [];
         const raw = object(tool.rawInput);
-        if (
-          !isSafeSearchPattern(raw.glob_pattern) ||
-          !isSafeSearchPattern(raw.pattern) ||
-          !isSafeSearchPattern(raw.glob)
-        )
-          return false;
-        const inputPaths = ['path', 'file_path', 'filePath', 'directory', 'target_directory']
+        const inputPaths = ['path', 'file_path', 'filePath', 'directory', 'target_directory', 'target_file']
           .map((field) => text(raw[field]))
           .filter(Boolean);
-        const candidates = [...new Set([...locations, ...inputPaths])];
-        if (!candidates.length) return false;
-        const extraRoots = ctx.dataDir ? [attachmentDirectory(ctx.dataDir)] : [];
+        return [...new Set([...locations, ...inputPaths])];
+      };
+      // Hard-block protected credential/config paths BEFORE auto or ask branching.
+      const protectedViolation = async (): Promise<boolean> => {
+        if (!['read', 'search', 'edit', 'write', 'delete'].includes(kind)) return false;
+        const mode = ['edit', 'write', 'delete'].includes(kind) ? 'write' : 'read';
+        const includeDescendants = kind === 'search';
+        const candidates = cursorToolPaths();
         const protectedRoots = [appDirs().secrets];
         for (const candidate of candidates) {
-          if (!(await isPathWithinAllowedRoots(candidate, ctx.input.projectPath, extraRoots, protectedRoots)))
+          try {
+            const expanded = expandToolPath(candidate, ctx.input.projectPath);
+            if (await isProtectedPath(expanded, mode, protectedRoots, process.env, includeDescendants)) return true;
+          } catch {
+            return true;
+          }
+        }
+        return false;
+      };
+      // In ask mode, read/search calls whose explicit path(s) stay inside the project or this turn's attachments run
+      // without popping up a confirmation card. Fetch and missing/out-of-scope/protected paths still prompt.
+      const inScopeRead = async () => {
+        if (ctx.approvalMode === 'auto' || !['read', 'search'].includes(kind)) return false;
+        const raw = object(tool.rawInput);
+        // Only validate filesystem glob parameters, never content regex `pattern`.
+        if (!isSafeSearchPattern(raw.glob_pattern) || !isSafeSearchPattern(raw.glob)) return false;
+        const candidates = cursorToolPaths();
+        if (!candidates.length) return false;
+        const allowedFiles = authorizedAttachmentPaths(ctx.input.attachments);
+        const protectedRoots = [appDirs().secrets];
+        for (const candidate of candidates) {
+          if (
+            !(await isPathWithinAllowedRoots(candidate, ctx.input.projectPath, [], protectedRoots, {
+              allowedFiles,
+              includeDescendants: kind === 'search',
+            }))
+          )
             return false;
         }
         return true;
       };
-      const permitted = !readOnly || ['read', 'search', 'fetch'].includes(kind) || hostTool;
+      const protectedBlocked = await protectedViolation();
+      const permitted = !protectedBlocked && (!readOnly || ['read', 'search', 'fetch'].includes(kind) || hostTool);
       const granted =
         permitted &&
         !!once &&
@@ -1079,7 +1107,23 @@ async function execute(ctx: ExecuteContext, deps: Dependencies): Promise<Execute
       if (ctx.signal.aborted) return { outcome: { outcome: 'cancelled' } };
       const option = granted ? once : reject;
       if (!granted)
-        ctx.emit({ at: now(), type: 'status', text: 'Cursor 操作被权限规则拒绝。', data: { decision: 'deny', kind } });
+        ctx.emit({
+          at: now(),
+          type: 'status',
+          text: protectedBlocked ? 'Cursor 拒绝访问受保护的凭据或配置路径。' : 'Cursor 操作被权限规则拒绝。',
+          data: {
+            decision: 'deny',
+            kind,
+            ...(protectedBlocked
+              ? {
+                  kind: 'native-denied',
+                  provider: 'cursor',
+                  blockedByPolicy: 'secret',
+                  reason: '受保护的凭据或配置路径',
+                }
+              : {}),
+          },
+        });
       return option
         ? { outcome: { outcome: 'selected', optionId: option.optionId } }
         : { outcome: { outcome: 'cancelled' } };

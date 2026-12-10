@@ -1798,8 +1798,15 @@ function routeOnce(
     }
 
     // Validate capability and explicit pins before temporary resource checks. Waiting cannot add a model.
-    // Automatic execution needs the CLI's own auto mode; a model without it would stop at the first tool.
+    // Automatic execution needs the CLI's own auto mode unless Claude runs deterministic read-only/toolless dontAsk.
     const automatic = (input.toolApprovalMode ?? settings.toolApprovalMode ?? 'auto') === 'auto';
+    const claudeDontAsk =
+      s.provider === 'claude' &&
+      (input.permissionMode === 'read-only' ||
+        !!input.untrustedContent ||
+        input.explicitNoTools === true ||
+        (input.latencySensitiveChat === true && !input.textOnly));
+    const needsAutoApproval = automatic && input.hybrid?.role !== 'cloud' && !claudeDontAsk;
     const pinnedModel = s.provider === 'cursor' && input.model ? cursorModelForPin(s.models, input.model) : undefined;
     const thirdParty = cursorThirdPartyAccess(s);
     const allowedModels = (pinnedModel ? [pinnedModel] : s.models).filter(
@@ -1807,7 +1814,7 @@ function routeOnce(
         modelAllowed(input, model) &&
         (input.model
           ? model.id === input.model
-          : !(automatic && model.noAutoApproval) &&
+          : !(needsAutoApproval && model.noAutoApproval) &&
             autoPickable(model) &&
             !cursorOutsidePlan(model, thirdParty) &&
             // Adult material, and tasks the category sends to Grok, go to Cursor's Grok models only.
@@ -1935,8 +1942,8 @@ function routeOnce(
       reject(`${model.label} 不在 Grok Build 套餐内，按 API 标价从预付余额扣费，不参与自动选择，钉选后可用`);
       continue;
     }
-    // The cloud side of a Hybrid turn runs without any tool that could need approval.
-    if (automatic && model.noAutoApproval && input.hybrid?.role !== 'cloud') {
+    // The cloud side of a Hybrid turn and Claude deterministic dontAsk turns run without the auto classifier.
+    if (needsAutoApproval && model.noAutoApproval) {
       reject(`${model.label} 不支持自动执行模式；请换模型，或在设置里把工具执行改为逐项确认`);
       continue;
     }

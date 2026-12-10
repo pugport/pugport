@@ -37,6 +37,17 @@ function publicValue({ id, name, mimeType, size, kind }: Attachment): Attachment
 /** Where PugPort keeps its private copies of attached files, under its data folder. */
 export const attachmentDirectory = (dataDir: string) => join(dataDir, 'attachments');
 
+/** Exact validated attachment file paths (and fitted copies) belonging strictly to this turn. */
+export function authorizedAttachmentPaths(attachments?: readonly RunAttachment[]): string[] {
+  if (!attachments?.length) return [];
+  const paths = new Set<string>();
+  for (const item of attachments) {
+    if (typeof item.path === 'string' && isAbsolute(item.path)) paths.add(item.path);
+    if (typeof item.fitted?.path === 'string' && isAbsolute(item.fitted.path)) paths.add(item.fitted.path);
+  }
+  return [...paths];
+}
+
 /** Files are private copies, never references to arbitrary renderer-supplied paths. */
 export class Attachments {
   readonly directory: string;

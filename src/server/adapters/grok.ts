@@ -149,6 +149,7 @@ const grokToollessArgs = (version?: string) => [
 ];
 
 export function grokExecutionArgs(ctx: ExecuteContext, promptFile: string, sessionId: string): string[] {
+  const toolless = !!ctx.input.untrustedContent || ctx.input.explicitNoTools === true;
   // Native auto classifies tool calls; trusted writable turns (local or device) bypass the classifier.
   const args = [
     '--prompt-file',
@@ -157,14 +158,20 @@ export function grokExecutionArgs(ctx: ExecuteContext, promptFile: string, sessi
     'streaming-messages-json',
     '--include-partial-messages',
     '--permission-mode',
-    ctx.approvalMode === 'auto' ? (trustedFullAccess(ctx) ? 'bypassPermissions' : 'auto') : 'dontAsk',
+    toolless
+      ? 'dontAsk'
+      : ctx.approvalMode === 'auto'
+        ? trustedFullAccess(ctx)
+          ? 'bypassPermissions'
+          : 'auto'
+        : 'dontAsk',
     '--no-subagents',
   ];
   if (ctx.route.model) args.push('--model', ctx.route.model);
   if (ctx.route.effort) args.push('--reasoning-effort', ctx.route.effort);
   if (ctx.nativeSessionId) args.push('--resume', ctx.nativeSessionId);
   else args.push('--session-id', sessionId);
-  if (ctx.input.untrustedContent) args.push(...grokToollessArgs(ctx.runtimeVersion));
+  if (toolless) args.push(...grokToollessArgs(ctx.runtimeVersion));
   else if (ctx.input.permissionMode === 'read-only') {
     args.push(
       '--tools',

@@ -240,7 +240,10 @@ test('Pi readonly extension keeps native reads but refuses writes, shell and unr
   }
   const ctx = { cwd: process.cwd(), hasUI: false };
   for (const toolName of ['read', 'grep', 'find', 'ls'])
-    assert.equal(await f.handler({ toolName, input: {} }, ctx), undefined);
+    assert.equal(
+      await f.handler({ toolName, input: toolName === 'read' ? { path: 'package.json' } : {} }, ctx),
+      undefined,
+    );
   for (const toolName of ['write', 'edit', 'bash', 'powershell', 'pugport_delegate'])
     assert.equal((await f.handler({ toolName, input: {} }, ctx))?.block, true);
 });

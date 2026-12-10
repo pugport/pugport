@@ -480,6 +480,10 @@ export type RunRecord = {
   permissionOrigin?: import('./permission-reason.ts').PermissionOrigin;
   /** Ran with no tools at all, answering from the given text only, because the task carried other people's words. */
   toolless?: boolean;
+  /** True when this run carried web-search results; prevents resuming it into a clean bypass turn. */
+  webDriven?: boolean;
+  /** Compact summary of native permission denial, preserved on summarized runs where events are cleared. */
+  nativeDenied?: import('./permission-reason.ts').NativeDeniedSummary;
   /** A side of a Hybrid turn: the cloud model behind the privacy gate, or the model on this computer. */
   hybrid?: import('./hybrid.ts').HybridRun;
   /** Hybrid cloud side: what the privacy gate hid or let through on this run's crossings, as counts. */

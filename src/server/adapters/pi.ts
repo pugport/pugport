@@ -19,7 +19,8 @@ import { currentHost, type Host } from '../platform/host.ts';
 import { freeSourceLocal, localModelCard, targetMayLog } from '../platform/local-models.ts';
 import { managedNodeRuntime } from '../platform/node-runtime.ts';
 import { executorImage } from '../attachment-image.ts';
-import { attachmentDirectory } from '../attachments.ts';
+import { authorizedAttachmentPaths } from '../attachments.ts';
+import { protectedPaths } from '../platform/path-scope.mjs';
 import { appDirs } from '../platform/dirs.ts';
 import {
   estimateImageCostUsd,
@@ -710,11 +711,13 @@ export function createPiAdapter(overrides: Partial<Dependencies> = {}): Adapter 
           // The user's own home folders for commands; never credentials.
           COMBORUNNER_PI_USER_HOME: trustedCommands ? JSON.stringify(userHome()) : '',
           COMBORUNNER_PI_CODEMODE: toolless || hybridCloud ? '' : 'on',
-          // A local model card reads only the project and PugPort's attachments, its read-only file tools included.
-          COMBORUNNER_PI_READ_ROOTS: showsReasoning
-            ? JSON.stringify(ctx.dataDir ? [attachmentDirectory(ctx.dataDir)] : [])
-            : '',
-          COMBORUNNER_PI_ATTACHMENT_ROOTS: ctx.dataDir ? JSON.stringify([attachmentDirectory(ctx.dataDir)]) : '',
+          // A local model card reads only the project and this turn's authorized attachments.
+          COMBORUNNER_PI_READ_ROOTS: showsReasoning ? JSON.stringify([]) : '',
+          COMBORUNNER_PI_ATTACHMENT_FILES: JSON.stringify(authorizedAttachmentPaths(ctx.input.attachments)),
+          // Pass host-computed protected read/write lists so API-card HOME/USERPROFILE isolation still protects
+          // the owner's real credentials (~/.ssh, ~/.aws, ~/.codex/auth.json, CLAUDE_CONFIG_DIR, APPDATA, secrets).
+          COMBORUNNER_PI_PROTECTED_READ_ROOTS: JSON.stringify(protectedPaths('read', [appDirs().secrets])),
+          COMBORUNNER_PI_PROTECTED_WRITE_ROOTS: JSON.stringify(protectedPaths('write', [appDirs().secrets])),
           COMBORUNNER_PI_PROTECTED_ROOTS: JSON.stringify([appDirs().secrets]),
           COMBORUNNER_PI_WEB_DRIVEN: ctx.input.webDriven ? '1' : '0',
           // Clear ambient bridge data; only this live run's temporary token may be used.

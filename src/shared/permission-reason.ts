@@ -32,7 +32,9 @@ type CeilingInput = {
   untrustedContent?: boolean;
   untrustedQuotesOnly?: boolean;
   prohibitCommands?: boolean;
+  explicitNoTools?: boolean;
   textOnly?: boolean;
+  hybrid?: { role?: string };
   backgroundTrigger?: unknown;
   webDriven?: boolean;
 };
@@ -46,6 +48,49 @@ export const runMayWrite = (input: CeilingInput): boolean =>
   !input.textOnly &&
   !input.backgroundTrigger;
 
+export type NativeDeniedSummary = {
+  provider?: string;
+  reason: string;
+  detail?: string;
+  blockedByPolicy?: 'secret' | 'web-driven';
+  webDriven?: boolean;
+};
+
+/**
+ * Derive one compact native-denial summary from a run's events so stored run summaries (which strip `events`),
+ * `WorkflowTrace`, and `rerunWithApproval` all agree — including on runs with mixed secret and non-secret denials.
+ */
+export function summarizeNativeDenied(
+  events?: ReadonlyArray<{ data?: Record<string, unknown> }>,
+): NativeDeniedSummary | undefined {
+  if (!events?.length) return undefined;
+  const deniedEvents = events.filter((event) => event.data?.kind === 'native-denied');
+  if (!deniedEvents.length) return undefined;
+  const allSecret = deniedEvents.every((event) => event.data?.blockedByPolicy === 'secret');
+  const chosen = allSecret
+    ? deniedEvents.at(-1)!
+    : ([...deniedEvents].reverse().find((event) => event.data?.blockedByPolicy !== 'secret') ?? deniedEvents.at(-1)!);
+  const data = chosen.data ?? {};
+  const provider = typeof data.provider === 'string' && data.provider ? data.provider : undefined;
+  const detail = typeof data.detail === 'string' && data.detail ? data.detail : undefined;
+  const rawReason = typeof data.reason === 'string' && data.reason ? data.reason : undefined;
+  const reason = detail || (rawReason && rawReason !== 'permission' ? rawReason : '额外权限请求');
+  const webDriven =
+    data.blockedByPolicy === 'web-driven' || events.some((event) => event.data?.kind === 'web-driven-turn');
+  const blockedByPolicy: NativeDeniedSummary['blockedByPolicy'] = allSecret
+    ? 'secret'
+    : webDriven
+      ? 'web-driven'
+      : undefined;
+  return {
+    ...(provider ? { provider } : {}),
+    reason,
+    ...(detail ? { detail } : {}),
+    ...(blockedByPolicy ? { blockedByPolicy } : {}),
+    ...(webDriven ? { webDriven: true } : {}),
+  };
+}
+
 /**
  * True when PugPort leaves the CLI unnarrowed for this turn (Codex full access, a device's bypass, Pi's shell): a
  * write turn in a project the owner trusts, not acting on web or search results. A local caller's writable task
@@ -58,7 +103,9 @@ export const trustedCommandTurn = (input: CeilingInput, trustedProject: boolean)
   !input.untrustedContent &&
   !input.untrustedQuotesOnly &&
   !input.prohibitCommands &&
+  !input.explicitNoTools &&
   !input.textOnly &&
+  input.hybrid?.role !== 'cloud' &&
   !input.webDriven &&
   // A lane answer carries the coordinator's words into a background turn; it keeps the CLI's own sandbox.
   (input.backgroundTrigger as { kind?: string } | undefined)?.kind !== 'lane-answer';

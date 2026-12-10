@@ -1832,8 +1832,9 @@ test('a local vision model is asked again before pictures go: one it now serves 
     };
     const vision = await run(true);
     assert.deepEqual([vision.outcome, vision.probes], ['sent', [target.id]]);
-    // A local card's read-only file tools read only the project and PugPort's attachments.
-    assert.deepEqual(JSON.parse(vision.env.COMBORUNNER_PI_READ_ROOTS!), [join(directory, 'data', 'attachments')]);
+    // A local card's read-only file tools read only the project and this turn's exact authorized attachments.
+    assert.deepEqual(JSON.parse(vision.env.COMBORUNNER_PI_READ_ROOTS!), []);
+    assert.deepEqual(JSON.parse(vision.env.COMBORUNNER_PI_ATTACHMENT_FILES!), [path]);
     assert.equal((vision.prompt?.images as unknown[]).length, 1);
     const fellBack = await run(false);
     assert.equal(fellBack.outcome, 'runtime-image-input-unavailable');
