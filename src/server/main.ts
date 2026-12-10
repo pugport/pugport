@@ -277,9 +277,14 @@ const account = new AccountService({
   providers: () => accountCliProviders(controller.nativeAccounts().accounts, controller.snapshots),
   changed: () => controller.broadcast(),
   applied: (settings) => {
+    const previousInstructions = controller.settings.globalInstructions ?? '';
     replaceSyncedSettings(controller.settings, settings);
-    // Synced personal instructions land in USER.md's owner block, the one source the prompt reads.
-    syncOwnerInstructions(personalMemory, controller.settings.globalInstructions);
+    const nextInstructions = controller.settings.globalInstructions ?? '';
+    // Synced personal instructions land in USER.md's owner block only when sync actually changed them,
+    // preserving hand-edited USER.md files during unrelated sync pulls.
+    if (nextInstructions !== previousInstructions) {
+      syncOwnerInstructions(personalMemory, controller.settings.globalInstructions);
+    }
     controller.broadcast();
   },
   assertIdle: () => {
