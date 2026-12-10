@@ -2331,8 +2331,10 @@ test('verifier-3 round 2 (#1-#4): Claude retry/device-init, protected env union 
       await writeFile(join(attachments, 'attached.txt'), 'att');
       // Symlink project/link -> outside/sub; accessing link/../escape.txt MUST resolve to outside/escape.txt!
       await symlink(outsideSub, join(project, 'link'));
+      const realNative = (p: string) =>
+        typeof realpathSync.native === 'function' ? realpathSync.native(p) : realpathSync(p);
       const resolvedEscape = await canonicalDestination(expandToolPath('link/../escape.txt', project));
-      assert.equal(resolvedEscape, join(realpathSync(outside), 'escape.txt'));
+      assert.equal(resolvedEscape, join(realNative(outside), 'escape.txt'));
 
       // Symlink note\u202FAM.txt -> ~/.ssh/id_rsa; asking Pi read for 'note AM.txt' must be blocked as protected!
       await symlink(join(homedir(), '.ssh', 'id_rsa'), join(project, 'note\u202FAM.txt'));
@@ -2377,7 +2379,7 @@ test('verifier-3 round 2 (#1-#4): Claude retry/device-init, protected env union 
       // Normal project read binds event.input.path to its validated canonical destination.
       const normalEvent = { toolName: 'read', toolCallId: 'ok1', input: { path: 'safe.txt' } };
       assert.equal(await handler(normalEvent, ctx), undefined);
-      assert.equal(normalEvent.input.path, join(realpathSync(project), 'safe.txt'));
+      assert.equal(normalEvent.input.path, join(realNative(project), 'safe.txt'));
     } finally {
       process.env = saved;
       await rm(tmp, removeTreeOptions);
