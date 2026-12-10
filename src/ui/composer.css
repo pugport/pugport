@@ -22,7 +22,7 @@
 /* A floating card: hairline edge, soft two-layer lift, and an accent halo while typing. */
 .conversation-composer {
   --composer-lift: 0 1px 2px rgba(15, 23, 42, 0.04), 0 10px 28px -14px rgba(15, 23, 42, 0.18);
-  border: 1px solid color-mix(in srgb, var(--control-border) 80%, transparent);
+  border: 1px solid var(--control-border);
   border-radius: 16px;
   background: var(--surface-1);
   box-shadow: var(--composer-lift);
@@ -31,7 +31,7 @@
     box-shadow var(--dur-2) var(--ease);
 }
 .conversation-composer:focus-within {
-  border-color: color-mix(in srgb, var(--accent) 70%, transparent);
+  border-color: var(--accent);
   box-shadow:
     0 0 0 4px var(--accent-soft),
     var(--composer-lift);

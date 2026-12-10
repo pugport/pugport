@@ -87,9 +87,10 @@
   letter-spacing: normal;
 }
 :root[data-theme='dark'] {
-  --bg-app: #18191c;
-  --surface-0: #18191c;
-  --surface-1: #141518;
+  /* Elevation climbs with lightness: L0 #131416 < canvas --bg < sidebar < surface-1 (menus, settings cards). */
+  --bg-app: #131416;
+  --surface-0: #131416;
+  --surface-1: #1a1b1f;
   --surface-2: #1f2024;
   --surface-3: #2a2b30;
   --hover: rgba(255, 255, 255, 0.05);
@@ -1819,9 +1820,9 @@ kbd {
 }
 .conversation-empty {
   min-height: 100%;
-  max-width: 700px;
+  max-width: 760px;
   margin: 0 auto;
-  padding: 40px 24px 60px;
+  padding: 48px 24px 56px;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1829,10 +1830,10 @@ kbd {
   text-align: center;
 }
 .conversation-empty h1 {
-  font-size: clamp(23px, 2.3vw, 31px);
-  font-weight: 500;
-  letter-spacing: normal;
-  line-height: 1.5;
+  font-size: clamp(24px, 2.4vw, 32px);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  line-height: 1.35;
   overflow-wrap: anywhere;
 }
 .conversation-empty p {
@@ -10544,15 +10545,6 @@ button.message-attachment-link:hover {
 .pug-pack-launcher .pug-pack-sidebar-pill-meta {
   color: var(--faint);
 }
-
-/* New-chat canvas: a calm, spacious hero above the composer. */
-.conversation-empty {
-  max-width: 760px;
-  padding: 48px 24px 56px;
-}
-.conversation-empty h1 {
-  font-size: clamp(24px, 2.4vw, 32px);
-  font-weight: 600;
-  letter-spacing: -0.01em;
-  line-height: 1.35;
+.pug-pack-launcher:hover .pug-pack-sidebar-pill-meta {
+  color: var(--muted);
 }

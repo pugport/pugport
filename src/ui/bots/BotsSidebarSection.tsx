@@ -117,21 +117,23 @@ export function BotsSidebarSection({
   return (
     <section className={`bots-section${collapsed ? ' is-collapsed' : ''}`} aria-labelledby="bots-section-title">
       <div className="bots-section-heading">
-        <button
-          type="button"
-          className="bots-section-toggle"
-          aria-expanded={!collapsed}
-          aria-controls="bots-section-body"
-          onClick={toggleCollapsed}
-        >
-          <ChevronDown size={13} className="bots-section-chevron" aria-hidden="true" />
-          <h3 id="bots-section-title">Bots</h3>
-          {bots.length > 0 && (
-            <span className="bots-total" aria-hidden="true">
-              {bots.length}
-            </span>
-          )}
-        </button>
+        <h3 id="bots-section-title" className="bots-section-title">
+          <button
+            type="button"
+            className="bots-section-toggle"
+            aria-expanded={!collapsed}
+            aria-controls="bots-section-body"
+            onClick={toggleCollapsed}
+          >
+            <ChevronDown size={13} className="bots-section-chevron" aria-hidden="true" />
+            <span>Bots</span>
+            {bots.length > 0 && (
+              <span className="bots-total" aria-hidden="true">
+                {bots.length}
+              </span>
+            )}
+          </button>
+        </h3>
         {needsYou > 0 && (
           <span className="bots-count" aria-label={`${needsYou} 个 Bot 需要你`}>
             {needsYou}

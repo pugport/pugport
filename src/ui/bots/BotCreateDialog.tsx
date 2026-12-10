@@ -54,6 +54,19 @@ export function moveSegmentedRadio<T extends string>(
   buttons?.[nextIndex]?.focus();
 }
 
+/** The active template a sidebar starter asked for; unknown or unavailable ids open the dialog unselected. */
+export function starterTemplate(list: readonly BotTemplate[], id: BotTemplateId | undefined) {
+  return id ? list.find((template) => template.id === id && template.availability === 'active') : undefined;
+}
+
+/**
+ * A held Enter keeps repeating after focus lands on the preselected card; only a fresh press may activate it,
+ * so opening the dialog from the keyboard never creates a Bot by itself.
+ */
+export function ignoreRepeatedActivation(event: KeyboardEvent<HTMLButtonElement>) {
+  if (event.repeat && (event.key === 'Enter' || event.key === ' ')) event.preventDefault();
+}
+
 /** The one permission pill a template card shows. */
 export function templateAccessLabel(template: Pick<BotTemplate, 'access' | 'requireConfirmation'>) {
   if (template.access === 'draft-only') return '仅草稿';
@@ -264,7 +277,7 @@ export function BotCreateDialog({
     if (!open || !dialog) return;
     const previous = document.activeElement as HTMLElement | null;
     const defaultProj = firstProjectId ? { projectId: firstProjectId, path: '' } : emptyProject;
-    const starter = list.find((template) => template.id === initialTemplateId && template.availability === 'active');
+    const starter = starterTemplate(list, initialTemplateId);
     setView('templates');
     setSelected(starter?.id ?? null);
     setProject(defaultProj);
@@ -272,13 +285,17 @@ export function BotCreateDialog({
     setCustom(makeCustomDraft(roles, defaultProj));
     setLocalError('');
     if (!dialog.open) dialog.showModal();
-    if (starter)
-      requestAnimationFrame(() => {
-        const card = dialog.querySelector<HTMLButtonElement>(`.bot-template-card[data-template="${starter.id}"]`);
-        card?.focus();
-        card?.scrollIntoView({ block: 'nearest' });
-      });
+    const frame = starter
+      ? requestAnimationFrame(() => {
+          const card = dialog.querySelector<HTMLButtonElement>(
+            `.bot-template-card[data-template="${CSS.escape(starter.id)}"]`,
+          );
+          card?.focus();
+          card?.scrollIntoView({ block: 'nearest' });
+        })
+      : 0;
     return () => {
+      if (frame) cancelAnimationFrame(frame);
       if (dialog.open) dialog.close();
       previous?.focus();
     };
@@ -459,6 +476,7 @@ export function BotCreateDialog({
                         tabIndex={active ? undefined : -1}
                         data-template={template.id}
                         disabled={active && locked}
+                        onKeyDown={ignoreRepeatedActivation}
                         onClick={() => pickTemplate(template)}
                       >
                         <BotPugAvatar avatar={template.avatar} scale={2} />

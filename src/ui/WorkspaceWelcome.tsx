@@ -22,6 +22,11 @@ const prefills: Record<'research' | 'organize', string> = {
   organize: '帮我整理这个文件夹：',
 };
 
+/** A starter fills only an empty composer; text the user already typed is never replaced. */
+export function prefillDraft<T extends { content: string }>(draft: T, text: string): T {
+  return draft.content.trim() ? draft : { ...draft, content: text };
+}
+
 /**
  * The calm hero shown above the empty conversation's first-run cards: a brand Pug, one line of guidance and
  * four everyday starters. Nothing here sends a message; chat starters only prefill and focus the composer.
