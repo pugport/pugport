@@ -1,4 +1,5 @@
 import { StartupMaintenance } from './startup-maintenance.ts';
+import { formatFrozenMemoryPrompt } from '../shared/memory.ts';
 import { accountChatIds } from '../shared/account-sync.ts';
 import { sharedUseInput } from '../shared/provider-terms.ts';
 import {
@@ -692,7 +693,10 @@ export class Workspace {
    */
   localTurnLookup() {
     const marks = new Map<string, Map<string, string>>();
-    return (message: Pick<ConversationMessage, 'id' | 'workflowId' | 'conversationId'>): string | undefined => {
+    return (
+      message: Pick<ConversationMessage, 'id' | 'workflowId' | 'conversationId'> & { localTurn?: string | null },
+    ): string | undefined => {
+      if (typeof message.localTurn === 'string') return this.controller.localCard(message.localTurn)?.id ?? '';
       let cards = marks.get(message.conversationId);
       if (!cards) {
         cards = new Map();
@@ -715,7 +719,7 @@ export class Workspace {
    * The earlier messages a turn may carry. A turn kept on a local model sees them all; any other turn, or a service
    * outside the computer, gets none of a local turn's messages.
    */
-  cloudContext<T extends Pick<ConversationMessage, 'id' | 'workflowId' | 'conversationId'>>(
+  cloudContext<T extends Pick<ConversationMessage, 'id' | 'workflowId' | 'conversationId' | 'localTurn'>>(
     workflow: Workflow | undefined,
     messages: T[],
   ) {
@@ -998,6 +1002,10 @@ export class Workspace {
   }
   conversationAutomation?: import('./conversation-automation.ts').ConversationAutomation;
   projectCliContext?: import('./project-cli-context.ts').ProjectCliContextService;
+  /** Curated USER.md / MEMORY.md, frozen into the prompt once per conversation; wired by main.ts. */
+  personalMemory?: import('./personal-memory.ts').PersonalMemoryService;
+  /** The past-chat recall index; incognito chats are purged from it as soon as they change. */
+  sessionRecall?: import('./session-recall.ts').SessionRecallIndex;
   remoteJobs?: import('./remote-jobs.ts').RemoteJobs;
   judgeRunner?: import('./judge-runner.ts').JudgeRunner;
   readonly store: WorkspaceStore;
@@ -1142,6 +1150,7 @@ export class Workspace {
         continue;
       }
       this.store.deleteConversation(conversation.id);
+      this.forgetRecall(conversation.id);
       projects.add(conversation.projectId);
       deleted++;
     }
@@ -3403,6 +3412,8 @@ ${report.text}`,
     if (uptoMessageId !== null && index < 0) throw new Error('分叉消息不存在或不属于当前对话。');
     const retained = messages.slice(0, index + 1).filter((message) => !this.isDelegatedInstruction(message));
     const messageIds = new Map(retained.map((message) => [message.id, randomUUID()]));
+    // A turn kept on a local model stays local in the branch too: its copies carry the mark the source task had.
+    const local = this.localTurnLookup();
     const conversation: Conversation = {
       id: randomUUID(),
       projectId: original.projectId,
@@ -3419,6 +3430,7 @@ ${report.text}`,
       this.store.save('conversation', conversation.id, conversation.projectId, conversation);
       const attachments = new Map<string, NonNullable<ConversationMessage['attachments']>[number]>();
       for (const message of retained) {
+        const localCard = local(message);
         // Copy visible history only. Workflow, native import/session, steering and external job IDs stay behind.
         const copy: ConversationMessage = {
           id: messageIds.get(message.id)!,
@@ -3427,6 +3439,7 @@ ${report.text}`,
           content: message.content,
           createdAt: message.createdAt,
           ...(isThirdPartyExchange(message) ? { untrustedContent: true } : {}),
+          ...(localCard !== undefined ? { localTurn: localCard } : {}),
           ...(message.webSearch
             ? {
                 webSearch: {
@@ -3833,6 +3846,7 @@ ${report.text}`,
       .prepare("UPDATE workspace_records SET updated_at=? WHERE kind='message' AND owner=?")
       .run(this.now(), id);
     this.refreshMemories(conversation.projectId);
+    if (off) this.forgetRecall(id);
     await this.memoryExports.flush(conversation.projectId);
     if (off)
       clearConversationMemoryExport(
@@ -3903,9 +3917,21 @@ ${report.text}`,
     if (this.store.get<Conversation>('conversation', id)?.incognito) return this.closeIncognito(id);
     const projectId = this.requireConversation(id).projectId;
     this.store.deleteConversation(id);
+    this.forgetRecall(id);
     this.refreshMemories(projectId);
     this.publish();
     return { deleted: true };
+  }
+  /**
+   * Past-chat recall drops a deleted or memory-off conversation at once instead of at its next search. Re-enabled
+   * chats come back with the next search's sync; incognito chats are never indexed.
+   */
+  private forgetRecall(id: string) {
+    try {
+      this.sessionRecall?.purgeConversation(id);
+    } catch (error) {
+      console.warn('Recall index cleanup failed; the next search re-syncs it:', redactError(error).slice(0, 300));
+    }
   }
   /** A side chat becomes an ordinary conversation in its main conversation's project (or the chat list). */
   promoteSideChat(id: string) {
@@ -7292,12 +7318,15 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
         }
       }
       const memoryAllowed = !folderMissing && this.store.memoryEnabled(conversationId);
-      const memory = this.store.memory(project.id);
-      const worklog = this.store
-        .worklog(project.id)
-        .map((x) => `[${x.at}] ${x.summary}`)
-        .join('\n\n')
-        .slice(0, 6000);
+      // An incognito or memory-off turn does not even read project memory, auto notes or the worklog.
+      const memory = memoryAllowed ? this.store.memory(project.id) : undefined;
+      const worklog = memoryAllowed
+        ? this.store
+            .worklog(project.id)
+            .map((x) => `[${x.at}] ${x.summary}`)
+            .join('\n\n')
+            .slice(0, 6000)
+        : '';
       const savedArchive = this.store.get<GrokHistoryArchive>('history-archive', project.id);
       const historyArchive =
         !savedArchive?.conversationId || savedArchive.conversationId === conversationId ? savedArchive : undefined;
@@ -7343,10 +7372,10 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
         !folderMissing && project.manuscript
           ? `这本书的正式正文在「${project.manuscript}」：读写章节、体检和改稿只针对这个文件夹，其他文件夹是旧稿、废稿或别的版本，不要改。`
           : '',
-        memoryAllowed && memory.content ? `用户维护的项目记忆：\n${memory.content.slice(0, 20000)}` : '',
+        memory?.content ? `用户维护的项目记忆：\n${memory.content.slice(0, 20000)}` : '',
         autoMemoryBlock(
           project,
-          this.store.memoryAuto(project.id)?.content,
+          memoryAllowed ? this.store.memoryAuto(project.id)?.content : undefined,
           !memoryAllowed ||
             !!sideChat ||
             !!input.untrustedContent ||
@@ -7442,7 +7471,7 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
         phase: 'queue',
         plan: [],
         runIds: [],
-        memoryRevision: memory.revision,
+        memoryRevision: memory?.revision ?? 0,
         memoryExcerpt: delegation?.review?.factCheck ? '' : memoryExcerpt,
         createdAt: this.now(),
         updatedAt: this.now(),
@@ -8335,7 +8364,30 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
   }
   private personalInstructions(workflow: Workflow): string {
     if (this.toolless(workflow)) return '';
+    const conversation = this.store.get<Conversation>('conversation', workflow.conversationId);
+    // An incognito turn carries nothing kept elsewhere: no personal instructions and no curated memory.
+    if (conversation?.incognito) return '';
     const instructions = this.controller.settings.globalInstructions?.trim();
+    if (this.personalMemory && conversation) {
+      try {
+        // Frozen at the conversation's first prompt, so later turns keep a byte-stable (cacheable) prefix.
+        const snapshot = this.personalMemory.loadSessionSnapshot({
+          conversationId: conversation.id,
+          globalInstructions: instructions,
+        });
+        // Memory off: the owner's own instructions still apply, agent-written memory does not.
+        return conversation.memory === 'off'
+          ? formatFrozenMemoryPrompt({
+              incognito: false,
+              userOwnerBlock: snapshot.userOwnerBlock,
+              userAgentBlock: '',
+              memoryBlock: '',
+            })
+          : snapshot.promptPrefix;
+      } catch {
+        // An unreadable memory folder falls back to the settings text below.
+      }
+    }
     return instructions ? `个人指令（适用于所有对话；与项目规则冲突时，项目规则优先）：\n${instructions}` : '';
   }
   private context(workflow: Workflow, handedOver = false) {

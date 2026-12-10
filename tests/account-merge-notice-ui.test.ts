@@ -73,7 +73,7 @@ test('a merge that needs confirmation shows one main-window notice that opens th
   pill.props.onOpen();
   tree = app.render();
   let shell = findNode(tree, named('SettingsShell'));
-  assert.equal(shell?.props.category, 'account');
+  assert.equal(shell?.props.category, 'devices');
   assert.equal(shell?.props.target?.id, 'account-merge', 'The sidebar status lands on the merge section');
 
   // Closing and then following the notice lands on the merge section as well.

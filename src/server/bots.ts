@@ -3,13 +3,14 @@ import { isAbsolute } from 'node:path';
 import { z } from 'zod';
 import { listAgentPresets, type AgentPreset } from '../shared/agent-presets.ts';
 import {
-  botAvatarIds,
   botLimits,
   builtinBotTemplates,
   deriveBotStatus,
   findBotTemplate,
+  isAcceptedBotAvatar,
+  normalizeBotAvatar,
+  resolveBotAvatar,
   type Bot,
-  type BotAvatarId,
   type BotCreateInput,
   type BotDelivery,
   type BotErrorCode,
@@ -48,7 +49,12 @@ const deliverySchema: z.ZodType<BotDelivery> = z.discriminatedUnion('kind', [
 ]);
 
 const templateIds = builtinBotTemplates.map((template) => template.id) as [BotTemplateId, ...BotTemplateId[]];
-const avatarEnum = z.enum(botAvatarIds as [BotAvatarId, ...BotAvatarId[]]);
+/** Accepts the 10 Pug ids plus known legacy ids from older clients, and stores only the Pug id. */
+const avatarEnum = z
+  .string()
+  .trim()
+  .refine((value) => isAcceptedBotAvatar(value), { message: 'Unknown Bot avatar' })
+  .transform((value) => normalizeBotAvatar(value)!);
 
 const optionalShortText = (max: number) => z.string().trim().max(max).optional();
 const nullableShortText = (max: number) => z.string().trim().max(max).nullable().optional();
@@ -280,7 +286,7 @@ export class BotsService {
         const bot: Bot = {
           id: botId,
           name: routine.name,
-          avatar: 'calendar-clock',
+          avatar: 'planner',
           enabled: routine.enabled,
           presetId: routine.agentPresetId ?? (routine.permissionMode === 'read-only' ? 'investigation' : 'standard'),
           ...(syncedProjectId ? { projectId: syncedProjectId } : {}),
@@ -324,7 +330,7 @@ export class BotsService {
         this.saveBot({
           id: botId,
           name: agent.name,
-          avatar: agent.id === 'grok-bot' ? 'sparkles' : 'globe',
+          avatar: agent.id === 'grok-bot' ? 'researcher' : 'scout',
           enabled: agent.enabled,
           presetId: 'investigation',
           external: agent.id,
@@ -384,6 +390,18 @@ export class BotsService {
         ...(requireConfirmation ? { toolApprovalMode: 'ask' as const } : {}),
       };
     };
+  }
+
+  /** Slack Bot bindings with their roles, handed to the device node chosen to run Slack. */
+  slackHandoverBindings(): { botId: string; channel?: string; enabled: boolean; presetId?: string }[] {
+    return this.storedBots()
+      .filter((bot) => bot.trigger === 'slack')
+      .map((bot) => ({
+        botId: bot.id,
+        ...(bot.slackChannel?.trim() ? { channel: bot.slackChannel.trim() } : {}),
+        enabled: bot.enabled,
+        ...(bot.presetId ? { presetId: bot.presetId } : {}),
+      }));
   }
 
   /** Outward resolver for SlackGateway: matches channel-specific Bot first, else channel-mention default Bot. */
@@ -590,6 +608,8 @@ export class BotsService {
 
     return {
       ...bot,
+      // Legacy stored avatar ids render as their mapped Pug without rewriting storage.
+      avatar: resolveBotAvatar(bot),
       enabled: effectiveEnabled,
       status: derived.status,
       ...(derived.reason ? { statusReason: derived.reason } : {}),
@@ -742,7 +762,7 @@ export class BotsService {
       const bot: Bot = {
         id: `bot:${randomUUID()}`,
         name,
-        avatar: parsed.avatar ?? template?.avatar ?? 'messages-square',
+        avatar: parsed.avatar ?? template?.avatar ?? 'lead',
         description: parsed.description?.trim() || template?.description,
         enabled: parsed.enabled === true,
         presetId: preset.id,
@@ -781,7 +801,7 @@ export class BotsService {
       const bot: Bot = {
         id: botId,
         name,
-        avatar: parsed.avatar ?? (external === 'grok-bot' ? 'sparkles' : 'globe'),
+        avatar: parsed.avatar ?? (external === 'grok-bot' ? 'researcher' : 'scout'),
         description: parsed.description?.trim() || template?.description,
         enabled: enable,
         presetId: preset.id,
@@ -808,7 +828,7 @@ export class BotsService {
     const bot: Bot = {
       id: botId,
       name,
-      avatar: parsed.avatar ?? template?.avatar ?? 'calendar-clock',
+      avatar: parsed.avatar ?? template?.avatar ?? 'planner',
       description: parsed.description?.trim() || template?.description,
       enabled: false,
       presetId: preset.id,

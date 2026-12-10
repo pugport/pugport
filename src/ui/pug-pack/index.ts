@@ -82,3 +82,4 @@ export {
   pugPackActiveCount,
   type PugPackDashboardViewProps,
 } from './PugPackDashboard';
+export { pugPackPresence, type PugPackPresence } from './pug-pack-presence';

@@ -242,9 +242,20 @@ test('category IDs and order are stable; only the current category supplies comp
   assert.equal(settingsCategory('extensions'), 'general');
   assert.equal(settingsCategory('connect'), 'general');
   assert.equal(settingsCategory('data'), 'general');
+  // Saved links to retired tabs land on the category that now owns their fields.
+  assert.equal(settingsCategory('conversation'), 'general');
+  assert.equal(settingsCategory('account'), 'devices');
   assert.deepEqual(
     settingsCategories.map((item) => item.id),
-    ['general', 'account', 'personal', 'conversation', 'routing', 'devices', 'permissions', 'advanced'],
+    ['general', 'devices', 'personal', 'routing', 'permissions', 'advanced'],
+  );
+  assert.deepEqual(
+    settingsCategories.filter((item) => item.advanced).map((item) => item.id),
+    ['advanced'],
+  );
+  assert.deepEqual(
+    settingsCategories.map((item) => item.order),
+    [0, 1, 2, 3, 4, 5],
   );
   const h = uiHarness(studio, { __backend: { state, api: async () => ({}), reload: async () => {} } });
   const render = () => h.render('default');
@@ -269,7 +280,7 @@ test('category IDs and order are stable; only the current category supplies comp
         `${category.id}: ${name}`,
       );
     const page = findNode(tree, (node) => node.type?.name === 'SettingsPage');
-    assert.equal(page?.props.category, expected.length || category.id === 'account' ? undefined : category.id);
+    assert.equal(page?.props.category, expected.length ? undefined : category.id);
   }
   h.unmount();
 });
@@ -369,22 +380,53 @@ test('settings use the platform trash name', async () => {
       reload: async () => {},
       notify() {},
     });
-    assert.ok(findNode(tree, (node) => node.props.children?.includes?.(`删除文件时直接移到${label}`)));
+    const row = findNode(
+      tree,
+      (node) => node.type?.name === 'SettingsRow' && node.props.title === `删除文件时直接移到${label}`,
+    );
+    assert.ok(row, `${platform} trash row`);
+    assert.match(String(row.props.description), new RegExp(`直接移到系统${label}`));
+    assert.ok(findNode(row.props.control, (node) => node.props['aria-label'] === `删除文件时直接移到${label}`));
     h.unmount();
   }
 });
 
 test('each settings field belongs to its requested category', async () => {
   const code = await uiBundle('src/ui/App.tsx');
-  const fields = {
-    general: ['任务完成通知', 'keepAwake'],
-    personal: ['global-instructions', 'MemoryDistillationSwitch', 'memory'],
-    conversation: ['发送快捷键', '自动插话', '显示自动回复的执行器、模型和强度'],
-    routing: ['ExecutorChecklist', 'RoutingProfilesSettings', '默认调度方式', 'reservePercent', 'autoUseResetCards'],
-    permissions: ['工具确认方式', 'recycleWithoutAsking', 'SandboxSettings'],
-    advanced: ['启用固定路由偏好', 'defaultProjectPath', 'refreshSeconds', 'maxQuotaAgeSeconds', 'maxConcurrentRuns'],
+  const fields: Record<string, string[]> = {
+    general: ['AppSection', '发送快捷键', '任务完成通知', '播放提示音'],
+    personal: ['global-instructions', 'MemoryDistillationSwitch', '自动插话'],
+    routing: ['ExecutorChecklist', '路由目标', '默认调度方式'],
+    permissions: ['工具确认方式', '删除文件时直接移到', 'SandboxSettings', 'section":"sharing'],
+    advanced: [
+      'settings-advanced-group',
+      'RoutingProfilesSettings',
+      '启用固定路由偏好',
+      '账号使用顺序',
+      '允许执行器互相调用',
+      '额度用完时自动用重置卡',
+      'reservePercent',
+      '保留额度',
+      'unknownQuotaPolicy',
+      'HindsightSettingsPanel',
+      'kind":"memory',
+      'section":"advanced',
+      'defaultProjectPath',
+      'maxConcurrentRuns',
+      'kind":"data',
+      'GcloudSettings',
+      '任务运行时不让电脑休眠',
+      'BlackoutSettingsRow',
+    ],
   };
-  for (const [category, expected] of Object.entries(fields)) {
+  const removed = [
+    'refreshSeconds',
+    'maxQuotaAgeSeconds',
+    'showAutomaticReplyIdentity',
+    '显示自动回复的执行器、模型和强度',
+    'LocalServerSettings',
+  ];
+  const render = (category: string) => {
     const h = uiHarness(code);
     const tree = h.render('SettingsPage', {
       state,
@@ -393,19 +435,55 @@ test('each settings field belongs to its requested category', async () => {
       reload: async () => {},
       notify() {},
     });
-    const serialized = JSON.stringify(tree, (key, value) =>
-      typeof value === 'function' ? (key === 'type' ? value.name : value.toString()) : value,
-    );
+    h.unmount();
+    return {
+      tree,
+      serialized: JSON.stringify(tree, (key, value) =>
+        typeof value === 'function' ? (key === 'type' ? value.name : value.toString()) : value,
+      ),
+    };
+  };
+  const rendered = Object.fromEntries(Object.keys(fields).map((category) => [category, render(category)]));
+  for (const [category, expected] of Object.entries(fields)) {
+    const { tree, serialized } = rendered[category]!;
     for (const field of expected) assert.ok(serialized.includes(field), `${category} is missing ${field}`);
+    // A field lives in exactly one category.
+    for (const [other, owned] of Object.entries(fields))
+      if (other !== category)
+        for (const field of owned) assert.ok(!serialized.includes(field), `${category} also shows ${other}'s ${field}`);
+    for (const field of removed) assert.ok(!serialized.includes(field), `${category} still shows ${field}`);
     assert.doesNotMatch(serialized, /Jev|TypeSafe|settings-judgment/);
-    if (category !== 'advanced') {
+    if (category !== 'advanced')
       assert.equal(
-        findNode(tree, (node) => node.type === 'input' && String(node.props.onChange).includes('refreshSeconds')),
+        findNode(tree, (node) => node.type === 'details'),
         undefined,
       );
-    }
-    h.unmount();
   }
+  // Advanced groups start collapsed.
+  const groups: any[] = [];
+  const walk = (node: any) => {
+    if (Array.isArray(node)) node.forEach(walk);
+    else if (node && typeof node === 'object') {
+      if (node.type === 'details') groups.push(node);
+      walk(node.props?.children);
+    }
+  };
+  walk(rendered.advanced!.tree);
+  assert.deepEqual(
+    groups.map((node) => [node.props.className, node.props.open, text(node.props.children[0])]),
+    [
+      ['settings-advanced-group', undefined, '路由与额度策略'],
+      ['settings-advanced-group', undefined, '记忆引擎'],
+      ['settings-advanced-group', undefined, '路由判断引擎'],
+      ['settings-advanced-group', undefined, '运行环境'],
+      ['settings-advanced-group', undefined, '云端与系统'],
+    ],
+  );
+  // The retired Conversation tab is gone: a saved selection opens General, and archives live in the sidebar.
+  assert.equal(settingsCategory('conversation'), 'general');
+  // Devices are rendered by the shell, not by SettingsPage.
+  assert.ok(!render('devices').serialized.includes('settings-row'));
+  for (const field of Object.values(fields).flat()) assert.ok(!render('devices').serialized.includes(field), field);
 });
 
 for (const [component, file, errorText] of [
@@ -538,4 +616,41 @@ test('Studio waits for ready setup and first pull before prefilling account pref
   render();
   assert.equal(calls.filter((x) => x.path === '/api/settings').length, 1);
   h.unmount();
+});
+
+test('Advanced runtime shows localServerAutoStart recovery switch only when explicitly saved false', async () => {
+  const appCode = await uiBundle('src/ui/App.tsx');
+  const calls: Array<{ path: string; body: any }> = [];
+  const renderAdvanced = (localServerAutoStart: boolean | undefined) => {
+    const h = uiHarness(appCode);
+    const tree = h.render('SettingsPage', {
+      state: {
+        ...state,
+        settings: { ...state.settings, ...(localServerAutoStart === undefined ? {} : { localServerAutoStart }) },
+      },
+      api: async (path: string, body: any) => {
+        calls.push({ path, body });
+        return {};
+      },
+      reload: async () => {},
+      notify: () => {},
+      category: 'advanced',
+    });
+    return { h, tree };
+  };
+  const normal = renderAdvanced(undefined);
+  assert.equal(
+    findNode(normal.tree, (node) => node.props?.['aria-label'] === '需要时自动启动本地模型服务'),
+    undefined,
+  );
+  normal.h.unmount();
+
+  const legacyOff = renderAdvanced(false);
+  const toggle = findNode(legacyOff.tree, (node) => node.props?.['aria-label'] === '需要时自动启动本地模型服务');
+  assert.ok(toggle, 'recovery switch appears when localServerAutoStart is false');
+  assert.equal(toggle.props.checked, false);
+  toggle.props.onChange({ target: { checked: true } });
+  await nextTurn();
+  assert.ok(calls.some((call) => call.path === '/api/settings' && call.body?.localServerAutoStart === true));
+  legacyOff.h.unmount();
 });

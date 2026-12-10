@@ -78,6 +78,20 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { safeToolEventText, safeToolEventValue } from '../shared/tool-event-data.ts';
 import {
+  availableMemoryTools,
+  buildMemoryCallerContext,
+  callMemoryTool,
+  memoryBridgeTool,
+  type PersonalMemoryService,
+} from './personal-memory.ts';
+import {
+  availableRecallTools,
+  buildRecallCallerContext,
+  callRecallTool,
+  recallBridgeTool,
+  type SessionRecallIndex,
+} from './session-recall.ts';
+import {
   branchPublishAvailable,
   mergeBranchPullRequest,
   openBranchPullRequest,
@@ -1229,7 +1243,11 @@ const builtInTools = new Set([
   'push_branch',
   'open_branch_pull_request',
   'merge_branch_pull_request',
+  memoryBridgeTool.name,
+  recallBridgeTool.name,
 ]);
+/** File tools that still wait for the user's decision when the run asks before tool calls (Bots, ask mode). */
+const askModeFileTools = ['organize_files', 'recycle_files'];
 
 /** The schema each built-in tool advertises in tools/list, checked at tools/call before the handler runs. */
 const declaredToolSchemas = (() => {
@@ -1254,6 +1272,8 @@ const declaredToolSchemas = (() => {
     ...localWebSearchTools,
     ...organizeTools,
     ...localTools,
+    memoryBridgeTool,
+    recallBridgeTool,
   ] as { name: string; inputSchema?: unknown }[];
   for (const { name, inputSchema } of definitions) {
     let schema = inputSchema as ToolSchema | undefined;
@@ -1268,6 +1288,13 @@ const declaredToolSchemas = (() => {
 })();
 
 export class AgentBridge {
+  /**
+   * Curated personal memory (USER.md / MEMORY.md) and the past-chat recall index, wired by main.ts. Absent means
+   * neither tool is offered. Each call re-derives its caller context from the store, so incognito, memory-off,
+   * untrusted, external, side-chat and background turns never read or write either.
+   */
+  personalMemory?: PersonalMemoryService;
+  sessionRecall?: SessionRecallIndex;
   /** Hybrid runs already told that a message for them was held back: told once per turn, however often it waits. */
   private heldBack = new Set<string>();
   private mediaManager?: MediaAnalysisManager;
@@ -1976,6 +2003,8 @@ export class AgentBridge {
             ...(this.searchAccess(caller) ? webSearchTools : []),
             ...(this.localSearchAccess(caller) ? localWebSearchTools : []),
             ...(caller.write ? organizeTools : []),
+            ...(this.personalMemory ? availableMemoryTools(this.memoryCaller(caller)) : []),
+            ...(this.sessionRecall ? availableRecallTools(this.recallCaller(caller)) : []),
             ...(caller.deferredTools ? availableConversationTools(this.workspace, caller) : []),
             ...localTools.filter(
               (tool) =>
@@ -2406,6 +2435,16 @@ export class AgentBridge {
               !extensions
                 .bridgeTools(false, caller.skills, this.mcpScope(caller).servers)
                 .some((tool) => tool.name === name));
+          // Ask mode (a Bot that requires confirmation, or the owner's ask setting): moving or recycling files waits
+          // for the user even though the executor itself pre-approves PugPort's file tools.
+          if (askModeFileTools.includes(name) && caller.run.toolApprovalMode === 'ask') {
+            const preview = JSON.stringify(args, null, 2);
+            if (preview.length > 18000) throw new Error(approvalPreviewTooLong);
+            const approved = await this.controller.approve(caller.run, name, preview, signal ?? caller.signal, {
+              requireUser: true,
+            });
+            if (!approved) throw new Error('用户没有允许这次文件整理或回收，未做任何改动。');
+          }
           // The captured caller can outlive a concurrent wait that yields its writer slot.
           if (mutating) releaseMutation = this.controller.retainMutation(caller.run.id, signal);
           if (installed) {
@@ -2838,6 +2877,25 @@ export class AgentBridge {
       return JSON.stringify({ ...report, job_id: report.id });
     }
     if (name === 'recycle_files') return this.recycle(caller, args, signal, steps);
+    if (name === memoryBridgeTool.name) {
+      if (!this.personalMemory) throw new Error('个人记忆尚未启用。');
+      const result = await callMemoryTool(this.personalMemory, this.memoryCaller(caller), args, (notice) =>
+        this.controller.recordRunEvent(caller.run.id, {
+          at: notice.at,
+          type: 'status',
+          text: notice.summary,
+          data: { source: 'pugport', kind: 'memory-write', detail: safeToolEventValue(notice) },
+        }),
+      );
+      return JSON.stringify(result);
+    }
+    if (name === recallBridgeTool.name) {
+      if (!this.sessionRecall) throw new Error('历史检索尚未启用。');
+      const result = await callRecallTool(this.sessionRecall, this.recallCaller(caller), args, {
+        store: this.workspace.store,
+      });
+      return JSON.stringify(result);
+    }
     if (name === 'find_files') return findFiles(await this.localFolder(caller, args), caller.run.projectPath, steps);
     if (name === 'search_text') return searchText(await this.localFolder(caller, args), caller.run.projectPath, steps);
     if (name === 'check_style') {
@@ -4011,6 +4069,20 @@ export class AgentBridge {
       structuredContent: result.receipt,
       ...(result.receipt.status !== 'completed' ? { isError: true } : {}),
     };
+  }
+
+  /** Fail-closed: derived from durable records on every list and call, never from the model's arguments. */
+  private memoryCaller(caller: Caller) {
+    const context = buildMemoryCallerContext(this.workspace.store, caller.run, { background: !!caller.background });
+    return {
+      ...context,
+      // A local-only or Hybrid turn must not spill into memory that later cloud prompts read.
+      localTurn: context.localTurn || !!caller.localOnly || !!caller.run.hybrid,
+      delegated: context.delegated || caller.child,
+    };
+  }
+  private recallCaller(caller: Caller) {
+    return buildRecallCallerContext(this.workspace.store, caller.run, { background: !!caller.background });
   }
 
   private async recycle(

@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from 'react';
-import { Loader2, Send } from 'lucide-react';
+import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
+import { Loader2, Pencil, Plus, Send, Trash2, Unlink } from 'lucide-react';
 import {
+  calendarDay,
   gcpConsoleLinks,
   idleCountdown,
   remoteServerExpiry,
@@ -14,6 +15,8 @@ import {
   type RemoteServerView,
   type RemoteServersView,
   type InstaboxMachineView,
+  type RemoteServerEntryInput,
+  type RemoteServerEntryPatch,
 } from '../shared/remote-servers';
 import { dateLabel } from './App';
 import { deviceBytes, DeviceQuotaChips } from './DeviceUsage';
@@ -21,10 +24,11 @@ import { EvenCards } from './QuotaZoom';
 import type { Api, Notice } from './Workspace';
 import { failure, sendFilesToDevice } from './Devices';
 import { desktopBridge } from './desktop';
-import { withNames } from './i18n';
+import { translateInterfaceText, withNames } from './i18n';
 import type { DeviceView, DevicesView } from '../shared/devices';
 import { ServerEnroll, EnrollmentStatus, type Enrollment } from './ServerEnroll';
 import { ConfirmDialog } from './ConfirmDialog';
+import { CardMenu, type CardMenuItem } from './controls';
 
 export function remoteServerExpiryLabel(expiry: RemoteServerExpiry): string {
   if (expiry.state === 'unknown') return '到期日未记录';
@@ -382,6 +386,8 @@ export function RemoteServerCard({
   onInstaboxAction,
   onMachineConnect,
   onMachineDisconnect,
+  onEdit,
+  onRemoveServer,
 }: {
   api: Api;
   notify: (notice: Notice) => void;
@@ -399,6 +405,8 @@ export function RemoteServerCard({
   onInstaboxAction?: (machine: InstaboxMachineView, action: 'pause' | 'resume') => void;
   onMachineConnect?: (machine: InstaboxMachineView) => void;
   onMachineDisconnect?: (machine: InstaboxMachineView) => void;
+  onEdit?: (server: RemoteServerView) => void;
+  onRemoveServer?: (server: RemoteServerView, device?: DeviceView) => void;
 }) {
   const [sending, setSending] = useState(false);
   const sendFiles = async () => {
@@ -441,6 +449,36 @@ export function RemoteServerCard({
       .filter(Boolean)
       .join(' · ');
     const action = machine.state === 'running' ? 'pause' : machine.state === 'paused' ? 'resume' : undefined;
+    // Discovered from instabox, not listed by hand: nothing here to edit or remove from the list.
+    const sendBlocked =
+      device?.online !== true || machine.state !== 'running' || machine.stale || pending
+        ? '设备不在线，无法发送文件。'
+        : !desktopBridge()?.pickFiles
+          ? '请在桌面应用中选择要发送的文件。'
+          : undefined;
+    const machineMenu: CardMenuItem[] = device
+      ? [
+          {
+            id: 'send-files',
+            label: '发送文件…',
+            icon: <Send size={14} />,
+            disabled: sending || disconnecting || !!sendBlocked,
+            title: sendBlocked,
+            onSelect: () => void sendFiles(),
+          },
+          ...(onMachineDisconnect
+            ? [
+                {
+                  id: 'disconnect',
+                  label: '断开',
+                  icon: <Unlink size={14} />,
+                  disabled: disconnecting,
+                  onSelect: () => onMachineDisconnect(machine),
+                },
+              ]
+            : []),
+        ]
+      : [];
     return (
       <article
         className="quota-card compact-quota-card remote-server-card unknown"
@@ -461,6 +499,7 @@ export function RemoteServerCard({
           >
             {state}
           </span>
+          <CardMenu label={withNames('更多操作：{0}', [machine.name])} hasNames items={machineMenu} />
         </div>
         <div className="quota-body">
           {onMachineConnect && !device && (
@@ -555,6 +594,33 @@ export function RemoteServerCard({
   const running = server.cloud?.status === 'RUNNING';
   // Readings are fresh only while gcloud keeps saying it runs; after a failed read they are the last ones, dated.
   const stale = !running || !!server.cloud?.reason;
+  const enrolling = isEnrolling(enrollment);
+  const menu: CardMenuItem[] = [
+    ...(onEdit ? [{ id: 'edit', label: '编辑…', icon: <Pencil size={14} />, onSelect: () => onEdit(server) }] : []),
+    ...(device && server.ssh && onDisconnect
+      ? [
+          {
+            id: 'disconnect',
+            label: '断开',
+            icon: <Unlink size={14} />,
+            disabled: disconnecting || sending,
+            onSelect: () => onDisconnect({ ...server, ssh: server.ssh! }),
+          },
+        ]
+      : []),
+  ];
+  if (onRemoveServer) {
+    if (menu.length) menu.push('separator');
+    menu.push({
+      id: 'remove',
+      label: '移除服务器…',
+      icon: <Trash2 size={14} />,
+      danger: true,
+      disabled: disconnecting || enrolling,
+      title: enrolling ? '正在接入，请等待完成后再移除。' : undefined,
+      onSelect: () => onRemoveServer(server, device),
+    });
+  }
   return (
     <article
       className={`quota-card compact-quota-card remote-server-card ${expiry.state}`}
@@ -567,6 +633,7 @@ export function RemoteServerCard({
           {server.name}
         </h3>
         <span className={`plan-badge remote-server-expiry ${expiry.state}`}>{remoteServerExpiryLabel(expiry)}</span>
+        <CardMenu label={withNames('更多操作：{0}', [server.name])} hasNames items={menu} />
       </div>
       <div className="quota-body">
         {gcp && <CloudPower cloud={server.cloud} />}
@@ -627,7 +694,7 @@ export function RemoteServerCard({
               接入
             </button>
           ))}
-        <EnrollmentStatus job={enrollment} disabled={server.enrollmentDisabled} />
+        <EnrollmentStatus job={enrollment} disabled={!device && !!server.ssh && !gcp && server.enrollmentDisabled} />
         {retry && (
           <div>
             <p className="inline-error" role="alert">
@@ -745,6 +812,9 @@ export function RemoteServerCards({
   onMachineDisconnect,
   onRemoveSsh,
   enrollments = [],
+  onEdit,
+  onRemoveServer,
+  onAdd,
 }: {
   api: Api;
   notify: (notice: Notice) => void;
@@ -763,10 +833,15 @@ export function RemoteServerCards({
   enrollments?: Enrollment[];
   disconnecting?: boolean;
   onRetry?: (server: RemoteServerView & { ssh: string }) => void;
+  onEdit?: (server: RemoteServerView) => void;
+  onRemoveServer?: (server: RemoteServerView, device?: DeviceView) => void;
+  /** Shows 添加服务器, and the section even while nothing is listed, so the first server can be added. */
+  onAdd?: () => void;
 }) {
   if (
     !view ||
-    (!view.servers.length &&
+    (!onAdd &&
+      !view.servers.length &&
       !view.error &&
       !view.instabox?.machines.length &&
       !view.instabox?.error &&
@@ -779,7 +854,17 @@ export function RemoteServerCards({
     .sort((a, b) => daysLeft(a, now) - daysLeft(b, now));
   return (
     <section aria-label="远程服务器" className="web-quota-section remote-server-section">
-      <h2>远程服务器</h2>
+      {onAdd ? (
+        <div className="remote-server-header">
+          <h2>远程服务器</h2>
+          <button type="button" className="button secondary tiny" onClick={onAdd}>
+            <Plus size={12} />
+            添加服务器
+          </button>
+        </div>
+      ) : (
+        <h2>远程服务器</h2>
+      )}
       {view.instabox?.error && (
         <p className="inline-error" role="alert">
           无法连接 instabox
@@ -809,9 +894,11 @@ export function RemoteServerCards({
               device={server.ssh ? devices.find((device) => device.tunnel?.ssh === server.ssh) : undefined}
               onConnect={onConnect}
               onDisconnect={onDisconnect}
-              retry={retry?.[server.name]}
+              retry={retry && Object.hasOwn(retry, server.name) ? retry[server.name] : undefined}
               disconnecting={disconnecting}
               onRetry={server.ssh ? () => onRetry?.({ ...server, ssh: server.ssh! }) : undefined}
+              onEdit={onEdit}
+              onRemoveServer={onRemoveServer}
             />
           )),
           ...(view.instabox?.machines ?? []).map((machine) => (
@@ -841,6 +928,214 @@ export function RemoteServerCards({
         ]}
       </EvenCards>
     </section>
+  );
+}
+
+const isEnrolling = (job?: Enrollment) => !!job && job.status !== 'completed' && job.status !== 'failed';
+const sshAliasPattern = /^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$/;
+
+const entryFields = [
+  { key: 'name', label: '名称', required: true, maxLength: 60 },
+  { key: 'ssh', label: 'SSH 别名', maxLength: 63, placeholder: '例如 my-vps（留空则不读实时状态）' },
+  { key: 'provider', label: '服务商', maxLength: 60 },
+  { key: 'region', label: '地区', maxLength: 60 },
+  { key: 'spec', label: '配置', maxLength: 120, placeholder: '例如 4 vCPU · 8 GB' },
+  { key: 'purpose', label: '用途', maxLength: 200 },
+  { key: 'expiresOn', label: '到期日', maxLength: 10, placeholder: 'YYYY-MM-DD' },
+  { key: 'credit', label: '剩余赠金', maxLength: 60 },
+  { key: 'note', label: '备注', maxLength: 300 },
+] as const;
+type EntryKey = (typeof entryFields)[number]['key'];
+type EntryValues = Record<EntryKey, string>;
+
+/** Adds a server to remote-servers.json, or edits the listed fields of one; other fields in the file stay. */
+export function RemoteServerDialog({
+  api,
+  initial,
+  identityLocked = false,
+  onSaved,
+  onClose,
+}: {
+  api: Api;
+  /** The server being edited; absent adds a new one. */
+  initial?: RemoteServer;
+  /** Locks name and SSH alias while paired or enrolling so device identity stays aligned. */
+  identityLocked?: boolean;
+  onSaved: (view: RemoteServersView, added: boolean) => void;
+  onClose: () => void;
+}) {
+  const ref = useRef<HTMLDialogElement>(null);
+  const titleId = useId();
+  const [values, setValues] = useState<EntryValues>(
+    () => Object.fromEntries(entryFields.map(({ key }) => [key, initial?.[key] ?? ''])) as EntryValues,
+  );
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+  const [errorField, setErrorField] = useState('');
+  const latestClose = useRef(onClose);
+  latestClose.current = onClose;
+  const mounted = useRef(true);
+  const isFieldLocked = (key: EntryKey) => !!initial && identityLocked && (key === 'name' || key === 'ssh');
+  useEffect(() => {
+    mounted.current = true;
+    const previous = document.activeElement as HTMLElement | null;
+    const dialog = ref.current;
+    if (!dialog)
+      return () => {
+        mounted.current = false;
+      };
+    dialog.showModal();
+    dialog.querySelector<HTMLInputElement>('input:not(:disabled)')?.focus();
+    return () => {
+      mounted.current = false;
+      dialog.close();
+      if (previous?.isConnected) previous.focus();
+    };
+  }, []);
+  const close = () => {
+    if (!saving) latestClose.current();
+  };
+  const submit = async (event: FormEvent) => {
+    event.preventDefault();
+    if (saving) return;
+    const trimmed = Object.fromEntries(entryFields.map(({ key }) => [key, values[key].trim()])) as EntryValues;
+    const fail = (message: string) => {
+      setErrorField('');
+      setError(message);
+    };
+    if (!trimmed.name) return fail('请填写名称。');
+    if (!isFieldLocked('name') && (trimmed.name === '.' || trimmed.name === '..')) return fail('名称不能是 . 或 ..。');
+    if (!isFieldLocked('ssh') && trimmed.ssh && !sshAliasPattern.test(trimmed.ssh))
+      return fail('SSH 别名只能包含字母、数字、点、下划线或连字符，且以字母或数字开头。');
+    if (trimmed.expiresOn && calendarDay(trimmed.expiresOn) === undefined) return fail('到期日要写成 YYYY-MM-DD。');
+    let request: Promise<RemoteServersView>;
+    if (initial) {
+      const patch: Record<string, string | boolean | null> = {};
+      for (const { key } of entryFields) {
+        if (isFieldLocked(key)) continue;
+        if (trimmed[key] !== (initial[key] ?? '').trim()) patch[key] = trimmed[key] || null;
+      }
+      // Adding or re-pointing an SSH alias on an unpaired entry must not trigger silent background enrollment.
+      if (typeof patch.ssh === 'string' && initial.enrollmentDisabled !== true) patch.enrollmentDisabled = true;
+      if (!Object.keys(patch).length) return latestClose.current();
+      request = api<RemoteServersView>(
+        `/api/remote-servers/entries/${encodeURIComponent(initial.name)}`,
+        patch as RemoteServerEntryPatch,
+        'PATCH',
+      );
+    } else {
+      const input: Record<string, string | boolean> = Object.fromEntries(
+        entryFields.map(({ key }) => [key, trimmed[key]]).filter(([, value]) => value),
+      );
+      // Entries added from the UI never silently auto-enroll until the owner explicitly clicks 接入.
+      input.enrollmentDisabled = true;
+      request = api<RemoteServersView>('/api/remote-servers/entries', input as RemoteServerEntryInput, 'POST');
+    }
+    setSaving(true);
+    setError('');
+    setErrorField('');
+    try {
+      const next = await request;
+      if (!mounted.current) return;
+      setSaving(false);
+      onSaved(next, !initial);
+    } catch (failed) {
+      if (!mounted.current) return;
+      setSaving(false);
+      const at =
+        failed && typeof failed === 'object' && 'errorAt' in failed
+          ? String((failed as { errorAt?: unknown }).errorAt ?? '')
+          : '';
+      setErrorField(entryFields.find((field) => field.key === at)?.label ?? '');
+      setError(failure(failed));
+    }
+  };
+  return (
+    <dialog
+      ref={ref}
+      className="modal remote-server-dialog"
+      aria-modal="true"
+      aria-labelledby={titleId}
+      onCancel={(event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        close();
+      }}
+      onClick={(event) => {
+        if (event.target !== event.currentTarget) return;
+        const bounds = event.currentTarget.getBoundingClientRect();
+        if (
+          event.clientX < bounds.left ||
+          event.clientX > bounds.right ||
+          event.clientY < bounds.top ||
+          event.clientY > bounds.bottom
+        )
+          close();
+      }}
+      onKeyDown={(event) => {
+        event.stopPropagation();
+        if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+        if (event.key === 'Escape') {
+          event.preventDefault();
+          close();
+        }
+      }}
+    >
+      <form onSubmit={(event) => void submit(event)}>
+        <h2 id={titleId}>{initial ? '编辑服务器' : '添加服务器'}</h2>
+        <div className="dialog-body">
+          {initial && identityLocked && (
+            <p className="remote-server-reason" style={{ gridColumn: '1 / -1' }}>
+              已配对或正在接入的服务器不可修改名称和 SSH 别名；如需更改请先断开。
+            </p>
+          )}
+          {entryFields.map((field) => (
+            <label key={field.key}>
+              <span>
+                {field.label}
+                {'required' in field ? '' : <small> （可选）</small>}
+              </span>
+              <input
+                name={field.key}
+                value={values[field.key]}
+                required={'required' in field}
+                maxLength={field.maxLength}
+                placeholder={'placeholder' in field ? field.placeholder : undefined}
+                spellCheck={false}
+                autoComplete="off"
+                disabled={saving || isFieldLocked(field.key)}
+                onChange={(event) => {
+                  const value = event.currentTarget.value;
+                  setValues((previous) => ({ ...previous, [field.key]: value }));
+                }}
+              />
+            </label>
+          ))}
+          {error && (
+            <p className="inline-error" role="alert">
+              {errorField ? (
+                <>
+                  <strong>{errorField}</strong>
+                  {'：'}
+                  {error}
+                </>
+              ) : (
+                error
+              )}
+            </p>
+          )}
+        </div>
+        <div className="modal-actions">
+          <button type="button" className="button secondary" disabled={saving} onClick={close}>
+            取消
+          </button>
+          <button type="submit" className="button primary" disabled={saving || !values.name.trim()}>
+            {saving && <Loader2 size={12} className="spinning" />}
+            {initial ? '保存' : '添加'}
+          </button>
+        </div>
+      </form>
+    </dialog>
   );
 }
 
@@ -875,6 +1170,73 @@ export function RemoteServers({
   const [purge, setPurge] = useState(false);
   const [retry, setRetry] = useState<Record<string, { message: string; purge: boolean }>>({});
   const [disconnecting, setDisconnecting] = useState(false);
+  const disconnectingRef = useRef(false);
+  const [editing, setEditing] = useState<{ server?: RemoteServerView }>();
+  const [removing, setRemoving] = useState<{ server: RemoteServerView; device?: DeviceView }>();
+  /** Takes a server off the list; an enrolled one is unpaired locally first, leaving PugPort on the box. */
+  const removeServer = async (server: RemoteServerView, device?: DeviceView) => {
+    setDisconnecting(true);
+    try {
+      const enrolled = !!(device && server.ssh);
+      let unpairNote: string | undefined;
+      if (enrolled) {
+        try {
+          // Non-GCP servers use local unpair (DELETE /api/devices/:id) so PugPort on the box is never uninstalled
+          // and computers without own SSH still work. GCP servers use /disconnect, which is local-only (forgetWatched).
+          const result = server.gcp
+            ? await api<DevicesView & { note?: string }>(
+                '/api/remote-servers/disconnect',
+                { name: server.name, purge: false },
+                'POST',
+              )
+            : await api<DevicesView & { note?: string }>(
+                `/api/devices/${encodeURIComponent(device.id)}`,
+                undefined,
+                'DELETE',
+              );
+          const stillPaired = Array.isArray(result?.devices) && result.devices.some((item) => item.id === device.id);
+          if (stillPaired) {
+            notify({ tone: 'error', message: !server.gcp && result.note ? result.note : '未能断开设备配对，请重试。' });
+            return;
+          }
+          if (result?.note) unpairNote = result.note;
+        } catch (error) {
+          notify({ tone: 'error', message: failure(error) });
+          return;
+        }
+      }
+      let next: RemoteServersView;
+      try {
+        next = await api<RemoteServersView>(
+          `/api/remote-servers/entries/${encodeURIComponent(server.name)}`,
+          undefined,
+          'DELETE',
+        );
+      } catch (error) {
+        if (enrolled) {
+          await reload().catch(() => undefined);
+          notify({
+            tone: 'error',
+            message: '已在本机断开，但未能从列表移除：{0}',
+            names: [translateInterfaceText(failure(error))],
+          });
+        } else notify({ tone: 'error', message: failure(error) });
+        return;
+      }
+      generation.current++;
+      setView(next);
+      setRetry((previous) => {
+        const rest = { ...previous };
+        delete rest[server.name];
+        return rest;
+      });
+      if (enrolled) await reload().catch(() => undefined);
+      if (unpairNote) notify({ tone: 'info', message: unpairNote });
+      else notify({ tone: 'success', message: '已从列表移除「{0}」。', names: [server.name] });
+    } finally {
+      setDisconnecting(false);
+    }
+  };
   const remove = async (server: RemoteServerView & { ssh: string }, removeFiles: boolean) => {
     setDisconnecting(true);
     try {
@@ -1059,12 +1421,26 @@ export function RemoteServers({
           setEnroll({ name: machine.name, ssh: machine.ssh });
         }}
         onMachineDisconnect={(machine) => {
-          void api('/api/remote-servers/disconnect', { machineId: machine.machineId, purge: false }, 'POST')
-            .then(async () => {
-              await reload();
-              await reloadServers.current();
-            })
-            .catch((error) => notify({ tone: 'error', message: failure(error) }));
+          if (disconnectingRef.current || disconnecting) return;
+          disconnectingRef.current = true;
+          setDisconnecting(true);
+          void (async () => {
+            try {
+              const result = await api<DevicesView & { note?: string }>(
+                '/api/remote-servers/disconnect',
+                { machineId: machine.machineId, purge: false },
+                'POST',
+              );
+              if (result?.note) notify({ tone: 'info', message: result.note });
+              await reload().catch(() => undefined);
+              await reloadServers.current().catch(() => undefined);
+            } catch (error) {
+              notify({ tone: 'error', message: failure(error) });
+            } finally {
+              disconnectingRef.current = false;
+              setDisconnecting(false);
+            }
+          })();
         }}
         onRemoveSsh={() => setRemoveSsh(true)}
         onConnect={(server) => {
@@ -1078,9 +1454,52 @@ export function RemoteServers({
         retry={retry}
         disconnecting={disconnecting}
         onRetry={(server) => {
-          if (!disconnecting) void remove(server, retry[server.name]?.purge ?? false);
+          const entry = Object.hasOwn(retry, server.name) ? retry[server.name] : undefined;
+          if (!disconnecting) void remove(server, entry?.purge ?? false);
+        }}
+        onAdd={() => setEditing({})}
+        onEdit={(server) => setEditing({ server })}
+        onRemoveServer={(server, device) => {
+          if (!disconnecting) setRemoving({ server, device });
         }}
       />
+      {editing && (
+        <RemoteServerDialog
+          api={api}
+          initial={editing.server}
+          identityLocked={
+            !!editing.server &&
+            (!!(editing.server.ssh && devices.some((d) => d.tunnel?.ssh === editing.server!.ssh)) ||
+              enrollments.some((job) => job.server === editing.server!.name && isEnrolling(job)))
+          }
+          onClose={() => setEditing(undefined)}
+          onSaved={(next, added) => {
+            generation.current++;
+            setView(next);
+            setEditing(undefined);
+            notify({ tone: 'success', message: added ? '已添加服务器。' : '服务器信息已保存。' });
+          }}
+        />
+      )}
+      {removing && (
+        <ConfirmDialog
+          options={{
+            title: '移除服务器「{0}」？',
+            names: [removing.server.name],
+            summary:
+              removing.device && removing.server.ssh
+                ? '只从列表移除，不会卸载服务器上的 PugPort；会先断开本机与它的配对。'
+                : '只从列表移除，不动服务器上的任何东西。',
+            action: '移除服务器',
+            tone: 'danger',
+          }}
+          onAnswer={(answer) => {
+            const { server, device } = removing;
+            setRemoving(undefined);
+            if (answer) void removeServer(server, device);
+          }}
+        />
+      )}
       {enroll && (
         <ServerEnroll
           api={api}

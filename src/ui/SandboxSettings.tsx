@@ -1,7 +1,8 @@
 import { currentLocale } from './i18n';
 import { useState } from 'react';
 import { desktopBridge } from './desktop';
-import { Shield } from 'lucide-react';
+import { SettingsGroup, SettingsRow } from './SettingsRow';
+import { Select } from './controls';
 import type { Settings } from '../shared/types.ts';
 import {
   learningProviders,
@@ -83,111 +84,113 @@ export function SandboxSettings({
   }
   if (!status?.available) {
     return (
-      <section id="settings-sandbox" className="panel settings-section">
-        <details className="routing-options">
-          <summary>
-            <span role="status">沙箱：{status?.message ?? '正在检测'}</span>
-          </summary>
+      <SettingsGroup id="settings-sandbox">
+        <SettingsRow title={<span role="status">沙箱：{status?.message ?? '正在检测'}</span>}>
           {status?.diagnostic && <p className="quiet-text">{status.diagnostic}</p>}
           <button type="button" className="button secondary" disabled={refreshing} onClick={() => void refresh()}>
             {refreshing ? '正在检测沙箱' : '重新检测'}
           </button>
-        </details>
-      </section>
+        </SettingsRow>
+      </SettingsGroup>
     );
   }
-  const learningMode = learningProviders.every((provider) => settings.sandbox?.[provider] === 'learn')
+  const learningMode: 'off' | 'learn' | 'custom' = learningProviders.every(
+    (provider) => settings.sandbox?.[provider] === 'learn',
+  )
     ? 'learn'
     : learningProviders.every((provider) => !settings.sandbox?.[provider] || settings.sandbox[provider] === 'off')
       ? 'off'
       : 'custom';
+  const modeOptions = [
+    { value: 'off' as const, label: '不启用' },
+    { value: 'learn' as const, label: '学习模式' },
+  ];
   return (
-    <section id="settings-sandbox" className="panel settings-section">
-      <div className="section-title">
-        <Shield size={18} />
-        <div>
-          <h2>沙箱</h2>
-          <p role="status">
-            {status?.message ?? '正在检测沙箱'}
-            {status?.diagnostic && `（${status.diagnostic}）`}
-          </p>
-        </div>
-      </div>
-      <p id="sandbox-hint" className="quiet-text">
-        {learningAvailable
-          ? '学习模式只记录访问，不拦截，网络保持开放。'
-          : (status.learningUnavailableReason ?? captureDenialsStreamingUnavailableReason(status.sdkVersion))}
-      </p>
-      {status?.build && (
-        <p className="quiet-text">
-          系统版本：{status.build} · 需要版本：{status.requiredBuild ?? '—'} · 组件版本：{status.sdkVersion ?? '—'}
-        </p>
-      )}
-      <label className="setting-row">
-        <span className="setting-label">学习模式</span>
-        <select
-          aria-label="学习模式"
-          aria-describedby="sandbox-hint"
-          disabled={!learningAvailable || refreshing}
-          value={learningMode}
-          onChange={(event) => {
-            const mode = event.target.value as 'off' | 'learn';
-            const sandbox = { ...settings.sandbox };
-            for (const provider of learningProviders) sandbox[provider] = mode;
-            change('sandbox', sandbox);
-          }}
-        >
-          {learningMode === 'custom' && (
-            <option value="custom" disabled>
-              按执行器设置
-            </option>
-          )}
-          <option value="off">不启用</option>
-          <option value="learn">学习模式</option>
-        </select>
-      </label>
-      <details className="routing-options">
-        <summary>按执行器设置</summary>
-        <div className="fields-grid two">
-          {learningProviders.map((provider) => (
-            <label className="field" key={provider}>
-              <span>{labels[provider]}</span>
-              <select
-                aria-label={labels[provider]}
-                aria-describedby={
-                  status?.learningFailures?.[provider] ? `sandbox-hint sandbox-failure-${provider}` : 'sandbox-hint'
-                }
-                disabled={!learningAvailable || refreshing}
-                value={settings.sandbox?.[provider] === 'learn' ? 'learn' : 'off'}
-                onChange={(event) =>
-                  change('sandbox', { ...settings.sandbox, [provider]: event.target.value as SandboxMode })
-                }
-              >
-                <option value="off">不启用</option>
-                <option value="learn">学习模式</option>
-              </select>
-              {status?.learningFailures?.[provider] && (
+    <SettingsGroup
+      id="settings-sandbox"
+      title="沙箱"
+      description={
+        <span role="status">
+          {status?.message ?? '正在检测沙箱'}
+          {status?.diagnostic && `（${status.diagnostic}）`}
+        </span>
+      }
+    >
+      <SettingsRow
+        title="学习模式"
+        description={
+          <>
+            <span id="sandbox-hint">
+              {learningAvailable
+                ? '学习模式只记录访问，不拦截，网络保持开放。'
+                : (status.learningUnavailableReason ?? captureDenialsStreamingUnavailableReason(status.sdkVersion))}
+            </span>
+            {status?.build && (
+              <span className="quiet-text">
+                {' '}
+                系统版本：{status.build} · 需要版本：{status.requiredBuild ?? '—'} · 组件版本：
+                {status.sdkVersion ?? '—'}
+              </span>
+            )}
+          </>
+        }
+        control={
+          <Select<'off' | 'learn' | 'custom'>
+            ariaLabel="学习模式"
+            ariaDescribedBy="sandbox-hint"
+            disabled={!learningAvailable || refreshing}
+            value={learningMode}
+            options={[
+              ...(learningMode === 'custom'
+                ? [{ value: 'custom' as const, label: '按执行器设置', disabled: true }]
+                : []),
+              ...modeOptions,
+            ]}
+            onChange={(mode) => {
+              if (mode === 'custom') return;
+              const sandbox = { ...settings.sandbox };
+              for (const provider of learningProviders) sandbox[provider] = mode;
+              change('sandbox', sandbox);
+            }}
+          />
+        }
+      />
+      <SettingsRow title="按执行器设置">
+        {learningProviders.map((provider) => (
+          <SettingsRow
+            key={provider}
+            title={labels[provider]}
+            description={
+              status?.learningFailures?.[provider] && (
                 <span id={`sandbox-failure-${provider}`} role="status" className="quiet-text">
                   沙箱学习暂不可用：{status.learningFailures[provider].reason}
                   {status.learningFailures[provider].code && `（${status.learningFailures[provider].code}）`}
                   {status.learningFailures[provider].autoDisabled &&
                     '；连续 3 次启动失败，已自动关闭。可重新启用学习模式。'}
                 </span>
-              )}
-            </label>
-          ))}
-        </div>
-      </details>
-      <button type="button" className="button" disabled={refreshing} onClick={() => void refresh()}>
-        {refreshing ? '正在检测沙箱' : '重新检测'}
-      </button>
-      <details
-        className="routing-options"
-        onToggle={(event) => {
-          if (event.currentTarget.open && results === null && !busy) void loadResults();
+              )
+            }
+            control={
+              <Select<SandboxMode>
+                ariaLabel={labels[provider]}
+                ariaDescribedBy={
+                  status?.learningFailures?.[provider] ? `sandbox-hint sandbox-failure-${provider}` : 'sandbox-hint'
+                }
+                disabled={!learningAvailable || refreshing}
+                value={settings.sandbox?.[provider] === 'learn' ? 'learn' : 'off'}
+                options={modeOptions}
+                onChange={(mode) => change('sandbox', { ...settings.sandbox, [provider]: mode })}
+              />
+            }
+          />
+        ))}
+      </SettingsRow>
+      <SettingsRow
+        title="查看学习记录"
+        onExpandedChange={(open) => {
+          if (open && results === null && !busy) void loadResults();
         }}
       >
-        <summary>查看学习记录</summary>
         <button type="button" className="button secondary" disabled={busy} onClick={() => void loadResults()}>
           刷新记录
         </button>
@@ -247,7 +250,15 @@ export function SandboxSettings({
             </button>
           </div>
         ))}
-      </details>
-    </section>
+      </SettingsRow>
+      <SettingsRow
+        title="沙箱检测"
+        control={
+          <button type="button" className="button secondary" disabled={refreshing} onClick={() => void refresh()}>
+            {refreshing ? '正在检测沙箱' : '重新检测'}
+          </button>
+        }
+      />
+    </SettingsGroup>
   );
 }

@@ -1,6 +1,27 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { findNode, nextTurn, text, uiBundle, uiHarness } from './helpers/ui-harness.ts';
+import { findNode, nextTurn, text, uiBundle, uiHarness, type UiNode } from './helpers/ui-harness.ts';
+
+const named = (name: string) => (node: UiNode) => typeof node.type === 'function' && node.type.name === name;
+const select = (tree: unknown, label: string) =>
+  findNode(tree, (node) => named('Select')(node) && node.props.ariaLabel === label)!;
+const row = (tree: unknown, title: string) =>
+  findNode(tree, (node) => named('SettingsRow')(node) && node.props.title === title);
+/** Clicks a collapsed SettingsRow's own expand button and returns whether its details are then shown. */
+async function expands(rowNode: UiNode) {
+  const h = uiHarness(await uiBundle('src/ui/SettingsRow.tsx'));
+  const button = () =>
+    findNode(h.render('SettingsRow', rowNode.props), (node) => node.props.className === 'settings-row-expand')!;
+  const details = () =>
+    findNode(h.render('SettingsRow', rowNode.props), (node) => node.props.className === 'settings-row-details')!;
+  assert.equal(button().props['aria-expanded'], false);
+  assert.equal(details().props.hidden, true);
+  button().props.onClick();
+  assert.equal(button().props['aria-expanded'], true);
+  const shown = details().props.hidden === false;
+  h.unmount();
+  return shown;
+}
 
 test('sandbox master preserves other providers and per-executor edits stay independent', async () => {
   const h = uiHarness(await uiBundle('src/ui/SandboxSettings.tsx'));
@@ -14,10 +35,17 @@ test('sandbox master preserves other providers and per-executor edits stay indep
     notify() {},
   };
   const render = () => h.render('SandboxSettings', props);
-  const master = () => findNode(render(), (node) => node.props['aria-label'] === '学习模式')!;
+  const master = () => select(render(), '学习模式');
   assert.equal(master().props.value, 'custom');
+  // The mixed state is shown but cannot be chosen.
+  assert.deepEqual(JSON.parse(JSON.stringify(master().props.options)), [
+    { value: 'custom', label: '按执行器设置', disabled: true },
+    { value: 'off', label: '不启用' },
+    { value: 'learn', label: '学习模式' },
+  ]);
+  master().props.onChange('custom');
   assert.deepEqual(changes, []);
-  master().props.onChange({ target: { value: 'learn' } });
+  master().props.onChange('learn');
   assert.deepEqual(changes.pop(), {
     key: 'sandbox',
     value: {
@@ -29,7 +57,7 @@ test('sandbox master preserves other providers and per-executor edits stay indep
       gemini: 'off',
     },
   });
-  master().props.onChange({ target: { value: 'off' } });
+  master().props.onChange('off');
   assert.deepEqual(changes.pop(), {
     key: 'sandbox',
     value: {
@@ -41,9 +69,10 @@ test('sandbox master preserves other providers and per-executor edits stay indep
       gemini: 'off',
     },
   });
-  const details = findNode(render(), (node) => node.type === 'details' && text(node).startsWith('按执行器设置'))!;
-  assert.equal(details.props.open, undefined);
-  findNode(details, (node) => node.props['aria-label'] === 'Claude')!.props.onChange({ target: { value: 'learn' } });
+  const perExecutor = row(render(), '按执行器设置')!;
+  assert.equal(perExecutor.props.defaultExpanded, undefined);
+  assert.equal(await expands(perExecutor), true);
+  select(perExecutor, 'Claude').props.onChange('learn');
   assert.deepEqual(changes.pop(), {
     key: 'sandbox',
     value: {
@@ -107,11 +136,16 @@ test('work folder picker saves only a selected path, retains typed entry, and ha
   assert.equal(picker().props.disabled, false);
   assert.equal((notices.at(-1) as any).tone, 'error');
   assert.deepEqual(writes, []);
-  const concurrency = findNode(render(), (node) => node.type === 'details' && text(node).startsWith('任务并发：自动'))!;
-  assert.equal(concurrency.props.open, undefined);
-  findNode(concurrency, (node) => node.type === 'select')!.props.onChange({ target: { value: '3' } });
+  const concurrency = row(render(), '任务并发：自动')!;
+  assert.equal(concurrency.props.defaultExpanded, undefined);
+  assert.equal(await expands(concurrency), true);
+  assert.equal(select(concurrency, '同时运行的任务').props.value, 0);
+  assert.equal(select(concurrency, '每个账号同时运行').props.value, 0);
+  select(concurrency, '同时运行的任务').props.onChange(3);
   await nextTurn();
   assert.deepEqual(writes.pop(), { path: '/api/settings', body: { maxConcurrentRuns: 3 }, method: 'PATCH' });
-  assert.ok(findNode(render(), (node) => node.type === 'summary' && text(node) === '任务并发：自定义'));
+  assert.deepEqual(writes, []);
+  assert.equal(row(render(), '任务并发：自动'), undefined);
+  assert.equal(select(row(render(), '任务并发：自定义'), '同时运行的任务').props.value, 3);
   h.unmount();
 });

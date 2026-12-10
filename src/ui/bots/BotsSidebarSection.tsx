@@ -1,41 +1,10 @@
 import './bots.css';
-import {
-  Bot,
-  CalendarCheck,
-  CalendarClock,
-  FolderKanban,
-  Globe,
-  Mail,
-  MessagesSquare,
-  Plus,
-  Radar,
-  Sparkles,
-  Sunrise,
-  type LucideIcon,
-} from 'lucide-react';
+import { Plus } from 'lucide-react';
 import type { KeyboardEvent, MouseEvent } from 'react';
-import { botStatusLabels, findBotTemplate, type BotAvatarId, type BotStatus, type BotView } from '../../shared/bots';
+import { botStatusLabels, findBotTemplate, type BotStatus, type BotView } from '../../shared/bots';
 import { translateInterfaceText, withNames } from '../i18n';
 
-const avatarIcons: Record<BotAvatarId, LucideIcon> = {
-  bot: Bot,
-  sunrise: Sunrise,
-  'folder-kanban': FolderKanban,
-  radar: Radar,
-  'messages-square': MessagesSquare,
-  mail: Mail,
-  'calendar-check': CalendarCheck,
-  'calendar-clock': CalendarClock,
-  sparkles: Sparkles,
-  globe: Globe,
-};
-
-/** Lucide icon for a stored avatar id; unknown, absent, or prototype keys fall back to the generic Bot glyph. */
-export function BotAvatarIcon({ avatar, size = 16 }: { avatar?: string; size?: number }) {
-  const Icon =
-    avatar && Object.prototype.hasOwnProperty.call(avatarIcons, avatar) ? avatarIcons[avatar as BotAvatarId] : Bot;
-  return <Icon size={size} aria-hidden="true" />;
-}
+export { BotAvatarPicker, BotPugAvatar } from './BotAvatar';
 
 /** A built-in template's untouched name is interface text and translates; a name the user chose stays as written. */
 export function shownBotName(bot: Pick<BotView, 'name' | 'templateId'>) {

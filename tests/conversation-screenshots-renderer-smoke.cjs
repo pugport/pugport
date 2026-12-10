@@ -111,24 +111,25 @@ else {
             if (width === 380)
               await evaluate("document.querySelector('.studio-sidebar').classList.remove('mobile-open')");
             await nav(locale === 'en' ? 'Settings' : '设置');
-            for (const id of ['general', 'conversation']) {
+            for (const id of ['general', 'personal']) {
               await category(id);
               await fits();
-              if (locale === 'en' && id === 'conversation') {
-                assert.equal(
+              if (locale === 'en' && id === 'general') {
+                assert.deepEqual(
                   await evaluate(`(()=>{
-                  const select=document.querySelector('select[aria-label="${english['发送快捷键']}"]');
-                  const style=getComputedStyle(select), context=document.createElement('canvas').getContext('2d');
-                  context.font=style.font;
-                  return [...select.options].every(option=>context.measureText(option.textContent).width+parseFloat(style.paddingLeft)+parseFloat(style.paddingRight)<=select.getBoundingClientRect().width);
+                  const group=document.querySelector('[role="radiogroup"][aria-label="${english['发送快捷键']}"]');
+                  return group&&[...group.querySelectorAll('[role="radio"]')].map(radio=>[radio.textContent.trim(),radio.getAttribute('aria-checked'),radio.scrollWidth<=radio.clientWidth]);
                 })()`),
-                  true,
-                  'send shortcut labels fit without clipping',
+                  [
+                    ['Enter', 'true', true],
+                    ['Ctrl+Enter', 'false', true],
+                  ],
+                  'send shortcut segments sit in General and their labels fit without clipping',
                 );
                 const headings = await evaluate(
                   "[...document.querySelectorAll('.settings-content h2')].map(e=>e.textContent)",
                 );
-                assert.equal(new Set(headings).size, headings.length, 'chat settings headings are distinct');
+                assert.equal(new Set(headings).size, headings.length, 'general settings headings are distinct');
               }
               await screenshot(prefix + '-settings-' + id + '.png');
               if (width === 380) await click('.settings-back');

@@ -1,0 +1,65 @@
+/*
+ * Semantic token layer. studio.css keeps the literal palette (read by theme-contrast.test.ts);
+ * these tokens name what each value is for. Surfaces: L0 app canvas, L1 content plane,
+ * L2 quiet tint for grouped content. Containers use one cue (a tint), never tint + border + shadow.
+ * Shadows are reserved for overlays: menus, popovers, dialogs and side sheets.
+ */
+:root {
+  --surface-l0: var(--bg-app);
+  --surface-l1: var(--surface-1);
+  --surface-l2: rgba(16, 18, 28, 0.035);
+  --surface-l2-hover: rgba(16, 18, 28, 0.06);
+
+  --radius-control: 6px;
+  --radius-card: 10px;
+  --radius-overlay: 14px;
+
+  --text-xs: 12px;
+  --text-sm: 13px;
+  --text-md: 15px;
+  --text-lg: 20px;
+
+  --weight-regular: 400;
+  --weight-medium: 500;
+  --weight-semibold: 600;
+
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-6: 24px;
+  --space-8: 32px;
+
+  --sidebar-row-height: 30px;
+
+  --control-surface: var(--surface-l2);
+  --control-border: var(--border-strong);
+
+  --shadow-overlay-sm: 0 2px 8px -2px rgba(16, 18, 28, 0.12);
+  --shadow-overlay-md: 0 8px 24px -6px rgba(16, 18, 28, 0.16);
+  --shadow-overlay-lg: 0 24px 56px -12px rgba(16, 18, 28, 0.24);
+}
+
+:root[data-theme='dark'] {
+  --surface-l0: var(--bg-app);
+  --surface-l1: var(--surface-1);
+  --surface-l2: rgba(255, 255, 255, 0.038);
+  --surface-l2-hover: rgba(255, 255, 255, 0.068);
+
+  --control-surface: rgba(255, 255, 255, 0.045);
+  --control-border: var(--border-strong);
+
+  --shadow-overlay-sm: 0 2px 8px -2px rgba(0, 0, 0, 0.45);
+  --shadow-overlay-md: 0 10px 28px -6px rgba(0, 0, 0, 0.55);
+  --shadow-overlay-lg: 0 28px 64px -12px rgba(0, 0, 0, 0.7);
+}
+
+/* Users who ask for more contrast get the AA (3:1) control outline back. */
+@media (prefers-contrast: more) {
+  :root:root {
+    --control-border: #8a8d99;
+  }
+  :root:root[data-theme='dark'] {
+    --control-border: #72768a;
+  }
+}

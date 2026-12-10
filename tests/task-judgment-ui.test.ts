@@ -64,7 +64,7 @@ test('settings expose no retired cloud classification controls, including saved 
     const routing = renderToStaticMarkup(
       createElement(SettingsPage, { category: 'routing', ...actions, state: saved }),
     );
-    assert.match(routing, /<h2>自动路由<\/h2>/);
+    assert.match(routing, /<h3>自动路由<\/h3>/);
     const advanced = renderToStaticMarkup(
       createElement(SettingsPage, { category: 'advanced', ...actions, state: saved }),
     );

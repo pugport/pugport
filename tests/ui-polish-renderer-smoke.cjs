@@ -286,6 +286,14 @@ createRoot(document.getElementById('root')).render(<><Studio/><ConfirmDialogHost
         await evaluate("[...document.querySelectorAll('.sidebar-tools button')].map(b=>b.textContent)"),
         ['扩展', '任务列表', '用量与连接', '设置'],
       );
+      // Archived and Recently Deleted live in the sidebar 对话 ⋯ menu, not in Settings.
+      const openHistory = async (label) => {
+        await click('[aria-label="对话列表操作"]');
+        await evaluate(
+          `[...document.querySelectorAll('.context-menu button')].find(b=>b.textContent.includes(${JSON.stringify(label)})).click()`,
+        );
+        await frame();
+      };
       for (const theme of ['light', 'dark']) {
         win.setSize(1440, 1000);
         await frame();
@@ -302,12 +310,14 @@ createRoot(document.getElementById('root')).render(<><Studio/><ConfirmDialogHost
           await screenshot(`settings-${theme}-${width}.png`);
         }
         await evaluate('window.fixture.deletedChats=[]');
-        await click('[data-settings-category=conversation]');
+        assert.equal(await evaluate("!!document.querySelector('[data-settings-category=conversation]')"), false);
+        win.setSize(1440, 1000);
+        await frame();
         for (const [label, kind] of [
           ['已归档', 'archived'],
           ['最近删除', 'deleted'],
         ]) {
-          await click('[aria-label="管理' + label + '"]');
+          await openHistory(label);
           assert.equal(
             await evaluate(`!!document.querySelector('.conversation-archive[aria-label="${label}"]')`),
             true,
@@ -340,7 +350,7 @@ createRoot(document.getElementById('root')).render(<><Studio/><ConfirmDialogHost
             await evaluate(
               "window.fixture.deletedChats=[{id:'deleted-chat',projectId:'project',title:'合成已删除对话',createdAt:'2026-10-13T20:00:00.000Z',updatedAt:'2026-10-13T20:00:00.000Z',deletedAt:'2026-10-13T20:00:00.000Z',deletedByUser:true}]",
             );
-            await click('[aria-label="管理最近删除"]');
+            await openHistory('最近删除');
             for (
               let i = 0;
               i < 50 &&

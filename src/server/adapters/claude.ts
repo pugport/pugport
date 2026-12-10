@@ -329,6 +329,12 @@ export const agentBridgeTools = [
   'cancel_judge',
 ].map((name) => `mcp__pugport__${name}`);
 
+/**
+ * Curated memory and past-chat recall: offered per run by the bridge, which re-checks incognito, memory-off,
+ * untrusted and background turns on every call, so Claude does not add its own permission prompt.
+ */
+export const personalMemoryBridgeTools = ['memory', 'recall'];
+
 export function claudeBridgeConfig(agentBridge: { url: string; token: string }): string {
   return JSON.stringify({
     mcpServers: {
@@ -596,6 +602,7 @@ export function claudeExecutionArgs(
           automatic ||
           name.startsWith('github_') ||
           deferredBridgeToolNames.includes(name) ||
+          personalMemoryBridgeTools.includes(name) ||
           ['web_search', 'web_fetch'].includes(name),
       )
       .map((name) => 'mcp__pugport__' + name);

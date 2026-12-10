@@ -7,8 +7,14 @@ import type { AddressInfo } from 'node:net';
 import { DatabaseSync } from 'node:sqlite';
 import express from 'express';
 import {
+  botAvatarIds,
   builtinBotTemplates,
   deriveBotStatus,
+  isAcceptedBotAvatar,
+  legacyBotAvatarMap,
+  normalizeBotAvatar,
+  resolveBotAvatar,
+  type Bot,
   type BotView,
   type BotsListResponse,
   type BotRunResponse,
@@ -176,13 +182,34 @@ function botFixture(
   };
 }
 
-test('builtin templates include 4 everyday active templates and 2 connector-ready stubs', () => {
+test('builtin templates include 8 everyday active templates and 2 connector-ready stubs', () => {
   const active = builtinBotTemplates.filter((template) => template.availability === 'active');
   const stubs = builtinBotTemplates.filter((template) => template.availability === 'connector-required');
   assert.deepEqual(
     active.map((t) => t.id),
-    ['morning-brief', 'file-organizer', 'watch-and-track', 'team-slack-qa'],
+    [
+      'morning-brief',
+      'file-organizer',
+      'watch-and-track',
+      'team-slack-qa',
+      'study-coach',
+      'weekly-digest',
+      'bill-and-deal-watch',
+      'trip-and-event-planner',
+    ],
   );
+  assert.deepEqual(Object.fromEntries(builtinBotTemplates.map((t) => [t.id, t.avatar])), {
+    'morning-brief': 'scout',
+    'file-organizer': 'helper',
+    'watch-and-track': 'researcher',
+    'team-slack-qa': 'lead',
+    'study-coach': 'researcher',
+    'weekly-digest': 'writer',
+    'bill-and-deal-watch': 'analyst',
+    'trip-and-event-planner': 'planner',
+    'inbox-triage': 'writer',
+    'meeting-prep': 'planner',
+  });
   assert.deepEqual(
     stubs.map((t) => t.id),
     ['inbox-triage', 'meeting-prep'],
@@ -191,6 +218,130 @@ test('builtin templates include 4 everyday active templates and 2 connector-read
   assert.equal(stubs[0]!.access, 'draft-only');
   assert.equal(stubs[1]!.connectorRequired, 'calendar');
   assert.equal(stubs[1]!.access, 'draft-only');
+});
+
+test('Bot avatars are exactly the 10 pixel-art Pug archetypes', () => {
+  assert.deepEqual(
+    [...botAvatarIds],
+    ['lead', 'researcher', 'reviewer', 'builder', 'writer', 'scout', 'planner', 'analyst', 'designer', 'helper'],
+  );
+  for (const id of botAvatarIds) {
+    assert.equal(normalizeBotAvatar(id), id);
+    assert.equal(isAcceptedBotAvatar(id), true);
+  }
+  for (const template of builtinBotTemplates) assert.ok(botAvatarIds.includes(template.avatar), template.id);
+});
+
+test('legacy and unknown stored Bot avatar ids map deterministically onto a Pug archetype', () => {
+  assert.deepEqual(
+    Object.fromEntries(
+      [
+        'bot',
+        'sunrise',
+        'folder-kanban',
+        'radar',
+        'messages-square',
+        'mail',
+        'calendar-check',
+        'calendar-clock',
+        'sparkles',
+        'globe',
+      ].map((id) => [id, normalizeBotAvatar(id)]),
+    ),
+    {
+      bot: 'helper',
+      sunrise: 'scout',
+      'folder-kanban': 'helper',
+      radar: 'researcher',
+      'messages-square': 'lead',
+      mail: 'writer',
+      'calendar-check': 'planner',
+      'calendar-clock': 'planner',
+      sparkles: 'researcher',
+      globe: 'scout',
+    },
+  );
+  for (const legacy of Object.keys(legacyBotAvatarMap)) assert.equal(isAcceptedBotAvatar(legacy), true);
+
+  // Unknown strings (including prototype keys) still render as a stable Pug, but are not accepted as input.
+  for (const unknown of ['toString', '__proto__', 'rocket-ship', 'some-future-id']) {
+    const mapped = normalizeBotAvatar(unknown);
+    assert.ok(mapped && botAvatarIds.includes(mapped), unknown);
+    assert.equal(normalizeBotAvatar(unknown), mapped);
+    assert.equal(isAcceptedBotAvatar(unknown), false);
+  }
+  assert.equal(normalizeBotAvatar(''), undefined);
+  assert.equal(normalizeBotAvatar(undefined), undefined);
+  assert.equal(normalizeBotAvatar(42), undefined);
+
+  assert.equal(resolveBotAvatar({ avatar: 'designer', templateId: 'morning-brief' }), 'designer');
+  assert.equal(resolveBotAvatar({ avatar: 'mail' }), 'writer');
+  assert.equal(resolveBotAvatar({ templateId: 'weekly-digest' }), 'writer');
+  assert.equal(resolveBotAvatar({}), 'helper');
+});
+
+test('server stores Pug avatars, accepts legacy input ids, and renders legacy stored records as Pugs', async (t) => {
+  const f = botFixture(t);
+  const bots = f.makeService();
+
+  const fromTemplate = await bots.create({ templateId: 'study-coach' });
+  assert.equal(fromTemplate.avatar, 'researcher');
+
+  const picked = await bots.create({ templateId: 'weekly-digest', avatar: 'designer' });
+  assert.equal(picked.avatar, 'designer');
+  assert.equal(f.store.get<Bot>('bot', picked.id)!.avatar, 'designer');
+
+  // An older client may still send a Lucide id; it is stored as its mapped Pug.
+  const legacyInput = await bots.create({ templateId: 'morning-brief', avatar: 'calendar-clock' });
+  assert.equal(legacyInput.avatar, 'planner');
+  assert.equal(f.store.get<Bot>('bot', legacyInput.id)!.avatar, 'planner');
+
+  const updated = await bots.update(picked.id, { avatar: 'analyst' });
+  assert.equal(updated.avatar, 'analyst');
+  await assert.rejects(
+    bots.update(picked.id, { avatar: 'rocket-ship' }),
+    (error: unknown) => error instanceof BotError && error.status === 422,
+  );
+
+  // A record written before the Pug avatars keeps loading and shows its mapped Pug.
+  const stored = f.store.get<Bot>('bot', fromTemplate.id)!;
+  f.store.save('bot', stored.id, stored.id, { ...stored, avatar: 'radar' });
+  assert.equal((await bots.get(stored.id)).avatar, 'researcher');
+  f.store.save('bot', stored.id, stored.id, { ...stored, avatar: 'no-longer-exists' });
+  const unknownView = await bots.get(stored.id);
+  assert.ok(botAvatarIds.includes(unknownView.avatar as (typeof botAvatarIds)[number]));
+});
+
+test('everyday study, weekly digest, renewal watch and trip prep templates run read-only on the scheduled-task runtime', async (t) => {
+  const f = botFixture(t);
+  const bots = f.makeService();
+  const expected = {
+    'study-coach': { type: 'daily', time: '20:00' },
+    'weekly-digest': { type: 'weekly', weekday: 5, time: '17:30' },
+    'bill-and-deal-watch': { type: 'daily', time: '09:30' },
+    'trip-and-event-planner': { type: 'daily', time: '19:00' },
+  } as const;
+  for (const [templateId, schedule] of Object.entries(expected) as [
+    keyof typeof expected,
+    (typeof expected)[keyof typeof expected],
+  ][]) {
+    const template = builtinBotTemplates.find((item) => item.id === templateId)!;
+    assert.equal(template.availability, 'active');
+    assert.equal(template.access, 'read-only');
+    assert.equal(template.presetId, 'investigation');
+    assert.equal(template.requiresProject, undefined);
+    assert.match(template.defaultPrompt, /只读/);
+
+    const bot = await bots.create({ templateId, permissionMode: 'workspace-write', projectPath: syntheticFolder });
+    assert.equal(bot.trigger, 'schedule');
+    assert.equal(bot.permissionMode, 'read-only');
+    assert.deepEqual(bot.schedule, schedule);
+    assert.equal(bot.prompt, template.defaultPrompt);
+    assert.ok(bot.routineId);
+  }
+  const routines = f.scheduledTasks.list();
+  assert.equal(routines.length, 4);
+  assert.ok(routines.every((routine) => routine.permissionMode === 'read-only'));
 });
 
 test('1-to-1 auto-migration converts Routines and added ExternalAgents idempotently without resurrecting deleted Bots', async (t) => {
@@ -596,7 +747,7 @@ test('botRoutes HTTP API supports full CRUD, run, stop, and structured error cod
 
   const listBefore = (await (await fetch(`${url}/api/bots`)).json()) as BotsListResponse;
   assert.equal(listBefore.bots.length, 0);
-  assert.equal(listBefore.templates.length, 6);
+  assert.equal(listBefore.templates.length, 10);
 
   // Create from 1-click template.
   const createdRes = await fetch(`${url}/api/bots`, {

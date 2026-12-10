@@ -43,7 +43,7 @@ window.addEventListener('unhandledrejection',e=>f.errors.push(String(e.reason)))
 const state={app:{platform:'win32'},targets:[],runtimes:[],settings:{},refreshing:false};
 const action=async(name,body)=>{f.calls.push({name,body});return name==='clear-preview'?f.preview:f.view;};
 const root=createRoot(document.getElementById('root'));
-window.show=(patch={})=>{f.view={...base,...patch};flushSync(()=>root.render(<><ConfirmDialogHost/><SettingsShell category="account" onCategory={()=>{}} accountConfigured={f.view.configured}><AccountSettings view={f.view} action={action} busy={false} state={state} api={async()=>({})} reload={async()=>{}} notify={()=>{}} onOpenAccounts={()=>{f.opened=true}}/></SettingsShell><AccountWelcome view={f.view} dismissed={f.skipped} onSkip={()=>{f.skipped=true;window.show(f.view)}} onOpen={()=>{f.opened=true}}/><AccountSyncPill view={f.view} onOpen={()=>{f.opened=true}}/></>));};
+window.show=(patch={})=>{f.view={...base,...patch};flushSync(()=>root.render(<><ConfirmDialogHost/><SettingsShell category="devices" onCategory={()=>{}}><AccountSettings view={f.view} action={action} busy={false} state={state} api={async()=>({})} reload={async()=>{}} notify={()=>{}} onOpenAccounts={()=>{f.opened=true}}/></SettingsShell><AccountWelcome view={f.view} dismissed={f.skipped} onSkip={()=>{f.skipped=true;window.show(f.view)}} onOpen={()=>{f.opened=true}}/><AccountSyncPill view={f.view} onOpen={()=>{f.opened=true}}/></>));};
 void startInterfaceLanguage().then(()=>{window.show();f.ready=true});`,
       },
       bundle: true,

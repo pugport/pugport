@@ -599,7 +599,8 @@ test('input stops before reading more runs at the character cap; one eligible pr
 // Regression: one automatic check scanned every project in a single turn and blocked the backend for 26 s.
 test('an automatic check yields between projects and never runs twice at once', async (t) => {
   const f = fixture(t);
-  f.store.save('project', 'p', 'p', { ...f.project, scope: 'chat' });
+  // Only the six quiet projects are scanned: the fixture's busy project is removed (chat scope no longer exempts one).
+  f.store.save('project', 'p', 'p', { ...f.project, removedAt: iso(-500) });
   for (let index = 0; index < 6; index++) {
     const id = 'quiet-' + index;
     f.store.save('project', id, id, { ...f.project, id, name: id, path: 'C:/synthetic/' + id });

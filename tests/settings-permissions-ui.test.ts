@@ -4,6 +4,27 @@ import { findNode, nextTurn, uiBundle, uiHarness, type UiNode } from './helpers/
 import type { AppState } from '../src/shared/types.ts';
 
 const code = await uiBundle('src/ui/App.tsx');
+const rowCode = await uiBundle('src/ui/SettingsRow.tsx');
+const named = (name: string) => (node: UiNode) => typeof node.type === 'function' && node.type.name === name;
+const settingsRow = (tree: unknown, title: string) =>
+  findNode(tree, (node) => named('SettingsRow')(node) && node.props.title === title)!;
+/** Opens a collapsed SettingsRow through its own expand button, as a click would. */
+function expand(row: UiNode) {
+  const h = uiHarness(rowCode);
+  const button = findNode(
+    h.render('SettingsRow', row.props),
+    (node) => node.props.className === 'settings-row-expand',
+  )!;
+  assert.equal(button.props['aria-expanded'], false);
+  button.props.onClick();
+  assert.equal(
+    findNode(h.render('SettingsRow', row.props), (node) => node.props.className === 'settings-row-expand')!.props[
+      'aria-expanded'
+    ],
+    true,
+  );
+  h.unmount();
+}
 test('web learning adoption uses HTTP and shows the server refusal', async () => {
   const sandboxCode = await uiBundle('src/ui/SandboxSettings.tsx');
   for (const denied of [false, true]) {
@@ -26,10 +47,7 @@ test('web learning adoption uses HTTP and shows the server refusal', async () =>
         return [{ provider: 'pi', entries: [entry], groups: [{ label: 'synthetic', entries: [entry] }] }];
       },
     };
-    findNode(
-      h.render('SandboxSettings', props),
-      (node) => node.type === 'details' && !!node.props.onToggle,
-    )!.props.onToggle({ currentTarget: { open: true } });
+    expand(settingsRow(h.render('SandboxSettings', props), '查看学习记录'));
     await nextTurn();
     findNode(
       h.render('SandboxSettings', props),
@@ -124,7 +142,7 @@ test('App reset-card switch uses native confirmation when enabled; cancellation 
   for (const allow of [false, true]) {
     const calls: any[] = [];
     const props = {
-      category: 'routing',
+      category: 'advanced',
       state: state(),
       api: async (...args: any[]) => {
         calls.push(args);
@@ -145,13 +163,17 @@ test('App reset-card switch uses native confirmation when enabled; cancellation 
     });
     const toggle = (tree: unknown) =>
       findNode(
-        findNode(tree, (node) => node.type === 'label' && text(node).includes('额度用完时自动用重置卡')),
-        (node) => node.type === 'input',
+        settingsRow(tree, '额度用完时自动用重置卡').props.control,
+        (node) => node.type === 'input' && node.props.type === 'checkbox',
       )!;
+    assert.equal(toggle(h.render('SettingsPage', props)).props['aria-label'], '额度用完时自动用重置卡');
+    assert.equal(toggle(h.render('SettingsPage', props)).props.checked, false);
     toggle(h.render('SettingsPage', props)).props.onChange({ target: { checked: true } });
     await nextTurn();
+    // Only the native confirmation channel is used; no HTTP patch reaches the server.
     assert.deepEqual(calls, [{ kind: 'settings', patch: { autoUseResetCards: true } }]);
     assert.equal(toggle(h.render('SettingsPage', props)).props.checked, allow);
+    h.unmount();
   }
 });
 
@@ -259,9 +281,7 @@ test('adopting learned access uses the desktop channel instead of HTTP', async (
     },
   };
   let tree = h.render('SandboxSettings', props);
-  findNode(tree, (node) => node.type === 'details' && !!node.props.onToggle)!.props.onToggle({
-    currentTarget: { open: true },
-  });
+  expand(settingsRow(tree, '查看学习记录'));
   await nextTurn();
   tree = h.render('SandboxSettings', props);
   findNode(tree, (node) => node.type === 'input' && node.props.type === 'checkbox')!.props.onChange({
@@ -321,15 +341,26 @@ test('sound defaults on, saves its own field and hides when notifications are ne
   };
   const render = () => h.render('SettingsPage', props);
   const sound = () => findNode(render(), (node) => node.props['aria-labelledby'] === 'notify-sound-label');
+  const notifyRow = () => settingsRow(render(), '完成通知');
+  const mode = () => findNode(notifyRow().props.control, named('SegmentedControl'))!;
+  assert.equal(mode().props.ariaLabel, '任务完成通知');
+  assert.equal(mode().props.value, 'background');
+  assert.deepEqual(plain(mode().props.options.map((option: { value: string }) => option.value)), [
+    'background',
+    'always',
+    'never',
+  ]);
+  // The sound switch is folded under the notification row, not a separate row.
+  assert.ok(findNode(notifyRow().props.footer, (node) => node.props['aria-labelledby'] === 'notify-sound-label'));
   assert.equal(sound()!.props.checked, true);
   sound()!.props.onChange({ target: { checked: false } });
   await nextTurn();
   assert.deepEqual(writes, [{ notifySound: false }]);
   assert.equal(sound()!.props.checked, false);
-  findNode(render(), (node) => node.props['aria-label'] === '任务完成通知')!.props.onChange({
-    target: { value: 'never' },
-  });
+  mode().props.onChange('never');
   await nextTurn();
+  assert.deepEqual(writes, [{ notifySound: false }, { notifyOnFinish: 'never' }]);
+  assert.equal(mode().props.value, 'never');
   assert.equal(sound(), undefined);
   h.unmount();
 });
@@ -350,18 +381,31 @@ test('advanced text fields save valid individual values on blur and accept POSIX
       h.render('SettingsPage', props),
       (node) => node.type === 'input' && String(node.props.onChange).includes(key),
     )!;
-  field('refreshSeconds').props.onChange({ target: { valueAsNumber: 29 } });
-  field('refreshSeconds').props.onBlur();
+  const reserve = () =>
+    findNode(settingsRow(h.render('SettingsPage', props), '保留额度').props.control, named('NumberField'))!;
+  assert.equal(reserve().props.ariaLabel, '保留额度');
+  assert.deepEqual([reserve().props.value, reserve().props.min, reserve().props.max], [10, 0, 95]);
+  // The field reports a draft it cannot commit; nothing is written.
+  reserve().props.onInvalid('96');
   await nextTurn();
   assert.deepEqual(writes, []);
   assert.match(notices.at(-1).message, /请输入范围内的整数/);
-  field('refreshSeconds').props.onChange({ target: { valueAsNumber: 90 } });
-  field('refreshSeconds').props.onBlur();
+  // The page still refuses out-of-range or fractional values that reach it.
+  for (const invalid of [96, -1, 12.5]) {
+    reserve().props.onCommit(invalid);
+    await nextTurn();
+    assert.deepEqual(writes, []);
+    assert.match(notices.at(-1).message, /请输入范围内的整数/);
+    assert.equal(reserve().props.value, 10);
+  }
+  reserve().props.onCommit(20);
   await nextTurn();
+  assert.equal(reserve().props.value, 20);
+  assert.equal(field('defaultProjectPath').props['aria-label'], '默认工作文件夹');
   field('defaultProjectPath').props.onChange({ target: { value: '/synthetic/project' } });
   field('defaultProjectPath').props.onBlur();
   await nextTurn();
-  assert.deepEqual(writes, [{ refreshSeconds: 90 }, { defaultProjectPath: '/synthetic/project' }]);
+  assert.deepEqual(writes, [{ reservePercent: 20 }, { defaultProjectPath: '/synthetic/project' }]);
   h.unmount();
 });
 
@@ -370,12 +414,11 @@ for (const first of ['text blur', 'another switch']) {
     const h = uiHarness(code);
     const server = state();
     server.settings.steerOnSend = false;
-    server.settings.showAutomaticReplyIdentity = false;
     const writes: unknown[] = [];
     const releases: (() => void)[] = [];
     const props = {
       state: structuredClone(server),
-      category: first === 'text blur' ? 'personal' : 'conversation',
+      category: 'personal',
       notify() {},
       api: async (_path: string, patch: object) => {
         writes.push(plain(patch));
@@ -395,14 +438,14 @@ for (const first of ['text blur', 'another switch']) {
       input.props.onBlur();
       findNode(render(), (node) => node.type?.name === 'MemoryDistillationSwitch')!.props.onChange({ enabled: true });
     } else {
+      findNode(render(), (node) => node.type?.name === 'MemoryDistillationSwitch')!.props.onChange({ enabled: true });
       field('自动插话').props.onChange({ target: { checked: true } });
-      field('显示自动回复的执行器、模型和强度').props.onChange({ target: { checked: true } });
     }
     const queuedValue = () =>
       first === 'text blur'
         ? findNode(render(), (node) => node.type?.name === 'MemoryDistillationSwitch')!.props.settings
             .memoryDistillation?.enabled === true
-        : field('显示自动回复的执行器、模型和强度').props.checked;
+        : field('自动插话').props.checked;
     assert.equal(queuedValue(), true);
     await nextTurn();
     assert.equal(writes.length, 1);
@@ -415,7 +458,7 @@ for (const first of ['text blur', 'another switch']) {
     assert.equal(queuedValue(), true);
     // Finished keys must follow later server updates again.
     props.state = state();
-    props.state.settings.showAutomaticReplyIdentity = false;
+    props.state.settings.steerOnSend = false;
     props.state.settings.memoryDistillation = { enabled: false };
     assert.equal(queuedValue(), false);
     h.unmount();

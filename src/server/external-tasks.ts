@@ -200,6 +200,8 @@ type DispatchInput = z.infer<typeof dispatchSchema> & {
   title?: string;
   readOnly?: boolean;
   conversationId?: string;
+  /** In-process only (a Slack Bot's role): applied like a chosen role, which may only narrow permissions. */
+  agentPresetId?: string;
   /**
    * In-process only (the maintainer's pinned judge): exactly this card and model. The run is never moved to another
    * executor, relayed or escalated; when routing cannot place it there, it fails instead.
@@ -244,6 +246,7 @@ export class ExternalTasks {
       readOnly: !writable,
       untrusted: input.untrusted,
       conversationId: input.conversationId,
+      ...(input.agentPresetId ? { agentPresetId: input.agentPresetId } : {}),
       ...(writable
         ? {
             [slackOwner]: true as const,
@@ -467,6 +470,7 @@ export class ExternalTasks {
       ...(input.source === 'device' ? { toolApprovalMode: 'auto' as const } : {}),
       permissionOrigin: { ...ceiling.origin, mode: write ? 'workspace-write' : 'read-only' },
       ...(untrusted ? { untrustedContent: true } : {}),
+      ...(input.agentPresetId ? { agentPresetId: input.agentPresetId } : {}),
       // Subscriptions first, API keys only when no subscription can take it; no runtime pinned unless named.
       executionPolicy: 'cli-first',
       autoEscalate: true,

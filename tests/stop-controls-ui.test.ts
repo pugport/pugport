@@ -203,7 +203,7 @@ test('card hides executor and model lines but links to its trace without offerin
   assert.equal(opened, 1);
 });
 
-test('route options show the permission chip and keep task and planning choices inside Advanced', () => {
+test('route options add no permission chip and keep task and planning choices inside Advanced', () => {
   const harness = uiHarness(code);
   const input = props(view([]));
   const render = () => harness.render('ConversationWorkspace', input);
@@ -220,9 +220,10 @@ test('route options show the permission chip and keep task and planning choices 
   const tree = render();
   assert.ok(findNode(tree, (node) => node.props.ariaLabel === '任务理解方式'));
   assert.ok(findNode(tree, (node) => node.props['aria-label'] === '先计划'));
+  // Writing is the quiet default: no permission chip in the composer, and route options do not add one.
   assert.equal(
     nodes(tree, (node) => node.props['aria-label'] === '文件权限' || node.props.ariaLabel === '文件权限').length,
-    1,
+    0,
   );
   assert.equal(
     findNode(tree, (node) => node.props['aria-label'] === '消息排队开关'),
@@ -231,14 +232,14 @@ test('route options show the permission chip and keep task and planning choices 
   harness.unmount();
 });
 
-test('composer plus enables read-only and its small chip restores writing with a persistent permission label', () => {
+test('composer plus enables read-only and its small chip restores writing; writing stays quiet', () => {
   const h = uiHarness(code);
   const input = props(view([]));
   const render = () => h.render('ConversationWorkspace', input);
   const permission = () => findNode(render(), (node) => node.props['aria-label'] === '文件权限');
   const caption = () => findNode(render(), (node) => node.props.className === 'composer-caption');
   try {
-    assert.equal(text(permission()), '可写入');
+    assert.equal(permission(), undefined);
     assert.equal(caption(), undefined);
     findNode(render(), (node) => node.props['aria-label'] === '添加和更多')!.props.onClick();
     const toggle = findNode(render(), (node) => node.props.role === 'menuitemcheckbox' && text(node) === '只读')!;
@@ -247,7 +248,7 @@ test('composer plus enables read-only and its small chip restores writing with a
     assert.equal(text(permission()), '只读');
     assert.equal(text(caption()), '只读：这次不会改文件');
     permission()!.props.onClick();
-    assert.equal(text(permission()), '可写入');
+    assert.equal(permission(), undefined);
     assert.equal(caption(), undefined);
   } finally {
     h.unmount();

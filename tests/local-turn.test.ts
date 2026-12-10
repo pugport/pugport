@@ -23,7 +23,8 @@ import { extensions } from '../src/server/extensions.ts';
 import { distillationInput } from '../src/server/memory-distillation.ts';
 import { exportConversationMemory } from '../src/server/local-memory.ts';
 import { readFileSync } from 'node:fs';
-import { localTurnRefusal } from '../src/server/local-turn.ts';
+import { localTurnRefusal, withoutLocalTurns } from '../src/server/local-turn.ts';
+import { SessionRecallIndex } from '../src/server/session-recall.ts';
 import { composerLocalPick } from '../src/shared/local-models.ts';
 import { systemNoticeText } from '../src/shared/system-notices.ts';
 import { ExternalAgents } from '../src/server/external-agents/service.ts';
@@ -998,4 +999,24 @@ test('on a local turn a picture search always names its folders and never reuses
       assert.ok(folder === f.folder || folder === attachments || folder === realpathSync.native(attachments), scope);
   }
   assert.match(reused, /photo\.png：不在 PugPort 的附件文件夹或这次的项目文件夹里，没有读它。/);
+});
+
+test('a fork keeps local turns local: its copies stay out of cloud context, exports and recall', async (t) => {
+  const f = await fixture(t);
+  t.mock.method(piAdapter, 'execute', async () => ({ output: 'LOCAL_FORK_ANSWER_SYNTHETIC' }));
+  const flow = await f.settled((await f.workspace.send(f.conversation.id, picked)).workflow.id);
+  assert.equal(flow.localTurn, 'local');
+  const forked = f.workspace.forkConversation(f.conversation.id, null);
+  assert.deepEqual(f.workspace.store.allMessages(forked.id), [], 'an empty fork has nothing to mark');
+  const last = f.workspace.store.allMessages(f.conversation.id).at(-1)!;
+  const branch = f.workspace.forkConversation(f.conversation.id, last.id);
+  const copies = f.workspace.store.allMessages(branch.id);
+  assert.ok(copies.length >= 2);
+  assert.ok(copies.every((message) => message.localTurn === 'local' && !message.workflowId));
+  assert.deepEqual(f.workspace.cloudContext(undefined, copies), []);
+  assert.deepEqual(withoutLocalTurns(f.workspace.store, copies), []);
+  const recall = new SessionRecallIndex();
+  t.after(() => recall.close());
+  recall.syncFromStore(f.workspace.store);
+  assert.equal(recall.search('LOCAL_FORK_ANSWER_SYNTHETIC').hits.length, 0);
 });

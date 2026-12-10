@@ -432,7 +432,7 @@ export class ConversationFolders {
   private onLocalModel(id: string) {
     return !!this.store.db
       .prepare(
-        "SELECT 1 FROM workspace_records WHERE kind='workflow' AND owner=? AND json_extract(value,'$.localTurn') IS NOT NULL LIMIT 1",
+        "SELECT 1 FROM workspace_records WHERE kind IN ('workflow','message') AND owner=? AND json_extract(value,'$.localTurn') IS NOT NULL LIMIT 1",
       )
       .get(id);
   }

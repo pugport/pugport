@@ -1318,6 +1318,11 @@ export type ConversationMessage = {
   replacedBy?: string;
   /** A reply that came from one of the owner's device nodes: which one, and which of its executors answered. */
   device?: { id: string; name: string; executor?: string; model?: string };
+  /**
+   * A fork's copy of a message from a turn kept on a local model: the card it stayed on ('' when that card is gone).
+   * Copies have no task, so the mark the source task carried travels with the message instead.
+   */
+  localTurn?: string;
   id: string;
   conversationId: string;
   role: 'user' | 'assistant';

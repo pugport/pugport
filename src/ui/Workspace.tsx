@@ -111,6 +111,17 @@ import { deviceMentionPrefix } from '../shared/devices';
 import { calledFields, participantKey, stillNamed, withParticipant, withoutCalledName } from '../shared/participants';
 import { AgentPresetDialog } from './AgentPresets';
 import { SwarmPlanPanel, SwarmWorkspace, conversationPlan, type SwarmChatLine } from './SwarmWorkspace';
+import {
+  PugPackDashboard,
+  PugPackOpenButton,
+  PugPackTemplatePicker,
+  activatePugPackTemplate,
+  pugPackPresence,
+  type PugPackTemplate,
+} from './pug-pack';
+import { StorySummaryStrip } from './trajectory/StorySummaryStrip';
+import { MemoryWriteToast } from './memory/MemoryWriteToast';
+import type { MemoryWriteNotice } from '../shared/memory';
 import { captureReplyIdentity, namedIdentity, replyIdentity } from '../shared/reply-identity';
 import { ReplyIdentity } from './ReplyIdentity';
 import {
@@ -145,6 +156,7 @@ import {
   SquareDashed,
   SlidersHorizontal,
   Users,
+  MoreHorizontal,
 } from 'lucide-react';
 import { delegationLabel, delegationRoleLabels, providerNames } from '../shared/delegation';
 import { loadComposerSelection, saveComposerSelection } from './composer-memory';
@@ -2311,7 +2323,12 @@ export function ConversationWorkspace({
   paneActions,
   composerSession,
   searchTarget,
+  packOpen,
+  onPackOpen,
 }: {
+  /** The pack dashboard replaces this pane's chat; the window keeps it in step with the sidebar pill. */
+  packOpen?: boolean;
+  onPackOpen?: (open: boolean) => void;
   searchTarget?: { messageId: string; requestId: number };
   /** Extra toolbar buttons when shown in a split pane (close pane). */
   paneActions?: ReactNode;
@@ -3214,6 +3231,77 @@ export function ConversationWorkspace({
         (workflow) => !workflow.delegation && !workflow.deletedAt && (workflow.input.participants?.length ?? 0) > 1,
       ));
   const peerLines = groupView && swarmLines?.conversationId === conversation?.id ? swarmLines.lines : undefined;
+  /**
+   * Trace → "branch and replay": a new branch from just before that task's message, sending the same words again
+   * (the server's edit-and-resend path), then opens the branch. The original conversation is left untouched.
+   */
+  const branchAndReplay = async (target: { conversationId: string; workflowId?: string }) => {
+    const workflow = workflows.find((item) => item.id === target.workflowId && !item.delegation);
+    const message = workflow && messages.find((item) => item.id === workflow.userMessageId && item.role === 'user');
+    if (!workflow || !message?.content.trim()) {
+      notify({ tone: 'error', message: '找不到这一步对应的原始消息，无法分支重放。' });
+      return;
+    }
+    try {
+      const result = await api<{ conversation: Conversation; error?: string }>(
+        `/api/conversations/${encodeURIComponent(target.conversationId)}/messages/${encodeURIComponent(message.id)}/edit-and-resend`,
+        { content: message.content },
+        'POST',
+      );
+      setTraceFor(undefined);
+      onConversation(result.conversation);
+      if (result.error) notify({ tone: 'error', message: result.error });
+    } catch (error) {
+      notify({ tone: 'error', message: errorText(error) });
+    }
+  };
+  // Pug Pack: the dashboard swaps in for the chat; templates prefill the composer and never send on their own.
+  const [ownPackOpen, setOwnPackOpen] = useState(false);
+  const [packTemplatesOpen, setPackTemplatesOpen] = useState(false);
+  const [packTemplatePending, setPackTemplatePending] = useState(false);
+  const [moreOpen, setMoreOpen] = useState(false);
+  const moreRef = useRef<HTMLDivElement>(null);
+  useMenuKeys(moreOpen, moreRef, () => setMoreOpen(false));
+  useDismiss(moreOpen, moreRef, () => setMoreOpen(false));
+  useEffect(() => {
+    setOwnPackOpen(false);
+    setPackTemplatesOpen(false);
+    setMoreOpen(false);
+  }, [scope]);
+  const setPackOpen = onPackOpen ?? setOwnPackOpen;
+  const packAllowed =
+    !!conversation && !conversation.incognito && canUseConversationCollaboration(project, conversation);
+  const pack = useMemo(() => pugPackPresence(packAllowed ? workflows : []), [packAllowed, workflows]);
+  const packShown = packAllowed && (packOpen ?? ownPackOpen);
+  const packTemplatesAllowed =
+    !conversation?.incognito && !conversation?.sideChat && !conversation?.lane && !!project && !project.removedAt;
+  const pickPackTemplate = async (template: PugPackTemplate) => {
+    if (packTemplatePending) return;
+    const capturedScope = scope;
+    const isCurrent = () => mounted.current && scopeRef.current === capturedScope;
+    setPackTemplatePending(true);
+    try {
+      const target = await ensureDraftConversation();
+      const prefilled = await activatePugPackTemplate({
+        api,
+        conversationId: target.id,
+        projectScope: project?.scope,
+        childWorkspaceMode: target.childWorkspaceMode,
+        template,
+        onPrefill: (prompt) => changeDraft(capturedScope, (previous) => ({ ...previous, content: prompt })),
+        reload,
+        isCurrent,
+      });
+      if (!prefilled || !isCurrent()) return;
+      setPackTemplatesOpen(false);
+      setPackOpen(false);
+      setTimeout(() => inputRef.current?.focus());
+    } catch (error) {
+      if (isCurrent()) notify({ tone: 'error', message: errorText(error) });
+    } finally {
+      if (mounted.current) setPackTemplatePending(false);
+    }
+  };
   // Lane tasks live in other conversations, so the broadcast window adds them to this chat's full history.
   const plan = useMemo(
     () =>
@@ -4469,6 +4557,13 @@ export function ConversationWorkspace({
             </div>
             <div className="toolbar-actions">
               {modToolbar}
+              {packAllowed && pack.memberCount > 0 && (
+                <PugPackOpenButton
+                  open={packShown}
+                  activeCount={pack.activeCount}
+                  onClick={() => setPackOpen(!packShown)}
+                />
+              )}
               {conversation && !conversation.incognito && (
                 <>
                   {savedSideChats.length > 0 && (
@@ -4569,35 +4664,6 @@ export function ConversationWorkspace({
                 <button
                   type="button"
                   className="toolbar-button conversation-tools-button"
-                  aria-label="终端和浏览器"
-                  aria-pressed={toolsPane === 'desktop'}
-                  onClick={() => {
-                    if (toolsPane === 'desktop') {
-                      setToolsDesktopOpened(false);
-                      setToolsPane(toolsWorkOpened ? 'work' : undefined);
-                      return;
-                    }
-                    void ensureDraftConversation()
-                      .then((target) => {
-                        if (toolsConversation?.id !== target.id) setToolsWorkOpened(false);
-                        setToolsConversation(target);
-                        setToolsDesktopOpened(true);
-                        setToolsPane('desktop');
-                      })
-                      .catch((error) => notify({ tone: 'error', message: errorText(error) }));
-                  }}
-                >
-                  <SquareTerminal size={15} aria-hidden="true" />
-                </button>
-                <div className="toolbar-tip">
-                  <strong>终端 / 网页</strong>
-                  <small>终端和浏览器</small>
-                </div>
-              </div>
-              <div className="toolbar-item">
-                <button
-                  type="button"
-                  className="toolbar-button conversation-tools-button"
                   aria-label="协作与后台工作"
                   aria-pressed={toolsPane === 'work'}
                   onClick={() => {
@@ -4622,6 +4688,68 @@ export function ConversationWorkspace({
                   <strong>协作</strong>
                   <small>工作线、对话消息、定时和 PR 监控</small>
                 </div>
+              </div>
+              <div className="toolbar-item toolbar-more" ref={moreRef}>
+                <button
+                  type="button"
+                  className={`toolbar-button ${moreOpen ? 'open' : ''}`}
+                  aria-label="更多对话工具"
+                  aria-haspopup="menu"
+                  aria-expanded={moreOpen}
+                  onClick={() => setMoreOpen(!moreOpen)}
+                >
+                  <MoreHorizontal size={15} aria-hidden="true" />
+                </button>
+                {moreOpen && (
+                  <div className="context-menu toolbar-more-menu" role="menu" aria-label="更多对话工具">
+                    <button
+                      type="button"
+                      role="menuitemcheckbox"
+                      tabIndex={-1}
+                      aria-label="终端和浏览器"
+                      aria-checked={toolsPane === 'desktop'}
+                      onClick={() => {
+                        setMoreOpen(false);
+                        if (toolsPane === 'desktop') {
+                          setToolsDesktopOpened(false);
+                          setToolsPane(toolsWorkOpened ? 'work' : undefined);
+                          return;
+                        }
+                        void ensureDraftConversation()
+                          .then((target) => {
+                            if (toolsConversation?.id !== target.id) setToolsWorkOpened(false);
+                            setToolsConversation(target);
+                            setToolsDesktopOpened(true);
+                            setToolsPane('desktop');
+                          })
+                          .catch((error) => notify({ tone: 'error', message: errorText(error) }));
+                      }}
+                    >
+                      <span className="context-icon">
+                        <SquareTerminal size={14} aria-hidden="true" />
+                      </span>
+                      <span>终端 / 网页</span>
+                      {toolsPane === 'desktop' && <Check size={14} className="toolbar-more-check" aria-hidden="true" />}
+                    </button>
+                    {packTemplatesAllowed && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        tabIndex={-1}
+                        onClick={() => {
+                          setMoreOpen(false);
+                          setPackOpen(false);
+                          setPackTemplatesOpen(true);
+                        }}
+                      >
+                        <span className="context-icon">
+                          <Users size={14} aria-hidden="true" />
+                        </span>
+                        <span>狗群模式模板</span>
+                      </button>
+                    )}
+                  </div>
+                )}
               </div>
               {paneActions}
             </div>
@@ -4716,7 +4844,39 @@ export function ConversationWorkspace({
               }}
             />
           )}
-          <div className="conversation-scroll-wrap">
+          {packShown && conversation && (
+            <div className="pug-pack-canvas">
+              <PugPackDashboard
+                key={conversation.id}
+                state={state}
+                conversation={conversation}
+                api={api}
+                reload={reload}
+                notify={notify}
+                onInspect={onInspect}
+                onBackToChat={() => setPackOpen(false)}
+                onPickTemplate={(template) => void pickPackTemplate(template)}
+              />
+            </div>
+          )}
+          {packTemplatesOpen && packTemplatesAllowed && !packShown && (
+            <div className="pug-pack-template-panel">
+              <button
+                type="button"
+                className="icon-button pug-pack-template-close"
+                aria-label="关闭狗群模式模板"
+                onClick={() => setPackTemplatesOpen(false)}
+              >
+                <X size={14} aria-hidden="true" />
+              </button>
+              <PugPackTemplatePicker
+                projectScope={project?.scope}
+                disabled={packTemplatePending}
+                onPickTemplate={(template) => void pickPackTemplate(template)}
+              />
+            </div>
+          )}
+          <div className="conversation-scroll-wrap" hidden={packShown}>
             {conversation && (
               <ConversationBackground
                 key={conversation.id}
@@ -4963,6 +5123,7 @@ export function ConversationWorkspace({
                 initialRunId={traceSelection ? traceSelection.runId : trajectoryRunId}
                 onClose={() => setTraceFor(undefined)}
                 onInspect={onInspect}
+                onBranchAndReplay={conversation.incognito ? undefined : (target) => void branchAndReplay(target)}
               />
             )}
           </div>
@@ -5212,6 +5373,27 @@ export function ConversationWorkspace({
                     <FolderOpen size={15} />
                     <span>关联项目文件夹</span>
                   </button>
+                  {modeChip && !conversation?.workMode && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      tabIndex={-1}
+                      disabled={running || modeBusy}
+                      title={
+                        running || modeBusy ? '这一轮运行中不能切换模式；改动本来也从下一条消息开始生效' : undefined
+                      }
+                      onClick={() => {
+                        setPlusOpen(false);
+                        setOptions(false);
+                        setScheduleOpen(false);
+                        setModeOpen(true);
+                      }}
+                    >
+                      <SquareDashed size={15} />
+                      <span>工作模式</span>
+                      <small>领航、混合模式、群聊等</small>
+                    </button>
+                  )}
                   <button
                     type="button"
                     role="menuitemcheckbox"
@@ -5893,7 +6075,7 @@ export function ConversationWorkspace({
                     >
                       <Plus size={17} />
                     </button>
-                    {modeChip && (
+                    {modeChip && conversation?.workMode && (
                       <ModeChip
                         mode={conversation?.workMode}
                         open={modeOpen}
@@ -6098,18 +6280,19 @@ export function ConversationWorkspace({
                         )}
                       </button>
                     )}
-                    {
+                    {/* Writing is the default and stays quiet; only a read-only turn shows its chip (click to write again). */}
+                    {composerReadOnly && (
                       <button
                         type="button"
                         className="composer-route composer-read-only"
                         aria-label="文件权限"
                         title={deviceWriteReason || '切换后仅影响后续消息'}
                         disabled={!!deviceWriteReason}
-                        onClick={() => setComposerPermission(composerReadOnly ? 'workspace-write' : 'read-only')}
+                        onClick={() => setComposerPermission('workspace-write')}
                       >
-                        {composerReadOnly ? '只读' : '可写入'}
+                        只读
                       </button>
-                    }
+                    )}
                     <button
                       type="submit"
                       className="send-button"
@@ -6821,6 +7004,19 @@ export const ConversationHistory = memo(function ConversationHistory({
           row.kind === 'message' && row.message.role === 'assistant' && owner?.review?.factCheck && (
             <FactCheck key={`fact-check:${owner.id}`} result={owner.review.factCheck} />
           ),
+          row.kind === 'message' &&
+            row.message.role === 'assistant' &&
+            owner &&
+            !owner.delegation &&
+            row.message.id === owner.finalMessageId && (
+              <ReplyStoryFooter
+                key={`story:${owner.id}`}
+                workflow={owner}
+                runs={state.runs}
+                api={api}
+                onOpenStory={onTrace ? () => onTrace(owner) : undefined}
+              />
+            ),
           showVersions && (
             <div className="reply-versions" key={`versions:${versions.latest.id}`}>
               <button
@@ -6856,6 +7052,71 @@ export const ConversationHistory = memo(function ConversationHistory({
     </div>
   );
 });
+
+const memoryTargets = new Set(['user', 'memory', 'project']);
+/** Memory writes PugPort's own memory tool reported during a run (never text from the executor's output). */
+export function runMemoryNotices(run: RunRecord | undefined): MemoryWriteNotice[] {
+  const notices = new Map<string, MemoryWriteNotice>();
+  for (const event of run?.events ?? []) {
+    const data = event.data as { source?: unknown; kind?: unknown; detail?: unknown } | undefined;
+    if (data?.source !== 'pugport' || data.kind !== 'memory-write') continue;
+    const detail = data.detail as Partial<MemoryWriteNotice> | undefined;
+    if (
+      typeof detail?.rollbackId !== 'string' ||
+      typeof detail.summary !== 'string' ||
+      !memoryTargets.has(String(detail.target))
+    )
+      continue;
+    notices.set(detail.rollbackId, {
+      rollbackId: detail.rollbackId,
+      target: detail.target!,
+      action: detail.action ?? 'add',
+      summary: detail.summary,
+      at: typeof detail.at === 'string' ? detail.at : event.at,
+      ...(detail.webTainted ? { webTainted: true } : {}),
+    });
+  }
+  return [...notices.values()];
+}
+
+/** Under a task's final reply: what it remembered (with undo) and a one-line story that opens the Trace. */
+function ReplyStoryFooter({
+  workflow,
+  runs,
+  api,
+  onOpenStory,
+}: {
+  workflow: Workflow;
+  runs: RunRecord[];
+  api: Api;
+  onOpenStory?: () => void;
+}) {
+  const run = useMemo(() => {
+    const ids = new Set(workflow.runIds);
+    return runs
+      .filter((item) => ids.has(item.id) && !item.visualAssistant)
+      .sort((a, b) => a.startedAt.localeCompare(b.startedAt) || a.id.localeCompare(b.id))
+      .at(-1);
+  }, [runs, workflow.runIds]);
+  const notices = useMemo(() => runMemoryNotices(run), [run]);
+  const [undone, setUndone] = useState<Record<string, string>>({});
+  if (!run) return null;
+  return (
+    <div className="reply-story-footer">
+      {notices.map((notice) => (
+        <MemoryWriteToast
+          key={notice.rollbackId}
+          notice={undone[notice.rollbackId] ? { ...notice, undoneAt: undone[notice.rollbackId] } : notice}
+          onUndo={async (rollbackId) => {
+            await api(`/api/memory/rollback/${encodeURIComponent(rollbackId)}/undo`, {}, 'POST');
+            setUndone((current) => ({ ...current, [rollbackId]: new Date().toISOString() }));
+          }}
+        />
+      ))}
+      <StorySummaryStrip run={run} workflow={workflow} userInput={workflow.input.content} onOpenStory={onOpenStory} />
+    </div>
+  );
+}
 
 /** The card a workflow ran on most recently, e.g. "Grok B". */
 function executorOf(workflow: Workflow | undefined, state: AppState): string | undefined {

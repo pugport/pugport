@@ -11,6 +11,7 @@ import {
   workspaceRouteFields,
 } from '../src/ui/Workspace.tsx';
 import { desktopBridge } from '../src/ui/desktop.ts';
+import { findNode, nextTurn, uiBundle, uiHarness } from './helpers/ui-harness.ts';
 import { availableCoreTargets, runtimeIdentity, unavailableRuntimeLabel } from '../src/ui/core-runtime.ts';
 
 const targets: RuntimeTarget[] = [
@@ -66,25 +67,36 @@ const state: AppState = {
 };
 const actions = { api: async <T>() => ({}) as T, notify() {}, reload: async () => {} };
 
+/** The markup of one collapsed Advanced group, from its summary to its closing tag. */
+function advancedGroup(html: string, summary: string): string {
+  const start = html.indexOf(`<summary class="settings-advanced-summary">${summary}</summary>`);
+  assert.ok(start >= 0, `advanced group ${summary} is rendered`);
+  assert.match(html.slice(0, start), /<details class="settings-advanced-group">$/);
+  return html.slice(start, html.indexOf('</details>', start));
+}
+
 test('automatic reset-card setting defaults off and renders the persisted value and both triggers', () => {
   for (const autoUseResetCards of [undefined, false, true]) {
+    const settings = { ...state.settings, autoUseResetCards };
+    for (const category of ['general', 'routing', 'permissions', 'personal'] as const)
+      assert.doesNotMatch(
+        renderToStaticMarkup(createElement(SettingsPage, { category, ...actions, state: { ...state, settings } })),
+        /额度用完时自动用重置卡/,
+        category,
+      );
     const html = renderToStaticMarkup(
-      createElement(SettingsPage, {
-        category: 'routing',
-        ...actions,
-        state: { ...state, settings: { ...state.settings, autoUseResetCards } },
-      }),
+      createElement(SettingsPage, { category: 'advanced', ...actions, state: { ...state, settings } }),
     );
-    const label = html
-      .match(/<label class="setting-row">[\s\S]*?<\/label>/g)
-      ?.find((value) => value.includes('额度用完时自动用重置卡'));
-    const control = label?.match(/<input[^>]*\/>/);
+    // Collapsed by default: the native <details> is closed until the user opens it.
+    assert.doesNotMatch(html, /<details[^>]*\sopen/);
+    const group = advancedGroup(html, '路由与额度策略');
+    const control = group.match(/<input[^>]*aria-label="额度用完时自动用重置卡"[^>]*\/>/);
     assert.ok(control, 'the setting has a labelled checkbox');
     assert.match(control[0], /type="checkbox"/);
     assert.equal(control[0].includes('checked=""'), autoUseResetCards === true);
-    assert.match(html, /默认关闭。开启后，有任务等待且额度耗尽时用一张/);
-    assert.match(html, /卡片到期前 10\s*分钟内，只要额度用过就用掉它/);
-    assert.match(html, /不改变路由排序/);
+    assert.match(group, /默认关闭。开启后，有任务等待且额度耗尽时用一张/);
+    assert.match(group, /卡片到期前 10\s*分钟内，只要额度用过就用掉它/);
+    assert.match(group, /不改变路由排序/);
   }
 });
 
@@ -96,8 +108,20 @@ test('tool confirmation has its own setting and Pi is not presented as a subscri
       state: { ...state, settings: { ...state.settings, decisionMode: 'confirm', toolApprovalMode: 'auto' } },
     }),
   );
-  assert.match(html, /aria-label="工具确认方式"/);
-  assert.match(html, /value="auto" selected="">自动执行 · 默认/);
+  assert.match(html, /role="radiogroup" aria-label="工具确认方式"/);
+  assert.match(html, /role="radio"[^>]*aria-checked="true"[^>]*>自动执行<\/button>/);
+  assert.match(html, /role="radio"[^>]*aria-checked="false"[^>]*>逐项确认<\/button>/);
+  assert.match(html, /日常操作直接进行，超出任务权限的操作会被拒绝/);
+  assert.doesNotMatch(html, /aria-label="默认调度方式"/);
+  const asking = renderToStaticMarkup(
+    createElement(SettingsPage, {
+      category: 'permissions',
+      ...actions,
+      state: { ...state, settings: { ...state.settings, toolApprovalMode: 'ask' } },
+    }),
+  );
+  assert.match(asking, /role="radio"[^>]*aria-checked="true"[^>]*>逐项确认<\/button>/);
+  assert.match(asking, /运行命令或修改文件前逐项征求你的确认/);
   const routing = renderToStaticMarkup(
     createElement(SettingsPage, {
       category: 'routing',
@@ -105,7 +129,9 @@ test('tool confirmation has its own setting and Pi is not presented as a subscri
       state: { ...state, settings: { ...state.settings, decisionMode: 'confirm' } },
     }),
   );
-  assert.match(routing, /value="confirm" selected="">先给建议，确认后运行/);
+  assert.match(routing, /role="radiogroup" aria-label="默认调度方式"/);
+  assert.match(routing, /role="radio"[^>]*aria-checked="true"[^>]*>先给建议<\/button>/);
+  assert.doesNotMatch(routing, /aria-label="工具确认方式"/);
   const pi = renderToStaticMarkup(createElement(TargetEditor, { ...actions, target: targets[1] }));
   assert.match(pi, /只记录模型调用的实际消耗/);
   assert.doesNotMatch(pi, /用量统计方式|订阅额度 \+ 调用消耗/);
@@ -332,7 +358,8 @@ test('project dialog keeps manual input in Web and exposes the optional desktop 
   }
 });
 
-test('advanced routing offers Jev without restoring retired credentials or their saved source', () => {
+test('advanced routing offers Jev without restoring retired credentials or their saved source', async () => {
+  const laya = uiHarness(await uiBundle('src/ui/LayaSettings.tsx'));
   for (const source of [undefined, 'C:/Users/fixture/.jev-router.env', 'environment:JEV_API_KEY']) {
     const legacy = {
       ...state,
@@ -340,7 +367,43 @@ test('advanced routing offers Jev without restoring retired credentials or their
       jev: { configured: !!source, status: source ? 'configured-unverified' : 'not-configured', source },
     } as unknown as AppState;
     const html = renderToStaticMarkup(createElement(SettingsPage, { category: 'advanced', ...actions, state: legacy }));
-    assert.match(html, /<option value="jev">Jev<\/option>/);
+    const group = advancedGroup(html, '路由判断引擎');
+    assert.match(group, /role="combobox"[^>]*aria-label="路由判断"/);
     assert.doesNotMatch(html, /JEV_API_KEY|jev-router|settings-judgment|type="password"/);
+    // The mode picker is a <Select>; Jev is one of its options and picking it saves only the mode.
+    const writes: unknown[] = [];
+    const props = {
+      api: async (path: string, body?: unknown, method?: string) => {
+        if (method === 'GET' && path === '/api/laya/status')
+          return { settings: { mode: 'cloud', shareTraining: false }, status: { state: 'ready' } };
+        if (method === 'GET') return { configured: false };
+        writes.push({ path, body, method });
+        return {};
+      },
+      reload: async () => {},
+      notify() {},
+      section: 'advanced',
+    };
+    laya.remount();
+    laya.render('LayaSettings', props);
+    await nextTurn();
+    const picker = () =>
+      findNode(
+        laya.render('LayaSettings', props),
+        (node) => typeof node.type === 'function' && node.type.name === 'Select' && node.props.ariaLabel === '路由判断',
+      )!;
+    assert.equal(picker().props.value, 'cloud');
+    assert.deepEqual(JSON.parse(JSON.stringify(picker().props.options)), [
+      { value: 'cloud', label: 'PugPort 云端（默认）' },
+      { value: 'local', label: '本机 Task Router' },
+      { value: 'jev', label: 'Jev' },
+      { value: 'rules', label: '只用本地规则' },
+    ]);
+    picker().props.onChange('jev');
+    await nextTurn();
+    assert.equal(writes.length, 1);
+    assert.doesNotMatch(JSON.stringify(writes), /JEV_API_KEY|jev-router|apiKey|password/);
+    assert.match(JSON.stringify(writes), /"mode":"jev"/);
   }
+  laya.unmount();
 });

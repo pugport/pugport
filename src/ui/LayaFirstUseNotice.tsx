@@ -35,7 +35,7 @@ export function LayaFirstUseNotice({
         className="button secondary tiny"
         onClick={() => {
           dismiss();
-          onOpenSettings('routing', 'settings-laya-sharing');
+          onOpenSettings('permissions', 'settings-laya-sharing');
         }}
       >
         设置

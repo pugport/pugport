@@ -189,7 +189,7 @@ function Harness() {
     const created = {
       id: 'bot-created-' + (bots.length + 1),
       name: input.name || template?.name || 'Custom Bot',
-      avatar: template?.avatar || 'bot',
+      avatar: input.avatar || template?.avatar || 'helper',
       enabled: false,
       presetId: input.presetId || template?.presetId || 'investigation',
       delivery: input.delivery || template?.defaultDelivery || { kind: 'conversation' },
@@ -379,12 +379,24 @@ app.whenReady().then(async () => {
       true,
     );
 
-    // 3. Test BotCreateDialog: 6 template cards (4 active + 2 dimmed connector stubs).
+    // 3. Test BotCreateDialog: 10 template cards (8 active everyday + 2 dimmed connector stubs), each a pixel Pug.
     await evaluate('document.querySelector(".bots-add").click()');
     await frame();
     assert.equal(await evaluate('document.querySelector("dialog.bot-dialog").open'), true);
-    assert.equal(await evaluate('document.querySelectorAll(".bot-template-card").length'), 6);
+    assert.equal(await evaluate('document.querySelectorAll(".bot-template-card").length'), 10);
     assert.equal(await evaluate('document.querySelectorAll(".bot-template-card.is-stub[aria-disabled=true]").length'), 2);
+    assert.equal(
+      await evaluate('document.querySelectorAll(".bot-template-card .bot-avatar svg[data-testid^=pug-sprite-]").length'),
+      10,
+    );
+    assert.equal(await evaluate('document.querySelectorAll(".bot-dialog svg.lucide-bot, .bot-template-card svg.lucide").length'), 0);
+    for (const name of ['学习打卡教练', '每周复盘总结', '订阅与比价管家', '出行与活动提醒']) {
+      assert.equal(
+        await evaluate('[...document.querySelectorAll(".bot-template-card:not(.is-stub)")].some((b) => b.textContent.includes(' + JSON.stringify(name) + '))'),
+        true,
+        name,
+      );
+    }
 
     // Capture Light + Dark Create Dialog screenshots.
     await capture('bots-create-light.png');
@@ -413,6 +425,20 @@ app.whenReady().then(async () => {
     assert.equal(await evaluate('window.events.find((e) => e.kind === "create").input.templateId'), 'morning-brief');
     assert.equal(await evaluate('document.querySelectorAll(".bot-row").length'), 5);
 
+    // Detail header shows the template's pixel Pug and opens a 10-Pug picker that patches the avatar.
+    assert.equal(await evaluate('document.querySelector(".bot-detail .bot-avatar-button .bot-avatar").dataset.pugArchetype'), 'scout');
+    await evaluate('document.querySelector(".bot-detail .bot-avatar-button").click()');
+    await frame();
+    assert.equal(await evaluate('document.querySelectorAll(".bot-avatar-picker [role=radio]").length'), 10);
+    assert.equal(await evaluate('document.querySelector(".bot-avatar-picker [aria-checked=true]").dataset.avatar'), 'scout');
+    await evaluate('document.querySelector(".bot-avatar-picker [data-avatar=designer]").click()');
+    await new Promise((done) => setTimeout(done, 500));
+    await frame();
+    assert.equal(
+      await evaluate('window.events.some((e) => e.kind === "patch" && e.patch.avatar === "designer")'),
+      true,
+    );
+
     // 4. Test Run Now -> Stop in BotDetailView.
     await evaluate('[...document.querySelectorAll(".bot-detail button")].find((b) => b.textContent.includes("立即运行")).click()');
     await frame();
@@ -431,6 +457,8 @@ app.whenReady().then(async () => {
     await evaluate('[...document.querySelectorAll(".bot-row-main")].find((b) => b.textContent.includes("关注追踪")).click()');
     await frame();
     assert.equal(await evaluate('document.querySelector("input[type=number]").getAttribute("max")'), '8760');
+    // A legacy stored Lucide avatar id ('radar') still renders as its mapped pixel Pug.
+    assert.equal(await evaluate('document.querySelector(".bot-detail .bot-avatar").dataset.pugArchetype'), 'researcher');
 
     // 6. Test narrow viewport has zero horizontal overflow.
     win.setSize(420, 820);

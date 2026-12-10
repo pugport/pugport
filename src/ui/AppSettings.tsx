@@ -88,30 +88,9 @@ export function AppSection({
 }) {
   const bridge = desktopBridge();
   const [atLogin, setAtLogin] = useState<boolean>();
-  const [blackoutShortcut, setBlackoutShortcut] = useState('Ctrl+Alt+B');
-  const [shortcutPending, setShortcutPending] = useState(false);
-  const savingShortcut = useRef(false);
   useEffect(() => {
     void bridge?.launchAtLogin?.().then(setAtLogin);
-    void bridge
-      ?.blackoutShortcut?.()
-      .then((value) => setBlackoutShortcut(value.shortcut))
-      .catch((error) => notify({ tone: 'error', message: message(error) }));
   }, []);
-  const saveBlackoutShortcut = async () => {
-    if (!bridge?.blackoutShortcut || savingShortcut.current) return;
-    savingShortcut.current = true;
-    setShortcutPending(true);
-    try {
-      const result = await bridge.blackoutShortcut(blackoutShortcut);
-      setBlackoutShortcut(result.shortcut);
-    } catch (error) {
-      notify({ tone: 'error', message: message(error) });
-    } finally {
-      savingShortcut.current = false;
-      setShortcutPending(false);
-    }
-  };
   return (
     <SettingsGroup id="settings-app" title="这台电脑">
       {bridge?.launchAtLogin && (
@@ -130,44 +109,6 @@ export function AppSection({
             </label>
           }
         />
-      )}
-      {bridge?.blackout && bridge.blackoutShortcut && (
-        <SettingsRow
-          title="黑屏"
-          description="屏幕显示全黑并保持唤醒；按任意键恢复。"
-          control={
-            <button
-              type="button"
-              className="button secondary"
-              onClick={() =>
-                void bridge.blackout!().catch((error) => notify({ tone: 'error', message: message(error) }))
-              }
-            >
-              立即黑屏
-            </button>
-          }
-        >
-          <label className="field">
-            <span>黑屏快捷键</span>
-            <div className="setting-control">
-              <input
-                id="blackout-shortcut"
-                aria-label="黑屏快捷键"
-                value={blackoutShortcut}
-                disabled={shortcutPending}
-                spellCheck={false}
-                onChange={(event) => setBlackoutShortcut(event.target.value)}
-                onBlur={() => void saveBlackoutShortcut()}
-                onKeyDown={(event) => {
-                  if (event.key === 'Enter') {
-                    event.preventDefault();
-                    void saveBlackoutShortcut();
-                  }
-                }}
-              />
-            </div>
-          </label>
-        </SettingsRow>
       )}
       {bridge?.quickChatSettings && <QuickChatSettingsSection bridge={bridge} />}
       {children}
@@ -197,18 +138,85 @@ export function AppSection({
   );
 }
 
+/** Blackout now action and its global shortcut; desktop only. */
+export function BlackoutSettingsRow({ notify }: { notify: Notify }) {
+  const bridge = desktopBridge();
+  const [blackoutShortcut, setBlackoutShortcut] = useState('Ctrl+Alt+B');
+  const [shortcutPending, setShortcutPending] = useState(false);
+  const savingShortcut = useRef(false);
+  useEffect(() => {
+    void bridge
+      ?.blackoutShortcut?.()
+      .then((value) => setBlackoutShortcut(value.shortcut))
+      .catch((error) => notify({ tone: 'error', message: message(error) }));
+  }, []);
+  const saveBlackoutShortcut = async () => {
+    if (!bridge?.blackoutShortcut || savingShortcut.current) return;
+    savingShortcut.current = true;
+    setShortcutPending(true);
+    try {
+      const result = await bridge.blackoutShortcut(blackoutShortcut);
+      setBlackoutShortcut(result.shortcut);
+    } catch (error) {
+      notify({ tone: 'error', message: message(error) });
+    } finally {
+      savingShortcut.current = false;
+      setShortcutPending(false);
+    }
+  };
+  if (!bridge?.blackout || !bridge.blackoutShortcut) return null;
+  return (
+    <SettingsRow
+      title="黑屏"
+      description="屏幕显示全黑并保持唤醒；按任意键恢复。"
+      control={
+        <button
+          type="button"
+          className="button secondary"
+          onClick={() => void bridge.blackout!().catch((error) => notify({ tone: 'error', message: message(error) }))}
+        >
+          立即黑屏
+        </button>
+      }
+    >
+      <label className="field">
+        <span>黑屏快捷键</span>
+        <div className="setting-control">
+          <input
+            id="blackout-shortcut"
+            aria-label="黑屏快捷键"
+            value={blackoutShortcut}
+            disabled={shortcutPending}
+            spellCheck={false}
+            onChange={(event) => setBlackoutShortcut(event.target.value)}
+            onBlur={() => void saveBlackoutShortcut()}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter') {
+                event.preventDefault();
+                void saveBlackoutShortcut();
+              }
+            }}
+          />
+        </div>
+      </label>
+    </SettingsRow>
+  );
+}
+
 export function SettingsFolder({ api, notify, kind }: { api: Api; notify: Notify; kind: 'data' | 'memory' }) {
   const { info, loading, error, load } = useAppInfo(api);
   const path = kind === 'data' ? info?.paths.dataDir : info?.paths.memoryDir;
   return (
-    <section className="panel settings-section">
+    <SettingsGroup id={kind === 'data' ? 'settings-data-folder' : 'settings-memory-folder'}>
       <AppInfoStatus loading={loading} error={error} retry={load} />
-      <div className="setting-row">
-        <span className="setting-label">{kind === 'data' ? '数据目录' : '对话记忆'}</span>
-        <div className="setting-control">
+      <SettingsRow
+        title={kind === 'data' ? '数据目录' : '对话记忆'}
+        description={
           <code className="setting-path" title={path}>
             {path ?? '…'}
           </code>
+        }
+        control={
           <button
             type="button"
             className="button secondary"
@@ -222,8 +230,8 @@ export function SettingsFolder({ api, notify, kind }: { api: Api; notify: Notify
             <FolderOpen size={13} />
             打开
           </button>
-        </div>
-      </div>
-    </section>
+        }
+      />
+    </SettingsGroup>
   );
 }

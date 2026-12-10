@@ -1,13 +1,15 @@
 import { uncheckedSpawn as spawn } from './platform/test-process.ts';
 import { readFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
+import { resolve } from 'node:path';
 import { readFileSync, statSync } from 'node:fs';
-import type { Express, Request } from 'express';
+import type { Express, Request, Response } from 'express';
 import type { InstaboxMonitor } from './instabox.ts';
 import { instaboxActionSchema } from './instabox.ts';
 import type { InstaboxSsh } from './instabox-ssh.ts';
 import { z } from 'zod';
 import { refuseUnknownCaller, type CallerKind } from './caller-identity.ts';
+import { writePrivateConfig } from './private-config.ts';
 import { servicePatternSchema, serviceUnitPattern, type PeerServerStatus } from './node/peer-protocol.ts';
 import { PeerRefused, PeerUnreachable } from './devices/peer-client.ts';
 import {
@@ -17,6 +19,8 @@ import {
   type RemoteServer,
   type RemoteServerBudget,
   type RemoteServerCloud,
+  type RemoteServerEntryInput,
+  type RemoteServerEntryPatch,
   type RemoteServerGcp,
   type RemoteServerLive,
   type RemoteServersView,
@@ -94,6 +98,135 @@ export const serverSchema = z
   // A misspelt field (expiresAt) fails loudly instead of showing a box as having no expiry.
   .strict();
 const fileSchema = z.object({ servers: z.array(serverSchema).max(50) }).strict();
+
+/** A refused change to the list, with the HTTP status the routes answer with. */
+export class RemoteServerEntryError extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+    readonly errorAt?: string,
+  ) {
+    super(message);
+  }
+}
+
+const maxServers = 50;
+const invalidList = '远程服务器列表格式无效。';
+const notFound = '找不到这台服务器。';
+const duplicate = '列表中已有同名服务器。';
+const ambiguous = '列表中有多台同名服务器，请先手动整理配置文件。';
+const knownKeys = new Set(Object.keys(serverSchema.shape));
+type RawObject = Record<string, unknown>;
+const isPlainObject = (value: unknown): value is RawObject =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
+// '.' and '..' normalize away in URL paths (/entries/..), making an entry impossible to address by name.
+const entryNameSchema = text(60).refine((value) => value !== '.' && value !== '..');
+// HTTP create/edit accepts metadata only — never remote execution or cloud-probe fields (statusCommand, gcp, services).
+const entryMetadataShape = {
+  name: entryNameSchema,
+  enrollmentDisabled: serverSchema.shape.enrollmentDisabled,
+  provider: serverSchema.shape.provider,
+  region: serverSchema.shape.region,
+  spec: serverSchema.shape.spec,
+  purpose: serverSchema.shape.purpose,
+  expiresOn: serverSchema.shape.expiresOn,
+  credit: serverSchema.shape.credit,
+  note: serverSchema.shape.note,
+  ssh: serverSchema.shape.ssh,
+};
+const entryMetadataSchema = z.object(entryMetadataShape).strict();
+
+/** A new entry: allowlisted metadata only, and an empty optional text is left out. */
+export const entryCreateSchema = z.preprocess(
+  (value) =>
+    isPlainObject(value)
+      ? Object.fromEntries(
+          Object.entries(value).filter(([key, item]) => key === 'name' || !(typeof item === 'string' && !item.trim())),
+        )
+      : value,
+  entryMetadataSchema,
+) as unknown as z.ZodType<RemoteServerEntryInput>;
+
+// null, or a text that is empty once trimmed, removes the field.
+const cleared = z.union([z.null(), z.string().trim().max(0)]);
+/** An edit: each allowlisted metadata field optional, and every field but the name may be cleared. */
+export const entryPatchSchema = z
+  .object(
+    Object.fromEntries(
+      Object.entries(entryMetadataShape).map(([key, schema]) => [
+        key,
+        key === 'name'
+          ? schema.optional()
+          : z.union([cleared, (schema as z.ZodOptional<z.ZodType>).unwrap()]).optional(),
+      ]),
+    ),
+  )
+  .strict() as unknown as z.ZodType<RemoteServerEntryPatch>;
+
+function parseRequest<T>(schema: z.ZodType<T>, body: unknown): T {
+  const parsed = schema.safeParse(body);
+  if (parsed.success) return parsed.data;
+  const at = parsed.error.issues[0]?.path.join('.');
+  throw new RemoteServerEntryError(400, '服务器信息无效。', at || undefined);
+}
+
+/** The known fields of an entry must be valid as a whole; unknown fields on disk are left as they are. */
+function checkKnown(entry: RawObject, index: number) {
+  const known = Object.fromEntries(Object.entries(entry).filter(([key]) => knownKeys.has(key)));
+  const parsed = serverSchema.safeParse(known);
+  if (parsed.success) return;
+  const at = parsed.error.issues[0]?.path.join('.');
+  throw new RemoteServerEntryError(422, invalidList, `servers.${index}${at ? `.${at}` : ''}`);
+}
+
+const entryName = (entry: unknown) =>
+  isPlainObject(entry) && typeof entry.name === 'string' ? entry.name.trim() : undefined;
+
+/** One change to the list file at a time in this process, whatever its caller. */
+const fileLocks = new Map<string, Promise<unknown>>();
+function serialized<T>(file: string, work: () => Promise<T>): Promise<T> {
+  const key = resolve(file);
+  const next = (fileLocks.get(key) ?? Promise.resolve()).catch(() => {}).then(work);
+  const tail = next.catch(() => {});
+  fileLocks.set(key, tail);
+  void tail.then(() => {
+    if (fileLocks.get(key) === tail) fileLocks.delete(key);
+  });
+  return next;
+}
+
+/** The file as written, unknown keys and all; a missing file is undefined, a broken one is never overwritten. */
+async function readRawList(
+  file: string,
+): Promise<{ raw: RawObject & { servers: unknown[] }; text: string } | undefined> {
+  let content: string;
+  try {
+    content = await readFile(file, 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+    throw new RemoteServerEntryError(500, '无法读取远程服务器列表。');
+  }
+  let raw: unknown;
+  try {
+    raw = JSON.parse(content.replace(/^\uFEFF/, ''));
+  } catch {
+    throw new RemoteServerEntryError(422, invalidList);
+  }
+  if (!isPlainObject(raw) || !Array.isArray(raw.servers)) throw new RemoteServerEntryError(422, invalidList);
+  return { raw: raw as RawObject & { servers: unknown[] }, text: content };
+}
+
+/** Private atomic replace (owner-only ACL on Windows, 0600 + fsync, optimistic concurrency guard). */
+async function writeRawList(file: string, raw: RawObject, expectedText: string) {
+  try {
+    await writePrivateConfig(file, `${JSON.stringify(raw, null, 2)}\n`, expectedText);
+  } catch (error) {
+    if (error instanceof Error && error.message === '配置同时发生变化，请重试；原文件未覆盖。')
+      throw new RemoteServerEntryError(409, error.message);
+    throw error;
+  }
+}
 
 /** The hand-written list; a missing file is an empty list, a broken one says where instead of throwing. */
 export async function readRemoteServers(file: string): Promise<RemoteServersView> {
@@ -370,8 +503,10 @@ type GcpServer = RemoteServer & { gcp: RemoteServerGcp };
 
 export class RemoteServerMonitor {
   private readonly live = new Map<string, RemoteServerLive>();
+  private readonly liveEpoch = new Map<string, number>();
   private readonly running = new Map<string, Promise<void>>();
   private readonly cloud = new Map<string, RemoteServerCloud>();
+  private readonly cloudEpoch = new Map<string, number>();
   private readonly reads = new Map<string, Promise<void>>();
   private readonly started = new Map<string, number>();
   private lima?: LimaView;
@@ -401,7 +536,9 @@ export class RemoteServerMonitor {
     const last = this.started.get(key);
     if (last !== undefined && this.clock() - last < interval) return Promise.resolve();
     this.started.set(key, this.clock());
-    const next = work().finally(() => this.reads.delete(key));
+    const next = work().finally(() => {
+      if (this.reads.get(key) === next) this.reads.delete(key);
+    });
     this.reads.set(key, next);
     return next;
   }
@@ -417,8 +554,7 @@ export class RemoteServerMonitor {
     view.servers = view.servers.filter((server) => !server.ssh || !this.access?.isSelfServer?.(server.ssh));
     const boxes = await this.instabox?.view(refresh !== false, refresh === true);
     const instabox = this.instaboxSsh ? await this.instaboxSsh.decorate(boxes) : boxes;
-    const key = (server: RemoteServer) =>
-      JSON.stringify([server.ssh, server.services, server.statusCommand, server.statusLines]);
+    const key = readingKey;
     if (refresh === true)
       await Promise.all([
         ...view.servers
@@ -448,6 +584,107 @@ export class RemoteServerMonitor {
         return live ? { ...shown, live } : shown;
       }),
     };
+  }
+
+  /** Adds a server to the list file. */
+  addEntry(input: unknown): Promise<void> {
+    const entry = parseRequest(entryCreateSchema, input);
+    return serialized(this.file, async () => {
+      const existing = await readRawList(this.file);
+      const raw = existing?.raw ?? { servers: [] };
+      if (raw.servers.some((server) => entryName(server) === entry.name))
+        throw new RemoteServerEntryError(409, duplicate);
+      if (raw.servers.length >= maxServers)
+        throw new RemoteServerEntryError(400, `最多只能列出 ${maxServers} 台服务器。`);
+      raw.servers.push(entry);
+      await writeRawList(this.file, raw, existing?.text ?? '');
+    });
+  }
+
+  /** Changes the named server's allowlisted metadata; hand-written probe/cloud fields and unknown keys stay as written. */
+  updateEntry(name: string, input: unknown): Promise<void> {
+    const patch = parseRequest(entryPatchSchema, input) as Record<string, unknown>;
+    return serialized(this.file, async () => {
+      const existing = await readRawList(this.file);
+      const target = name.trim();
+      const matches = existing
+        ? existing.raw.servers.reduce<number[]>((acc, server, idx) => {
+            if (entryName(server) === target) acc.push(idx);
+            return acc;
+          }, [])
+        : [];
+      if (!existing || matches.length === 0) throw new RemoteServerEntryError(404, notFound);
+      if (matches.length > 1) throw new RemoteServerEntryError(409, ambiguous);
+      const index = matches[0]!;
+      const before = existing.raw.servers[index] as RawObject;
+      if (
+        typeof patch.name === 'string' &&
+        existing.raw.servers.some((server, other) => other !== index && entryName(server) === patch.name)
+      )
+        throw new RemoteServerEntryError(409, duplicate);
+      const after: RawObject = { ...before };
+      for (const [key, value] of Object.entries(patch)) {
+        if (value === undefined) continue;
+        if (value === null || value === '') delete after[key];
+        else after[key] = value;
+      }
+      checkKnown(after, index);
+      existing.raw.servers[index] = after;
+      await writeRawList(this.file, existing.raw, existing.text);
+      this.forget(
+        before,
+        existing.raw.servers,
+        entryName(after) !== entryName(before) || readingKey(before) !== readingKey(after),
+      );
+    });
+  }
+
+  /** Removes the named server from the list file. */
+  deleteEntry(name: string): Promise<void> {
+    return serialized(this.file, async () => {
+      const existing = await readRawList(this.file);
+      const target = name.trim();
+      const matches = existing
+        ? existing.raw.servers.reduce<number[]>((acc, server, idx) => {
+            if (entryName(server) === target) acc.push(idx);
+            return acc;
+          }, [])
+        : [];
+      if (!existing || matches.length === 0) throw new RemoteServerEntryError(404, notFound);
+      if (matches.length > 1) throw new RemoteServerEntryError(409, ambiguous);
+      const [before] = existing.raw.servers.splice(matches[0]!, 1);
+      await writeRawList(this.file, existing.raw, existing.text);
+      this.forget(before as RawObject, existing.raw.servers, true);
+    });
+  }
+
+  /** Drops a removed, renamed or re-pointed entry's last readings and invalidates in-flight probes for it. */
+  private forget(entry: RawObject, servers: unknown[], changed: boolean) {
+    if (!changed) return;
+    const others = servers.filter((server) => server !== entry && isPlainObject(server)) as RawObject[];
+    const live = readingKey(entry);
+    if (!others.some((server) => readingKey(server) === live)) {
+      this.liveEpoch.set(live, (this.liveEpoch.get(live) ?? 0) + 1);
+      this.live.delete(live);
+      this.running.delete(live);
+    }
+    const gcp = gcpOf(entry);
+    if (gcp) {
+      const id = cloudKey(gcp);
+      if (
+        !others.some((server) => {
+          const other = gcpOf(server);
+          return other && cloudKey(other) === id;
+        })
+      ) {
+        this.cloudEpoch.set(id, (this.cloudEpoch.get(id) ?? 0) + 1);
+        this.cloud.delete(id);
+        this.started.delete(`power:${id}`);
+        this.started.delete(`budget:${id}`);
+        this.reads.delete(`power:${id}`);
+        this.reads.delete(`budget:${id}`);
+      }
+    }
   }
 
   /** This computer's gcloud, for Settings. */
@@ -493,9 +730,11 @@ export class RemoteServerMonitor {
 
   private readPower(gcp: RemoteServerGcp, id: string): Promise<void> {
     return this.once(`power:${id}`, cloudCheckIntervalMs, async () => {
+      const epoch = this.cloudEpoch.get(id) ?? 0;
       const at = this.now();
       try {
         const reading = parseInstance(await this.gcloud(describeArgs(gcp)));
+        if ((this.cloudEpoch.get(id) ?? 0) !== epoch) return;
         const previous = this.cloud.get(id);
         this.cloud.set(id, {
           checkedAt: at,
@@ -508,6 +747,7 @@ export class RemoteServerMonitor {
           ...(previous?.budget ? { budget: previous.budget } : {}),
         });
       } catch (error) {
+        if ((this.cloudEpoch.get(id) ?? 0) !== epoch) return;
         this.cloud.set(id, { ...this.cloud.get(id), checkedAt: at, reason: gcloudFailure(error) });
       }
     });
@@ -517,6 +757,7 @@ export class RemoteServerMonitor {
   private readBudget(gcp: RemoteServerGcp, id: string): Promise<void> {
     if (!gcp.billingAccount && !gcp.budgetLogService) return Promise.resolve();
     return this.once(`budget:${id}`, budgetCheckIntervalMs, async () => {
+      const epoch = this.cloudEpoch.get(id) ?? 0;
       const at = this.now();
       const [budgets, spend] = await Promise.allSettled([
         gcp.billingAccount ? this.gcloud(budgetsArgs(gcp.billingAccount)).then(parseBudgets) : undefined,
@@ -524,6 +765,7 @@ export class RemoteServerMonitor {
           ? this.gcloud(spendArgs({ ...gcp, budgetLogService: gcp.budgetLogService })).then(parseSpend)
           : undefined,
       ]);
+      if ((this.cloudEpoch.get(id) ?? 0) !== epoch) return;
       const previous = this.cloud.get(id)?.budget;
       const failed = [budgets, spend].find((result) => result.status === 'rejected');
       const budget: RemoteServerBudget = {
@@ -575,24 +817,47 @@ export class RemoteServerMonitor {
               .then(nodeReading)
               .catch((error) => (this.ownSsh(alias) ? ssh() : Promise.reject(error)))
         : ssh;
-    const pending =
-      this.running.get(key) ??
-      read()
-        .then((reading) => {
-          const at = this.now();
-          this.live.set(key, { ...reading, online: true, checkedAt: at, lastSeenAt: at });
-          this.report(server, { state: 'online', checkedAt: at });
-        })
-        .catch((error) => {
-          const at = this.now();
-          this.live.set(key, { ...this.live.get(key), online: false, checkedAt: at, reason: failure(error) });
-          this.report(server, { state: 'unreachable', detail: failureCode(error), checkedAt: at });
-        })
-        .finally(() => this.running.delete(key));
+    const epoch = this.liveEpoch.get(key) ?? 0;
+    const existing = this.running.get(key);
+    if (existing) return existing;
+    const pending = read()
+      .then((reading) => {
+        if ((this.liveEpoch.get(key) ?? 0) !== epoch) return;
+        const at = this.now();
+        this.live.set(key, { ...reading, online: true, checkedAt: at, lastSeenAt: at });
+        this.report(server, { state: 'online', checkedAt: at });
+      })
+      .catch((error) => {
+        if ((this.liveEpoch.get(key) ?? 0) !== epoch) return;
+        const at = this.now();
+        this.live.set(key, { ...this.live.get(key), online: false, checkedAt: at, reason: failure(error) });
+        this.report(server, { state: 'unreachable', detail: failureCode(error), checkedAt: at });
+      })
+      .finally(() => {
+        if (this.running.get(key) === pending) this.running.delete(key);
+      });
     this.running.set(key, pending);
     return pending;
   }
 }
+
+/** Where a box's SSH readings are kept: what is read, not the name it is listed under. */
+const readingKey = (
+  server: Pick<RemoteServer, 'ssh' | 'services' | 'statusCommand' | 'statusLines' | 'gcp'> | RawObject,
+) => {
+  const gcp = gcpOf(server as RawObject);
+  return JSON.stringify([
+    server.ssh,
+    server.services,
+    server.statusCommand,
+    server.statusLines,
+    gcp ? cloudKey(gcp) : undefined,
+  ]);
+};
+const gcpOf = (entry: RawObject) => {
+  const parsed = gcpSchema.safeParse(entry.gcp);
+  return parsed.success ? parsed.data : undefined;
+};
 
 const cloudKey = (gcp: RemoteServerGcp) =>
   JSON.stringify([gcp.project, gcp.zone, gcp.instance, gcp.billingAccount, gcp.budgetLogService]);
@@ -604,7 +869,7 @@ export function remoteServerRoutes(
   callerKind: (req: Request) => Promise<CallerKind> = async () => 'executor',
   gcloud?: { get: () => GcloudLocation | undefined; save: (location: GcloudLocation) => void },
 ) {
-  const fromDesktop = async (req: Request, res: import('express').Response) => {
+  const fromDesktop = async (req: Request, res: Response) => {
     // The owner value comes first; a holder that is an executor, or cannot be told apart from one, is still refused.
     const caller = res.locals.owner ? await callerKind(req).catch((): CallerKind => 'unknown') : 'executor';
     if (caller === 'other') return true;
@@ -651,6 +916,39 @@ export function remoteServerRoutes(
     gcloud.save(next);
     res.json(await monitor.gcloudSetup(next));
   });
+  // The list itself, from the desktop window only; each answers with the refreshed list.
+  const entryRoute =
+    (status: number, change: (req: Request<{ name: string }>) => Promise<void>) =>
+    async (req: Request<{ name: string }>, res: Response) => {
+      if (!(await fromDesktop(req, res))) return;
+      try {
+        await change(req);
+      } catch (error) {
+        if (error instanceof RemoteServerEntryError) {
+          res.status(error.status).json({ error: error.message, ...(error.errorAt ? { errorAt: error.errorAt } : {}) });
+          return;
+        }
+        const message =
+          error instanceof Error && error.message === '无法限制凭据文件访问权限，原文件未修改。'
+            ? error.message
+            : '无法保存远程服务器列表。';
+        res.status(500).json({ error: message });
+        return;
+      }
+      res.status(status).json(await monitor.view(false));
+    };
+  app.post(
+    '/api/remote-servers/entries',
+    entryRoute(201, (req) => monitor.addEntry(req.body)),
+  );
+  app.patch(
+    '/api/remote-servers/entries/:name',
+    entryRoute(200, (req) => monitor.updateEntry(req.params.name, req.body)),
+  );
+  app.delete(
+    '/api/remote-servers/entries/:name',
+    entryRoute(200, (req) => monitor.deleteEntry(req.params.name)),
+  );
   app.post('/api/remote-servers/instabox/action', async (req, res) => {
     if (!(await fromDesktop(req, res))) return;
     if (!monitor.instabox) {
@@ -671,7 +969,7 @@ export function remoteServerRoutes(
       res.status(status).json({ error: status === 400 ? 'instabox 操作参数无效' : (error as Error).message });
     }
   });
-  const owner = async (req: Request, res: import('express').Response) => {
+  const owner = async (req: Request, res: Response) => {
     if (!(await fromDesktop(req, res))) return false;
     if (!monitor.instaboxSsh) {
       res.status(404).json({ error: '找不到 instabox 机器' });

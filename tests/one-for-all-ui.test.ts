@@ -249,7 +249,9 @@ test('confirmation card preserves the selected API route, delegation and streame
 
 test('decision mode is automatic by default and configurable to confirmation in settings', () => {
   const auto = renderToStaticMarkup(createElement(SettingsPage, { category: 'routing', ...actions, state }));
-  assert.match(auto, /value="auto" selected="">自动选择并运行/);
+  assert.match(auto, /role="radiogroup" aria-label="默认调度方式"/);
+  assert.match(auto, /role="radio"[^>]*aria-checked="true"[^>]*>自动运行<\/button>/);
+  assert.match(auto, /role="radio"[^>]*aria-checked="false"[^>]*>先给建议<\/button>/);
   const confirm = renderToStaticMarkup(
     createElement(SettingsPage, {
       category: 'routing',
@@ -257,5 +259,7 @@ test('decision mode is automatic by default and configurable to confirmation in 
       state: { ...state, settings: { ...state.settings, decisionMode: 'confirm' } },
     }),
   );
-  assert.match(confirm, /value="confirm" selected="">先给建议，确认后运行/);
+  assert.match(confirm, /role="radio"[^>]*aria-checked="true"[^>]*>先给建议<\/button>/);
+  assert.match(confirm, /role="radio"[^>]*aria-checked="false"[^>]*>自动运行<\/button>/);
+  assert.match(confirm, /建议后确认：先展示执行器、模型和思考强度，确认后再运行。/);
 });

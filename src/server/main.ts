@@ -200,6 +200,13 @@ import { resolveDataLocation } from '../shared/data-location.ts';
 import { serveUiReleases, UiReleases, uiReleaseRoutes } from './ui-release.ts';
 import { AccountService, accountCliProviders } from './account-service.ts';
 import { accountRoutes } from './account-routes.ts';
+import { registerExternalClaudeProfileRoutes } from './external-claude-profiles.ts';
+import { clearClaudeSubscriptionCache } from './claude-subscription.ts';
+import { BotsService } from './bots.ts';
+import { botRoutes } from './bot-routes.ts';
+import { PersonalMemoryService, registerMemoryRoutes } from './personal-memory.ts';
+import { SessionRecallIndex } from './session-recall.ts';
+import type { SlackHandoverBot } from './node/peer-protocol.ts';
 import type { AccountMainMessage } from '../shared/account-ui.ts';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -423,6 +430,26 @@ const github = new GitHubConnection({ enabled: () => controller.settings.github 
 controller.githubToolNames = (write) => github.toolNames(write);
 github.warm();
 const agentBridge = new AgentBridge(workspace, controller, root, {}, connectors, mediaWorkflows, github);
+// Curated USER.md / MEMORY.md (frozen into each conversation's first prompt) and on-demand past-chat recall.
+// Project memory stays the project's own record; the memory tool edits it through the workspace.
+const personalMemory = new PersonalMemoryService(dataDir, {
+  projectMemory: {
+    read: (projectId) => workspace.store.memory(projectId).content,
+    write: (projectId, content) => void workspace.updateMemory(projectId, content),
+  },
+});
+let sessionRecall: SessionRecallIndex | undefined;
+try {
+  sessionRecall = SessionRecallIndex.forDataDir(dataDir);
+} catch (error) {
+  // An old SQLite build or an unsafe memory folder leaves recall off; everything else keeps working.
+  console.warn('[recall] past-chat search is unavailable:', error instanceof Error ? error.message : error);
+}
+workspace.personalMemory = personalMemory;
+workspace.sessionRecall = sessionRecall;
+agentBridge.personalMemory = personalMemory;
+agentBridge.sessionRecall = sessionRecall;
+controller.personalMemoryToolNames = ['memory', ...(sessionRecall ? ['recall'] : [])];
 const app = express();
 app.use(timeStateRequest);
 app.disable('x-powered-by');
@@ -486,6 +513,12 @@ app.get('/api/session', (_req, res) => res.json({ token }));
 const uiReleases = new UiReleases(root);
 uiReleaseRoutes(app, uiReleases);
 hindsightRoutes(app, workspace);
+registerMemoryRoutes(app, {
+  memory: personalMemory,
+  recall: sessionRecall,
+  store: workspace.store,
+  getGlobalInstructions: () => controller.settings.globalInstructions,
+});
 if (connectors) connectorRoutes(app, connectors, workspace);
 githubRoutes(app, controller, github, new AdmissionRules(workspace.store, 'github'));
 conversationFolderRoutes(app, conversationFolders);
@@ -563,12 +596,20 @@ scheduledTasks.backgroundTick = () => externalDigests.tick();
 externalDigestRoutes(app, externalDigests);
 // A chosen node keeps the handed-over Slack setup in slack-gateway-node.json, separate from this machine's desktop.
 const desktopName = '桌面版 PugPort';
-const { hostsSlack, host: hostSlackHere } = nodeSlackHost({
+const {
+  hostsSlack,
+  host: hostSlackHere,
+  restoreBots: restoreSlackBots,
+} = nodeSlackHost({
   store: slackStore,
   gateway: slack,
   flagFile: join(dataDir, 'slack-host.json'),
   desktopName,
 });
+// A node running Slack answers with the Bot bindings the desktop handed over with it.
+if (role === 'node') restoreSlackBots();
+/** The desktop's Slack Bot bindings, sent along when a device node takes over Slack; set once Bots exist. */
+let slackHandoverBots: () => SlackHandoverBot[] = () => [];
 const githubHostFlag = join(dataDir, 'github-host.json');
 const maintainerConfigFile = join(dataDir, 'maintainer.json');
 let desktopMaintainerConfig: DesktopMaintainerConfig | undefined;
@@ -699,7 +740,11 @@ const devices: Devices | undefined =
           ...agentDirectory(controller.targets).map((agent) => agent.label),
           ...Object.values(externalAgentCatalog).map((agent) => agent.name),
         ],
-        slack: { config: () => slackStore.read(), standby: (hostedBy) => slack.setStandby(hostedBy) },
+        slack: {
+          config: () => slackStore.read(),
+          standby: (hostedBy) => slack.setStandby(hostedBy),
+          bots: () => slackHandoverBots(),
+        },
         github: {
           config: githubHostingConfig,
           standby: async () => {
@@ -838,6 +883,18 @@ externalAgentRoutes(app, externalAgents, () => {
   const address = server.address();
   return address && typeof address !== 'string' ? address.port : 0;
 });
+// Bots bind existing routines, external agents and Slack channels; they add no scheduler or gateway of their own.
+const bots = new BotsService({
+  store: workspace.store,
+  scheduledTasks,
+  customPresets: () => controller.settings.agentPresets ?? [],
+  externalAgents,
+  // On a node the handed-over bindings (restoreSlackBots) answer Slack, not this node's own Bot records.
+  slackGateway: role === 'desktop' ? slack : { view: () => slack.view() },
+  externalEvents: new ExternalEvents(workspace.store),
+});
+slackHandoverBots = () => bots.slackHandoverBindings();
+botRoutes(app, bots);
 app.post('/mcp', async (req, res) => {
   await sendMcpReply(res, req.headers.accept, (signal) =>
     agentBridge.handle(req.headers.authorization, req.body, signal),
@@ -849,6 +906,20 @@ app.all('/mcp', (_req, res) => {
 });
 // A device node on this computer reads `role` to hand its tasks to the desktop app (src/server/node/desktop-app.ts).
 app.get('/api/health', (_req, res) => res.json({ ok: true, name: APP_NAME, version: APP_VERSION, role }));
+// Registered before the `/api/accounts/:id` routes so `external-claude-profiles` is never read as an account id.
+registerExternalClaudeProfileRoutes(app, {
+  getTargets: () => controller.targets,
+  isAccountBusy: (id) => controller.nativeAccountBusy(id),
+  addLinkedTarget: (target) => controller.addExternalClaudeTarget(target),
+  removeLinkedTarget: (id) => controller.removeExternalClaudeTarget(id),
+  refreshAccounts: () => controller.nativeAccounts(),
+  checkAccount: async (id) => {
+    const result = await controller.checkNativeAccount(id);
+    workspace.wake();
+    return result;
+  },
+  onCacheInvalidate: (id) => clearClaudeSubscriptionCache(id),
+});
 app.get('/api/accounts', (_req, res) => res.json(controller.nativeAccounts()));
 app.post('/api/free-sources', async (req, res) => {
   const body = z
@@ -2440,8 +2511,20 @@ app.use((error: unknown, _req: express.Request, res: express.Response, next: exp
     return;
   }
   const text = error instanceof Error ? error.message : '请求失败';
+  // Body-parser and route errors that already say 413 (too large) or 500 (server fault) keep that status.
+  const declared = (error ?? {}) as { status?: unknown; statusCode?: unknown; type?: unknown };
+  const statusCode =
+    typeof declared.status === 'number'
+      ? declared.status
+      : typeof declared.statusCode === 'number'
+        ? declared.statusCode
+        : undefined;
+  const preserved =
+    declared.type === 'entity.too.large' || statusCode === 413 ? 413 : statusCode === 500 ? 500 : undefined;
   res
-    .status(error instanceof DesktopPermissionRequired ? 403 : error instanceof ComponentConflict ? 409 : 400)
+    .status(
+      preserved ?? (error instanceof DesktopPermissionRequired ? 403 : error instanceof ComponentConflict ? 409 : 400),
+    )
     .json({ error: text.slice(0, 4000) });
 });
 // A listen error goes only to the 'error' handler below; nothing here runs.
@@ -2576,6 +2659,9 @@ async function stop(exitCode = 0) {
         // decoder/native-process shutdown; one failure must not skip the other.
         await conversationWebSearch.close();
         const results = await Promise.allSettled([agentBridge.close(), workspace.close(), github.close()]);
+        try {
+          sessionRecall?.close();
+        } catch {}
         const errors = results.filter((result) => result.status === 'rejected').map((result) => result.reason);
         if (errors.length) throw new AggregateError(errors, 'Workspace cleanup failed');
       },

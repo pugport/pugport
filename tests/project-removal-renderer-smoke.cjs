@@ -231,12 +231,11 @@ void startInterfaceLanguage().then(()=>createRoot(document.getElementById('root'
       await click('dialog .danger');
       assert.equal(await evaluate("document.querySelectorAll('.sidebar-project').length"), 0);
       assert.equal(await evaluate("document.querySelectorAll('.conversation-link').length"), 0);
+      await click('[aria-label="Chat list actions"]');
       await evaluate(
-        "[...document.querySelectorAll('.sidebar-tools .nav-item')].find(b=>b.textContent.trim()==='Settings').click()",
+        "[...document.querySelectorAll('.context-menu button')].find(b=>b.textContent.includes('Removed projects')).click()",
       );
       await frame();
-      await click('[data-settings-category="conversation"]');
-      await click('[aria-label="Manage removed projects"]');
       assert.equal(
         await evaluate("document.querySelectorAll('#settings-removed-projects .removed-project-settings-row').length"),
         1,
@@ -261,7 +260,7 @@ void startInterfaceLanguage().then(()=>createRoot(document.getElementById('root'
       assert.match(await evaluate("document.querySelector('.conversation-link').textContent"), /Synthetic chat/);
       assert.equal(await evaluate("window.fixture.calls.filter(c=>c.method==='DELETE').length"), 1);
       console.log(
-        'PASS project renderer: English light/dark narrow layout, pinned chat, informational composer with enabled send, manual sidebar move, draft preserved, menu, confirm, cancel, remove, Settings Chat restore, offscreen screenshots',
+        'PASS project renderer: English light/dark narrow layout, pinned chat, informational composer with enabled send, manual sidebar move, draft preserved, menu, confirm, cancel, remove, sidebar chat-menu restore, offscreen screenshots',
       );
       app.exit(0);
     } catch (error) {

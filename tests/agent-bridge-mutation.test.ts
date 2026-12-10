@@ -398,3 +398,27 @@ test('a success cannot be delivered after return-slot timeout, and notifications
   assert.equal(f.abort.signal.aborted, true);
   await assert.rejects(resume(), /恢复执行资源超时/);
 });
+
+for (const name of ['organize_files', 'recycle_files']) {
+  test(`${name} waits for the user's decision in ask mode and runs untouched in auto mode`, async (t) => {
+    const f = fixture(t);
+    const run = f.parentEntry().run;
+    const args = name === 'recycle_files' ? { paths: ['synthetic.txt'] } : {};
+    const asked: string[] = [];
+    let allow = false;
+    t.mock.method(f.controller, 'approve', async (_run: RunRecord, tool: string, _preview: string) => {
+      asked.push(tool);
+      return allow;
+    });
+    run.toolApprovalMode = 'ask';
+    assert.equal(result(await f.handle(call(name, args))).isError, true);
+    assert.deepEqual(asked, [name]);
+    assert.deepEqual(f.effects, [], 'a denied call changes nothing');
+    allow = true;
+    assert.equal(result(await f.handle(call(name, args))).isError, undefined);
+    assert.deepEqual(f.effects, [name]);
+    run.toolApprovalMode = 'auto';
+    assert.equal(result(await f.handle(call(name, args))).isError, undefined);
+    assert.deepEqual(asked, [name, name], 'auto mode keeps the existing pre-approved path');
+  });
+}

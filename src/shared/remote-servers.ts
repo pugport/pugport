@@ -213,3 +213,22 @@ export function remoteServerExpiry(expiresOn: string | undefined, now: number): 
     date: expiresOn!,
   };
 }
+
+/** A server added from the app: editable metadata only (never remote command execution fields). */
+export type RemoteServerEntryInput = {
+  name: string;
+  ssh?: string;
+  provider?: string;
+  region?: string;
+  spec?: string;
+  purpose?: string;
+  expiresOn?: string;
+  credit?: string;
+  note?: string;
+  enrollmentDisabled?: boolean;
+};
+
+/** An edit from the app: absent keeps a field, null (or an empty text) removes an optional one. */
+export type RemoteServerEntryPatch = { name?: string } & {
+  [K in Exclude<keyof RemoteServerEntryInput, 'name'>]?: RemoteServerEntryInput[K] | null;
+};

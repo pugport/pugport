@@ -6,7 +6,7 @@ test('auto-steer is checked by default and the settings switch persists an expli
   const harness = uiHarness(await uiBundle('src/ui/App.tsx'));
   const writes: any[] = [];
   const props: any = {
-    category: 'conversation',
+    category: 'personal',
     state: { app: { version: 'test', platform: 'win32' }, targets: [], runtimes: [], runs: [], settings: {} },
     api: async (path: string, body: any, method: string) => {
       writes.push({ path, body: structuredClone(body), method });
@@ -14,6 +14,15 @@ test('auto-steer is checked by default and the settings switch persists an expli
     reload: async () => {},
     notify() {},
   };
+  for (const category of ['general', 'conversation', 'routing', 'advanced'])
+    assert.equal(
+      findNode(
+        uiHarness(await uiBundle('src/ui/App.tsx')).render('SettingsPage', { ...props, category }),
+        (node) => node.props['aria-label'] === '自动插话',
+      ),
+      undefined,
+      category,
+    );
   const checkbox = () =>
     findNode(harness.render('SettingsPage', props), (node) => node.props['aria-label'] === '自动插话')!;
   assert.equal(checkbox().props.checked, true);
@@ -31,11 +40,11 @@ test('auto-steer is checked by default and the settings switch persists an expli
   reopened.unmount();
 });
 
-test('send shortcut defaults to Enter and persists Ctrl+Enter immediately', async () => {
+test('send shortcut defaults to Enter in General and persists Ctrl+Enter immediately', async () => {
   const harness = uiHarness(await uiBundle('src/ui/App.tsx'));
   const writes: any[] = [];
   const props: any = {
-    category: 'conversation',
+    category: 'general',
     state: { app: { version: 'test', platform: 'win32' }, targets: [], runtimes: [], runs: [], settings: {} },
     api: async (path: string, body: any, method: string) => {
       writes.push({ path, body: structuredClone(body), method });
@@ -43,18 +52,55 @@ test('send shortcut defaults to Enter and persists Ctrl+Enter immediately', asyn
     reload: async () => {},
     notify() {},
   };
-  const select = () =>
-    findNode(harness.render('SettingsPage', props), (node) => node.props['aria-label'] === '发送快捷键')!;
-  assert.equal(select().props.value, 'enter');
-  select().props.onChange({ target: { value: 'ctrl-enter' } });
+  const control = () =>
+    findNode(
+      harness.render('SettingsPage', props),
+      (node) =>
+        typeof node.type === 'function' &&
+        node.type.name === 'SegmentedControl' &&
+        node.props.ariaLabel === '发送快捷键',
+    )!;
+  assert.equal(control().props.value, 'enter');
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(control().props.options.map((option: any) => [option.value, option.label]))),
+    [
+      ['enter', 'Enter'],
+      ['ctrl-enter', 'Ctrl+Enter'],
+    ],
+  );
+  control().props.onChange('ctrl-enter');
   await nextTurn();
-  assert.equal(select().props.value, 'ctrl-enter');
+  assert.equal(control().props.value, 'ctrl-enter');
   assert.deepEqual(writes, [{ path: '/api/settings', body: { composerSendKey: 'ctrl-enter' }, method: 'PATCH' }]);
   props.state.app.platform = 'darwin';
-  const macOption = findNode(
-    harness.render('SettingsPage', props),
-    (node) => node.type === 'option' && node.props.value === 'ctrl-enter',
-  );
-  assert.equal(macOption?.props.children, 'Cmd+Enter');
+  assert.equal(control().props.options.find((option: any) => option.value === 'ctrl-enter')?.label, 'Cmd+Enter');
   harness.unmount();
+
+  // A saved choice is what the control shows in General.
+  const reopened = uiHarness(await uiBundle('src/ui/App.tsx'));
+  const saved = {
+    ...props,
+    category: 'general',
+    state: { ...props.state, settings: { composerSendKey: 'ctrl-enter' } },
+  };
+  assert.equal(
+    findNode(
+      reopened.render('SettingsPage', saved),
+      (node) =>
+        typeof node.type === 'function' &&
+        node.type.name === 'SegmentedControl' &&
+        node.props.ariaLabel === '发送快捷键',
+    )?.props.value,
+    'ctrl-enter',
+  );
+  reopened.unmount();
+  for (const category of ['personal', 'routing', 'permissions', 'advanced'])
+    assert.equal(
+      findNode(
+        uiHarness(await uiBundle('src/ui/App.tsx')).render('SettingsPage', { ...props, category }),
+        (node) => node.props.ariaLabel === '发送快捷键',
+      ),
+      undefined,
+      category,
+    );
 });

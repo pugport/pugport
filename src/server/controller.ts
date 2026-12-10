@@ -265,7 +265,11 @@ import {
   defaultNativeAccountFingerprint,
   nativeAccountLoginPending,
 } from './native-accounts.ts';
-import type { NativeAccountsState } from '../shared/accounts.ts';
+import {
+  isExternalClaudeTarget,
+  type ExternalClaudeRuntimeTarget,
+  type NativeAccountsState,
+} from '../shared/accounts.ts';
 import { sideBySide, type Writer } from '../shared/scope.ts';
 import { providerNames } from '../shared/delegation.ts';
 import {
@@ -853,6 +857,8 @@ export class Controller extends EventEmitter {
   private readonly loginPollMs: number;
   private readonly watchedLogins = new Set<string>();
   private readonly launchingLogins = new Set<string>();
+  /** Bridge tool names for curated memory and recall, set by main.ts once both services exist. */
+  personalMemoryToolNames?: string[];
   private loginMonitorTimer?: NodeJS.Timeout;
   private loginMonitorPromise?: Promise<void>;
   constructor(
@@ -898,7 +904,10 @@ export class Controller extends EventEmitter {
     );
     this.readAccountIdentity =
       options.readAccountIdentity ??
-      ((target) => (target.accountId ? nativeAccountFingerprint(target) : defaultNativeAccountFingerprint(target)));
+      ((target) =>
+        target.accountId || isExternalClaudeTarget(target)
+          ? nativeAccountFingerprint(target)
+          : defaultNativeAccountFingerprint(target));
     this.nativeLoginPending = options.nativeLogin?.pending ?? nativeAccountLoginPending;
     this.recycleAccountHome = options.recycleAccountHome ?? moveToRecycleBin;
     this.launchNativeLogin = options.nativeLogin?.launch ?? launchAccountLogin;
@@ -1198,14 +1207,20 @@ export class Controller extends EventEmitter {
         const loginPending = this.nativeLoginPending(target);
         const duplicateOf = fingerprint ? seen.get(fingerprint) : undefined;
         if (fingerprint && !duplicateOf) seen.set(fingerprint, target.id);
+        const external = isExternalClaudeTarget(target)
+          ? (target as ExternalClaudeRuntimeTarget).externalProfile
+          : undefined;
         return {
           runtimeId: target.id,
           id: target.accountId ?? target.id,
           label: target.label,
           provider: target.provider,
-          home: target.accountHome ?? defaultNativeAccountHome(target) ?? '',
+          home: target.accountHome ?? external?.home ?? defaultNativeAccountHome(target) ?? '',
           enabled: target.enabled,
           managed: !!target.accountId,
+          ...(isExternalClaudeTarget(target)
+            ? { accountKind: 'externalProfile' as const, ...(external ? { externalProfile: external } : {}) }
+            : {}),
           loginPending,
           status: health?.status ?? 'unknown',
           modelCount: snapshot?.models.length ?? 0,
@@ -2219,19 +2234,58 @@ export class Controller extends EventEmitter {
     const recycled = await recycleAccountHome(accounts, home!, this.recycleAccountHome);
     return { ok: true as const, loginFolderRecycled: recycled };
   }
+  /** True while a run, CLI update or login window holds this account; unlink and check wait for it. */
+  nativeAccountBusy(id: string) {
+    const target = this.targets.find((t) => t.id === id);
+    return (
+      this.updating.has(id) ||
+      this.launchingLogins.has(id) ||
+      [...this.active.values()].some((entry) => entry.run.route.runtimeId === id) ||
+      (!!target && this.nativeLoginPending(target))
+    );
+  }
+  /** Stores a reference to an explicitly linked external (Orca) Claude profile. Its folder is never modified. */
+  addExternalClaudeTarget(target: ExternalClaudeRuntimeTarget) {
+    if (this.closing) throw new Error('应用正在关闭。');
+    if (!isExternalClaudeTarget(target)) throw new Error('外部配置参数无效。');
+    if (this.targets.some((item) => item.id === target.id)) throw new Error('该外部 Claude 配置已经关联。');
+    this.identityDisplayCache?.clear();
+    this.targets.push(target);
+    this.targetGeneration++;
+    this.store.setConfig('targets', this.targets);
+    this.broadcast();
+  }
+  /** Removes only PugPort's reference to a linked external Claude profile; run history and usage stay. */
+  removeExternalClaudeTarget(id: string) {
+    const target = this.targets.find((t) => t.id === id && isExternalClaudeTarget(t));
+    if (!target) throw new Error('找不到已关联的外部 Claude 配置。');
+    if (this.nativeAccountBusy(id)) throw new Error('请先结束正在使用此配置的对话或任务。');
+    this.identityDisplayCache?.clear();
+    this.targets = this.targets.filter((item) => item.id !== id);
+    this.cooldown.forget(id);
+    this.inbox.resolveRuntime(id);
+    this.snapshots = this.snapshots.filter((snapshot) => snapshot.id !== id);
+    this.targetGeneration++;
+    this.store.setConfig('targets', this.targets);
+    this.broadcast();
+  }
   private nativeAccount(id: string) {
     const target = this.targets.find((t) => t.id === id && this.nativeAccountTarget(t));
     if (!target) throw new Error('未知独立账号');
     return target;
   }
-  /** Profiles whose identity PugPort guards. Claude's and Cursor's own logins stay exactly as they were. */
+  /**
+   * Profiles whose identity PugPort guards. Claude's and Cursor's own logins stay exactly as they were.
+   * A linked external (Orca) Claude profile is guarded like a second account: it never carries `accountId`.
+   */
   private nativeAccountTarget(target: RuntimeTarget) {
     return (
       target.environment === 'native' &&
       !target.gateway &&
       ((providerSpec(target.provider)?.accountIdentity === 'home' &&
         (!!target.accountId || target.id === `${target.provider}-native`)) ||
-        (providerSpec(target.provider)?.accountIdentity === 'login' && !!target.accountId))
+        (providerSpec(target.provider)?.accountIdentity === 'login' &&
+          (!!target.accountId || isExternalClaudeTarget(target))))
     );
   }
   /** The existing Claude or Cursor login, listed beside its second accounts so a duplicate login shows. */
@@ -4080,6 +4134,8 @@ export class Controller extends EventEmitter {
       ...(this.bridgeTokens.get(token)?.webSearch ? ['web_search', 'web_fetch'] : []),
       ...(this.bridgeTokens.get(token)?.localWebSearch ? localWebSearchToolNames : []),
       ...(side === 'cloud' ? ['ask_local'] : []),
+      // Offered only where main.ts wired personal memory; the bridge still gates every call.
+      ...(side || offline || input.untrustedContent ? [] : (this.personalMemoryToolNames ?? [])),
     ]
       .filter((name) =>
         side === 'cloud' ? isHybridCloudTool(name) : side === 'local' ? isHybridLocalTool(name) : true,

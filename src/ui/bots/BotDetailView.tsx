@@ -5,6 +5,8 @@ import {
   botLimits,
   botStatusLabels,
   findBotTemplate,
+  resolveBotAvatar,
+  type BotAvatarId,
   type BotRecentRun,
   type BotUpdateInput,
   type BotView,
@@ -21,7 +23,8 @@ import {
   type BotPresetOption,
   type ProjectChoice,
 } from './BotCreateDialog';
-import { BotAvatarIcon, BotStatusDot, BotSwitch, shownBotName } from './BotsSidebarSection';
+import { BotAvatarPicker, BotPugAvatar } from './BotAvatar';
+import { BotStatusDot, BotSwitch, shownBotName } from './BotsSidebarSection';
 
 export type BotDetailViewProps = {
   bot: BotView;
@@ -137,6 +140,10 @@ export function BotDetailView({
   const [channel, setChannel] = useState(bot.slackChannel ?? '');
   const [project, setProject] = useState<ProjectChoice>(() => projectChoiceOf(bot, projects));
   const [permissionDraft, setPermissionDraft] = useState<'read-only' | 'workspace-write'>(bot.permissionMode);
+  const [avatarOpen, setAvatarOpen] = useState(false);
+  const storedAvatar = resolveBotAvatar(bot);
+  const [avatarDraft, setAvatarDraft] = useState<BotAvatarId>(storedAvatar);
+  const avatarTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
   // Server updates (or switching to another Bot) replace drafts only when serialized values actually change,
   // so routine background polls do not wipe unsaved user edits.
@@ -146,6 +153,12 @@ export function BotDetailView({
     setName(bot.name);
   }, [bot.id, bot.name]);
   useEffect(() => setPermissionDraft(bot.permissionMode), [bot.id, bot.permissionMode]);
+  useEffect(() => {
+    clearTimeout(avatarTimerRef.current);
+    setAvatarOpen(false);
+  }, [bot.id]);
+  useEffect(() => setAvatarDraft(storedAvatar), [bot.id, storedAvatar]);
+  useEffect(() => () => clearTimeout(avatarTimerRef.current), []);
   useEffect(() => {
     setSchedule(bot.schedule ?? defaultSchedule);
     setPrompt(bot.prompt ?? '');
@@ -326,9 +339,18 @@ export function BotDetailView({
   return (
     <article className="bot-detail" aria-busy={locked || undefined}>
       <header className="bot-detail-header">
-        <span className="bot-tile bot-tile-lg">
-          <BotAvatarIcon avatar={bot.avatar ?? template?.avatar} size={20} />
-        </span>
+        <button
+          type="button"
+          className="bot-avatar-button"
+          aria-label="更换头像"
+          title="更换头像"
+          aria-expanded={avatarOpen}
+          aria-controls="bot-avatar-panel"
+          disabled={locked}
+          onClick={() => setAvatarOpen((open) => !open)}
+        >
+          <BotPugAvatar avatar={bot.avatar} templateId={bot.templateId} scale={3} />
+        </button>
         <div className="bot-detail-heading">
           <input
             className="bot-name-input"
@@ -390,6 +412,22 @@ export function BotDetailView({
                 ))}
         </div>
       </header>
+
+      {avatarOpen && (
+        <div id="bot-avatar-panel" className="bot-avatar-panel">
+          <BotAvatarPicker
+            value={avatarDraft}
+            onChange={(next) => {
+              // Arrow keys move through several Pugs quickly; save only the one the user settles on.
+              setAvatarDraft(next);
+              clearTimeout(avatarTimerRef.current);
+              avatarTimerRef.current = setTimeout(() => {
+                if (next !== storedAvatar) void patch({ avatar: next });
+              }, 350);
+            }}
+          />
+        </div>
+      )}
 
       {shownError && (
         <div className="bot-alert" role="alert">

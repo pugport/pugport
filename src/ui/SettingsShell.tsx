@@ -81,13 +81,11 @@ export function SettingsShell({
   onCategory,
   target,
   children,
-  accountConfigured = false,
 }: {
   category: SettingsCategory;
   onCategory: (category: SettingsCategory) => void;
   target?: { id: string; request: number };
   children: ReactNode;
-  accountConfigured?: boolean;
 }) {
   const [headerAction, setHeaderAction] = useState<HTMLDivElement | null>(null);
   const [view, setView] = useState<'list' | 'detail'>(target ? 'detail' : 'list');
@@ -96,7 +94,7 @@ export function SettingsShell({
   const content = useRef<HTMLDivElement>(null);
   const navigation = useRef<HTMLElement>(null);
   const returnFocus = useRef(false);
-  const categories = settingsCategories.filter((item) => item.id !== 'account' || accountConfigured);
+  const categories = settingsCategories;
   const selected = categories.find((item) => item.id === category) ?? categories[0];
   useLayoutEffect(() => {
     const root = shell.current;

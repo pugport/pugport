@@ -30,6 +30,7 @@ import {
   type PeerServerStatus,
   type PeerTaskStatus,
   type PeerTaskResult,
+  type SlackHandoverBot,
 } from '../node/peer-protocol.ts';
 import {
   formatPeerAddress,
@@ -68,6 +69,8 @@ export type SlackHosting = {
     botToken?: string;
     users: { id: string; name?: string; pairedAt: string; isOwner?: boolean }[];
   }>;
+  /** This computer's Slack Bot bindings, handed over with Slack so the node answers with the same roles. */
+  bots?(): SlackHandoverBot[];
   /** Stop this computer's gateway because `hostedBy` runs Slack, or (undefined) run it here again. */
   standby(hostedBy: string | undefined): Promise<void>;
 };
@@ -1516,6 +1519,7 @@ export class Devices {
       const local = await this.options.slack.config();
       if (!local.appToken || !local.botToken)
         throw new Error('先在本机的 Slack 卡片里填好两个 Token，再交给设备运行。');
+      const bots = this.options.slack.bots?.() ?? [];
       if (previous && !(await this.releaseSlack(previous)))
         return {
           ...(await this.view()),
@@ -1530,7 +1534,13 @@ export class Devices {
         await this.call(device, {
           method: 'PUT',
           path: '/peer/v1/slack',
-          body: { host: true, appToken: local.appToken, botToken: local.botToken, users: local.users },
+          body: {
+            host: true,
+            appToken: local.appToken,
+            botToken: local.botToken,
+            users: local.users,
+            ...(bots.length ? { bots } : {}),
+          },
           schema: slackHostReplySchema,
           timeoutMs: 20_000,
         });

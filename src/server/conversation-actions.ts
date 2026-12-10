@@ -319,7 +319,8 @@ export class ConversationActions {
     const rows = this.workspace.store.db
       .prepare(
         `SELECT id,substr(json_extract(value,'$.content'),-2500) AS content,
-        json_extract(value,'$.role') AS role,json_extract(value,'$.workflowId') AS workflowId
+        json_extract(value,'$.role') AS role,json_extract(value,'$.workflowId') AS workflowId,
+        json_extract(value,'$.localTurn') AS localTurn
        FROM workspace_records WHERE kind='message' AND owner=? AND (? IS NULL OR rowid<=?) AND ${notThirdParty('value')}
        ORDER BY json_extract(value,'$.createdAt') DESC,rowid DESC LIMIT 10`,
       )
@@ -328,6 +329,7 @@ export class ConversationActions {
       content: string;
       role: string;
       workflowId?: string;
+      localTurn?: string | null;
     }[];
     const settled = rows.reverse().filter((row) => {
       const workflow = row.workflowId && this.workspace.store.get<Workflow>('workflow', row.workflowId);
