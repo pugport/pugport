@@ -1186,7 +1186,7 @@ export function createClaudeAdapter(overrides: Partial<Dependencies> = {}): Adap
           let observedModel = '';
           let observedNoTools = false;
           let receivedInit = false;
-          let confirmedDeviceBypass = false;
+          let confirmedDeviceBypass = Boolean(reused);
           let promptWritten = false;
           const activeHooks = new Set<string>();
           let offered: IdleClaudeSession | undefined;

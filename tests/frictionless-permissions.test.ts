@@ -127,7 +127,7 @@ test('path-scope allows project and attachments while rejecting escapes, symlink
     assert.equal(await isProtectedPath(join(secrets, 'key.json'), 'read', [secrets]), true);
     assert.equal(await isProtectedPath(join(project, 'readme.md'), 'write', [secrets]), false);
   } finally {
-    await rm(root, { recursive: true, force: true });
+    await rm(root, removeTreeOptions);
   }
 });
 
@@ -419,7 +419,7 @@ test('Pi workspace-write auto allows non-local reads and local attachment reads,
     assert.equal(prompted.length, 1, 'protected secrets are blocked directly without prompting');
   } finally {
     restore();
-    await rm(root, { recursive: true, force: true });
+    await rm(root, removeTreeOptions);
   }
 });
 
@@ -549,7 +549,7 @@ test('Claude ask mode skips prompts for in-scope reads/attachments while prompti
     assert.equal(result.output, 'Worked with auto fallback');
     assert.ok(events.some((event) => event.data?.kind === 'permission-fallback'));
   } finally {
-    await rm(root, { recursive: true, force: true });
+    await rm(root, removeTreeOptions);
   }
 });
 
@@ -707,7 +707,7 @@ test('Cursor ask mode skips prompts for in-scope read/search paths while keeping
       ['allow', 'allow', 'allow', 'allow', 'allow', 'deny'],
     );
   } finally {
-    await rm(root, { recursive: true, force: true });
+    await rm(root, removeTreeOptions);
   }
 });
 
@@ -1158,7 +1158,7 @@ test('Pi adapter passes exact attachment files and real host protected roots eve
     assert.ok(writeProtected.includes(join(homedir(), '.codex')), 'real owner ~/.codex is passed for write protection');
     assert.equal(capturedEnv?.COMBORUNNER_PI_WEB_DRIVEN, '0');
   } finally {
-    await rm(root, { recursive: true, force: true });
+    await rm(root, removeTreeOptions);
   }
 });
 
@@ -1227,7 +1227,7 @@ test('hardening: safe search patterns, expanded secret paths, web-driven Pi read
     assert.ok(notes.some((n) => n.startsWith('pugport-outside-denied:')));
   } finally {
     process.env = prevEnv;
-    await rm(root, { recursive: true, force: true });
+    await rm(root, removeTreeOptions);
   }
 
   // 4. Grok ACP hostGated (read-only + bridge) never sets yoloMode even on a trusted project
@@ -1389,7 +1389,7 @@ test('verifier-3 hardening: macOS case-folding, dangling symlinks, brace globs, 
     assert.equal(await isPathWithinAllowedRoots(dangling, project), false);
     assert.equal(expandToolPath(' spaced.txt ', project), join(project, ' spaced.txt '));
   } finally {
-    await rm(root, { recursive: true, force: true });
+    await rm(root, removeTreeOptions);
   }
 
   // #2: Exact-file Claude deny rule omits /** while dir rule keeps /**; managed CLAUDE_CONFIG_DIR appears in --settings.
@@ -1609,7 +1609,7 @@ test('verifier-3 hardening: Pi read-only webDriven/ancestor/ask-write, per-reque
     assert.equal(confirmed, false);
   } finally {
     process.env = saved;
-    await rm(root, { recursive: true, force: true });
+    await rm(root, removeTreeOptions);
   }
 
   // #9: Per-request disconnect on the last approval restores run.status = 'running' when run's own abort is live.

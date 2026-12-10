@@ -160,6 +160,10 @@ export function expandToolPath(input, cwd) {
     value = cleanHome.endsWith(sep) ? `${cleanHome}${value.slice(2)}` : `${cleanHome}${sep}${value.slice(2)}`;
   }
   if (value.startsWith('file://')) value = fileURLToPath(value);
+  if (process.platform === 'win32' && value.startsWith('\\') && !value.startsWith('\\\\')) {
+    const drive = parse(resolve(cwd)).root.slice(0, 2);
+    if (/^[A-Za-z]:$/.test(drive)) return `${drive}${value}`;
+  }
   if (isAbsolute(value)) return value;
   const resolvedCwd = resolve(cwd);
   const cleanCwd = resolvedCwd.replace(/[\\/]+$/, '') || parse(resolvedCwd).root;
@@ -260,7 +264,13 @@ export async function isProtectedPath(
   env = process.env,
   includeDescendants = false,
 ) {
-  const canonicalTarget = await canonicalDestination(destination).catch(() => resolve(destination));
+  let canonicalTarget;
+  try {
+    canonicalTarget = await canonicalDestination(destination);
+  } catch {
+    // Fail closed if symlink resolution throws (e.g. symlink loop >32 depth).
+    return true;
+  }
   for (const root of protectedPaths(mode, extraRoots, env)) {
     const canonicalRoot = await canonicalDestination(root).catch(() => resolve(root));
     if (containsCanonicalPath(canonicalRoot, canonicalTarget, true)) return true;
@@ -281,7 +291,8 @@ export function isProtectedPathSync(
   try {
     canonicalTarget = canonicalDestinationSync(destination);
   } catch {
-    canonicalTarget = resolve(destination);
+    // Fail closed if symlink resolution throws (e.g. symlink loop >32 depth).
+    return true;
   }
   for (const root of protectedPaths(mode, extraRoots, env)) {
     let canonicalRoot;
