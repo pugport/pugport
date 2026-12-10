@@ -13,7 +13,8 @@
 </div>
 <div class="banner" id="resume" hidden>
 <p>You have an unfinished practice session.</p>
-<button type="button" data-action="resume">Resume last session</button>
+<p class="hint" id="resume-cost" hidden></p>
+<button type="button" data-action="resume" id="resume-go">Resume last session</button>
 <button type="button" class="ghost" data-action="finish-resume">End and get feedback</button>
 </div>
 <main>
@@ -85,7 +86,7 @@
 <div id="write-result" hidden>
 <h2>Natural version</h2>
 <blockquote class="rewrite" id="rewrite"></blockquote>
-<div class="actions">
+<div class="actions" id="rewrite-actions">
 <button type="button" data-action="insert-rewrite">Insert into Chat</button>
 <button type="button" class="ghost" data-action="say-rewrite" data-speak="1">🔊 Listen</button>
 </div>

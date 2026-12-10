@@ -11,7 +11,8 @@ export const modStorageKeySchema = z
   .min(1)
   .max(200)
   .regex(/^[^\u0000-\u001f]+$/);
-const cursor = z.string().min(1).max(600);
+// A cursor is base64url of [collection, key]: a 200-character CJK key alone encodes to ~815 characters.
+const cursor = z.string().min(1).max(1200);
 const keys = z.array(modStorageKeySchema).min(1).max(MOD_STORAGE_BATCH_MAX);
 export type ModStorageItem = { key: string; value: string; updatedAt: string };
 

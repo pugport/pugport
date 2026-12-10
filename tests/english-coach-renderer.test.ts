@@ -81,8 +81,11 @@ const methods={
  'storage.list':p=>{const keys=[...store.keys()].filter(k=>k.startsWith(p.collection+'\\u0000'+(p.prefix||''))).map(k=>k.split('\\u0000')[1]).sort().filter(k=>!p.cursor||k>p.cursor);const page=keys.slice(0,p.limit||100);return{items:items(p.collection,page),...(keys.length>page.length?{cursor:page.at(-1)}:{})};},
  'voice.status':()=>({provider:'local',available:false,gptLive:{available:false,reason:'no-card'}}),
  'ui.speak':()=>({}),'ui.chat':()=>({}),'ui.notify':()=>({}),'ui.setDirty':()=>({}),'composer.insert':()=>({}),
- 'messages.list':()=>[],
- 'model.run':()=>{const runId='run-'+(++runs);setTimeout(()=>emit('model',{runId,status:'completed',text:'{}'}),0);return{runId};},
+ 'messages.list':()=>[{id:'m1',role:'user',content:'Please give me a heads-up before the release.',createdAt:'2026-12-09T00:00:00Z'}],
+ 'model.run':p=>{const runId='run-'+(++runs),q=p.prompt||'',fill=/Fill in a vocabulary card/.test(q);
+  const text=fill?JSON.stringify({meaningZh:'late fill'}):/Rewrite the draft/.test(q)?JSON.stringify({rewrite:'',items:[{from:'I want ask',to:'I want to ask',why:'to + verb'}]})
+   :/pick up to 5/.test(q)?JSON.stringify({items:[{term:'supercalifragilistic'.repeat(4),kind:'word'}]}):p.format==='json'?'{}':'Partner reply '+runs;
+  setTimeout(()=>emit('model',{runId,status:'completed',text}),fill?f.fillDelay||0:0);return{runId};},
 };
 const frame=document.createElement('iframe');
 frame.setAttribute('sandbox','allow-scripts');frame.referrerPolicy='no-referrer';frame.title='English Coach';frame.srcdoc=srcdoc;
@@ -140,6 +143,28 @@ app.whenReady().then(async()=>{let win;try{
  await wait('!document.getElementById("card-form").hidden');
  await mod('document.getElementById("f-term").value="circle back";document.getElementById("f-meaning").value="回头再谈";document.querySelector("#card-form [type=submit]").click()');
  await wait('document.getElementById("nb-count").textContent.includes("3 cards")&&document.getElementById("card-form").hidden');
+ // A dirty card form tells the host; a late AI Fill reply never lands in a newer form.
+ const dirty=()=>host('window.fixture.calls.filter(c=>c[0]==="ui.setDirty").map(c=>c[1].dirty).join()');
+ await click('#add-toggle');
+ await mod('{const t=document.getElementById("f-term");t.value="late fill";t.dispatchEvent(new Event("input",{bubbles:true}))}');
+ await wait('window.fixture.calls.some(c=>c[0]==="ui.setDirty")',host);
+ assert.equal(await dirty(),'true');
+ await host('window.fixture.fillDelay=500');
+ await click('#f-ai');await click('[data-action="cancel-card"]');
+ await wait('window.fixture.calls.filter(c=>c[0]==="ui.setDirty").length===2',host);
+ assert.equal(await dirty(),'true,false','cancel clears the dirty flag');
+ await click('#add-toggle');
+ await host('new Promise(r=>setTimeout(r,800))');
+ assert.equal(await mod('document.getElementById("f-meaning").value'),'','stale AI Fill is dropped');
+ await click('[data-action="cancel-card"]');
+ // Tabs: Left/Right/Home/End move focus and switch the view.
+ const key=async k=>{await mod('document.activeElement.dispatchEvent(new KeyboardEvent("keydown",{key:'+JSON.stringify(k)+',bubbles:true}))');await tick();};
+ await click('#tab-today');await mod('document.getElementById("tab-today").focus()');
+ await key('ArrowRight');
+ assert.equal(await mod('document.activeElement.id+":"+document.getElementById("view-practice").hidden+":"+document.getElementById("tab-today").tabIndex'),'tab-practice:false:-1');
+ await key('End');assert.equal(await mod('document.activeElement.id'),'tab-notebook');
+ await key('Home');assert.equal(await mod('document.activeElement.id'),'tab-today');
+ await key('ArrowLeft');assert.equal(await mod('document.activeElement.id+":"+document.getElementById("view-notebook").hidden'),'tab-notebook:false');
  // Dark theme from the host event, then a 360px wide window.
  await host('window.fixture.emit("theme",{theme:"dark",tokens:{}})');
  await wait('document.documentElement.dataset.theme==="dark"');
@@ -147,9 +172,39 @@ app.whenReady().then(async()=>{let win;try{
  assert.equal(await mod('document.querySelector("#modes input[value=text]").checked'),true,'text roleplay is the default');
  assert.equal(await mod('document.querySelector("#modes input[value=\\\\"gpt-live\\\\"]").disabled'),true);
  await shot('practice-dark');
+ // Picking a radio updates it in place, so focus stays on it.
+ await mod('window.r5=[...document.querySelectorAll("#durations input")].find(i=>i.value==="5");window.r5.focus();window.r5.click()');
+ await tick();
+ assert.equal(await mod('window.r5.isConnected&&window.r5.checked&&document.activeElement===window.r5'),true,'the picked radio keeps focus');
+ // Write: an unpolished draft is dirty; a reply without a rewrite hides Insert and Listen.
+ await click('[data-action="practice"][data-practice="write"]');
+ await mod('{const d=document.getElementById("draft");d.value="I want ask a question.";d.dispatchEvent(new Event("input",{bubbles:true}))}');
+ await wait('window.fixture.calls.filter(c=>c[0]==="ui.setDirty").length===3',host);
+ await click('#polish');
+ await wait('!document.getElementById("write-result").hidden');
+ assert.equal(await mod('document.getElementById("rewrite-actions").hidden'),true,'no Insert or Listen without a rewrite');
+ assert.equal(await mod('document.querySelectorAll("#suggestions li").length'),1);
+ await wait('window.fixture.calls.filter(c=>c[0]==="ui.setDirty").length===4',host);
+ assert.equal(await dirty(),'true,false,true,false','a polished draft is no longer dirty');
+ // Speak: the reply box clears on send, keeps text typed while waiting, and turns past 40 keep rendering.
+ await click('[data-action="practice"][data-practice="speak"]');
+ await click('#start-speak');
+ await wait('!document.getElementById("speak-live").hidden');
+ for(let i=1;i<=22;i++){
+  assert.equal(await mod('(()=>{const r=document.getElementById("reply");r.value="line '+i+'";document.getElementById("send").click();const cleared=r.value==="";r.value="typing ahead";return cleared})()'),true,'the box clears as soon as the turn is sent');
+  await wait('!document.getElementById("send").disabled');
+  assert.equal(await mod('document.getElementById("reply").value'),'typing ahead','a reply never wipes what you typed meanwhile');
+ }
+ assert.equal(await mod('document.querySelectorAll("#turns li").length'),40);
+ assert.equal(await mod('document.querySelector("#turns li:nth-last-child(2)").textContent.includes("line 22")'),true,'turns past 40 keep rendering');
+ await mod('document.getElementById("reply").value=""');
  win.setSize(360,760);await tick();
  assert.equal(await mod('document.documentElement.scrollWidth<=innerWidth+1'),true,'no horizontal scroll at 360px');
  await shot('practice-dark-360');
+ // An 80-character pick wraps inside its row at 360px.
+ await click('#tab-notebook');await click('#pull');
+ await wait('document.querySelectorAll("#pull-list label").length===1');
+ assert.equal(await mod('(()=>{const l=document.querySelector("#pull-list label");return document.documentElement.scrollWidth<=innerWidth+1&&l.scrollWidth<=l.clientWidth+1})()'),true,'80-character pick fits at 360px');
  assert.equal(await host('window.fixture.calls.some(c=>c[0]==="composer.insert"||c[0]==="voice.start")'),false,'no draft or microphone without a click');
  assert.deepEqual(await host('window.fixture.errors'),[]);
  assert.equal(remote,0);

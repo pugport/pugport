@@ -818,7 +818,7 @@ test('ui.speak works without permissions, enforces bounds and rate limits, and c
     cancel: () => events.push('cancel'),
   };
   f.context.voice = {
-    status: async () => ({ provider: 'local', available: true, gptLive: { available: false } }),
+    status: async () => ({ provider: 'local', available: true, localAvailable: true, gptLive: { available: false } }),
     start: async (_options, emit) => {
       voiceStarts++;
       let stopped = false;
@@ -885,4 +885,183 @@ test('ui.speak works without permissions, enforces bounds and rate limits, and c
   assert.equal((await fv.port.request('ui.speak', { text: 'during voice' })).error.code, 'E_UNAVAILABLE');
   await fv.port.request('voice.stop', { sessionId: 'voice-1' });
   fv.bridge.detach();
+});
+
+test('ui.speak accepts BCP-47 tags in any case and refuses malformed ones', async () => {
+  const f = fixture([]);
+  const spoken: string[] = [];
+  f.context.speak = { speak: (_text, language) => spoken.push(language), cancel: () => undefined };
+  const valid = ['en-us', 'EN-US', 'zh-Hans-CN', 'en-US-x-twain', 'fil-PH'];
+  for (const language of valid)
+    assert.deepEqual((await f.port.request('ui.speak', { text: 'hi', language })).result, {}, language);
+  assert.deepEqual(spoken, valid);
+  for (const language of ['en-12', 'english', 'e', 'en_US', 'en--US', 'en-US-'])
+    assert.equal((await f.port.request('ui.speak', { text: 'hi', language })).error.code, 'E_INVALID', language);
+  f.bridge.detach();
+});
+
+test('ui.speak is refused while voice.start is pending and while the window is hidden', async () => {
+  const f = fixture(['voice:session']);
+  f.context.granted = () => ['voice:session'];
+  let spoken = 0;
+  f.context.speak = { speak: () => spoken++, cancel: () => undefined };
+  let finish!: () => void;
+  f.context.voice = {
+    status: async () => ({ provider: 'local', available: true, localAvailable: true, gptLive: { available: false } }),
+    start: (_options, emit) =>
+      new Promise((resolve) => {
+        finish = () =>
+          resolve({
+            id: 'voice-1',
+            provider: () => 'local' as const,
+            speak: () => undefined,
+            interrupt: () => undefined,
+            instruct: () => undefined,
+            stop: (reason) =>
+              emit({ sessionId: 'voice-1', seq: 1, kind: 'state', state: 'stopped', provider: 'local', reason }),
+          });
+      }),
+  };
+  // The microphone is being opened: ui.speak and a second start are refused before the session exists.
+  void f.port.request('voice.start', { provider: 'local' }, 'start');
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal((await f.port.request('ui.speak', { text: 'race' })).error.code, 'E_UNAVAILABLE');
+  assert.equal((await f.port.request('voice.start', {})).error.code, 'E_LIMIT');
+  finish();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(f.port.sent.find((value) => value.id === 'start')?.result.sessionId, 'voice-1');
+  await f.port.request('voice.stop', { sessionId: 'voice-1' });
+  assert.deepEqual((await f.port.request('ui.speak', { text: 'after' })).result, {});
+  assert.equal(spoken, 1);
+  // A hidden window never speaks, even if the frame missed its visibility event.
+  const g = globalThis as unknown as { document?: unknown };
+  const previous = g.document;
+  g.document = { hidden: true };
+  try {
+    assert.equal((await f.port.request('ui.speak', { text: 'hidden' })).error.code, 'E_UNAVAILABLE');
+  } finally {
+    g.document = previous;
+  }
+  assert.equal(spoken, 1);
+  f.bridge.detach();
+});
+
+test('voice.status reports localAvailable, and false when the host has no voice', async () => {
+  const f = fixture(['voice:session']);
+  f.context.granted = () => ['voice:session'];
+  assert.deepEqual((await f.port.request('voice.status', {})).result, {
+    provider: 'local',
+    available: false,
+    localAvailable: false,
+    gptLive: { available: false },
+  });
+  f.context.voice = {
+    status: async () => ({
+      provider: 'gpt-live',
+      available: true,
+      localAvailable: false,
+      gptLive: { available: true },
+    }),
+    start: async () => undefined,
+  };
+  const status = (await f.port.request('voice.status', {})).result;
+  assert.equal(status.available, true);
+  assert.equal(status.localAvailable, false);
+  f.bridge.detach();
+});
+
+test('one-shot speaker: local voices only, BCP-47 matching, per-frame ownership and hidden windows', async () => {
+  const h = uiHarness(await uiBundle('src/ui/mods/use-mod-host.ts'));
+  try {
+    const voice = (lang: string, localService: boolean, isDefault = false) => ({
+      lang,
+      localService,
+      default: isDefault,
+      name: lang,
+    });
+    let voices = [voice('fil-PH', true), voice('fi-FI', false), voice('en-US', true, true), voice('en-GB', false)];
+    const queue: any[] = [];
+    let cancels = 0;
+    const speech = {
+      getVoices: () => voices,
+      speak: (utterance: unknown) => queue.push(utterance),
+      cancel: () => cancels++,
+    };
+    class Utterance {
+      lang = '';
+      rate = 1;
+      voice?: unknown;
+      onend?: () => void;
+      onerror?: () => void;
+      constructor(readonly text: string) {}
+    }
+    const listeners: (() => void)[] = [];
+    const doc = { hidden: false, addEventListener: (_name: string, fn: () => void) => listeners.push(fn) };
+    const make = () => h.exports.browserOneShotSpeaker({ speech, Utterance, document: doc });
+    const a = make();
+    const b = make();
+    const code = (fn: () => void) => {
+      try {
+        fn();
+      } catch (error) {
+        return (error as { code?: string }).code;
+      }
+    };
+
+    // `fi` never matches Filipino (`fil-PH`) and the remote `fi-FI` is never used: the default local voice speaks.
+    a.speak('hei', 'fi', 1);
+    assert.equal(queue.at(-1).voice.lang, 'en-US');
+    // Case-insensitive exact match first, then the primary subtag.
+    a.speak('salamat', 'FIL-ph', 1);
+    assert.equal(queue.at(-1).voice.lang, 'fil-PH');
+    a.speak('colour', 'en-GB', 1);
+    assert.equal(queue.at(-1).voice.lang, 'en-US', 'en-GB is remote only; the local en voice is used');
+    voices = [...voices, voice('fi-FI', true)];
+    a.speak('hei', 'fi', 1);
+    assert.equal(queue.at(-1).voice.lang, 'fi-FI');
+
+    // Frame A's hide or detach never cancels frame B's utterance.
+    cancels = 0;
+    b.speak('frame b', 'en-US', 1);
+    assert.equal(cancels, 1, 'the newest utterance in the window replaces the earlier one');
+    a.cancel();
+    assert.equal(cancels, 1, 'A no longer owns the speaker');
+    b.cancel();
+    assert.equal(cancels, 2);
+    b.cancel();
+    assert.equal(cancels, 2, 'cancel is idempotent');
+    // A finished or failed utterance releases ownership, so a later cancel cannot cut another frame.
+    a.speak('done', 'en-US', 1);
+    queue.at(-1).onend();
+    a.cancel();
+    a.speak('failed', 'en-US', 1);
+    queue.at(-1).onerror();
+    a.cancel();
+    assert.equal(cancels, 2);
+
+    // Hiding the window cancels the active utterance and refuses new ones until visible again.
+    assert.equal(listeners.length, 1, 'one listener per document, not per frame');
+    b.speak('playing', 'en-US', 1);
+    doc.hidden = true;
+    listeners[0]!();
+    assert.equal(cancels, 3);
+    assert.equal(
+      code(() => a.speak('hidden', 'en-US', 1)),
+      'E_UNAVAILABLE',
+    );
+    doc.hidden = false;
+    listeners[0]!();
+    assert.equal(cancels, 3);
+
+    // No local voice at all: refuse rather than fall back to a remote browser voice.
+    voices = [voice('en-US', false, true)];
+    const before = queue.length;
+    assert.equal(
+      code(() => a.speak('remote', 'en-US', 1)),
+      'E_UNAVAILABLE',
+    );
+    assert.equal(queue.length, before);
+  } finally {
+    h.unmount();
+  }
 });

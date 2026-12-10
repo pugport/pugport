@@ -80,7 +80,7 @@ function fakeApi(
         queueMicrotask(() => emit('model', { runId, ...outcome }));
         return { runId };
       },
-      cancel: async () => ({}),
+      cancel: async (input: any) => (record('model.cancel', input), {}),
     },
     messages: { list: async (input: any) => (record('messages.list', input), options.messages ?? []) },
     composer: { insert: async (input: any) => (record('composer.insert', input), {}) },
@@ -345,7 +345,7 @@ test('speaker hides when the host lacks ui.speak or reports it unavailable', asy
 test('speaking defaults to text roleplay, never upgrades to GPT Live, and caps paid sessions', async () => {
   const C = core();
   const f = fakeApi({
-    voiceStatus: { provider: 'gpt-live', available: true, gptLive: { available: true } },
+    voiceStatus: { provider: 'gpt-live', available: true, localAvailable: true, gptLive: { available: true } },
     model: (prompt) =>
       prompt.includes('up to 3 corrections')
         ? {
@@ -450,5 +450,241 @@ test('detaching stops voice and pending model work and refuses further writes', 
   const writes = f.calls.filter((c) => c.method === 'storage.put').length;
   assert.equal(await ctl.saveCard({ term: 'late write' }), null);
   assert.equal(f.calls.filter((c) => c.method === 'storage.put').length, writes);
+  ctl.destroy();
+});
+
+test('GPT Live Resume keeps the remaining cap, needs explicit confirmation and never renews a spent session', async () => {
+  const C = core();
+  let clock = new Date(2026, 11, 9, 9).getTime();
+  const f = fakeApi({
+    voiceStatus: { provider: 'gpt-live', available: true, localAvailable: false, gptLive: { available: true } },
+  });
+  const ended: Listener[] = [];
+  const start = f.api.voice.start;
+  f.api.voice.start = async (input: any) => ({
+    ...(await start(input)),
+    on: (kind: string, fn: Listener) => {
+      if (kind === 'ended') ended.push(fn);
+      return () => undefined;
+    },
+  });
+  const ctl = C.createCoachController(f.api, { now: () => new Date(clock) });
+  await ctl.start();
+  await flush();
+  ctl.setPrefs({ mode: 'gpt-live', duration: 3 });
+  assert.equal(await ctl.startSpeaking(), true);
+  clock += 2 * 60000;
+  f.emit('visibility', { visible: false });
+  ended.at(-1)!({ reason: 'hidden' });
+  f.emit('visibility', { visible: true });
+  assert.equal(ctl.getState().speak, null);
+  assert.ok(ctl.getState().resume);
+  await flush();
+  const stored = JSON.parse(f.calls.filter((c) => c.method === 'state.set').at(-1)!.input.activeSession);
+  assert.equal(stored.elapsedMs, 120000, 'elapsed time is saved with the session');
+  same(ctl.resumeCap(), { minutes: 1, costUsd: 0.05 });
+  assert.equal(await ctl.resumeSession(), false, 'a generic Resume click does not start GPT Live');
+  assert.match(ctl.getState().status.text, /Confirm GPT Live first: up to 1 min or \$0\.05/);
+  assert.equal(
+    await ctl.resumeSession({ minutes: 3, costUsd: 0.15 }),
+    false,
+    'a full-allowance confirmation is refused',
+  );
+  assert.equal(f.calls.filter((c) => c.method === 'voice.start').length, 1);
+  assert.equal(await ctl.resumeSession({ minutes: 1, costUsd: 0.05 }), true);
+  same(
+    f.calls.filter((c) => c.method === 'voice.start').map((c) => [c.input.maxMinutes, c.input.maxCostUsd]),
+    [
+      [3, 0.15],
+      [1, 0.05],
+    ],
+  );
+  clock += 70000;
+  ended.at(-1)!({ reason: 'hidden' });
+  same(ctl.resumeCap(), { minutes: 0, costUsd: 0, exhausted: true });
+  assert.equal(await ctl.resumeSession(), true);
+  assert.equal(ctl.getState().speak.mode, 'text', 'a spent GPT Live session continues as text');
+  assert.equal(f.calls.filter((c) => c.method === 'voice.start').length, 2, 'never a fresh paid session');
+  ctl.destroy();
+});
+
+test('forgotten cards stay in due reviews and never use the daily new-card allowance', async () => {
+  const C = core();
+  const today = '2026-12-09';
+  const forgotten = Array.from({ length: 6 }, (_, i) =>
+    C.scheduleCard(
+      { ...C.createCard({ id: `f${i}`, term: `forgot ${i}` }, '2026-12-01'), reps: 3, interval: 5 },
+      'forgot',
+      '2026-12-08',
+    ),
+  );
+  const fresh = Array.from({ length: 5 }, (_, i) => C.createCard({ id: `n${i}`, term: `new ${i}` }, today));
+  assert.equal(forgotten[0].reps, 0);
+  assert.equal(C.isNewCard(forgotten[0]), false);
+  same(
+    C.buildDailyQueue([...fresh, ...forgotten], today, { newLimit: 5 }).map((c: any) => c.id),
+    ['f0', 'f1', 'f2', 'f3', 'f4', 'f5', 'n0', 'n1', 'n2', 'n3', 'n4'],
+  );
+  const f = fakeApi();
+  f.storage.put(
+    'example.english-coach',
+    'cards',
+    [...forgotten, ...fresh].map((card) => ({ key: C.cardKey(card.id), value: JSON.stringify(card) })),
+  );
+  const ctl = C.createCoachController(f.api, { now: () => new Date(2026, 11, 9, 9) });
+  await ctl.start();
+  assert.equal(ctl.filter({ due: 'new' }).length, 5);
+  ctl.startReview();
+  assert.equal(ctl.getState().review.queue.length, 11);
+  while (ctl.getState().review) {
+    ctl.checkAnswer(ctl.currentCard().term);
+    await ctl.rate('remembered');
+  }
+  same([ctl.getState().daily.reviewed, ctl.getState().daily.newReviewed], [11, 5]);
+  ctl.destroy();
+});
+
+test('local voice follows localAvailable, prose-wrapped JSON is recovered, and detaching cancels pending runs', async () => {
+  const C = core();
+  const gptOnly = fakeApi({
+    voiceStatus: { provider: 'gpt-live', available: true, localAvailable: false, gptLive: { available: true } },
+  });
+  const a = C.createCoachController(gptOnly.api, { now: () => new Date(2026, 11, 9, 9) });
+  await a.start();
+  await flush();
+  same(
+    a.speakModes().map((m: any) => [m.id, m.available]),
+    [
+      ['text', true],
+      ['local', false],
+      ['gpt-live', true],
+    ],
+  );
+  a.destroy();
+  const legacy = fakeApi({ voiceStatus: { provider: 'gpt-live', available: true, gptLive: { available: true } } });
+  const b = C.createCoachController(legacy.api, { now: () => new Date(2026, 11, 9, 9) });
+  await b.start();
+  await flush();
+  assert.equal(b.speakModes()[1].available, false, 'available alone means GPT Live here, not local');
+  b.destroy();
+
+  let reply = 'Sure! Here it is: {"rewrite":"Hi team, quick question.","items":[]} Hope it helps.';
+  const prose = fakeApi({ model: () => ({ status: 'failed', error: 'E_FORMAT', text: reply }) });
+  const c = C.createCoachController(prose.api, { now: () => new Date(2026, 11, 9, 9) });
+  await c.start();
+  same((await c.polish('Hi team, I want ask a question.', 'slack')).rewrite, 'Hi team, quick question.');
+  reply = 'No JSON here at all.';
+  assert.equal(await c.polish('Hi team, I want ask a question.', 'slack'), null);
+  assert.match(c.getState().status.text, /malformed/);
+  c.destroy();
+
+  const stuck = fakeApi();
+  stuck.api.model.run = async () => ({ runId: 'stuck' });
+  const d = C.createCoachController(stuck.api, { now: () => new Date(2026, 11, 9, 9) });
+  await d.start();
+  const polishing = d.polish('Hello team', 'slack');
+  await flush();
+  stuck.emit('detached', {});
+  assert.equal(await polishing, null);
+  same(
+    stuck.calls.filter((call) => call.method === 'model.cancel').map((call) => call.input),
+    [{ runId: 'stuck' }],
+  );
+  d.destroy();
+});
+
+test('Notebook writes are single-flight, never resurrect deleted cards, merge daily progress and survive stale loads', async () => {
+  const C = core();
+  const f = fakeApi();
+  const ctl = C.createCoachController(f.api, { now: () => new Date(2026, 11, 9, 9) });
+  await ctl.start();
+  const stored = () => f.storage.usage('example.english-coach').collections.find((c) => c.name === 'cards')?.items ?? 0;
+  // Double-click Save: one card, one key.
+  const [first, second] = await Promise.all([ctl.saveCard({ term: 'follow up' }), ctl.saveCard({ term: 'follow up' })]);
+  assert.equal(first.term, 'follow up');
+  assert.equal(second, null);
+  assert.equal(stored(), 1);
+  // Another window deleted the card: an edit here must not bring it back.
+  f.storage.delete('example.english-coach', 'cards', [C.cardKey(first.id)]);
+  assert.equal(await ctl.saveCard({ term: 'follow up', note: 'edited' }, first.id), null);
+  assert.match(ctl.getState().status.text, /deleted in another window/);
+  assert.equal(ctl.getState().status.action, '');
+  assert.equal(ctl.getCard(first.id), null);
+  assert.equal(stored(), 0);
+  // Another window's progress for today is merged, not overwritten.
+  await flush();
+  f.storage.put('example.english-coach', 'daily', [
+    {
+      key: 'day:2026-12-09',
+      value: JSON.stringify({ reviewed: 3, newReviewed: 1, reviewDone: true, speak: true, write: false, saved: 2 }),
+    },
+  ]);
+  await ctl.saveCard({ term: 'heads-up' });
+  await flush();
+  same(JSON.parse(f.storage.get('example.english-coach', 'daily', ['day:2026-12-09'])[0].value), {
+    reviewed: 3,
+    newReviewed: 1,
+    reviewDone: true,
+    speak: true,
+    write: false,
+    saved: 3,
+  });
+  // An older load that finishes last never overwrites a newer load or edits made meanwhile.
+  f.storage.put('example.english-coach', 'cards', [
+    { key: 'card:old', value: JSON.stringify(C.createCard({ id: 'old', term: 'stale view' }, '2026-12-09')) },
+  ]);
+  const list = f.api.storage.list;
+  let gate = true;
+  let release!: () => void;
+  f.api.storage.list = async (input: any) => {
+    if (!gate) return list(input);
+    gate = false;
+    const page = await list(input);
+    await new Promise<void>((resolve) => (release = resolve));
+    return page;
+  };
+  const older = ctl.load();
+  await flush();
+  f.storage.delete('example.english-coach', 'cards', ['card:old']);
+  await ctl.load();
+  const meanwhile = await ctl.saveCard({ term: 'circle back' });
+  release();
+  await older;
+  assert.equal(ctl.getCard('old'), null, 'the stale page does not bring back a deleted card');
+  assert.ok(ctl.getCard(meanwhile.id));
+  assert.equal(ctl.getState().loading, false);
+  gate = true;
+  const reloading = ctl.load();
+  await flush();
+  const during = await ctl.saveCard({ term: 'saved while loading' });
+  release();
+  await reloading;
+  assert.ok(ctl.getCard(during.id), 'a card saved while a load pages is kept');
+  ctl.destroy();
+});
+
+test('tones reject prototype keys, and roleplay turns append at once and keep counting past 40', async () => {
+  const C = core();
+  const f = fakeApi({ model: () => ({ status: 'completed', text: 'Sure, go on.' }) });
+  const ctl = C.createCoachController(f.api, { now: () => new Date(2026, 11, 9, 9) });
+  await ctl.start();
+  for (const tone of ['constructor', '__proto__', 'toString', 'hasOwnProperty']) {
+    ctl.setPrefs({ tone });
+    assert.equal(ctl.getState().prefs.tone, 'slack', tone);
+  }
+  await ctl.polish('Hello team', 'toString');
+  const prompt = f.calls.filter((c) => c.method === 'model.run').at(-1)!.input.prompt;
+  assert.doesNotMatch(prompt, /function|native code/);
+  assert.match(prompt, /casual, friendly team-chat message/);
+  await ctl.startSpeaking();
+  const sent = ctl.sendRoleplay('first line');
+  assert.equal(ctl.getState().speak.turns.at(-1).text, 'first line', 'the turn is appended before the reply');
+  assert.equal(ctl.sendRoleplay('while busy'), false);
+  assert.equal(await sent, true);
+  for (let i = 1; i <= 24; i++) assert.equal(await ctl.sendRoleplay(`line ${i}`), true);
+  const talk = ctl.getState().speak;
+  assert.equal(talk.turns.length, 40);
+  assert.equal(talk.seq, 51, 'opener + 50 turns');
+  same(talk.turns.at(-2), { role: 'user', text: 'line 24' });
   ctl.destroy();
 });

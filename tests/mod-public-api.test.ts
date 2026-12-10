@@ -9,6 +9,7 @@ import {
   type ModHostInfo as HostInfo,
   type ModState as HostState,
   type ModMessage as HostMessage,
+  type ModVoiceStatus as HostVoiceStatus,
   modEventSchemas,
 } from '../src/ui/mods/mod-host-bridge';
 import type { ModVoiceEvent as ModVoiceEventType } from '../src/ui/mods/mod-voice';
@@ -24,7 +25,8 @@ const contracts: [
   Same<ModModelEvent, z.infer<(typeof modEventSchemas)['model']>>,
   Same<ModVoiceEvent, ModVoiceEventType>,
   Same<ModError['code'], ModBridgeError['code']>,
-] = [true, true, true, true, true, true, true];
+  Same<ModVoiceStatus, HostVoiceStatus>,
+] = [true, true, true, true, true, true, true, true];
 
 test('shim forwards Ctrl or Command J without exposing a new public API', () => {
   const listeners = new Map<string, (event: any) => void>();

@@ -96,6 +96,10 @@ const idleStopMs = 5 * 60_000;
 const liveTickMs = 100;
 const liveTurnGapMs = 1500;
 let owner: symbol | undefined;
+/** True while any frame in this window holds a voice session (the microphone and speakers are its). */
+export function hasActiveModVoice(): boolean {
+  return owner !== undefined;
+}
 
 function level(samples: Float32Array) {
   let sum = 0;

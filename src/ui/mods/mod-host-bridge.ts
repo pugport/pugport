@@ -24,6 +24,8 @@ import {
 export type ModVoiceStatus = {
   provider: ModVoiceProvider;
   available: boolean;
+  /** A local system voice session could start, independent of GPT Live. */
+  localAvailable: boolean;
   gptLive: { available: boolean; reason?: ModVoiceLiveUnavailable };
 };
 
@@ -34,6 +36,10 @@ export const MOD_UI_SPEAK_RATE_MIN = 0.5;
 export const MOD_UI_SPEAK_RATE_MAX = 1.2;
 export const MOD_UI_SPEAK_LIMIT = 10;
 export const MOD_UI_SPEAK_WINDOW_MS = 10_000;
+/** BCP-47 (RFC 5646) tag in any case: language[-script][-region](-variant)*(-extension)*[-x-private]. */
+export const MOD_LANGUAGE_TAG =
+  /^[a-z]{2,3}(?:-[a-z]{4})?(?:-(?:[a-z]{2}|\d{3}))?(?:-(?:[a-z\d]{5,8}|\d[a-z\d]{3}))*(?:-[a-wyz\d](?:-[a-z\d]{2,8})+)*(?:-x(?:-[a-z\d]{1,8})+)?$/i;
+const pageHidden = () => typeof document !== 'undefined' && document.hidden;
 const empty = z.object({}).strict();
 const tokens = z.record(z.string().max(80), z.string().max(200));
 const theme = z.enum(['light', 'dark']);
@@ -155,11 +161,7 @@ const schemas = {
   'ui.speak': z
     .object({
       text: z.string().trim().min(1).max(MOD_UI_SPEAK_MAX),
-      language: z
-        .string()
-        .max(35)
-        .regex(/^[a-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$/)
-        .optional(),
+      language: z.string().max(35).regex(MOD_LANGUAGE_TAG).optional(),
       rate: z.number().finite().min(MOD_UI_SPEAK_RATE_MIN).max(MOD_UI_SPEAK_RATE_MAX).optional(),
     })
     .strict(),
@@ -389,6 +391,8 @@ export function createModHostBridge(
   let unblock: (() => void) | undefined;
   let pending = new Set<string>();
   let voice: ModVoiceSession | undefined;
+  /** Held while voice.start awaits the devices, so ui.speak cannot slip in before the session exists. */
+  let voiceStarting = false;
   let visible = true;
   let spoken = false;
   const stopVoice = (reason: 'user' | 'hidden' | 'detached') => voice?.stop(reason);
@@ -539,7 +543,8 @@ export function createModHostBridge(
       }
       case 'ui.speak': {
         const args = schemas[method].parse(input);
-        if (!visible || !context.speak || voice) throw new ModBridgeError('E_UNAVAILABLE');
+        if (!visible || pageHidden() || !context.speak || voice || voiceStarting)
+          throw new ModBridgeError('E_UNAVAILABLE');
         const now = Date.now();
         for (const [id, times] of speaks)
           if (times.every((time) => now - time >= MOD_UI_SPEAK_WINDOW_MS)) speaks.delete(id);
@@ -576,6 +581,7 @@ export function createModHostBridge(
           (await context.voice?.status().catch(() => undefined)) ?? {
             provider: 'local',
             available: false,
+            localAvailable: false,
             gptLive: { available: false },
           }
         );
@@ -585,9 +591,10 @@ export function createModHostBridge(
         const options = schemas[method].parse(input);
         // The microphone only runs while the user can see the Mod; one session per frame.
         if (!context.voice || !visible) throw new ModBridgeError('E_UNAVAILABLE');
-        if (voice) throw new ModBridgeError('E_LIMIT');
+        if (voice || voiceStarting) throw new ModBridgeError('E_LIMIT');
         stopSpeak();
         let started: ModVoiceSession | undefined;
+        voiceStarting = true;
         try {
           started = await context.voice.start(options, (event) => {
             if (event.kind === 'state' && event.state === 'stopped' && voice?.id === event.sessionId) {
@@ -598,6 +605,8 @@ export function createModHostBridge(
           });
         } catch {
           throw new ModBridgeError('E_UNAVAILABLE');
+        } finally {
+          voiceStarting = false;
         }
         if (!started) throw new ModBridgeError('E_LIMIT');
         if (!current() || !visible || voice) {

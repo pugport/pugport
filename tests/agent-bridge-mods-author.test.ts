@@ -122,6 +122,33 @@ test('an undeclared state key returns its field path and installs nothing', asyn
   assert.match((await chat.call('mod_load')).text, /at most once every 10 seconds/);
 });
 
+test('concurrent mod_load calls run one at a time; the cooldown starts after the pack and import', async (t) => {
+  const chat = await authorChat(t);
+  chat.write();
+  const loads = chat.f.workspace.modWorkspaces;
+  const id = chat.conversation.id;
+  // Two calls at once: the second waits for the first and then meets its cooldown instead of loading twice.
+  const [first, second] = await Promise.allSettled([loads.load(id), loads.load(id)]);
+  assert.equal(first.status === 'fulfilled' && first.value.loaded, true);
+  assert.equal(second.status, 'rejected');
+  assert.match(String((second as PromiseRejectedResult).reason?.message), /at most once every 10 seconds/);
+
+  // A pack that takes 5 s starts the 10 s cooldown when it finishes, not when it began.
+  const other = await authorChat(t);
+  other.write();
+  let calls = 0;
+  const clock = t.mock.method(Date, 'now', () => (calls++ === 0 ? 1_000_000 : 1_005_000));
+  const loaded = await other.f.workspace.modWorkspaces.load(other.conversation.id);
+  clock.mock.restore();
+  assert.equal(loaded.loaded, true);
+  await assert.rejects(
+    other.f.workspace.modWorkspaces.load(other.conversation.id, { now: 1_012_000 }),
+    /try again in 3 s/,
+  );
+  // Ten seconds after the import finished, the cooldown has passed.
+  await assert.doesNotReject(other.f.workspace.modWorkspaces.load(other.conversation.id, { now: 1_015_000 }));
+});
+
 test('mod_load refuses an installed id owned by another Mod without inheriting grants or upgrading chats', async (t) => {
   const chat = await authorChat(t);
   chat.write((manifest) => {

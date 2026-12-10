@@ -94,11 +94,13 @@ function scheduleCard(card, rating, today) {
 }
 const compareDue = (a, b) => byText(a.dueOn || '', b.dueOn || '') || count(b.lapses) - count(a.lapses) ||
 	byText(String(a.createdAt || ''), String(b.createdAt || '')) || byText(String(a.id), String(b.id));
+/** Never reviewed and never lapsed; a forgotten card (reps 0 after a lapse) is a review, not new. */
+const isNewCard = (c) => !count(c.reps) && !c.lastReviewedOn && !count(c.lapses);
 /** Due reviewed cards, then up to newLimit new ones; reviewLimit in total. */
 function buildDailyQueue(cards, today, { reviewLimit = 20, newLimit = 5 } = {}) {
 	const list = Array.from(cards ?? []).filter((c) => c && c.id);
-	const due = list.filter((c) => count(c.reps) > 0 && c.dueOn && c.dueOn <= today).sort(compareDue);
-	const fresh = list.filter((c) => count(c.reps) === 0 && (!c.dueOn || c.dueOn <= today)).sort(compareDue);
+	const due = list.filter((c) => !isNewCard(c) && c.dueOn && c.dueOn <= today).sort(compareDue);
+	const fresh = list.filter((c) => isNewCard(c) && (!c.dueOn || c.dueOn <= today)).sort(compareDue);
 	return [...due, ...fresh.slice(0, Math.max(0, newLimit))].slice(0, Math.max(0, reviewLimit));
 }
 
@@ -157,7 +159,7 @@ function parseStoredCard(value, key) {
 }
 function filterCards(cards, { query = '', kind = 'all', due = 'all' } = {}, today = '') {
 	const q = normalizeText(query);
-	const dueOk = (c) => (due === 'due' ? Boolean(c.dueOn) && c.dueOn <= today : due === 'new' ? !count(c.reps) && !c.lastReviewedOn : true);
+	const dueOk = (c) => (due === 'due' ? Boolean(c.dueOn) && c.dueOn <= today : due === 'new' ? isNewCard(c) : true);
 	const text = (c) => normalizeText([c.term, c.meaningZh, c.example, c.note, ...(c.collocations || [])].join(' '));
 	return Array.from(cards ?? []).filter((c) => (kind === 'all' || c.kind === kind) && dueOk(c) && (!q || text(c).includes(q)))
 		.sort((a, b) => byText(String(b.createdAt || ''), String(a.createdAt || '')) || byText(String(b.id), String(a.id)));
@@ -258,7 +260,7 @@ ${JSON_ONLY} {"summary":"one short encouraging sentence","items":[{"from":"what 
 
 Conversation:\n${transcriptText(turns)}`;
 const buildRewritePrompt = (draft, tone) => `You are an English writing coach for ${LEARNER}.
-Rewrite the draft so it sounds natural as ${TONES[tone] || TONES.neutral}. Keep the meaning, facts, names and length.
+Rewrite the draft so it sounds natural as ${TONES[Object.hasOwn(TONES, tone) ? tone : 'neutral']}. Keep the meaning, facts, names and length.
 List up to 5 of the most useful changes; "from" must quote the draft exactly.
 ${JSON_ONLY} {"rewrite":"...","items":[{"from":"...","to":"...","why":"short reason","collocation":"optional","ipa":"optional","stress":"optional, ${STRESS}","example":"optional"}]}
 
@@ -286,9 +288,16 @@ const ERROR_TEXT = {
 	E_LIMIT: 'Limit reached. Try again soon.',
 	E_FORMAT: 'The reply was malformed.',
 	E_FAILED: 'The request failed.',
+	E_GONE: 'That card was deleted in another window.',
 };
+const NO_RETRY = ['E_PERMISSION', 'E_GONE'];
 const GPT_REASONS = { setting: 'Off in Settings.', 'no-card': 'Needs an enabled OpenAI API card with gpt-live-1.1.', budget: 'Spending limit reached.', cooldown: 'Cooling down.', busy: 'Another live session is on.' };
 const emptyDaily = () => ({ reviewed: 0, newReviewed: 0, reviewDone: false, speak: false, write: false, saved: 0 });
+function normDaily(raw) {
+	const d = extractJson(raw), out = emptyDaily();
+	if (d) for (const key in out) out[key] = typeof out[key] === 'boolean' ? d[key] === true : count(d[key]);
+	return out;
+}
 const SENT_HINT = 'Added to your message box. Review it, then send.';
 const ignore = (value) => void Promise.resolve(value).catch(() => {});
 
@@ -299,8 +308,10 @@ const ignore = (value) => void Promise.resolve(value).catch(() => {});
 function createCoachController(api, options = {}) {
 	const now = typeof options.now === 'function' ? options.now : () => new Date();
 	const { reviewLimit = 20, newLimit = 5, modelTimeoutMs = 120000 } = options;
-	const listeners = new Set(), cards = new Map(), pending = new Map(), early = new Map(), offs = [];
+	const listeners = new Set(), cards = new Map(), pending = new Map(), early = new Map(), offs = [], adding = new Set();
 	let revision = 0, writing = Promise.resolve(), voice = null, voiceOffs = [], statusAction = null;
+	let loadSeq = 0, touched = null, saving = false, dailyBase = emptyDaily(), dailyWrites = Promise.resolve();
+	const nowMs = () => now().getTime();
 	const s = {
 		loading: true, attached: true, visible: true, today: dayOf(now()), cardsVersion: 0, status: null,
 		speaker: typeof api?.ui?.speak === 'function', daily: emptyDaily(), review: null,
@@ -317,7 +328,7 @@ function createCoachController(api, options = {}) {
 	function fail(error, prefix, retry, value = null) {
 		const code = codeOf(error);
 		if (s.attached && code !== 'E_DETACHED') {
-			setStatus(`${prefix} ${ERROR_TEXT[code] || ERROR_TEXT.E_FAILED}`, 'error', retry && code !== 'E_PERMISSION' ? { label: 'Try again', run: retry } : null);
+			setStatus(`${prefix} ${ERROR_TEXT[code] || ERROR_TEXT.E_FAILED}`, 'error', retry && !NO_RETRY.includes(code) ? { label: 'Try again', run: retry } : null);
 			emit();
 		}
 		return value;
@@ -334,7 +345,27 @@ function createCoachController(api, options = {}) {
 			id: cleanId(data.id) || makeId(), turns, startedAt: cleanText(data.startedAt, 40),
 			scenario: str(data.scenario?.title) ? data.scenario : resolveScenario(data.scenario?.id),
 			mode: MODES.includes(data.mode) ? data.mode : 'text', duration: DURATIONS.includes(data.duration) ? data.duration : 3,
+			elapsedMs: Number.isFinite(data.elapsedMs) && data.elapsedMs > 0 ? data.elapsedMs : 0, liveSince: 0, seq: turns.length,
 		};
+	}
+	// session clock: elapsedMs survives hide/stop/reload, so Resume never renews the time or money cap
+	const elapsed = (talk) => talk.elapsedMs + (talk.liveSince ? Math.max(0, nowMs() - talk.liveSince) : 0);
+	function pauseClock(talk) {
+		if (!talk) return;
+		talk.elapsedMs = elapsed(talk);
+		talk.liveSince = 0;
+	}
+	/** What a GPT Live Resume may still use: whole minutes (host minimum 1) and their cost. */
+	function remainingCap(talk) {
+		const minutes = Math.max(0, Math.floor(talk.duration - elapsed(talk) / 60000));
+		return { minutes, costUsd: round2(minutes * GPT_LIVE_USD_PER_MIN) };
+	}
+	/** null unless Resume would start GPT Live; then the cap the learner must confirm. */
+	function resumeCap() {
+		const t = s.resume;
+		if (t?.mode !== 'gpt-live') return null;
+		const cap = remainingCap(t);
+		return cap.minutes >= 1 ? cap : { minutes: 0, costUsd: 0, exhausted: true };
 	}
 	async function setState(values) {
 		for (let attempt = 0; attempt < 3 && s.attached; attempt++) {
@@ -348,12 +379,12 @@ function createCoachController(api, options = {}) {
 	function persistState() {
 		if (!s.attached || typeof api?.state?.set !== 'function') return writing;
 		const talk = s.speak || s.resume;
-		const values = { activeSession: talk ? JSON.stringify({ ...talk, busy: false }) : '', preferences: JSON.stringify(s.prefs) };
+		const values = { activeSession: talk ? JSON.stringify({ ...talk, busy: false, again: false, liveSince: 0, elapsedMs: elapsed(talk) }) : '', preferences: JSON.stringify(s.prefs) };
 		return (writing = writing.then(() => setState(values)).catch(() => {}));
 	}
 	function setPrefs(patch, save = true) {
 		const p = s.prefs;
-		if (patch.tone in TONES) p.tone = patch.tone;
+		if (Object.hasOwn(TONES, patch.tone)) p.tone = patch.tone;
 		if (DURATIONS.includes(Number(patch.duration))) p.duration = Number(patch.duration);
 		if (patch.scenarioId === CUSTOM_SCENARIO || SCENARIOS.some((x) => x.id === patch.scenarioId)) p.scenarioId = patch.scenarioId;
 		if (str(patch.custom)) p.custom = patch.custom.slice(0, 300);
@@ -363,18 +394,52 @@ function createCoachController(api, options = {}) {
 	}
 
 	// storage: collection 'cards' (card:<id>) and 'daily' (day:<YYYY-MM-DD>)
-	const saveDaily = () => (s.attached ? ignore(api.storage.put({ collection: 'daily', items: [{ key: `day:${s.today}`, value: JSON.stringify(s.daily) }] })) : undefined);
-	async function putCard(card) {
+	const readDaily = async (day) => normDaily((await api.storage.get({ collection: 'daily', keys: [`day:${day}`] }))?.items?.[0]?.value);
+	/** Stored progress (maybe from another window) plus what this window added since its last read. */
+	function mergeDaily(stored) {
+		const out = {};
+		for (const key in stored) out[key] = typeof stored[key] === 'boolean' ? stored[key] || s.daily[key] : stored[key] + Math.max(0, s.daily[key] - dailyBase[key]);
+		s.daily = out;
+		dailyBase = stored;
+	}
+	function saveDaily() {
+		if (!s.attached) return dailyWrites;
+		const day = s.today;
+		return (dailyWrites = dailyWrites.then(async () => {
+			const stored = await readDaily(day);
+			if (day !== s.today || !s.attached) return;
+			mergeDaily(stored);
+			const value = { ...s.daily };
+			await api.storage.put({ collection: 'daily', items: [{ key: `day:${day}`, value: JSON.stringify(value) }] });
+			dailyBase = value;
+		}).catch(() => {}));
+	}
+	const forget = (id) => { cards.delete(id); touched?.add(id); s.cardsVersion++; };
+	/** Updates refuse to resurrect a card deleted in another window. */
+	async function putCard(card, isNew = false) {
 		guard();
+		if (!isNew && !(await api.storage.get({ collection: 'cards', keys: [cardKey(card.id)] }))?.items?.length) {
+			forget(card.id);
+			throw oops('E_GONE');
+		}
 		await api.storage.put({ collection: 'cards', items: [{ key: cardKey(card.id), value: JSON.stringify(card) }] });
 		cards.set(card.id, card);
+		touched?.add(card.id);
 		s.cardsVersion++;
 	}
 	async function load() {
+		const seq = ++loadSeq, lastDay = s.today, mine = new Set();
+		const stale = () => seq !== loadSeq;
+		touched = mine; // writes made while this load pages win over what it read
 		Object.assign(s, { loading: true, today: dayOf(now()), review: null });
+		if (s.today !== lastDay) {
+			s.daily = emptyDaily();
+			dailyBase = emptyDaily();
+		}
 		tell('Loading your Notebook…');
 		try {
 			const state = await Promise.resolve(api.state?.get?.()).catch(() => null);
+			if (stale()) return;
 			if (Number.isInteger(state?.revision)) revision = state.revision;
 			const prefs = extractJson(state?.values?.preferences);
 			if (prefs) setPrefs(prefs, false);
@@ -383,21 +448,29 @@ function createCoachController(api, options = {}) {
 			let cursor;
 			do { // page until no cursor: 1,000+ cards load
 				const page = await api.storage.list({ collection: 'cards', prefix: 'card:', limit: 200, ...(cursor ? { cursor } : {}) });
+				if (stale()) return;
 				for (const item of page?.items ?? []) {
 					const card = parseStoredCard(item.value, item.key);
 					if (card) loaded.set(card.id, card);
 				}
 				cursor = page?.cursor || undefined;
 			} while (cursor && s.attached);
+			const stored = await readDaily(s.today);
+			if (stale()) return;
+			for (const id of mine) {
+				if (cards.has(id)) loaded.set(id, cards.get(id));
+				else loaded.delete(id);
+			}
 			cards.clear();
 			for (const [id, card] of loaded) cards.set(id, card);
 			s.cardsVersion++;
-			const daily = extractJson((await api.storage.get({ collection: 'daily', keys: [`day:${s.today}`] }))?.items?.[0]?.value);
-			s.daily = emptyDaily();
-			if (daily) for (const key in s.daily) s.daily[key] = typeof s.daily[key] === 'boolean' ? daily[key] === true : count(daily[key]);
+			mergeDaily(stored);
 			setStatus('');
 		} catch (error) {
+			if (stale()) return;
 			fail(error, "Couldn't load your Notebook.", load);
+		} finally {
+			if (!stale()) touched = null;
 		}
 		s.loading = false;
 		emit();
@@ -431,6 +504,8 @@ function createCoachController(api, options = {}) {
 		});
 		early.delete(runId);
 		if (event.status === 'completed') return str(event.text) ? event.text : '';
+		// The host's strict JSON check fails prose-wrapped JSON; the tolerant parser may still recover it.
+		if (format === 'json' && event.status === 'failed' && event.error === 'E_FORMAT' && str(event.text) && event.text.trim()) return event.text;
 		throw oops(event.status === 'cancelled' ? 'E_CANCELLED' : event.error || 'E_FAILED');
 	}
 
@@ -479,7 +554,7 @@ function createCoachController(api, options = {}) {
 		const next = scheduleCard(card, rating, s.today);
 		r.counts[rating]++;
 		s.daily.reviewed++;
-		if (!count(card.reps) && !card.lastReviewedOn) s.daily.newReviewed++;
+		if (isNewCard(card)) s.daily.newReviewed++;
 		// forgot: again later this session (max twice) and tomorrow
 		if (rating === 'forgot' && count(r.requeued[card.id]) < 2) {
 			r.requeued[card.id] = count(r.requeued[card.id]) + 1;
@@ -534,8 +609,10 @@ function createCoachController(api, options = {}) {
 	async function checkVoice() {
 		try {
 			const st = await api.voice.status();
-			s.voice = { local: Boolean(st?.available), gptLive: Boolean(st?.gptLive?.available),
-				localReason: st?.available ? '' : 'Voice is not available on this device.', gptReason: st?.gptLive?.reason || '' };
+			// `available` also covers GPT Live alone; only localAvailable says a local session can start.
+			const local = typeof st?.localAvailable === 'boolean' ? st.localAvailable : Boolean(st?.available && st?.provider === 'local');
+			s.voice = { local, gptLive: Boolean(st?.gptLive?.available),
+				localReason: local ? '' : 'Local voice is not available on this device.', gptReason: st?.gptLive?.reason || '' };
 		} catch (error) {
 			s.voice = { local: false, gptLive: false, gptReason: '', localReason: `Voice is not ${codeOf(error) === 'E_PERMISSION' ? 'allowed for this Mod' : 'available right now'}.` };
 		}
@@ -546,6 +623,7 @@ function createCoachController(api, options = {}) {
 		const clean = cleanBlock(text, 600).replace(/^(partner|coach|assistant)\s*:\s*/i, '');
 		if (!clean) return;
 		talk.turns = [...talk.turns, { role, text: clean }].slice(-40);
+		talk.seq = count(talk.seq) + 1; // keeps counting after turns cap at 40, so the view re-renders
 		void persistState(); // saved every turn, for Resume
 		emit();
 	}
@@ -569,42 +647,55 @@ function createCoachController(api, options = {}) {
 			emit();
 		}
 	}
-	async function startSpeaking(from) {
-		if (!s.attached || s.speak) return;
+	/** A GPT Live Resume needs `confirm` equal to resumeCap(); a spent session continues as text. */
+	async function startSpeaking(from, confirm) {
+		if (!s.attached || s.speak) return false;
 		const sc = from ? from.scenario : resolveScenario(s.prefs.scenarioId, s.prefs.custom);
-		const mode = modeAvailable(from ? from.mode : s.prefs.mode) ? (from ? from.mode : s.prefs.mode) : 'text';
+		let mode = modeAvailable(from ? from.mode : s.prefs.mode) ? (from ? from.mode : s.prefs.mode) : 'text';
 		const duration = from ? from.duration : s.prefs.duration;
-		const talk = { id: from?.id || makeId(), scenario: sc, mode, duration, startedAt: now().toISOString(), turns: from ? from.turns.slice() : [], busy: false };
+		let maxMinutes = duration;
+		if (from && mode === 'gpt-live') {
+			const cap = remainingCap(from);
+			if (cap.minutes < 1) mode = 'text'; // never a fresh full paid session from Resume
+			else if (confirm?.minutes !== cap.minutes || confirm?.costUsd !== cap.costUsd)
+				return tell(`Confirm GPT Live first: up to ${cap.minutes} min or $${cap.costUsd.toFixed(2)}.`, 'info', false);
+			else maxMinutes = cap.minutes;
+		}
+		const talk = { id: from?.id || makeId(), scenario: sc, mode, duration, startedAt: now().toISOString(), turns: from ? from.turns.slice() : [],
+			busy: false, elapsedMs: from ? elapsed(from) : 0, liveSince: 0, seq: count(from?.seq) };
 		Object.assign(s, { feedback: null, resume: null, speak: talk });
 		setStatus('');
 		if (mode === 'text') {
+			talk.liveSince = nowMs();
 			if (!talk.turns.length) addTurn(talk, 'assistant', sc.opener);
 			else if (talk.turns.at(-1).role === 'user') void reply(talk);
 			void persistState();
-			return emit();
+			emit();
+			return true;
 		}
 		talk.busy = true;
 		emit();
-		const input = { instructions: buildVoiceInstructions(sc, talk.turns), language: 'en-US', provider: mode, maxMinutes: duration };
-		if (mode === 'gpt-live') input.maxCostUsd = round2(duration * GPT_LIVE_USD_PER_MIN);
+		const input = { instructions: buildVoiceInstructions(sc, talk.turns), language: 'en-US', provider: mode, maxMinutes };
+		if (mode === 'gpt-live') input.maxCostUsd = round2(maxMinutes * GPT_LIVE_USD_PER_MIN);
 		try {
 			const handle = await api.voice.start(input);
 			if (!s.attached || s.speak !== talk || (handle.provider === 'gpt-live' && mode !== 'gpt-live')) {
 				ignore(handle.stop()); // never an unrequested GPT Live
 				if (s.speak === talk) {
-					s.speak = null;
+					Object.assign(s, { speak: null, resume: from || null });
 					setStatus('Voice did not start as chosen.', 'error');
 				}
-				return;
+				return false;
 			}
 			attachVoice(handle, talk);
 			if (handle.provider === 'local') { // local voice replies via model.run
 				if (!talk.turns.length) addTurn(talk, 'assistant', sc.opener);
 				ignore(handle.say(talk.turns.length > 1 ? "Let's pick up where we left off." : sc.opener));
 			}
+			return true;
 		} catch (error) {
-			if (s.speak === talk) s.speak = null;
-			fail(error, "Couldn't start voice.", () => startSpeaking(from));
+			if (s.speak === talk) Object.assign(s, { speak: null, resume: from || null });
+			return fail(error, "Couldn't start voice.", () => startSpeaking(from, confirm), false);
 		} finally {
 			talk.busy = false;
 			emit();
@@ -612,6 +703,7 @@ function createCoachController(api, options = {}) {
 	}
 	function attachVoice(handle, talk) {
 		voice = handle;
+		talk.liveSince = nowMs(); // the cap clock runs only while the voice session is live
 		const local = handle.provider === 'local';
 		voiceOffs = [
 			handle.on('transcript', (t) => {
@@ -630,6 +722,7 @@ function createCoachController(api, options = {}) {
 	}
 	function onVoiceEnded(talk, reason) {
 		detachVoice();
+		pauseClock(talk);
 		if (s.speak !== talk) return;
 		if (!['hidden', 'detached', 'error'].includes(reason)) return void finishSpeaking();
 		Object.assign(s, { resume: talk, speak: null });
@@ -640,18 +733,21 @@ function createCoachController(api, options = {}) {
 		s.visible = Boolean(event?.visible);
 		if (!s.visible && s.speak) { // host stops the mic; keep for Resume
 			s.resume = s.speak;
-			if (s.speak.mode === 'text') s.speak = null;
+			if (s.speak.mode === 'text') {
+				pauseClock(s.speak);
+				s.speak = null;
+			}
 			void persistState();
 		}
 		if (s.visible && dayOf(now()) !== s.today) void load();
 		emit();
 	}
-	async function sendRoleplay(text) {
+	/** false at once when refused; otherwise the turn is appended now and a promise follows the reply. */
+	function sendRoleplay(text) {
 		const talk = s.speak, clean = cleanBlock(String(text ?? ''), 600);
 		if (!s.attached || talk?.mode !== 'text' || !clean || talk.busy) return false;
 		addTurn(talk, 'user', clean);
-		await reply(talk);
-		return true;
+		return reply(talk).then(() => true);
 	}
 	async function endSpeaking() {
 		const talk = s.speak;
@@ -667,6 +763,7 @@ function createCoachController(api, options = {}) {
 	async function finishSpeaking() {
 		const talk = s.speak || s.resume;
 		if (!talk) return;
+		pauseClock(talk);
 		Object.assign(s, { speak: null, resume: null });
 		void persistState();
 		if (!talk.turns.some((t) => t.role === 'user')) return tell('Session ended. Say a few lines to get corrections.');
@@ -700,17 +797,20 @@ function createCoachController(api, options = {}) {
 		return null;
 	}
 	async function addCard(input, quiet = false) {
-		const existing = findByTerm(input.term);
-		if (existing) return quiet ? null : tell(`"${existing.term}" is already in your Notebook.`);
+		const existing = findByTerm(input.term), key = normalizeText(input.term);
+		if (existing || adding.has(key)) return quiet ? null : tell(`"${existing?.term || cleanText(input.term, 80)}" is already in your Notebook.`);
 		const card = createCard({ ...input, id: undefined, createdAt: now().toISOString() }, s.today);
-		await putCard(card);
+		adding.add(key); // a double click must not write two keys for one expression
+		try { await putCard(card, true); } finally { adding.delete(key); }
 		s.daily.saved++;
 		saveDaily();
 		return quiet ? card : tell(`Saved "${card.term}" to your Notebook.`, 'ok', card);
 	}
+	/** Single-flight: a second Save while one is writing is ignored (returns null). */
 	async function saveCard(input, id) {
-		if (!s.attached) return null;
+		if (!s.attached || saving) return null;
 		if (!cleanText(input?.term, 80)) return tell('Type the expression first.');
+		saving = true;
 		try {
 			if (!id || !cards.has(id)) return await addCard(input);
 			const card = updateCard(cards.get(id), input);
@@ -718,6 +818,8 @@ function createCoachController(api, options = {}) {
 			return tell(`Updated "${card.term}".`, 'ok', card);
 		} catch (error) {
 			return fail(error, "Couldn't save the card.", () => saveCard(input, id));
+		} finally {
+			saving = false;
 		}
 	}
 	async function deleteCard(id) {
@@ -725,8 +827,7 @@ function createCoachController(api, options = {}) {
 		if (!card || !s.attached) return false;
 		try {
 			await api.storage.delete({ collection: 'cards', keys: [cardKey(id)] });
-			cards.delete(id);
-			s.cardsVersion++;
+			forget(id);
 			return tell(`Deleted "${card.term}".`, 'info', true);
 		} catch (error) {
 			return fail(error, "Couldn't delete the card.", () => deleteCard(id), false);
@@ -810,7 +911,7 @@ function createCoachController(api, options = {}) {
 		const text = String(draft ?? '').trim().slice(0, DRAFT_MAX);
 		if (!s.attached) return null;
 		if (!text) return tell('Write or paste a draft first.');
-		if (tone in TONES && tone !== s.prefs.tone) setPrefs({ tone });
+		if (Object.hasOwn(TONES, tone) && tone !== s.prefs.tone) setPrefs({ tone });
 		s.write = { busy: true, result: null };
 		tell('');
 		try {
@@ -847,7 +948,11 @@ function createCoachController(api, options = {}) {
 			detachVoice();
 			ignore(handle.stop());
 		}
-		for (const waiter of pending.values()) waiter(oops('E_DETACHED'));
+		pauseClock(s.speak);
+		for (const [runId, waiter] of pending) {
+			ignore(api.model.cancel?.({ runId }));
+			waiter(oops('E_DETACHED'));
+		}
 		pending.clear();
 		s.review = null;
 		tell('English Coach was removed from this chat. Your Notebook stays on this device.');
@@ -872,7 +977,7 @@ function createCoachController(api, options = {}) {
 		filter: (input) => filterCards(allCards(), input, s.today), dueCount: () => dueQueue().length,
 		runStatusAction: () => statusAction?.(), setStatus: (text, tone) => tell(text, tone),
 		startReview, currentCard, checkAnswer, rate, endReview,
-		startSpeaking: () => startSpeaking(), resumeSession: () => startSpeaking(s.resume),
+		startSpeaking: () => startSpeaking(), resumeCap, minutesLeft: (talk) => talk.duration - elapsed(talk) / 60000, resumeSession: async (confirm) => Boolean(s.resume) && startSpeaking(s.resume, confirm),
 		finishResume: async () => s.resume && finishSpeaking(), sendRoleplay, endSpeaking,
 		saveFeedback: (index) => saveFrom(s.feedback?.items?.[index], 'mistake'),
 		polish, saveSuggestion: (index) => saveFrom(s.write.result?.items?.[index], 'phrase'),
@@ -884,7 +989,7 @@ function createCoachController(api, options = {}) {
 
 const EnglishCoachCore = {
 	DEFAULT_EASE, MIN_EASE, MAX_INTERVAL, RATINGS, KINDS, DURATIONS, GPT_LIVE_USD_PER_MIN, TONES, SCENARIOS, CUSTOM_SCENARIO,
-	dayOf, addDays, normalizeText, checkRecallAnswer, scheduleCard, buildDailyQueue, createCard, updateCard, cardKey,
+	dayOf, addDays, normalizeText, checkRecallAnswer, scheduleCard, isNewCard, buildDailyQueue, createCard, updateCard, cardKey,
 	parseStoredCard, filterCards, maskTerm, extractJson, parseRewriteResponse, parseSpeakingFeedback, parseChatCandidates,
 	parseEnrichResult, resolveScenario, createCoachController, ignore,
 };
@@ -906,7 +1011,8 @@ function mountEnglishCoach(doc, api, options = {}) {
 	const app = $('ec-app');
 	if (!app) throw new Error('English Coach markup (#ec-app) is missing');
 	const ctl = Core.createCoachController(api, options);
-	const ui = { tab: 'today', limit: 100, editing: null, confirmDelete: null, lastCard: '' };
+	// formSeq: bumped whenever the card form opens, switches card or closes, so a late AI Fill reply is dropped.
+	const ui = { tab: 'today', limit: 100, editing: null, confirmDelete: null, confirmResume: false, lastCard: '', formSeq: 0, formDirty: false, polished: '', dirty: false };
 
 	const h = (tag, props, ...kids) => {
 		const node = doc.createElement(tag);
@@ -956,19 +1062,37 @@ function mountEnglishCoach(doc, api, options = {}) {
 
 	function render(s) {
 		app.dataset.detached = String(!s.attached);
-		for (const tab of app.querySelectorAll('[role="tab"]')) tab.setAttribute('aria-selected', String(tab.dataset.tab === ui.tab));
+		for (const tab of app.querySelectorAll('[role="tab"]')) {
+			tab.setAttribute('aria-selected', String(tab.dataset.tab === ui.tab));
+			tab.tabIndex = tab.dataset.tab === ui.tab ? 0 : -1; // roving focus; arrows move between tabs
+		}
 		for (const name of TABS) show(`view-${name}`, ui.tab === name);
 		show('status', Boolean(s.status));
 		$('status').dataset.tone = s.status?.tone || 'info';
 		text('status-text', s.status?.text || '');
 		text('status-action', s.status?.action || '');
 		show('status-action', Boolean(s.status?.action));
-		show('resume', Boolean(s.resume && !s.speak && s.attached));
+		renderResume(s);
 		renderToday(s);
 		renderPractice(s);
 		renderNotebook(s);
 		for (const node of app.querySelectorAll('[data-speak]')) node.hidden = !s.speaker;
 		if (!s.attached) for (const node of app.querySelectorAll('button, input, select, textarea')) node.disabled = true;
+	}
+
+	/** A GPT Live Resume shows what is left of the original cap and needs a second, confirming click. */
+	function renderResume(s) {
+		const open = Boolean(s.resume && !s.speak && s.attached), cap = open ? ctl.resumeCap() : null;
+		if (!cap || cap.exhausted) ui.confirmResume = false;
+		show('resume', open);
+		show('resume-cost', Boolean(cap));
+		if (!open) return;
+		const usd = cap ? `$${cap.costUsd.toFixed(2)}` : '';
+		text('resume-go', !cap ? 'Resume last session' : cap.exhausted ? 'Resume as text roleplay'
+			: ui.confirmResume ? `Confirm GPT Live: up to ${cap.minutes} min / ${usd}` : `Resume GPT Live (up to ${cap.minutes}m / ${usd})`);
+		$('resume-go').classList.toggle('primary', ui.confirmResume);
+		text('resume-cost', !cap ? '' : cap.exhausted ? 'This GPT Live session used its time and spending cap, so it continues as text roleplay.'
+			: `${ui.confirmResume ? 'Press again to start. ' : ''}What is left of this session's cap: ${cap.minutes} min or ${usd}, whichever comes first.`);
 	}
 
 	function renderToday(s) {
@@ -1022,12 +1146,20 @@ function mountEnglishCoach(doc, api, options = {}) {
 		show('custom-wrap', custom);
 		if (custom && doc.activeElement !== $('custom-scenario')) $('custom-scenario').value = s.prefs.custom;
 		text('scenario-goal', custom ? '' : `Goal: ${Core.resolveScenario(scenarioId).goal}`);
-		setList($('durations'), String(duration), () => Core.DURATIONS.map((m) =>
-			h('label', null, h('input', { type: 'radio', name: 'duration', value: String(m), checked: m === duration }), `${m} min`)));
+		// Radios are built once and updated in place, so the focused radio survives every render.
+		setList($('durations'), 'built', () => Core.DURATIONS.map((m) =>
+			h('label', null, h('input', { type: 'radio', name: 'duration', value: String(m) }), `${m} min`)));
+		for (const input of $('durations').querySelectorAll('input')) input.checked = Number(input.value) === duration;
 		const modes = ctl.speakModes();
-		setList($('modes'), JSON.stringify([modes, mode]), () => modes.map((m) => h('label', { 'data-disabled': String(!m.available) },
-			h('input', { type: 'radio', name: 'mode', value: m.id, checked: m.id === mode, disabled: !m.available }),
-			h('span', { class: 'mode-text' }, h('strong', { text: m.label }), h('small', { text: m.detail })))));
+		setList($('modes'), 'built', () => modes.map((m) => h('label', null,
+			h('input', { type: 'radio', name: 'mode', value: m.id }),
+			h('span', { class: 'mode-text' }, h('strong', { text: m.label }), h('small')))));
+		for (const label of $('modes').children) {
+			const input = label.querySelector('input'), m = modes.find((x) => x.id === input.value);
+			Object.assign(input, { checked: m.id === mode, disabled: !m.available || !s.attached });
+			label.dataset.disabled = String(!m.available);
+			label.querySelector('small').textContent = m.detail;
+		}
 		const live = mode === 'gpt-live', cost = (duration * Core.GPT_LIVE_USD_PER_MIN).toFixed(2);
 		show('cost-notice', live);
 		text('cost-notice', live ? `GPT Live costs $${Core.GPT_LIVE_USD_PER_MIN.toFixed(2)}/min. This session stops at ${duration} min or $${cost}, whichever comes first.` : '');
@@ -1037,9 +1169,9 @@ function mountEnglishCoach(doc, api, options = {}) {
 		show('speak-setup', !talk);
 		show('speak-live', Boolean(talk));
 		if (talk) {
-			const left = Math.ceil(talk.duration - ((Date.now() - Date.parse(talk.startedAt)) / 60000 || 0));
+			const left = Math.ceil(ctl.minutesLeft(talk));
 			text('speak-meta', `${talk.scenario.title} · ${modes.find((m) => m.id === talk.mode).label} · ${left > 0 ? `${left} min left` : "Time's up. End when you're ready."}`);
-			setList($('turns'), `${talk.id}:${talk.turns.length}:${talk.busy}`, () => [
+			setList($('turns'), `${talk.id}:${talk.seq}:${talk.busy}`, () => [
 				talk.turns.map((t) => h('li', { 'data-role': t.role }, h('span', { class: 'who', text: t.role === 'user' ? 'You' : 'Partner' }),
 					t.text, t.role === 'assistant' && h('span', null, ' ', sayButtons(t.text)))),
 				talk.busy && h('li', { 'data-role': 'assistant', class: 'hint', text: '…' })]);
@@ -1063,6 +1195,8 @@ function mountEnglishCoach(doc, api, options = {}) {
 		show('write-result', Boolean(result));
 		if (!result) return;
 		text('rewrite', result.rewrite || 'See the changes below.');
+		show('rewrite-actions', Boolean(result.rewrite)); // nothing to insert or play without a rewrite
+		for (const b of $('rewrite-actions').querySelectorAll('button')) b.disabled = !result.rewrite || !s.attached;
 		app.querySelector('[data-action="say-rewrite"]').dataset.text = result.rewrite;
 		setList($('suggestions'), JSON.stringify(result), () => result.items.map((item, i) => h('li', null,
 			h('div', { class: 'head' }, h('strong', { text: item.to }), h('span', { class: 'tag', text: 'Suggestion' })),
@@ -1117,19 +1251,31 @@ function mountEnglishCoach(doc, api, options = {}) {
 			if (value != null && (overwrite || !$(id).value.trim() || key === 'kind' || key === 'register')) $(id).value = value;
 		}
 	}
-	function openForm(card) {
+	/** Tells the host this frame holds unsaved input (an edited card form or an unpolished draft). */
+	function syncDirty() {
+		const draft = $('draft').value;
+		const dirty = Boolean(ui.formDirty || (draft.trim() && draft !== ui.polished));
+		if (dirty === ui.dirty) return;
+		ui.dirty = dirty;
+		Core.ignore(api?.ui?.setDirty?.(dirty));
+	}
+	function resetForm(card, visible) {
+		ui.formSeq++;
 		ui.editing = card ? card.id : null;
+		ui.formDirty = false;
 		$('card-form').reset();
 		if (card) fillForm(card, true);
+		show('card-form', visible);
+		syncDirty();
+	}
+	function openForm(card) {
+		resetForm(card, true);
 		text('form-title', card ? 'Edit expression' : 'Add expression');
-		show('card-form', true);
 		$('f-term').focus();
 		rerender();
 	}
 	function closeForm() {
-		ui.editing = null;
-		$('card-form').reset();
-		show('card-form', false);
+		resetForm(null, false);
 		rerender();
 	}
 
@@ -1139,7 +1285,13 @@ function mountEnglishCoach(doc, api, options = {}) {
 	const actions = {
 		tab: (t) => setTab(t.dataset.tab),
 		status: () => ctl.runStatusAction(),
-		resume: () => { toPractice('speak'); return ctl.resumeSession(); },
+		resume: () => {
+			const cap = ctl.resumeCap();
+			if (cap && !cap.exhausted && !ui.confirmResume) return void ((ui.confirmResume = true), rerender());
+			ui.confirmResume = false;
+			toPractice('speak');
+			return ctl.resumeSession(cap && !cap.exhausted ? { minutes: cap.minutes, costUsd: cap.costUsd } : undefined);
+		},
 		'finish-resume': () => { toPractice('speak'); return ctl.finishResume(); },
 		'start-review': () => ctl.startReview(),
 		'end-review': () => ctl.endReview(),
@@ -1159,8 +1311,13 @@ function mountEnglishCoach(doc, api, options = {}) {
 		'new-card': () => ($('card-form').hidden || ui.editing ? openForm(null) : closeForm()),
 		'cancel-card': () => closeForm(),
 		'ai-fill': async () => {
-			const result = await ctl.aiFill(readForm());
-			if (result?.fields) fillForm(result.fields, false);
+			const seq = ui.formSeq, result = await ctl.aiFill(readForm());
+			if (seq !== ui.formSeq) return; // the form closed or switched cards while AI Fill ran
+			if (result?.fields) {
+				fillForm(result.fields, false);
+				ui.formDirty = true;
+				syncDirty();
+			}
 			if (result?.saved) closeForm();
 		},
 		pull: () => ctl.pullFromChat(),
@@ -1192,11 +1349,32 @@ function mountEnglishCoach(doc, api, options = {}) {
 			if (event.key === 'Enter' && !event.isComposing && event.target.tagName === 'INPUT') run(event);
 		});
 	};
-	const sendReply = async () => { if (await ctl.sendRoleplay($('reply').value)) $('reply').value = ''; };
+	// Clear the box as soon as the turn is accepted, so text typed while the reply loads is kept.
+	const sendReply = () => {
+		const sent = ctl.sendRoleplay($('reply').value);
+		if (sent) $('reply').value = '';
+		return sent;
+	};
 	onSubmit('answer-form', () => ctl.checkAnswer($('answer').value));
 	onSubmit('reply-form', sendReply);
-	onSubmit('write-form', () => ctl.polish($('draft').value, $('tone').value));
-	onSubmit('card-form', async () => { if (await ctl.saveCard(readForm(), ui.editing)) closeForm(); });
+	onSubmit('write-form', async () => {
+		const draft = $('draft').value;
+		if (await ctl.polish(draft, $('tone').value)) ui.polished = draft;
+		syncDirty();
+	});
+	onSubmit('card-form', async () => {
+		const seq = ui.formSeq;
+		if (await ctl.saveCard(readForm(), ui.editing) && seq === ui.formSeq) closeForm();
+	});
+	on('card-form', 'input', () => { ui.formDirty = true; syncDirty(); });
+	app.querySelector('[role="tablist"]').addEventListener('keydown', (event) => {
+		const at = TABS.indexOf(ui.tab), n = TABS.length;
+		const next = { ArrowRight: (at + 1) % n, ArrowLeft: (at + n - 1) % n, Home: 0, End: n - 1 }[event.key];
+		if (next == null) return;
+		event.preventDefault();
+		setTab(TABS[next]);
+		$(`tab-${TABS[next]}`).focus();
+	});
 	on('reply', 'keydown', (event) => {
 		if (event.key !== 'Enter' || event.shiftKey || event.isComposing) return;
 		event.preventDefault();
@@ -1207,7 +1385,7 @@ function mountEnglishCoach(doc, api, options = {}) {
 	on('durations', 'change', (event) => ctl.setPrefs({ duration: Number(event.target.value) }));
 	on('modes', 'change', (event) => ctl.setPrefs({ mode: event.target.value }));
 	on('tone', 'change', () => ctl.setPrefs({ tone: $('tone').value }));
-	on('draft', 'input', () => text('draft-count', `${$('draft').value.length} / 2000`));
+	on('draft', 'input', () => { text('draft-count', `${$('draft').value.length} / 2000`); syncDirty(); });
 	for (const id of ['search', 'filter-kind', 'filter-due']) on(id, 'input', () => { ui.limit = 100; rerender(); });
 
 	ctl.subscribe(render);

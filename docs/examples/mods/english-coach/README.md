@@ -22,7 +22,7 @@ Scheduling is a simplified SM-2 with three ratings. Every card starts with ease 
 - **Local voice** uses your microphone with the on-device voice.
 - **GPT Live** shows its cost ($0.05 per minute) before it starts. Every session is capped with `maxMinutes` and `maxCostUsd`. The Mod never switches to GPT Live on its own.
 
-Each turn is saved to this chat. When you leave the Mod, the host stops the microphone. When you come back, you can **Resume last session**. When you end a session, the Mod suggests up to three corrections, and you can save any of them to your Notebook.
+Each turn is saved to this chat. When you leave the Mod, the host stops the microphone. When you come back, you can **Resume last session**. Resuming GPT Live never renews the cap: the button shows what is left of the original length and cost (for example **Resume GPT Live (up to 2m / $0.10)**) and needs a second click to confirm. A GPT Live session that used its whole cap continues as text roleplay. When you end a session, the Mod suggests up to three corrections, and you can save any of them to your Notebook.
 
 **Write** polishes a draft of up to 2,000 characters in a Casual, Polite or Neutral tone. You get a natural rewrite and up to five `from → to` changes with reasons. You can save, play or **Insert into Chat** each change. Inserting only fills the message box. You still send it yourself.
 
@@ -44,8 +44,10 @@ Each card is stored under its own key (`card:<id>`, about 1 KiB). The Notebook l
 
 ## Without GPT Live or `model:run`
 
+Installing the Mod approves every permission in its manifest. To decline `model:run` or `voice:session` afterwards, turn that permission off in the Mod's permission toggles; the Mod keeps working without it as described below.
+
 - If GPT Live is unavailable, its option is disabled and shows why. Text roleplay and local voice still work.
-- If `model:run` is not approved, review, the Notebook and manual card editing all keep working, and AI actions say that AI is off for this Mod. If AI Fill is not allowed, your card is saved as you typed it. A run that fails for another reason offers **Try again**.
+- If `model:run` is turned off, review, the Notebook and manual card editing all keep working, and AI actions say that AI is off for this Mod. If AI Fill is not allowed, your card is saved as you typed it. A run that fails for another reason offers **Try again**.
 - Local voice needs the voice-input component (Extensions › Components); without it, its option is disabled.
 - Pronunciation uses `ui.speak`. When playback is unavailable, the 🔊 buttons are hidden.
 

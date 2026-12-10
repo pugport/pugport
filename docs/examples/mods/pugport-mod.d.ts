@@ -55,7 +55,10 @@ declare global {
   }
   interface ModVoiceStatus {
     provider: ModVoiceProvider;
+    /** GPT Live or a local voice session could start now. */
     available: boolean;
+    /** A local system voice session could start now, independent of GPT Live. */
+    localAvailable: boolean;
     gptLive: { available: boolean; reason?: 'setting' | 'no-card' | 'budget' | 'cooldown' | 'busy' };
   }
   interface ModModelEvent {
