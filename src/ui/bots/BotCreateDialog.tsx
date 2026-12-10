@@ -23,6 +23,8 @@ export type BotCreateDialogProps = {
   presets?: readonly BotPresetOption[];
   projects?: readonly BotCreateProjectOption[];
   slackConnected?: boolean;
+  /** A starter picked in the sidebar: shown selected and focused, so one more click creates it. */
+  initialTemplateId?: BotTemplateId;
   busy?: boolean;
   error?: string;
   onCreate: (input: BotCreateInput) => Promise<void> | void;
@@ -234,6 +236,7 @@ export function BotCreateDialog({
   presets,
   projects = [],
   slackConnected,
+  initialTemplateId,
   busy,
   error,
   onCreate,
@@ -261,13 +264,20 @@ export function BotCreateDialog({
     if (!open || !dialog) return;
     const previous = document.activeElement as HTMLElement | null;
     const defaultProj = firstProjectId ? { projectId: firstProjectId, path: '' } : emptyProject;
+    const starter = list.find((template) => template.id === initialTemplateId && template.availability === 'active');
     setView('templates');
-    setSelected(null);
+    setSelected(starter?.id ?? null);
     setProject(defaultProj);
     setSlackChannel('');
     setCustom(makeCustomDraft(roles, defaultProj));
     setLocalError('');
     if (!dialog.open) dialog.showModal();
+    if (starter)
+      requestAnimationFrame(() => {
+        const card = dialog.querySelector<HTMLButtonElement>(`.bot-template-card[data-template="${starter.id}"]`);
+        card?.focus();
+        card?.scrollIntoView({ block: 'nearest' });
+      });
     return () => {
       if (dialog.open) dialog.close();
       previous?.focus();
@@ -447,6 +457,7 @@ export function BotCreateDialog({
                         aria-pressed={active && needsPanel(template) ? isSelected : undefined}
                         aria-busy={isSelected && submitting && !needsPanel(template) ? true : undefined}
                         tabIndex={active ? undefined : -1}
+                        data-template={template.id}
                         disabled={active && locked}
                         onClick={() => pickTemplate(template)}
                       >

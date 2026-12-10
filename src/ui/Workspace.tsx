@@ -111,6 +111,7 @@ import { deviceMentionPrefix } from '../shared/devices';
 import { calledFields, participantKey, stillNamed, withParticipant, withoutCalledName } from '../shared/participants';
 import { AgentPresetDialog } from './AgentPresets';
 import { SwarmPlanPanel, SwarmWorkspace, conversationPlan, type SwarmChatLine } from './SwarmWorkspace';
+import { WorkspaceWelcome, WorkspaceWelcomeBadge } from './WorkspaceWelcome';
 import {
   PugPackDashboard,
   PugPackOpenButton,
@@ -2325,10 +2326,18 @@ export function ConversationWorkspace({
   searchTarget,
   packOpen,
   onPackOpen,
+  packTemplatesRequest,
+  onPackTemplatesHandled,
+  onCreateBot,
 }: {
   /** The pack dashboard replaces this pane's chat; the window keeps it in step with the sidebar pill. */
   packOpen?: boolean;
   onPackOpen?: (open: boolean) => void;
+  /** The sidebar's 狗群模式 entry asked for the Pug Pack templates; the pane reports it handled the request. */
+  packTemplatesRequest?: boolean;
+  onPackTemplatesHandled?: () => void;
+  /** Opens the window's Bot create dialog from the new-chat starters. */
+  onCreateBot?: () => void;
   searchTarget?: { messageId: string; requestId: number };
   /** Extra toolbar buttons when shown in a split pane (close pane). */
   paneActions?: ReactNode;
@@ -3300,6 +3309,16 @@ export function ConversationWorkspace({
   const packShown = packAllowed && (packOpen ?? ownPackOpen);
   const packTemplatesAllowed =
     !conversation?.incognito && !conversation?.sideChat && !conversation?.lane && !!project && !project.removedAt;
+  useEffect(() => {
+    if (!packTemplatesRequest) return;
+    onPackTemplatesHandled?.();
+    if (!packTemplatesAllowed) {
+      notify({ tone: 'info', message: '这个对话不能使用狗群模式，请先新建一个普通对话。' });
+      return;
+    }
+    setPackOpen(false);
+    setPackTemplatesOpen(true);
+  }, [packTemplatesRequest]);
   const pickPackTemplate = async (template: PugPackTemplate) => {
     if (packTemplatePending) return;
     const capturedScope = scope;
@@ -5015,7 +5034,30 @@ export function ConversationWorkspace({
                     <div className="mod-chat-empty">有问题，在这里问。</div>
                   ) : (
                     <div className="conversation-empty">
+                      <WorkspaceWelcomeBadge />
                       <h1>{inProject ? `在 ${project.name} 中开始` : '今天想完成什么？'}</h1>
+                      <WorkspaceWelcome
+                        onPrefill={(text) => {
+                          changeDraft(scope, (previous) =>
+                            previous.content.trim() ? previous : { ...previous, content: text },
+                          );
+                          setTimeout(() => {
+                            const input = inputRef.current;
+                            if (!input) return;
+                            input.focus();
+                            input.setSelectionRange(input.value.length, input.value.length);
+                          });
+                        }}
+                        onOpenPack={
+                          packTemplatesAllowed
+                            ? () => {
+                                setPackOpen(false);
+                                setPackTemplatesOpen(true);
+                              }
+                            : undefined
+                        }
+                        onCreateBot={conversation?.incognito ? undefined : onCreateBot}
+                      />
                       <StartChecklist
                         visible={modLayout.main !== 'mod'}
                         state={state}
