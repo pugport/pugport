@@ -1,11 +1,12 @@
 import { execFile } from './platform/test-process.ts';
 import { traceToolStep, type ToolStepOptions } from '../shared/tool-steps.ts';
 import { existsSync } from 'node:fs';
-import { readFile, stat } from 'node:fs/promises';
+import { readFile, realpath, stat } from 'node:fs/promises';
 import { createRequire } from 'node:module';
-import { isProtectedPath } from './platform/path-scope.mjs';
+import { homedir, tmpdir } from 'node:os';
+import { canonicalDestination, containsCanonicalPath, protectedPaths } from './platform/path-scope.mjs';
 import { secretsDirectory } from './api-providers.ts';
-import { extname, isAbsolute, join, resolve } from 'node:path';
+import { extname, isAbsolute, join, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
 import { runtimeDirectories } from '../../scripts/runtime-paths.mjs';
 
@@ -184,6 +185,37 @@ export function markitdown(root: string): string | undefined {
 let conversions = 0;
 export const markitdownInUse = () => conversions > 0;
 
+/**
+ * Check whether a `read_document` target touches a protected credential/config path.
+ * Performs lexical containment against canonicalized server-side protected roots first, then resolves
+ * symlinks strictly within validated containment roots (`StartsWithDir` guard before `realpath`).
+ */
+export async function isProtectedDocumentPath(
+  targetPath: string,
+  projectPath: string,
+  extraProtected: string[] = [secretsDirectory()],
+): Promise<boolean> {
+  const full = resolve(projectPath, targetPath);
+  const rawProtected = protectedPaths('read', extraProtected);
+  const canonicalProtected = await Promise.all(
+    rawProtected.map((root) => canonicalDestination(root).catch(() => resolve(root))),
+  );
+  const allProtected = [...new Set([...rawProtected.map((root) => resolve(root)), ...canonicalProtected])];
+  if (allProtected.some((root) => containsCanonicalPath(root, full, true))) return true;
+  const scopedRoots = [projectPath, homedir(), tmpdir(), ...extraProtected];
+  for (const given of scopedRoots) {
+    if (!given) continue;
+    const base = resolve(given);
+    const canonicalBase = await realpath(base).catch(() => base);
+    for (const form of new Set([base, canonicalBase])) {
+      if (!full.startsWith(form + sep) && full !== form) continue;
+      const real = await realpath(full).catch(() => undefined);
+      if (real && allProtected.some((root) => containsCanonicalPath(root, real, true))) return true;
+    }
+  }
+  return false;
+}
+
 /** Office documents and PDFs become Markdown through MarkItDown; text files are read as they are. */
 export async function readDocument(
   args: Record<string, unknown>,
@@ -199,8 +231,9 @@ export async function readDocument(
     async () => {
       const value = typeof args.path === 'string' ? args.path.trim() : '';
       if (!value) throw new Error('请用 path 给出文件路径。');
-      const path = isAbsolute(value) ? value : resolve(projectPath, value);
-      if (await isProtectedPath(path, 'read', extraProtected)) throw new Error('受保护的凭据或配置路径不能读取。');
+      const path = resolve(projectPath, value);
+      if (await isProtectedDocumentPath(path, projectPath, extraProtected))
+        throw new Error('受保护的凭据或配置路径不能读取。');
       const info = await stat(path).catch(() => undefined);
       if (!info?.isFile()) throw new Error(`文件不存在：${path}`);
       if (info.size > 200 * 1024 * 1024) throw new Error('文件超过 200 MB，未读取。');

@@ -62,10 +62,9 @@ import { listAgentPresets, type AgentPreset } from '../shared/agent-presets.ts';
 import { isThirdPartyExchange } from '../shared/external-agents.ts';
 import { moveToRecycleBin, recyclablePaths } from './recycle-bin.ts';
 import { currentHost, type Host } from './platform/host.ts';
-import { isProtectedPath } from './platform/path-scope.mjs';
 import { secretsDirectory } from './api-providers.ts';
 import { trashName } from './platform/trash.ts';
-import { findFiles, readDocument, searchText } from './local-tools.ts';
+import { findFiles, isProtectedDocumentPath, readDocument, searchText } from './local-tools.ts';
 import { insideRoots, outsideFolders } from './local-files.ts';
 import { webSearchTools } from './web-search-bridge.ts';
 import { localWebSearchToolNames, localWebSearchTools } from './local-web-search-bridge.ts';
@@ -2871,8 +2870,7 @@ export class AgentBridge {
         ...(this.controller.dataDir ? [join(this.controller.dataDir, 'accounts')] : []),
       ];
       if (value) {
-        const resolved = isAbsolute(value) ? value : resolve(caller.run.projectPath, value);
-        if (await isProtectedPath(resolved, 'read', extraProtected))
+        if (await isProtectedDocumentPath(value, caller.run.projectPath, extraProtected))
           throw new Error('受保护的凭据或配置路径不能读取。');
       }
       const local =

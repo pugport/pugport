@@ -2592,6 +2592,9 @@ test('verifier-3 round 2 (#5-#8): Cursor move/delete/implicit-cwd/glob/webDriven
       await writeFile(secretFile, 'synthetic-secret');
       process.env.COMBORUNNER_SECRETS_DIR = secretDir;
       await assert.rejects(readDocument({ path: secretFile }, tmp, tmp), /受保护的凭据或配置路径不能读取/);
+      const linkedSecret = join(tmp, 'linked-token.txt');
+      await symlink(secretFile, linkedSecret);
+      await assert.rejects(readDocument({ path: linkedSecret }, tmp, tmp), /受保护的凭据或配置路径不能读取/);
 
       const projDir = join(tmp, 'proj');
       await mkdir(projDir, { recursive: true });
