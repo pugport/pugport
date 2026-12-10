@@ -1,12 +1,13 @@
 import { execFile } from './platform/test-process.ts';
 import { traceToolStep, type ToolStepOptions } from '../shared/tool-steps.ts';
 import { existsSync } from 'node:fs';
-import { readFile, realpath, stat } from 'node:fs/promises';
+import { readFile, stat } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { homedir, tmpdir } from 'node:os';
+import { insideRoots } from './local-files.ts';
 import { canonicalDestination, containsCanonicalPath, protectedPaths } from './platform/path-scope.mjs';
 import { secretsDirectory } from './api-providers.ts';
-import { extname, isAbsolute, join, resolve, sep } from 'node:path';
+import { extname, isAbsolute, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { runtimeDirectories } from '../../scripts/runtime-paths.mjs';
 
@@ -187,8 +188,8 @@ export const markitdownInUse = () => conversions > 0;
 
 /**
  * Check whether a `read_document` target touches a protected credential/config path.
- * Performs lexical containment against canonicalized server-side protected roots first, then resolves
- * symlinks strictly within validated containment roots (`StartsWithDir` guard before `realpath`).
+ * Performs lexical containment against canonicalized server-side protected roots first, then delegates
+ * symlink containment to `insideRoots` (blocking symlink escapes out of project/home/tmp and protected targets).
  */
 export async function isProtectedDocumentPath(
   targetPath: string,
@@ -202,16 +203,27 @@ export async function isProtectedDocumentPath(
   );
   const allProtected = [...new Set([...rawProtected.map((root) => resolve(root)), ...canonicalProtected])];
   if (allProtected.some((root) => containsCanonicalPath(root, full, true))) return true;
-  const scopedRoots = [projectPath, homedir(), tmpdir(), ...extraProtected];
-  for (const given of scopedRoots) {
-    if (!given) continue;
-    const base = resolve(given);
-    const canonicalBase = await realpath(base).catch(() => base);
-    for (const form of new Set([base, canonicalBase])) {
-      if (!full.startsWith(form + sep) && full !== form) continue;
-      const real = await realpath(full).catch(() => undefined);
-      if (real && allProtected.some((root) => containsCanonicalPath(root, real, true))) return true;
+  const matchesAnyLexical = async (roots: string[]): Promise<boolean> => {
+    for (const given of roots) {
+      const base = resolve(given);
+      const canonical = await canonicalDestination(base).catch(() => base);
+      if (containsCanonicalPath(base, full, true) || containsCanonicalPath(canonical, full, true)) return true;
     }
+    return false;
+  };
+  if (projectPath && (await matchesAnyLexical([projectPath]))) {
+    const inProject = await insideRoots(full, [projectPath], { orRoot: true });
+    if (inProject === undefined) return true;
+    if (inProject !== 'missing' && allProtected.some((root) => containsCanonicalPath(root, inProject, true)))
+      return true;
+    return false;
+  }
+  const safeRoots = [homedir(), tmpdir(), ...extraProtected].filter(Boolean);
+  if (await matchesAnyLexical(safeRoots)) {
+    const inSafeRoot = await insideRoots(full, safeRoots, { orRoot: true });
+    if (inSafeRoot === undefined) return true;
+    if (inSafeRoot !== 'missing' && allProtected.some((root) => containsCanonicalPath(root, inSafeRoot, true)))
+      return true;
   }
   return false;
 }
