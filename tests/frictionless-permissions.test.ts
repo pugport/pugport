@@ -16,15 +16,22 @@ import { summarizeRun } from '../src/server/store.ts';
 import { route } from '../src/server/routing.ts';
 import { apiEnvironment } from '../src/server/api-providers.ts';
 import { apiPreset } from '../src/shared/api-providers.ts';
-import { trustedCommandTurn } from '../src/shared/permission-reason.ts';
-import { createClaudeAdapter, claudeExecutionArgs, claudeSecretRule } from '../src/server/adapters/claude.ts';
+import { mergeNativeDenied, summarizeNativeDenied, trustedCommandTurn } from '../src/shared/permission-reason.ts';
+import {
+  createClaudeAdapter,
+  claudeExecutionArgs,
+  claudeExpectedPermissionMode,
+  claudeSecretRule,
+} from '../src/server/adapters/claude.ts';
 import { createCursorAdapter, cursorAccountFingerprint } from '../src/server/adapters/cursor.ts';
 import { grokExecutionArgs } from '../src/server/adapters/grok.ts';
 import { grokAcpSessionMeta, grokUnifiedAcpAllowed } from '../src/server/adapters/grok-acp.ts';
 import { createPiAdapter } from '../src/server/adapters/pi.ts';
+import { readDocument } from '../src/server/local-tools.ts';
 import { attachmentDirectory } from '../src/server/attachments.ts';
 import {
   canonicalDestination,
+  containsCanonicalPath,
   expandToolPath,
   isPathWithinAllowedRoots,
   isProtectedPath,
@@ -269,7 +276,7 @@ test('Pi workspace-write auto allows non-local reads and local attachment reads,
     COMBORUNNER_TOOL_APPROVAL_MODE: process.env.COMBORUNNER_TOOL_APPROVAL_MODE,
     COMBORUNNER_PI_PERMISSION_MODE: process.env.COMBORUNNER_PI_PERMISSION_MODE,
     COMBORUNNER_PI_READ_ROOTS: process.env.COMBORUNNER_PI_READ_ROOTS,
-    COMBORUNNER_PI_ATTACHMENT_ROOTS: process.env.COMBORUNNER_PI_ATTACHMENT_ROOTS,
+    COMBORUNNER_PI_ATTACHMENT_FILES: process.env.COMBORUNNER_PI_ATTACHMENT_FILES,
     COMBORUNNER_PI_PROTECTED_ROOTS: process.env.COMBORUNNER_PI_PROTECTED_ROOTS,
     COMBORUNNER_PI_TRUSTED_COMMANDS: process.env.COMBORUNNER_PI_TRUSTED_COMMANDS,
   };
@@ -308,11 +315,12 @@ test('Pi workspace-write auto allows non-local reads and local attachment reads,
     await writeFile(join(secrets, 'api.key'), 'secret');
 
     // 1. Non-local card in workspace-write + auto: reads outside cwd & attachments succeed; secret path blocked; outside write blocked.
+    const draggedFile = join(attachments, 'dragged.pdf');
     const cloudAuto = loadHandler({
       COMBORUNNER_TOOL_APPROVAL_MODE: 'auto',
       COMBORUNNER_PI_PERMISSION_MODE: 'workspace-write',
       COMBORUNNER_PI_READ_ROOTS: undefined,
-      COMBORUNNER_PI_ATTACHMENT_ROOTS: JSON.stringify([attachments]),
+      COMBORUNNER_PI_ATTACHMENT_FILES: JSON.stringify([draggedFile]),
       COMBORUNNER_PI_PROTECTED_ROOTS: JSON.stringify([secrets]),
       COMBORUNNER_PI_TRUSTED_COMMANDS: '',
     });
@@ -337,7 +345,7 @@ test('Pi workspace-write auto allows non-local reads and local attachment reads,
       COMBORUNNER_TOOL_APPROVAL_MODE: 'auto',
       COMBORUNNER_PI_PERMISSION_MODE: 'workspace-write',
       COMBORUNNER_PI_READ_ROOTS: JSON.stringify([attachments]),
-      COMBORUNNER_PI_ATTACHMENT_ROOTS: JSON.stringify([attachments]),
+      COMBORUNNER_PI_ATTACHMENT_FILES: JSON.stringify([draggedFile]),
       COMBORUNNER_PI_PROTECTED_ROOTS: JSON.stringify([secrets]),
       COMBORUNNER_PI_TRUSTED_COMMANDS: '',
     });
@@ -355,7 +363,7 @@ test('Pi workspace-write auto allows non-local reads and local attachment reads,
       COMBORUNNER_TOOL_APPROVAL_MODE: 'auto',
       COMBORUNNER_PI_PERMISSION_MODE: 'workspace-write',
       COMBORUNNER_PI_READ_ROOTS: undefined,
-      COMBORUNNER_PI_ATTACHMENT_ROOTS: JSON.stringify([attachments]),
+      COMBORUNNER_PI_ATTACHMENT_FILES: JSON.stringify([draggedFile]),
       COMBORUNNER_PI_PROTECTED_ROOTS: JSON.stringify([secrets]),
       COMBORUNNER_PI_TRUSTED_COMMANDS: '1',
     });
@@ -379,7 +387,7 @@ test('Pi workspace-write auto allows non-local reads and local attachment reads,
       COMBORUNNER_TOOL_APPROVAL_MODE: 'ask',
       COMBORUNNER_PI_PERMISSION_MODE: 'workspace-write',
       COMBORUNNER_PI_READ_ROOTS: undefined,
-      COMBORUNNER_PI_ATTACHMENT_ROOTS: JSON.stringify([attachments]),
+      COMBORUNNER_PI_ATTACHMENT_FILES: JSON.stringify([draggedFile]),
       COMBORUNNER_PI_PROTECTED_ROOTS: JSON.stringify([secrets]),
       COMBORUNNER_PI_TRUSTED_COMMANDS: '',
     });
@@ -1194,7 +1202,7 @@ test('hardening: safe search patterns, expanded secret paths, web-driven Pi read
     process.env.COMBORUNNER_PI_PERMISSION_MODE = 'workspace-write';
     process.env.COMBORUNNER_PI_WEB_DRIVEN = '1';
     process.env.COMBORUNNER_PI_TRUSTED_COMMANDS = '0';
-    process.env.COMBORUNNER_PI_ATTACHMENT_ROOTS = JSON.stringify([attachments]);
+    process.env.COMBORUNNER_PI_ATTACHMENT_FILES = JSON.stringify([join(attachments, 'doc.txt')]);
     delete process.env.COMBORUNNER_PI_READ_ROOTS;
     let handler: ((event: Record<string, unknown>, ctx: Record<string, unknown>) => Promise<unknown>) | undefined;
     piExtension({
@@ -1390,34 +1398,50 @@ test('verifier-3 hardening: macOS case-folding, dangling symlinks, brace globs, 
     'Read(//Users/synthetic/.claude/.credentials.json)',
   );
   assert.equal(claudeSecretRule('/Users/synthetic/.ssh', 'Read', 'dir'), 'Read(//Users/synthetic/.ssh/**)');
-  const managedHome = join(tmpdir(), 'pugport-managed-claude-test');
-  const managedArgs = claudeExecutionArgs({
-    dataDir: tmpdir(),
-    target: {
-      id: 'claude-m',
-      provider: 'claude',
-      label: 'Claude M',
-      command: 'claude',
-      environment: 'native',
-      enabled: true,
-      accountId: '00000000-0000-4000-8000-000000000001',
-      agentDir: managedHome,
-    },
-    input: { prompt: 'Go', projectPath: process.cwd(), kind: 'general', permissionMode: 'workspace-write' },
-    route: { runtimeId: 'claude-m', model: 'claude-sonnet-4-6', kind: 'general', reasons: [], warnings: [] },
-    approvalMode: 'auto',
-    trustedProject: true,
-    signal: new AbortController().signal,
-    emit() {},
-    approve: async () => false,
-  });
-  const settingsJson = JSON.parse(managedArgs[managedArgs.indexOf('--settings') + 1]!) as {
-    permissions: { deny: string[] };
-  };
-  assert.ok(
-    settingsJson.permissions.deny.some((rule) => rule.startsWith('Read(') && rule.endsWith('.credentials.json)')),
-    'managed account exact .credentials.json Read deny rule must be included',
-  );
+  assert.equal(claudeSecretRule('/Users/synthetic/foo\\bar', 'Read', 'dir'), undefined);
+  const managedDataDir = realpathSync(await mkdtemp(join(tmpdir(), 'pugport-managed-claude-')));
+  try {
+    const managedUuid = '00000000-0000-4000-8000-000000000001';
+    const managedHome = join(managedDataDir, 'accounts', managedUuid);
+    await mkdir(managedHome, { recursive: true });
+    const managedArgs = claudeExecutionArgs({
+      dataDir: managedDataDir,
+      target: {
+        id: `claude-account-${managedUuid}`,
+        provider: 'claude',
+        label: 'Claude M',
+        command: 'claude',
+        environment: 'native',
+        enabled: true,
+        accountId: managedUuid,
+        accountHome: managedHome,
+      },
+      input: { prompt: 'Go', projectPath: process.cwd(), kind: 'general', permissionMode: 'workspace-write' },
+      route: {
+        runtimeId: `claude-account-${managedUuid}`,
+        model: 'claude-sonnet-4-6',
+        kind: 'general',
+        reasons: [],
+        warnings: [],
+      },
+      approvalMode: 'auto',
+      trustedProject: true,
+      signal: new AbortController().signal,
+      emit() {},
+      approve: async () => false,
+    });
+    const settingsJson = JSON.parse(managedArgs[managedArgs.indexOf('--settings') + 1]!) as {
+      permissions: { deny: string[] };
+    };
+    const expectedCredRule = claudeSecretRule(join(managedHome, '.credentials.json'), 'Read', 'file');
+    const expectedSkillsRule = claudeSecretRule(join(managedHome, 'skills'), 'Edit', 'dir');
+    const expectedAccountsRule = claudeSecretRule(join(managedDataDir, 'accounts'), 'Read', 'dir');
+    assert.ok(expectedCredRule && settingsJson.permissions.deny.includes(expectedCredRule));
+    assert.ok(expectedSkillsRule && settingsJson.permissions.deny.includes(expectedSkillsRule));
+    assert.ok(expectedAccountsRule && settingsJson.permissions.deny.includes(expectedAccountsRule));
+  } finally {
+    await rm(managedDataDir, removeTreeOptions);
+  }
 
   // #3: explicitNoTools excludes trustedCommandTurn and routes headless & ACP Grok to toolless/dontAsk/yoloMode:false.
   assert.equal(trustedCommandTurn({ permissionMode: 'workspace-write', explicitNoTools: true }, true), false);
@@ -1541,7 +1565,6 @@ test('verifier-3 hardening: Pi read-only webDriven/ancestor/ask-write, per-reque
     process.env.COMBORUNNER_PI_WEB_DRIVEN = '1';
     process.env.COMBORUNNER_PI_TRUSTED_COMMANDS = '0';
     delete process.env.COMBORUNNER_PI_READ_ROOTS;
-    delete process.env.COMBORUNNER_PI_ATTACHMENT_ROOTS;
     delete process.env.COMBORUNNER_PI_ATTACHMENT_FILES;
     let roHandler!: (
       event: Record<string, unknown>,
@@ -1917,4 +1940,838 @@ test('verifier-3 hardening: Pi read-only webDriven/ancestor/ask-write, per-reque
       ),
     /不支持自动执行模式/,
   );
+});
+
+test('verifier-3 round 2 (#1-#4): Claude retry/device-init, protected env union + read-only fail-closed, web provenance/session taint/fork, APFS grant casing + dangling symlinks + Pi read variants', async () => {
+  // #1a: Pre-dispatch startup failure retries in auto without calling endTools during attempt 1;
+  // post-dispatch failure (after prompt written) must NOT retry (no double-dispatch).
+  {
+    const modes: string[] = [];
+    let endToolsCalls = 0;
+    const preResult = await createClaudeAdapter({
+      spawn: async (_t, args) => {
+        modes.push(args[args.indexOf('--permission-mode') + 1]!);
+        if (modes.length === 1) {
+          const c = claudeFakeChild(() => {});
+          setTimeout(() => c.emit('close', 1, null), 5);
+          return c;
+        }
+        assert.equal(endToolsCalls, 0, 'bridge token must stay alive across pre-dispatch auto fallback retry');
+        return claudeFakeChild((packet, send) => {
+          if (packet.type === 'control_request')
+            send({
+              type: 'control_response',
+              response: { subtype: 'success', request_id: packet.request_id, response: {} },
+            });
+          if (packet.type === 'user') {
+            send({ type: 'system', subtype: 'init', session_id: 'pre-1', permissionMode: 'auto' });
+            send({ type: 'result', subtype: 'success', session_id: 'pre-1', result: 'OK after retry' });
+          }
+        });
+      },
+      terminate: async () => {},
+    }).execute({
+      dataDir: tmpdir(),
+      target: {
+        id: 'claude',
+        provider: 'claude',
+        label: 'Claude',
+        command: 'claude',
+        environment: 'native',
+        enabled: true,
+      },
+      input: { prompt: 'Go', projectPath: process.cwd(), kind: 'general', permissionMode: 'workspace-write' },
+      route: { runtimeId: 'claude', model: 'claude-sonnet-4-6', kind: 'general', reasons: [], warnings: [] },
+      approvalMode: 'auto',
+      trustedProject: true,
+      signal: new AbortController().signal,
+      emit() {},
+      approve: async () => false,
+      endTools: () => {
+        endToolsCalls++;
+      },
+    });
+    assert.deepEqual(modes, ['bypassPermissions', 'auto']);
+    assert.equal(preResult.output, 'OK after retry');
+    assert.equal(endToolsCalls, 1, 'endTools must run once in outer finally');
+
+    const postModes: string[] = [];
+    await assert.rejects(
+      createClaudeAdapter({
+        spawn: async (_t, args) => {
+          postModes.push(args[args.indexOf('--permission-mode') + 1]!);
+          const childRef = claudeFakeChild((packet, send) => {
+            if (packet.type === 'control_request')
+              send({
+                type: 'control_response',
+                response: { subtype: 'success', request_id: packet.request_id, response: {} },
+              });
+            if (packet.type === 'user') {
+              // Fail AFTER user prompt was already dispatched -> must NOT retry and double-dispatch!
+              setTimeout(() => childRef.emit('close', 1, null), 5);
+            }
+          });
+          return childRef;
+        },
+        terminate: async () => {},
+      }).execute({
+        dataDir: tmpdir(),
+        target: {
+          id: 'claude',
+          provider: 'claude',
+          label: 'Claude',
+          command: 'claude',
+          environment: 'native',
+          enabled: true,
+        },
+        input: {
+          prompt: 'Side effect once',
+          projectPath: process.cwd(),
+          kind: 'general',
+          permissionMode: 'workspace-write',
+        },
+        route: { runtimeId: 'claude', model: 'claude-sonnet-4-6', kind: 'general', reasons: [], warnings: [] },
+        approvalMode: 'auto',
+        trustedProject: true,
+        signal: new AbortController().signal,
+        emit() {},
+        approve: async () => false,
+      }),
+    );
+    assert.deepEqual(postModes, ['bypassPermissions']);
+  }
+
+  // #1b: Paired-device write completing with result WITHOUT system/init fails closed.
+  await assert.rejects(
+    createClaudeAdapter({
+      spawn: async () =>
+        claudeFakeChild((packet, send) => {
+          if (packet.type === 'control_request')
+            send({
+              type: 'control_response',
+              response: { subtype: 'success', request_id: packet.request_id, response: {} },
+            });
+          if (packet.type === 'user') {
+            send({ type: 'result', subtype: 'success', session_id: 'dev-no-init', result: 'Skipped init' });
+          }
+        }),
+      terminate: async () => {},
+    }).execute({
+      dataDir: tmpdir(),
+      target: {
+        id: 'claude',
+        provider: 'claude',
+        label: 'Claude',
+        command: 'claude',
+        environment: 'native',
+        enabled: true,
+      },
+      input: {
+        prompt: 'Write file',
+        projectPath: process.cwd(),
+        kind: 'general',
+        permissionMode: 'workspace-write',
+        permissionOrigin: { mode: 'workspace-write', source: 'device' },
+      },
+      route: { runtimeId: 'claude', model: 'claude-sonnet-4-6', kind: 'general', reasons: [], warnings: [] },
+      approvalMode: 'auto',
+      trustedProject: true,
+      signal: new AbortController().signal,
+      emit() {},
+      approve: async () => false,
+    }),
+    /runtime-permission-or-sandbox-error/,
+  );
+
+  // #2: Union of host CLAUDE_CONFIG_DIR + COMBORUNNER_SECRETS_DIR + managed accountHome + <dataDir>/accounts,
+  // and read-only dontAsk fails closed when mandatory secret path cannot encode.
+  {
+    const savedSecrets = process.env.COMBORUNNER_SECRETS_DIR;
+    const savedClaudeDir = process.env.CLAUDE_CONFIG_DIR;
+    const tmp = realpathSync(await mkdtemp(join(tmpdir(), 'pugport-r2-claude-env-')));
+    try {
+      const hostClaudeDir = join(tmp, 'host-claude');
+      const customSecrets = join(tmp, 'custom-secrets');
+      const uuid = '00000000-0000-4000-8000-000000000002';
+      const accountHome = join(tmp, 'accounts', uuid);
+      await Promise.all([
+        mkdir(hostClaudeDir, { recursive: true }),
+        mkdir(customSecrets, { recursive: true }),
+        mkdir(accountHome, { recursive: true }),
+      ]);
+      process.env.CLAUDE_CONFIG_DIR = hostClaudeDir;
+      process.env.COMBORUNNER_SECRETS_DIR = customSecrets;
+      const args = claudeExecutionArgs({
+        dataDir: tmp,
+        target: {
+          id: `claude-account-${uuid}`,
+          provider: 'claude',
+          label: 'Claude Managed',
+          command: 'claude',
+          environment: 'native',
+          enabled: true,
+          accountId: uuid,
+          accountHome,
+        },
+        input: { prompt: 'Go', projectPath: tmp, kind: 'general', permissionMode: 'workspace-write' },
+        route: {
+          runtimeId: `claude-account-${uuid}`,
+          model: 'claude-sonnet-4-6',
+          kind: 'general',
+          reasons: [],
+          warnings: [],
+        },
+        approvalMode: 'auto',
+        trustedProject: true,
+        signal: new AbortController().signal,
+        emit() {},
+        approve: async () => false,
+      });
+      const deny = (JSON.parse(args[args.indexOf('--settings') + 1]!) as { permissions: { deny: string[] } })
+        .permissions.deny;
+      assert.ok(deny.includes(claudeSecretRule(customSecrets, 'Read', 'dir')!));
+      assert.ok(deny.includes(claudeSecretRule(join(hostClaudeDir, '.credentials.json'), 'Read', 'file')!));
+      assert.ok(deny.includes(claudeSecretRule(join(accountHome, '.credentials.json'), 'Read', 'file')!));
+      assert.ok(deny.includes(claudeSecretRule(join(tmp, 'accounts'), 'Read', 'dir')!));
+
+      // Read-only dontAsk must fail closed if COMBORUNNER_SECRETS_DIR contains glob metacharacters.
+      process.env.COMBORUNNER_SECRETS_DIR = join(tmp, 'secrets[glob]');
+      assert.throws(
+        () =>
+          claudeExpectedPermissionMode({
+            dataDir: tmp,
+            target: {
+              id: 'claude',
+              provider: 'claude',
+              label: 'Claude',
+              command: 'claude',
+              environment: 'native',
+              enabled: true,
+            },
+            input: { prompt: 'Read', projectPath: tmp, kind: 'general', permissionMode: 'read-only' },
+            approvalMode: 'auto',
+            trustedProject: false,
+          }),
+        /runtime-permission-or-sandbox-error/,
+      );
+    } finally {
+      if (savedSecrets === undefined) delete process.env.COMBORUNNER_SECRETS_DIR;
+      else process.env.COMBORUNNER_SECRETS_DIR = savedSecrets;
+      if (savedClaudeDir === undefined) delete process.env.CLAUDE_CONFIG_DIR;
+      else process.env.CLAUDE_CONFIG_DIR = savedClaudeDir;
+      await rm(tmp, removeTreeOptions);
+    }
+  }
+
+  // #3: Read-only search answers carry webContext -> Pi gets COMBORUNNER_PI_WEB_DRIVEN=1;
+  // shared nativeSessionId tainted by webInformationUsed blocks clean reuse;
+  // forkConversation remaps webSearch.replyId, clears requestId/answer, and snapshots running -> failed.
+  {
+    const dir = await mkdtemp(join(tmpdir(), 'pugport-r2-web-'));
+    const controller = new Controller(dir, join(dir, 'data'));
+    const workspace = new Workspace(controller, { autoTick: false });
+    try {
+      const project = await workspace.createProject(dir, 'WebProv');
+      const conv = workspace.createConversation(project.id);
+      const sent = await workspace.send(conv.id, {
+        content: 'Summarize search',
+        mode: 'chat',
+        permissionMode: 'read-only',
+        executionPolicy: 'cli-first',
+        searchAlreadyPerformed: true,
+      });
+      const runInput = (
+        workspace as unknown as { input(w: Workflow, p: Project, prompt: string): ExecuteContext['input'] }
+      ).input(sent.workflow, project, 'Summarize search');
+      assert.equal(runInput.webDriven, undefined);
+      assert.equal(runInput.webContext, true);
+
+      let piEnv: NodeJS.ProcessEnv | undefined;
+      await assert.rejects(
+        createPiAdapter({
+          permissionExtension: async () => 'synthetic-extension.mjs',
+          spawn: async (_t, _args, opts) => {
+            piEnv = opts?.env;
+            throw new Error('stop-after-spawn');
+          },
+          terminate: async () => {},
+          environment: () => ({}),
+        }).execute({
+          dataDir: join(dir, 'data'),
+          target: { id: 'pi', provider: 'pi', label: 'Pi', command: 'pi', environment: 'native', enabled: true },
+          input: { ...runInput, projectPath: dir },
+          route: { runtimeId: 'pi', model: 'openai/gpt-5', kind: 'general', reasons: [], warnings: [] },
+          approvalMode: 'auto',
+          trustedProject: false,
+          signal: new AbortController().signal,
+          emit() {},
+          approve: async () => false,
+        }),
+        /stop-after-spawn/,
+      );
+      assert.equal(piEnv?.COMBORUNNER_PI_WEB_DRIVEN, '1');
+
+      // Shared nativeSessionId taint via earlier run's webInformationUsed blocks clean reuse.
+      const baseRun: RunRecord = {
+        id: 'run-taint-1',
+        kind: 'general',
+        status: 'completed',
+        prompt: 'search',
+        projectPath: dir,
+        startedAt: new Date().toISOString(),
+        endedAt: new Date().toISOString(),
+        route: { runtimeId: 'codex', model: 'gpt-5', kind: 'general', reasons: [], warnings: [] },
+        permissionMode: 'workspace-write',
+        toolApprovalMode: 'auto',
+        nativeSessionId: 'sess-shared-taint',
+        webInformationUsed: true,
+        events: [],
+        output: 'found',
+      };
+      const laterRun: RunRecord = {
+        ...baseRun,
+        id: 'run-taint-2',
+        webInformationUsed: undefined,
+      };
+      controller.store.saveRun(baseRun);
+      controller.store.saveRun(laterRun);
+      const sameNativePermissions = (
+        controller as unknown as { sameNativePermissions(run: RunRecord, input: ExecuteContext['input']): boolean }
+      ).sameNativePermissions.bind(controller);
+      assert.equal(
+        sameNativePermissions(laterRun, {
+          prompt: 'clean write',
+          projectPath: dir,
+          kind: 'general',
+          permissionMode: 'workspace-write',
+          toolApprovalMode: 'auto',
+        }),
+        false,
+        'clean write must not reuse a native session tainted by an earlier webInformationUsed run',
+      );
+      assert.equal(
+        sameNativePermissions(laterRun, {
+          prompt: 'still web',
+          projectPath: dir,
+          kind: 'general',
+          permissionMode: 'workspace-write',
+          toolApprovalMode: 'auto',
+          webDriven: true,
+        }),
+        true,
+      );
+
+      // Fork conversation remaps replyId, clears requestId/answer, and snapshots running -> failed.
+      const forkConv = workspace.createConversation(project.id);
+      const u1 = workspace.store.addMessage(forkConv.id, 'user', '/search done');
+      const r1 = workspace.store.addMessage(forkConv.id, 'assistant', 'Search results');
+      workspace.store.save('message', u1.id, forkConv.id, {
+        ...u1,
+        webSearch: {
+          query: 'done',
+          status: 'completed',
+          replyId: r1.id,
+          requestId: 'req-orig',
+          answer: { status: 'started', workflowId: 'wf-orig' },
+        },
+      });
+      workspace.store.save('message', r1.id, forkConv.id, {
+        ...r1,
+        webSearch: { query: 'done', status: 'completed', answer: { status: 'started', workflowId: 'wf-orig' } },
+      });
+      const u2 = workspace.store.addMessage(forkConv.id, 'user', '/search live');
+      workspace.store.save('message', u2.id, forkConv.id, {
+        ...u2,
+        webSearch: { query: 'live', status: 'running', requestId: 'req-live' },
+      });
+      const forked = workspace.forkConversation(forkConv.id, u2.id);
+      const forkedMsgs = workspace.store.messages(forked.id);
+      const copiedU1 = forkedMsgs.find((m) => m.content === '/search done')!;
+      const copiedR1 = forkedMsgs.find((m) => m.content === 'Search results')!;
+      const copiedU2 = forkedMsgs.find((m) => m.content === '/search live')!;
+      assert.equal(copiedU1.webSearch?.status, 'completed');
+      assert.equal(copiedU1.webSearch?.replyId, copiedR1.id);
+      assert.notEqual(copiedU1.webSearch?.replyId, r1.id);
+      assert.equal(copiedU1.webSearch?.requestId, undefined);
+      assert.equal(copiedU1.webSearch?.answer, undefined);
+      assert.equal(copiedR1.webSearch?.answer, undefined);
+      assert.equal(copiedU2.webSearch?.status, 'failed');
+      assert.equal(copiedU2.webSearch?.requestId, undefined);
+    } finally {
+      await workspace.close();
+      await controller.close();
+      await rm(dir, removeTreeOptions);
+    }
+  }
+
+  // #4: Grant casing stays exact on macOS/Linux while deny folds case; step-by-step symlink `..` resolution;
+  // Pi read alternate filename fallback + local-card secret precedence + removal of COMBORUNNER_PI_ATTACHMENT_ROOTS.
+  {
+    if (process.platform !== 'win32') {
+      assert.equal(containsCanonicalPath('/tmp/Repo', '/tmp/repo'), false);
+      assert.equal(containsCanonicalPath('/tmp/Repo', '/tmp/Repo/sub'), true);
+    }
+    if (process.platform === 'darwin' || process.platform === 'win32') {
+      assert.equal(await isProtectedPath(join(homedir(), '.SSH', 'id_rsa'), 'read'), true);
+    }
+
+    const tmp = await mkdtemp(join(tmpdir(), 'pugport-r2-path-'));
+    const saved = { ...process.env };
+    try {
+      const project = join(tmp, 'project');
+      const outside = join(tmp, 'outside');
+      const outsideSub = join(outside, 'sub');
+      const attachments = join(tmp, 'attachments');
+      await Promise.all([
+        mkdir(project, { recursive: true }),
+        mkdir(outsideSub, { recursive: true }),
+        mkdir(attachments, { recursive: true }),
+      ]);
+      await writeFile(join(project, 'safe.txt'), 'ok');
+      await writeFile(join(attachments, 'attached.txt'), 'att');
+      // Symlink project/link -> outside/sub; accessing link/../escape.txt MUST resolve to outside/escape.txt!
+      await symlink(outsideSub, join(project, 'link'));
+      const resolvedEscape = await canonicalDestination(expandToolPath('link/../escape.txt', project));
+      assert.equal(resolvedEscape, join(realpathSync(outside), 'escape.txt'));
+
+      // Symlink note\u202FAM.txt -> ~/.ssh/id_rsa; asking Pi read for 'note AM.txt' must be blocked as protected!
+      await symlink(join(homedir(), '.ssh', 'id_rsa'), join(project, 'note\u202FAM.txt'));
+      process.env.COMBORUNNER_TOOL_APPROVAL_MODE = 'auto';
+      process.env.COMBORUNNER_PI_PERMISSION_MODE = 'read-only';
+      process.env.COMBORUNNER_PI_READ_ROOTS = JSON.stringify([]);
+      process.env.COMBORUNNER_PI_ATTACHMENT_ROOTS = JSON.stringify([attachments]);
+      delete process.env.COMBORUNNER_PI_ATTACHMENT_FILES;
+      delete process.env.COMBORUNNER_PI_WEB_DRIVEN;
+      let handler!: (
+        event: Record<string, unknown>,
+        ctx: Record<string, unknown>,
+      ) => Promise<{ block?: boolean; reason?: string } | undefined>;
+      piExtension({
+        on(name: string, fn: typeof handler) {
+          if (name === 'tool_call') handler = fn;
+        },
+        registerCommand() {},
+        registerTool() {},
+      });
+      const notes: string[] = [];
+      const ctx = { cwd: project, hasUI: false, ui: { notify: (msg: string) => notes.push(msg) } };
+      const altRes = await handler({ toolName: 'read', toolCallId: 'alt1', input: { path: 'note AM.txt' } }, ctx);
+      assert.equal(altRes?.block, true);
+      assert.match(String(altRes?.reason), /保护系统凭据与账号目录/);
+      assert.ok(notes.includes('pugport-secret-denied:alt1'));
+
+      // Local-card protected read must emit pugport-secret-denied, NOT pugport-outside-denied.
+      notes.length = 0;
+      const secretRes = await handler({ toolName: 'read', toolCallId: 'sec1', input: { path: '~/.ssh/id_rsa' } }, ctx);
+      assert.equal(secretRes?.block, true);
+      assert.ok(notes.includes('pugport-secret-denied:sec1'));
+      assert.ok(!notes.some((n) => n.startsWith('pugport-outside-denied:')));
+
+      // Legacy COMBORUNNER_PI_ATTACHMENT_ROOTS alone must NOT authorize reading attachment dir files.
+      const legacyAttRes = await handler(
+        { toolName: 'read', toolCallId: 'leg1', input: { path: join(attachments, 'attached.txt') } },
+        ctx,
+      );
+      assert.equal(legacyAttRes?.block, true);
+
+      // Normal project read binds event.input.path to its validated canonical destination.
+      const normalEvent = { toolName: 'read', toolCallId: 'ok1', input: { path: 'safe.txt' } };
+      assert.equal(await handler(normalEvent, ctx), undefined);
+      assert.equal(normalEvent.input.path, join(realpathSync(project), 'safe.txt'));
+    } finally {
+      process.env = saved;
+      await rm(tmp, removeTreeOptions);
+    }
+  }
+});
+
+test('verifier-3 round 2 (#5-#8): Cursor move/delete/implicit-cwd/glob/webDriven, Pi explicitNoTools + readDocument guard + trust copy, cancel abort-before-revoke, routing & long-run nativeDenied', async () => {
+  // #5: Cursor auto mode hard-blocks move/delete-ancestor/implicit-cwd/unsafe-glob/webDriven outside reads.
+  {
+    const dir = await mkdtemp(join(tmpdir(), 'pugport-r2-cursor-'));
+    try {
+      const project = join(dir, 'project');
+      const outside = join(dir, 'outside');
+      await Promise.all([mkdir(project, { recursive: true }), mkdir(outside, { recursive: true })]);
+      await writeFile(join(outside, 'ext.txt'), 'ext');
+      const decisions: Record<string, string> = {};
+      const events: RunEvent[] = [];
+      const rawChild = new EventEmitter() as EventEmitter & {
+        stdin: PassThrough;
+        stdout: PassThrough;
+        stderr: PassThrough;
+        pid: number;
+        kill: () => boolean;
+      };
+      rawChild.stdin = new PassThrough();
+      rawChild.stdout = new PassThrough();
+      rawChild.stderr = new PassThrough();
+      rawChild.pid = 7777;
+      rawChild.kill = () => true;
+      let expectedReplies = 0;
+      let receivedReplies = 0;
+      const send = (msg: unknown) => rawChild.stdout.write(`${JSON.stringify(msg)}\n`);
+      rawChild.stdin.on('data', (chunk) => {
+        for (const line of String(chunk).split('\n').filter(Boolean)) {
+          const msg = JSON.parse(line) as {
+            id?: string | number;
+            method?: string;
+            result?: { outcome?: { optionId?: string } };
+          };
+          if (msg.method === 'initialize') {
+            send({
+              jsonrpc: '2.0',
+              id: msg.id,
+              result: { protocolVersion: 1, agentCapabilities: { loadSession: true, mcpCapabilities: { http: true } } },
+            });
+          } else if (msg.method === 'cursor/list_available_models') {
+            send({ jsonrpc: '2.0', id: msg.id, error: { code: -32601, message: 'Method not found' } });
+          } else if (
+            msg.method === 'authenticate' ||
+            msg.method === 'session/set_mode' ||
+            msg.method === 'session/set_config_option'
+          ) {
+            send({ jsonrpc: '2.0', id: msg.id, result: {} });
+          } else if (msg.method === 'session/new') {
+            send({
+              jsonrpc: '2.0',
+              id: msg.id,
+              result: {
+                sessionId: 'cur-r2',
+                modes: { currentModeId: 'agent', availableModes: [{ id: 'ask' }, { id: 'agent' }] },
+                configOptions: [
+                  {
+                    id: 'model',
+                    category: 'model',
+                    type: 'select',
+                    currentValue: 'composer-2.5',
+                    options: [{ value: 'composer-2.5' }],
+                  },
+                ],
+              },
+            });
+          } else if (msg.method === 'session/prompt') {
+            const promptId = msg.id;
+            const ask = (id: string, kind: string, rawInput: Record<string, unknown>) => {
+              expectedReplies++;
+              send({
+                jsonrpc: '2.0',
+                id,
+                method: 'session/request_permission',
+                params: {
+                  sessionId: 'cur-r2',
+                  toolCall: { kind, title: `Cursor ${kind}`, rawInput },
+                  options: [
+                    { optionId: 'allow', kind: 'allow_once' },
+                    { optionId: 'deny', kind: 'reject_once' },
+                  ],
+                },
+              });
+            };
+            // 1) move targeting ~/.ssh -> hard-blocked (secret)
+            ask('m1', 'move', {
+              source: join(project, 'a.txt'),
+              destination: join(homedir(), '.ssh', 'authorized_keys'),
+            });
+            // 2) delete on ancestor homedir -> hard-blocked (secret descendant)
+            ask('d1', 'delete', { path: homedir() });
+            // 3) search with unsafe glob_pattern -> blocked in auto mode
+            ask('g1', 'search', { glob_pattern: '../.ssh/*' });
+            // 4) webDriven outside read -> blocked with blockedByPolicy: 'web-driven'
+            ask('w1', 'read', { path: join(outside, 'ext.txt') });
+            // 5) safe in-project search omitting path (defaults to projectPath) -> allowed
+            ask('s1', 'search', { pattern: 'TODO' });
+            rawChild.on('cursor-reply-done', () => {
+              send({ jsonrpc: '2.0', id: promptId, result: { stopReason: 'end_turn' } });
+              setTimeout(() => rawChild.emit('close', 0, null), 5);
+            });
+          } else if (typeof msg.id === 'string' && msg.result?.outcome?.optionId) {
+            decisions[msg.id] = msg.result.outcome.optionId;
+            receivedReplies++;
+            if (receivedReplies >= expectedReplies) rawChild.emit('cursor-reply-done');
+          }
+        }
+      });
+      const identity = {
+        status: 'authenticated',
+        isAuthenticated: true,
+        userInfo: { userId: 'u', email: 'synthetic@example.test' },
+      };
+      await createCursorAdapter({
+        capture: async (_t, args) => ({
+          stdout:
+            args[0] === 'status'
+              ? JSON.stringify(identity)
+              : args[0] === 'models'
+                ? 'Available models\n\ncomposer-2.5 - Composer 2.5\n'
+                : JSON.stringify({ cliVersion: '2026.10.01-fixture' }),
+          stderr: '',
+          exitCode: 0,
+        }),
+        spawn: async () => rawChild as unknown as ChildProcessWithoutNullStreams,
+        terminate: async () => undefined,
+        bridgeTools: async () => [],
+      }).execute({
+        dataDir: join(dir, 'data'),
+        target: {
+          id: 'cursor',
+          provider: 'cursor',
+          label: 'Cursor',
+          command: 'cursor',
+          environment: 'native',
+          enabled: true,
+          accountFingerprint: cursorAccountFingerprint(identity),
+        },
+        input: {
+          prompt: 'Check',
+          projectPath: project,
+          kind: 'general',
+          permissionMode: 'workspace-write',
+          webDriven: true,
+        },
+        route: { runtimeId: 'cursor', model: 'composer-2.5', kind: 'general', reasons: [], warnings: [] },
+        approvalMode: 'auto',
+        trustedProject: false,
+        signal: new AbortController().signal,
+        emit: (e) => events.push(e),
+        approve: async () => false,
+      });
+      assert.equal(decisions.m1, 'deny');
+      assert.equal(decisions.d1, 'deny');
+      assert.equal(decisions.g1, 'deny');
+      assert.equal(decisions.w1, 'deny');
+      assert.equal(decisions.s1, 'allow');
+      assert.ok(events.some((e) => e.data?.kind === 'native-denied' && e.data?.blockedByPolicy === 'secret'));
+      assert.ok(events.some((e) => e.data?.kind === 'native-denied' && e.data?.blockedByPolicy === 'web-driven'));
+    } finally {
+      await rm(dir, removeTreeOptions);
+    }
+  }
+
+  // #6: Pi explicitNoTools runs --no-tools; readDocument rejects protected secrets; trust copy notes Grok boundary.
+  {
+    let piArgs: string[] = [];
+    await assert.rejects(
+      createPiAdapter({
+        permissionExtension: async () => 'synthetic-extension.mjs',
+        spawn: async (_t, args) => {
+          piArgs = args;
+          throw new Error('stop-after-spawn');
+        },
+        terminate: async () => {},
+        environment: () => ({}),
+      }).execute({
+        dataDir: tmpdir(),
+        target: { id: 'pi', provider: 'pi', label: 'Pi', command: 'pi', environment: 'native', enabled: true },
+        input: {
+          prompt: 'Just reply',
+          projectPath: process.cwd(),
+          kind: 'general',
+          permissionMode: 'workspace-write',
+          explicitNoTools: true,
+        },
+        route: { runtimeId: 'pi', model: 'openai/gpt-5', kind: 'general', reasons: [], warnings: [] },
+        approvalMode: 'auto',
+        trustedProject: true,
+        signal: new AbortController().signal,
+        emit() {},
+        approve: async () => false,
+      }),
+      /stop-after-spawn/,
+    );
+    assert.ok(piArgs.includes('--no-tools'), 'explicitNoTools must launch Pi with --no-tools');
+
+    const tmp = await mkdtemp(join(tmpdir(), 'pugport-r2-readdoc-'));
+    const savedSecrets = process.env.COMBORUNNER_SECRETS_DIR;
+    const trustController = new Controller(tmp, join(tmp, 'data'));
+    const trustWorkspace = new Workspace(trustController, { autoTick: false });
+    try {
+      const secretDir = join(tmp, 'secrets');
+      await mkdir(secretDir, { recursive: true });
+      const secretFile = join(secretDir, 'token.txt');
+      await writeFile(secretFile, 'synthetic-secret');
+      process.env.COMBORUNNER_SECRETS_DIR = secretDir;
+      await assert.rejects(readDocument({ path: secretFile }, tmp, tmp), /受保护的凭据或配置路径不能读取/);
+
+      const projDir = join(tmp, 'proj');
+      await mkdir(projDir, { recursive: true });
+      const proj = await trustWorkspace.createProject(projDir, 'Demo');
+      const trustCopy = await desktopPermissionChange(
+        trustWorkspace,
+        { kind: 'project', id: proj.id, trusted: true },
+        false,
+      );
+      assert.match(trustCopy, /Grok/);
+      assert.match(trustCopy, /Claude、Pi 与 Cursor/);
+    } finally {
+      await trustWorkspace.close();
+      await trustController.close();
+      if (savedSecrets === undefined) delete process.env.COMBORUNNER_SECRETS_DIR;
+      else process.env.COMBORUNNER_SECRETS_DIR = savedSecrets;
+      await rm(tmp, removeTreeOptions);
+    }
+  }
+
+  // #7: Controller.cancel() aborts run signal BEFORE revoking bridge tokens so status never flashes back to running.
+  {
+    const dir = await mkdtemp(join(tmpdir(), 'pugport-r2-cancel-'));
+    const controller = new Controller(dir, join(dir, 'data'));
+    try {
+      const abort = new AbortController();
+      const bridgeAbort = new AbortController();
+      const order: string[] = [];
+      abort.signal.addEventListener('abort', () => order.push('run-abort'));
+      bridgeAbort.signal.addEventListener('abort', () => order.push('bridge-abort'));
+      const run: RunRecord = {
+        id: 'run-cancel-order',
+        kind: 'general',
+        status: 'waiting-approval',
+        prompt: 'p',
+        projectPath: dir,
+        startedAt: new Date().toISOString(),
+        route: { runtimeId: 'claude', model: 'claude-sonnet-4-6', kind: 'general', reasons: [], warnings: [] },
+        events: [],
+        output: '',
+      };
+      controller.active.set(run.id, { run, abort, project: dir });
+      (
+        controller as unknown as {
+          bridgeTokens: Map<string, { runId: string; abort: AbortController }>;
+        }
+      ).bridgeTokens.set('tok-cancel', { runId: run.id, abort: bridgeAbort });
+      controller.cancel(run.id);
+      assert.deepEqual(order, ['run-abort', 'bridge-abort']);
+    } finally {
+      await controller.close();
+      await rm(dir, removeTreeOptions);
+    }
+  }
+
+  // #8: Routing fallback uses shared needsAutoApproval AND long-run incremental nativeDenied survives >1,000 events.
+  {
+    const dir = await mkdtemp(join(tmpdir(), 'pugport-r2-longrun-'));
+    const controller = new Controller(dir, join(dir, 'data'));
+    try {
+      const at = new Date().toISOString();
+      const quota = {
+        status: 'known' as const,
+        source: 'fixture',
+        observedAt: at,
+        windows: [
+          {
+            id: 'five_hour',
+            label: '5h',
+            remainingPercent: 80,
+            usedPercent: 20,
+            resetsAt: new Date(Date.now() + 3_600_000).toISOString(),
+          },
+        ],
+      };
+      const fallbackSnapshots = [
+        {
+          id: 'claude',
+          provider: 'claude' as const,
+          label: 'Claude',
+          environment: 'native' as const,
+          installed: true,
+          status: 'ready' as const,
+          refreshedAt: at,
+          models: [{ id: 'claude-haiku-4-5', label: 'Claude Haiku 4.5', efforts: ['low'], noAutoApproval: true }],
+          quota: {
+            ...quota,
+            windows: [{ ...quota.windows[0]!, remainingPercent: 0, usedPercent: 100 }],
+          },
+          capabilities: { execute: true, resume: true, cancel: true, approvals: true },
+        },
+        {
+          id: 'codex',
+          provider: 'codex' as const,
+          label: 'Codex',
+          environment: 'native' as const,
+          installed: true,
+          status: 'ready' as const,
+          refreshedAt: at,
+          models: [{ id: 'gpt-5', label: 'GPT-5', efforts: ['medium'] }],
+          quota,
+          capabilities: { execute: true, resume: true, cancel: true, approvals: true },
+        },
+      ];
+      const settings = {
+        preferCli: true,
+        designProvider: 'claude' as const,
+        architectureProvider: 'claude' as const,
+        routineProvider: 'claude' as const,
+        unknownQuotaPolicy: 'allow' as const,
+        defaultProjectPath: dir,
+        maxConcurrentRuns: 4,
+        maxQuotaAgeSeconds: 300,
+        reservePercent: 10,
+        refreshSeconds: 60,
+        toolApprovalMode: 'auto' as const,
+      };
+      // Read-only Haiku uses dontAsk (does not need auto-approval), so quota exhaustion falls back to Codex cleanly.
+      const roFallback = route(
+        {
+          prompt: 'Read README',
+          projectPath: dir,
+          kind: 'general',
+          permissionMode: 'read-only',
+          model: 'claude-haiku-4-5',
+          allowExecutorFallback: true,
+        },
+        fallbackSnapshots,
+        settings,
+      );
+      assert.equal(roFallback.runtimeId, 'codex');
+
+      const run: RunRecord = {
+        id: 'run-long-denied',
+        kind: 'general',
+        status: 'completed',
+        prompt: 'p',
+        projectPath: dir,
+        startedAt: new Date().toISOString(),
+        endedAt: new Date().toISOString(),
+        route: { runtimeId: 'claude', model: 'claude-sonnet-4-6', kind: 'general', reasons: [], warnings: [] },
+        webDriven: true,
+        events: [],
+        output: 'done',
+      };
+      controller.store.saveRun(run);
+      controller.recordRunEvent(run.id, {
+        at: new Date().toISOString(),
+        type: 'status',
+        text: 'Denied bash',
+        data: { kind: 'native-denied', provider: 'claude', detail: 'Bash(rm -rf)' },
+      });
+      for (let i = 0; i < 1050; i++) {
+        controller.recordRunEvent(run.id, {
+          at: new Date().toISOString(),
+          type: 'status',
+          text: `tick ${i}`,
+        });
+      }
+      const stored = controller.store.storedRun(run.id)!;
+      assert.equal(stored.events.length, 1000);
+      assert.equal(summarizeNativeDenied(stored.events), undefined, 'early denial was evicted from 1000-event ring');
+      assert.equal(stored.nativeDenied?.provider, 'claude');
+      assert.equal(stored.nativeDenied?.detail, 'Bash(rm -rf)');
+      assert.equal(stored.nativeDenied?.blockedByPolicy, 'web-driven');
+      assert.equal(summarizeRun(stored).nativeDenied?.detail, 'Bash(rm -rf)');
+
+      // mergeNativeDenied preserves non-secret denial when a later secret denial arrives, and keeps webDriven flag.
+      let acc = mergeNativeDenied(undefined, { data: { kind: 'native-denied', provider: 'pi', detail: 'outside' } });
+      acc = mergeNativeDenied(
+        acc,
+        { data: { kind: 'native-denied', provider: 'pi', blockedByPolicy: 'secret', detail: 'ssh' } },
+        true,
+      );
+      assert.equal(acc?.detail, 'outside');
+      assert.equal(acc?.blockedByPolicy, 'web-driven');
+      assert.equal(acc?.webDriven, true);
+    } finally {
+      await controller.close();
+      await rm(dir, removeTreeOptions);
+    }
+  }
 });

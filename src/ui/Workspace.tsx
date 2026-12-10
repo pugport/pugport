@@ -1711,7 +1711,7 @@ export function WorkflowTrace({
     latest &&
     latest.id === workflow.runIds.at(-1) &&
     !['queued', 'running', 'waiting-approval'].includes(latest.status)
-      ? (summarizeNativeDenied(latest.events) ?? latest.nativeDenied)
+      ? (latest.nativeDenied ?? summarizeNativeDenied(latest.events, latest.webDriven))
       : undefined;
   const deniedTarget = state.targets.find((target) => target.id === latest?.route.runtimeId);
   const deniedProvider = denied?.provider ?? latest?.account?.provider ?? deniedTarget?.provider;

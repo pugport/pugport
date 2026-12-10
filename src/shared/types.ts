@@ -328,6 +328,8 @@ export type RunInput = {
   untrustedContent?: boolean;
   /** Host-only: a write turn whose context holds PugPort search results; it never gets full access. */
   webDriven?: boolean;
+  /** Host-only: any turn (including read-only search answers) whose context holds web search results. */
+  webContext?: boolean;
   verificationCommand?: string;
   executionPolicy?: ExecutionPolicy;
   /** The plan step asked for this transport; executionPolicy was narrowed to it as a preference, not a limit. */

@@ -22,7 +22,7 @@ const latencyFields = [
   'observedAt',
 ] as const;
 export function summarizeRun(run: RunRecord): RunRecord {
-  const nativeDenied = summarizeNativeDenied(run.events) ?? run.nativeDenied;
+  const nativeDenied = run.nativeDenied ?? summarizeNativeDenied(run.events, run.webDriven);
   return {
     ...run,
     summary: true,

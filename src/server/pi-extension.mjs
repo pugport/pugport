@@ -1,5 +1,5 @@
 import './platform/under-test.mjs';
-import { realpath } from 'node:fs/promises';
+import { access, realpath } from 'node:fs/promises';
 import { isAbsolute, relative, sep } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import {
@@ -18,6 +18,9 @@ export const codemodeCommand = 'studio-codemode-v1';
 const readTools = new Set(['read', 'grep', 'find', 'ls']);
 const fileTools = new Set(['read', 'grep', 'find', 'ls', 'edit', 'write']);
 const shellTools = new Set(['bash', 'powershell']);
+/** Matches Pi 1.8.0's `normalizeUnicodeSpaces` regex in `utils/paths.js`. */
+const piUnicodeSpaces = /[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g;
+const realpathNative = (target) => (typeof realpath.native === 'function' ? realpath.native(target) : realpath(target));
 const blocked = (reason) => ({ block: true, reason });
 /** Credentials and PugPort internals a command must never see: tests would bill the card's key outside its budget. */
 const hiddenFromCommands =
@@ -245,10 +248,49 @@ export async function describePiToolCall(event, cwd) {
   if (!fileTools.has(tool)) throw new Error('Tool is not allowed by the PugPort bridge');
   const path = typeof input.path === 'string' ? input.path : ['grep', 'find', 'ls'].includes(tool) ? '.' : undefined;
   if (!path || path.length > 4096 || path.includes('\0')) throw new Error('Invalid file-tool path');
-  const [root, destination] = await Promise.all([realpath(cwd), canonicalDestination(expandToolPath(path, cwd))]);
-  const rel = relative(root, destination);
-  const outside =
-    !containsCanonicalPath(root, destination) && (rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel));
+  // Mirror Pi 1.8.0's `resolveToCwd` (unicode space normalization) and `resolveReadPath` fallback chain so
+  // authorization evaluates the exact filesystem target Pi will open, plus all fallback candidates.
+  const normalizedPath = path.replace(piUnicodeSpaces, ' ');
+  const primaryExpanded = expandToolPath(normalizedPath, cwd);
+  const rawVariants = [primaryExpanded];
+  if (tool === 'read') {
+    const amPm = primaryExpanded.replace(/ (AM|PM)\./gi, '\u202F$1.');
+    const nfd = primaryExpanded.normalize('NFD');
+    const curly = primaryExpanded.replace(/'/g, '\u2019');
+    const nfdCurly = nfd.replace(/'/g, '\u2019');
+    for (const variant of [amPm, nfd, curly, nfdCurly]) {
+      if (!rawVariants.includes(variant)) rawVariants.push(variant);
+    }
+  }
+  if (normalizedPath !== path) {
+    const literalExpanded = expandToolPath(path, cwd);
+    if (!rawVariants.includes(literalExpanded)) rawVariants.push(literalExpanded);
+  }
+  const root = await realpathNative(cwd);
+  let effectiveExpanded = primaryExpanded;
+  if (tool === 'read') {
+    for (const variant of rawVariants) {
+      const exists = await access(variant)
+        .then(() => true)
+        .catch(() => false);
+      if (exists) {
+        effectiveExpanded = variant;
+        break;
+      }
+    }
+  }
+  const destination = await canonicalDestination(effectiveExpanded);
+  const candidateDestinations = [destination];
+  for (const variant of rawVariants) {
+    const dest =
+      variant === effectiveExpanded ? destination : await canonicalDestination(variant).catch(() => undefined);
+    if (dest && !candidateDestinations.includes(dest)) candidateDestinations.push(dest);
+  }
+  const isOutside = (dest) => {
+    const rel = relative(root, dest);
+    return !containsCanonicalPath(root, dest) && (rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel));
+  };
+  const outside = candidateDestinations.some(isOutside);
   const mutates = tool === 'write' || tool === 'edit';
   const scope = outside ? '工作区外' : '工作区内';
   let preview = '';
@@ -270,6 +312,7 @@ export async function describePiToolCall(event, cwd) {
     kind: 'file',
     outside,
     destination,
+    candidateDestinations,
     title: `Pi · ${tool} · ${scope}${mutates ? '写入' : '读取'}`,
     message: `工具调用：${call}\n项目目录：${root}\n请求路径：${path}\n解析目标：${destination}\n范围：${scope}\n${outside ? `本次操作将${mutates ? '修改' : '读取'}所选项目目录之外的内容。` : `本次操作将${mutates ? '修改' : '读取'}项目中的内容。`}${preview}\n\n内容预览可能截断。路径范围仅用于提示，不能替代操作系统沙箱；符号链接和并发文件变化仍由本机文件系统决定。本次批准只针对这一条工具调用。`,
   };
@@ -288,7 +331,7 @@ function readRootsFrom(value) {
 
 async function withinReadRoots(destination, roots) {
   for (const given of roots) {
-    const root = await realpath(given).catch(() => undefined);
+    const root = await realpathNative(given).catch(() => undefined);
     if (root && containsCanonicalPath(root, destination)) return true;
   }
   return false;
@@ -302,7 +345,6 @@ export default function studioPermissions(pi) {
   // attachments), nothing else. Other cards' read-only file tools are unchanged.
   const readRoots = readRootsFrom(process.env.COMBORUNNER_PI_READ_ROOTS);
   const attachmentFiles = readRootsFrom(process.env.COMBORUNNER_PI_ATTACHMENT_FILES) ?? [];
-  const attachmentRoots = readRootsFrom(process.env.COMBORUNNER_PI_ATTACHMENT_ROOTS) ?? [];
   // Host-computed protected read/write lists cover the owner's real HOME/APPDATA/CLI env even when API cards
   // isolate HOME/USERPROFILE to target.agentDir; child's own protectedPaths() are merged by isProtectedPath().
   const legacyProtected = readRootsFrom(process.env.COMBORUNNER_PI_PROTECTED_ROOTS) ?? [];
@@ -325,7 +367,6 @@ export default function studioPermissions(pi) {
   let hostTools = new Set();
   const isAuthorizedAttachment = async (destination, recursive) => {
     if (!recursive && attachmentFiles.length && (await isExactAllowedFile(destination, attachmentFiles))) return true;
-    if (attachmentRoots.length && (await withinReadRoots(destination, attachmentRoots))) return true;
     return false;
   };
   const checkReadTool = async (event, ctx) => {
@@ -333,10 +374,29 @@ export default function studioPermissions(pi) {
     if (ctx.signal?.aborted) return blocked('PugPort cancelled this tool call.');
     const recursive = ['grep', 'find', 'ls'].includes(event.toolName);
     const input = event.input && typeof event.input === 'object' ? event.input : {};
+    const candidateDestinations = request.candidateDestinations ?? [request.destination];
     // Validate filesystem glob parameters (find.pattern, grep.glob) — never content regex grep.pattern.
     const unsafeGlob =
       (event.toolName === 'find' && !isSafeSearchPattern(input.pattern)) ||
       (event.toolName === 'grep' && !isSafeSearchPattern(input.glob));
+    // Always check protected credential/config paths FIRST so secret reads never get mislabeled as outside-denials.
+    for (const dest of candidateDestinations) {
+      if (await isProtectedPath(dest, 'read', protectedReadRoots, process.env, recursive)) {
+        ctx.ui?.notify?.(`pugport-secret-denied:${event.toolCallId ?? ''}`, 'info');
+        return blocked('PugPort 保护系统凭据与账号目录，本次读取未执行。');
+      }
+    }
+    const bindCanonicalReadPath = () => {
+      // Bind read input to the exact validated canonical destination so Pi cannot fall back to an alternate path.
+      if (
+        event.toolName === 'read' &&
+        event.input &&
+        typeof event.input === 'object' &&
+        !Object.isFrozen(event.input)
+      ) {
+        event.input.path = request.destination;
+      }
+    };
     if (readRoots) {
       if (
         unsafeGlob ||
@@ -349,15 +409,8 @@ export default function studioPermissions(pi) {
           'PugPort 只让本机模型读这次的项目文件夹和 PugPort 的附件文件夹；这个路径在它们之外，本次没有读。',
         );
       }
-      if (await isProtectedPath(request.destination, 'read', protectedReadRoots, process.env, recursive)) {
-        ctx.ui?.notify?.(`pugport-secret-denied:${event.toolCallId ?? ''}`, 'info');
-        return blocked('PugPort 保护系统凭据与账号目录，本次读取未执行。');
-      }
+      bindCanonicalReadPath();
       return undefined;
-    }
-    if (await isProtectedPath(request.destination, 'read', protectedReadRoots, process.env, recursive)) {
-      ctx.ui?.notify?.(`pugport-secret-denied:${event.toolCallId ?? ''}`, 'info');
-      return blocked('PugPort 保护系统凭据与账号目录，本次读取未执行。');
     }
     if (readOnly || approvalMode === 'auto') {
       // On web-driven turns (both read-only and untrusted auto), restrict outside reads to authorized attachments.
@@ -373,13 +426,17 @@ export default function studioPermissions(pi) {
         ctx.ui?.notify?.(`pugport-outside-denied:${event.toolCallId ?? ''}`, 'info');
         return blocked('PugPort 自动模式拒绝了超出范围的检索模式。');
       }
+      bindCanonicalReadPath();
       return undefined;
     }
     // Ask mode: reads inside the workspace or this turn's authorized attachments run without prompting.
-    if (!unsafeGlob && (!request.outside || (await isAuthorizedAttachment(request.destination, recursive))))
+    if (!unsafeGlob && (!request.outside || (await isAuthorizedAttachment(request.destination, recursive)))) {
+      bindCanonicalReadPath();
       return undefined;
+    }
     const allowed = await ctx.ui.confirm(request.title, request.message, { signal: ctx.signal, timeout: 600_000 });
     if (!allowed || ctx.signal?.aborted) return blocked('PugPort denied or cancelled this tool call.');
+    bindCanonicalReadPath();
     return undefined;
   };
   pi.on('tool_call', async (event, ctx) => {
@@ -423,9 +480,14 @@ export default function studioPermissions(pi) {
       const request = await describePiToolCall(event, ctx.cwd);
       if (ctx.signal?.aborted) return blocked('PugPort cancelled this tool call.');
       // Hard-block protected credential/config writes across BOTH auto and ask modes.
-      if (request.kind === 'file' && (await isProtectedPath(request.destination, 'write', protectedWriteRoots))) {
-        ctx.ui?.notify?.(`pugport-secret-denied:${event.toolCallId ?? ''}`, 'info');
-        return blocked('PugPort 保护系统凭据与配置目录，本次写入未执行。');
+      if (request.kind === 'file') {
+        const writeCandidates = request.candidateDestinations ?? [request.destination];
+        for (const dest of writeCandidates) {
+          if (await isProtectedPath(dest, 'write', protectedWriteRoots)) {
+            ctx.ui?.notify?.(`pugport-secret-denied:${event.toolCallId ?? ''}`, 'info');
+            return blocked('PugPort 保护系统凭据与配置目录，本次写入未执行。');
+          }
+        }
       }
       if (approvalMode === 'auto') {
         if (request.kind !== 'file') {

@@ -96,7 +96,7 @@ test('adapters receive the bridge only through per-run configuration', () => {
     '--mcp-config',
     '/tmp/mcp.json',
     '--allowedTools',
-    agentBridgeTools.join(','),
+    ['Read', 'Glob', 'Grep', ...agentBridgeTools].join(','),
   ]);
   assert.ok(claudeArgs.includes('--strict-mcp-config'));
   assert.deepEqual(JSON.parse(claudeBridgeConfig(bridge)).mcpServers.pugport.headers, {

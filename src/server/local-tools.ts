@@ -3,6 +3,8 @@ import { traceToolStep, type ToolStepOptions } from '../shared/tool-steps.ts';
 import { existsSync } from 'node:fs';
 import { readFile, stat } from 'node:fs/promises';
 import { createRequire } from 'node:module';
+import { isProtectedPath } from './platform/path-scope.mjs';
+import { secretsDirectory } from './api-providers.ts';
 import { extname, isAbsolute, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { runtimeDirectories } from '../../scripts/runtime-paths.mjs';
@@ -188,6 +190,7 @@ export async function readDocument(
   projectPath: string,
   appRoot: string,
   options: ToolStepOptions = {},
+  extraProtected: string[] = [secretsDirectory()],
 ): Promise<string> {
   const { path, info } = await traceToolStep(
     options,
@@ -197,6 +200,7 @@ export async function readDocument(
       const value = typeof args.path === 'string' ? args.path.trim() : '';
       if (!value) throw new Error('请用 path 给出文件路径。');
       const path = isAbsolute(value) ? value : resolve(projectPath, value);
+      if (await isProtectedPath(path, 'read', extraProtected)) throw new Error('受保护的凭据或配置路径不能读取。');
       const info = await stat(path).catch(() => undefined);
       if (!info?.isFile()) throw new Error(`文件不存在：${path}`);
       if (info.size > 200 * 1024 * 1024) throw new Error('文件超过 200 MB，未读取。');

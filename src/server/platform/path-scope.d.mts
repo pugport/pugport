@@ -1,5 +1,5 @@
 export type ProtectedPathEntry = { path: string; kind: 'dir' | 'file' };
-export function containsCanonicalPath(root: string, target: string): boolean;
+export function containsCanonicalPath(root: string, target: string, caseFold?: boolean): boolean;
 export function canonicalDestination(targetPath: string, depth?: number): Promise<string>;
 export function canonicalDestinationSync(targetPath: string, depth?: number): string;
 export function expandToolPath(input: unknown, cwd: string): string;

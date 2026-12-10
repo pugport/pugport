@@ -3400,7 +3400,17 @@ ${report.text}`,
           content: message.content,
           createdAt: message.createdAt,
           ...(isThirdPartyExchange(message) ? { untrustedContent: true } : {}),
-          ...(message.webSearch ? { webSearch: structuredClone(message.webSearch) } : {}),
+          ...(message.webSearch
+            ? {
+                webSearch: {
+                  ...structuredClone(message.webSearch),
+                  replyId: message.webSearch.replyId ? messageIds.get(message.webSearch.replyId) : undefined,
+                  requestId: undefined,
+                  answer: undefined,
+                  status: message.webSearch.status === 'running' ? ('failed' as const) : message.webSearch.status,
+                },
+              }
+            : {}),
           ...(message.role === 'user' && message.externalRequest
             ? {
                 externalRequest: {
@@ -7821,7 +7831,7 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
       throw new Error('这条任务的安全边界不允许改为逐次确认。');
     const latestId = old.runIds.at(-1);
     const latest = latestId ? this.controller.runWithAudit(latestId) : undefined;
-    const denied = summarizeNativeDenied(latest?.events) ?? latest?.nativeDenied;
+    const denied = latest?.nativeDenied ?? summarizeNativeDenied(latest?.events, latest?.webDriven);
     if (!denied) throw new Error('这条任务的最近一次运行没有被自动模式拒绝的额外权限。');
     if (denied.blockedByPolicy === 'secret') throw new Error('受保护的凭据或配置路径不能通过逐次确认放行。');
     const deniedProvider =
@@ -8243,9 +8253,9 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
   private toolless(workflow: Workflow): boolean {
     return this.store.untrustedWorkflow(workflow);
   }
-  /** A write turn acting on PugPort search results, here or in a task that delegated it, keeps the CLI's sandbox. */
-  private webDriven(workflow: Workflow): boolean {
-    if (workflow.input.permissionMode !== 'workspace-write') return false;
+  /** True whenever this turn's prompt context carries PugPort web-search results (writable or read-only). */
+  private hasWebContext(workflow: Workflow): boolean {
+    if (workflow.input.searchAlreadyPerformed) return true;
     if (workflow.input.routeDecision?.web && webSearchAllowed(workflow.input.intentText ?? workflow.input.content))
       return true;
     const searched = (item?: ConversationMessage) => item?.webSearch?.status === 'completed';
@@ -8264,6 +8274,11 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
       current = current.delegation ? this.store.get<Workflow>('workflow', current.delegation.parentId) : undefined;
     }
     return false;
+  }
+  /** A write turn acting on PugPort search results, here or in a task that delegated it, keeps the CLI's sandbox. */
+  private webDriven(workflow: Workflow): boolean {
+    if (workflow.input.permissionMode !== 'workspace-write') return false;
+    return this.hasWebContext(workflow);
   }
   /** Diagnostics newer than the start of this chat's previous turn, so errors during that turn arrive too. */
   private modDebugContext(workflow: Workflow): string {
@@ -10227,6 +10242,7 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
       permissionOrigin: workflow.input.permissionOrigin,
       ...(toolless ? { untrustedContent: true } : {}),
       ...(this.webDriven(workflow) ? { webDriven: true } : {}),
+      ...(this.hasWebContext(workflow) ? { webContext: true } : {}),
       ...(workflow.input.backgroundTrigger ? { backgroundTrigger: workflow.input.backgroundTrigger } : {}),
       allowUnknownQuota: workflow.input.allowUnknownQuota,
       executionPolicy: policy,

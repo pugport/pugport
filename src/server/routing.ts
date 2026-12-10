@@ -1277,6 +1277,24 @@ function routeWithinPolicy(
   };
 }
 
+/**
+ * True when automatic execution relies on the provider's native auto-approval classifier.
+ * Hybrid cloud turns and Claude deterministic dontAsk turns (read-only / toolless / untrusted) do not need it.
+ */
+function needsAutoApproval(input: RunInput, provider: Provider | undefined, settings: Settings): boolean {
+  const automatic = (input.toolApprovalMode ?? settings.toolApprovalMode ?? 'auto') === 'auto';
+  if (!automatic || input.hybrid?.role === 'cloud') return false;
+  if (
+    provider === 'claude' &&
+    (input.permissionMode === 'read-only' ||
+      !!input.untrustedContent ||
+      input.explicitNoTools === true ||
+      (input.latencySensitiveChat === true && !input.textOnly))
+  )
+    return false;
+  return true;
+}
+
 function routeAutomatic(
   input: RunInput,
   snapshots: RuntimeSnapshot[],
@@ -1301,10 +1319,11 @@ function routeAutomatic(
         ? [preferred]
         : snapshots.filter((snapshot) => !provider || snapshot.provider === provider);
       const policyBlocked =
-        (input.toolApprovalMode ?? settings.toolApprovalMode ?? 'auto') === 'auto' &&
         !!input.model &&
-        selectedCatalogs.some((snapshot) =>
-          snapshot.models.some((model) => model.id === input.model && model.noAutoApproval),
+        selectedCatalogs.some(
+          (snapshot) =>
+            needsAutoApproval(input, snapshot.provider, settings) &&
+            snapshot.models.some((model) => model.id === input.model && model.noAutoApproval),
         );
       // An absent saved target may have been explicitly disabled; do not widen that selection.
       if ((!input.runtimeId || preferred) && !isRetiredProvider(provider) && !policyBlocked) {
@@ -1413,12 +1432,13 @@ function cursorFallback(
   );
   if (!source || !cursor) return;
   const { demand, complex, callerEffort } = taskModelPolicy(input, settings);
-  const automatic = (input.toolApprovalMode ?? settings.toolApprovalMode ?? 'auto') === 'auto';
+  const sourceNeedsAuto = needsAutoApproval(input, provider, settings);
+  const cursorNeedsAuto = needsAutoApproval(input, 'cursor', settings);
   const eligible = source.models.filter(
     (model) =>
       modelAllowed(input, model) &&
       nativeFamily(provider, model) &&
-      !(automatic && model.noAutoApproval) &&
+      !(sourceNeedsAuto && model.noAutoApproval) &&
       // A paid third-party model the source lists is never the automatic pick this fallback mirrors.
       (!!input.model || model.quotaPool !== 'paid') &&
       (!input.effort || model.efforts.includes(input.effort)),
@@ -1442,7 +1462,7 @@ function cursorFallback(
     (candidate) =>
       modelAllowed({ ...input, automaticExecutorSelection: true }, candidate) &&
       autoPickable(candidate) &&
-      !(automatic && candidate.noAutoApproval) &&
+      !(cursorNeedsAuto && candidate.noAutoApproval) &&
       // A quota fallback is automatic: it never moves work onto models the Cursor plan bills per use.
       !cursorOutsidePlan(candidate, cursorThirdPartyAccess(cursor)) &&
       sameFamily(candidate),
@@ -1799,14 +1819,7 @@ function routeOnce(
 
     // Validate capability and explicit pins before temporary resource checks. Waiting cannot add a model.
     // Automatic execution needs the CLI's own auto mode unless Claude runs deterministic read-only/toolless dontAsk.
-    const automatic = (input.toolApprovalMode ?? settings.toolApprovalMode ?? 'auto') === 'auto';
-    const claudeDontAsk =
-      s.provider === 'claude' &&
-      (input.permissionMode === 'read-only' ||
-        !!input.untrustedContent ||
-        input.explicitNoTools === true ||
-        (input.latencySensitiveChat === true && !input.textOnly));
-    const needsAutoApproval = automatic && input.hybrid?.role !== 'cloud' && !claudeDontAsk;
+    const needsAuto = needsAutoApproval(input, s.provider, settings);
     const pinnedModel = s.provider === 'cursor' && input.model ? cursorModelForPin(s.models, input.model) : undefined;
     const thirdParty = cursorThirdPartyAccess(s);
     const allowedModels = (pinnedModel ? [pinnedModel] : s.models).filter(
@@ -1814,7 +1827,7 @@ function routeOnce(
         modelAllowed(input, model) &&
         (input.model
           ? model.id === input.model
-          : !(needsAutoApproval && model.noAutoApproval) &&
+          : !(needsAuto && model.noAutoApproval) &&
             autoPickable(model) &&
             !cursorOutsidePlan(model, thirdParty) &&
             // Adult material, and tasks the category sends to Grok, go to Cursor's Grok models only.
@@ -1943,7 +1956,7 @@ function routeOnce(
       continue;
     }
     // The cloud side of a Hybrid turn and Claude deterministic dontAsk turns run without the auto classifier.
-    if (needsAutoApproval && model.noAutoApproval) {
+    if (needsAuto && model.noAutoApproval) {
       reject(`${model.label} 不支持自动执行模式；请换模型，或在设置里把工具执行改为逐项确认`);
       continue;
     }

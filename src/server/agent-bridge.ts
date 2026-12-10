@@ -62,6 +62,8 @@ import { listAgentPresets, type AgentPreset } from '../shared/agent-presets.ts';
 import { isThirdPartyExchange } from '../shared/external-agents.ts';
 import { moveToRecycleBin, recyclablePaths } from './recycle-bin.ts';
 import { currentHost, type Host } from './platform/host.ts';
+import { isProtectedPath } from './platform/path-scope.mjs';
+import { secretsDirectory } from './api-providers.ts';
 import { trashName } from './platform/trash.ts';
 import { findFiles, readDocument, searchText } from './local-tools.ts';
 import { insideRoots, outsideFolders } from './local-files.ts';
@@ -2864,6 +2866,15 @@ export class AgentBridge {
     if (name === 'read_document') {
       // A local model on macOS reads documents here even without the MarkItDown component (Hybrid's local side too).
       const value = typeof args.path === 'string' ? args.path.trim() : '';
+      const extraProtected = [
+        secretsDirectory(),
+        ...(this.controller.dataDir ? [join(this.controller.dataDir, 'accounts')] : []),
+      ];
+      if (value) {
+        const resolved = isAbsolute(value) ? value : resolve(caller.run.projectPath, value);
+        if (await isProtectedPath(resolved, 'read', extraProtected))
+          throw new Error('受保护的凭据或配置路径不能读取。');
+      }
       const local =
         value && caller.target.provider === 'pi' && caller.target.gateway === 'api'
           ? await this.controller.localDocument(
@@ -2874,7 +2885,13 @@ export class AgentBridge {
             )
           : undefined;
       if (typeof local === 'string') return local;
-      return readDocument(local ? { ...args, path: local.path } : args, caller.run.projectPath, this.appRoot, steps);
+      return readDocument(
+        local ? { ...args, path: local.path } : args,
+        caller.run.projectPath,
+        this.appRoot,
+        steps,
+        extraProtected,
+      );
     }
     if (name === 'test_page')
       return testPage(await this.localPage(caller, args), {

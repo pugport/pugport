@@ -1,79 +1,148 @@
 import { lstatSync, readlinkSync, realpathSync } from 'node:fs';
 import { lstat, readlink, realpath } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const caseInsensitive = () => process.platform === 'win32' || process.platform === 'darwin';
-const fold = (value) => (caseInsensitive() ? value.toLowerCase() : value);
+const foldGrant = (value) => (process.platform === 'win32' ? value.toLowerCase() : value);
+const foldDeny = (value) =>
+  process.platform === 'win32' || process.platform === 'darwin' ? value.toLowerCase() : value;
 const MAX_SYMLINK_DEPTH = 32;
 
 const realpathNative = (target) => (typeof realpath.native === 'function' ? realpath.native(target) : realpath(target));
 const realpathNativeSync = (target) =>
   typeof realpathSync.native === 'function' ? realpathSync.native(target) : realpathSync(target);
 
-/** True when canonical `target` equals `root` or lies strictly inside it. */
-export function containsCanonicalPath(root, target) {
-  const rel = relative(fold(root), fold(target));
+/**
+ * True when canonical `target` equals `root` or lies strictly inside it.
+ * Grant checks keep exact case on macOS/Linux (protecting case-sensitive APFS volumes);
+ * pass `caseFold = true` strictly for conservative deny checks (like `isProtectedPath`).
+ */
+export function containsCanonicalPath(root, target, caseFold = false) {
+  const norm = caseFold ? foldDeny : foldGrant;
+  const rel = relative(norm(root), norm(target));
   return rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
 }
 
+function splitPathParts(targetPath) {
+  const parsed = parse(targetPath);
+  const rest = targetPath.slice(parsed.root.length);
+  const parts = rest.split(/[\\/]+/).filter((part) => part.length > 0 && part !== '.');
+  return { root: parsed.root, parts };
+}
+
 /**
- * Resolve symlinks/junctions (including dangling symlinks and not-yet-created files) using native realpath.
- * Dangling symlinks are followed via `lstat` + `readlink` so an in-workspace symlink pointing outside never
- * appears in-scope; symlink loops fail closed by throwing.
+ * Resolve symlinks/junctions (including dangling symlinks and not-yet-created files) step-by-step using
+ * `realpath.native`, `lstat`, and `readlink`, so `..` segments in a relative symlink target never collapse
+ * before intermediate directory symlinks are resolved. Symlink loops fail closed by throwing.
  */
 export async function canonicalDestination(targetPath, depth = 0) {
   if (depth > MAX_SYMLINK_DEPTH) throw new Error('Too many symbolic links');
-  let current = resolve(targetPath);
-  const suffix = [];
-  for (;;) {
-    try {
-      return resolve(await realpathNative(current), ...suffix);
-    } catch (error) {
-      if (!['ENOENT', 'ENOTDIR'].includes(error?.code) || dirname(current) === current) throw error;
-      const linkInfo = await lstat(current).catch(() => undefined);
-      if (linkInfo?.isSymbolicLink()) {
-        const linkTarget = await readlink(current);
-        const resolvedTarget = resolve(dirname(current), linkTarget);
-        return canonicalDestination(resolve(resolvedTarget, ...suffix), depth + 1);
-      }
-      suffix.unshift(basename(current));
+  const cwdBase = resolve('.');
+  const absolute = isAbsolute(targetPath)
+    ? targetPath
+    : cwdBase.endsWith(sep)
+      ? `${cwdBase}${targetPath}`
+      : `${cwdBase}${sep}${targetPath}`;
+  const { root, parts } = splitPathParts(absolute);
+  let current = await realpathNative(root).catch(() => root);
+  for (let i = 0; i < parts.length; i++) {
+    const part = parts[i];
+    if (part === '..') {
       current = dirname(current);
+      continue;
     }
+    const next = join(current, part);
+    const info = await lstat(next).catch(() => undefined);
+    if (!info) {
+      // Non-existent suffix: resolve remaining parts lexically (no symlink can exist inside a missing directory).
+      let cursor = next;
+      for (let j = i + 1; j < parts.length; j++) {
+        const tail = parts[j];
+        cursor = tail === '..' ? dirname(cursor) : join(cursor, tail);
+      }
+      return cursor;
+    }
+    if (info.isSymbolicLink()) {
+      const linkTarget = await readlink(next);
+      const remaining = parts.slice(i + 1);
+      const resolvedLink =
+        process.platform === 'win32' && linkTarget.startsWith('\\') && !linkTarget.startsWith('\\\\')
+          ? `${parse(current).root.slice(0, 2)}${linkTarget}`
+          : linkTarget;
+      // Preserve raw `..` segments in `linkTarget` by passing the uncollapsed string into recursive resolution.
+      const uncollapsed = isAbsolute(resolvedLink)
+        ? [resolvedLink, ...remaining].join(sep)
+        : [current, resolvedLink, ...remaining].join(sep);
+      return canonicalDestination(uncollapsed, depth + 1);
+    }
+    current = await realpathNative(next).catch(() => next);
   }
+  return current;
 }
 
-/** Synchronous nearest-ancestor canonicalization with dangling-symlink resolution for stream/event handlers. */
+/** Synchronous step-by-step canonicalization with dangling-symlink resolution for stream/event handlers. */
 export function canonicalDestinationSync(targetPath, depth = 0) {
   if (depth > MAX_SYMLINK_DEPTH) throw new Error('Too many symbolic links');
-  let current = resolve(targetPath);
-  const suffix = [];
-  for (;;) {
-    try {
-      return resolve(realpathNativeSync(current), ...suffix);
-    } catch (error) {
-      if (!['ENOENT', 'ENOTDIR'].includes(error?.code) || dirname(current) === current) throw error;
-      let linkInfo;
-      try {
-        linkInfo = lstatSync(current);
-      } catch {
-        linkInfo = undefined;
-      }
-      if (linkInfo?.isSymbolicLink()) {
-        const linkTarget = readlinkSync(current);
-        const resolvedTarget = resolve(dirname(current), linkTarget);
-        return canonicalDestinationSync(resolve(resolvedTarget, ...suffix), depth + 1);
-      }
-      suffix.unshift(basename(current));
+  const cwdBase = resolve('.');
+  const absolute = isAbsolute(targetPath)
+    ? targetPath
+    : cwdBase.endsWith(sep)
+      ? `${cwdBase}${targetPath}`
+      : `${cwdBase}${sep}${targetPath}`;
+  const { root, parts } = splitPathParts(absolute);
+  let current;
+  try {
+    current = realpathNativeSync(root);
+  } catch {
+    current = root;
+  }
+  for (let i = 0; i < parts.length; i++) {
+    const part = parts[i];
+    if (part === '..') {
       current = dirname(current);
+      continue;
+    }
+    const next = join(current, part);
+    let info;
+    try {
+      info = lstatSync(next);
+    } catch {
+      info = undefined;
+    }
+    if (!info) {
+      let cursor = next;
+      for (let j = i + 1; j < parts.length; j++) {
+        const tail = parts[j];
+        cursor = tail === '..' ? dirname(cursor) : join(cursor, tail);
+      }
+      return cursor;
+    }
+    if (info.isSymbolicLink()) {
+      const linkTarget = readlinkSync(next);
+      const remaining = parts.slice(i + 1);
+      const resolvedLink =
+        process.platform === 'win32' && linkTarget.startsWith('\\') && !linkTarget.startsWith('\\\\')
+          ? `${parse(current).root.slice(0, 2)}${linkTarget}`
+          : linkTarget;
+      const uncollapsed = isAbsolute(resolvedLink)
+        ? [resolvedLink, ...remaining].join(sep)
+        : [current, resolvedLink, ...remaining].join(sep);
+      return canonicalDestinationSync(uncollapsed, depth + 1);
+    }
+    try {
+      current = realpathNativeSync(next);
+    } catch {
+      current = next;
     }
   }
+  return current;
 }
 
 /**
  * Normalize tool path conventions (`@`, `~`, `file://`, Git Bash drive paths on Windows) relative to `cwd`.
- * Does NOT strip leading/trailing ASCII spaces so authorization matches the exact path opened by the tool.
+ * Does NOT strip leading/trailing ASCII spaces and preserves `..` segments for step-by-step symlink resolution
+ * in `canonicalDestination` so authorization matches the exact path opened by the OS.
  */
 export function expandToolPath(input, cwd) {
   if (typeof input !== 'string') throw new Error('Invalid file-tool path');
@@ -86,10 +155,15 @@ export function expandToolPath(input, cwd) {
   }
   const home = homedir();
   if (value === '~') value = home;
-  else if (value.startsWith('~/') || (process.platform === 'win32' && value.startsWith('~\\')))
-    value = join(home, value.slice(2));
+  else if (value.startsWith('~/') || (process.platform === 'win32' && value.startsWith('~\\'))) {
+    const cleanHome = home.replace(/[\\/]+$/, '') || parse(home).root;
+    value = cleanHome.endsWith(sep) ? `${cleanHome}${value.slice(2)}` : `${cleanHome}${sep}${value.slice(2)}`;
+  }
   if (value.startsWith('file://')) value = fileURLToPath(value);
-  return resolve(cwd, value);
+  if (isAbsolute(value)) return value;
+  const resolvedCwd = resolve(cwd);
+  const cleanCwd = resolvedCwd.replace(/[\\/]+$/, '') || parse(resolvedCwd).root;
+  return cleanCwd.endsWith(sep) ? `${cleanCwd}${value}` : `${cleanCwd}${sep}${value}`;
 }
 
 /** Environment-derived protected credential entries with explicit file/dir classification. */
@@ -174,9 +248,10 @@ export function isSafeSearchPattern(value) {
 }
 
 /**
- * True when canonical `destination` touches a protected credential/config path.
- * When `includeDescendants` is true (e.g. recursive search/find/grep/ls), also returns true if
- * `destination` is an ancestor directory of a protected path (such as `~` containing `~/.ssh`).
+ * True when canonical `destination` touches a protected credential/config path (conservatively case-folded
+ * on macOS & Windows so uppercase variants cannot bypass deny checks).
+ * When `includeDescendants` is true (e.g. recursive search/delete/move), also returns true if `destination`
+ * is an ancestor directory of a protected path (such as `~` containing `~/.ssh`).
  */
 export async function isProtectedPath(
   destination,
@@ -188,8 +263,8 @@ export async function isProtectedPath(
   const canonicalTarget = await canonicalDestination(destination).catch(() => resolve(destination));
   for (const root of protectedPaths(mode, extraRoots, env)) {
     const canonicalRoot = await canonicalDestination(root).catch(() => resolve(root));
-    if (containsCanonicalPath(canonicalRoot, canonicalTarget)) return true;
-    if (includeDescendants && containsCanonicalPath(canonicalTarget, canonicalRoot)) return true;
+    if (containsCanonicalPath(canonicalRoot, canonicalTarget, true)) return true;
+    if (includeDescendants && containsCanonicalPath(canonicalTarget, canonicalRoot, true)) return true;
   }
   return false;
 }
@@ -215,20 +290,20 @@ export function isProtectedPathSync(
     } catch {
       canonicalRoot = resolve(root);
     }
-    if (containsCanonicalPath(canonicalRoot, canonicalTarget)) return true;
-    if (includeDescendants && containsCanonicalPath(canonicalTarget, canonicalRoot)) return true;
+    if (containsCanonicalPath(canonicalRoot, canonicalTarget, true)) return true;
+    if (includeDescendants && containsCanonicalPath(canonicalTarget, canonicalRoot, true)) return true;
   }
   return false;
 }
 
-/** True when `destination` equals one of the exact canonical `allowedFiles`. */
+/** True when `destination` equals one of the exact canonical `allowedFiles` (exact case on POSIX/APFS). */
 export async function isExactAllowedFile(destination, allowedFiles = []) {
   const canonicalTarget = await canonicalDestination(destination).catch(() => undefined);
   if (!canonicalTarget) return false;
   for (const file of allowedFiles) {
     if (typeof file !== 'string' || !isAbsolute(file)) continue;
     const canonicalFile = await realpathNative(file).catch(() => undefined);
-    if (canonicalFile && fold(canonicalFile) === fold(canonicalTarget)) return true;
+    if (canonicalFile && foldGrant(canonicalFile) === foldGrant(canonicalTarget)) return true;
   }
   return false;
 }
@@ -247,7 +322,7 @@ export async function isPathWithinAllowedRoots(rawPath, cwd, extraRoots = [], pr
     for (const candidate of [cwd, ...extraRoots]) {
       if (typeof candidate !== 'string' || !isAbsolute(candidate)) continue;
       const root = await realpathNative(candidate).catch(() => undefined);
-      if (root && containsCanonicalPath(root, destination)) return true;
+      if (root && containsCanonicalPath(root, destination, false)) return true;
     }
     if (!includeDescendants && allowedFiles.length && (await isExactAllowedFile(destination, allowedFiles)))
       return true;

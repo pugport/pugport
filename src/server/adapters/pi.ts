@@ -6,7 +6,7 @@ import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import type { Adapter, ExecuteContext, ModelInfo, RuntimeSnapshot, RuntimeTarget } from '../../shared/types.js';
 import { StartupTail, spawnTarget, terminateProcess, redactError, runtimeError } from './process.js';
 import { auditNativeProcess, auditNativeProtocolMetadata, auditPermissionConfig } from './execution-audit.ts';
-import { apiEnvironment, readApiKey } from '../api-providers.js';
+import { apiEnvironment, readApiKey, secretsDirectory } from '../api-providers.js';
 import { probeFreeSource, syncFreeSourceConfig, retryAfterSeconds } from '../free-sources.ts';
 export { retryAfterSeconds } from '../free-sources.ts';
 import { apiPreset, validateApiConnection } from '../../shared/api-providers.js';
@@ -657,7 +657,8 @@ export function createPiAdapter(overrides: Partial<Dependencies> = {}): Adapter 
           ctx.input.permissionMode !== 'read-only')
       )
         throw new Error('privacy-text-only');
-      const toolless = ctx.input.untrustedContent === true || ctx.input.textOnly === true;
+      const toolless =
+        ctx.input.untrustedContent === true || ctx.input.textOnly === true || ctx.input.explicitNoTools === true;
       const writable = ctx.input.permissionMode === 'workspace-write' && !toolless;
       const showsReasoning = localModelCard(ctx.target, deps.host);
       const approvalMode = ctx.approvalMode === 'auto' ? 'auto' : 'ask';
@@ -695,6 +696,7 @@ export function createPiAdapter(overrides: Partial<Dependencies> = {}): Adapter 
       ];
       if (extension) args.push('--extension', extension);
       if (ctx.nativeSessionId) args.push('--session', await checkedSession(ctx.target, ctx.nativeSessionId, deps));
+      const webRestricted = Boolean(ctx.input.webDriven || ctx.input.webContext || ctx.input.searchAlreadyPerformed);
       const child = await deps.spawn(ctx.target, args, {
         sandbox: ctx.sandbox,
         onSandboxFailure: ctx.onSandboxFailure,
@@ -714,12 +716,19 @@ export function createPiAdapter(overrides: Partial<Dependencies> = {}): Adapter 
           // A local model card reads only the project and this turn's authorized attachments.
           COMBORUNNER_PI_READ_ROOTS: showsReasoning ? JSON.stringify([]) : '',
           COMBORUNNER_PI_ATTACHMENT_FILES: JSON.stringify(authorizedAttachmentPaths(ctx.input.attachments)),
-          // Pass host-computed protected read/write lists so API-card HOME/USERPROFILE isolation still protects
-          // the owner's real credentials (~/.ssh, ~/.aws, ~/.codex/auth.json, CLAUDE_CONFIG_DIR, APPDATA, secrets).
-          COMBORUNNER_PI_PROTECTED_READ_ROOTS: JSON.stringify(protectedPaths('read', [appDirs().secrets])),
-          COMBORUNNER_PI_PROTECTED_WRITE_ROOTS: JSON.stringify(protectedPaths('write', [appDirs().secrets])),
-          COMBORUNNER_PI_PROTECTED_ROOTS: JSON.stringify([appDirs().secrets]),
-          COMBORUNNER_PI_WEB_DRIVEN: ctx.input.webDriven ? '1' : '0',
+          // Pass host-computed protected read/write lists (including COMBORUNNER_SECRETS_DIR and managed accounts) so
+          // API-card HOME/USERPROFILE isolation still protects the owner's real credentials.
+          COMBORUNNER_PI_PROTECTED_READ_ROOTS: JSON.stringify(
+            protectedPaths('read', [secretsDirectory(), ...(ctx.dataDir ? [join(ctx.dataDir, 'accounts')] : [])]),
+          ),
+          COMBORUNNER_PI_PROTECTED_WRITE_ROOTS: JSON.stringify(
+            protectedPaths('write', [secretsDirectory(), ...(ctx.dataDir ? [join(ctx.dataDir, 'accounts')] : [])]),
+          ),
+          COMBORUNNER_PI_PROTECTED_ROOTS: JSON.stringify([
+            secretsDirectory(),
+            ...(ctx.dataDir ? [join(ctx.dataDir, 'accounts')] : []),
+          ]),
+          COMBORUNNER_PI_WEB_DRIVEN: webRestricted ? '1' : '0',
           // Clear ambient bridge data; only this live run's temporary token may be used.
           COMBORUNNER_AGENT_BRIDGE_URL: bridge?.url ?? '',
           COMBORUNNER_AGENT_BRIDGE_TOKEN: bridge?.token ?? '',
@@ -857,7 +866,7 @@ export function createPiAdapter(overrides: Partial<Dependencies> = {}): Adapter 
               decision: 'deny',
               approvalMode,
               reason: '工作区之外的文件操作',
-              ...(ctx.input.webDriven ? { blockedByPolicy: 'web-driven' } : {}),
+              ...(webRestricted ? { blockedByPolicy: 'web-driven' } : {}),
             });
             return;
           }
@@ -902,7 +911,7 @@ export function createPiAdapter(overrides: Partial<Dependencies> = {}): Adapter 
                       kind: 'native-denied',
                       provider: 'pi',
                       reason: safeToolEventText(string(packet.title) || '额外权限确认请求', 300),
-                      ...(ctx.input.webDriven ? { blockedByPolicy: 'web-driven' } : {}),
+                      ...(webRestricted ? { blockedByPolicy: 'web-driven' } : {}),
                     }
                   : {}),
                 decision: 'deny',
@@ -1055,8 +1064,8 @@ export function createPiAdapter(overrides: Partial<Dependencies> = {}): Adapter 
               provider: 'pi',
               decision: 'deny',
               approvalMode,
-              reason: ctx.input.webDriven ? '本轮上下文含网页搜索结果，Pi 自动模式不执行命令' : 'Pi 自动模式不执行命令',
-              ...(ctx.input.webDriven ? { blockedByPolicy: 'web-driven' } : {}),
+              reason: webRestricted ? '本轮上下文含网页搜索结果，Pi 自动模式不执行命令' : 'Pi 自动模式不执行命令',
+              ...(webRestricted ? { blockedByPolicy: 'web-driven' } : {}),
             });
         }
         if (packet.type === 'auto_retry_start') emit('status', 'Pi 正在重试模型请求。');

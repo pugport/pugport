@@ -39,7 +39,7 @@ import { deviceFullAccess, trustedFullAccess } from './device-access.ts';
 import { safeToolEventText, toolEventDetails } from '../../shared/tool-event-data.ts';
 import { discoverNativeInHelper } from '../native-discovery-client.ts';
 import { deferredBridgeToolNames } from '../../shared/bridge-catalog.ts';
-import { appDirs } from '../platform/dirs.ts';
+import { secretsDirectory } from '../api-providers.ts';
 import { authorizedAttachmentPaths } from '../attachments.ts';
 import { nativeAccountEnvironment } from '../native-accounts.ts';
 import {
@@ -359,6 +359,8 @@ export function claudeSecretRule(
   kind: 'dir' | 'file' = 'dir',
 ): string | undefined {
   if (/[*?\[\]{}!]/.test(path)) return undefined;
+  // On POSIX, a literal backslash is a filename character, not a path separator; reject so rules never silently shift.
+  if (path.startsWith('/') && path.includes('\\')) return undefined;
   const normalized = path.replace(/\\/g, '/');
   const absolute = normalized.replace(/^([A-Za-z]):\//, (_, drive: string) => `/${drive.toLowerCase()}/`);
   if (!absolute.startsWith('/')) return undefined;
@@ -374,46 +376,67 @@ function effectiveClaudeEnv(target: RuntimeTarget | undefined): NodeJS.ProcessEn
   }
 }
 
-function claudeEnvDenyRules(target: RuntimeTarget | undefined): { rules: string[]; missingMandatory: boolean } {
-  const env = effectiveClaudeEnv(target);
-  const rules: string[] = [];
+function claudeProtectedExtraRoots(dataDir?: string): string[] {
+  return [secretsDirectory(), ...(dataDir ? [join(dataDir, 'accounts')] : [])];
+}
+
+function claudeEnvDenyRules(
+  target: RuntimeTarget | undefined,
+  dataDir?: string,
+): { rules: string[]; missingMandatory: boolean } {
+  const childEnv = effectiveClaudeEnv(target);
+  const rules = new Set<string>();
   let missingMandatory = false;
-  for (const entry of envProtectedReadEntries([appDirs().secrets], env)) {
-    for (const tool of ['Edit', 'Read'] as const) {
-      const rule = claudeSecretRule(entry.path, tool, entry.kind);
-      if (rule) rules.push(rule);
+  const extraRoots = claudeProtectedExtraRoots(dataDir);
+  // Union host process.env AND child nativeAccountEnvironment so BOTH host custom dirs AND managed account homes
+  // (plus COMBORUNNER_SECRETS_DIR and <dataDir>/accounts) are protected.
+  const envs = childEnv === process.env ? [process.env] : [process.env, childEnv];
+  const seenRead = new Set<string>();
+  const seenWrite = new Set<string>();
+  for (const env of envs) {
+    for (const entry of envProtectedReadEntries(extraRoots, env)) {
+      const key = `${entry.kind}:${entry.path}`;
+      if (seenRead.has(key)) continue;
+      seenRead.add(key);
+      for (const tool of ['Edit', 'Read'] as const) {
+        const rule = claudeSecretRule(entry.path, tool, entry.kind);
+        if (rule) rules.add(rule);
+        else missingMandatory = true;
+      }
+    }
+    const writeDirs = [
+      ...(env.CLAUDE_CONFIG_DIR ? [join(env.CLAUDE_CONFIG_DIR, 'skills'), join(env.CLAUDE_CONFIG_DIR, 'plugins')] : []),
+      ...(env.CODEX_HOME ? [env.CODEX_HOME] : []),
+    ];
+    for (const folder of writeDirs) {
+      if (seenWrite.has(folder)) continue;
+      seenWrite.add(folder);
+      const rule = claudeSecretRule(folder, 'Edit', 'dir');
+      if (rule) rules.add(rule);
       else missingMandatory = true;
     }
   }
-  const writeDirs = [
-    ...(env.CLAUDE_CONFIG_DIR ? [join(env.CLAUDE_CONFIG_DIR, 'skills'), join(env.CLAUDE_CONFIG_DIR, 'plugins')] : []),
-    ...(env.CODEX_HOME ? [env.CODEX_HOME] : []),
-  ];
-  for (const folder of writeDirs) {
-    const rule = claudeSecretRule(folder, 'Edit', 'dir');
-    if (rule) rules.push(rule);
-    else missingMandatory = true;
-  }
-  return { rules, missingMandatory };
+  return { rules: [...rules], missingMandatory };
 }
 
 export function claudeExpectedPermissionMode(
-  ctx: Pick<ExecuteContext, 'approvalMode' | 'input' | 'target' | 'trustedProject'>,
+  ctx: Pick<ExecuteContext, 'approvalMode' | 'input' | 'target' | 'trustedProject' | 'dataDir'>,
   options?: { fallbackFromBypass?: boolean },
 ): 'manual' | 'dontAsk' | 'bypassPermissions' | 'auto' {
   const automatic = ctx.approvalMode === 'auto';
   const hybridCloud = ctx.input.hybrid?.role === 'cloud' && !ctx.input.untrustedContent;
   if (hybridCloud || !automatic) return 'manual';
-  if (
-    ctx.input.untrustedContent ||
-    claudeNativeToolMode(ctx.target, ctx.input) === 'none' ||
-    ctx.input.permissionMode === 'read-only'
-  )
+  if (ctx.input.untrustedContent || claudeNativeToolMode(ctx.target, ctx.input) === 'none') return 'dontAsk';
+  const missingMandatory = claudeEnvDenyRules(ctx.target, ctx.dataDir).missingMandatory;
+  if (ctx.input.permissionMode === 'read-only') {
+    // Fail closed if mandatory credential deny rules cannot encode before granting blanket Read,Glob,Grep.
+    if (missingMandatory) throw new Error('runtime-permission-or-sandbox-error');
     return 'dontAsk';
+  }
   if (!trustedFullAccess(ctx)) return 'auto';
   if (options?.fallbackFromBypass && !deviceFullAccess(ctx)) return 'auto';
   // Require every mandatory credential/config deny rule to encode cleanly before selecting bypassPermissions.
-  if (claudeEnvDenyRules(ctx.target).missingMandatory) {
+  if (missingMandatory) {
     if (deviceFullAccess(ctx)) throw new Error('runtime-permission-or-sandbox-error');
     return 'auto';
   }
@@ -549,7 +572,7 @@ export function claudeExecutionArgs(
       '~/.pugport/**',
     ].map((path) => `Read(${path})`),
   ];
-  deny.push(...claudeEnvDenyRules(ctx.target).rules);
+  deny.push(...claudeEnvDenyRules(ctx.target, ctx.dataDir).rules);
   args.push(
     '--settings',
     JSON.stringify({
@@ -1041,6 +1064,12 @@ export function createClaudeAdapter(overrides: Partial<Dependencies> = {}): Adap
     },
     async execute(ctx: ExecuteContext) {
       let mcpConfigPath: string | undefined;
+      let endedTools = false;
+      const endToolsOnce = () => {
+        if (endedTools) return;
+        endedTools = true;
+        ctx.endTools?.();
+      };
       const noTools = claudeNativeToolMode(ctx.target, ctx.input) === 'none';
       if (noTools) ctx.registerSteer?.(undefined, { state: 'unsupported' });
       try {
@@ -1157,6 +1186,8 @@ export function createClaudeAdapter(overrides: Partial<Dependencies> = {}): Adap
           let observedModel = '';
           let observedNoTools = false;
           let receivedInit = false;
+          let confirmedDeviceBypass = false;
+          let promptWritten = false;
           const activeHooks = new Set<string>();
           let offered: IdleClaudeSession | undefined;
           let output = '';
@@ -1174,6 +1205,7 @@ export function createClaudeAdapter(overrides: Partial<Dependencies> = {}): Adap
           const reportedDenials = new Set<string>();
           const toolCalls = new Map<string, { name: string; background: boolean; path?: string }>();
           const childEnv = effectiveClaudeEnv(ctx.target);
+          const protectedExtraRoots = claudeProtectedExtraRoots(ctx.dataDir);
           const isSecretDenied = (toolName: string, input: ObjectValue, callId?: string): boolean => {
             const candidate =
               text(input.file_path) ||
@@ -1185,7 +1217,11 @@ export function createClaudeAdapter(overrides: Partial<Dependencies> = {}): Adap
               const expanded = expandToolPath(candidate, ctx.input.projectPath);
               const mode = ['Edit', 'Write', 'NotebookEdit'].includes(toolName) ? 'write' : 'read';
               const includeDescendants = toolName === 'Glob' || toolName === 'Grep';
-              return isProtectedPathSync(expanded, mode, [appDirs().secrets], childEnv, includeDescendants);
+              return (
+                isProtectedPathSync(expanded, mode, protectedExtraRoots, process.env, includeDescendants) ||
+                (childEnv !== process.env &&
+                  isProtectedPathSync(expanded, mode, protectedExtraRoots, childEnv, includeDescendants))
+              );
             } catch {
               return false;
             }
@@ -1258,10 +1294,22 @@ export function createClaudeAdapter(overrides: Partial<Dependencies> = {}): Adap
           });
           // Install a rejection observer before awaiting initialization.
           void completed.catch(() => undefined);
+          const canPreDispatchAutoRetry = () =>
+            !fallbackFromBypass &&
+            attemptExpectedMode === 'bypassPermissions' &&
+            !deviceFullAccess(ctx) &&
+            !reused &&
+            !promptWritten &&
+            !receivedInit &&
+            !hadAssistantOutput &&
+            !output &&
+            !ctx.signal.aborted;
           const fail = (error: Error): void => {
             if (!settled) {
               settled = true;
-              ctx.endTools?.();
+              // Keep the AgentBridge token alive when a pre-dispatch bypass startup failure will retry in auto mode;
+              // the outer finally always revokes the bridge token when execute() ends.
+              if (!canPreDispatchAutoRetry()) endToolsOnce();
               ctx.registerSteer?.(undefined, { state: 'finishing' });
               transition?.interrupted.reject(error);
               transition?.accepted?.reject(error);
@@ -1304,7 +1352,7 @@ export function createClaudeAdapter(overrides: Partial<Dependencies> = {}): Adap
               );
             else {
               settled = true;
-              ctx.endTools?.();
+              endToolsOnce();
               ctx.registerSteer?.(undefined, { state: 'finishing' });
               resolveRun();
             }
@@ -1538,11 +1586,28 @@ export function createClaudeAdapter(overrides: Partial<Dependencies> = {}): Adap
                       const candidate =
                         tool === 'Read' ? text(toolInput.file_path) : text(toolInput.path) || ctx.input.projectPath;
                       return candidate
-                        ? isPathWithinAllowedRoots(candidate, ctx.input.projectPath, [], [appDirs().secrets], {
-                            allowedFiles: authorizedAttachmentPaths(ctx.input.attachments),
-                            includeDescendants: tool === 'Glob' || tool === 'Grep',
-                            env: childEnv,
-                          })
+                        ? (async () => {
+                            const opts = {
+                              allowedFiles: authorizedAttachmentPaths(ctx.input.attachments),
+                              includeDescendants: tool === 'Glob' || tool === 'Grep',
+                            };
+                            if (
+                              !(await isPathWithinAllowedRoots(
+                                candidate,
+                                ctx.input.projectPath,
+                                [],
+                                protectedExtraRoots,
+                                { ...opts, env: process.env },
+                              ))
+                            )
+                              return false;
+                            return childEnv === process.env
+                              ? true
+                              : isPathWithinAllowedRoots(candidate, ctx.input.projectPath, [], protectedExtraRoots, {
+                                  ...opts,
+                                  env: childEnv,
+                                });
+                          })()
                         : Promise.resolve(false);
                     })();
                   const allowed =
@@ -1636,6 +1701,13 @@ export function createClaudeAdapter(overrides: Partial<Dependencies> = {}): Adap
                 expectedMode === 'bypassPermissions' &&
                 deviceFullAccess(ctx) &&
                 typeof packet.permissionMode !== 'string';
+              if (
+                expectedMode === 'bypassPermissions' &&
+                deviceFullAccess(ctx) &&
+                packet.permissionMode === 'bypassPermissions'
+              ) {
+                confirmedDeviceBypass = true;
+              }
               if (
                 ctx.approvalMode === 'auto' &&
                 ctx.input.hybrid?.role !== 'cloud' &&
@@ -1755,6 +1827,14 @@ export function createClaudeAdapter(overrides: Partial<Dependencies> = {}): Adap
                     ctx.emit({ at: new Date().toISOString(), type: 'reasoning', text: text(block.thinking) });
                   }
                   if (block.type === 'tool_use' && packet.isReplay !== true) {
+                    if (
+                      attemptExpectedMode === 'bypassPermissions' &&
+                      deviceFullAccess(ctx) &&
+                      !confirmedDeviceBypass
+                    ) {
+                      fail(new Error('runtime-permission-or-sandbox-error'));
+                      return;
+                    }
                     const id = text(block.id),
                       name = text(block.name);
                     if (
@@ -1913,7 +1993,11 @@ export function createClaudeAdapter(overrides: Partial<Dependencies> = {}): Adap
                   fail(new Error('runtime-steering-result-identity-missing'));
               } else {
                 transition?.accepted?.resolve();
-                completeResult(packet);
+                if (attemptExpectedMode === 'bypassPermissions' && deviceFullAccess(ctx) && !confirmedDeviceBypass) {
+                  fail(new Error('runtime-permission-or-sandbox-error'));
+                } else {
+                  completeResult(packet);
+                }
               }
             } else if (packet.type === 'system') {
               auditNativeProtocolMetadata(ctx, packet, true);
@@ -1925,6 +2009,7 @@ export function createClaudeAdapter(overrides: Partial<Dependencies> = {}): Adap
             if (ctx.signal.aborted) abort();
             if (!reused) await channel.request({ subtype: 'initialize' });
             if (ctx.signal.aborted) throw new Error('Run cancelled.');
+            promptWritten = true;
             channel.write({
               type: 'user',
               uuid: currentUserId,
@@ -1976,16 +2061,7 @@ export function createClaudeAdapter(overrides: Partial<Dependencies> = {}): Adap
                 });
               throw new Error('native-session-unavailable');
             }
-            if (
-              !fallbackFromBypass &&
-              attemptExpectedMode === 'bypassPermissions' &&
-              !deviceFullAccess(ctx) &&
-              !reused &&
-              !receivedInit &&
-              !hadAssistantOutput &&
-              !output &&
-              !ctx.signal.aborted
-            ) {
+            if (canPreDispatchAutoRetry()) {
               throw Object.assign(new Error('claude-bypass-startup-retry'), { retryAutoFallback: true });
             }
             throw error;
@@ -2015,7 +2091,7 @@ export function createClaudeAdapter(overrides: Partial<Dependencies> = {}): Adap
           throw error;
         }
       } finally {
-        ctx.endTools?.();
+        endToolsOnce();
         ctx.registerSteer?.(undefined, { state: 'finishing' });
         if (mcpConfigPath) await rm(mcpConfigPath, { force: true }).catch(() => {});
       }
