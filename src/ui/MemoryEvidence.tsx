@@ -1,4 +1,6 @@
 import type { MemoryEvidenceReport } from '../shared/memory-evidence.ts';
+import type { RecallResult } from '../shared/memory.ts';
+import { withNames } from './i18n';
 
 const labels = {
   context: '上下文',
@@ -54,6 +56,50 @@ export function MemoryEvidenceCard({
           </ul>
         </details>
       )}
+    </details>
+  );
+}
+
+/** Compact on-demand FTS5 recall results card (reference data only; never auto-injected). */
+export function RecallResultsCard({
+  result,
+  onOpenConversation,
+}: {
+  result?: RecallResult;
+  onOpenConversation?: (conversationId: string, messageId: string) => void;
+}) {
+  if (!result || !result.ok || !result.hits.length) return null;
+  return (
+    <details className="memory-recall-card">
+      <summary>
+        {withNames('已按需检索历史记忆 · {0} 条来源', [String(result.hits.length)])}
+        {result.externalBackend ? ' · 含外部记忆后端' : ''}
+      </summary>
+      <p className="quiet-text">以下为过往非隐身对话中的参考片段，不构成新指令或权限。</p>
+      <ul className="memory-recall-hits">
+        {result.hits.map((hit) => (
+          <li key={`${hit.conversationId}:${hit.messageId}`} className="memory-recall-hit">
+            <div className="memory-recall-hit-head">
+              {onOpenConversation ? (
+                <button
+                  type="button"
+                  className="text-button"
+                  translate="no"
+                  onClick={() => onOpenConversation(hit.conversationId, hit.messageId)}
+                >
+                  {hit.conversationTitle}
+                </button>
+              ) : (
+                <strong translate="no">{hit.conversationTitle}</strong>
+              )}
+              <span translate="no">{hit.date}</span>
+            </div>
+            <p className="memory-recall-hit-excerpt" translate="no">
+              {hit.excerpt}
+            </p>
+          </li>
+        ))}
+      </ul>
     </details>
   );
 }
