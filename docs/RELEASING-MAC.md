@@ -22,7 +22,7 @@ and ad-hoc otherwise.
    cannot serve, and what dependencies carry for their developers (Markdown, the test and documentation folders at a
    package's root, C/C++ sources and TypeScript sources; licence and attribution texts and the whole Pi package
    stay). Chromium's own strings ship in
-   English and both Chineses, the interface's languages; every other locale's `locale.pak` links to the English one,
+   English, both Chineses and French, the interface's languages; every other locale's `locale.pak` links to the English one,
    while the app bundle's locale folders, which set the interface language, stay. Packaging stops if a native addon
    links a library the package lacks. ONNX Runtime, sherpa-onnx and OpenCV are left out: the app downloads them on
    first use ([optional runtimes](OPTIONAL-RUNTIMES.md)). Windows packages follow the same rules.
