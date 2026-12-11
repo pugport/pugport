@@ -1353,7 +1353,11 @@
     border-color var(--dur-1) var(--ease),
     color var(--dur-1) var(--ease);
 }
-.bot-ws-pill:hover:not(:disabled) {
+/*
+ * Hover tints only unpicked pills. A picked pill (single choice or chip) always stays solid accent with on-accent
+ * ink, also under the pointer, so it never turns into white text on the near-transparent hover tint.
+ */
+.bot-ws-pill:not(.is-on):hover:not(:disabled) {
   border-color: var(--border-strong);
   background: var(--hover);
 }
@@ -1362,9 +1366,8 @@
   background: var(--accent);
   color: var(--on-accent);
 }
-.bot-ws-pill.is-chip.is-on {
-  background: var(--accent-soft-strong);
-  color: var(--accent-text);
+.bot-ws-pill.is-on:hover:not(:disabled) {
+  background: var(--accent-hover);
 }
 .bot-ws-pill:disabled {
   opacity: 0.55;
@@ -1589,9 +1592,8 @@
   top: -24px;
   z-index: 1;
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: 12px;
   padding: 8px 0;
   border-bottom: 1px solid var(--border);
   background: var(--surface-1);
@@ -1602,7 +1604,14 @@
   gap: 4px;
   min-width: 0;
   overflow-x: auto;
+  /* The end padding scrolls into the fade, so the last chip can always be read in full. */
+  padding-right: 32px;
   scrollbar-width: none;
+  -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 32px), transparent);
+  mask-image: linear-gradient(to right, #000 calc(100% - 32px), transparent);
+}
+.bot-report-outline::-webkit-scrollbar {
+  display: none;
 }
 .bot-report-jump {
   flex: none;
@@ -1629,6 +1638,11 @@
   flex: none;
   gap: 2px;
   margin-left: auto;
+  padding-left: 8px;
+  border-left: 1px solid var(--border);
+}
+.bot-report-outline + .bot-report-actions {
+  margin-left: 0;
 }
 .bot-report-actions .bot-btn {
   height: 28px;
@@ -1774,6 +1788,16 @@
   }
 }
 @media (max-width: 640px) {
+  .bot-report-toolbar {
+    flex-wrap: wrap;
+  }
+  .bot-report-outline {
+    flex-basis: 100%;
+  }
+  .bot-report-actions {
+    padding-left: 0;
+    border-left: 0;
+  }
   .bot-ws-header {
     flex-wrap: wrap;
     padding: 14px 16px;

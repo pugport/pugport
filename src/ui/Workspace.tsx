@@ -259,6 +259,7 @@ import {
   failureNotice,
   localizeNoticeDetails,
   noticeMessage,
+  softFileNotice,
   systemNoticeText,
   type SystemNotice,
 } from '../shared/system-notices';
@@ -1698,7 +1699,7 @@ export function WorkflowTrace({
   const displayStatus = workflowDisplayStatus(workflow, state.runs);
   const followUp = workflowFollowUp(workflow);
   const continuation = workflowContinuation(workflow);
-  const softFileNote = workflow.status === 'completed' && workflow.fileChangeNotice;
+  const softFileNote = softFileNotice(workflow);
   const showOutcome =
     !continuation &&
     (softFileNote || needsContinuation(workflow) || (workflow.status === 'cancelled' && workflow.stopped));

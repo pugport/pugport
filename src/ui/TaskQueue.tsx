@@ -14,7 +14,7 @@ import {
   Terminal,
 } from 'lucide-react';
 import type { AppState, Workflow } from '../shared/types';
-import { systemNoticeText } from '../shared/system-notices';
+import { softFileNotice, systemNoticeText } from '../shared/system-notices';
 import { runtimeIdentity } from './core-runtime';
 import { queuedSteeringRun, steerQueuedWorkflow } from './composer-steering';
 import { formatElapsedDuration, workflowElapsed } from './WorkflowElapsed';
@@ -198,7 +198,7 @@ export function QueueItem({
           ? workflow.error ||
             runs.at(-1)?.error ||
             `${workflowStatusLabels[workflow.status]}；检查执行记录，处理后可继续未完成的工作。`
-          : workflow.status === 'completed' && workflow.fileChangeNotice
+          : softFileNotice(workflow)
             ? systemNoticeText.noFileChanges
             : canContinueWorkflow(workflow)
               ? workflow.error || '已停止；可从中断处继续，沿用原执行器和已完成的步骤。'
