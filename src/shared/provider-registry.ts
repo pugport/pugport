@@ -117,12 +117,14 @@ export const providerSpecs: Readonly<Record<Provider, ProviderSpec>> = {
   },
   /**
    * Google's Antigravity CLI (`agy`), run unmodified in headless mode (`agy -p`), as its FAQ permits
-   * (https://antigravity.google/docs/faq/). The owner signs in inside agy; PugPort never reads, copies or passes its
-   * credentials, never changes its runtime, never uses it as a bare model and never shares it.
+   * (https://antigravity.google/docs/faq/). The owner signs in inside agy (`agy login`, opened in their own Terminal
+   * on macOS); PugPort never reads, copies or passes its credentials, never changes its runtime, never uses it as a
+   * bare model and never shares it.
    */
   antigravity: {
     transport: 'cli',
     accountIdentity: 'login',
+    loginArgs: ['login'],
     commandAutoDiscovery: true,
     runsCommands: true,
     wholeTasksOnly: true,

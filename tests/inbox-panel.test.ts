@@ -18,7 +18,9 @@ const sample = (action: InboxAction = { kind: 'sign-in', runtimeId: 'synthetic/a
 });
 async function fixture(
   notices: InboxNotice[] = [],
-  targets: Array<{ id: string; accountId?: string }> = [{ id: 'synthetic/account', accountId: 'managed' }],
+  targets: Array<{ id: string; accountId?: string; provider?: string; environment?: string }> = [
+    { id: 'synthetic/account', accountId: 'managed' },
+  ],
 ) {
   const h = uiHarness(await bundle);
   const calls: Array<{ path: string; body: unknown }> = [];
@@ -325,6 +327,21 @@ for (const scenario of [
     f.h.unmount();
   });
 }
+
+for (const platform of ['darwin', 'win32'])
+  test(`sign-in for the default Antigravity card on ${platform} ${platform === 'darwin' ? 'opens its own login' : 'opens the connection page'}`, async () => {
+    const target = { id: 'antigravity-native', provider: 'antigravity', environment: 'native' };
+    const f = await fixture([sample({ kind: 'sign-in', runtimeId: target.id })], [target]);
+    Object.assign(f.props, { terminalSignIn: platform === 'darwin' });
+    await f.open();
+    const action = findNode(f.render(), (node) => node.type === 'button' && text(node) === '登录')!;
+    await action.props.onClick();
+    const darwin = platform === 'darwin';
+    assert.equal(f.calls[1]?.path, darwin ? '/api/accounts/antigravity-native/login' : undefined);
+    assert.equal(f.pages[0], darwin ? undefined : 'integrations');
+    assert.match(f.messages[0]?.message ?? '', darwin ? /已在终端打开登录/ : /^$/);
+    f.h.unmount();
+  });
 
 test('only repeated notices show a count beside the relative time', async () => {
   for (const count of [1, 2]) {

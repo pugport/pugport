@@ -9,7 +9,9 @@ as a sub-agent that does a whole task. These limits from the FAQ are enforced in
 `tests/antigravity.test.ts`:
 
 - PugPort never reads, copies or passes agy's OAuth tokens or credentials. The owner signs in inside agy. PugPort gives
-  agy no Google key from its own environment.
+  agy no Google key from its own environment. On macOS the sign-in button opens the owner's Terminal to run the
+  unmodified `agy login` of their own local agy; that is the owner signing in inside official agy, under the same
+  personal-only, no-credential-reading limits (`antigravityTerminalLoginProblem`, never a `spawnTarget` launch).
 - PugPort never modifies or bypasses agy's runtime. Only the `agy` binary starts, with no saved extra arguments and only
   PugPort's print-mode flags or `--version`, `models` and `update` (`src/server/adapters/antigravity-policy.ts`,
   checked by `spawnTarget` for every process).

@@ -862,6 +862,8 @@ export type AppState = {
     localModelSources?: boolean;
     /** Hybrid mode and the privacy gate settings are offered on this computer. */
     hybridMode?: boolean;
+    /** The default local Cursor and Antigravity cards sign in by opening the CLI's own login in Terminal (macOS). */
+    terminalSignIn?: boolean;
     /** Automatic update checks run hourly and at every launch here (the signed Mac feed). */
     updateHourly?: boolean;
   };

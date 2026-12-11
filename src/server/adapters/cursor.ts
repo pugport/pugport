@@ -245,7 +245,7 @@ const quota = (): RuntimeSnapshot['quota'] => ({
   source: 'Cursor account dashboard',
   observedAt: null,
   windows: [],
-  note: 'Cursor 没有公开的余额查询；在“用量与连接”的 Cursor 一项里开启“自动读取用量和赠送额度”后，这里会自动显示。',
+  note: 'Cursor 没有公开的余额查询；开启“自动读取用量和赠送额度”后，这里会显示本账期用量和赠送额度。',
 });
 
 function cursorFailure(payload: unknown): string {

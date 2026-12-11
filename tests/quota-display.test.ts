@@ -318,7 +318,7 @@ test('disabled Cursor usage and a completed Claude identity check show unknown q
   for (const provider of ['cursor', 'claude'] as const) {
     const note =
       provider === 'cursor'
-        ? 'Cursor 没有公开的余额查询；在“用量与连接”的 Cursor 一项里开启“自动读取用量和赠送额度”后，这里会自动显示。'
+        ? 'Cursor 没有公开的余额查询；开启“自动读取用量和赠送额度”后，这里会显示本账期用量和赠送额度。'
         : '查询期间无法确认同一 Claude 账号；未采用本次额度和套餐，请刷新后重试。';
     const runtime: RuntimeSnapshot = {
       ...snapshot,

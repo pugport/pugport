@@ -1,6 +1,7 @@
 import { currentLocale } from './i18n';
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { nativeCliProviders, providerSpec } from '../shared/provider-registry';
+import { terminalCliSignIn } from '../shared/cli-sign-in';
 import {
   ChevronDown,
   Clock,
@@ -76,7 +77,7 @@ type Props = { state: AppState; api: Api; reload: () => Promise<void>; notify: N
 type CursorUsageControl = { enabled: boolean; pending: boolean; change: (enabled: boolean) => Promise<void> };
 
 /** This is one app setting, shared by every Cursor row. */
-function useCursorUsageSetting({ state, api, reload, notify }: Props): CursorUsageControl {
+export function useCursorUsageSetting({ state, api, reload, notify }: Props): CursorUsageControl {
   const [enabled, setEnabled] = useState(state.settings.cursorUsageFromEditor === true);
   const [pending, setPending] = useState(false);
   const inFlight = useRef(false);
@@ -237,7 +238,7 @@ export function quotaLeft(snapshot?: RuntimeSnapshot): number | undefined {
 }
 const tone = (left: number) => (left <= 10 ? 'low' : left <= 30 ? 'mid' : 'good');
 
-function useAccounts(api: Api) {
+export function useAccounts(api: Api) {
   const [accounts, setAccounts] = useState<NativeAccountsState>();
   const load = () =>
     api<NativeAccountsState>('/api/accounts', undefined, 'GET')
@@ -300,8 +301,12 @@ export function CliConnectionAction({
           });
         }
         await props.api(`/api/accounts/external-claude-profiles/${encodeURIComponent(target.id)}/check`, {});
-      } else if (login && !providerSpec(target.provider)?.loginArgs) {
-        // Antigravity: the owner signs in inside agy itself; PugPort never handles its login.
+      } else if (login && terminalCliSignIn(target, props.state.app.terminalSignIn === true)) {
+        // macOS, the default Cursor or Antigravity card: the CLI's own login opens in Terminal, in its own profile.
+        await props.api(`/api/accounts/${encodeURIComponent(target.id)}/login`, {});
+        props.notify({ tone: 'info', message: '已在终端打开登录，在浏览器里完成后会自动检查。' });
+      } else if (login && target.provider === 'antigravity') {
+        // Elsewhere the owner signs in inside agy itself; PugPort never handles its login.
         props.notify({
           tone: 'info',
           message: '请在终端运行 agy 并在里面完成登录，然后回来点「检查」。',

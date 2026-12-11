@@ -7,7 +7,7 @@ import { isCoreRuntime } from './core-runtime';
 import { useEffect, useState } from 'react';
 import { UsageSpend } from './UsageSpend';
 import { Activity, RefreshCw } from 'lucide-react';
-import type { AppState, Project } from '../shared/types';
+import type { AppState, Project, RuntimeSnapshot } from '../shared/types';
 import type { TaskCost, UsageAggregate, UsageReport } from '../shared/usage';
 import { showDiscoveredCli } from '../shared/runtime-readiness';
 import { QuotaCard, dateLabel, readableError } from './App';
@@ -16,6 +16,8 @@ import { useQuotaDisplay } from './use-quota-display';
 import type { Api, Notice } from './Workspace';
 import { WebAgentQuotas } from './ExternalAgents';
 import { ApiQuotaCard } from './UsageQuota';
+import { QuotaCardActions } from './QuotaCardActions';
+import { useAccounts } from './Executors';
 import { ExecutorActivityContext } from './ExecutorActivity';
 import { executorTasks } from './executor-activity';
 import { shownName, translateInterfaceText } from './i18n';
@@ -121,6 +123,7 @@ export function UsagePage({
   now,
   refreshing,
   refresh,
+  reload,
   notify,
   onInspect,
   onConversation,
@@ -133,10 +136,14 @@ export function UsagePage({
   now: number;
   refreshing: boolean;
   refresh: () => Promise<void>;
+  /** Reloads app state after a card's own control (sign-in, usage reading) changed something. */
+  reload?: () => Promise<void>;
   notify: (notice: Notice) => void;
   onInspect: (id: string) => void;
   onConversation?: (id: string) => void;
 }) {
+  // Cached account reads only, so a card's sign-in waits while a run or a sign-in holds that account.
+  const [accounts] = useAccounts(api);
   const [savedTab] = useState(() => {
     try {
       return JSON.parse(sessionStorage.getItem('pugport-usage-selection') ?? 'null')?.[0] === 'usage'
@@ -209,6 +216,16 @@ export function UsagePage({
   const updatedAt = [...state.runtimes.map((runtime) => runtime.quota.observedAt), webUpdatedAt, deviceUpdatedAt]
     .filter((at): at is string => !!at && Number.isFinite(Date.parse(at)))
     .sort((a, b) => Date.parse(b) - Date.parse(a))[0];
+  const cardActions = (runtime: RuntimeSnapshot) => (
+    <QuotaCardActions
+      runtime={runtime}
+      account={accounts?.accounts.find((account) => account.runtimeId === runtime.id)}
+      state={state}
+      api={api}
+      reload={reload ?? refresh}
+      notify={notify}
+    />
+  );
   if (tab === 'usage')
     return <UsageSpend state={state} api={api} onInspect={onInspect} onConversation={onConversation} />;
   return (
@@ -252,6 +269,7 @@ export function UsagePage({
               now={now}
               maxAge={state.settings.maxQuotaAgeSeconds}
               autoUseResetCards={state.settings.autoUseResetCards}
+              actions={cardActions(runtime)}
               zoomable
             />
           ))}
@@ -274,6 +292,7 @@ export function UsagePage({
               now={now}
               maxAge={state.settings.maxQuotaAgeSeconds}
               autoUseResetCards={state.settings.autoUseResetCards}
+              actions={cardActions(zoomedRuntime)}
             />
           </QuotaZoom>
         )}

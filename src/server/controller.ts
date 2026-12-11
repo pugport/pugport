@@ -266,6 +266,8 @@ import {
   defaultNativeAccountFingerprint,
   nativeAccountLoginPending,
 } from './native-accounts.ts';
+import { launchTerminalSignIn, terminalSignInAvailable } from './platform/cli-sign-in.ts';
+import { terminalCliSignIn, terminalSignInProviders } from '../shared/cli-sign-in.ts';
 import {
   isExternalClaudeTarget,
   type ExternalClaudeRuntimeTarget,
@@ -547,7 +549,15 @@ type ControllerOptions = {
   now?: () => number;
   taskJudge?: Pick<TaskJudge, 'judge'>;
   memoryEvidenceJudge?: Pick<MemoryEvidenceJudge, 'assess'>;
-  nativeLogin?: { pending?: typeof nativeAccountLoginPending; launch?: typeof launchAccountLogin; pollMs?: number };
+  nativeLogin?: {
+    pending?: typeof nativeAccountLoginPending;
+    launch?: typeof launchAccountLogin;
+    pollMs?: number;
+    /** The default local card's own CLI sign-in in a macOS Terminal (see cli-sign-in.ts). */
+    terminal?: typeof launchTerminalSignIn;
+    /** How often a card signing in through Terminal is checked again. */
+    terminalPollMs?: number;
+  };
   recycleAccountHome?: typeof moveToRecycleBin;
   localServers?: {
     timeoutMs?: number;
@@ -855,6 +865,10 @@ export class Controller extends EventEmitter {
   private readonly nativeLoginPending: typeof nativeAccountLoginPending;
   private readonly recycleAccountHome: typeof moveToRecycleBin;
   private readonly launchNativeLogin: typeof launchAccountLogin;
+  private readonly launchTerminalLogin: typeof launchTerminalSignIn;
+  private readonly terminalLoginPollMs: number;
+  /** Default local cards whose sign-in runs in Terminal: checked again until they are signed in, for a while. */
+  private readonly terminalLogins = new Map<string, NodeJS.Timeout>();
   private readonly loginPollMs: number;
   private readonly watchedLogins = new Set<string>();
   private readonly launchingLogins = new Set<string>();
@@ -913,6 +927,8 @@ export class Controller extends EventEmitter {
     this.recycleAccountHome = options.recycleAccountHome ?? moveToRecycleBin;
     this.launchNativeLogin = options.nativeLogin?.launch ?? launchAccountLogin;
     this.loginPollMs = options.nativeLogin?.pollMs ?? 1000;
+    this.launchTerminalLogin = options.nativeLogin?.terminal ?? launchTerminalSignIn;
+    this.terminalLoginPollMs = options.nativeLogin?.terminalPollMs ?? 5000;
     this.accountHealth = new AccountHealth(this.store.db, this.clock);
     this.freeHealth = new FreeSourceHealth(this.store.db, this.clock);
     this.cooldown = new ExecutorCooldownStore(this.store.db, this.clock);
@@ -2416,6 +2432,13 @@ export class Controller extends EventEmitter {
   async loginNativeAccount(id: string) {
     if (this.updating.has(id)) throw new Error('正在更新命令行，请稍后检查。');
     if (this.closing) throw new Error('应用正在关闭。');
+    const local = this.targets.find((t) => t.id === id);
+    if (
+      local &&
+      terminalSignInProviders.includes(local.provider) &&
+      terminalCliSignIn(local, terminalSignInAvailable(this.host))
+    )
+      return this.loginInTerminal(local);
     const target = this.nativeAccount(id);
     if (!target.accountId) throw new Error('保留现有本机账号登录；添加第二个账号时使用独立登录。');
     if (this.launchingLogins.has(id) || this.nativeLoginPending(target))
@@ -2442,6 +2465,45 @@ export class Controller extends EventEmitter {
       this.launchingLogins.delete(id);
       if (!this.closing) void this.pollNativeLogins();
     }
+  }
+  /** The default local Cursor or Antigravity card on macOS: the CLI's own login, in Terminal, in its own profile. */
+  private async loginInTerminal(target: RuntimeTarget) {
+    const id = target.id;
+    if (this.launchingLogins.has(id)) throw new Error('登录窗口正在打开，请稍候。');
+    this.launchingLogins.add(id);
+    try {
+      const result = await this.launchTerminalLogin(target, this.dataDir);
+      this.watchTerminalLogin(id);
+      return result;
+    } finally {
+      this.launchingLogins.delete(id);
+    }
+  }
+  /** Checks the card again every few seconds until it is signed in, or for five minutes. */
+  private watchTerminalLogin(id: string): void {
+    clearInterval(this.terminalLogins.get(id));
+    const until = this.clock() + 5 * 60_000;
+    let checking = false;
+    const stop = () => {
+      clearInterval(timer);
+      if (this.terminalLogins.get(id) === timer) this.terminalLogins.delete(id);
+    };
+    const timer = setInterval(() => {
+      // The deadline holds even while a check is stuck.
+      if (this.closing || this.clock() > until) return stop();
+      if (checking) return;
+      checking = true;
+      void this.refresh({ runtimeIds: [id], fresh: true })
+        .catch(() => undefined)
+        .finally(() => {
+          checking = false;
+          // Only a signed-in card ends the watch; a passing error or unknown check keeps it going.
+          const snapshot = this.snapshots.find((s) => s.id === id);
+          if (snapshot?.status === 'ready' && snapshot.availability?.reason !== 'authentication') stop();
+        });
+    }, this.terminalLoginPollMs);
+    timer.unref();
+    this.terminalLogins.set(id, timer);
   }
   private watchNativeLogin(id: string): void {
     this.watchedLogins.add(id);
@@ -2965,6 +3027,7 @@ export class Controller extends EventEmitter {
         packaged: process.env.COMBORUNNER_PACKAGED === '1',
         ...(localModelSources(this.host) ? { localModelSources: true } : {}),
         ...(hybridModeAvailable(this.host) ? { hybridMode: true } : {}),
+        ...(terminalSignInAvailable(this.host) ? { terminalSignIn: true } : {}),
         ...(this.appUpdateCheck?.checksHourly() ? { updateHourly: true } : {}),
       },
       appUpdate: this.appUpdateCheck?.visible(),
@@ -7964,6 +8027,9 @@ export class Controller extends EventEmitter {
     clearInterval(this.machineTimer);
     this.loginMonitorTimer = undefined;
     this.watchedLogins.clear();
+    // Tests build a bare controller from the prototype, without this field.
+    for (const timer of this.terminalLogins?.values() ?? []) clearInterval(timer);
+    this.terminalLogins?.clear();
     for (const a of this.active.values()) {
       a.abort.abort();
       this.revokeBridgeTokens(a.run.id);
