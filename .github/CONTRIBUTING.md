@@ -182,7 +182,7 @@ Sum additions and deletions for every changed file except this exact list:
 
 Docs, tests, scripts, workflows, and handwritten declarations count. For renames, both paths must qualify for exclusion. Exclusions affect counting, not review. The bot reports total, excluded, and counted lines.
 
-The bot adds `size:large` and an advisory comment above the threshold. Size alone never fails the check. Counting or GitHub API errors still fail rather than report an unverified result. Historical `size:waived` labels and comments may remain, but new commits need no size approval. Normal review and verification requirements still apply.
+The bot checks open PRs every 30 minutes, recounting only PRs whose head changed since its last report, and adds `size:large` and an advisory comment above the threshold. Size alone never fails the check. Counting or GitHub API errors still fail rather than report an unverified result. Historical `size:waived` labels and comments may remain, but new commits need no size approval. Normal review and verification requirements still apply.
 
 ## How decisions are made
 
