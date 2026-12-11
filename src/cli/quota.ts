@@ -30,22 +30,34 @@ export function totalsSummary(totals: readonly QuotaTotal[], theme?: Theme): str
     .join(theme ? theme.fg('dim', ' · ') : ' · ');
 }
 
+const usd = (value: number) => `$${value.toFixed(2)}`;
+/** An API card's credit as dollars: "$199.88 / $200.00 (100%)", or that it is used up or over. */
+export function apiBudgetText(budget: NonNullable<QuotaLine['apiBudget']>, theme: Theme): string {
+  const balance = `${usd(budget.remainingUsd)} / ${usd(budget.limitUsd)}`;
+  if (budget.phase === 'expired') return theme.tone(0, `已过期 ${balance}`);
+  if (budget.phase === 'exhausted') return theme.tone(0, `已达上限 ${balance}`);
+  const percent = budget.limitUsd > 0 ? Math.round((budget.remainingUsd / budget.limitUsd) * 100) : 0;
+  return theme.tone(percent, `${balance} (${percent}%)`);
+}
+
 /** `pugport status`: the same information as the tray popup, one account per line. */
 export function quotaReport(view: QuotaView, theme: Theme, now = Date.now()): string {
   if (!view.lines.length) return '还没有可用的订阅账号。在 PugPort 的「执行器」页面添加账号后再看。';
   const labels = view.lines.map((line) => truncateToWidth(line.label, 28));
   const width = Math.max(...labels.map((label) => visibleWidth(label)));
   const rows = view.lines.map((line, index) => {
-    const windows = line.windows.length
-      ? line.windows
-          .map((window) =>
-            theme.tone(
-              window.remaining,
-              `${window.name} ${window.remaining === undefined ? '—' : `${window.remaining}%`}`,
-            ),
-          )
-          .join(theme.fg('dim', ' · '))
-      : theme.fg('dim', '额度未知');
+    const windows = line.apiBudget
+      ? apiBudgetText(line.apiBudget, theme)
+      : line.windows.length
+        ? line.windows
+            .map((window) =>
+              theme.tone(
+                window.remaining,
+                `${window.name} ${window.remaining === undefined ? '—' : `${window.remaining}%`}`,
+              ),
+            )
+            .join(theme.fg('dim', ' · '))
+        : theme.fg('dim', '额度未知');
     const label = labels[index]!;
     return `  ${label}${' '.repeat(width - visibleWidth(label))}  ${windows}  ${theme.fg('dim', observedLabel(line.observedAt, now))}`;
   });

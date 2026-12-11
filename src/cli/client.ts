@@ -16,6 +16,8 @@ export class BackendError extends Error {
   constructor(
     message: string,
     readonly status: number,
+    /** The error response's JSON body, for answers that carry more than the reason (a spent API budget). */
+    readonly data?: Record<string, unknown>,
   ) {
     super(message);
   }
@@ -165,7 +167,7 @@ export class PugPortClient {
         if (readSessionToken(Number(new URL(base).port)) !== stale)
           return this.request<T>(method, path, body, options, true, base);
       }
-      throw new BackendError(reason, response.status);
+      throw new BackendError(reason, response.status, data);
     }
     if (data === undefined) throw new BackendError('PugPort 的回复无法读取。', response.status);
     return data as T;

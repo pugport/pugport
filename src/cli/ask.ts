@@ -2,7 +2,7 @@
  * `pugport ask "<task>"`: hand one task to PugPort through its external task API, show who took it and how it
  * is going (on stderr), print the answer (on stdout) and exit; non-zero when it did not finish.
  */
-import { type PugPortClient } from './client.ts';
+import { BackendError, type PugPortClient } from './client.ts';
 import { askFiles, attachmentLine, terminalFiles, uploadFiles, type Shrink } from './attachments.ts';
 import { pugFace } from './pug-logo.ts';
 import {
@@ -16,6 +16,7 @@ import type { LocalModelPick } from '../server/platform/local-models.ts';
 import type { Host } from '../server/platform/host.ts';
 import { probeCaller } from '../mcp/caller-probe.ts';
 import type { Theme } from './theme.ts';
+import type { TaskQuota, TaskUsage } from '../server/external-tasks.ts';
 
 type TaskStatus = {
   taskId: string;
@@ -32,6 +33,9 @@ type TaskResult = {
   result?: string;
   error?: string;
   images?: Array<{ path: string; mimeType: string }>;
+  usage?: TaskUsage;
+  quota?: TaskQuota;
+  budgetExhausted?: true;
 };
 export type Output = { write(text: string): unknown; isTTY?: boolean };
 
@@ -56,6 +60,41 @@ const endings: Record<string, string> = {
   interrupted: '中断了，可以在 PugPort 里继续',
 };
 
+const usd = (value: number) => `$${value.toFixed(2)}`;
+/** A run's cost is often a fraction of a cent: two places from a dollar up, else enough digits to show it. */
+const cost = (value: number) =>
+  value >= 0.995 ? usd(value) : value >= 0.01 ? `$${value.toFixed(3)}` : value > 0 ? `$${value.toPrecision(1)}` : '$0';
+
+/**
+ * "1,240 tok · $0.004 · 余额 $199.87 / $200.00": what the task used and what its card has left, for the end line on
+ * stderr. Empty when PugPort reported neither.
+ */
+export function accountingText(result: Pick<TaskResult, 'usage' | 'quota' | 'budgetExhausted'>) {
+  const usage = result.usage ?? {};
+  const parts: string[] = [];
+  const counted = [usage.inputTokens, usage.outputTokens, usage.cacheReadTokens, usage.cacheWriteTokens].filter(
+    (value): value is number => value !== undefined,
+  );
+  const tokens = usage.totalTokens ?? (counted.length ? counted.reduce((sum, value) => sum + value, 0) : undefined);
+  if (tokens !== undefined) parts.push(`${tokens.toLocaleString('en-US')} tok`);
+  if (usage.costUsd !== undefined) parts.push(cost(usage.costUsd));
+  const quota = result.quota;
+  if (quota?.kind === 'api-budget' && quota.remainingUsd !== undefined && quota.limitUsd !== undefined) {
+    const balance = `${usd(quota.remainingUsd)} / ${usd(quota.limitUsd)}`;
+    parts.push(
+      quota.phase === 'expired'
+        ? `额度已过期 ${balance}`
+        : quota.phase === 'exhausted' || result.budgetExhausted
+          ? `余额已达上限 ${balance}`
+          : `余额 ${balance}`,
+    );
+  } else if (quota?.kind === 'subscription') {
+    const known = quota.windows.flatMap((window) => (window.remaining === undefined ? [] : [window.remaining]));
+    if (known.length) parts.push(`剩余 ${Math.min(...known)}%`);
+  }
+  return parts.join(' · ');
+}
+
 /** One short line about where the task is. */
 export function progressText(status: TaskStatus) {
   if (status.status === 'waiting-confirmation' && status.planReview === 'pending')
@@ -76,6 +115,7 @@ export async function runAsk(
     json?: boolean;
     resumeId?: string;
     files?: string[];
+    lean?: boolean;
   },
   deps: {
     client: PugPortClient;
@@ -156,6 +196,7 @@ export async function runAsk(
           ...(command.agent ? { executors: [command.agent] } : {}),
           ...(command.model ? { model: command.model } : {}),
           ...(command.local ? { local: true } : {}),
+          ...(command.lean ? { lean: true } : {}),
           attachmentIds: attached.attachmentIds,
         },
       ]
@@ -168,6 +209,7 @@ export async function runAsk(
             ...(callerContext ? { callerContext } : {}),
             ...(command.agent ? { executors: [command.agent] } : {}),
             ...(command.model ? { model: command.model } : {}),
+            ...(command.lean ? { lean: true } : {}),
           },
         ]
       : [
@@ -179,6 +221,7 @@ export async function runAsk(
             agent: command.agent,
             model: command.model,
             local: command.local,
+            lean: command.lean,
             callerContext,
           }),
         ];
@@ -193,7 +236,20 @@ export async function runAsk(
       handedTo?: string;
       local?: LocalModelPick;
     }>(url, body, { timeoutMs: command.local ? localModelTimeoutMs : 60_000 });
-  const created = await (command.local ? withLocalServerStart(client, show, create) : create()).finally(clear);
+  let created: Awaited<ReturnType<typeof create>>;
+  try {
+    created = await (command.local ? withLocalServerStart(client, show, create) : create()).finally(clear);
+  } catch (error) {
+    // The pinned API card's PugPort balance is spent (or its credit ended): nothing was started.
+    if (!(error instanceof BackendError) || error.data?.budgetExhausted !== true) throw error;
+    const quota = error.data.quota as TaskQuota | undefined;
+    if (command.json)
+      stdout.write(
+        `${JSON.stringify({ status: 'failed', error: error.message, budgetExhausted: true, ...(quota ? { quota } : {}) })}\n`,
+      );
+    stderr.write(`${theme.fg('error', '✗')} ${endings.failed}：${error.message}\n`);
+    return 1;
+  }
   const notice = created.local && localModelNotice(created.local);
   if (notice) stderr.write(`${notice}\n`);
   const conversationId = created.conversationId ?? command.resumeId;
@@ -227,11 +283,24 @@ export async function runAsk(
       if (command.json) {
         const finalStatus = await client.get<TaskStatus>(path, { signal: deps.signal });
         stdout.write(
-          `${JSON.stringify({ taskId: created.taskId, conversationId, status: result.status, executor: finalStatus.executor, model: finalStatus.model, result: result.result, error: result.error, images: (result.images ?? []).map(({ path, mimeType }) => ({ path, mimeType })) })}\n`,
+          `${JSON.stringify({ taskId: created.taskId, conversationId, status: result.status, executor: finalStatus.executor, model: finalStatus.model, result: result.result, error: result.error, images: (result.images ?? []).map(({ path, mimeType }) => ({ path, mimeType })), ...(result.usage ? { usage: result.usage } : {}), ...(result.quota ? { quota: result.quota } : {}), ...(result.budgetExhausted ? { budgetExhausted: true } : {}) })}\n`,
         );
       }
+      const accounting = accountingText(result);
       if (result.status === 'completed') {
-        stderr.write(`${theme.fg('success', '✓')} 完成${executor ? theme.fg('dim', ` · ${executor}`) : ''}\n`);
+        stderr.write(
+          `${theme.fg('success', '✓')} 完成${
+            executor || accounting
+              ? theme.fg(
+                  'dim',
+                  [executor, accounting]
+                    .filter(Boolean)
+                    .map((part) => ` · ${part}`)
+                    .join(''),
+                )
+              : ''
+          }\n`,
+        );
         const answer = result.result ?? '';
         if (!command.json) {
           stdout.write(answer.endsWith('\n') ? answer : `${answer}\n`);
@@ -239,10 +308,12 @@ export async function runAsk(
         }
         return 0;
       }
+      // A run stopped at the card's USD cap is kept resumable in PugPort, but for the caller it did not finish.
+      const ending = result.budgetExhausted ? endings.failed : (endings[result.status] ?? result.status);
       stderr.write(
-        `${theme.fg('error', '✗')} ${endings[result.status] ?? result.status}${result.error ? `：${result.error}` : ''}\n`,
+        `${theme.fg('error', '✗')} ${ending}${result.error ? `：${result.error}` : ''}${accounting ? theme.fg('dim', ` · ${accounting}`) : ''}\n`,
       );
-      return result.status === 'blocked' || result.status === 'interrupted' ? 3 : 1;
+      return !result.budgetExhausted && (result.status === 'blocked' || result.status === 'interrupted') ? 3 : 1;
     }
   } catch (error) {
     if (!deps.signal?.aborted) throw error;

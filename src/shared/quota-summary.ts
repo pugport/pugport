@@ -1,4 +1,5 @@
 import { isNativeCli } from './provider-registry.ts';
+import type { ApiBudgetView } from './api-providers.ts';
 import type { Provider, QuotaWindow, RuntimeSnapshot, RuntimeTarget } from './types.ts';
 import {
   activeWebCooldown,
@@ -28,6 +29,15 @@ export type QuotaLine = {
   bars?: (number | undefined)[];
   detail?: string;
   balances?: WebTokenBalance[];
+  /** An API card with a USD credit: the exact local balance behind the percentage (`pugport status`). */
+  apiBudget?: {
+    remainingUsd: number;
+    spentUsd: number;
+    reservedUsd: number;
+    limitUsd: number;
+    phase: ApiBudgetView['phase'];
+    resetsAt?: string;
+  };
 };
 export type QuotaTotal = {
   provider: Provider;

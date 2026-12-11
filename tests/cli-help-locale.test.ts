@@ -25,6 +25,7 @@ const flags = [
   '--agent',
   '--model',
   '--local',
+  '--lean',
   '--file',
   '--json',
   '--timeout',
@@ -105,6 +106,7 @@ test('pugport --help reads in English and in Chinese with the same commands, fla
   );
   assert.match(help['zh-CN'], /\n {6}--local {13}仅 macOS：ask 或对话只用这台电脑上的本机模型（如 oMLX）\n/);
   assert.match(help.en, /\n {6}--local {13}macOS only: ask or the chat uses only this computer's local model/);
+  assert.match(help.en, /\n {6}--lean {14}ask only: lean mode, sends just the task text to the executor/);
   assert.match(help.en, /\/model fixed or automatic/);
   assert.match(help.en, /\nOptions\n/);
   assert.match(help.en, /\nIn the chat\n/);
@@ -139,7 +141,7 @@ test('pugport --help reads in English and in Chinese with the same commands, fla
       .split('\n')
       .filter((line) => /^ {2,6}(pugport|-)/.test(line))
       .map((line) => line.replace(/["<].*$/, '').replace(/ {2,}\S.*$/, ''));
-  assert.equal(left(help['zh-CN']).length, 23);
+  assert.equal(left(help['zh-CN']).length, 24);
   assert.deepEqual(left(help.en), left(help['zh-CN']));
   assert.deepEqual(left(help.fr), left(help['zh-CN']));
   assert.deepEqual(left(help['zh-TW']), left(help['zh-CN']));

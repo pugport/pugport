@@ -219,6 +219,11 @@ export type RunInput = {
   searchAlreadyPerformed?: boolean;
   /** Task approval override; device-origin tasks use auto, absent inherits the global setting. */
   toolApprovalMode?: 'auto' | 'ask';
+  /**
+   * `pugport ask --lean`: the executor gets the caller's task alone, with no memory, personal or project context,
+   * no PugPort host tools and (Pi) no AGENTS.md/CLAUDE.md. Permissions and the API budget stop still apply.
+   */
+  lean?: true;
   /** Host-only, consumed by the first successful start after an inline busy-machine choice. */
   bypassMachineLoad?: boolean;
   freeChain?: boolean;
@@ -1402,6 +1407,8 @@ export type MessageInput = {
   folderMissing?: boolean;
   /** Task approval override; device-origin tasks use auto, absent inherits the global setting. */
   toolApprovalMode?: 'auto' | 'ask';
+  /** `pugport ask --lean`: only the caller's task reaches the executor (see RunInput.lean). */
+  lean?: true;
   freeChain?: boolean;
   automaticExecutors?: string[];
   /** Trusted internal selection provenance, retained through child tasks and continuations. */

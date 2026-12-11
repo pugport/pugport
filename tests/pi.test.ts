@@ -15,6 +15,7 @@ import {
   piBridgeToolNames,
   piModelAuditDetails,
   piModels,
+  piToolArguments,
 } from '../src/server/adapters/pi.js';
 import { apiEnvironment, apiTarget } from '../src/server/api-providers.ts';
 import { fakeHost } from './helpers/fake-host.ts';
@@ -592,6 +593,54 @@ test('Pi per-run budget accumulates reported cost and aborts with the budget rea
   assert.deepEqual(
     events.filter((event) => event.type === 'usage').map((event) => event.data?.costUsd),
     [0.6, 0.45],
+  );
+});
+
+test('Pi --lean skips AGENTS.md/CLAUDE.md but keeps the permission extension and the USD budget stop', async () => {
+  const { child, requests } = fixture((packet, send) => {
+    if (packet.type === 'get_commands') {
+      send({ id: packet.id, type: 'response', success: true, data: hostMarkers(true) });
+      return true;
+    }
+    if (packet.type === 'prompt') {
+      send({ id: packet.id, type: 'response', success: true });
+      send({ type: 'message_end', message: { role: 'assistant', content: [], usage: { cost: { total: 1.2 } } } });
+      return true;
+    }
+  });
+  let args: string[] = [];
+  const adapter = createPiAdapter({
+    spawn: async (_target, values) => {
+      args = values;
+      return child;
+    },
+    terminate: async () => {},
+    permissionExtension: async () => '/app/pi-extension.mjs',
+  });
+  await assert.rejects(
+    adapter.execute(
+      context({
+        input: { ...context().input, prompt: 'Summarize README', lean: true },
+        apiBudget: { maxCostUsd: 1 },
+      }),
+    ),
+    /^Error: api-budget-exhausted$/,
+  );
+  assert.ok(args.includes('--no-context-files'));
+  assert.equal(args[args.indexOf('--extension') + 1], '/app/pi-extension.mjs');
+  assert.equal(args[args.indexOf('--tools') + 1], 'read,grep,find,ls,codemode');
+  assert.equal(requests.find((packet) => packet.type === 'prompt')?.message, 'Summarize README');
+  // Without --lean the repository's context files still load.
+  assert.equal(
+    piToolArguments({
+      toolless: false,
+      hybridCloud: false,
+      writable: false,
+      factCheck: false,
+      prohibitCommands: false,
+      hostTools: [],
+    }).includes('--no-context-files'),
+    false,
   );
 });
 

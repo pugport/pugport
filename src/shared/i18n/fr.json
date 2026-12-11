@@ -11026,5 +11026,19 @@
   "额度比例": "Pourcentage d'utilisation",
   "账单模式": "Mode de facturation",
   "共享周/月额度": "Limites d'utilisation hebdomadaires/mensuelles partagées",
-  "未启用共享额度": "Limites d'utilisation partagées désactivées"
+  "未启用共享额度": "Limites d'utilisation partagées désactivées",
+  "/ 上限": "/ plafond",
+  "API 卡“": "Carte API « ",
+  "API 卡“{0}”的余额已达上限{1}，PugPort 不再派发新任务。": "La carte API « {0} » a atteint son plafond de solde{1} ; PugPort ne lui confie plus de nouvelles tâches.",
+  "API 卡“{0}”的额度已过期{1}，PugPort 不再派发新任务。": "Le crédit de la carte API « {0} » a expiré{1} ; PugPort ne lui confie plus de nouvelles tâches.",
+  "PugPort 已停止这次运行：API 卡“": "PugPort a arrêté cette exécution : carte API « ",
+  "PugPort 已停止这次运行：API 卡“{0}”的余额已达上限{1}。": "PugPort a arrêté cette exécution : la carte API « {0} » a atteint son plafond de solde{1}.",
+  "PugPort 已停止这次运行：API 卡“{0}”的额度已过期{1}。": "PugPort a arrêté cette exécution : le crédit de la carte API « {0} » a expiré{1}.",
+  "”的余额已达上限": " » a atteint son plafond de solde",
+  "”的额度已过期": " » : crédit expiré",
+  "只用于 ask：精简模式，只把任务原文交给执行器（不带记忆、项目上下文和 PugPort 工具），权限和 API 预算上限照常": "ask uniquement : mode allégé, transmet seulement le texte de la tâche à l'exécuteur (sans mémoire, contexte de projet ni outils PugPort) ; les autorisations et le plafond du budget API s'appliquent toujours",
+  "精简模式：任务原文直接交给执行器，没有单独的规划调用。": "Mode allégé : le texte de la tâche va directement à l'exécuteur, sans appel de planification séparé.",
+  "（剩余": " (reste",
+  "（剩余 {0} / 上限 {1}）": " (reste {0} / plafond {1})",
+  "，PugPort 不再派发新任务。": " ; PugPort ne lui confie plus de nouvelles tâches."
 }

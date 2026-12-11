@@ -204,6 +204,7 @@ import {
 import { redactToolDiagnostic } from './tool-diagnostics.ts';
 import { agentDirectory, mentionsAgent } from './agent-names.ts';
 import { quotaLines, quotaTotals, type QuotaLine } from '../shared/quota-summary.ts';
+import { usageMetricKeys, type UsageMetric } from '../shared/usage.ts';
 import { JudgmentStore } from './judgment-store.ts';
 import {
   apiPreset,
@@ -1615,6 +1616,41 @@ export class Controller extends EventEmitter {
     if (!budget) return undefined;
     return budget.phase === 'expired' ? 0 : budget.remainingUsd;
   }
+  /** A card's local USD balance now; undefined for a card without a budget. */
+  apiBudgetState(targetId: string): ApiBudgetView | undefined {
+    const target = this.targets.find((value) => value.id === targetId);
+    return target ? this.apiBudgetFor(target) : undefined;
+  }
+  /**
+   * A budgeted API card that cannot take another run: its credit expired, or its balance is below one run's
+   * reservation and none of its own runs is still settling (which could hand reserve back). Routing would only park
+   * such a task or move it elsewhere; an explicit pin fails instead.
+   */
+  apiBudgetStopped(targetId: string): ApiBudgetView | undefined {
+    const view = this.apiBudgetState(targetId);
+    if (view?.phase === 'expired') return view;
+    if (view?.phase !== 'exhausted') return;
+    const settling = [...this.active.values()].some(
+      (entry) => entry.run.route.runtimeId === targetId && this.executing(entry.run),
+    );
+    return settling ? undefined : view;
+  }
+  /** Tokens and estimated cost the given runs reported; a measure no run reported is left out. */
+  runUsage(runIds: readonly string[]) {
+    const totals: Partial<Record<UsageMetric, number>> = {};
+    if (!runIds.length) return totals;
+    const rows = this.store.db
+      .prepare(`SELECT value FROM usage_runs WHERE id IN (${runIds.map(() => '?').join(',')})`)
+      .all(...runIds) as { value: string }[];
+    for (const row of rows) {
+      const entry = JSON.parse(row.value) as Partial<Record<UsageMetric, number | null>>;
+      for (const key of usageMetricKeys) {
+        const value = entry[key];
+        if (typeof value === 'number' && Number.isFinite(value)) totals[key] = (totals[key] ?? 0) + value;
+      }
+    }
+    return totals;
+  }
   private apiExtraUsage: Record<string, { calls: number; tokens: number; costUsd: number }> = {};
   // Budget runs are large records; keep only the fields the budget needs until the run is saved again.
   private apiBudgetRuns?: Map<
@@ -2936,6 +2972,14 @@ export class Controller extends EventEmitter {
       if (!budget || !limit || budget.remainingUsd === undefined || apiCreditGone(budget, this.clock())) return [];
       const left = budget.phase === 'expired' ? 0 : Math.round((budget.remainingUsd / limit) * 100);
       const resetsAt = budget.policy.monthlyUsd ? budget.policy.expiresAt : undefined;
+      const apiBudget: NonNullable<QuotaLine['apiBudget']> = {
+        remainingUsd: budget.phase === 'expired' ? 0 : budget.remainingUsd,
+        spentUsd: budget.spentUsd,
+        reservedUsd: budget.reservedUsd,
+        limitUsd: limit,
+        phase: budget.phase,
+        ...(resetsAt ? { resetsAt } : {}),
+      };
       return [
         {
           id: target.id,
@@ -2946,6 +2990,7 @@ export class Controller extends EventEmitter {
           tightest: left,
           observedAt: now(),
           bars: [left],
+          apiBudget,
         },
       ];
     });
@@ -4151,6 +4196,8 @@ export class Controller extends EventEmitter {
     // A task carrying other people's words gets no PugPort tool either: read_document, find_files and the like read
     // this computer even in read-only mode.
     if (input.visualAssistant || input.untrustedContent || input.textOnly || input.explicitNoTools) return;
+    // `pugport ask --lean`: no host tool catalog and no bridge hints, as with a bare executor call.
+    if (input.lean === true) return;
     if (claudeNativeToolMode(target, input) === 'none') return;
     if (
       !this.agentBridgeUrl ||

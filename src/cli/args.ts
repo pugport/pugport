@@ -13,6 +13,8 @@ export type CliCommand =
       stdin?: boolean;
       /** `--file <path>`, as given: each must be an existing file (checked when the task is sent). */
       files?: string[];
+      /** `--lean`: only the task text reaches the executor, as with a bare `pi` call; permissions and budget stay. */
+      lean?: true;
     }
   | { kind: 'status'; json?: boolean }
   | { kind: 'agents'; json?: boolean }
@@ -106,6 +108,7 @@ export function parseArgs(argv: readonly string[]): CliCommand {
   let agent: string | undefined;
   let model: string | undefined;
   let local = false;
+  let lean = false;
   const files: string[] = [];
   let subcommand: string | undefined;
   const words: string[] = [];
@@ -132,6 +135,7 @@ export function parseArgs(argv: readonly string[]): CliCommand {
     } else if (arg === '-w' || arg === '--write') write = true;
     else if (arg === '-c' || arg === '--continue') continueLast = true;
     else if (arg === '--local') local = true;
+    else if (arg === '--lean') lean = true;
     else if (arg === '-h' || arg === '--help') help = true;
     else if (arg === '-v' || arg === '-V' || arg === '--version') version = true;
     else if (arg === '--agent' || arg.startsWith('--agent=')) {
@@ -185,8 +189,10 @@ export function parseArgs(argv: readonly string[]): CliCommand {
       ...(resumeId ? { resumeId } : {}),
       ...(stdin ? { stdin } : {}),
       ...(files.length ? { files } : {}),
+      ...(lean ? { lean: true as const } : {}),
     };
   }
+  if (lean) return { kind: 'error', message: '--lean 只用于 pugport ask。' };
   if (files.length)
     return { kind: 'error', message: '--file 只用于 pugport ask。对话里把文件拖进来（或粘贴它的路径）就会附上。' };
   if (resumeId) return { kind: 'error', message: '--resume 只用于 ask。' };

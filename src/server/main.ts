@@ -1766,6 +1766,8 @@ const messageSchema = z
     deviceFolder: z.string().trim().min(1).max(4000).optional(),
     deviceFiles: z.array(z.string().min(1).max(4000)).max(16).optional(),
     untrustedContent: z.boolean().optional(),
+    /** `pugport ask -r <id> --lean`: only the task text reaches the executor; it removes context, never a limit. */
+    lean: z.literal(true).optional(),
     /** Several picked from the @@ list: a coordinator hands each of them its part. Names are looked up here. */
     participants: z
       .array(z.object({ kind: z.enum(['role', 'executor', 'external', 'device']), id: z.string().min(1).max(120) }))

@@ -11939,5 +11939,19 @@
   "额度比例": "Usage percentage",
   "账单模式": "Billing mode",
   "共享周/月额度": "Shared weekly/monthly limits",
-  "未启用共享额度": "Shared usage limits off"
+  "未启用共享额度": "Shared usage limits off",
+  "/ 上限": "/ limit",
+  "API 卡“": "API card “",
+  "API 卡“{0}”的余额已达上限{1}，PugPort 不再派发新任务。": "API card “{0}” has reached its balance limit{1}; PugPort won't dispatch new tasks to it.",
+  "API 卡“{0}”的额度已过期{1}，PugPort 不再派发新任务。": "API card “{0}” credit has expired{1}; PugPort won't dispatch new tasks to it.",
+  "PugPort 已停止这次运行：API 卡“": "PugPort stopped this run: API card “",
+  "PugPort 已停止这次运行：API 卡“{0}”的余额已达上限{1}。": "PugPort stopped this run: API card “{0}” reached its balance limit{1}.",
+  "PugPort 已停止这次运行：API 卡“{0}”的额度已过期{1}。": "PugPort stopped this run: API card “{0}” credit expired{1}.",
+  "”的余额已达上限": "” has reached its balance limit",
+  "”的额度已过期": "” credit has expired",
+  "只用于 ask：精简模式，只把任务原文交给执行器（不带记忆、项目上下文和 PugPort 工具），权限和 API 预算上限照常": "ask only: lean mode, sends just the task text to the executor (no memory, project context or PugPort tools); permissions and the API budget cap still apply",
+  "精简模式：任务原文直接交给执行器，没有单独的规划调用。": "Lean mode: the task text goes straight to the executor, with no separate planning call.",
+  "（剩余": " (left",
+  "（剩余 {0} / 上限 {1}）": " ({0} left / {1} limit)",
+  "，PugPort 不再派发新任务。": "; PugPort won't dispatch new tasks to it."
 }
