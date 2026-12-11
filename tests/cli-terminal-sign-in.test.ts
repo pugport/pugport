@@ -54,10 +54,27 @@ function snapshot(target: RuntimeTarget, status: RuntimeSnapshot['status']): Run
   };
 }
 
-function tempRoot(t: { after: (fn: () => void) => void }) {
+/** What must close before a temporary folder goes, by folder. */
+const closeFirst = new Map<string, Array<() => unknown>>();
+
+/**
+ * A temporary folder removed after the test. `after` hooks run in the order they were added, and Windows cannot
+ * remove a folder whose database a controller still holds open, so one hook closes first and removes last.
+ */
+function tempRoot(t: { after: (fn: () => unknown) => void }) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'pugport-cli-sign-in-')));
-  t.after(() => rmSync(root, removeTreeOptions));
+  closeFirst.set(root, []);
+  t.after(async () => {
+    for (const close of closeFirst.get(root) ?? []) await close();
+    closeFirst.delete(root);
+    rmSync(root, removeTreeOptions);
+  });
   return root;
+}
+
+/** Closes `close` before the folder from `tempRoot` is removed. */
+function closeBeforeRemoval(root: string, close: () => unknown) {
+  closeFirst.get(root)?.push(close);
 }
 
 /** A synthetic CLI that records how it was started, standing in for cursor-agent or agy. */
@@ -230,7 +247,7 @@ for (const provider of ['cursor', 'antigravity'] as const)
         },
       });
       clearInterval(controller.timer);
-      t.after(() => controller.close());
+      closeBeforeRemoval(root, () => controller.close());
       controller.targets = [target];
       controller.snapshots = [snapshot(target, 'auth-required')];
       assert.deepEqual(await controller.loginNativeAccount(target.id), { opened: true });
@@ -264,7 +281,7 @@ function watchedController(
     nativeLogin: { pending: () => false, terminalPollMs: 10, terminal: async () => ({ opened: true as const }) },
   });
   clearInterval(controller.timer);
-  t.after(() => controller.close());
+  closeBeforeRemoval(root, () => controller.close());
   controller.targets = [target];
   controller.snapshots = [snapshot(target, 'auth-required')];
   const watching = () =>
@@ -330,7 +347,7 @@ test('Windows keeps refusing a PugPort login for the default card', async (t) =>
     },
   });
   clearInterval(controller.timer);
-  t.after(() => controller.close());
+  closeBeforeRemoval(root, () => controller.close());
   controller.targets = [local('antigravity', join(root, 'agy'))];
   await assert.rejects(controller.loginNativeAccount('antigravity-native'), /未知独立账号/);
 });
