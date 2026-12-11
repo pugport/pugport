@@ -238,7 +238,7 @@ export function quotaLeft(snapshot?: RuntimeSnapshot): number | undefined {
 }
 const tone = (left: number) => (left <= 10 ? 'low' : left <= 30 ? 'mid' : 'good');
 
-function useAccounts(api: Api) {
+export function useAccounts(api: Api) {
   const [accounts, setAccounts] = useState<NativeAccountsState>();
   const load = () =>
     api<NativeAccountsState>('/api/accounts', undefined, 'GET')

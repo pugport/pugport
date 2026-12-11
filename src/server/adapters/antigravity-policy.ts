@@ -44,3 +44,27 @@ export function antigravityLaunchProblem(target: RuntimeTarget, args: readonly s
   }
   return prompt ? undefined : 'antigravity-runtime-modified';
 }
+
+/** agy's own sign-in, run by the owner in a visible Terminal window: exactly `agy login`, nothing added. */
+const terminalLoginArgs = ['login'];
+
+/**
+ * Why opening this sign-in in the owner's Terminal would break Antigravity's terms, or undefined for the unmodified
+ * `agy login` of the owner's own local agy. The owner signs in inside agy; PugPort reads no credential. This is never a
+ * spawnTarget launch: antigravityLaunchProblem keeps refusing `login` for every headless process.
+ */
+export function antigravityTerminalLoginProblem(target: RuntimeTarget, args: readonly string[]): string | undefined {
+  if (target.provider !== 'antigravity') return 'antigravity-runtime-modified';
+  if (!isAntigravityCommand(target.command) || target.args?.length) return 'antigravity-runtime-modified';
+  if (
+    target.environment !== 'native' ||
+    target.gateway ||
+    target.accountId ||
+    target.accountHome ||
+    target.id !== 'antigravity-native'
+  )
+    return 'antigravity-personal-only';
+  return args.length === terminalLoginArgs.length && args.every((value, index) => value === terminalLoginArgs[index])
+    ? undefined
+    : 'antigravity-runtime-modified';
+}

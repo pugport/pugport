@@ -19,6 +19,7 @@ import {
   createAntigravityAdapter,
 } from '../src/server/adapters/antigravity.ts';
 import { isRemovedGoogleCliLaunch } from '../src/server/platform/executables.ts';
+import { antigravityTerminalLoginProblem } from '../src/server/adapters/antigravity-policy.ts';
 import { spawnTarget } from '../src/server/adapters/process.ts';
 import { parseMcpInput } from '../src/server/extensions.ts';
 import { route } from '../src/server/routing.ts';
@@ -84,6 +85,39 @@ test('the Gemini CLI stays blocked; agy is allowed only as the Antigravity execu
     assert.equal(isRemovedGoogleCliLaunch(launch), true, launch.command);
   assert.throws(() => parseMcpInput('gemini mcp'), /Gemini CLI/);
   assert.throws(() => parseMcpInput('agy acp'), /MCP/);
+});
+
+test('the Terminal sign-in allows only the unmodified agy login, which no headless launch may run', async () => {
+  assert.equal(antigravityTerminalLoginProblem(target(), ['login']), undefined);
+  for (const args of [[], ['login', '--no-browser'], ['logout'], ['login', '--status'], ['--version'], ['-p', 'x']])
+    assert.equal(antigravityTerminalLoginProblem(target(), args), 'antigravity-runtime-modified', args.join(' '));
+  assert.equal(
+    antigravityTerminalLoginProblem(target({ command: '/opt/agy/bin/agy-wrapper' }), ['login']),
+    'antigravity-runtime-modified',
+  );
+  assert.equal(
+    antigravityTerminalLoginProblem(target({ args: ['--remote-control'] }), ['login']),
+    'antigravity-runtime-modified',
+  );
+  assert.equal(
+    antigravityTerminalLoginProblem(target({ provider: 'cursor' }), ['login']),
+    'antigravity-runtime-modified',
+  );
+  for (const extra of [
+    { accountId: 'second' },
+    { accountHome: '/tmp/second' },
+    { gateway: 'api' as const },
+    { environment: 'wsl' as const },
+    { id: 'antigravity-copy' },
+  ])
+    assert.equal(
+      antigravityTerminalLoginProblem(target(extra), ['login']),
+      'antigravity-personal-only',
+      JSON.stringify(extra),
+    );
+  // Headless launches stay exactly as before: `login` is not a print flag or a metadata command.
+  assert.equal(antigravityLaunchProblem(target(), ['login']), 'antigravity-runtime-modified');
+  await assert.rejects(spawnTarget(target(), ['login']), /antigravity-runtime-modified/);
 });
 
 test('spawnTarget refuses a modified Antigravity launch before any process starts', async () => {

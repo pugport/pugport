@@ -4,7 +4,7 @@ import { isAbsolute, join, resolve } from 'node:path';
 import type { RuntimeTarget } from '../../shared/types.ts';
 import { providerSpec } from '../../shared/provider-registry.ts';
 import { terminalCliSignIn } from '../../shared/cli-sign-in.ts';
-import { antigravityLaunchProblem } from '../adapters/antigravity-policy.ts';
+import { antigravityTerminalLoginProblem } from '../adapters/antigravity-policy.ts';
 import { cliEnvironment, isDirectExecutable } from './executables.ts';
 import { currentHost, type Host } from './host.ts';
 import { assertTestProcess } from './under-test.ts';
@@ -32,13 +32,13 @@ export async function launchTerminalSignIn(
   host: Host = currentHost(),
 ): Promise<{ opened: true }> {
   if (!terminalCliSignIn(target, terminalSignInAvailable(host))) throw new Error('这个执行器不支持在终端里登录。');
-  // Antigravity: only the unmodified official `agy` with no saved extra arguments (its terms, see the policy file).
-  if (target.provider === 'antigravity') {
-    const problem = antigravityLaunchProblem(target, ['--version']);
-    if (problem) throw new Error(problem);
-  }
   const args = [...(providerSpec(target.provider)?.loginArgs ?? [])];
   if (!args.length) throw new Error('这个执行器不支持在终端里登录。');
+  // Antigravity: exactly `agy login` from the unmodified official agy, the owner's own (its terms, see the policy file).
+  if (target.provider === 'antigravity') {
+    const problem = antigravityTerminalLoginProblem(target, args);
+    if (problem) throw new Error(problem);
+  }
   if (!isAbsolute(target.command) || /[\0\r\n]/.test(target.command) || !isDirectExecutable(target.command, host))
     throw new Error('没有找到命令行工具，请先安装，或在连接里检查它的启动路径。');
   const command = resolve(assertTestProcess(target.command, args, true));
@@ -55,7 +55,9 @@ export async function launchTerminalSignIn(
       '#!/bin/sh',
       `rm -f -- ${quote(file)}`,
       `PATH=${quote(path)}; export PATH`,
-      `exec /usr/bin/env -u NODE_OPTIONS -u BUN_OPTIONS -u ELECTRON_RUN_AS_NODE ${[command, ...args].map(quote).join(' ')}`,
+      // The shell's own unset, not `env -u`: env would read a command path containing `=` as a variable assignment.
+      'unset NODE_OPTIONS BUN_OPTIONS ELECTRON_RUN_AS_NODE',
+      `exec ${[command, ...args].map(quote).join(' ')}`,
       '',
     ].join('\n'),
     { flag: 'wx', mode: 0o700 },

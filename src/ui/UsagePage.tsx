@@ -17,6 +17,7 @@ import type { Api, Notice } from './Workspace';
 import { WebAgentQuotas } from './ExternalAgents';
 import { ApiQuotaCard } from './UsageQuota';
 import { QuotaCardActions } from './QuotaCardActions';
+import { useAccounts } from './Executors';
 import { ExecutorActivityContext } from './ExecutorActivity';
 import { executorTasks } from './executor-activity';
 import { shownName, translateInterfaceText } from './i18n';
@@ -141,6 +142,8 @@ export function UsagePage({
   onInspect: (id: string) => void;
   onConversation?: (id: string) => void;
 }) {
+  // Cached account reads only, so a card's sign-in waits while a run or a sign-in holds that account.
+  const [accounts] = useAccounts(api);
   const [savedTab] = useState(() => {
     try {
       return JSON.parse(sessionStorage.getItem('pugport-usage-selection') ?? 'null')?.[0] === 'usage'
@@ -214,7 +217,14 @@ export function UsagePage({
     .filter((at): at is string => !!at && Number.isFinite(Date.parse(at)))
     .sort((a, b) => Date.parse(b) - Date.parse(a))[0];
   const cardActions = (runtime: RuntimeSnapshot) => (
-    <QuotaCardActions runtime={runtime} state={state} api={api} reload={reload ?? refresh} notify={notify} />
+    <QuotaCardActions
+      runtime={runtime}
+      account={accounts?.accounts.find((account) => account.runtimeId === runtime.id)}
+      state={state}
+      api={api}
+      reload={reload ?? refresh}
+      notify={notify}
+    />
   );
   if (tab === 'usage')
     return <UsageSpend state={state} api={api} onInspect={onInspect} onConversation={onConversation} />;

@@ -1,3 +1,4 @@
+import type { NativeAccountView } from '../shared/accounts';
 import type { AppState, RuntimeSnapshot } from '../shared/types';
 import { CliConnectionAction, useCursorUsageSetting } from './Executors';
 import type { Api, Notice } from './Workspace';
@@ -31,7 +32,15 @@ function CursorUsageToggle(props: Props) {
  * Sign-in (or install, or check) and Cursor's usage reading, right on the Cursor and Antigravity quota cards: the
  * same one setting and the same sign-in the connection page uses, so the owner never has to go looking for them.
  */
-export function QuotaCardActions({ runtime, ...props }: Props & { runtime: RuntimeSnapshot }) {
+export function QuotaCardActions({
+  runtime,
+  account,
+  ...props
+}: Props & {
+  runtime: RuntimeSnapshot;
+  /** This card's account from /api/accounts: its button waits while a run or a sign-in holds it. */
+  account?: NativeAccountView;
+}) {
   const target = props.state.targets.find((value) => value.id === runtime.id);
   if (!target || !cardActionProviders.includes(target.provider) || target.gateway || target.environment !== 'native')
     return null;
@@ -40,7 +49,7 @@ export function QuotaCardActions({ runtime, ...props }: Props & { runtime: Runti
   if (!connect && !cursor) return null;
   return (
     <div className="quota-card-actions">
-      {connect && <CliConnectionAction {...props} target={target} snapshot={runtime} />}
+      {connect && <CliConnectionAction {...props} target={target} snapshot={runtime} account={account} />}
       {cursor && <CursorUsageToggle {...props} />}
     </div>
   );

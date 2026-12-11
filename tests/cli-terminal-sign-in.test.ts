@@ -1,7 +1,16 @@
 import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { EventEmitter, once } from 'node:events';
-import { existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -116,6 +125,41 @@ for (const [provider, name] of [
   });
 
 test(
+  'a CLI path containing = runs as that exact executable, never as an environment assignment',
+  { skip: !posix },
+  async (t) => {
+    const root = tempRoot(t);
+    const folder = join(root, 'dir=1');
+    mkdirSync(folder);
+    const command = syntheticCli(folder, 'agy');
+    let runner: ChildProcess | undefined;
+    let script = '';
+    let content = '';
+    await launchTerminalSignIn(
+      local('antigravity', command),
+      join(root, 'data'),
+      (_file, args) => {
+        script = args[2]!;
+        content = readFileSync(script, 'utf8');
+        runner = spawn(script, [], { env: { PATH: process.env.PATH, NODE_OPTIONS: '--no-warnings' }, stdio: 'ignore' });
+        const opener = new EventEmitter() as ChildProcess;
+        queueMicrotask(() => opener.emit('close', 0));
+        return opener;
+      },
+      host('darwin'),
+    );
+    const [code] = await once(runner!, 'close');
+    assert.equal(code, 0);
+    assert.doesNotMatch(content, /\/usr\/bin\/env/, 'env would read dir=1/agy as a variable assignment');
+    assert.match(content, /^unset NODE_OPTIONS BUN_OPTIONS ELECTRON_RUN_AS_NODE$/m);
+    assert.ok(content.includes(`exec '${command}' 'login'`), content);
+    const observed = JSON.parse(readFileSync(join(folder, 'agy.observed.json'), 'utf8'));
+    assert.deepEqual(observed.args, ['login']);
+    assert.equal(observed.nodeOptions, null);
+  },
+);
+
+test(
   'Antigravity sign-in refuses a modified agy, and a Terminal that fails leaves no launch file',
   { skip: !posix },
   async (t) => {
@@ -203,6 +247,75 @@ for (const provider of ['cursor', 'antigravity'] as const)
       assert.equal(checks, settled, 'checking stops once the card is signed in');
     },
   );
+
+/** A controller on a macOS host whose Terminal sign-in opens nothing; `discover` answers each check. */
+function watchedController(
+  t: { after: (fn: () => unknown) => void; mock: { method: (...args: any[]) => unknown } },
+  root: string,
+  discover: (value: RuntimeTarget) => Promise<RuntimeSnapshot>,
+  now?: () => number,
+) {
+  const target = local('cursor', join(root, 'cursor-agent'));
+  t.mock.method(cursorAdapter, 'discover', discover);
+  const controller = new Controller(root, join(root, 'data'), {
+    readAccountIdentity: () => undefined,
+    host: host('darwin'),
+    ...(now ? { now } : {}),
+    nativeLogin: { pending: () => false, terminalPollMs: 10, terminal: async () => ({ opened: true as const }) },
+  });
+  clearInterval(controller.timer);
+  t.after(() => controller.close());
+  controller.targets = [target];
+  controller.snapshots = [snapshot(target, 'auth-required')];
+  const watching = () =>
+    (controller as unknown as { terminalLogins: Map<string, unknown> }).terminalLogins.has(target.id);
+  return { controller, target, watching };
+}
+const until = async (check: () => boolean) => {
+  for (let i = 0; i < 400 && !check(); i++) await new Promise((resolve) => setTimeout(resolve, 5));
+};
+
+test(
+  'a passing error or unknown check keeps watching the Terminal sign-in until the card is ready',
+  { skip: !posix },
+  async (t) => {
+    const root = tempRoot(t);
+    const states: RuntimeSnapshot['status'][] = ['error', 'unknown', 'error', 'ready'];
+    let checks = 0;
+    const { controller, target, watching } = watchedController(t, root, async (value) =>
+      snapshot(value, states[Math.min(checks++, states.length - 1)]!),
+    );
+    await controller.loginNativeAccount(target.id);
+    assert.equal(watching(), true);
+    await until(() => !watching());
+    assert.equal(watching(), false);
+    assert.ok(checks >= 4, `stopped after ${checks} checks, before the card was ready`);
+  },
+);
+
+test('the five-minute limit ends the watch even while a check is stuck', { skip: !posix }, async (t) => {
+  const root = tempRoot(t);
+  let clock = Date.parse('2026-12-11T00:00:00Z');
+  let checks = 0;
+  const { controller, target, watching } = watchedController(
+    t,
+    root,
+    async () => {
+      checks++;
+      return new Promise<RuntimeSnapshot>(() => {});
+    },
+    () => clock,
+  );
+  await controller.loginNativeAccount(target.id);
+  await until(() => checks > 0);
+  assert.equal(checks, 1);
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  assert.equal(watching(), true, 'a stuck check alone does not end the watch');
+  clock += 5 * 60_000 + 1;
+  await until(() => !watching());
+  assert.equal(watching(), false);
+  assert.equal(checks, 1);
+});
 
 test('Windows keeps refusing a PugPort login for the default card', async (t) => {
   const root = tempRoot(t);
@@ -303,6 +416,29 @@ test('signed-out Cursor and Antigravity quota cards sign in with one click on ma
     await nextTurn();
     assert.deepEqual(calls, [`/api/accounts/${target.id}/login`], `${provider}: no second account, no detour`);
     assert.ok(notices.some((message) => /已在终端打开登录/.test(message)));
+  }
+  harness.unmount();
+});
+
+test('a card whose account is signing in or running waits instead of offering a second sign-in', async () => {
+  const harness = uiHarness(`${await actionsBundle}\nmodule.exports.CliConnectionAction = CliConnectionAction;`);
+  const target = local('cursor');
+  const runtime = snapshot(target, 'auth-required');
+  const props = {
+    state: appState('darwin', [target], [runtime]),
+    api: async () => ({}),
+    reload: async () => {},
+    notify() {},
+  };
+  for (const [account, disabled] of [
+    [undefined, false],
+    [{ runtimeId: target.id, inUse: false, loginPending: true }, true],
+    [{ runtimeId: target.id, inUse: true }, true],
+  ] as const) {
+    const tree = harness.render('QuotaCardActions', { ...props, runtime, account });
+    const action = findNode(tree, (node) => node.type?.name === 'CliConnectionAction')!;
+    assert.equal(action.props.account, account);
+    assert.equal(!!harness.render('CliConnectionAction', action.props).props.disabled, disabled);
   }
   harness.unmount();
 });

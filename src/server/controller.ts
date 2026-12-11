@@ -2489,15 +2489,17 @@ export class Controller extends EventEmitter {
       if (this.terminalLogins.get(id) === timer) this.terminalLogins.delete(id);
     };
     const timer = setInterval(() => {
-      if (checking) return;
+      // The deadline holds even while a check is stuck.
       if (this.closing || this.clock() > until) return stop();
+      if (checking) return;
       checking = true;
       void this.refresh({ runtimeIds: [id], fresh: true })
         .catch(() => undefined)
         .finally(() => {
           checking = false;
+          // Only a signed-in card ends the watch; a passing error or unknown check keeps it going.
           const snapshot = this.snapshots.find((s) => s.id === id);
-          if (snapshot && snapshot.status !== 'auth-required') stop();
+          if (snapshot?.status === 'ready' && snapshot.availability?.reason !== 'authentication') stop();
         });
     }, this.terminalLoginPollMs);
     timer.unref();
