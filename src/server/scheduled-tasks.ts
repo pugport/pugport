@@ -540,8 +540,11 @@ export class ScheduledTasks {
             ? this.workspace.createConversation(project.id, title)
             : await this.workspace.createGeneralConversation(title);
       routine.projectId = conversation.projectId;
-      routine.lastConversationId = conversation.id;
-      routine.lastConversationDate = day;
+      // Nor does it become the day's conversation: the next scheduled run goes back to the day chat.
+      if (!request) {
+        routine.lastConversationId = conversation.id;
+        routine.lastConversationDate = day;
+      }
       record.conversationId = conversation.id;
       persist();
       if (halted()) {

@@ -2883,7 +2883,7 @@ test('a file task with already correct files completes after PugPort verificatio
   assert.equal(readFileSync(join(directory, 'README.md'), 'utf8'), 'receive');
 });
 
-test('host EPERM checks fail while read-only composer file hints complete with a soft note', async (t) => {
+test('host EPERM checks fail while read-only composer file hints complete without a file note', async (t) => {
   for (const readonly of [true, false]) {
     await t.test(readonly ? 'read-only hint' : 'failed host check', async (t) => {
       const { workspace, controller, directory } = fixture(t);
@@ -2915,7 +2915,10 @@ test('host EPERM checks fail while read-only composer file hints complete with a
         assert.equal(flow.status, 'completed');
         const message = workspace.store.get<ConversationMessage>('message', flow.finalMessageId!)!;
         assert.equal(message.content, 'Synthetic answer.');
-        assert.match(message.systemNotice!.text, /没有检测到文件改动/);
+        // A read-only task cannot write, so it gets neither the "no file changes" note nor Continue.
+        assert.equal(message.systemNotice, undefined);
+        assert.equal(flow.fileChangeNotice, false);
+        assert.equal(record.status, 'completed');
       } else {
         assert.notEqual(flow.status, 'completed');
         assert.equal(record.status, 'failed');

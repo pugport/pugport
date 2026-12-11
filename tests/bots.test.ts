@@ -274,6 +274,12 @@ test('a run started from the Bot workspace carries its request into its own chat
   const second = await bots.runNow(research.id, { request: '  另一个\n主题  ' });
   assert.notEqual(second.conversationId, first.conversationId);
   assert.equal((await bots.get(research.id)).recentRuns[0]!.request, '另一个 主题');
+  f.setWorkflowStatus(second.workflowId!, 'completed');
+
+  // The requests did not take over the day chat: the next plain run goes back to it.
+  const later = await bots.runNow(research.id, {});
+  assert.equal(later.conversationId, plain.conversationId);
+  f.setWorkflowStatus(later.workflowId!, 'completed');
 
   // Unknown fields and oversized requests are refused before anything runs.
   const before = f.sent.length;

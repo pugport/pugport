@@ -524,8 +524,10 @@ export function BotWorkspace({
 
   const loadDroppedFile = (event: DragEvent<HTMLTextAreaElement>) => {
     const file = event.dataTransfer.files[0];
-    if (!file || !/\.(txt|md|markdown|csv)$/i.test(file.name) || file.size > 400_000) return;
+    if (!file) return;
+    // Every dropped file is handled here: one this box cannot read must not open in place of the app.
     event.preventDefault();
+    if (!/\.(txt|md|markdown|csv)$/i.test(file.name) || file.size > 400_000) return;
     void file
       .text()
       .then((text) =>
