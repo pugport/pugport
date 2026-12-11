@@ -41,6 +41,9 @@ export function retryAfterSeconds(value: unknown, now = Date.now()): number | un
   }
 }
 
+/** Model families that never chat, by id: for list APIs that give no chat capability field. */
+const nonChatFamily = /(?:embed|tts|whisper|transcrib|audio|realtime|image|dall-e|moderation|sora)/i;
+
 export async function probeFreeSource(
   target: RuntimeTarget,
   key?: string,
@@ -161,7 +164,7 @@ export async function probeFreeSource(
         }
         // List APIs without capability fields need a conservative family allowlist.
         // shortcut: new model families need a filter update when providers omit chat capabilities.
-        if (/(?:embed|tts|whisper|transcrib|audio|realtime|image|dall-e|moderation|sora)/i.test(id)) continue;
+        if (nonChatFamily.test(id)) continue;
         if (preset.id === 'openai' && /instruct/i.test(id)) continue;
         if (Array.isArray(item.output_modalities) && !item.output_modalities.includes('text')) continue;
         if (preset.id === 'openai' && !/^(?:gpt-|chatgpt-|chat-|o\d)/.test(id)) continue;
@@ -171,6 +174,8 @@ export async function probeFreeSource(
         if (discovery === 'openrouter' && !item.architecture?.output_modalities?.includes('text')) continue;
         if (discovery === 'xai' && !item.output_modalities?.includes('text')) continue;
       }
+      // The free Gemini card: its speech and image models answer generateContent too, and none of them chats.
+      else if (discovery === 'gemini' && nonChatFamily.test(id)) continue;
       // oMLX also lists its embedding, reranker, speech and document-conversion models by kind; none of them chats.
       if (serverLimits && typeof item.model_type === 'string' && nonChatModelTypes.has(item.model_type)) {
         if (item.model_type === 'markitdown') converter = id;

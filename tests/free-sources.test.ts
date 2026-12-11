@@ -101,6 +101,10 @@ test('OpenRouter requires :free and explicit zero pricing for all published char
 
 test('Gemini uses a header, lists generateContent only, and never reflects the key or fetch diagnostic', async () => {
   const key = 'fixture-private-token';
+  const speechRows = [
+    { name: 'models/gemini-transcribe-1', supportedGenerationMethods: ['generateContent'] },
+    { name: 'models/gemini-2.5-flash-preview-tts', supportedGenerationMethods: ['generateContent'] },
+  ];
   const result = await probeFreeSource(target('gemini-free'), key, (async (url, init) => {
     assert.ok(!String(url).includes(key));
     assert.equal(new Headers(init?.headers).get('x-goog-api-key'), key);
@@ -110,11 +114,21 @@ test('Gemini uses a header, lists generateContent only, and never reflects the k
           { name: 'models/gemini-flash', supportedGenerationMethods: ['generateContent'], displayName: key },
           { name: 'models/embed', supportedGenerationMethods: ['embedContent'] },
           { name: `models/${key}`, supportedGenerationMethods: ['generateContent'] },
+          ...speechRows,
         ],
       }),
     );
   }) as typeof fetch);
   assert.deepEqual(result.models, [{ id: 'gemini-flash', name: 'gemini-flash' }]);
+  // Speech models answer generateContent too; a paid card keeps them out of every picker group as well.
+  const paid = await probeFreeSource(
+    target('google'),
+    key,
+    reply({
+      models: [{ name: 'models/gemini-flash', supportedGenerationMethods: ['generateContent'] }, ...speechRows],
+    }),
+  );
+  assert.deepEqual([paid.models.map((m) => m.id), paid.imageModelIds, paid.videoModelIds], [['gemini-flash'], [], []]);
   assert.ok(!JSON.stringify(result).includes(key));
   const failed = await probeFreeSource(target('gemini-free'), key, async () => {
     throw new Error(`https://example.invalid/?key=${key}`);
