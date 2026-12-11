@@ -61,12 +61,12 @@ export function BotSwitch({
   );
 }
 
-/** Everyday templates offered as one-click starters while no Bot exists yet; nothing is saved until confirmed. */
+/** Everyday templates offered while no Bot exists yet; one click creates the Bot and opens its workspace. */
 export const BOT_STARTER_TEMPLATE_IDS: readonly BotTemplateId[] = [
+  'deep-research',
+  'writing-studio',
+  'english-coach',
   'morning-brief',
-  'file-organizer',
-  'study-coach',
-  'weekly-digest',
 ];
 const COLLAPSED_KEY = 'pugport-bots-collapsed';
 
@@ -84,9 +84,13 @@ export type BotsSidebarSectionProps = {
   selectedBotId?: string;
   loading?: boolean;
   busyBotId?: string | null;
+  /** The starter template whose Bot is being created. */
+  busyTemplateId?: BotTemplateId;
   onSelect: (botId: string) => void;
-  /** Opens the create dialog, preselecting a template when a starter was picked. */
+  /** Opens the create dialog, preselecting a template when given. */
   onCreate: (templateId?: BotTemplateId) => void;
+  /** A starter Pug: creates that Bot and opens its workspace in one click; without it, starters open the dialog. */
+  onStart?: (templateId: BotTemplateId) => void;
   onToggleEnabled?: (botId: string, enabled: boolean) => void;
 };
 
@@ -96,8 +100,10 @@ export function BotsSidebarSection({
   selectedBotId,
   loading,
   busyBotId,
+  busyTemplateId,
   onSelect,
   onCreate,
+  onStart,
   onToggleEnabled,
 }: BotsSidebarSectionProps) {
   const needsYou = bots.filter((bot) => bot.status === 'needs-you').length;
@@ -161,7 +167,9 @@ export function BotsSidebarSection({
                     className="bot-row-main bot-starter"
                     data-template={template.id}
                     title={translateInterfaceText(template.description)}
-                    onClick={() => onCreate(template.id)}
+                    aria-busy={busyTemplateId === template.id || undefined}
+                    disabled={!!busyTemplateId}
+                    onClick={() => (onStart ? onStart(template.id) : onCreate(template.id))}
                   >
                     <span className="bot-row-avatar">
                       <BotPugAvatar avatar={template.avatar} templateId={template.id} scale={1} />
@@ -206,9 +214,10 @@ export function BotsSidebarSection({
                     <span className="bot-row-name" translate="no">
                       {name}
                     </span>
-                    {bot.status !== 'idle' && (
-                      <span className={`bot-row-meta bot-row-meta-${bot.status}`}>{botStatusLabels[bot.status]}</span>
-                    )}
+                    {bot.status !== 'idle' &&
+                      !(bot.status === 'paused' && findBotTemplate(bot.templateId)?.onDemand) && (
+                        <span className={`bot-row-meta bot-row-meta-${bot.status}`}>{botStatusLabels[bot.status]}</span>
+                      )}
                   </button>
                   {showQuick && (
                     <span className="bot-row-quick">

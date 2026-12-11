@@ -259,6 +259,7 @@ import {
   failureNotice,
   localizeNoticeDetails,
   noticeMessage,
+  softFileNotice,
   systemNoticeText,
   type SystemNotice,
 } from '../shared/system-notices';
@@ -1698,7 +1699,7 @@ export function WorkflowTrace({
   const displayStatus = workflowDisplayStatus(workflow, state.runs);
   const followUp = workflowFollowUp(workflow);
   const continuation = workflowContinuation(workflow);
-  const softFileNote = workflow.status === 'completed' && workflow.fileChangeNotice;
+  const softFileNote = softFileNotice(workflow);
   const showOutcome =
     !continuation &&
     (softFileNote || needsContinuation(workflow) || (workflow.status === 'cancelled' && workflow.stopped));
@@ -2329,6 +2330,7 @@ export function ConversationWorkspace({
   packTemplatesRequest,
   onPackTemplatesHandled,
   onCreateBot,
+  onOpenResearch,
 }: {
   /** The pack dashboard replaces this pane's chat; the window keeps it in step with the sidebar pill. */
   packOpen?: boolean;
@@ -2338,6 +2340,8 @@ export function ConversationWorkspace({
   onPackTemplatesHandled?: () => void;
   /** Opens the window's Bot create dialog from the new-chat starters. */
   onCreateBot?: () => void;
+  /** Opens the Deep Research Bot's workspace from the research starter instead of prefilling plain text. */
+  onOpenResearch?: () => void;
   searchTarget?: { messageId: string; requestId: number };
   /** Extra toolbar buttons when shown in a split pane (close pane). */
   paneActions?: ReactNode;
@@ -5062,6 +5066,7 @@ export function ConversationWorkspace({
                             : undefined
                         }
                         onCreateBot={conversation?.incognito ? undefined : onCreateBot}
+                        onOpenResearch={conversation?.incognito ? undefined : onOpenResearch}
                       />
                       <StartChecklist
                         visible={modLayout.main !== 'mod'}

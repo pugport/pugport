@@ -87,7 +87,13 @@ import {
   routingProfileIdSchema,
 } from '../shared/routing-profiles.ts';
 import { automaticallyRouted, captureReplyIdentity } from '../shared/reply-identity.ts';
-import { failureNotice, stoppedPlanOutput, systemNoticeText, type SystemNotice } from '../shared/system-notices.ts';
+import {
+  failureNotice,
+  fileChangeNoticeApplies,
+  stoppedPlanOutput,
+  systemNoticeText,
+  type SystemNotice,
+} from '../shared/system-notices.ts';
 import {
   isExternalPermissionOrigin,
   permissionLine,
@@ -12537,7 +12543,11 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
       const confirmedFiles = outputRuns.some(
         (run) => run.taskOutcome?.source === 'file-receipts' && run.taskOutcome.status === 'completed',
       );
-      workflow.fileChangeNotice = !dropped && !confirmedFiles && outputRuns.some((run) => run.fileChangeNotice);
+      workflow.fileChangeNotice =
+        fileChangeNoticeApplies(workflow.input) &&
+        !dropped &&
+        !confirmedFiles &&
+        outputRuns.some((run) => run.fileChangeNotice);
       const failedChecks = [...new Set(outputRuns.flatMap((run) => run.failedChecks ?? []))];
       workflow.failedChecks = failedChecks.length ? failedChecks : undefined;
       // A message that called web agents ends with one tool-less step combining their replies, unless the

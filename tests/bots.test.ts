@@ -9,6 +9,7 @@ import { DatabaseSync } from 'node:sqlite';
 import express from 'express';
 import {
   botAvatarIds,
+  botLimits,
   builtinBotTemplates,
   deriveBotStatus,
   isAcceptedBotAvatar,
@@ -185,12 +186,15 @@ function botFixture(
   };
 }
 
-test('builtin templates include 8 everyday active templates and 2 connector-ready stubs', () => {
+test('builtin templates include 11 everyday active templates and 2 connector-ready stubs', () => {
   const active = builtinBotTemplates.filter((template) => template.availability === 'active');
   const stubs = builtinBotTemplates.filter((template) => template.availability === 'connector-required');
   assert.deepEqual(
     active.map((t) => t.id),
     [
+      'deep-research',
+      'writing-studio',
+      'english-coach',
       'morning-brief',
       'file-organizer',
       'watch-and-track',
@@ -202,6 +206,9 @@ test('builtin templates include 8 everyday active templates and 2 connector-read
     ],
   );
   assert.deepEqual(Object.fromEntries(builtinBotTemplates.map((t) => [t.id, t.avatar])), {
+    'deep-research': 'researcher',
+    'writing-studio': 'writer',
+    'english-coach': 'designer',
     'morning-brief': 'scout',
     'file-organizer': 'helper',
     'watch-and-track': 'researcher',
@@ -221,6 +228,67 @@ test('builtin templates include 8 everyday active templates and 2 connector-read
   assert.equal(stubs[0]!.access, 'draft-only');
   assert.equal(stubs[1]!.connectorRequired, 'calendar');
   assert.equal(stubs[1]!.access, 'draft-only');
+  // The on-demand helpers are read-only and keep their schedule off unless the user turns it on.
+  for (const id of ['deep-research', 'writing-studio', 'english-coach']) {
+    const template = builtinBotTemplates.find((item) => item.id === id)!;
+    assert.equal(template.access, 'read-only');
+    assert.equal(template.trigger, 'schedule');
+    assert.ok(template.defaultSchedule);
+  }
+  assert.deepEqual(
+    builtinBotTemplates.filter((template) => template.onDemand).map((template) => template.id),
+    ['deep-research', 'writing-studio'],
+  );
+});
+
+test('a run started from the Bot workspace carries its request into its own chat and its run history', async (t) => {
+  const f = botFixture(t);
+  const bots = f.makeService();
+  const research = await bots.create({ templateId: 'deep-research' });
+  assert.equal(research.status, 'paused', 'created with its schedule off');
+
+  // A plain run (empty body) keeps the stored instructions and joins the day's scheduled chat.
+  const plain = await bots.runNow(research.id, {});
+  assert.equal(f.sent[0]!.input.content, research.prompt);
+  assert.equal(f.sent[0]!.input.uiLocale, undefined);
+  f.setWorkflowStatus(plain.workflowId!, 'completed');
+
+  const first = await bots.runNow(research.id, {
+    request: '深度：快速简报（约 2 分钟读完的要点）\n调研主题：家用储能电池',
+    label: '家用储能电池',
+    uiLocale: 'en',
+  });
+  const input = f.sent[1]!.input;
+  assert.ok(input.content.startsWith(research.prompt!), 'the Bot instructions come first');
+  assert.match(input.content, /本次请求：\n深度：快速简报（约 2 分钟读完的要点）\n调研主题：家用储能电池$/);
+  assert.equal(input.uiLocale, 'en');
+  assert.equal(input.permissionMode, 'read-only');
+  assert.deepEqual(input.backgroundTrigger, { kind: 'schedule', id: research.routineId });
+  assert.notEqual(first.conversationId, plain.conversationId, 'a request gets its own chat, not the day chat');
+  assert.match(f.store.get<Conversation>('conversation', first.conversationId!)!.title, /家用储能电池/);
+  assert.equal(first.bot.recentRuns[0]!.request, '家用储能电池');
+  assert.equal(first.bot.recentRuns[0]!.workflowId, first.workflowId);
+  f.setWorkflowStatus(first.workflowId!, 'completed');
+
+  // A second request the same day is a separate chat too; without a label the request itself is summarised.
+  const second = await bots.runNow(research.id, { request: '  另一个\n主题  ' });
+  assert.notEqual(second.conversationId, first.conversationId);
+  assert.equal((await bots.get(research.id)).recentRuns[0]!.request, '另一个 主题');
+  f.setWorkflowStatus(second.workflowId!, 'completed');
+
+  // The requests did not take over the day chat: the next plain run goes back to it.
+  const later = await bots.runNow(research.id, {});
+  assert.equal(later.conversationId, plain.conversationId);
+  f.setWorkflowStatus(later.workflowId!, 'completed');
+
+  // Unknown fields and oversized requests are refused before anything runs.
+  const before = f.sent.length;
+  const invalid = (error: unknown) =>
+    error instanceof BotError && error.status === 422 && error.code === 'invalid_input';
+  await assert.rejects(bots.runNow(research.id, { request: 'x', extra: true }), invalid);
+  await assert.rejects(bots.runNow(research.id, { request: 'x'.repeat(botLimits.prompt + 1) }), invalid);
+  await assert.rejects(bots.runNow(research.id, { request: 'x', uiLocale: 'xx' }), invalid);
+  assert.equal(f.sent.length, before);
 });
 
 test('Bot avatars are exactly the 10 pixel-art Pug archetypes', () => {
@@ -830,7 +898,7 @@ test('botRoutes HTTP API supports full CRUD, run, stop, and structured error cod
 
   const listBefore = (await (await fetch(`${url}/api/bots`)).json()) as BotsListResponse;
   assert.equal(listBefore.bots.length, 0);
-  assert.equal(listBefore.templates.length, 10);
+  assert.equal(listBefore.templates.length, 13);
 
   // Create from 1-click template.
   const createdRes = await fetch(`${url}/api/bots`, {
@@ -862,6 +930,15 @@ test('botRoutes HTTP API supports full CRUD, run, stop, and structured error cod
   assert.equal(patched.name, '早间简报');
   assert.equal(patched.enabled, true);
   assert.equal(patched.status, 'idle');
+
+  // A malformed run body is a structured 422 and starts nothing.
+  const badRun = await fetch(`${url}/api/bots/${encodeURIComponent(created.id)}/run`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ request: 42 }),
+  });
+  assert.equal(badRun.status, 422);
+  assert.equal(((await badRun.json()) as { code?: string }).code, 'invalid_input');
 
   // Run now -> working -> stop -> idle.
   const runRes = await fetch(`${url}/api/bots/${encodeURIComponent(created.id)}/run`, { method: 'POST' });
