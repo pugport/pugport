@@ -499,16 +499,16 @@ export class ExternalTasks {
           .map((target) => target.id),
       !!agent,
     );
+    const pinned = input.pin
+      ? [input.pin.runtimeId]
+      : agent?.runtimeId
+        ? [agent.runtimeId]
+        : input.executors !== undefined
+          ? automaticExecutors
+          : undefined;
     // Checked before anything is created, like an unknown name: nothing is left behind.
-    this.refuseSpentBudget(
-      input.pin
-        ? [input.pin.runtimeId]
-        : agent?.runtimeId
-          ? [agent.runtimeId]
-          : input.executors !== undefined
-            ? automaticExecutors
-            : undefined,
-    );
+    this.refuseSpentBudget(pinned);
+    const budgetPin = this.budgetCardPinned(pinned);
     const selection = this.modelSelection(
       input,
       agent,
@@ -558,6 +558,8 @@ export class ExternalTasks {
       allowExecutorFallback: true,
       ...selection,
       ...(agent ? (agent.runtimeId ? { runtimeId: agent.runtimeId } : { provider: agent.provider }) : {}),
+      // A pinned budgeted API card stops at its USD cap instead of relaying the task to another executor.
+      ...(budgetPin ? { allowExecutorFallback: false } : {}),
       ...(input.pin
         ? {
             runtimeId: input.pin.runtimeId,
@@ -632,6 +634,13 @@ export class ExternalTasks {
       budgetExhausted: true,
       quota: apiBudgetQuota(label, first.view),
     });
+  }
+
+  /** The request pins exactly one card, and it is an API card with a USD budget. */
+  private budgetCardPinned(runtimeIds: readonly string[] | undefined) {
+    if (runtimeIds?.length !== 1) return false;
+    const target = this.workspace.controller.targets.find((item) => item.id === runtimeIds[0]);
+    return target?.gateway === 'api' && !!target.apiBudget;
   }
 
   /** What the card has left now: its USD balance when it has a budget, else its known quota windows. */
@@ -907,11 +916,12 @@ export class ExternalTasks {
     const reason = failureNotice(workflow, runs).stop?.reason;
     const host = workflow.error ?? text;
     let error = reason && !host.includes(reason) ? [host, reason].filter(Boolean).join('\n') : host;
-    // Pi stopped the run at the card's USD cap (or its credit's end): say so first, in plain words.
-    const stopped = [...runs]
-      .reverse()
-      .find((run) => run.errorCode === 'api-budget-exhausted' || run.errorCode === 'api-budget-expired');
-    const runtimeId = stopped?.route.runtimeId ?? this.lastRun(workflow, true)?.route.runtimeId;
+    // Pi stopped the task's last run at the card's USD cap (or its credit's end): say so first, in plain words. An
+    // earlier or visual run's stop says nothing about how the task ended.
+    const last = this.lastRun(workflow, true);
+    const stopped =
+      last?.errorCode === 'api-budget-exhausted' || last?.errorCode === 'api-budget-expired' ? last : undefined;
+    const runtimeId = last?.route.runtimeId;
     if (stopped) {
       const label = this.executorLabel(stopped) ?? stopped.route.runtimeId;
       const stop = budgetStopText(
@@ -1192,16 +1202,16 @@ export class ExternalTasks {
           .filter((target) => !controller.settings.excludedExecutors?.includes(target.id))
           .map((target) => target.id),
     );
-    if (!owner?.deviceId && !called.some((item) => item.kind === 'external' || item.kind === 'device'))
-      this.refuseSpentBudget(
-        local
-          ? undefined
-          : fields.runtimeId
-            ? [fields.runtimeId]
-            : input.executors !== undefined
-              ? automaticExecutors
-              : undefined,
-      );
+    const pinned =
+      local || owner?.deviceId || called.some((item) => item.kind === 'external' || item.kind === 'device')
+        ? undefined
+        : fields.runtimeId
+          ? [fields.runtimeId]
+          : input.executors !== undefined
+            ? automaticExecutors
+            : undefined;
+    this.refuseSpentBudget(pinned);
+    const budgetPin = this.budgetCardPinned(pinned);
     const sent = (await send(conversationId, {
       clientMessageId: randomUUID(),
       content: input.message,
@@ -1211,6 +1221,7 @@ export class ExternalTasks {
       ...(freeChain ? { freeChain: true } : {}),
       ...(owner?.deviceId ? { deviceId: owner.deviceId, deviceFolder: owner.deviceFolder } : {}),
       ...selection,
+      ...(budgetPin ? { allowExecutorFallback: false } : {}),
       explicitWrite: write,
       expectsFileChanges: write,
       permissionOrigin: { ...ceiling.origin, mode: write ? 'workspace-write' : 'read-only' },

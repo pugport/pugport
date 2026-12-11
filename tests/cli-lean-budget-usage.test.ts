@@ -497,6 +497,85 @@ test('result carries usage and the USD balance, and a mid-run budget cutoff sets
   assert.equal(f.calls.length, 0);
 });
 
+test('a budgeted API card pinned without --model stops at its cap instead of relaying to another executor', async (t) => {
+  const f = fixture(t);
+  t.mock.method(piAdapter, 'execute', async (): Promise<ExecuteResult> => {
+    throw new Error('api-budget-exhausted');
+  });
+  const input = (id: string) => f.workspace.store.get<Workflow>('workflow', id)!.input;
+  const agent = await f.tasks.dispatch({ task: 'hi', agent: 'OpenAI WorkKey' });
+  assert.equal(input(agent.taskId).allowExecutorFallback, false);
+  await finish(f.workspace, agent.taskId);
+  const result = (await f.tasks.result(agent.taskId)) as Record<string, any>;
+  assert.equal(result.budgetExhausted, true);
+  assert.equal(result.quota.kind, 'api-budget');
+  // Codex B (allowed, with quota) never got the task.
+  assert.equal(f.calls.length, 0);
+
+  // A checklist naming only that card pins it the same way, in a new task and in a follow-up.
+  const listed = await f.tasks.dispatch({ task: 'hi', executors: ['OpenAI WorkKey'] });
+  assert.equal(input(listed.taskId).allowExecutorFallback, false);
+  await finish(f.workspace, listed.taskId);
+  const followed = await f.tasks.follow(agent.conversationId, { message: 'again', executors: ['OpenAI WorkKey'] });
+  assert.ok(followed?.taskId);
+  assert.equal(input(followed.taskId).allowExecutorFallback, false);
+  await finish(f.workspace, followed.taskId);
+  assert.equal(f.calls.length, 0);
+
+  // A subscription card keeps its usual fallback, and so does a checklist of several cards.
+  const subscription = await f.tasks.dispatch({ task: 'hi', agent: 'Codex B' });
+  assert.equal(input(subscription.taskId).allowExecutorFallback, true);
+  await finish(f.workspace, subscription.taskId);
+  const several = await f.tasks.dispatch({ task: 'hi', executors: ['OpenAI WorkKey', 'Codex B'] });
+  assert.equal(input(several.taskId).allowExecutorFallback, true);
+  await finish(f.workspace, several.taskId);
+});
+
+test('only the last non-visual run decides budgetExhausted, not an earlier or visual budget stop', async (t) => {
+  const f = fixture(t);
+  t.mock.method(piAdapter, 'execute', async (): Promise<ExecuteResult> => {
+    throw new Error('api-budget-exhausted');
+  });
+  const created = await f.tasks.dispatch({ task: 'hi', agent: 'OpenAI WorkKey', model: 'openai/gpt-6-luna' });
+  await finish(f.workspace, created.taskId);
+  const workflow = f.workspace.store.get<Workflow>('workflow', created.taskId)!;
+  const stoppedId = workflow.runIds.at(-1)!;
+  const stopped = f.controller.store.storedRun(stoppedId)!;
+  assert.equal(stopped.errorCode, 'api-budget-exhausted');
+  // A later attempt on Codex B ended for another reason.
+  const later = {
+    ...stopped,
+    id: `${stoppedId}-later`,
+    startedAt: new Date(Date.now() + 1000).toISOString(),
+    route: { ...stopped.route, runtimeId: 'codex', model: 'test-model' },
+    errorCode: 'runtime-network-error',
+    error: 'runtime-network-error',
+    status: 'failed' as const,
+  };
+  f.controller.store.saveRun(later);
+  const save = (changes: Partial<Workflow>) =>
+    f.workspace.store.save('workflow', workflow.id, workflow.conversationId, { ...workflow, ...changes });
+
+  save({ runIds: [...workflow.runIds, later.id] });
+  const after = (await f.tasks.result(created.taskId)) as Record<string, any>;
+  assert.equal(after.budgetExhausted, undefined);
+  assert.doesNotMatch(after.error ?? '', /PugPort 已停止这次运行/);
+  assert.equal(after.quota.kind, 'subscription');
+  assert.equal(after.quota.label, 'Codex B');
+
+  // A budget stop on a visual run is not the task's ending either.
+  save({ runIds: [later.id, stoppedId], visualRunIds: [stoppedId] });
+  const visual = (await f.tasks.result(created.taskId)) as Record<string, any>;
+  assert.equal(visual.budgetExhausted, undefined);
+  assert.equal(visual.quota.kind, 'subscription');
+
+  // The budget stop as the last non-visual run still reports it.
+  save({ runIds: [later.id, stoppedId], visualRunIds: [] });
+  const last = (await f.tasks.result(created.taskId)) as Record<string, any>;
+  assert.equal(last.budgetExhausted, true);
+  assert.equal(last.quota.kind, 'api-budget');
+});
+
 test('a subscription executor reports its windows as the post-run quota', async (t) => {
   const f = fixture(t);
   const created = await f.tasks.dispatch({ task: 'hi', agent: 'Codex B' });
