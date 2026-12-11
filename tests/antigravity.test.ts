@@ -17,10 +17,10 @@ import {
   antigravityLaunchProblem,
   antigravityModels,
   antigravityQuota,
-  antigravityQuotaMissingNote,
   antigravityQuotaNotRead,
   antigravityQuotaOldAgy,
   antigravityQuotaRetry,
+  antigravityUsageReliable,
   createAntigravityAdapter,
 } from '../src/server/adapters/antigravity.ts';
 import { antigravityModelGroup, quotaWindowsForModel } from '../src/shared/cursor-models.ts';
@@ -359,7 +359,10 @@ const args = process.argv.slice(2);
 writeFileSync(process.env.FAKE_AGY_LOG, JSON.stringify({ args, keys: Object.keys(process.env) }));
 const out = (value) => process.stdout.write(JSON.stringify(value) + '\\n');
 const mode = process.env.FAKE_AGY_MODE;
-if (args[0] === '--version') { console.log(mode === 'usage' ? 'agy 1.5.29' : 'agy 1.5.21'); process.exit(0); }
+if (args[0] === '--version') {
+  console.log('agy ' + (process.env.FAKE_AGY_VERSION || (mode === 'usage' ? '1.5.29' : '1.5.21')));
+  process.exit(0);
+}
 if (args[0] === 'usage') {
   // agy 1.5.21 has no usage command; 1.5.28 and later answer with the report (shape observed on macOS, 2026-12-11).
   if (mode !== 'usage') { console.error("error: unknown command 'usage'"); process.exit(1); }
@@ -404,7 +407,7 @@ out({ type: 'result', status: 'SUCCESS', response: 'Hello', conversation_id: 'co
   process.env.GEMINI_API_KEY = 'synthetic-gemini-key';
   process.env.GOOGLE_API_KEY = 'synthetic-google-key';
   t.after(() => {
-    for (const key of ['FAKE_AGY_LOG', 'FAKE_AGY_MODE', 'GEMINI_API_KEY', 'GOOGLE_API_KEY'])
+    for (const key of ['FAKE_AGY_LOG', 'FAKE_AGY_MODE', 'FAKE_AGY_VERSION', 'GEMINI_API_KEY', 'GOOGLE_API_KEY'])
       if (saved[key] === undefined) delete process.env[key];
       else process.env[key] = saved[key];
   });
@@ -473,7 +476,7 @@ test('fake agy: discovered, runs a whole task headless with streaming, and keeps
   ]);
   assert.ok(!launched.keys.some((key) => /^(?:GEMINI|GOOGLE)_API_KEY$/i.test(key)), launched.keys.join(','));
 
-  // agy 1.5.21 has no `agy usage`: discovery still succeeds and says to update agy.
+  // agy 1.5.21 is not asked for `agy usage`: discovery still succeeds and says to update agy.
   assert.equal(found.quota.status, 'unknown');
   assert.equal(found.quota.note, antigravityQuotaOldAgy);
 
@@ -500,6 +503,28 @@ test('fake agy: discovery reads agy usage --json into Gemini and Claude/GPT wind
       ['antigravity:3p-5h', 0, 'claude-gpt'],
     ],
   );
+});
+
+test('fake agy: an agy older than 1.5.28 is never asked for agy usage, whose report it could misstate', async (t) => {
+  const agy = fakeAgy(t);
+  // The fake would answer; agy 1.5.22–1.5.27 really answer, but report missing data as 0 left.
+  process.env.FAKE_AGY_MODE = 'usage';
+  for (const version of ['1.5.27', '1.5.22', 'dev-build']) {
+    process.env.FAKE_AGY_VERSION = version;
+    const found = await createAntigravityAdapter().discover(agy.target);
+    assert.equal(found.status, 'ready', version);
+    assert.deepEqual(agy.read().args, ['models'], `${version}: agy usage was not started`);
+    assert.equal(found.quota.status, 'unknown', version);
+    assert.deepEqual(found.quota.windows, [], version);
+    assert.equal(found.quota.note, antigravityQuotaOldAgy, version);
+  }
+  // A current agy whose report fails is retried at the next refresh, never told to update.
+  process.env.FAKE_AGY_VERSION = '1.5.28';
+  process.env.FAKE_AGY_MODE = '';
+  const failed = await createAntigravityAdapter().discover(agy.target);
+  assert.deepEqual(agy.read().args, ['usage', '--json']);
+  assert.equal(failed.quota.status, 'unknown');
+  assert.equal(failed.quota.note, antigravityQuotaRetry);
 });
 
 test('agy usage --json maps each group’s weekly and 5-hour share, and anything else stays unreported', () => {
@@ -544,7 +569,7 @@ test('agy usage --json maps each group’s weekly and 5-hour share, and anything
   const [line] = quotaLines([runtime], [target({ id: 'agy' })]);
   assert.equal(line?.tightest, 40);
 
-  // Shares are clamped to 0–100%, a missing share stays unknown, a bad reset time is dropped.
+  // Shares are clamped to 0–100%, a bucket without a numeric share is left out, a bad reset time is dropped.
   const odd = antigravityQuota(
     JSON.stringify({
       status: 'SUCCESS',
@@ -558,7 +583,12 @@ test('agy usage --json maps each group’s weekly and 5-hour share, and anything
                 { id: 'gemini-weekly', window: 'weekly', remaining_fraction: 1.7, reset_time: 'soon' },
                 { id: 'gemini-5h', window: '5h', remaining_fraction: -0.2, reset_time: '2026-12-11T16:47:53Z' },
                 { id: 'gemini-daily', window: 'daily', remaining_fraction: 'half' },
+                { id: 'gemini-count', window: 'daily', remaining_amount: 12 },
               ],
+            },
+            {
+              name: 'Claude and GPT models',
+              buckets: [{ id: '3p-weekly', window: 'weekly', remaining_fraction: 0.5, reset_time: 'soon' }],
             },
             // A group agy may add later is skipped rather than guessed.
             { name: 'Image models', buckets: [{ id: 'img', window: 'weekly', remaining_fraction: 0 }] },
@@ -572,9 +602,11 @@ test('agy usage --json maps each group’s weekly and 5-hour share, and anything
     [
       ['antigravity:gemini-weekly', 0, null, 10080],
       ['antigravity:gemini-5h', 100, '2026-12-11T16:47:53Z', 300],
-      ['antigravity:gemini-daily', null, null, 1440],
+      ['antigravity:3p-weekly', 50, null, 10080],
     ],
   );
+  assert.ok(odd.windows.every((window) => typeof window.usedPercent === 'number'));
+  assert.equal(odd.source, 'Antigravity CLI · agy usage');
 
   // A log line before the JSON is tolerated.
   assert.equal(antigravityQuota(`Fetching usage...\n${JSON.stringify(usageReport)}\n`)?.windows.length, 4);
@@ -594,12 +626,74 @@ test('agy usage --json maps each group’s weekly and 5-hour share, and anything
     assert.equal(antigravityQuota(output), undefined, output);
 });
 
-test('the note for a missing agy report says to update only an agy older than 1.5.28', () => {
-  for (const version of ['1.5.21', '1.4.99', '0.9.0'])
-    assert.equal(antigravityQuotaMissingNote(version), antigravityQuotaOldAgy);
-  for (const version of ['1.5.28', '1.5.29', '1.6.0', '2.0.0', undefined, 'nightly'])
-    assert.equal(antigravityQuotaMissingNote(version), antigravityQuotaRetry, String(version));
+test('agy usage is trusted only from agy 1.5.28, when agy stopped reporting missing data as 0 left', () => {
+  for (const version of ['1.5.28', '1.5.29', '1.5.28-beta.1', '1.6.0', '1.10.0', '2.0.0'])
+    assert.equal(antigravityUsageReliable(version), true, version);
+  for (const version of ['1.5.27', '1.5.22', '1.5.21', '1.4.99', '0.9.0', undefined, '', 'nightly', '1.5'])
+    assert.equal(antigravityUsageReliable(version), false, String(version));
   assert.doesNotMatch(antigravityQuotaNotRead, /不提供可读取/);
+  assert.match(antigravityQuotaOldAgy, /1\.5\.28/);
+});
+
+test('an incomplete agy report never blocks a model group that routes on main', () => {
+  const reset = new Date(Date.now() + 3 * 24 * 3_600_000).toISOString();
+  const report = (groups: { name: string; buckets: Record<string, unknown>[] }[]) =>
+    JSON.stringify({ status: 'SUCCESS', command: { name: 'usage', data: { groups } } });
+  const bucket = (id: string, window: string, remaining_fraction?: number) => ({
+    id,
+    window,
+    reset_time: reset,
+    ...(remaining_fraction === undefined ? {} : { remaining_fraction }),
+  });
+  const gemini = {
+    name: 'Gemini Models',
+    buckets: [bucket('gemini-weekly', 'weekly', 0.8), bucket('gemini-5h', '5h', 0.9)],
+  };
+  const models = ['gemini-4-neon-high', 'claude-opus-5-5-high'].map((id) => ({
+    id,
+    label: id,
+    efforts: ['medium' as const],
+  }));
+  const routable = (quota: RuntimeSnapshot['quota'], allowUnknownQuota: boolean) => {
+    const agy: RuntimeSnapshot = { ...snapshot('agy', 'antigravity', models[0]!.id), models, quota };
+    const input = { ...baseInput, runtimeId: 'agy', allowUnknownQuota };
+    return models.map((model) => route({ ...input, model: model.id }, [agy], settings).model);
+  };
+
+  // agy left out the 5-hour share of Claude/GPT: that bucket is dropped, its weekly one still shows.
+  const partial = antigravityQuota(
+    report([
+      gemini,
+      { name: 'Claude and GPT models', buckets: [bucket('3p-weekly', 'weekly', 0.5), bucket('3p-5h', '5h')] },
+    ]),
+    new Date().toISOString(),
+  )!;
+  assert.deepEqual(
+    partial.windows.map((window) => [window.id, window.usedPercent]),
+    [
+      ['antigravity:gemini-weekly', 20],
+      ['antigravity:gemini-5h', 10],
+      ['antigravity:3p-weekly', 50],
+    ],
+  );
+  assert.deepEqual(routable(partial, false), ['gemini-4-neon-high', 'claude-opus-5-5-high']);
+
+  // A whole group without shares, or a report with only one group, is no report: both groups stay routable.
+  for (const groups of [
+    [gemini, { name: 'Claude and GPT models', buckets: [bucket('3p-weekly', 'weekly'), bucket('3p-5h', '5h')] }],
+    [gemini],
+    [{ name: 'Claude and GPT models', buckets: [bucket('3p-weekly', 'weekly', 0.5)] }],
+  ]) {
+    assert.equal(antigravityQuota(report(groups)), undefined, JSON.stringify(groups));
+    const unreported: RuntimeSnapshot['quota'] = {
+      status: 'unknown',
+      source: 'Antigravity CLI',
+      observedAt: null,
+      windows: [],
+      note: antigravityQuotaRetry,
+    };
+    assert.deepEqual(routable(unreported, true), ['gemini-4-neon-high', 'claude-opus-5-5-high']);
+  }
 });
 
 test('each Antigravity model is held only to its own agy usage group', () => {

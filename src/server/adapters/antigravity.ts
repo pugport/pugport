@@ -60,18 +60,23 @@ export function antigravityModels(stdout: string): ModelInfo[] {
 
 /** Before agy is reached (not installed, signed out, no models): nothing about its quota is known yet. */
 export const antigravityQuotaNotRead = 'Antigravity 尚未报告额度；额度用完时按 agy 的报错转给下一个执行器。';
-/** agy answered `models` but is older than `agy usage` (1.5.28). */
+/** agy answered `models` but is older than 1.5.28, or printed no version PugPort can compare. */
 export const antigravityQuotaOldAgy =
-  '本机 agy 版本较旧，读不到额度：agy 1.5.28 起才有 agy usage，请更新 agy；额度用完时按 agy 的报错转给下一个执行器。';
-/** A current agy whose `agy usage` did not answer with its report this time (slow, offline, an error). */
+  '本机 agy 低于 1.5.28 或版本无法识别：agy 1.5.28 起 agy usage 才能可靠报告额度，请更新 agy；额度用完时按 agy 的报错转给下一个执行器。';
+/** A current agy whose `agy usage` gave no complete report this time (slow, offline, an error, a group left out). */
 export const antigravityQuotaRetry =
-  'agy usage 这次没有返回额度，下次刷新时重试；额度用完时按 agy 的报错转给下一个执行器。';
-/** Which of the two notes fits an agy whose `agy usage` gave no report, from the version `agy --version` printed. */
-export function antigravityQuotaMissingNote(version: string | undefined): string {
-  const [major, minor, patch] = (version ?? '').split(/[.+-]/).map(Number);
-  if (![major, minor, patch].every((part) => Number.isInteger(part))) return antigravityQuotaRetry;
-  const older = major! < 1 || (major === 1 && (minor! < 5 || (minor === 5 && patch! < 28)));
-  return older ? antigravityQuotaOldAgy : antigravityQuotaRetry;
+  'agy usage 这次没有返回完整额度，下次刷新时重试；额度用完时按 agy 的报错转给下一个执行器。';
+
+/**
+ * Whether this agy's `agy usage --json` can be trusted. The command exists since 1.5.22, but until 1.5.28 a bucket
+ * with missing data reported 0 remaining, which would read as an exhausted limit (agy's changelog, 1.5.28). An
+ * unknown version is not trusted either.
+ */
+export function antigravityUsageReliable(version: string | undefined): boolean {
+  const match = /^(\d+)\.(\d+)\.(\d+)/.exec(version ?? '');
+  if (!match) return false;
+  const [major, minor, patch] = match.slice(1).map(Number) as [number, number, number];
+  return major > 1 || (major === 1 && (minor > 5 || (minor === 5 && patch >= 28)));
 }
 
 const groupNames = { gemini: 'Gemini', 'claude-gpt': 'Claude/GPT' } as const;
@@ -97,6 +102,10 @@ const periodLabel = (minutes: number | null, name: string): string =>
  * a 5-hour limit, as a remaining fraction with its reset time. Undefined when the output is not that report (an older
  * agy, an error, a sign-in prompt), so the caller keeps the quota unreported. Groups agy may add later are skipped
  * rather than guessed: a window without a group would hold back every model.
+ *
+ * Routing refuses a model whose group has a window of unknown share, or no window at all. So a bucket without a numeric
+ * `remaining_fraction` (agy omits it for missing or count-based data) is left out, and a report that lacks either
+ * group is no report: both groups stay unreported, exactly as before agy usage was read, rather than one being blocked.
  */
 export function antigravityQuota(stdout: string, observedAt = now()): RuntimeSnapshot['quota'] | undefined {
   let payload: Row | undefined;
@@ -126,8 +135,8 @@ export function antigravityQuota(stdout: string, observedAt = now()): RuntimeSna
     for (const bucket of group.buckets.slice(0, 20).map(object)) {
       const durationMinutes = windowMinutes(text(bucket.window).trim());
       const fraction = bucket.remaining_fraction;
-      const remaining =
-        typeof fraction === 'number' && Number.isFinite(fraction) ? Math.min(1, Math.max(0, fraction)) : null;
+      if (typeof fraction !== 'number' || !Number.isFinite(fraction)) continue;
+      const remaining = Math.min(1, Math.max(0, fraction));
       const reset = text(bucket.reset_time);
       const resetsAt = reset && Number.isFinite(Date.parse(reset)) ? reset : null;
       const rawId = text(bucket.id);
@@ -136,7 +145,7 @@ export function antigravityQuota(stdout: string, observedAt = now()): RuntimeSna
       windows.push({
         id,
         label: `${groupNames[family]} · ${periodLabel(durationMinutes, text(bucket.name))}`,
-        usedPercent: remaining === null ? null : Math.round((1 - remaining) * 1000) / 10,
+        usedPercent: Math.round((1 - remaining) * 1000) / 10,
         resetsAt,
         durationMinutes,
         modelFamily: family,
@@ -145,10 +154,11 @@ export function antigravityQuota(stdout: string, observedAt = now()): RuntimeSna
       });
     }
   }
-  if (!windows.some((window) => window.usedPercent !== null)) return undefined;
+  const reported = new Set(windows.map((window) => window.modelFamily));
+  if (!reported.has('gemini') || !reported.has('claude-gpt')) return undefined;
   return {
     status: 'known',
-    source: 'Antigravity CLI（agy usage）',
+    source: 'Antigravity CLI · agy usage',
     observedAt,
     windows,
     note: 'agy usage 报告的额度：Gemini 模型与 Claude/GPT 模型各有每周和 5 小时额度，按任务所用模型的那一组判断。',
@@ -330,13 +340,19 @@ export function createAntigravityAdapter(overrides: Partial<Dependencies> = {}):
         } else if (listing.exitCode === 0 && snapshot.models.length) {
           snapshot.status = 'ready';
           snapshot.note = '以无头模式（agy -p）执行整件任务；不能自动放行的操作由 agy 拒绝，不弹确认窗口。';
-          // agy's own quota report, read inside agy; it starts no model turn. An older agy without it, a slow or
-          // failed answer all leave the quota unreported and never fail discovery.
-          const usage = await deps
-            .capture(target, ['usage', '--json'], { timeoutMs: 15_000, env })
-            .catch(() => undefined);
-          const quota = usage ? antigravityQuota(usage.stdout) : undefined;
-          snapshot.quota = quota ?? { ...snapshot.quota, note: antigravityQuotaMissingNote(snapshot.version) };
+          // agy's own quota report, read inside agy; it starts no model turn. It is asked only of an agy whose report
+          // is reliable (1.5.28+); an older agy, a slow, failed or incomplete answer all leave the quota unreported
+          // and never fail discovery.
+          if (!antigravityUsageReliable(snapshot.version)) snapshot.quota.note = antigravityQuotaOldAgy;
+          else {
+            const usage = await deps
+              .capture(target, ['usage', '--json'], { timeoutMs: 15_000, env })
+              .catch(() => undefined);
+            snapshot.quota = (usage && antigravityQuota(usage.stdout)) || {
+              ...snapshot.quota,
+              note: antigravityQuotaRetry,
+            };
+          }
         } else {
           snapshot.status = 'unknown';
           snapshot.note = 'agy models 没有列出模型。';

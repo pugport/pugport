@@ -20,7 +20,8 @@ const printFlags: Readonly<Record<string, boolean>> = {
 };
 /**
  * Metadata commands that start no model turn, and the vendor's own self-update. `usage --json` is agy's own report of
- * the signed-in account's remaining quota (agy 1.5.28+): zero turns, zero tokens, read inside agy.
+ * the signed-in account's remaining quota (exists since agy 1.5.22, reliable from 1.5.28; discovery asks only 1.5.28+):
+ * zero turns, zero tokens, read inside agy.
  */
 const metadataCommands = [['--version'], ['models'], ['usage', '--json'], ['update']];
 

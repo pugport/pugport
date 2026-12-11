@@ -15,10 +15,12 @@ as a sub-agent that does a whole task. These limits from the FAQ are enforced in
 - PugPort never modifies or bypasses agy's runtime. Only the `agy` binary starts, with no saved extra arguments and only
   PugPort's print-mode flags or `--version`, `models`, `usage --json` and `update`
   (`src/server/adapters/antigravity-policy.ts`, checked by `spawnTarget` for every process).
-- Remaining quota comes only from agy's own `agy usage --json` (agy 1.5.28 and later), an official metadata command that
-  starts no model turn and spends no tokens; agy reads its own sign-in. PugPort shows the reported Gemini and Claude/GPT
-  weekly and 5-hour shares and routes each model against its own group. An older agy without `usage` leaves the quota
-  unreported, and discovery still succeeds.
+- Remaining quota comes only from agy's own `agy usage --json`, an official metadata command that starts no model turn
+  and spends no tokens; agy reads its own sign-in. The command exists since agy 1.5.22, but before 1.5.28 a bucket with
+  missing data reported 0 remaining, so PugPort asks only agy 1.5.28 and later. PugPort shows the reported Gemini and
+  Claude/GPT weekly and 5-hour shares and routes each model against its own group. Buckets without a numeric share are
+  left out, and a report missing either group counts as no report. An older or unrecognised agy, or a failed or
+  incomplete report, leaves the quota unreported, as before, and discovery still succeeds.
 - agy is never a bare model behind another agent loop. Routing judges, summaries, memory distillation, Mod
   `model.run`, fact checks and image descriptions never use it (`wholeTasksOnly`).
 - agy's entitlement is never shared. PugPort makes no second account for it, never offers it to another device and
