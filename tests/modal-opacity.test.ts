@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join, resolve as resolvePath } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
@@ -11,10 +11,18 @@ const files = (dir: string): string[] =>
   readdirSync(dir, { withFileTypes: true }).flatMap((entry) =>
     entry.isDirectory() ? files(join(dir, entry.name)) : entry.name.endsWith('.css') ? [join(dir, entry.name)] : [],
   );
-// design-tokens.css is imported after studio.css, so read it last.
-const sheets = files(ui).sort(
-  (a, b) => Number(a.endsWith('design-tokens.css')) - Number(b.endsWith('design-tokens.css')),
-);
+// Read the sheets in the real cascade order: main.tsx's stylesheet imports in order, each preceded by its own
+// @imports (studio.css pulls in design-tokens.css first), then any sheet a lazily loaded component imports.
+const sheets: string[] = [];
+function load(file: string) {
+  if (sheets.includes(file)) return;
+  const css = readFileSync(file, 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+  for (const m of css.matchAll(/@import\s+['"](\.[^'"]+\.css)['"]/g)) load(resolvePath(dirname(file), m[1]!));
+  sheets.push(file);
+}
+const entry = readFileSync(join(ui, 'main.tsx'), 'utf8');
+for (const m of entry.matchAll(/^import\s+['"](\.[^'"]+\.css)['"];?$/gm)) load(join(ui, m[1]!));
+for (const file of files(ui).sort()) load(file);
 
 /** Top-level rules only: media and support queries are variants, not the base surface. */
 function rules(css: string) {
@@ -165,6 +173,20 @@ for (const theme of ['light', 'dark'] as const) {
     assert.equal(card && declarations(card.body).background, 'transparent');
   });
 }
+
+test('the quota detail keeps a device badge in its online/offline status color', () => {
+  const status = all.filter((r) => r.selectors.some((s) => /^\.device-status(\.online|:not\(\.online\))$/.test(s)));
+  assert.ok(status.length >= 2, 'device status colors are defined');
+  for (const rule of all) {
+    if (!/\bcolor\s*:/.test(rule.body.replace(/background(-color)?\s*:/g, ''))) continue;
+    for (const selector of rule.selectors) {
+      if (!selector.startsWith('.quota-zoom')) continue;
+      const target = selector.split(' ').at(-1)!;
+      if (!target.includes('.plan-badge') && !target.includes('.device-status')) continue;
+      assert.match(target, /:not\(\.device-status\)/, `${selector} overrides the device status color`);
+    }
+  }
+});
 
 test('the quota sheet opens solid instead of fading in from translucent', () => {
   const source = readFileSync(new URL('../src/ui/QuotaZoom.tsx', import.meta.url), 'utf8');

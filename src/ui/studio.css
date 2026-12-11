@@ -8579,6 +8579,9 @@ textarea.memory-rules {
 .quota-zoom > .quota-card > .quota-heading .plan-badge {
   padding: 3px 10px;
   background: var(--quota-zoom-inset);
+}
+/* A device badge keeps its online/offline status color. */
+.quota-zoom > .quota-card > .quota-heading .plan-badge:not(.device-status) {
   color: var(--text);
 }
 .quota-zoom-close {
@@ -8661,16 +8664,18 @@ textarea.memory-rules {
   line-height: 1.5;
   color: var(--text);
 }
-.quota-zoom .quota-details .runtime-connection > :first-child,
-.quota-zoom .quota-details .quota-meta > span > .metadata-key {
-  color: var(--muted);
-  white-space: nowrap;
-}
+/* Every value reads in the body color and every label stays muted, whichever list the row comes from. */
 .quota-zoom .quota-details .runtime-connection > :last-child,
 .quota-zoom .quota-details .quota-meta > span > :last-child {
   min-width: 0;
   text-align: right;
   overflow-wrap: anywhere;
+  color: var(--text);
+}
+.quota-zoom .quota-details .runtime-connection > :first-child,
+.quota-zoom .quota-details .quota-meta > span > .metadata-key {
+  color: var(--muted);
+  white-space: nowrap;
 }
 .quota-zoom .quota-details .runtime-connection code {
   font-family: var(--mono);
