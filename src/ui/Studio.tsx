@@ -2751,6 +2751,7 @@ export default function Studio() {
             reportSession={`${account.view?.auth.phase}:${account.view?.auth.email ?? ''}`}
             summary={state?.inbox}
             targets={state?.targets}
+            terminalSignIn={state?.app.terminalSignIn}
             api={api}
             reload={reload}
             notify={notify}
@@ -3020,6 +3021,7 @@ export default function Studio() {
                       now={now}
                       refreshing={refreshing}
                       refresh={refresh}
+                      reload={reload}
                       notify={notify}
                       onConversation={openConversationById}
                       onInspect={inspectRun}

@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Inbox, X } from 'lucide-react';
 import type { InboxAction, InboxNotice, InboxSummary } from '../shared/inbox';
 import type { RuntimeTarget } from '../shared/types';
+import { terminalCliSignIn } from '../shared/cli-sign-in';
 import type { Api, Notice } from './Workspace';
 import { readableError } from './App';
 import { currentLocale, translateInterfaceText } from './i18n';
@@ -310,6 +311,7 @@ export function InboxButton({
   reportCount = 0,
   reportSession = '',
   targets = [],
+  terminalSignIn = false,
   api,
   reload,
   notify,
@@ -322,7 +324,9 @@ export function InboxButton({
   summary?: InboxSummary;
   reportCount?: number;
   reportSession?: string;
-  targets?: readonly Pick<RuntimeTarget, 'id' | 'accountId'>[];
+  targets?: readonly Pick<RuntimeTarget, 'id' | 'provider' | 'environment' | 'gateway' | 'accountId' | 'accountHome'>[];
+  /** state.app.terminalSignIn: the default Cursor and Antigravity cards sign in through Terminal here (macOS). */
+  terminalSignIn?: boolean;
   api: Api;
   reload: () => Promise<unknown>;
   notify: (notice: Notice) => void;
@@ -405,14 +409,22 @@ export function InboxButton({
           await onProjectRules(action.projectId);
           await api(`/api/inbox/${encodeURIComponent(noticeId)}/dismiss`, {});
           break;
-        case 'sign-in':
-          if (!targets.some((target) => target.id === action.runtimeId && target.accountId)) {
+        case 'sign-in': {
+          const target = targets.find((value) => value.id === action.runtimeId);
+          const terminal = !!target && terminalCliSignIn(target, terminalSignIn);
+          if (!target?.accountId && !terminal) {
             await openPage('integrations');
             break;
           }
           await api(`/api/accounts/${encodeURIComponent(action.runtimeId)}/login`, {});
-          notify({ tone: 'info', message: '已打开官方登录窗口，登录完成后会自动检查。' });
+          notify({
+            tone: 'info',
+            message: terminal
+              ? '已在终端打开登录，在浏览器里完成后会自动检查。'
+              : '已打开官方登录窗口，登录完成后会自动检查。',
+          });
           break;
+        }
         case 'replace-key':
         case 'update-cli':
         case 'open-usage':

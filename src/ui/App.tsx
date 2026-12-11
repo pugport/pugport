@@ -36,7 +36,7 @@ import {
   parseLaunchArgs,
   type LaunchArgsMode,
 } from './launch-args';
-import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import {
   Activity,
   AlertCircle,
@@ -505,12 +505,15 @@ function QuotaCard({
   maxAge,
   zoomable = false,
   autoUseResetCards = false,
+  actions,
 }: {
   runtime: RuntimeSnapshot;
   now: number;
   maxAge: number;
   zoomable?: boolean;
   autoUseResetCards?: boolean;
+  /** One-click controls shown on the card itself (sign in, check, read usage), so nothing sends the owner elsewhere. */
+  actions?: ReactNode;
 }) {
   const reference = liveRuntime.quota.status !== 'known' && liveRuntime.lastKnownQuota?.status === 'known';
   const runtime = reference ? { ...liveRuntime, quota: liveRuntime.lastKnownQuota! } : liveRuntime;
@@ -641,6 +644,7 @@ function QuotaCard({
               {!known && <div className="quota-track unknown-track" />}
             </div>
           )}
+          {actions}
           {runtime.quota.cursorCredits && <CursorLiveCredits credits={runtime.quota.cursorCredits} now={now} />}
           {runtime.quota.grokCredits && <GrokExtraCredits credits={runtime.quota.grokCredits} />}
           <QuotaAttention runtime={runtime} now={now} />
@@ -703,7 +707,7 @@ function QuotaCard({
             {nativeQuotaProvider && (
               <p className="quota-note">
                 {runtime.provider === 'cursor'
-                  ? '在“用量与连接”的 Cursor 一项里设置“自动读取用量和赠送额度”；开启后通过编辑器登录向 cursor.com 查询，调用消耗另记在“累计消耗”。'
+                  ? '开启“自动读取用量和赠送额度”后，通过编辑器登录向 cursor.com 查询；调用消耗另记在“累计消耗”。'
                   : '调用消耗另记在“累计消耗”；剩余额度以当前连接服务报告为准。'}
               </p>
             )}

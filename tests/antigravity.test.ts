@@ -96,7 +96,7 @@ test('Antigravity is a personal, whole-task native CLI: no second accounts, foun
   const spec = providerSpec('antigravity')!;
   assert.equal(spec.wholeTasksOnly, true);
   assert.equal(spec.personalOnly, true);
-  assert.equal(spec.loginArgs, undefined, 'the owner signs in inside agy');
+  assert.deepEqual(spec.loginArgs, ['login'], "the owner signs in inside agy, with agy's own login command");
   assert.equal(spec.configDir, undefined, 'PugPort never points agy at a copied login folder');
   assert.ok(nativeCliProviders.includes('antigravity'));
   const factory = defaultTargets().find((item) => item.provider === 'antigravity')!;

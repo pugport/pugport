@@ -91,8 +91,9 @@ test('Cursor appears on usage/executors and in composer selection, without any m
   assert.match(card, /CLI 未报告个人余额。/);
   // Nothing typed by hand: no manual overview, editor or reset-credit controls.
   assert.doesNotMatch(card, /手动记录|余额明细与编辑|cursor-quota-overview|官方重置卡|按累计用量统计|API 按量计费/);
-  // The switch lives with the Cursor executor, and the card points there.
-  assert.match(card, /“用量与连接”的 Cursor 一项里设置“自动读取用量和赠送额度”/);
+  // The switch is on the card itself (QuotaCardActions); the card no longer sends the owner to another page.
+  assert.match(card, /开启“自动读取用量和赠送额度”后/);
+  assert.doesNotMatch(card, /“用量与连接”的 Cursor 一项/);
   const common = {
     state,
     api: async <T>() => ({}) as T,

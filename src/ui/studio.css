@@ -3342,6 +3342,17 @@ kbd {
   margin: 9px 0 15px;
   line-height: 1.75;
 }
+.quota-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin: 0 0 12px;
+}
+.quota-card-actions .check-row {
+  align-items: center;
+  font-size: 12px;
+}
 .quota-meta {
   margin-top: 12px;
   display: flex;
