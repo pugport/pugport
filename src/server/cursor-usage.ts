@@ -219,7 +219,35 @@ export async function readCursorCliSession(file: string): Promise<CursorEditorSe
   }
 }
 
-/** The Cursor editor's current login, or undefined when it is not installed, signed out or expired. */
+/**
+ * Newer Cursor editors (3.x, seen on macOS 2026-12) keep their login encrypted with the operating system's key store
+ * (`cursor-safe-storage:v1:…`, Electron safeStorage). PugPort never opens the system keychain, so such a login is
+ * unreadable by design: the card says so instead of claiming the editor is signed out.
+ */
+export const cursorEncryptedLogin = (value: string) => /^[a-z][\w-]{0,40}:v\d{1,3}:/i.test(value.trim());
+
+/** Whether the editor is signed in with a login it encrypted (see cursorEncryptedLogin). Reads only that one row. */
+export async function cursorEditorLoginEncrypted(file = cursorStateDatabase()): Promise<boolean> {
+  file = isolatedUserPath(file);
+  if (!existsSync(file)) return false;
+  const { DatabaseSync } = await import('node:sqlite');
+  let db: InstanceType<typeof DatabaseSync> | undefined;
+  try {
+    db = new DatabaseSync(file, { readOnly: true });
+    const row = db.prepare('SELECT value FROM ItemTable WHERE key = ?').get('cursorAuth/accessToken') as
+      { value: unknown } | undefined;
+    return cursorEncryptedLogin(cursorDatabaseText(row?.value));
+  } catch {
+    return false;
+  } finally {
+    db?.close();
+  }
+}
+
+export const cursorEncryptedLoginNote =
+  'Cursor 编辑器已登录，但新版 Cursor 把登录加密存进了系统钥匙串；PugPort 不读取钥匙串，所以读不到本账期用量，请在 cursor.com 的 Dashboard 查看。';
+
+/** The Cursor editor's current login, or undefined when it is not installed, signed out, expired or encrypted. */
 export async function readCursorEditorSession(file = cursorStateDatabase()): Promise<CursorEditorSession | undefined> {
   file = isolatedUserPath(file);
   if (!existsSync(file)) return undefined;
@@ -490,6 +518,8 @@ export async function applyCursorEditorUsage(
   identity: CursorUsageIdentity,
   dependencies: {
     session?: () => Promise<CursorEditorSession | undefined>;
+    /** Whether the editor's login is present but encrypted by the OS key store; checked only when no session. */
+    encryptedLogin?: () => Promise<boolean>;
     fetch?: typeof fetch;
     timeoutMs?: number;
     now?: () => number;
@@ -522,11 +552,16 @@ export async function applyCursorEditorUsage(
   const session = await (dependencies.session ?? readCursorEditorSession)();
   if (!cursorEditorUsage.enabled || generation !== usageGeneration) return;
   if (!session) {
+    const encrypted =
+      !own && (await (dependencies.encryptedLogin ?? (() => cursorEditorLoginEncrypted()))().catch(() => false));
+    if (!cursorEditorUsage.enabled || generation !== usageGeneration) return;
     snapshot.quota = {
       ...snapshot.quota,
       note: own
         ? '已开启自动查询，但还读不到这个账号的登录；登录后会自动读取。'
-        : '已开启自动查询，但没有找到 Cursor 编辑器的有效登录；在 Cursor 编辑器里登录后会自动读取。',
+        : encrypted
+          ? cursorEncryptedLoginNote
+          : '已开启自动查询，但没有找到 Cursor 编辑器的有效登录；在 Cursor 编辑器里登录后会自动读取。',
     };
     return;
   }

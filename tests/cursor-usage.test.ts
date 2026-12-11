@@ -6,7 +6,10 @@ import { join } from 'node:path';
 import { after, test } from 'node:test';
 import {
   applyCursorEditorUsage,
+  cursorEditorLoginEncrypted,
   cursorEditorUsage,
+  cursorEncryptedLogin,
+  cursorEncryptedLoginNote,
   fetchCursorUsage,
   parseCursorUsage,
   readCursorEditorSession,
@@ -181,6 +184,77 @@ test('the editor login is read from its own database, and only while it is valid
   assert.equal(await readCursorEditorSession(expired), undefined);
   assert.equal(await readCursorEditorSession(editorDatabase('signed-out', {})), undefined);
   assert.equal(await readCursorEditorSession(join(scratch, 'missing.vscdb')), undefined);
+});
+
+test('a login the editor encrypted with the system key store is recognised, never read or mistaken for signed out', async () => {
+  // Cursor 3.x on macOS (2026-12): the token row holds `cursor-safe-storage:v1:` and opaque bytes, not a JWT.
+  const encrypted = `cursor-safe-storage:v1:${Buffer.from('synthetic-ciphertext').toString('base64')}`;
+  assert.equal(cursorEncryptedLogin(encrypted), true);
+  assert.equal(cursorEncryptedLogin(`  ${encrypted}\n`), true);
+  const live = token({ sub: 'auth0|user_TEST123', exp: Math.floor(Date.now() / 1000) + 3600 });
+  for (const plain of [live, '', 'not-a-login', 'https://cursor.com/x'])
+    assert.equal(cursorEncryptedLogin(plain), false);
+
+  const file = editorDatabase('encrypted', {
+    'cursorAuth/accessToken': encrypted,
+    'cursorAuth/cachedEmail': 'someone@example.com',
+  });
+  assert.equal(await readCursorEditorSession(file), undefined, 'the encrypted value is never used as a token');
+  assert.equal(await cursorEditorLoginEncrypted(file), true);
+  assert.equal(await cursorEditorLoginEncrypted(editorDatabase('plain', { 'cursorAuth/accessToken': live })), false);
+  assert.equal(await cursorEditorLoginEncrypted(editorDatabase('signed-out-encrypted', {})), false);
+  assert.equal(await cursorEditorLoginEncrypted(join(scratch, 'missing-encrypted.vscdb')), false);
+
+  const card = (): RuntimeSnapshot =>
+    ({ quota: { status: 'unknown', source: 'x', observedAt: null, windows: [] } }) as unknown as RuntimeSnapshot;
+  let fetched = 0;
+  const fetch = (async () => {
+    fetched++;
+    return Response.json(summary);
+  }) as unknown as typeof globalThis.fetch;
+  cursorEditorUsage.enabled = true;
+  try {
+    const locked = card();
+    await applyCursorEditorUsage(
+      locked,
+      { state: 'missing' },
+      { session: async () => undefined, encryptedLogin: async () => true, fetch },
+    );
+    assert.equal(locked.quota.note, cursorEncryptedLoginNote);
+    assert.equal(locked.quota.status, 'unknown');
+    assert.equal(locked.quota.windows.length, 0);
+    const failing = card();
+    await applyCursorEditorUsage(
+      failing,
+      { state: 'missing' },
+      {
+        session: async () => undefined,
+        encryptedLogin: async () => {
+          throw new Error('database busy');
+        },
+        fetch,
+      },
+    );
+    assert.match(failing.quota.note!, /没有找到 Cursor 编辑器的有效登录/);
+    // A second account's own CLI login is never the editor's: the editor's database is not consulted for it.
+    let consulted = false;
+    const own = card();
+    await applyCursorEditorUsage(
+      own,
+      { state: 'missing' },
+      {
+        session: async () => undefined,
+        encryptedLogin: async () => (consulted = true),
+        accountLogin: true,
+        fetch,
+      },
+    );
+    assert.equal(consulted, false);
+    assert.match(own.quota.note!, /还读不到这个账号的登录/);
+    assert.equal(fetched, 0);
+  } finally {
+    cursorEditorUsage.enabled = false;
+  }
 });
 
 test('cursor.com is asked with the session cookie, and failures say what to do instead of guessing', async () => {

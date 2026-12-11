@@ -67,8 +67,11 @@ export type QuotaWindow = {
   observedAt?: string;
   /** A model-specific pool, not a limit shared by every model on this account. */
   modelPool?: 'cursor' | 'other';
-  /** Claude's separate family limit; shared session/week limits still apply to every family. */
-  modelFamily?: 'fable' | 'opus' | 'sonnet' | 'haiku';
+  /**
+   * Claude's separate family limit; shared session/week limits still apply to every family. Antigravity's two model
+   * groups (`agy usage`) are families too: Gemini models, and Claude and GPT models, each with its own limits.
+   */
+  modelFamily?: 'fable' | 'opus' | 'sonnet' | 'haiku' | 'gemini' | 'claude-gpt';
   /** The provider explicitly returned no reset; does not imply restored quota. */ resetNotReported?: boolean;
   /** When a billing period without a fixed length began (Cursor), so its length is the time to resetsAt. */
   periodStartedAt?: string;
