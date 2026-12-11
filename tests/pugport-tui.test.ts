@@ -707,6 +707,48 @@ test('/model choices: 全自动, then each usable executor with its own default,
   assert.equal(pickLabel(choices[4]!.pick), '固定：Work Key · GPT-4.1');
 });
 
+test('/model lists the newest models first and older generations and dated snapshots last, as the desktop does', () => {
+  const ids = [
+    'gpt-4.1',
+    'gpt-4o',
+    'gpt-4o-2024-08-06',
+    'gpt-5.4',
+    'gpt-5.4-2026-03-05',
+    'gpt-5.5',
+    'gpt-6-astra',
+    'gpt-6-luna',
+    'gpt-6.1-sol',
+    'gpt-6.2-astra',
+    'gpt-6.2-sol',
+    'gpt-6.3-astra',
+    'o3',
+  ];
+  const choices = pickChoices({
+    targets: [apiCard] as RuntimeTarget[],
+    runtimes: [
+      { ...apiRuntime, models: ids.map((id) => ({ id: `openai/${id}`, label: id, efforts: [] })), mediaModels: [] },
+    ] as unknown as RuntimeSnapshot[],
+  });
+  assert.deepEqual(
+    choices.slice(2).map((choice) => [choice.pick?.model?.slice('openai/'.length), choice.description.split(' · ')[0]]),
+    [
+      ['gpt-6.3-astra', '按次计费，钉选后可用'],
+      ['gpt-6.2-astra', '按次计费，钉选后可用'],
+      ['gpt-6.2-sol', '按次计费，钉选后可用'],
+      ['gpt-6.1-sol', '按次计费，钉选后可用'],
+      ['gpt-6-astra', '按次计费，钉选后可用'],
+      ['gpt-6-luna', '按次计费，钉选后可用'],
+      ['o3', '按次计费，钉选后可用'],
+      ['gpt-5.5', '更早的型号'],
+      ['gpt-5.4', '更早的型号'],
+      ['gpt-5.4-2026-03-05', '更早的型号'],
+      ['gpt-4.1', '更早的型号'],
+      ['gpt-4o', '更早的型号'],
+      ['gpt-4o-2024-08-06', '更早的型号'],
+    ],
+  );
+});
+
 test('terminal chat /model: the pick holds for every later message, @ overrides one, 全自动 goes back', async (t) => {
   const backend = await fakeChatBackend(t, { targets: [apiCard], runtimes: [apiRuntime] });
   const terminal = new FakeTerminal(110, 40);

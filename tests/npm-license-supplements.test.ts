@@ -71,7 +71,7 @@ test('license audit rejects edited license text instead of treating a path as pr
 
 test('third-party notices retain the Pi MIT heading and repeat the bundled Pi license unchanged', () => {
   const notices = readFileSync(join(root, 'THIRD_PARTY_NOTICES.md'), 'utf8').replace(/\r\n/g, '\n');
-  assert.match(notices, /^## Pi 1\.9\.1 MIT license text$/m);
+  assert.match(notices, /^## Pi 1\.10\.0 MIT license text$/m);
   // Pi 1.7.0 changed its copyright holder; the repeated copy must not keep an older release's text.
   const repeated = /^## Pi [\d.]+ MIT license text$[\s\S]*?^```text\n([\s\S]*?)^```$/m.exec(notices)?.[1];
   const bundled = readFileSync(join(root, 'licenses', 'Pi-MIT.txt'), 'utf8').replace(/\r\n/g, '\n');

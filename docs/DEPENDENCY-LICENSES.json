@@ -777,12 +777,12 @@
     },
     {
       "name": "@earendil-works/pi-agent-core",
-      "version": "1.9.1",
+      "version": "1.10.0",
       "path": "node_modules/@earendil-works/pi-agent-core",
       "declaredLicense": "MIT",
       "developmentOnly": false,
       "optional": false,
-      "packagePage": "https://www.npmjs.com/package/@earendil-works/pi-agent-core/v/1.9.1",
+      "packagePage": "https://www.npmjs.com/package/@earendil-works/pi-agent-core/v/1.10.0",
       "installedAtAudit": true,
       "licenseFiles": [],
       "supplementalLicenseFiles": [
@@ -792,12 +792,12 @@
     },
     {
       "name": "@earendil-works/pi-ai",
-      "version": "1.9.1",
+      "version": "1.10.0",
       "path": "node_modules/@earendil-works/pi-ai",
       "declaredLicense": "MIT",
       "developmentOnly": false,
       "optional": false,
-      "packagePage": "https://www.npmjs.com/package/@earendil-works/pi-ai/v/1.9.1",
+      "packagePage": "https://www.npmjs.com/package/@earendil-works/pi-ai/v/1.10.0",
       "installedAtAudit": true,
       "licenseFiles": [],
       "supplementalLicenseFiles": [
@@ -824,12 +824,12 @@
     },
     {
       "name": "@earendil-works/pi-codemode",
-      "version": "1.9.1",
+      "version": "1.10.0",
       "path": "node_modules/@earendil-works/pi-codemode",
       "declaredLicense": "MIT",
       "developmentOnly": false,
       "optional": false,
-      "packagePage": "https://www.npmjs.com/package/@earendil-works/pi-codemode/v/1.9.1",
+      "packagePage": "https://www.npmjs.com/package/@earendil-works/pi-codemode/v/1.10.0",
       "installedAtAudit": true,
       "licenseFiles": [],
       "supplementalLicenseFiles": [
@@ -839,12 +839,12 @@
     },
     {
       "name": "@earendil-works/pi-coding-agent",
-      "version": "1.9.1",
+      "version": "1.10.0",
       "path": "node_modules/@earendil-works/pi-coding-agent",
       "declaredLicense": "MIT",
       "developmentOnly": false,
       "optional": false,
-      "packagePage": "https://www.npmjs.com/package/@earendil-works/pi-coding-agent/v/1.9.1",
+      "packagePage": "https://www.npmjs.com/package/@earendil-works/pi-coding-agent/v/1.10.0",
       "installedAtAudit": true,
       "licenseFiles": [],
       "supplementalLicenseFiles": [
@@ -974,12 +974,12 @@
     },
     {
       "name": "@earendil-works/pi-mcp",
-      "version": "1.9.1",
+      "version": "1.10.0",
       "path": "node_modules/@earendil-works/pi-mcp",
       "declaredLicense": "MIT",
       "developmentOnly": false,
       "optional": false,
-      "packagePage": "https://www.npmjs.com/package/@earendil-works/pi-mcp/v/1.9.1",
+      "packagePage": "https://www.npmjs.com/package/@earendil-works/pi-mcp/v/1.10.0",
       "installedAtAudit": true,
       "licenseFiles": [],
       "supplementalLicenseFiles": [
@@ -989,12 +989,12 @@
     },
     {
       "name": "@earendil-works/pi-schema",
-      "version": "1.9.1",
+      "version": "1.10.0",
       "path": "node_modules/@earendil-works/pi-schema",
       "declaredLicense": "MIT",
       "developmentOnly": false,
       "optional": false,
-      "packagePage": "https://www.npmjs.com/package/@earendil-works/pi-schema/v/1.9.1",
+      "packagePage": "https://www.npmjs.com/package/@earendil-works/pi-schema/v/1.10.0",
       "installedAtAudit": true,
       "licenseFiles": [],
       "supplementalLicenseFiles": [
@@ -1004,12 +1004,12 @@
     },
     {
       "name": "@earendil-works/pi-telemetry",
-      "version": "1.9.1",
+      "version": "1.10.0",
       "path": "node_modules/@earendil-works/pi-telemetry",
       "declaredLicense": "MIT",
       "developmentOnly": false,
       "optional": false,
-      "packagePage": "https://www.npmjs.com/package/@earendil-works/pi-telemetry/v/1.9.1",
+      "packagePage": "https://www.npmjs.com/package/@earendil-works/pi-telemetry/v/1.10.0",
       "installedAtAudit": true,
       "licenseFiles": [],
       "supplementalLicenseFiles": [
@@ -1019,12 +1019,12 @@
     },
     {
       "name": "@earendil-works/pi-tui",
-      "version": "1.9.1",
+      "version": "1.10.0",
       "path": "node_modules/@earendil-works/pi-tui",
       "declaredLicense": "MIT",
       "developmentOnly": false,
       "optional": false,
-      "packagePage": "https://www.npmjs.com/package/@earendil-works/pi-tui/v/1.9.1",
+      "packagePage": "https://www.npmjs.com/package/@earendil-works/pi-tui/v/1.10.0",
       "installedAtAudit": true,
       "licenseFiles": [],
       "supplementalLicenseFiles": [

@@ -87,7 +87,7 @@ export const keyHint = (key?: string) => (key ? `…${key.slice(-4)}` : undefine
 /**
  * Pi reads built-in provider overrides from models.json in the executor's own folder.
  * Anthropic keys may need a workspace header. DeepSeek V4 Pro also supports low effort, which Pi's
- * catalog (still in 1.9.1) disables; override just that level without copying the catalog or its USD prices.
+ * catalog (still in 1.10.0) disables; override just that level without copying the catalog or its USD prices.
  */
 export function syncApiModelsConfig(target: RuntimeTarget, preset: ApiPreset, host: Host = currentHost()) {
   if (!target.agentDir || preset.tier === 'free' || (!preset.endpoint && preset.id !== 'custom-api')) return;

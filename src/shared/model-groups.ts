@@ -168,17 +168,50 @@ export function readModelAge(id: string) {
 }
 
 /**
- * Splits a long text-model list into the current models and the rest, which the picker keeps in a collapsed More
- * models group. Judged from the ids alone, so it never needs a list of retired names:
+ * Newest first within each model line, so a new release leads its line (gpt-6.3-astra above gpt-6-astra,
+ * claude-fable-5-2 above claude-fable-5) instead of landing wherever the catalog's alphabetical order or a
+ * discovered model's place at the end puts it. A line keeps the place of its first model and an id without a version
+ * keeps its own; models of one version keep their order, so an alias stays beside its snapshots.
+ */
+export function newestFirst<T extends { id: string }>(models: readonly T[]): T[] {
+  const ages = models.map((model) => readModelAge(model.id));
+  // An aggregator's vendor prefix is part of the line: openai/gpt-6 and azure/gpt-6 are not one line.
+  const lineOf = (index: number) =>
+    `${models[index]!.id.slice(0, models[index]!.id.lastIndexOf('/') + 1)}${ages[index]!.line}`;
+  const lines = new Map<string, number[]>();
+  ages.forEach((age, index) => {
+    if (age.major === undefined) return;
+    const line = lineOf(index);
+    lines.set(line, [...(lines.get(line) ?? []), index]);
+  });
+  const ordered: T[] = [];
+  const placed = new Set<string>();
+  models.forEach((model, index) => {
+    if (ages[index]!.major === undefined) return void ordered.push(model);
+    const line = lineOf(index);
+    if (placed.has(line)) return;
+    placed.add(line);
+    const newer = (a: number, b: number) =>
+      ages[b]!.major! - ages[a]!.major! || (ages[b]!.minor ?? 0) - (ages[a]!.minor ?? 0) || a - b;
+    for (const at of [...lines.get(line)!].sort(newer)) ordered.push(models[at]!);
+  });
+  return ordered;
+}
+
+/**
+ * Splits a text-model list into the current models and the rest, which the picker keeps in a collapsed More models
+ * group. Judged from the ids alone, so it never needs a list of retired names:
  * - a dated or numbered snapshot whose undated alias, or a later snapshot of the same alias, is also listed;
  * - an older generation: a lower major version than the newest of its line (gpt-4.1 beside gpt-5) or of its family
  *   (claude-3-5-sonnet beside claude-sonnet-4-5).
- * The catalog's default model always stays current. Short lists are left whole. Order within each part is kept.
+ * The catalog's default model always stays current. Short lists are not split. Both parts are newest first within
+ * each line (newestFirst).
  */
 export function splitOlderModels<T extends { id: string; catalogDefault?: boolean }>(
-  models: readonly T[],
+  list: readonly T[],
 ): { current: T[]; older: T[] } {
-  if (models.length <= shortPickerItems) return { current: [...models], older: [] };
+  const models = newestFirst(list);
+  if (models.length <= shortPickerItems) return { current: models, older: [] };
   const ages = models.map((model) => readModelAge(model.id));
   const newest = (key: 'line' | 'family') => {
     const top = new Map<string, number>();

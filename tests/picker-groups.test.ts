@@ -158,8 +158,10 @@ test('a long text-model list keeps older generations and superseded snapshots in
     'o3-mini',
   ])
     assert.ok(ids(older).includes(id), `${id} is in More models`);
-  // Order within each part is the catalog's.
-  assert.deepEqual(ids(current).slice(0, 3), ['gpt-5.4', 'gpt-5.4-mini', 'gpt-5.4-nano']);
+  // Newest first within each line: the discovered gpt-5.5 leads, not the catalog's first entry; one version keeps
+  // the catalog's order, and models without a version keep their place.
+  assert.deepEqual(ids(current).slice(0, 4), ['gpt-5.5', 'gpt-5.4', 'gpt-5.4-mini', 'gpt-5.4-nano']);
+  assert.deepEqual(ids(older).slice(0, 2), ['gpt-5.4-2026-03-05', 'gpt-5.4-mini-2026-03-05']);
 
   // A dated id with no undated alias or later snapshot is the only listing of that model and stays current.
   const anthropic = splitOlderModels(
@@ -182,8 +184,8 @@ test('a long text-model list keeps older generations and superseded snapshots in
   assert.deepEqual(ids(anthropic.current), [
     'claude-opus-5-20261001',
     'claude-sonnet-4-5-20250929',
-    'claude-haiku-4-5-20251001',
     'claude-sonnet-4-20250514',
+    'claude-haiku-4-5-20251001',
   ]);
 
   // The catalog's default never moves; a short list is left whole.

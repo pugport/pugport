@@ -287,9 +287,10 @@ test('HTTP: the user setting decides, reasons are plain, and the key never appea
 });
 
 test('only cards that list gpt-live-1.1 host GPT Live; an unloaded list still may', () => {
-  assert.equal(listsGptLive(['gpt-6.2', 'gpt-live-1.1']), true);
+  assert.equal(listsGptLive(['gpt-live-1', 'gpt-live-1.1']), true);
   assert.equal(listsGptLive(['openai/gpt-live-1.1']), true);
   assert.equal(listsGptLive(['gpt-live-1']), false);
   assert.equal(listsGptLive(['gpt-live-1.10', 'gpt-live-1.1-preview']), false);
-  assert.equal(listsGptLive([]), true);
+  assert.equal(listsGptLive([]), false, 'a loaded list without the voice model');
+  assert.equal(listsGptLive(undefined), true);
 });

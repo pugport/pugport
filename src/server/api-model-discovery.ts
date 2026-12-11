@@ -5,8 +5,8 @@ import { getBuiltinModels, type BuiltinProvider } from '@earendil-works/pi-ai/pr
 import { apiPreset, metaModelIds, validateApiConnection } from '../shared/api-providers.ts';
 import type { ModelInfo, RuntimeTarget } from '../shared/types.ts';
 import { bestOpenAiImageModel, supportedOpenAiImageModel } from '../shared/image-generation.ts';
-import type { MediaModelInfo } from '../shared/model-groups.ts';
-import { probeFreeSource } from './free-sources.ts';
+import { readModelAge, type MediaModelInfo } from '../shared/model-groups.ts';
+import { openAiNonChatModel, probeFreeSource } from './free-sources.ts';
 import { customApiLimits } from './platform/api-limits.ts';
 import { currentHost, type Host } from './platform/host.ts';
 import { testPath, underTest } from './platform/under-test.ts';
@@ -22,6 +22,13 @@ type ModelList = {
   retired: string[];
   images?: string[];
   videos?: string[];
+  /**
+   * OpenAI's GPT Live voice models, kept out of ids so no chat picker offers them. Absent on lists written before
+   * voice models were kept apart, and on lists synced from another computer: unknown, not "none".
+   */
+  voices?: string[];
+  /** Other names the platform lists for its models (xAI), so a catalog id that is an alias still counts as listed. */
+  aliases?: string[];
   /** Lists written before media models were kept lack this, so they refresh once instead of waiting a day. */
   media?: true;
 };
@@ -41,14 +48,59 @@ export function readApiModelList(target: RuntimeTarget): ModelList | undefined {
       validIds(list.ids) &&
       validIds(list.retired) &&
       (list.images === undefined || validIds(list.images)) &&
-      (list.videos === undefined || validIds(list.videos))
+      (list.videos === undefined || validIds(list.videos)) &&
+      (list.voices === undefined || validIds(list.voices)) &&
+      (list.aliases === undefined || validIds(list.aliases))
     )
       return target.apiProvider === 'meta-model-api'
         ? { ...list, ids: list.ids.filter((id: string) => metaModelIds.includes(id)) }
-        : list;
+        : target.apiProvider === 'openai'
+          ? openAiChatList(list)
+          : list;
   } catch {
     /* A missing or damaged cache is a catalog-only read. */
   }
+}
+
+/** A list written before voice and search models were kept apart still had them in ids: move them out on read. */
+function openAiChatList(list: ModelList): ModelList {
+  const ids = list.ids.filter((id) => !openAiNonChatModel(id));
+  if (ids.length === list.ids.length) return list;
+  const voices = new Set([...(list.voices ?? []), ...list.ids.filter((id) => openAiNonChatModel(id) === 'voice')]);
+  return { ...list, ids, voices: [...voices] };
+}
+
+/**
+ * The GPT Live voice models the card's key lists; undefined while the card has no list, or has one that never recorded
+ * voice models, since neither proves the key cannot use them.
+ */
+export function apiVoiceModels(target: RuntimeTarget): string[] | undefined {
+  const list = target.gateway === 'api' ? readApiModelList(target) : undefined;
+  return list?.ids.length ? list.voices : undefined;
+}
+
+/**
+ * Whether a catalog model is one the platform's own list names: exactly, as an alias the platform lists (xAI), or as
+ * the undated alias of a dated snapshot it lists (claude-haiku-4-5 for claude-haiku-4-5-20251001).
+ */
+function listedBy(list: ModelList) {
+  const names = new Set([...list.ids, ...(list.aliases ?? [])]);
+  // An aggregator's vendor prefix (anthropic/) stays part of the name; readModelAge reads only what follows it.
+  const undated = (id: string) => {
+    const age = readModelAge(id);
+    return { stamp: age.stamp, name: `${id.slice(0, id.lastIndexOf('/') + 1).toLowerCase()}${age.base}` };
+  };
+  const snapshots = new Set(
+    list.ids.flatMap((id) => {
+      const age = undated(id);
+      return age.stamp ? [age.name] : [];
+    }),
+  );
+  return (id: string) => {
+    if (names.has(id)) return true;
+    const age = undated(id);
+    return !age.stamp && snapshots.has(age.name);
+  };
 }
 
 /** Image models the card's platform listed for its key; only image generation reads these. */
@@ -145,9 +197,16 @@ export function mergeApiModels(target: RuntimeTarget, models: ModelInfo[]): Mode
   }
   if (!preset?.endpoint || preset.tier === 'free') return models;
   const list = readApiModelList(target);
-  const catalog = new Set(apiCatalog(target).map((model) => `${preset.runtimeProvider}/${model.id}`));
-  const retired = new Set(list?.retired.map((id) => `${preset.runtimeProvider}/${id}`));
-  const known = models.filter((model) => catalog.has(model.id) && !retired.has(model.id));
+  const prefix = `${preset.runtimeProvider}/`;
+  const catalog = new Set(apiCatalog(target).map((model) => `${prefix}${model.id}`));
+  const retired = new Set(list?.retired.map((id) => `${prefix}${id}`));
+  const current = models.filter((model) => catalog.has(model.id) && !retired.has(model.id));
+  // Most platforms drop a delisted model from their list instead of dating its shutdown, so once the key's own list
+  // is in, a catalog model it no longer names is hidden too. Without a list (not loaded, failed, offline) the catalog
+  // stands; a list that names none of the catalog uses other ids, not a key that may call nothing.
+  const listed = list?.ids.length ? listedBy(list) : undefined;
+  const named = listed && current.filter((model) => listed(model.id.slice(prefix.length)));
+  const known = named?.length ? named : current;
   return [
     ...known,
     ...(list?.ids ?? []).flatMap((id): ModelInfo[] => {
@@ -167,8 +226,11 @@ export function keyListedModels(target: RuntimeTarget, models: ModelInfo[]): Mod
       ? readApiModelList(target)
       : undefined;
   if (!preset || !list?.ids.length) return models;
-  const listed = new Set(list.ids.map((id) => `${preset.runtimeProvider}/${id}`));
-  const narrowed = mergeApiModels(target, models).filter((model) => listed.has(model.id));
+  const listed = listedBy(list);
+  const prefix = `${preset.runtimeProvider}/`;
+  const narrowed = mergeApiModels(target, models).filter(
+    (model) => model.id.startsWith(prefix) && listed(model.id.slice(prefix.length)),
+  );
   return narrowed.length ? narrowed : models;
 }
 
@@ -213,6 +275,13 @@ export function refreshApiModelList(
           : {}),
         ...((result.error ? cached?.videos : result.videoModelIds)?.length
           ? { videos: result.error ? cached!.videos : result.videoModelIds }
+          : {}),
+        // An empty list is kept: it records that this key lists no voice model, unlike an absent one.
+        ...((result.error ? cached?.voices : result.voiceModelIds)
+          ? { voices: result.error ? cached!.voices : result.voiceModelIds }
+          : {}),
+        ...((result.error ? cached?.aliases : result.aliasIds)?.length
+          ? { aliases: result.error ? cached!.aliases : result.aliasIds }
           : {}),
       };
       mkdirSync(target.agentDir!, { recursive: true });

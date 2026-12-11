@@ -36,7 +36,7 @@ const supplemental = (name, item) => {
       throw new Error(`Supplement does not match locked package identity: ${name}`);
     return [...component.licenseFiles.map((file) => file.path), component.attributionFile.path];
   }
-  return piPackages.has(name) && item.version === '1.9.1' && item.license === 'MIT'
+  return piPackages.has(name) && item.version === '1.10.0' && item.license === 'MIT'
     ? ['licenses/Pi-MIT.txt']
     : name.startsWith('@aws-sdk/') && item.license === 'Apache-2.0'
       ? ['licenses/AWS-SDK-JS-Apache-2.0.txt']

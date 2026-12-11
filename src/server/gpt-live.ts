@@ -12,9 +12,12 @@ import { createHash, randomUUID } from 'node:crypto';
  */
 
 export const GPT_LIVE_MODEL = 'gpt-live-1.1';
-/** A card can host GPT Live when its model list has the current model; an unloaded list is not proof it cannot. */
-export const listsGptLive = (modelIds: string[]) =>
-  !modelIds.length || modelIds.some((id) => id === GPT_LIVE_MODEL || id.endsWith(`/${GPT_LIVE_MODEL}`));
+/**
+ * A card can host GPT Live when its key's voice models include the current model. Voice models are kept apart from
+ * the chat list; undefined (no list yet, or one that never recorded voice models) is not proof it cannot.
+ */
+export const listsGptLive = (voiceModelIds: string[] | undefined) =>
+  !voiceModelIds || voiceModelIds.some((id) => id === GPT_LIVE_MODEL || id.endsWith(`/${GPT_LIVE_MODEL}`));
 export const GPT_LIVE_URL = 'wss://api.openai.com/v1/live/sessions';
 /** Billed per second of session time, silence included ($0.05 per minute). */
 export const GPT_LIVE_USD_PER_SECOND = 0.05 / 60;

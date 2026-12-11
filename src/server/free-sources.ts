@@ -20,6 +20,10 @@ export type FreeProbe = {
   /** Image and video models, listed in the picker's own groups; never part of the chat catalog. */
   imageModelIds?: string[];
   videoModelIds?: string[];
+  /** OpenAI's GPT Live voice models: they answer only their WebSocket session, never chat. */
+  voiceModelIds?: string[];
+  /** Other names xAI accepts for a listed model (`aliases` in /v1/language-models). */
+  aliasIds?: string[];
   error?: 'authentication-required' | 'quota-or-rate-limit' | 'runtime-network-error' | 'runtime-request-failed';
   retryAfterSeconds?: number;
 };
@@ -43,6 +47,16 @@ export function retryAfterSeconds(value: unknown, now = Date.now()): number | un
 
 /** Model families that never chat, by id: for list APIs that give no chat capability field. */
 const nonChatFamily = /(?:embed|tts|whisper|transcrib|audio|realtime|image|dall-e|moderation|sora)/i;
+
+/**
+ * OpenAI models in /v1/models that a chat or coding run cannot use: GPT Live voice models answer only their own
+ * WebSocket session (kept apart for Mod voice), and the search models (gpt-5-search-api, gpt-4o-search-preview)
+ * answer only Chat Completions web search, not the Responses API Pi calls.
+ */
+export function openAiNonChatModel(id: string): 'voice' | 'search' | undefined {
+  if (/^gpt-live-/i.test(id)) return 'voice';
+  if (/-search-(?:api|preview)(?:-|$)/i.test(id)) return 'search';
+}
 
 export async function probeFreeSource(
   target: RuntimeTarget,
@@ -109,6 +123,8 @@ export async function probeFreeSource(
     if (!Array.isArray(rows)) return { models: [], error: 'runtime-request-failed' };
     const imageModelIds: string[] = [];
     const videoModelIds: string[] = [];
+    const voiceModelIds: string[] = [];
+    const aliasIds: string[] = [];
     let converter: string | undefined;
     for (const item of rows) {
       if (!item || typeof item !== 'object') continue;
@@ -166,6 +182,11 @@ export async function probeFreeSource(
         // shortcut: new model families need a filter update when providers omit chat capabilities.
         if (nonChatFamily.test(id)) continue;
         if (preset.id === 'openai' && /instruct/i.test(id)) continue;
+        const special = preset.id === 'openai' ? openAiNonChatModel(id) : undefined;
+        if (special) {
+          if (special === 'voice' && voiceModelIds.length < 64) voiceModelIds.push(id);
+          continue;
+        }
         if (Array.isArray(item.output_modalities) && !item.output_modalities.includes('text')) continue;
         if (preset.id === 'openai' && !/^(?:gpt-|chatgpt-|chat-|o\d)/.test(id)) continue;
         if (preset.id === 'deepseek' && !id.startsWith('deepseek-')) continue;
@@ -173,6 +194,17 @@ export async function probeFreeSource(
         if (discovery === 'anthropic' && !id.startsWith('claude-')) continue;
         if (discovery === 'openrouter' && !item.architecture?.output_modalities?.includes('text')) continue;
         if (discovery === 'xai' && !item.output_modalities?.includes('text')) continue;
+        if (discovery === 'xai' && Array.isArray(item.aliases))
+          for (const alias of item.aliases)
+            if (
+              typeof alias === 'string' &&
+              alias.length <= 256 &&
+              /^[a-zA-Z0-9][a-zA-Z0-9._:/-]*$/.test(alias) &&
+              !(key && alias.includes(key)) &&
+              !aliasIds.includes(alias) &&
+              aliasIds.length < 256
+            )
+              aliasIds.push(alias);
       }
       // The free Gemini card: its speech and image models answer generateContent too, and none of them chats.
       else if (discovery === 'gemini' && nonChatFamily.test(id)) continue;
@@ -206,6 +238,8 @@ export async function probeFreeSource(
       ...(converter ? { converter } : {}),
       ...(paid ? { retiredIds } : {}),
       ...(paid ? { imageModelIds, videoModelIds } : {}),
+      ...(paid && preset.id === 'openai' ? { voiceModelIds } : {}),
+      ...(aliasIds.length ? { aliasIds } : {}),
     };
   } catch {
     return { models: [], error: 'runtime-network-error' };

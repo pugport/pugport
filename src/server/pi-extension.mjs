@@ -18,7 +18,7 @@ export const codemodeCommand = 'studio-codemode-v1';
 const readTools = new Set(['read', 'grep', 'find', 'ls']);
 const fileTools = new Set(['read', 'grep', 'find', 'ls', 'edit', 'write']);
 const shellTools = new Set(['bash', 'powershell']);
-/** Matches Pi 1.9.1's `normalizeUnicodeSpaces` regex in `utils/paths.js`. */
+/** Matches Pi 1.10.0's `normalizeUnicodeSpaces` regex in `utils/paths.js`. */
 const piUnicodeSpaces = /[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g;
 const realpathNative = (target) => (typeof realpath.native === 'function' ? realpath.native(target) : realpath(target));
 const blocked = (reason) => ({ block: true, reason });
@@ -248,7 +248,7 @@ export async function describePiToolCall(event, cwd) {
   if (!fileTools.has(tool)) throw new Error('Tool is not allowed by the PugPort bridge');
   const path = typeof input.path === 'string' ? input.path : ['grep', 'find', 'ls'].includes(tool) ? '.' : undefined;
   if (!path || path.length > 4096 || path.includes('\0')) throw new Error('Invalid file-tool path');
-  // Mirror Pi 1.9.1's `resolveToCwd` (unicode space normalization) and `resolveReadPath` fallback chain so
+  // Mirror Pi 1.10.0's `resolveToCwd` (unicode space normalization) and `resolveReadPath` fallback chain so
   // authorization evaluates the exact filesystem target Pi will open, plus all fallback candidates.
   const normalizedPath = path.replace(piUnicodeSpaces, ' ');
   const primaryExpanded = expandToolPath(normalizedPath, cwd);
