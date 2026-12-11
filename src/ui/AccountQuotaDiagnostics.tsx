@@ -101,18 +101,27 @@ export function AccountQuotaDiagnostics({
       {externalNotice && <p className="quota-note">{externalNotice}</p>}
       {account.provider === 'grok' && !hideBilling && (
         <>
-          <p>
-            账单来源：{account.quota.source || '未报告'} ·{' '}
-            <time dateTime={account.quota.observedAt ?? undefined}>{date(account.quota.observedAt)}</time>
-          </p>
-          <p>{percentLabels[billing?.percentSource ?? 'unknown']}</p>
-          <p>
-            {billing?.isUnifiedBillingUser === true
-              ? '账单模式：共享周/月额度'
-              : billing?.isUnifiedBillingUser === false
-                ? '账单模式：未启用共享额度'
-                : '账单模式：未报告'}
-          </p>
+          <div className="runtime-connection">
+            <span>账单来源</span>
+            <span>
+              {account.quota.source || '未报告'} ·{' '}
+              <time dateTime={account.quota.observedAt ?? undefined}>{date(account.quota.observedAt)}</time>
+            </span>
+          </div>
+          <div className="runtime-connection">
+            <span>额度比例</span>
+            <span>{percentLabels[billing?.percentSource ?? 'unknown']}</span>
+          </div>
+          <div className="runtime-connection">
+            <span>账单模式</span>
+            <span>
+              {billing?.isUnifiedBillingUser === true
+                ? '共享周/月额度'
+                : billing?.isUnifiedBillingUser === false
+                  ? '未启用共享额度'
+                  : '未报告'}
+            </span>
+          </div>
         </>
       )}
       {!billingOnly && (

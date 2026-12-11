@@ -672,9 +672,7 @@ function QuotaCard({
               <CursorLiveCredits credits={runtime.quota.cursorCredits} now={now} details />
             )}
             {runtime.provider === 'grok' && <AccountQuotaDiagnostics account={runtime} now={now} billingOnly />}
-            <SubscriptionSummary plan={quotaPlan(runtime)} usage={apiBilling} identity={runtime.accountFingerprint} />
-            {runtime.lastConnectionTest?.ok && connectionTest}
-            {!usageOnly && (stale || reference) && <p className="quota-note">当前显示上次报告的额度，刷新后核对。</p>}
+            {/* Label/value facts first, so they read as one aligned list before the notes. */}
             <div className="quota-meta">
               <span>
                 <span className="metadata-key">来源</span>
@@ -687,6 +685,9 @@ function QuotaCard({
                 <span>{runtime.environment === 'wsl' ? 'WSL' : '本机'}</span>
               </span>
             </div>
+            <SubscriptionSummary plan={quotaPlan(runtime)} usage={apiBilling} identity={runtime.accountFingerprint} />
+            {runtime.lastConnectionTest?.ok && connectionTest}
+            {!usageOnly && (stale || reference) && <p className="quota-note">当前显示上次报告的额度，刷新后核对。</p>}
             {!usageOnly && runtime.quota.windows.length > 0 && runtime.quota.note && (
               <p className="quota-note">{runtime.quota.note}</p>
             )}
