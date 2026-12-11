@@ -15,3 +15,7 @@ experiments/yho-deferred-20260926/
 /artifacts/
 
 __pycache__/
+
+# Renderer test screenshots generated during local full test runs
+.design/
+.oil-ui/
