@@ -35,7 +35,18 @@ export type RoutineRun = {
   model?: string;
   /** When the run began its current wait; the wait limit counts from here, not from the start. */
   waitingSince?: string;
+  /** The opening of a one-off request the user started from the Bot workspace; absent for plain runs. */
+  request?: string;
 };
+/** A one-off request added to a manual run: it gets its own conversation and replies in the given interface language. */
+export type RoutineRunRequest = {
+  text: string;
+  /** A short summary shown in the recent-runs list and the conversation title; defaults to the text. */
+  label?: string;
+  uiLocale?: import('./i18n/index.ts').Locale;
+};
+/** How much of a request the run history keeps for the recent-runs list. */
+export const ROUTINE_REQUEST_SUMMARY = 160;
 export type Routine = RoutineInput & {
   id: string;
   /** Optional Bot record attached outward via ScheduledTasks.attachBot() (service-owned; never in public RoutineInput). */

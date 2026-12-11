@@ -22,6 +22,7 @@ import {
   type BotView,
 } from '../shared/bots.ts';
 import { externalAgentIds, type ExternalAgentId, type ExternalAgentView } from '../shared/external-agents.ts';
+import { isLocale, type Locale } from '../shared/i18n/index.ts';
 import type { Routine, RoutineInput } from '../shared/scheduled-tasks.ts';
 import type { SlackBotBinding, SlackGatewayView } from '../shared/slack-gateway.ts';
 import type { ConversationMessage, Project, Workflow } from '../shared/types.ts';
@@ -101,6 +102,15 @@ export const botUpdateSchema = z
     executor: nullableShortText(1000),
     model: nullableShortText(1000),
     effort: nullableShortText(1000),
+  })
+  .strict();
+
+/** A manual run may carry a one-off request from the Bot workspace; an empty body keeps the plain run. */
+export const botRunRequestSchema = z
+  .object({
+    request: z.string().trim().max(botLimits.prompt).optional(),
+    label: z.string().trim().max(botLimits.name).optional(),
+    uiLocale: z.custom<Locale>(isLocale).optional(),
   })
   .strict();
 
@@ -516,6 +526,7 @@ export class BotsService {
           reason: workflow?.error ?? workflow?.scheduling?.reason ?? run.reason,
           executor: run.executor,
           model: run.model,
+          ...(run.request ? { request: run.request } : {}),
           source: 'routine',
         });
       }
@@ -1071,7 +1082,10 @@ export class BotsService {
     this.deleteBot(bot);
   }
 
-  async runNow(id: string): Promise<BotRunResponse> {
+  async runNow(id: string, raw?: unknown): Promise<BotRunResponse> {
+    const parsed = raw === undefined ? undefined : botRunRequestSchema.safeParse(raw);
+    if (parsed && !parsed.success) throw new BotError(422, 'invalid_input', parsed.error.message);
+    const request = parsed?.data;
     this.reconcile();
     const bot = this.deps.store.get<Bot>(BOT_KIND, id);
     if (!bot) throw new BotError(404, 'not_found', 'Bot 不存在。');
@@ -1081,7 +1095,10 @@ export class BotsService {
     }
     let updated: Routine;
     try {
-      updated = await this.deps.scheduledTasks.runNow(routine.id);
+      updated = await this.deps.scheduledTasks.runNow(
+        routine.id,
+        request?.request ? { text: request.request, label: request.label, uiLocale: request.uiLocale } : undefined,
+      );
     } catch (error) {
       const message = error instanceof Error ? error.message : '';
       if (message.includes('上一次运行还没结束')) {

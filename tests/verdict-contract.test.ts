@@ -22,6 +22,8 @@ const cases: Array<{
   note?: boolean;
   native?: boolean;
   readOnly?: boolean;
+  /** Started by a Bot's schedule or its workspace (routine launch adds this trigger). */
+  bot?: boolean;
 }> = [
   { name: 'KV explanation declares no writes', instruction: kv, writes: false },
   { name: 'legacy KV explanation uses a soft note', instruction: kv, note: true },
@@ -48,6 +50,29 @@ const cases: Array<{
     name: 'prose write claim is informational',
     instruction: 'Respond to the user.',
     output: '已修改 a.ts',
+    note: true,
+  },
+  {
+    // A read-only chat (chip or read-only role) cannot write, so "no file changes, press Continue" never fits.
+    name: 'a read-only reply that claims edits gets no file note or Continue',
+    instruction: 'Respond to the user.',
+    output: '已修改 a.ts',
+    readOnly: true,
+  },
+  {
+    // The owner's Morning Brief: news text full of "updated" must not stamp a finished read-only Bot run.
+    name: 'a read-only Bot brief that mentions updates gets no file note or Continue',
+    instruction: 'Respond to the user.',
+    output: '今日要点\n- 更新：央行维持利率不变。\n已更新关注话题的最新动态。The Fed updated its outlook.',
+    readOnly: true,
+    bot: true,
+  },
+  {
+    // A writable Bot (file organizer) was granted writes, so a claim without receipts still offers Continue.
+    name: 'a writable Bot that claims edits without receipts keeps the soft note',
+    instruction: 'Respond to the user.',
+    output: '已修改 a.ts',
+    bot: true,
     note: true,
   },
   {
@@ -122,6 +147,7 @@ for (const example of cases)
             permissionOrigin: { source: 'caller' as const, mode: 'read-only' as const },
           }
         : { permissionMode: 'workspace-write' as const, explicitWrite: true }),
+      ...(example.bot ? { backgroundTrigger: { kind: 'schedule' as const, id: 'routine-fixture' } } : {}),
       expectsFileChanges: example.expectsFileChanges,
       runtimeId: 'codex',
       model: 'fixture-model',

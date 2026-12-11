@@ -164,8 +164,11 @@ import { defaultRequestMethod } from './backend-session';
 import { BotsSidebarSection } from './bots/BotsSidebarSection';
 import { BotCreateDialog } from './bots/BotCreateDialog';
 import { BotDetailView } from './bots/BotDetailView';
+import { BotWorkspace } from './bots/BotWorkspace';
+import { findBotTemplate } from '../shared/bots';
 import type {
   BotCreateInput,
+  BotRunInput,
   BotRunResponse,
   BotTemplateId,
   BotUpdateInput,
@@ -1602,16 +1605,38 @@ export default function Studio() {
   }
   const patchBot = (id: string, patch: BotUpdateInput) =>
     botAction(id, () => api<BotView>(botPath(id), patch, 'PATCH'));
-  async function runBot(id: string) {
-    const result = await botAction(id, () => api<BotRunResponse>(`${botPath(id)}/run`, {}, 'POST'));
-    const conversationId = result?.conversationId;
-    notify({
-      tone: 'success',
-      message: '已开始运行。',
-      ...(conversationId
-        ? { action: { label: '打开对话', run: () => void openConversationById(conversationId) } }
-        : {}),
-    });
+  /** Starts a run from the Bot workspace, which then follows its progress and shows the result in place. */
+  const runBot = (id: string, input: BotRunInput = {}) =>
+    botAction(id, () => api<BotRunResponse>(`${botPath(id)}/run`, { ...input, uiLocale: currentLocale() }, 'POST'));
+  const [botTemplateBusy, setBotTemplateBusy] = useState<BotTemplateId>();
+  /**
+   * One click from a starter goes straight into that Bot's workspace: an existing Bot from the template opens, a
+   * template that needs nothing else is created on the spot, and only one needing a folder or Slack channel asks.
+   */
+  async function openTemplateBot(templateId: BotTemplateId) {
+    if (botTemplateBusy) return;
+    // Before the list has loaded, read it first so a quick click never makes a second Bot from the same template.
+    let known = botViews;
+    if (botsLoading) {
+      try {
+        known = (await api<BotsListResponse>('/api/bots', undefined, 'GET')).bots ?? [];
+      } catch {
+        known = [];
+      }
+    }
+    const existing = known.find((bot) => bot.templateId === templateId);
+    if (existing) return openBot(existing.id);
+    const template = (botList?.templates ?? []).find((item) => item.id === templateId) ?? findBotTemplate(templateId);
+    if (!template || template.availability !== 'active' || template.requiresProject || template.trigger !== 'schedule')
+      return openBotCreate(templateId);
+    setBotTemplateBusy(templateId);
+    try {
+      await createBot({ templateId });
+    } catch (failure) {
+      notify({ tone: 'error', message: readableError(failure) });
+    } finally {
+      setBotTemplateBusy(undefined);
+    }
   }
   async function deleteBot(id: string) {
     await botAction(id, () => api(botPath(id), undefined, 'DELETE'));
@@ -2558,8 +2583,10 @@ export default function Studio() {
               loading={botsLoading}
               selectedBotId={page === 'bots' ? selectedBotId : undefined}
               busyBotId={botBusyId}
+              busyTemplateId={botTemplateBusy}
               onSelect={openBot}
               onCreate={openBotCreate}
+              onStart={(templateId) => void openTemplateBot(templateId)}
               onToggleEnabled={(id, enabled) =>
                 void patchBot(id, { enabled }).catch((failure) =>
                   notify({ tone: 'error', message: readableError(failure) }),
@@ -2927,6 +2954,7 @@ export default function Studio() {
                             packTemplatesRequest={index === 0 && packTemplatesRequest}
                             onPackTemplatesHandled={() => setPackTemplatesRequest(false)}
                             onCreateBot={() => openBotCreate()}
+                            onOpenResearch={() => void openTemplateBot('deep-research')}
                             onInspect={(id) => inspectRun(id, item?.id)}
                             paneActions={
                               item && (
@@ -2952,25 +2980,42 @@ export default function Studio() {
                   {page === 'extensions' && renderExtensions()}
                   {page === 'bots' &&
                     (selectedBot ? (
-                      <BotDetailView
+                      <BotWorkspace
+                        key={selectedBot.id}
                         bot={selectedBot}
-                        presets={listAgentPresets(state.settings.agentPresets)}
-                        projects={allProjects
-                          .filter((item) => !item.removedAt && item.scope !== 'chat')
-                          .map(({ id, name, path }) => ({ id, name, path }))}
-                        runtimes={state.targets.map(({ id, label }) => ({ id, label }))}
+                        workflows={state.workflows}
+                        api={api}
                         busy={botBusyId === selectedBot.id}
-                        onPatch={async (patch) => void (await patchBot(selectedBot.id, patch))}
-                        onRunNow={() => runBot(selectedBot.id)}
+                        onRun={(input) => runBot(selectedBot.id, input)}
                         onStop={async () =>
                           void (await botAction(selectedBot.id, () =>
                             api(`${botPath(selectedBot.id)}/stop`, {}, 'POST'),
                           ))
                         }
-                        onDelete={() => deleteBot(selectedBot.id)}
+                        onToggleSchedule={(enabled) =>
+                          void patchBot(selectedBot.id, { enabled }).catch((failure) =>
+                            notify({ tone: 'error', message: readableError(failure) }),
+                          )
+                        }
                         onOpenConversation={(id) => void openConversationById(id)}
-                        onOpenSlackSettings={() => openExtensions('connections')}
-                        onOpenExternalSettings={() => openExtensions('connections')}
+                        onOpenConnections={() => openExtensions('connections')}
+                        onOpenMod={(mode) => void openMod(mode)}
+                        settings={
+                          <BotDetailView
+                            bot={selectedBot}
+                            presets={listAgentPresets(state.settings.agentPresets)}
+                            projects={allProjects
+                              .filter((item) => !item.removedAt && item.scope !== 'chat')
+                              .map(({ id, name, path }) => ({ id, name, path }))}
+                            runtimes={state.targets.map(({ id, label }) => ({ id, label }))}
+                            busy={botBusyId === selectedBot.id}
+                            onPatch={async (patch) => void (await patchBot(selectedBot.id, patch))}
+                            onDelete={() => deleteBot(selectedBot.id)}
+                            onOpenConversation={(id) => void openConversationById(id)}
+                            onOpenSlackSettings={() => openExtensions('connections')}
+                            onOpenExternalSettings={() => openExtensions('connections')}
+                          />
+                        }
                       />
                     ) : (
                       <EmptyState

@@ -1,4 +1,4 @@
-import type { ConversationMessage, RunRecord, Workflow } from './types';
+import type { ConversationMessage, MessageInput, RunRecord, Workflow } from './types';
 import { safeToolEventText } from './tool-event-data';
 import { pinnedImageInputUnavailable, pinnedModelImageInputUnavailable } from './image-errors';
 
@@ -13,6 +13,22 @@ export type SystemNotice = {
   stop?: { step?: number; title?: string; reason?: string };
   switchExecutor?: { from: string };
 };
+
+/**
+ * The soft "no file changes, press Continue" note only fits a task that may write. A read-only task (by the chat's
+ * chip or a read-only role, both folded into `permissionMode`) cannot, and a Bot or scheduled run without a write
+ * grant was never asked to, so a reply that merely mentions "updated" must not stamp either as unfinished.
+ */
+export function fileChangeNoticeApplies(
+  input: Pick<MessageInput, 'permissionMode' | 'backgroundTrigger' | 'explicitWrite'> | undefined,
+): boolean {
+  if (!input || input.permissionMode === 'read-only') return false;
+  return input.backgroundTrigger?.kind !== 'schedule' || input.explicitWrite === true;
+}
+
+/** A finished task that may still show the soft file note and its Continue button; older saved tasks are filtered too. */
+export const softFileNotice = (workflow: Pick<Workflow, 'status' | 'fileChangeNotice' | 'input'>) =>
+  workflow.status === 'completed' && !!workflow.fileChangeNotice && fileChangeNoticeApplies(workflow.input);
 
 export const systemNoticeText = {
   failed: '本轮执行失败，请查看详情后重试。',
@@ -303,6 +319,13 @@ export function noticeMessage(
   workflow: Workflow | undefined,
   runs: readonly RunRecord[],
 ): ConversationMessage {
+  // Replies saved before read-only and Bot runs stopped getting the file note drop it when shown.
+  if (
+    message.systemNotice?.text === systemNoticeText.noFileChanges &&
+    workflow &&
+    !fileChangeNoticeApplies(workflow.input)
+  )
+    message = { ...message, systemNotice: undefined };
   // A stop notice saved before notices said where the task stopped gains that, from the same runs.
   if (message.systemNotice) {
     const savedNotice = message.systemNotice;

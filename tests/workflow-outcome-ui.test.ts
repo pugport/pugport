@@ -16,6 +16,8 @@ import {
 } from '../src/ui/queue-utils.ts';
 import { ConversationHistory, WorkflowTrace } from '../src/ui/Workspace.tsx';
 import { QueueItem, TaskQueue } from '../src/ui/TaskQueue.tsx';
+import { noticeMessage, systemNoticeText } from '../src/shared/system-notices.ts';
+import type { ConversationMessage } from '../src/shared/types.ts';
 
 const stamp = '2026-09-30T12:00:00.000Z';
 const workflow = (patch: Partial<Workflow> = {}): Workflow => ({
@@ -609,4 +611,57 @@ test('a completed soft file note offers Continue without becoming pending or fai
   assert.match(trace, /没有检测到文件改动/);
   assert.doesNotMatch(trace, /本轮执行失败/);
   assert.equal(canContinueWorkflow({ ...task, deletedAt: stamp }), false);
+});
+
+test('read-only and Bot tasks saved with a file note show neither the note nor Continue', () => {
+  const readOnly = workflow({
+    fileChangeNotice: true,
+    input: { content: '整理今天的晨报', mode: 'chat', permissionMode: 'read-only', executionPolicy: 'cli-first' },
+  });
+  const bot = workflow({
+    fileChangeNotice: true,
+    input: {
+      content: '整理今天的晨报',
+      mode: 'chat',
+      permissionMode: 'workspace-write',
+      explicitWrite: false,
+      backgroundTrigger: { kind: 'schedule', id: 'routine' },
+      executionPolicy: 'cli-first',
+    },
+  });
+  for (const task of [readOnly, bot]) {
+    assert.equal(canContinueWorkflow(task), false);
+    const queue = renderToStaticMarkup(
+      createElement(QueueItem, { ...actions, state: appState([task]), workflow: task, now: Date.parse(stamp) }),
+    );
+    assert.doesNotMatch(queue, /没有检测到文件改动/);
+    const trace = renderToStaticMarkup(
+      createElement(WorkflowTrace, { ...actions, state: appState([task]), workflow: task }),
+    );
+    assert.doesNotMatch(trace, /workflow-outcome|没有检测到文件改动|继续/);
+    // The note saved on the reply itself is dropped when the reply is shown.
+    const reply = {
+      id: 'reply',
+      conversationId: task.conversationId,
+      role: 'assistant',
+      content: '今日要点：…',
+      workflowId: task.id,
+      createdAt: stamp,
+      systemNotice: { text: systemNoticeText.noFileChanges },
+    } as ConversationMessage;
+    assert.equal(noticeMessage(reply, task, []).systemNotice, undefined);
+  }
+  // A writable Bot granted writes keeps it, as does an ordinary writable chat.
+  const writableBot = workflow({ ...bot, input: { ...bot.input, explicitWrite: true } });
+  assert.equal(canContinueWorkflow(writableBot), true);
+  const kept = {
+    id: 'r',
+    conversationId: 'conversation',
+    role: 'assistant',
+    content: 'x',
+    workflowId: 'workflow',
+    createdAt: stamp,
+    systemNotice: { text: systemNoticeText.noFileChanges },
+  } as ConversationMessage;
+  assert.equal(noticeMessage(kept, writableBot, []).systemNotice?.text, systemNoticeText.noFileChanges);
 });

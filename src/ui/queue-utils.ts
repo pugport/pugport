@@ -10,6 +10,7 @@ export {
 } from '../shared/conversation-activity.ts';
 import type { RunRecord, TaskSchedule, Workflow } from '../shared/types';
 import { verificationLimitedChecks } from '../shared/verification-limited.ts';
+import { softFileNotice } from '../shared/system-notices';
 
 export const workflowStatusLabels: Record<Workflow['status'], string> = {
   queued: '排队中',
@@ -85,10 +86,7 @@ const waitingOnBackground = (workflow: Workflow) => workflow.status === 'blocked
 /** A task the user stopped after it started can also be resumed, but it does not count as pending. */
 export const canContinueWorkflow = (workflow: Workflow) =>
   needsContinuation(workflow) ||
-  (!workflow.deletedAt &&
-    !workflowContinuation(workflow) &&
-    workflow.status === 'completed' &&
-    !!workflow.fileChangeNotice) ||
+  (!workflow.deletedAt && !workflowContinuation(workflow) && softFileNotice(workflow)) ||
   (!workflow.deletedAt && !workflowContinuation(workflow) && waitingOnBackground(workflow)) ||
   (!workflow.deletedAt && !workflowContinuation(workflow) && workflow.status === 'cancelled' && !!workflow.stopped);
 export const canCancelWorkflow = (workflow: Workflow) =>
