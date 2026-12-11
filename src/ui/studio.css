@@ -118,7 +118,7 @@
   --success-soft: color-mix(in srgb, var(--success) 12%, var(--surface-1));
   --warning-soft: color-mix(in srgb, var(--warning) 12%, var(--surface-1));
   --danger-soft: color-mix(in srgb, var(--danger) 10%, var(--surface-1));
-  --backdrop: rgba(0, 0, 0, 0.6);
+  --backdrop: rgba(0, 0, 0, 0.65);
   --highlight: rgba(255, 255, 255, 0.04);
   --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.4);
   --shadow-md: 0 8px 24px -6px rgba(0, 0, 0, 0.5), 0 0 0 1px rgba(255, 255, 255, 0.06);
@@ -8497,6 +8497,7 @@ textarea.memory-rules {
 .resource-grid .quota-card details.quota-details {
   display: none;
 }
+/* The <dialog> is the full-screen dimmer; .quota-zoom is the detail sheet on top of it and is always solid. */
 .quota-zoom-backdrop {
   position: fixed;
   inset: 0;
@@ -8512,7 +8513,7 @@ textarea.memory-rules {
   border: 0;
   color: var(--text);
   padding: 24px;
-  background: color-mix(in srgb, #000 45%, transparent);
+  background: var(--backdrop);
   animation: quota-zoom-fade 0.2s ease-out;
 }
 .quota-zoom-backdrop:not([open]) {
@@ -8527,33 +8528,157 @@ textarea.memory-rules {
   }
 }
 .quota-zoom {
+  --quota-zoom-inset: var(--surface-2);
   position: relative;
   width: min(620px, 100%);
-  max-height: calc(100vh - 48px);
-  overflow: auto;
+  max-height: min(85vh, calc(100vh - 48px));
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   transform-origin: top left;
-  border-radius: 12px;
-  box-shadow: var(--shadow);
+  background: var(--surface-1);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-overlay);
+  box-shadow: var(--shadow-overlay-lg);
 }
-.quota-zoom .quota-card {
+:root[data-theme='dark'] .quota-zoom {
+  --quota-zoom-inset: var(--surface-1);
+  background: var(--surface-2);
+}
+/* The card is the sheet's content, not a second (translucent) surface on top of it. */
+.quota-zoom > .quota-card,
+:root[data-theme='dark'] .quota-zoom > .quota-card {
   min-height: 0;
-  border-color: var(--border-strong);
+  padding: 0 24px 24px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
 }
-.quota-zoom .quota-heading {
-  padding-right: 34px;
+/* Header bar: provider, title, status and plan, clear of the close button. */
+.quota-zoom > .quota-card > .quota-heading {
+  gap: 12px;
+  margin: 0 -24px 20px;
+  padding: 18px 60px 16px 24px;
+  border-bottom: 1px solid var(--border);
 }
-.quota-zoom .device-account .quota-heading {
-  padding-right: 0;
+.quota-zoom > .quota-card > .quota-heading h3 {
+  font-size: var(--text-md);
+  font-weight: var(--weight-semibold);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
-/* Always open in the panel, so the toggles themselves are not needed. */
-.quota-zoom .quota-details > summary {
-  display: none;
+.quota-zoom > .quota-card > .quota-heading .executor-activity {
+  height: 22px;
+  margin-top: 6px;
+  padding: 0 8px;
+  border-radius: 999px;
+  background: var(--quota-zoom-inset);
+}
+.quota-zoom > .quota-card > .quota-heading .plan-badge {
+  padding: 3px 10px;
+  background: var(--quota-zoom-inset);
+  color: var(--text);
 }
 .quota-zoom-close {
   position: absolute;
-  top: 14px;
-  right: 14px;
+  top: 18px;
+  right: 18px;
   z-index: 1;
+}
+/* Quota bars: each window is its own contained row, so a bar never runs into other text. */
+.quota-zoom .quota-windows {
+  display: grid;
+  gap: 10px;
+}
+.quota-zoom .quota-window {
+  min-width: 0;
+  padding: 14px 16px;
+  border-radius: var(--radius-card);
+  background: var(--quota-zoom-inset);
+}
+.quota-zoom .quota-window + .quota-window {
+  margin-top: 0;
+}
+.quota-zoom .quota-window-heading > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--text-sm);
+  color: var(--text);
+}
+.quota-zoom .quota-window-heading strong {
+  flex-shrink: 0;
+}
+.quota-zoom .quota-track {
+  height: 6px;
+  margin-top: 10px;
+  background: var(--surface-3);
+}
+.quota-zoom .quota-card-actions {
+  margin: 16px 0 0;
+  padding-top: 16px;
+  border-top: 1px solid var(--border);
+}
+/* Details: always open in the sheet, set as one inset panel of aligned label/value rows, then notes. */
+.quota-zoom .quota-details > summary {
+  display: none;
+}
+.quota-zoom .quota-footer {
+  margin-top: 20px;
+  padding-top: 0;
+  border-top: 0;
+}
+.quota-zoom .quota-footer-line:empty {
+  display: none;
+}
+.quota-zoom .quota-details {
+  margin-top: 0;
+  padding: 4px 16px 16px;
+  border-radius: var(--radius-card);
+  background: var(--quota-zoom-inset);
+}
+.quota-zoom .quota-footer-line:not(:empty) + .quota-details {
+  margin-top: 12px;
+}
+.quota-zoom .quota-details > .account-quota-diagnostics,
+.quota-zoom .quota-details > .quota-meta {
+  gap: 0;
+  margin: 0;
+}
+.quota-zoom .quota-details .runtime-connection,
+.quota-zoom .quota-details .quota-meta > span {
+  display: grid;
+  grid-template-columns: minmax(96px, max-content) minmax(0, 1fr);
+  align-items: baseline;
+  gap: 16px;
+  margin: 0;
+  padding: 11px 0;
+  border-bottom: 1px solid var(--border);
+  font-size: var(--text-sm);
+  line-height: 1.5;
+  color: var(--text);
+}
+.quota-zoom .quota-details .runtime-connection > :first-child,
+.quota-zoom .quota-details .quota-meta > span > .metadata-key {
+  color: var(--muted);
+  white-space: nowrap;
+}
+.quota-zoom .quota-details .runtime-connection > :last-child,
+.quota-zoom .quota-details .quota-meta > span > :last-child {
+  min-width: 0;
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+.quota-zoom .quota-details .runtime-connection code {
+  font-family: var(--mono);
+  font-size: var(--text-xs);
+}
+.quota-zoom .quota-details .quota-note,
+.quota-zoom .quota-details .connection-test-result {
+  margin: 12px 0 0;
 }
 
 .cursor-live-credits {

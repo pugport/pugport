@@ -34,14 +34,25 @@ export function SubscriptionSummary({
           <span>{sourceLabel}</span>
         </div>
       )}
-      {identity && <p className="quota-note">账号标识：{identity.slice(0, 8)}（本地匿名标识）</p>}
+      {identity && (
+        <div className="runtime-connection">
+          <span>账号标识</span>
+          <span>
+            <code translate="no">{identity.slice(0, 8)}</code>（本地匿名标识）
+          </span>
+        </div>
+      )}
       {plan && !usage && (
-        <p className="quota-note" title={plan.source}>
-          套餐核验：{new Date(plan.observedAt).toLocaleString(currentLocale(), { hour12: false })}
-        </p>
+        <div className="runtime-connection" title={plan.source}>
+          <span>套餐核验</span>
+          <span>{new Date(plan.observedAt).toLocaleString(currentLocale(), { hour12: false })}</span>
+        </div>
       )}
       {quotaObservedAt !== undefined && now !== undefined && !usage && (
-        <p className="quota-note">额度读数：{quotaFreshnessLabel(quotaObservedAt, now)}</p>
+        <div className="runtime-connection">
+          <span>额度读数</span>
+          <span>{quotaFreshnessLabel(quotaObservedAt, now)}</span>
+        </div>
       )}
       {externalNotice && <p className="quota-note">{externalNotice}</p>}
       {!usage && (

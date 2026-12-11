@@ -52,7 +52,7 @@ test('fresh official 100 percent and a real 402 remain visible together without 
   assert.match(html, /Grok Build ACP/);
   assert.match(html, /Build usage balance exhausted/);
   assert.match(html, /执行记录：<code>failed-b-run/);
-  assert.match(html, /账单来源：Grok 官方账单/);
+  assert.match(html, /<span>账单来源<\/span><span>Grok 官方账单 · /);
   assert.match(html, /dateTime="2026-10-10T04:17:51Z"/);
   assert.match(html, /请求额度受限/);
   assert.match(html, /quota-window warning/);
@@ -73,7 +73,7 @@ test('billing provenance stays visible even without any request failure', () => 
     quota: { ...runtime.quota, grokBilling: { isUnifiedBillingUser: null, percentSource: 'cli-reported' } },
   });
   assert.match(explicit, /比例由命令行明确报告/);
-  assert.match(explicit, /账单模式：未报告/);
+  assert.match(explicit, /<span>账单模式<\/span><span>未报告<\/span>/);
   assert.doesNotMatch(explicit, /推算|共享周\/月额度/);
 });
 

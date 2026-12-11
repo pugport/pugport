@@ -74,10 +74,8 @@ export function QuotaZoom({
     element.querySelector<HTMLButtonElement>('.quota-zoom-close')?.focus({ preventScroll: true });
     if (!reduced)
       animation.current = element.animate(
-        [
-          { transform: offset(), opacity: 0.4 },
-          { transform: 'none', opacity: 1 },
-        ],
+        // Transform only: the sheet is solid from the first frame, so the cards behind never show through it.
+        [{ transform: offset() }, { transform: 'none' }],
         {
           duration: 260,
           easing: 'cubic-bezier(.2,.8,.2,1)',
