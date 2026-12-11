@@ -160,6 +160,13 @@ export function chooseCursorPool(input: {
   };
 }
 
+/** Which `agy usage` group an Antigravity model draws on, from its slug; undefined when agy's naming is unknown. */
+export function antigravityModelGroup(modelId: string): 'gemini' | 'claude-gpt' | undefined {
+  if (/^gemini\b/i.test(modelId)) return 'gemini';
+  if (/^(?:claude|gpt|o\d)\b/i.test(modelId)) return 'claude-gpt';
+  return undefined;
+}
+
 /** Shared limits still apply. A missing selected pool is unknown, never another pool's balance. */
 export function quotaWindowsForModel(
   quota: RuntimeSnapshot['quota'],
@@ -175,6 +182,11 @@ export function quotaWindowsForModel(
       ? undefined
       : (alias ?? /^claude-(fable|opus|sonnet|haiku)(?:-|$)/.exec(nativeFamily('claude', model) ?? '')?.[1]);
     if (family) windows = windows.filter((window) => !window.modelFamily || window.modelFamily === family);
+  }
+  if (provider === 'antigravity' && windows.some((window) => window.modelFamily)) {
+    // agy groups Gemini models apart from Claude and GPT models; a model it does not name keeps every group's limit.
+    const group = antigravityModelGroup(model.id);
+    if (group) windows = windows.filter((window) => !window.modelFamily || window.modelFamily === group);
   }
   if (!windows.some((window) => window.modelPool)) return windows;
   if (!model.quotaPool || model.quotaPool === 'dynamic') return windows;

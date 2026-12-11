@@ -448,7 +448,7 @@ const liveQuotaSchema = z
           durationMinutes: z.number().finite().positive().nullable().optional(),
           observedAt: quotaDate.optional(),
           modelPool: z.enum(['cursor', 'other']).optional(),
-          modelFamily: z.enum(['fable', 'opus', 'sonnet', 'haiku']).optional(),
+          modelFamily: z.enum(['fable', 'opus', 'sonnet', 'haiku', 'gemini', 'claude-gpt']).optional(),
           resetNotReported: z.boolean().optional(),
           periodStartedAt: quotaDate.optional(),
         }),

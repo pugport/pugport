@@ -13,8 +13,12 @@ as a sub-agent that does a whole task. These limits from the FAQ are enforced in
   unmodified `agy login` of their own local agy; that is the owner signing in inside official agy, under the same
   personal-only, no-credential-reading limits (`antigravityTerminalLoginProblem`, never a `spawnTarget` launch).
 - PugPort never modifies or bypasses agy's runtime. Only the `agy` binary starts, with no saved extra arguments and only
-  PugPort's print-mode flags or `--version`, `models` and `update` (`src/server/adapters/antigravity-policy.ts`,
-  checked by `spawnTarget` for every process).
+  PugPort's print-mode flags or `--version`, `models`, `usage --json` and `update`
+  (`src/server/adapters/antigravity-policy.ts`, checked by `spawnTarget` for every process).
+- Remaining quota comes only from agy's own `agy usage --json` (agy 1.5.28 and later), an official metadata command that
+  starts no model turn and spends no tokens; agy reads its own sign-in. PugPort shows the reported Gemini and Claude/GPT
+  weekly and 5-hour shares and routes each model against its own group. An older agy without `usage` leaves the quota
+  unreported, and discovery still succeeds.
 - agy is never a bare model behind another agent loop. Routing judges, summaries, memory distillation, Mod
   `model.run`, fact checks and image descriptions never use it (`wholeTasksOnly`).
 - agy's entitlement is never shared. PugPort makes no second account for it, never offers it to another device and

@@ -56,7 +56,7 @@ An executor is the CLI or API runtime that does the work.
 | Codex CLI | App Server protocol | `account/rateLimits/read` |
 | Grok CLI | ACP sessions with native steering | ACP `_x.ai/billing` |
 | Cursor CLI | Native ACP with your Cursor sign-in | Model pools, credits and billing for verified accounts; manual fallback |
-| Antigravity CLI (`agy`) | Headless `agy -p` with `stream-json`, whole tasks only, on your own agy sign-in | Not reported; a usage-limit error hands the task off |
+| Antigravity CLI (`agy`) | Headless `agy -p` with `stream-json`, whole tasks only, on your own agy sign-in | `agy usage --json` (agy 1.5.28+): weekly and 5-hour limits for Gemini and for Claude/GPT models; a usage-limit error hands the task off |
 | API models via [Pi](https://github.com/earendil-works/pi) | RPC tool loop with isolated API keys | Usage ledger; balance where the provider reports it |
 
 API models cover OpenAI, Anthropic, Google Gemini, DeepSeek, xAI, Kimi, GLM, Qwen, MiniMax, Mistral and OpenRouter, local Ollama and LM Studio, free tiers and custom endpoints, including Azure Responses. Add as many accounts of each executor as you have (CLI sign-ins or API keys); PugPort reads each account's usage separately.
