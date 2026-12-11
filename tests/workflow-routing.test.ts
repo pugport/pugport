@@ -75,6 +75,10 @@ test('workflow job conditions route synthetic events to the intended runners', (
   if (cla) assert.equal(evaluate(cla, { event_name: 'pull_request_target', event: {} }), true);
   // Full reconciliation replaces PR triggers; pull_request_target is blocked by default in public repositories.
   assert.doesNotMatch(readFileSync('.github/workflows/issue-lifecycle.yml', 'utf8'), /^\s+pull_request_target:/m);
+  const prSize = readFileSync('.github/workflows/pr-size.yml', 'utf8');
+  assert.doesNotMatch(prSize, /^\s+pull_request_target:/m);
+  assert.match(prSize, /^\s+schedule:/m);
+  assert.match(prSize, /^\s+workflow_dispatch:/m);
   assert.equal(
     evaluate(
       download,

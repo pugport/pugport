@@ -1,12 +1,17 @@
 name: PR size
 
-# GitHub blocks pull_request_target by default in public repositories from 2026-12-02.
-# This workflow runs only while an Actions policy allows pull_request_target for this file;
-# see GitHub's pull_request_target policy. It reads PR metadata through the API and runs
-# default-branch scripts only.
+# Every run reconciles open PRs with trusted default-branch code, so no
+# pull_request_target trigger is needed: GitHub blocks it by default in public
+# repositories from 2026-12-02. PRs whose report already matches the head are skipped.
 on:
-  pull_request_target:
-    types: [opened, reopened, synchronize, labeled, unlabeled, edited]
+  schedule:
+    - cron: '7,37 * * * *'
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: 'PR number to recount now; leave empty to reconcile all open PRs'
+        required: false
+        type: string
 
 permissions:
   # Needed only for trusted default-branch scripts, not PR contents.
@@ -14,8 +19,9 @@ permissions:
   issues: write
   pull-requests: write
 
+# One metadata writer; coalesced runs are harmless because each run reconciles every open PR.
 concurrency:
-  group: pr-size-${{ github.event.pull_request.number }}
+  group: pr-size
   cancel-in-progress: false
 
 jobs:

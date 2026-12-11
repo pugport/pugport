@@ -10,8 +10,10 @@ export type Pr = {
 };
 export type SizeEvent = {
   repository?: { full_name: string };
-  pull_request?: Pr;
+  // workflow_dispatch input; empty reconciles every open PR.
+  inputs?: { pr?: string };
 };
+export type SizeResult = { number: number; large: boolean; skipped: boolean };
 export function excludedPath(path: string): boolean;
 export function countLines(files: ChangedFile[]): {
   total: number;
@@ -19,4 +21,4 @@ export function countLines(files: ChangedFile[]): {
   counted: number;
   excludedFiles: string[];
 };
-export function runSize(api: Api, event: SizeEvent, summaryPath?: string): Promise<{ large: boolean }>;
+export function runSize(api: Api, event: SizeEvent, summaryPath?: string): Promise<SizeResult[]>;

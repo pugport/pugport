@@ -68,7 +68,10 @@ class FakeGitHub implements Api {
   writes: { method: string; path: string; body: any }[] = [];
   headChangesDuringCount = false;
   reads = 0;
+  lists: string[] = [];
   async list(path: string): Promise<any[]> {
+    this.lists.push(path);
+    if (path === '/pulls?state=open') return this.pr.state === 'open' ? [structuredClone(this.pr)] : [];
     if (path.endsWith('/files')) return structuredClone(this.files);
     if (path.endsWith('/comments')) return structuredClone(this.comments);
     throw new Error(`Unexpected list ${path}`);
@@ -100,14 +103,16 @@ class FakeGitHub implements Api {
     }
     throw new Error(`Unexpected mutation ${method} ${path}`);
   }
-  event(): SizeEvent {
-    return {
-      repository: { full_name: repo },
-      pull_request: structuredClone(this.pr),
-    };
+  event(pr = '1'): SizeEvent {
+    return { repository: { full_name: repo }, inputs: { pr } };
   }
-  run() {
-    return runSize(this, this.event(), '');
+  // Manual single-PR mode; reconcile() is the scheduled all-open-PRs mode.
+  async run() {
+    const [result] = await runSize(this, this.event(), '');
+    return { large: result!.large };
+  }
+  reconcile() {
+    return runSize(this, this.event(''), '');
   }
 }
 
@@ -188,6 +193,52 @@ test('incomplete pagination and concurrent pushes fail safely before any metadat
     /Unexpected repository/,
   );
   assert.equal(api.writes.length, 0);
+});
+
+test('scheduled reconciliation counts stale PRs and skips PRs whose report matches the head', async () => {
+  const api = new FakeGitHub();
+  assert.deepEqual(await api.reconcile(), [{ number: 1, large: true, skipped: false }]);
+  assert.equal(api.comments.length, 1);
+  // Unchanged head: only the open-PR list and comments are read; no PR reads or writes.
+  const [reads, writes] = [api.reads, api.writes.length];
+  assert.deepEqual(await api.reconcile(), [{ number: 1, large: true, skipped: true }]);
+  assert.equal(api.reads, reads);
+  assert.equal(api.writes.length, writes);
+  // A removed size:large label is restored even without a new head.
+  api.pr.labels = [];
+  assert.deepEqual(await api.reconcile(), [{ number: 1, large: true, skipped: false }]);
+  assert.ok(api.pr.labels.some((label) => label.name === 'size:large'));
+  // A new head is recounted and the single bot report is updated in place.
+  api.files = [file('src/a.ts', 5, 1)];
+  api.pr.head.sha = nextSha;
+  assert.deepEqual(await api.reconcile(), [{ number: 1, large: false, skipped: false }]);
+  assert.equal(api.comments.length, 1);
+  assert.match(api.comments[0].body, new RegExp(nextSha));
+  // A forged report naming the current head does not suppress recounting.
+  const forged = new FakeGitHub();
+  forged.comments = [
+    { id: 1, user: { login: 'eve', type: 'User' }, body: `Head: \`${sha}\` <!-- pugport-pr-size-v1 -->` },
+  ];
+  assert.deepEqual(await forged.reconcile(), [{ number: 1, large: true, skipped: false }]);
+  assert.equal(forged.comments.length, 2);
+  // Closed PRs are not listed, so nothing is read or written for them.
+  const closed = new FakeGitHub();
+  closed.pr.state = 'closed';
+  assert.deepEqual(await closed.reconcile(), []);
+  assert.deepEqual(closed.lists, ['/pulls?state=open']);
+  assert.equal(closed.writes.length, 0);
+});
+
+test('manual runs recount one PR and reject a malformed PR number', async () => {
+  const api = new FakeGitHub();
+  await api.run();
+  const lists = api.lists.length;
+  await api.run();
+  // Single-PR mode always recounts (reads files) but still writes nothing when current.
+  assert.ok(api.lists.slice(lists).includes('/pulls/1/files'));
+  assert.ok(!api.lists.includes('/pulls?state=open'));
+  for (const pr of ['0', '-1', '1.5', 'abc', '#1'])
+    await assert.rejects(runSize(api, api.event(pr), ''), /must be a PR number/, pr);
 });
 
 test('all GitHub workflows pin external actions to full 40-character commit SHAs', () => {
