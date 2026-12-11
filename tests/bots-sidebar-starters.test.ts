@@ -45,27 +45,42 @@ const bot = (id: string, status: BotView['status'], templateId: string, avatar?:
     updatedAt: stamp,
   }) as unknown as BotView;
 
-test('an empty Bots section offers four starter Pugs that open the create dialog on their template', async () => {
+test('an empty Bots section offers four starter Pugs that open their workspace in one click', async () => {
   const h = uiHarness(await sidebar);
   const created: unknown[] = [];
-  const tree = h.render('BotsSidebarSection', {
+  const started: unknown[] = [];
+  const props = {
     bots: [],
     templates: builtinBotTemplates,
     onSelect() {},
     onCreate: (templateId?: string) => created.push(templateId),
-  });
+    onStart: (templateId: string) => started.push(templateId),
+  };
+  const tree = h.render('BotsSidebarSection', props);
   const starters = findAll(tree, byClass('bot-starter'));
   assert.deepEqual(
     starters.map((node) => node.props['data-template']),
-    ['morning-brief', 'file-organizer', 'study-coach', 'weekly-digest'],
+    ['deep-research', 'writing-studio', 'english-coach', 'morning-brief'],
   );
   for (const starter of starters) assert.ok(findNode(starter, fnNamed('BotPugAvatar')), 'starter shows its pixel Pug');
-  starters[2]!.props.onClick();
+  starters[0]!.props.onClick();
+  assert.deepEqual(started, ['deep-research'], 'a starter goes straight to its Bot, not to the create dialog');
   const all = findNode(tree, byClass('bots-empty'))!;
   assert.equal(text(all), `全部 ${builtinBotTemplates.length} 个模板`);
   all.props.onClick();
   findNode(tree, byClass('bots-add'))!.props.onClick();
-  assert.deepEqual(created, ['study-coach', undefined, undefined]);
+  assert.deepEqual(created, [undefined, undefined]);
+  // While one starter's Bot is being created, the starters cannot start a second one.
+  const busy = findAll(
+    h.render('BotsSidebarSection', { ...props, busyTemplateId: 'deep-research' }),
+    byClass('bot-starter'),
+  );
+  assert.equal(busy[0]!.props['aria-busy'], true);
+  assert.ok(busy.every((node) => node.props.disabled));
+  // Without onStart (older hosts), a starter still opens the dialog on its template.
+  const legacy = findAll(h.render('BotsSidebarSection', { ...props, onStart: undefined }), byClass('bot-starter'));
+  legacy[1]!.props.onClick();
+  assert.deepEqual(created, [undefined, undefined, 'writing-studio']);
 });
 
 test('every Bot row shows its pixel Pug with a status badge, and the section can collapse', async () => {
@@ -100,13 +115,14 @@ test('every Bot row shows its pixel Pug with a status badge, and the section can
   assert.equal(findNode(tree, byClass('bots-section-body'))!.props.hidden, true);
 });
 
-test('new-chat starters prefill the composer and hide entries the conversation cannot use', async () => {
+test('new-chat starters open Deep Research, prefill the composer and hide entries the conversation cannot use', async () => {
   const h = uiHarness(await welcome);
   const calls: string[] = [];
   let tree = h.render('WorkspaceWelcome', {
     onPrefill: (text: string) => calls.push(`prefill:${text}`),
     onOpenPack: () => calls.push('pack'),
     onCreateBot: () => calls.push('bot'),
+    onOpenResearch: () => calls.push('research'),
   });
   const cards = findAll(tree, byClass('workspace-quick-start'));
   assert.deepEqual(
@@ -114,8 +130,11 @@ test('new-chat starters prefill the composer and hide entries the conversation c
     ['research', 'organize', 'pack', 'bot'],
   );
   for (const card of cards) card.props.onClick();
-  assert.deepEqual(calls, ['prefill:帮我调研一下：', 'prefill:帮我整理这个文件夹：', 'pack', 'bot']);
-  tree = h.render('WorkspaceWelcome', { onPrefill() {} });
+  assert.deepEqual(calls, ['research', 'prefill:帮我整理这个文件夹：', 'pack', 'bot']);
+  tree = h.render('WorkspaceWelcome', { onPrefill: (text: string) => calls.push(`prefill:${text}`) });
+  // Without the Deep Research Bot (incognito, older host) the research starter still prefills the composer.
+  findAll(tree, byClass('workspace-quick-start'))[0]!.props.onClick();
+  assert.equal(calls.at(-1), 'prefill:帮我调研一下：');
   assert.deepEqual(
     findAll(tree, byClass('workspace-quick-start')).map((card) => card.props['data-quick-start']),
     ['research', 'organize'],

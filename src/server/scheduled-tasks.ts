@@ -3,10 +3,12 @@ import { isAbsolute } from 'node:path';
 import { z } from 'zod';
 import {
   DEFAULT_ROUTINE_LATE_HOURS,
+  ROUTINE_REQUEST_SUMMARY,
   ROUTINE_WAIT_HOURS,
   type Routine,
   type RoutineInput,
   type RoutineRun,
+  type RoutineRunRequest,
   type RoutineSchedule,
 } from '../shared/scheduled-tasks.ts';
 import { inboxText } from '../shared/inbox.ts';
@@ -448,11 +450,11 @@ export class ScheduledTasks {
     this.save(routine);
     this.report(routine, run);
   }
-  runNow(id: string): Promise<Routine> {
+  runNow(id: string, request?: RoutineRunRequest): Promise<Routine> {
     if (this.closed) return Promise.reject(new Error('应用正在关闭。'));
-    return this.run(this.get(id));
+    return this.run(this.get(id), request?.text.trim() ? request : undefined);
   }
-  private run(routine: Routine): Promise<Routine> {
+  private run(routine: Routine, request?: RoutineRunRequest): Promise<Routine> {
     const id = routine.id;
     if (this.launching.has(id) || active.has(current(routine)?.status ?? ''))
       return Promise.reject(new Error('上一次运行还没结束'));
@@ -460,12 +462,15 @@ export class ScheduledTasks {
     const now = this.now();
     routine.lastRunAt = now.toISOString();
     this.plan(routine, now, routine.nextRunAt);
+    const summary = (request?.label?.trim() || request?.text.trim())
+      ?.replace(/\s+/g, ' ')
+      .slice(0, ROUTINE_REQUEST_SUMMARY);
     routine.history = [
       ...routine.history,
-      { at: now.toISOString(), workflowId: '', status: 'starting' as const },
+      { at: now.toISOString(), workflowId: '', status: 'starting' as const, ...(summary ? { request: summary } : {}) },
     ].slice(-50);
     this.workspace.controller.store.durable(() => this.save(routine));
-    const promise = this.launch(routine).finally(() => {
+    const promise = this.launch(routine, request).finally(() => {
       this.launching.delete(id);
       this.cancelled.delete(id);
       this.stopped.delete(id);
@@ -473,7 +478,7 @@ export class ScheduledTasks {
     this.launching.set(id, promise);
     return promise;
   }
-  private async launch(routine: Routine) {
+  private async launch(routine: Routine, request?: RoutineRunRequest) {
     const halted = () => this.cancelled.has(routine.id) || this.stopped.has(routine.id);
     const at = routine.lastRunAt!;
     const record = routine.history.at(-1)!;
@@ -500,7 +505,8 @@ export class ScheduledTasks {
       }
       const date = this.now();
       const day = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
-      const title = `${routine.name} · ${day}`;
+      const topic = record.request && record.request.length > 40 ? `${record.request.slice(0, 40)}…` : record.request;
+      const title = `${routine.name} · ${topic || day}`;
       const project = routine.projectPath
         ? await this.workspace.createProject(routine.projectPath)
         : routine.projectId
@@ -521,8 +527,9 @@ export class ScheduledTasks {
         record.status = 'cancelled';
         return persist();
       }
+      // A one-off request is its own topic, so it never joins the day's scheduled conversation.
       const previous =
-        routine.lastConversationDate === day && routine.lastConversationId
+        !request && routine.lastConversationDate === day && routine.lastConversationId
           ? this.workspace.store.get<Conversation>('conversation', routine.lastConversationId)
           : undefined;
       // A chat switched to another mode (Hybrid, group, …) would run the routine on that mode's terms.
@@ -576,7 +583,8 @@ export class ScheduledTasks {
           ? 'ask'
           : undefined;
       const input: MessageInput = {
-        content: fresh.prompt,
+        content: request ? `${fresh.prompt}\n\n本次请求：\n${request.text.trim()}` : fresh.prompt,
+        ...(request?.uiLocale ? { uiLocale: request.uiLocale } : {}),
         mode: 'chat',
         permissionMode: effectivePermission,
         explicitWrite: effectivePermission === 'workspace-write',

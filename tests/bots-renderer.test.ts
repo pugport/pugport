@@ -438,18 +438,18 @@ app.whenReady().then(async () => {
       true,
     );
 
-    // 3. Test BotCreateDialog: 10 template cards (8 active everyday + 2 dimmed connector stubs), each a pixel Pug.
+    // 3. Test BotCreateDialog: 13 template cards (11 active everyday + 2 dimmed connector stubs), each a pixel Pug.
     await evaluate('document.querySelector(".bots-add").click()');
     await frame();
     assert.equal(await evaluate('document.querySelector("dialog.bot-dialog").open'), true);
-    assert.equal(await evaluate('document.querySelectorAll(".bot-template-card").length'), 10);
+    assert.equal(await evaluate('document.querySelectorAll(".bot-template-card").length'), 13);
     assert.equal(await evaluate('document.querySelectorAll(".bot-template-card.is-stub[aria-disabled=true]").length'), 2);
     assert.equal(
       await evaluate('document.querySelectorAll(".bot-template-card .bot-avatar svg[data-testid^=pug-sprite-]").length'),
-      10,
+      13,
     );
     assert.equal(await evaluate('document.querySelectorAll(".bot-dialog svg.lucide-bot, .bot-template-card svg.lucide").length'), 0);
-    for (const name of ['学习打卡教练', '每周复盘总结', '订阅与比价管家', '出行与活动提醒']) {
+    for (const name of ['深度调研', '写作助手', '英语陪练', '学习打卡教练', '每周复盘总结', '订阅与比价管家', '出行与活动提醒']) {
       assert.equal(
         await evaluate('[...document.querySelectorAll(".bot-template-card:not(.is-stub)")].some((b) => b.textContent.includes(' + JSON.stringify(name) + '))'),
         true,

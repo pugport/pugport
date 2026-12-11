@@ -64,7 +64,7 @@ export function botRoutes(app: Express, bots: BotsService) {
 
   app.post('/api/bots/:id/run', async (req, res) =>
     handle(res, async () => {
-      res.json(await bots.runNow(req.params.id));
+      res.json(await bots.runNow(req.params.id, req.body));
     }),
   );
 
