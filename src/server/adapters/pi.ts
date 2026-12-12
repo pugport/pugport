@@ -453,6 +453,8 @@ export function piToolArguments(options: {
   factCheck: boolean;
   prohibitCommands: boolean;
   hostTools: readonly string[];
+  /** `pugport ask --lean`: no AGENTS.md or CLAUDE.md either; the permission extension is still loaded. */
+  lean?: boolean;
 }): string[] {
   const host = options.hostTools.map((name) => `pugport_${name}`);
   if (options.toolless)
@@ -460,7 +462,7 @@ export function piToolArguments(options: {
   if (options.hybridCloud)
     return ['--no-context-files', ...(host.length ? ['--tools', host.join(',')] : ['--no-tools'])];
   return [
-    ...(options.factCheck ? ['--no-context-files'] : []),
+    ...(options.factCheck || options.lean ? ['--no-context-files'] : []),
     '--tools',
     [
       ...(options.writable
@@ -693,6 +695,7 @@ export function createPiAdapter(overrides: Partial<Dependencies> = {}): Adapter 
           factCheck: ctx.input.factCheck === true,
           prohibitCommands: ctx.input.prohibitCommands === true,
           hostTools,
+          lean: ctx.input.lean === true,
         }),
       ];
       if (extension) args.push('--extension', extension);

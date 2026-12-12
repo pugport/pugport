@@ -120,6 +120,7 @@ export function askRequest(options: {
   agent?: string;
   model?: string;
   local?: boolean;
+  lean?: boolean;
   callerContext?: CallerContext;
 }) {
   return {
@@ -144,5 +145,6 @@ export function askRequest(options: {
     ...(options.agent ? { agent: options.agent } : {}),
     ...(options.model ? { model: options.model } : {}),
     ...(options.local ? { local: true as const } : {}),
+    ...(options.lean ? { lean: true as const } : {}),
   };
 }

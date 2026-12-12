@@ -61,6 +61,10 @@ const options: Row[] = [
   ['    --model <模型>', '只用于 ask 或 --local：指定模型，ID 见 pugport agents，可以和 --agent 一起用'],
   ['    --file <路径>', '仅 macOS，只用于 ask：附上一个文件，可以写多次；和桌面应用里拖入文件一样'],
   ['    --local', '仅 macOS：ask 或对话只用这台电脑上的本机模型（如 oMLX）'],
+  [
+    '    --lean',
+    '只用于 ask：精简模式，只把任务原文交给执行器（不带记忆、项目上下文和 PugPort 工具），权限和 API 预算上限照常',
+  ],
   ['    --json', 'ask、wait、status、agents、tasks、cancel 输出 JSON'],
   ['    --timeout <时长>', '只用于 wait：最长等多久，例如 90s、25m，默认 9m'],
   ['    --port <端口>', '只用于 wait：指定 PugPort 端口'],

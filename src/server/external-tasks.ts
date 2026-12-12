@@ -43,6 +43,7 @@ import { routingProfileIdSchema } from '../shared/routing-profiles.ts';
 import { ConversationActions } from './conversation-actions.ts';
 import { failureNotice } from '../shared/system-notices.ts';
 import { saveMemberResult, summaryLimit } from './member-results.ts';
+import type { ApiBudgetView } from '../shared/api-providers.ts';
 
 const maxResultWaitSeconds = 50;
 /** Which external caller opened a conversation; a record of its own, so conversations need no new field. */
@@ -155,6 +156,8 @@ export const followSchema = z
     attachmentIds: z.array(z.string().uuid()).max(8).optional(),
     /** `pugport ask --local --file`: only this Mac's local model card, as `local` in a new task. */
     local: z.literal(true).optional(),
+    /** `pugport ask -r <id> --lean`: as `lean` in a new task. */
+    lean: z.literal(true).optional(),
   })
   .strict();
 /** What typing a message in a conversation does in the app (main.ts): external agents, devices, then the router. */
@@ -178,6 +181,11 @@ export const dispatchSchema = z
     ...modelFields,
     /** `pugport ask --local`: only this Mac's local model card, never another executor. */
     local: z.literal(true).optional(),
+    /**
+     * `pugport ask --lean`: the executor gets the task text alone (no memory, project context or PugPort tools), like
+     * a bare executor call. Permissions, the spend ledger and the API budget stop are unchanged.
+     */
+    lean: z.literal(true).optional(),
     device: z.string().trim().min(1).max(24).optional(),
     files: z.array(z.string().min(1).max(4000)).max(16).optional(),
     write: z.boolean().optional(),
@@ -213,6 +221,62 @@ type DispatchInput = z.infer<typeof dispatchSchema> & {
 export class ExecutorRefused extends Error {}
 /** A writable task whose caller could not be identified; the route answers 503 and the caller may try again. */
 export class CallerUnknown extends Error {}
+
+/** What a task's executor has left after it: an API card's local USD balance, or a subscription's windows. */
+export type TaskQuota =
+  | {
+      kind: 'api-budget';
+      label: string;
+      remainingUsd?: number;
+      spentUsd: number;
+      reservedUsd: number;
+      limitUsd?: number;
+      phase: ApiBudgetView['phase'];
+      resetsAt?: string;
+    }
+  | { kind: 'subscription'; label: string; windows: { name: string; remaining?: number; resetsAt?: string }[] };
+/** Tokens and estimated USD cost a task's runs reported; a measure no run reported is left out. */
+export type TaskUsage = Partial<
+  Record<'inputTokens' | 'outputTokens' | 'cacheReadTokens' | 'cacheWriteTokens' | 'totalTokens' | 'costUsd', number>
+>;
+
+const usd = (value: number) => `$${value.toFixed(2)}`;
+function apiBudgetQuota(label: string, view: ApiBudgetView): TaskQuota {
+  const remainingUsd = view.phase === 'expired' ? 0 : view.remainingUsd;
+  const resetsAt = view.policy.monthlyUsd ? view.policy.expiresAt : undefined;
+  return {
+    kind: 'api-budget',
+    label,
+    ...(remainingUsd === undefined ? {} : { remainingUsd }),
+    spentUsd: view.spentUsd,
+    reservedUsd: view.reservedUsd,
+    ...(view.policy.limitUsd === undefined ? {} : { limitUsd: view.policy.limitUsd }),
+    phase: view.phase,
+    ...(resetsAt ? { resetsAt } : {}),
+  };
+}
+/** Why PugPort will not, or did not, let a budgeted API card spend more, with its balance when known. */
+function budgetStopText(label: string, view: ApiBudgetView | undefined, expired: boolean, midRun: boolean) {
+  const limit = view?.policy.limitUsd;
+  const left = view && (expired || view.phase === 'expired' ? 0 : view.remainingUsd);
+  const balance = limit !== undefined && left !== undefined ? `（剩余 ${usd(left)} / 上限 ${usd(limit)}）` : '';
+  if (midRun)
+    return expired
+      ? `PugPort 已停止这次运行：API 卡“${label}”的额度已过期${balance}。`
+      : `PugPort 已停止这次运行：API 卡“${label}”的余额已达上限${balance}。`;
+  return expired
+    ? `API 卡“${label}”的额度已过期${balance}，PugPort 不再派发新任务。`
+    : `API 卡“${label}”的余额已达上限${balance}，PugPort 不再派发新任务。`;
+}
+/**
+ * The executor the caller pinned is an API card with no balance left (or an expired credit) and none of its runs can
+ * hand reserve back: the task fails now, instead of waiting for quota forever or moving to another executor.
+ */
+export class BudgetRefused extends Error {
+  constructor(readonly body: { status: 'failed'; error: string; budgetExhausted: true; quota: TaskQuota }) {
+    super(body.error);
+  }
+}
 /** Asked only once write is known, so read-only tasks never run the process lookup. */
 async function writeCaller(input: FromExecutor) {
   const caller = await input.fromExecutor?.();
@@ -435,6 +499,16 @@ export class ExternalTasks {
           .map((target) => target.id),
       !!agent,
     );
+    const pinned = input.pin
+      ? [input.pin.runtimeId]
+      : agent?.runtimeId
+        ? [agent.runtimeId]
+        : input.executors !== undefined
+          ? automaticExecutors
+          : undefined;
+    // Checked before anything is created, like an unknown name: nothing is left behind.
+    this.refuseSpentBudget(pinned);
+    const budgetPin = this.budgetCardPinned(pinned);
     const selection = this.modelSelection(
       input,
       agent,
@@ -477,12 +551,15 @@ export class ExternalTasks {
       permissionOrigin: { ...ceiling.origin, mode: write ? 'workspace-write' : 'read-only' },
       ...(untrusted ? { untrustedContent: true } : {}),
       ...(input.agentPresetId ? { agentPresetId: input.agentPresetId } : {}),
+      ...(input.lean ? { lean: true as const } : {}),
       // Subscriptions first, API keys only when no subscription can take it; no runtime pinned unless named.
       executionPolicy: 'cli-first',
       autoEscalate: true,
       allowExecutorFallback: true,
       ...selection,
       ...(agent ? (agent.runtimeId ? { runtimeId: agent.runtimeId } : { provider: agent.provider }) : {}),
+      // A pinned budgeted API card stops at its USD cap instead of relaying the task to another executor.
+      ...(budgetPin ? { allowExecutorFallback: false } : {}),
       ...(input.pin
         ? {
             runtimeId: input.pin.runtimeId,
@@ -541,6 +618,65 @@ export class ExternalTasks {
         };
       }),
     };
+  }
+
+  /** Throws BudgetRefused when every pinned card is a budgeted API card that cannot take another run. */
+  private refuseSpentBudget(runtimeIds: readonly string[] | undefined) {
+    if (!runtimeIds?.length) return;
+    const controller = this.workspace.controller;
+    const stopped = runtimeIds.map((id) => ({ id, view: controller.apiBudgetStopped(id) }));
+    const first = stopped[0]!;
+    if (!first.view || stopped.some(({ view }) => !view)) return;
+    const label = controller.targets.find((target) => target.id === first.id)?.label ?? first.id;
+    throw new BudgetRefused({
+      status: 'failed',
+      error: budgetStopText(label, first.view, first.view.phase === 'expired', false),
+      budgetExhausted: true,
+      quota: apiBudgetQuota(label, first.view),
+    });
+  }
+
+  /** The request pins exactly one card, and it is an API card with a USD budget. */
+  private budgetCardPinned(runtimeIds: readonly string[] | undefined) {
+    if (runtimeIds?.length !== 1) return false;
+    const target = this.workspace.controller.targets.find((item) => item.id === runtimeIds[0]);
+    return target?.gateway === 'api' && !!target.apiBudget;
+  }
+
+  /** What the card has left now: its USD balance when it has a budget, else its known quota windows. */
+  private quota(runtimeId: string | undefined): TaskQuota | undefined {
+    const controller = this.workspace.controller;
+    const target = runtimeId ? controller.targets.find((item) => item.id === runtimeId) : undefined;
+    if (!target) return;
+    const budget = controller.apiBudgetState(target.id);
+    if (budget) return apiBudgetQuota(target.label, budget);
+    const line = controller.trayState().lines.find((item) => item.id === target.id);
+    if (!line?.windows.length) return;
+    return {
+      kind: 'subscription',
+      label: target.label,
+      windows: line.windows.map(({ name, remaining, resetsAt }) => ({
+        name,
+        ...(remaining === undefined ? {} : { remaining }),
+        ...(resetsAt ? { resetsAt } : {}),
+      })),
+    };
+  }
+
+  /** Tokens and cost of the task's non-visual runs, as the usage ledger recorded them. */
+  private usage(workflow: Workflow): TaskUsage | undefined {
+    const runIds = workflow.runIds.filter((id) => !workflow.visualRunIds?.includes(id));
+    if (!runIds.length) return;
+    const totals = this.workspace.controller.runUsage(runIds);
+    const usage: TaskUsage = {
+      ...(totals.inputTokens === undefined ? {} : { inputTokens: totals.inputTokens }),
+      ...(totals.outputTokens === undefined ? {} : { outputTokens: totals.outputTokens }),
+      ...(totals.cacheReadTokens === undefined ? {} : { cacheReadTokens: totals.cacheReadTokens }),
+      ...(totals.cacheWriteTokens === undefined ? {} : { cacheWriteTokens: totals.cacheWriteTokens }),
+      ...(totals.totalTokens === undefined ? {} : { totalTokens: totals.totalTokens }),
+      ...(totals.estimatedCostUsd === undefined ? {} : { costUsd: totals.estimatedCostUsd }),
+    };
+    return Object.keys(usage).length ? usage : undefined;
   }
 
   private modelSelection(
@@ -759,14 +895,18 @@ export class ExternalTasks {
     const savedResult = resultPath ? { resultPath } : {};
     if (!signal?.aborted && noteCollected(this.workspace.store, workflow, new Date().toISOString()))
       this.workspace.archiveSettledDispatches([workflow.conversationId]);
+    const usage = this.usage(workflow);
     if (workflow.status === 'completed') {
       const images =
         final?.role === 'assistant' && final.conversationId === workflow.conversationId ? this.imageFiles(final) : [];
+      const quota = this.quota(this.lastRun(workflow, true)?.route.runtimeId);
       return {
         status: workflow.status,
         result: text,
         ...savedResult,
         ...(images.length ? { images } : {}),
+        ...(usage ? { usage } : {}),
+        ...(quota ? { quota } : {}),
         ...readOnly,
       };
     }
@@ -775,8 +915,33 @@ export class ExternalTasks {
       .filter((run): run is RunRecord => !!run);
     const reason = failureNotice(workflow, runs).stop?.reason;
     const host = workflow.error ?? text;
-    const error = reason && !host.includes(reason) ? [host, reason].filter(Boolean).join('\n') : host;
-    return { status: workflow.status, error, ...savedResult, ...readOnly };
+    let error = reason && !host.includes(reason) ? [host, reason].filter(Boolean).join('\n') : host;
+    // Pi stopped the task's last run at the card's USD cap (or its credit's end): say so first, in plain words. An
+    // earlier or visual run's stop says nothing about how the task ended.
+    const last = this.lastRun(workflow, true);
+    const stopped =
+      last?.errorCode === 'api-budget-exhausted' || last?.errorCode === 'api-budget-expired' ? last : undefined;
+    const runtimeId = last?.route.runtimeId;
+    if (stopped) {
+      const label = this.executorLabel(stopped) ?? stopped.route.runtimeId;
+      const stop = budgetStopText(
+        label,
+        this.workspace.controller.apiBudgetState(stopped.route.runtimeId),
+        stopped.errorCode === 'api-budget-expired',
+        true,
+      );
+      error = [stop, error].filter(Boolean).join('\n');
+    }
+    const quota = this.quota(runtimeId);
+    return {
+      status: workflow.status,
+      error,
+      ...savedResult,
+      ...(usage ? { usage } : {}),
+      ...(quota ? { quota } : {}),
+      ...(stopped ? { budgetExhausted: true as const } : {}),
+      ...readOnly,
+    };
   }
 
   /** The pictures a reply made, as files on this computer: the terminal shows them, like resultPath for long text. */
@@ -1037,6 +1202,16 @@ export class ExternalTasks {
           .filter((target) => !controller.settings.excludedExecutors?.includes(target.id))
           .map((target) => target.id),
     );
+    const pinned =
+      local || owner?.deviceId || called.some((item) => item.kind === 'external' || item.kind === 'device')
+        ? undefined
+        : fields.runtimeId
+          ? [fields.runtimeId]
+          : input.executors !== undefined
+            ? automaticExecutors
+            : undefined;
+    this.refuseSpentBudget(pinned);
+    const budgetPin = this.budgetCardPinned(pinned);
     const sent = (await send(conversationId, {
       clientMessageId: randomUUID(),
       content: input.message,
@@ -1046,10 +1221,12 @@ export class ExternalTasks {
       ...(freeChain ? { freeChain: true } : {}),
       ...(owner?.deviceId ? { deviceId: owner.deviceId, deviceFolder: owner.deviceFolder } : {}),
       ...selection,
+      ...(budgetPin ? { allowExecutorFallback: false } : {}),
       explicitWrite: write,
       expectsFileChanges: write,
       permissionOrigin: { ...ceiling.origin, mode: write ? 'workspace-write' : 'read-only' },
       ...(input.attachmentIds?.length ? { attachmentIds: input.attachmentIds } : {}),
+      ...(input.lean ? { lean: true as const } : {}),
       ...(local
         ? { runtimeId: local.runtimeId, model: local.model, allowExecutorFallback: false, autoEscalate: false }
         : {}),
@@ -1185,6 +1362,8 @@ export function externalTaskRoutes(
       : {};
   const refuse = (res: Response, error: unknown) => {
     if (error instanceof CallerUnknown) return refuseUnknownCaller(res);
+    // 402: the pinned card's PugPort balance is spent; the body says so and carries the balance.
+    if (error instanceof BudgetRefused) return void res.status(402).json(error.body);
     if (!(error instanceof ExecutorRefused)) throw error;
     res.status(403).json({ error: executorError });
   };

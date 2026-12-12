@@ -8502,6 +8502,9 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
   }
   private planning(workflow: Workflow) {
     if (workflow.input.planFirst) return { strategy: 'model' as const, reason: '先生成计划，批准后再执行。' };
+    // `--lean`: one executor call on the caller's task, never a separate planning run.
+    if (workflow.input.lean)
+      return { strategy: 'direct' as const, reason: '精简模式：任务原文直接交给执行器，没有单独的规划调用。' };
     const target = this.controller.targets.find((value) => value.id === workflow.input.runtimeId);
     const provider = target?.provider ?? workflow.input.provider;
     // A member left to PugPort's choice plans in its own session, as a named one does; no separate planning run.
@@ -10332,10 +10335,10 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
       automaticExecutorSelection: workflow.input.automaticExecutorSelection ?? automaticallyRouted(workflow),
       connectorRevision: selectedConversation?.connectorRevision,
       ...(workflow.input.excludeProviders?.length ? { excludeProviders: workflow.input.excludeProviders } : {}),
-      prompt: agentPresetPrompt(
-        [prompt, scopePrompt(workflow.input)].filter(Boolean).join('\n\n'),
-        workflow.agentPreset,
-      ),
+      prompt: workflow.input.lean
+        ? [prompt, scopePrompt(workflow.input)].filter(Boolean).join('\n\n')
+        : agentPresetPrompt([prompt, scopePrompt(workflow.input)].filter(Boolean).join('\n\n'), workflow.agentPreset),
+      ...(workflow.input.lean ? { lean: true as const } : {}),
       ...(workflow.agentPreset
         ? { agentPreset: { id: workflow.agentPreset.id, name: workflow.agentPreset.name } }
         : {}),
@@ -10383,7 +10386,7 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
       schedule,
       confirmedRoute,
       taskJudgment: workflow.taskJudgment,
-      reportTaskOutcome: !!step && workflow.input.mode === 'build',
+      reportTaskOutcome: !!step && workflow.input.mode === 'build' && !workflow.input.lean,
       deferFileOutcome: !!step,
       // File requirements are confirmed at workflow finalisation, including all retries and plan steps.
       requiresFileChanges:
@@ -12034,7 +12037,8 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
       const memoryDisabled =
         factCheck || toolless || workflow.input.folderMissing || !this.store.memoryEnabled(workflow.conversationId);
       const selfContained = this.selfContainedChat(workflow);
-      const skipRetrieval = memoryDisabled || selfContained;
+      // `--lean` sends the caller's task alone: no memory recall to add to it.
+      const skipRetrieval = memoryDisabled || selfContained || workflow.input.lean === true;
       const contextBudget = { signal, deadline: performance.now() + optionalContextBudgetMs };
       const emptyMemory: RetrievedMemory = { context: '', excerpts: [], paths: [], elapsedMs: 0 };
       // Passages close in meaning come from the local model; a slow or missing model never holds the task up.
@@ -12298,6 +12302,12 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
             ? 'check'
             : 'deliver';
         const makePrompt = (taskContext: ReturnType<Workspace['context']> | string) => {
+          // `--lean`: the caller's exact task, with the recent turns of a resumed conversation (a native session
+          // already holds them) and the scope note. No personal, memory, project, mode or outcome text.
+          if (workflow.input.lean)
+            return [typeof taskContext === 'string' ? '' : taskContext.history, scopeNote, workflow.input.content]
+              .filter(Boolean)
+              .join('\n\n');
           const personal = this.personalInstructions(workflow);
           // The work-mode block sits right after personal instructions; it is prompt-only, never a message.
           // A toolless run gets neither: both describe how to use tools it does not have.
