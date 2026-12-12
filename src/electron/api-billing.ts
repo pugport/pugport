@@ -30,10 +30,27 @@ export type ApiBillingOptions = {
   readTimeoutMs?: number;
   /** How long the sign-in window waits for the user. */
   loginTimeoutMs?: number;
+  /**
+   * How long a hidden read lets the page rest on an OpenAI sign-in page before calling it an interactive sign-in:
+   * a silent single sign-on passes through auth.openai.com and comes back to platform.openai.com by itself.
+   */
+  ssoSettleMs?: number;
   pollMs?: number;
 };
 
 const billingHosts = new Set(['platform.openai.com', 'api.openai.com']);
+/** OpenAI's own sign-in origins, which a silent single sign-on passes through in a hidden read. */
+const authOrigins = new Set(['https://auth.openai.com', 'https://auth0.openai.com']);
+const loginRequired: WebAgentResult = {
+  ok: false,
+  code: 'login-required',
+  message: 'OpenAI 网页登录已过期，请重新登录同步。',
+};
+/** A navigation event's frame: Electron 44 passes details on the event; older listeners got it as an argument. */
+const mainFrame = (event: unknown, legacy: unknown) => {
+  const details = event as { isMainFrame?: unknown } | null;
+  return typeof details?.isMainFrame === 'boolean' ? details.isMainFrame : legacy !== false;
+};
 const billingPath = /billing|credit|grant|subscription|benefit|balance/i;
 const maxBody = 262_144;
 const pause = (ms: number) => new Promise((done) => setTimeout(done, ms));
@@ -113,6 +130,8 @@ export class ApiBillingBridge {
   private readonly running = new Map<string, Promise<WebAgentResult>>();
   private readonly loginWindows = new Map<string, BrowserWindow>();
   private readonly readWindows = new Set<BrowserWindow>();
+  /** Sign-in pop-ups each billing window opened; they close with it. */
+  private readonly children = new Map<BrowserWindow, Set<BrowserWindow>>();
   private readonly hardened = new Set<string>();
   private disposed = false;
   constructor(private readonly options: ApiBillingOptions) {}
@@ -144,8 +163,34 @@ export class ApiBillingBridge {
     this.disposed = true;
     for (const window of [...this.loginWindows.values(), ...this.readWindows])
       if (!window.isDestroyed()) window.destroy();
+    for (const children of this.children.values())
+      for (const child of children) if (!child.isDestroyed()) child.destroy();
+    this.children.clear();
     this.loginWindows.clear();
     this.readWindows.clear();
+  }
+
+  /** Pop-ups a window opened, for tests and for closing them with it. */
+  childWindows(window: BrowserWindow): BrowserWindow[] {
+    return [...(this.children.get(window) ?? [])];
+  }
+
+  /** A sign-in pop-up: https only, no pop-ups of its own, and gone when its window closes. */
+  private adopt(parent: BrowserWindow, child: BrowserWindow) {
+    const children = this.children.get(parent);
+    if (!children || parent.isDestroyed() || this.disposed) {
+      child.destroy();
+      return;
+    }
+    children.add(child);
+    const contents = child.webContents;
+    contents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    const httpsOnly = (event: { preventDefault(): void }, url: string) => {
+      if (URL.parse(url)?.protocol !== 'https:') event.preventDefault();
+    };
+    contents.on('will-navigate', httpsOnly);
+    contents.on('will-redirect', httpsOnly);
+    child.once('closed', () => children.delete(child));
   }
 
   private create(targetId: string, visible: boolean) {
@@ -191,22 +236,37 @@ export class ApiBillingBridge {
           }
         : { action: 'deny' },
     );
+    this.children.set(window, new Set());
+    contents.on('did-create-window', (child) => this.adopt(window, child));
+    window.once('closed', () => {
+      for (const child of this.children.get(window) ?? []) if (!child.isDestroyed()) child.destroy();
+      this.children.delete(window);
+    });
     window.on('page-title-updated', (event) => event.preventDefault());
     return window;
   }
 
-  /** Navigation: the sign-in window may visit https sign-in pages; a hidden read never leaves platform.openai.com. */
-  private guard(window: BrowserWindow, visible: boolean, leftPlatform: () => void) {
-    const check = (event: { preventDefault(): void }, url: string) => {
+  /**
+   * Main-frame navigation: https only. The sign-in window may visit any https sign-in page. A hidden read stays on
+   * platform.openai.com and OpenAI's own sign-in origins (a silent single sign-on); anything else means the user has
+   * to sign in interactively. Redirects inside frames (payment, bot-check or sign-in iframes) are the page's own.
+   */
+  private guard(window: BrowserWindow, visible: boolean, leftPlatform: () => void, navigated: () => void) {
+    const check = (event: { preventDefault(): void }, url: string, main: boolean) => {
+      if (!main) return;
       const parsed = URL.parse(url);
       if (parsed?.protocol !== 'https:') return event.preventDefault();
-      if (!visible && parsed.origin !== openAiBillingOrigin) {
+      if (!visible && parsed.origin !== openAiBillingOrigin && !authOrigins.has(parsed.origin)) {
         event.preventDefault();
-        leftPlatform();
+        return leftPlatform();
       }
+      navigated();
     };
-    window.webContents.on('will-navigate', check);
-    window.webContents.on('will-redirect', check);
+    window.webContents.on('will-navigate', (event, url) => check(event, url, mainFrame(event, true)));
+    window.webContents.on('will-redirect', (event, url, _inPlace, isMainFrame) =>
+      check(event, url, mainFrame(event, isMainFrame)),
+    );
+    window.webContents.on('did-navigate', () => navigated());
   }
 
   private async load(window: BrowserWindow, url: string) {
@@ -233,19 +293,28 @@ export class ApiBillingBridge {
     until: number,
     signedOut: () => boolean,
     visible: boolean,
+    lastNavigation: () => number = () => 0,
   ): Promise<WebAgentResult> {
     const contents = window.webContents;
     let found: ReturnType<typeof parseOpenAiBillingReading>;
     let since = 0;
     let movedToGrants = false;
     let onPlatformSince = 0;
+    let onSignIn = false;
     while (Date.now() < until && !this.disposed && !window.isDestroyed()) {
       await pause(this.options.pollMs ?? 1000);
       if (window.isDestroyed()) break;
       const url = contents.getURL();
       const text = await this.pageText(contents);
-      if (signedOut() || (!visible && url && openAiBillingLoginRequired({ url, text })))
-        return { ok: false, code: 'login-required', message: 'OpenAI 网页登录已过期，请重新登录同步。' };
+      if (signedOut()) return loginRequired;
+      if (!visible) {
+        // A silent single sign-on passes through the sign-in page; only one that stays there needs the user.
+        onSignIn = !!url && openAiBillingLoginRequired({ url, text });
+        if (onSignIn) {
+          if (Date.now() - lastNavigation() >= (this.options.ssoSettleMs ?? 8000)) return loginRequired;
+          continue;
+        }
+      }
       if (visible && (!url || openAiBillingLoginRequired({ url, text }))) {
         onPlatformSince = 0;
         continue;
@@ -265,6 +334,8 @@ export class ApiBillingBridge {
     }
     if (found) return { ok: true, billing: found };
     if (window.isDestroyed()) return { ok: false, code: 'closed' };
+    // Still on the sign-in page when the time ran out: it never came back to platform.openai.com by itself.
+    if (onSignIn) return loginRequired;
     return { ok: false, code: 'timeout', message: 'OpenAI 账单页没有显示可读的余额，请稍后再试。' };
   }
 
@@ -272,16 +343,27 @@ export class ApiBillingBridge {
     const window = this.create(targetId, false);
     this.readWindows.add(window);
     let left = false;
-    this.guard(window, false, () => (left = true));
+    let navigatedAt = Date.now();
+    this.guard(
+      window,
+      false,
+      () => (left = true),
+      () => (navigatedAt = Date.now()),
+    );
     const observed = observeBilling(window.webContents);
     try {
       const until = Date.now() + (this.options.readTimeoutMs ?? 45_000);
       await this.load(window, openAiBillingReadPage);
-      return await this.watch(window, observed, until, () => left, false);
+      return await this.watch(
+        window,
+        observed,
+        until,
+        () => left,
+        false,
+        () => navigatedAt,
+      );
     } catch {
-      return left
-        ? { ok: false, code: 'login-required', message: 'OpenAI 网页登录已过期，请重新登录同步。' }
-        : { ok: false, code: 'load-failed', message: '打不开 OpenAI 账单页，请检查网络。' };
+      return left ? loginRequired : { ok: false, code: 'load-failed', message: '打不开 OpenAI 账单页，请检查网络。' };
     } finally {
       observed.stop();
       this.readWindows.delete(window);
@@ -292,7 +374,12 @@ export class ApiBillingBridge {
   private async login(targetId: string): Promise<WebAgentResult> {
     const window = this.create(targetId, true);
     this.loginWindows.set(targetId, window);
-    this.guard(window, true, () => undefined);
+    this.guard(
+      window,
+      true,
+      () => undefined,
+      () => undefined,
+    );
     const observed = observeBilling(window.webContents);
     let closed = false;
     window.once('closed', () => (closed = true));

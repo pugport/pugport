@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { apiBudgetPolicy, apiBudgetView } from '../src/server/api-budget.ts';
+import { apiBudgetPolicy, apiBudgetView, renewedApiBudget } from '../src/server/api-budget.ts';
 import {
   openAiBillingLoginRequired,
   parseOpenAiBillingReading,
@@ -80,7 +80,7 @@ test('JSON responses and page text combine: JSON first, text fills what is missi
   assert.equal(reading?.expiresAt, new Date('Jan 12, 2027').toISOString());
 });
 
-test('visible page text: "Credit remaining", thousands separators, a bare pair, and no monthly without renewal', () => {
+test('visible page text: "Credit remaining", thousands separators, a remaining pair, and no monthly without renewal', () => {
   assert.deepEqual(parseOpenAiBillingReading('Billing overview\nCredit remaining\nUS$192.11', now), {
     remainingUsd: 192.11,
   });
@@ -88,7 +88,7 @@ test('visible page text: "Credit remaining", thousands separators, a bare pair, 
     remainingUsd: 1234.5,
   });
   assert.deepEqual(
-    parseOpenAiBillingReading('US$192.11 / US$200.00', now),
+    parseOpenAiBillingReading('Credit grants  US$192.11 / US$200.00 remaining', now),
     { remainingUsd: 192.11 },
     'without a renewal word the "of" amount is not assumed to be monthly',
   );
@@ -113,15 +113,56 @@ test('nothing is fabricated: empty, malformed, negative, huge or inverted readin
     '',
     'Welcome to the OpenAI platform',
     '{not json',
-    { total_available: -1 },
     { total_available: Number.NaN },
+    { total_available: -2_000_000 },
     { total_available: 2_000_000 },
     { total_available: '12.5abc' },
     'Credit remaining US$300.00 / US$200.00',
+    'US$192.11 / US$200.00',
     [],
   ])
     assert.equal(parseOpenAiBillingReading(payload, now), undefined, JSON.stringify(payload));
   assert.deepEqual(parseOpenAiBillingReading({ total_available: '0' }, now), { remainingUsd: 0 });
+});
+
+test('overdrawn balances count as nothing left, in JSON and in page text', () => {
+  assert.deepEqual(parseOpenAiBillingReading({ total_available: -1 }, now), { remainingUsd: 0 });
+  assert.deepEqual(parseOpenAiBillingReading({ total_available: '-12.5' }, now), { remainingUsd: 0 });
+  assert.deepEqual(
+    parseOpenAiBillingReading(
+      { cadence: 'monthly', period_credit_amount_usd: 200, remaining_usd: -4, period_end: at(48) },
+      now,
+    ),
+    { remainingUsd: 0, monthlyUsd: 200, expiresAt: at(48) },
+  );
+  // A negative JSON balance is a reading, so page text below it is not consulted instead.
+  assert.deepEqual(parseOpenAiBillingReading([{ total_available: -3 }, 'Credit remaining US$50.00'], now), {
+    remainingUsd: 0,
+  });
+  for (const text of [
+    'Credit remaining -$12.50',
+    'Credit remaining -US$12.50',
+    'Credit balance -$ 12.50',
+    'API credit balance −US$7.00',
+    'Available credit $-3.00',
+  ])
+    assert.deepEqual(parseOpenAiBillingReading(text, now), { remainingUsd: 0 }, text);
+});
+
+test('spending bars and caps are never read as the balance; explicit balance labels are', () => {
+  for (const text of [
+    'Monthly spend $15.00 / $120.00',
+    'Usage this month US$15.00 / US$120.00 remaining in budget',
+    'Spend limit $120.00 · Used $15.00 / $120.00 credit left',
+    'Organization budget $15.00 / $120.00',
+  ])
+    assert.equal(parseOpenAiBillingReading(text, now), undefined, text);
+  assert.deepEqual(parseOpenAiBillingReading('Monthly spend $15.00 / $120.00  Credit balance $84.20', now), {
+    remainingUsd: 84.2,
+  });
+  assert.deepEqual(parseOpenAiBillingReading('API credit balance US$31.00', now), { remainingUsd: 31 });
+  assert.deepEqual(parseOpenAiBillingReading('Available credit $9.99', now), { remainingUsd: 9.99 });
+  assert.deepEqual(parseOpenAiBillingReading('Grant $40.00 / $50.00 remaining', now), { remainingUsd: 40 });
 });
 
 test('a reading from the desktop app is validated again before it is trusted', () => {
@@ -381,7 +422,7 @@ function controllerWith(
       config: (_key: string, fallback: unknown) => fallback,
       db: { prepare: () => ({ all: () => [], get: () => undefined }) },
     },
-    spendLedger: { recordBudget: (...args: unknown[]) => recorded.push(args) },
+    spendLedger: { recordBudget: (...args: unknown[]) => recorded.push(args), recordExtraUsage() {} },
     apiBudgetFor: (card: { apiBudget?: ApiBudgetPolicy }) => (card.apiBudget ? view(card.apiBudget, 0) : undefined),
     broadcast() {},
     emit() {},
@@ -484,4 +525,130 @@ test('controller schedule: only enabled opted-in cards past their interval and w
   target.apiBudget = policy();
   target.enabled = false;
   assert.deepEqual(controller.apiBudgetSyncDue(now), [], 'disabled card');
+});
+
+test('a saved renewal already past is dropped when the platform reports none, with its monthly credit and link', () => {
+  const stale = policy({ expiresAt: at(-2) });
+  const result = reconcileBudgetReading({
+    policy: stale,
+    view: view(stale, 0),
+    reading: { remainingUsd: 55 },
+    at: at(),
+  });
+  assert.equal(result.action, 'updated');
+  if (result.action !== 'updated') return;
+  assert.equal(result.policy.expiresAt, undefined);
+  assert.equal(result.policy.monthlyUsd, undefined);
+  assert.equal(result.policy.linkedAccountId, undefined);
+  assert.equal(result.policy.perRunUsd, stale.perRunUsd);
+  assert.equal(result.policy.autoSync, true);
+  // The synced balance is usable, not expired, and the monthly renewal leaves it alone.
+  assert.equal(apiBudgetView(result.policy, 0, 0, 0, now).phase, 'normal');
+  assert.equal(renewedApiBudget(result.policy, now), undefined);
+  // The result stays a valid saved policy for later edits.
+  const { startedAt: _startedAt, ...input } = result.policy;
+  assert.doesNotThrow(() => apiBudgetPolicy(input, result.policy, at(1)));
+  // Even an automatic check with no balance drift replaces a stale expiry.
+  const quiet = reconcileBudgetReading({
+    policy: stale,
+    view: view(stale, 145),
+    reading: { remainingUsd: 55 },
+    at: at(),
+  });
+  assert.equal(quiet.action, 'updated');
+  // A one-off credit keeps no stale expiry either; a fresh observed renewal replaces it and keeps the monthly credit.
+  const fresh = reconcileBudgetReading({
+    policy: stale,
+    view: view(stale, 0),
+    reading: { remainingUsd: 55, expiresAt: at(24 * 30) },
+    at: at(),
+  });
+  assert.equal(fresh.action, 'updated');
+  if (fresh.action === 'updated') {
+    assert.equal(fresh.policy.expiresAt, at(24 * 30));
+    assert.equal(fresh.policy.monthlyUsd, 200);
+    assert.equal(fresh.policy.linkedAccountId, 'codex-pro');
+  }
+});
+
+test('controller race: a card already running is not read at all, and nothing changes', async () => {
+  const current = apiBudgetPolicy({ limitUsd: 50 }, undefined, at(-24));
+  let reads = 0;
+  const active = new Map([['run', { run: { route: { runtimeId: 'api-openrouter' }, status: 'running' } }]]);
+  const { controller, target, saved } = controllerWith(
+    'openrouter',
+    current,
+    { readKey: () => 'sk-fixture', fetchBalance: async () => (reads++, { observedAt: at(), amounts: [] }) },
+    active,
+  );
+  await controller.syncApiBudget('api-openrouter');
+  assert.equal(reads, 0, 'the platform is not read while a run is going');
+  assert.equal(target.apiBudget, current);
+  const state = (saved.apiBudgetSyncStates as Record<string, any>)['api-openrouter'];
+  assert.equal(state.status, 'idle');
+  assert.match(state.error, /有任务在运行/);
+});
+
+test('controller race: run activity, new spend, a new run record or a run still going during the read defers', async () => {
+  const scenarios: Record<string, (controller: any, active: Map<string, unknown>, spend: { usd: number }) => void> = {
+    'a run started and finished': (controller) => controller.noteApiRunActivity('api-openrouter'),
+    'voice tidying spent on the card': (controller) =>
+      controller.recordApiExtraUsage('api-openrouter', { tokens: 10, costUsd: 0 }),
+    'spend was recorded': (_controller, _active, spend) => void (spend.usd = 3.5),
+    'a run is now going': (_controller, active) =>
+      void active.set('run', { run: { route: { runtimeId: 'api-openrouter' }, status: 'running' } }),
+  };
+  for (const [name, during] of Object.entries(scenarios)) {
+    const current = apiBudgetPolicy({ limitUsd: 50 }, undefined, at(-24));
+    const active = new Map<string, unknown>();
+    const spend = { usd: 0 };
+    let controller!: Controller;
+    const built = controllerWith(
+      'openrouter',
+      current,
+      {
+        readKey: () => 'sk-fixture',
+        fetchBalance: async () => {
+          during(controller, active, spend);
+          return { observedAt: at(), amounts: [{ currency: 'USD', total: 20 }] };
+        },
+      },
+      active as never,
+    );
+    controller = Object.assign(built.controller, {
+      apiBudgetFor: (card: { apiBudget?: ApiBudgetPolicy }) =>
+        card.apiBudget ? view(card.apiBudget, spend.usd) : undefined,
+    });
+    await controller.syncApiBudget('api-openrouter');
+    assert.equal(built.target.apiBudget, current, `${name}: the budget is untouched`);
+    const state = (built.saved.apiBudgetSyncStates as Record<string, any>)['api-openrouter'];
+    assert.equal(state.status, 'idle', name);
+    assert.equal(state.observedRemainingUsd, 20, `${name}: the reading is still shown`);
+    assert.match(state.error, /结束后再校准余额/, name);
+  }
+
+  // A run whose record starts at or after the read began defers too (checked in the usage table).
+  const current = apiBudgetPolicy({ limitUsd: 50 }, undefined, at(-24));
+  const queries: unknown[][] = [];
+  const built = controllerWith('openrouter', current, {
+    readKey: () => 'sk-fixture',
+    fetchBalance: async () => ({ observedAt: at(), amounts: [{ currency: 'USD', total: 20 }] }),
+  });
+  (built.controller as any).store.db = {
+    prepare: (sql: string) => ({
+      get: (...args: unknown[]) => (sql.includes('usage_runs') ? (queries.push(args), { 1: 1 }) : undefined),
+      all: () => [],
+    }),
+  };
+  await built.controller.syncApiBudget('api-openrouter');
+  assert.equal(built.target.apiBudget, current);
+  assert.deepEqual(queries, [['api-openrouter', at()]]);
+
+  // Without any activity the same read applies.
+  const quiet = controllerWith('openrouter', current, {
+    readKey: () => 'sk-fixture',
+    fetchBalance: async () => ({ observedAt: at(), amounts: [{ currency: 'USD', total: 20 }] }),
+  });
+  await quiet.controller.syncApiBudget('api-openrouter');
+  assert.equal((quiet.target.apiBudget as ApiBudgetPolicy).limitUsd, 20);
 });

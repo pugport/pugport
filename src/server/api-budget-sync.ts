@@ -15,6 +15,15 @@ const usd = (value: unknown): number | undefined => {
   const amount = typeof value === 'string' && /^\s*\d+(?:\.\d+)?\s*$/.test(value) ? Number(value) : value;
   return typeof amount === 'number' && Number.isFinite(amount) && amount >= 0 && amount <= maxUsd ? amount : undefined;
 };
+/**
+ * A balance the platform reported: an overdrawn (negative) balance means nothing is left, so it counts as 0 rather
+ * than as unreadable. Non-finite or absurd amounts are still rejected.
+ */
+const balanceUsd = (value: unknown): number | undefined => {
+  const amount = typeof value === 'string' && /^\s*-?\d+(?:\.\d+)?\s*$/.test(value) ? Number(value) : value;
+  if (typeof amount !== 'number' || !Number.isFinite(amount) || Math.abs(amount) > maxUsd) return;
+  return Math.max(0, amount);
+};
 /** Unix seconds, milliseconds or an ISO string, as an ISO time between 2000 and 2100. */
 function time(value: unknown): string | undefined {
   if (typeof value === 'string' && /^\s*\d+(?:\.\d+)?\s*$/.test(value)) return time(Number(value));
@@ -53,7 +62,7 @@ function readJson(payload: unknown, now: number): Partial<BillingReading> {
   const found: Partial<BillingReading> = {};
   const root = record(payload);
   if (!root) return found;
-  const total = usd(root.total_available);
+  const total = balanceUsd(root.total_available);
   if (total !== undefined) found.remainingUsd = total;
   const grants = record(root.grants)?.data ?? (root.object === 'list' ? root.data : undefined);
   if (Array.isArray(grants)) {
@@ -91,7 +100,7 @@ function readJson(payload: unknown, now: number): Partial<BillingReading> {
       if (!expires || Date.parse(expires) > now) {
         if (found.monthlyUsd === undefined && cadence === 'monthly') found.monthlyUsd = period;
         if (expires && !found.expiresAt) found.expiresAt = expires;
-        const left = first(item, remainingKeys, usd) as number | undefined;
+        const left = first(item, remainingKeys, balanceUsd) as number | undefined;
         if (left !== undefined && found.remainingUsd === undefined) found.remainingUsd = left;
       }
     }
@@ -102,22 +111,45 @@ function readJson(payload: unknown, now: number): Partial<BillingReading> {
   return found;
 }
 
-const amount = String.raw`(?:US)?\$\s?(\d{1,7}(?:,\d{3})*(?:\.\d{1,6})?)`;
-const money = (text: string) => usd(text.replace(/,/g, ''));
+/** One amount as shown, sign included: "US$192.11", "$1,234.50", "-$12.50", "-US$ 12.50", "$-3". */
+const amount = String.raw`([-−]?\s?(?:US)?\$\s?[-−]?\s?\d{1,7}(?:,\d{3})*(?:\.\d{1,6})?)`;
+/** A shown amount in USD; a negative (overdrawn) balance is none left. */
+const money = (text: string) => {
+  const value = usd(text.replace(/^[^\d]*/, '').replace(/,/g, ''));
+  return value === undefined ? undefined : /[-−]/.test(text) ? 0 : value;
+};
 const months = String.raw`(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\.?`;
+/** Labels that name what is left of the credit itself. */
+const balanceLabel = String.raw`\b(?:(?:api\s+)?credits?\s+(?:remaining|left|balance)|available\s+credits?|remaining\s+credits?)\b`;
+/** Words that make an amount spending or a cap, never the balance ("Monthly spend $15.00 / $120.00"). */
+const spendWords = /\b(?:spend|spent|spending|used|usage|limit|limits|budget|cost|costs|invoice)\b/i;
 
 /** The billing page as the user sees it: "Credit remaining US$192.11 / US$200.00 · Renews Jan 12, 2027". */
 function readText(text: string, now: number): Partial<BillingReading> {
   const page = text.replace(/\s+/g, ' ').slice(0, 20_000);
   const found: Partial<BillingReading> = {};
-  const labelled = new RegExp(
-    String.raw`(?:credit|credits|balance)\s+(?:remaining|left|available)[^$\d]{0,40}${amount}(?:\s*/\s*${amount})?`,
-    'i',
-  ).exec(page);
-  const pair = labelled ?? new RegExp(String.raw`${amount}\s*/\s*${amount}`, 'i').exec(page);
-  if (!pair) return found;
-  const left = money(pair[1]!);
-  const of = pair[2] ? money(pair[2]) : undefined;
+  let match: { left: string; of?: string } | undefined;
+  // A balance label followed by its amount, with no spending words in between.
+  for (const hit of page.matchAll(
+    new RegExp(String.raw`${balanceLabel}([^$\d\-−]{0,40})${amount}(?:\s*/\s*${amount})?`, 'gi'),
+  )) {
+    if (spendWords.test(hit[1]!)) continue;
+    match = { left: hit[2]!, ...(hit[3] ? { of: hit[3] } : {}) };
+    break;
+  }
+  // An amount (or amount / total) followed by "remaining" in a credit or grant context, never after spending words.
+  if (!match)
+    for (const hit of page.matchAll(
+      new RegExp(String.raw`${amount}(?:\s*/\s*${amount})?\s+(?:(?:in\s+)?credits?\s+)?(?:remaining|left)\b`, 'gi'),
+    )) {
+      const before = page.slice(Math.max(0, hit.index - 80), hit.index);
+      if (!/\b(?:credits?|grants?)\b/i.test(before + hit[0]) || spendWords.test(before)) continue;
+      match = { left: hit[1]!, ...(hit[2] ? { of: hit[2] } : {}) };
+      break;
+    }
+  if (!match) return found;
+  const left = money(match.left);
+  const of = match.of ? money(match.of) : undefined;
   if (left === undefined || (of !== undefined && left > of + 1e-9)) return found;
   found.remainingUsd = left;
   const date = new RegExp(
@@ -234,12 +266,19 @@ export function reconcileBudgetReading({
   const local = view?.remainingUsd ?? policy?.limitUsd ?? 0;
   const driftUsd = Math.round((reading.remainingUsd - local) * 1e6) / 1e6;
   // A past renewal time would make the monthly renewal roll the balance back to the full grant at once.
-  const expiresAt = reading.expiresAt && Date.parse(reading.expiresAt) > now ? reading.expiresAt : undefined;
+  const future = (value: string | undefined) => (value && Date.parse(value) > now ? value : undefined);
+  const observedExpiry = future(reading.expiresAt);
   const expiryMoved =
-    !!expiresAt && (!policy?.expiresAt || Math.abs(Date.parse(expiresAt) - Date.parse(policy.expiresAt)) >= 60_000);
+    !!observedExpiry &&
+    (!policy?.expiresAt || Math.abs(Date.parse(observedExpiry) - Date.parse(policy.expiresAt)) >= 60_000);
   const base = policy ?? { ...apiBudgetStored.parse({}), startedAt: at };
+  // A saved expiry already past, with no new one observed, is dropped: kept, it would mark the synced balance expired
+  // at once (or let the monthly renewal overwrite it). A monthly credit needs a renewal time, and only a monthly
+  // credit carries a linked account, so both go with it.
+  const staleExpiry = !observedExpiry && !!base.expiresAt && !future(base.expiresAt);
+  const expiresAt = observedExpiry ?? future(base.expiresAt);
   const monthlyUsd =
-    reading.monthlyUsd !== undefined && (expiresAt ?? base.expiresAt) && reading.monthlyUsd >= base.perRunUsd
+    reading.monthlyUsd !== undefined && expiresAt && reading.monthlyUsd >= base.perRunUsd
       ? reading.monthlyUsd
       : undefined;
   const needed =
@@ -247,13 +286,22 @@ export function reconcileBudgetReading({
     policy?.limitUsd === undefined ||
     Math.abs(driftUsd) >= driftThresholdUsd ||
     (monthlyUsd !== undefined && monthlyUsd !== policy?.monthlyUsd) ||
-    expiryMoved;
+    expiryMoved ||
+    staleExpiry;
   if (!needed) return { action: 'unchanged', driftUsd };
+  const {
+    expiresAt: _expiresAt,
+    monthlyUsd: savedMonthly,
+    linkedAccountId: savedLink,
+    ...kept
+  } = base as ApiBudgetPolicy;
+  const keepMonthly = expiresAt ? (monthlyUsd ?? savedMonthly) : undefined;
   const next: ApiBudgetPolicy = {
-    ...base,
+    ...kept,
     limitUsd: reading.remainingUsd,
-    ...(monthlyUsd !== undefined ? { monthlyUsd } : {}),
     ...(expiresAt ? { expiresAt } : {}),
+    ...(keepMonthly !== undefined ? { monthlyUsd: keepMonthly } : {}),
+    ...(keepMonthly !== undefined && savedLink ? { linkedAccountId: savedLink } : {}),
     // The platform's balance already counts everything spent so far, so the local count starts again here.
     startedAt: at,
   };

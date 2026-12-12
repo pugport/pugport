@@ -1394,6 +1394,8 @@ export class Controller extends EventEmitter {
   private apiBudgetSyncStates: Record<string, ApiBudgetSyncState> = {};
   private apiBudgetSyncing?: Set<string>;
   private apiBudgetSyncTimer?: NodeJS.Timeout;
+  /** Per-card run activity count (see noteApiRunActivity). */
+  private apiRunActivity?: Map<string, number>;
   /** Where a budget sync reads the platform; tests replace it. */
   apiBudgetSyncIo?: {
     bridge?: DesktopBridge;
@@ -1853,6 +1855,7 @@ export class Controller extends EventEmitter {
   }
   /** Usage outside tasks (voice tidying), shown on the API's card with its task usage. */
   recordApiExtraUsage(targetId: string, usage: { tokens: number; costUsd: number }) {
+    this.noteApiRunActivity(targetId);
     const current = this.apiExtraUsage[targetId] ?? { calls: 0, tokens: 0, costUsd: 0 };
     this.apiExtraUsage[targetId] = {
       calls: current.calls + 1,
@@ -2283,11 +2286,24 @@ export class Controller extends EventEmitter {
     if (!source) throw new Error('这个平台不提供可读的美元余额，请手动填写额度。');
     const syncing = (this.apiBudgetSyncing ??= new Set());
     if (syncing.has(id)) return this.apiProviders();
-    syncing.add(id);
     const previous = this.apiBudgetSyncStates[id];
     const io = this.apiBudgetSyncIo ?? {};
     const checkedAt = () => new Date(this.clock()).toISOString();
     const keep = { source, ...(previous?.connected ? { connected: true } : {}) };
+    const inFlight = '这张卡有任务在运行，结束后再校准余额。';
+    const executing = () =>
+      [...this.active.values()].some((entry) => entry.run.route.runtimeId === id && this.executing(entry.run));
+    // A run's spend is not in the platform's balance yet: with one going, the balance is not even read (signing in
+    // still opens its window, but the result is only recorded).
+    const startView = this.apiBudgetFor(target);
+    const busyAtStart = executing() || (startView?.reservedUsd ?? 0) > 0;
+    if (busyAtStart && !options.openLogin) {
+      this.setApiBudgetSync(id, { ...previous, ...keep, status: 'idle', lastCheckedAt: checkedAt(), error: inFlight });
+      return this.apiProviders();
+    }
+    syncing.add(id);
+    const readStartedAt = checkedAt();
+    const activityAtStart = this.apiRunActivity?.get(id) ?? 0;
     this.setApiBudgetSync(id, { ...previous, ...keep, status: 'syncing' });
     try {
       let reading: BillingReading | undefined;
@@ -2331,12 +2347,19 @@ export class Controller extends EventEmitter {
       // The card may have been removed or edited while the platform was read.
       const current = this.targets.find((item) => item.id === id && item.gateway === 'api');
       if (!current) return this.apiProviders();
-      const busy = [...this.active.values()].some(
-        (entry) => entry.run.route.runtimeId === id && this.executing(entry.run),
-      );
       const at = checkedAt();
       const view = this.apiBudgetFor(current);
-      const outcome = busy
+      // A run that started, reported usage or ended while the platform was read may or may not be in the reading;
+      // applying it could erase that run's spend, so the reconcile waits for the next check.
+      const raced =
+        busyAtStart ||
+        executing() ||
+        (this.apiRunActivity?.get(id) ?? 0) !== activityAtStart ||
+        this.apiRunStartedSince(id, readStartedAt) ||
+        (!!startView &&
+          !!view &&
+          (view.spentUsd !== startView.spentUsd || view.unreportedRuns !== startView.unreportedRuns));
+      const outcome = raced
         ? ({ action: 'deferred', reason: 'in-flight' } as const)
         : reconcileBudgetReading({ policy: current.apiBudget, view, reading, force: !options.automatic, at });
       if (outcome.action === 'updated') {
@@ -2363,7 +2386,7 @@ export class Controller extends EventEmitter {
           : local !== undefined
             ? { driftUsd: Math.round((reading.remainingUsd - local) * 1e6) / 1e6 }
             : {}),
-        ...(outcome.action === 'deferred' ? { error: '这张卡有任务在运行，结束后再校准余额。' } : {}),
+        ...(outcome.action === 'deferred' ? { error: inFlight } : {}),
       });
       return this.apiProviders();
     } catch (error) {
@@ -2377,6 +2400,22 @@ export class Controller extends EventEmitter {
       return this.apiProviders();
     } finally {
       syncing.delete(id);
+    }
+  }
+  /** Bumped whenever a run starts, reports usage or ends on a card, so a balance read can tell it raced with one. */
+  private noteApiRunActivity(runtimeId: string | undefined) {
+    if (!runtimeId) return;
+    const activity = (this.apiRunActivity ??= new Map());
+    activity.set(runtimeId, (activity.get(runtimeId) ?? 0) + 1);
+  }
+  /** A run on the card was recorded as starting at or after `since`. */
+  private apiRunStartedSince(id: string, since: string) {
+    try {
+      return !!this.store.db
+        .prepare(`SELECT 1 FROM usage_runs WHERE json_extract(value,'$.runtimeId')=? AND started_at>=? LIMIT 1`)
+        .get(id, since);
+    } catch {
+      return false;
     }
   }
   /** Cards whose scheduled reconcile is due: enabled, opted in, not waiting for a sign-in and not running a task. */
@@ -6482,6 +6521,7 @@ export class Controller extends EventEmitter {
       permissionMode: effective.permissionMode ?? 'workspace-write',
       ...(input.writeShare && input.permissionMode !== 'read-only' ? { share: input.writeShare } : {}),
     });
+    this.noteApiRunActivity(run.route.runtimeId);
     this.store.saveRun(run);
     onCreated?.(run);
     const started = localServerStart?.();
@@ -6789,8 +6829,10 @@ export class Controller extends EventEmitter {
         const effectiveModel = readEffectiveModel(event.data?.effectiveModel);
         if (effectiveModel) run.effectiveModel = effectiveModel;
       }
-      if (event.type === 'usage' || event.type === 'session')
+      if (event.type === 'usage' || event.type === 'session') {
         this.usage.record(run, target, event, this.snapshots.find((s) => s.id === target.id)?.accounting?.mode);
+        this.noteApiRunActivity(target.id);
+      }
       this.requestLedger.observe(run, target.provider, event);
       this.toolOperations.observe(run.id, event);
       if (event.type !== 'reasoning') {
@@ -7752,6 +7794,7 @@ export class Controller extends EventEmitter {
         } finally {
           clearTimeout(settlingTimer);
           this.active.delete(run.id);
+          this.noteApiRunActivity(run.route.runtimeId);
           this.broadcast();
           this.emit('execution-capacity');
         }
