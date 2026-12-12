@@ -473,3 +473,160 @@ test('invalid budget money and concurrency never reach the server; disabling sen
   assert.equal(writes[0], null);
   harness.unmount();
 });
+
+const openaiCard: ApiProviderView = {
+  targetId: 'api-openai',
+  preset: 'openai',
+  label: 'OpenAI WorkKey',
+  enabled: true,
+  console: 'https://platform.openai.com',
+  currency: 'USD',
+  budget: {
+    ...configured.budget!,
+    policy: {
+      ...configured.budget!.policy,
+      limitUsd: 200,
+      monthlyUsd: 200,
+      perRunUsd: 1,
+      autoSync: true,
+    },
+    phase: 'normal',
+  },
+};
+const button = (tree: unknown, label: string) =>
+  findNode(tree, (node) => node.type === 'button' && text(node) === label);
+const syncProps = (provider: ApiProviderView, writes: unknown[]) => ({
+  provider,
+  blocked: false,
+  api: async (path: string, body: unknown, method: string) => {
+    writes.push({ path, body: JSON.parse(JSON.stringify(body ?? null)), method });
+    return [];
+  },
+  reload: async () => {},
+  notify() {},
+});
+
+test('OpenAI budget: one click connects and syncs, then syncs directly with a quiet re-login', async () => {
+  const harness = uiHarness(await bundle);
+  const writes: unknown[] = [];
+  let tree = harness.render('ApiBudgetSettings', syncProps(openaiCard, writes));
+  assert.equal(button(tree, '立即同步余额'), undefined);
+  assert.match(text(tree), /不读取浏览器 Cookie/);
+  button(tree, '连接并同步 OpenAI 余额')!.props.onClick();
+  await nextTurn();
+  assert.deepEqual(writes, [
+    { path: '/api/api-providers/api-openai/budget/sync', body: { openLogin: true }, method: 'POST' },
+  ]);
+  harness.unmount();
+
+  const connected = harness.render(
+    'ApiBudgetSettings',
+    syncProps(
+      {
+        ...openaiCard,
+        budgetSync: {
+          status: 'synced',
+          source: 'openai-web',
+          connected: true,
+          lastCheckedAt: new Date(Date.now() - 5_000).toISOString(),
+        },
+      },
+      writes,
+    ),
+  );
+  assert.match(text(connected), /已同步 · 刚刚/);
+  assert.equal(button(connected, '连接并同步 OpenAI 余额'), undefined);
+  button(connected, '立即同步余额')!.props.onClick();
+  await nextTurn();
+  button(connected, '重新登录')!.props.onClick();
+  await nextTurn();
+  assert.deepEqual(writes.slice(1), [
+    { path: '/api/api-providers/api-openai/budget/sync', body: {}, method: 'POST' },
+    { path: '/api/api-providers/api-openai/budget/sync', body: { openLogin: true }, method: 'POST' },
+  ]);
+  harness.unmount();
+});
+
+test('an expired OpenAI sign-in asks to sign in again; errors show as text', async () => {
+  const harness = uiHarness(await bundle);
+  let tree = harness.render(
+    'ApiBudgetSettings',
+    syncProps({ ...openaiCard, budgetSync: { status: 'login-required', source: 'openai-web' } }, []),
+  );
+  assert.match(text(tree), /网页登录已过期，请重新登录同步/);
+  assert.ok(button(tree, '连接并同步 OpenAI 余额'));
+  assert.equal(button(tree, '重新登录'), undefined);
+  harness.unmount();
+  tree = harness.render(
+    'ApiBudgetSettings',
+    syncProps(
+      {
+        ...openaiCard,
+        budgetSync: { status: 'error', source: 'openai-web', error: '同步 OpenAI 余额需要 PugPort 桌面版。' },
+      },
+      [],
+    ),
+  );
+  assert.match(text(tree), /同步 OpenAI 余额需要 PugPort 桌面版。/);
+  harness.unmount();
+});
+
+test('USD balance platforms sync with one button; CNY cards show no sync controls', async () => {
+  const harness = uiHarness(await bundle);
+  const writes: unknown[] = [];
+  const openrouter: ApiProviderView = {
+    ...openaiCard,
+    targetId: 'api-openrouter',
+    preset: 'openrouter',
+    label: 'OpenRouter',
+  };
+  const tree = harness.render('ApiBudgetSettings', syncProps(openrouter, writes));
+  assert.equal(button(tree, '连接并同步 OpenAI 余额'), undefined);
+  button(tree, '同步平台余额')!.props.onClick();
+  await nextTurn();
+  assert.deepEqual(writes, [{ path: '/api/api-providers/api-openrouter/budget/sync', body: {}, method: 'POST' }]);
+  harness.unmount();
+  const cny = harness.render('ApiBudgetSettings', syncProps(configured, []));
+  assert.equal(button(cny, '同步平台余额'), undefined);
+  assert.doesNotMatch(text(cny), /定时自动校准余额与到期时间/);
+  harness.unmount();
+});
+
+test('the hourly auto-sync checkbox saves with the budget, and a synced zero balance stays editable', async () => {
+  const harness = uiHarness(await bundle);
+  const writes: any[] = [];
+  const props = syncProps(
+    { ...openaiCard, budget: { ...openaiCard.budget!, policy: { ...openaiCard.budget!.policy, autoSync: undefined } } },
+    writes,
+  );
+  let tree = harness.render('ApiBudgetSettings', props);
+  const checkbox = () =>
+    findNode(
+      findNode(tree, (node) => node.type === 'label' && text(node).includes('定时自动校准余额与到期时间（每小时）')),
+      (node) => node.type === 'input',
+    )!;
+  assert.equal(checkbox().props.checked, false);
+  checkbox().props.onChange({ target: { checked: true } });
+  await nextTurn();
+  assert.equal(writes.at(-1).method, 'PUT');
+  assert.equal(writes.at(-1).body.autoSync, true);
+  assert.equal(writes.at(-1).body.limitUsd, 200);
+  harness.unmount();
+
+  // A platform balance of zero (or below one reservation) is kept while another field changes.
+  const exhausted: ApiProviderView = {
+    ...openaiCard,
+    budget: { ...openaiCard.budget!, policy: { ...openaiCard.budget!.policy, limitUsd: 0 }, phase: 'exhausted' },
+  };
+  const zeroWrites: any[] = [];
+  tree = harness.render('ApiBudgetSettings', syncProps(exhausted, zeroWrites));
+  field(tree, '到期时间').props.onChange({ target: { value: '2027-01-20T16:24' } });
+  tree = harness.render('ApiBudgetSettings', syncProps(exhausted, zeroWrites));
+  submit(tree);
+  await nextTurn();
+  assert.equal(zeroWrites.length, 1);
+  assert.equal(zeroWrites[0].body.limitUsd, 0);
+  assert.equal(zeroWrites[0].body.autoSync, true);
+  assert.doesNotMatch(text(tree), /额度和每次预留必须是大于 0 的金额/);
+  harness.unmount();
+});

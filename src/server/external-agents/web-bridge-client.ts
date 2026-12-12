@@ -1,4 +1,4 @@
-import type { WebAgentRequest, WebAgentResult } from '../../shared/web-bridge.ts';
+import type { ApiBillingRequest, WebAgentRequest, WebAgentResult } from '../../shared/web-bridge.ts';
 
 /*
  * The backend's side of the web bridge: the desktop app owns the browser windows (src/electron/web-bridge.ts) and
@@ -9,6 +9,11 @@ import type { WebAgentRequest, WebAgentResult } from '../../shared/web-bridge.ts
 export type WebBridge = {
   available(): boolean;
   request(request: WebAgentRequest, timeoutMs: number): Promise<WebAgentResult>;
+};
+/** The desktop app also reads API cards' billing pages (src/electron/api-billing.ts). */
+export type DesktopBridge = {
+  available(): boolean;
+  request(request: WebAgentRequest | ApiBillingRequest, timeoutMs: number): Promise<WebAgentResult>;
 };
 
 const pending = new Map<number, { resolve: (result: WebAgentResult) => void; timer: NodeJS.Timeout }>();
@@ -30,7 +35,7 @@ export function handleWebAgentReply(message: unknown): boolean {
   return true;
 }
 
-export const desktopWebBridge: WebBridge = {
+export const desktopWebBridge: DesktopBridge = {
   // The desktop app says so when it forks the backend with a web bridge attached.
   available: () => process.env.PUGPORT_WEB_BRIDGE === '1' && typeof process.send === 'function' && process.connected,
   request(request, timeoutMs) {

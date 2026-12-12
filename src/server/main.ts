@@ -556,6 +556,7 @@ app.use('/api/conversations/:id/work', refuseExecutors);
 app.delete('/api/conversations/:id', refuseExecutors);
 app.delete('/api/projects/:id', refuseExecutors);
 app.put('/api/api-providers/:id/budget', refuseExecutors);
+app.post('/api/api-providers/:id/budget/sync', refuseExecutors);
 app.post('/api/workflows/:id/cancel', refuseExecutors);
 app.post('/api/workflows/:id/dismiss-attention', refuseExecutors);
 // Story Trajectory's file undo puts files back as the owner; executors use their own undo_organize tool.
@@ -993,6 +994,13 @@ app.delete('/api/api-providers/:id', async (req, res) => {
 });
 app.put('/api/api-providers/:id/budget', (req, res) => {
   res.json(controller.updateApiBudget(String(req.params.id), req.body));
+});
+app.post('/api/api-providers/:id/budget/sync', async (req, res) => {
+  const { openLogin } = z
+    .object({ openLogin: z.boolean().optional() })
+    .strict()
+    .parse(req.body ?? {});
+  res.json(await controller.syncApiBudget(String(req.params.id), { ...(openLogin ? { openLogin } : {}) }));
 });
 app.post('/api/api-providers/:id/web-search', async (req, res) => {
   res.json(await controller.useApiKeyForWebSearch(String(req.params.id)));

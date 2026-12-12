@@ -1,9 +1,10 @@
 import { z } from 'zod';
 import { apiCreditPace, type ApiBudgetPolicy, type ApiBudgetView } from '../shared/api-providers.ts';
 
-export const apiBudgetInput = z
+const apiBudgetFields = z
   .object({
-    limitUsd: z.number().finite().positive().max(1_000_000).optional(),
+    // Zero only arrives from a platform balance reconcile (see api-budget-sync.ts); the reservation check refuses it.
+    limitUsd: z.number().finite().min(0).max(1_000_000).optional(),
     expiresAt: z.string().datetime({ offset: true }).optional(),
     perRunUsd: z.number().finite().positive().max(10_000).default(1),
     maxConcurrentRuns: z.number().int().min(1).max(16).default(1),
@@ -11,21 +12,30 @@ export const apiBudgetInput = z
     preferExpiring: z.boolean().default(true),
     monthlyUsd: z.number().finite().positive().max(1_000_000).optional(),
     linkedAccountId: z.string().min(1).max(200).optional(),
+    autoSync: z.boolean().optional(),
+    autoSyncIntervalMinutes: z.number().int().min(15).max(1440).optional(),
     reset: z.boolean().optional(),
   })
-  .strict()
-  .refine((value) => value.burstConcurrentRuns >= value.maxConcurrentRuns, {
-    message: '冲刺并发不能低于常态并发。',
-  })
-  .refine((value) => value.limitUsd === undefined || value.perRunUsd <= value.limitUsd, {
-    message: '单次预留不能大于整个预算。',
-  })
-  .refine((value) => value.monthlyUsd === undefined || (value.expiresAt && value.perRunUsd <= value.monthlyUsd), {
-    message: '每月续期赠金需要填下次续期日，且不能小于单次预留。',
-  })
-  .refine((value) => value.linkedAccountId === undefined || value.monthlyUsd !== undefined, {
-    message: '只有每月续期赠金可以关联账号。',
-  });
+  .strict();
+type Fields = z.infer<typeof apiBudgetFields>;
+const concurrencyOrdered = (value: Fields) => value.burstConcurrentRuns >= value.maxConcurrentRuns;
+const reservationFits = (value: Fields) => value.limitUsd === undefined || value.perRunUsd <= value.limitUsd;
+const monthlyComplete = (value: Fields) =>
+  value.monthlyUsd === undefined || (!!value.expiresAt && value.perRunUsd <= value.monthlyUsd);
+const linkMonthly = (value: Fields) => value.linkedAccountId === undefined || value.monthlyUsd !== undefined;
+
+/** A saved policy: a reconciled platform balance may be below one run's reservation (the card is then used up). */
+export const apiBudgetStored = apiBudgetFields
+  .refine(concurrencyOrdered, { message: '冲刺并发不能低于常态并发。' })
+  .refine(monthlyComplete, { message: '每月续期赠金需要填下次续期日，且不能小于单次预留。' })
+  .refine(linkMonthly, { message: '只有每月续期赠金可以关联账号。' });
+
+/** What a person enters: the whole budget must cover at least one run's reservation. */
+export const apiBudgetInput = apiBudgetFields
+  .refine(concurrencyOrdered, { message: '冲刺并发不能低于常态并发。' })
+  .refine(reservationFits, { message: '单次预留不能大于整个预算。' })
+  .refine(monthlyComplete, { message: '每月续期赠金需要填下次续期日，且不能小于单次预留。' })
+  .refine(linkMonthly, { message: '只有每月续期赠金可以关联账号。' });
 
 /** The plan a subscription account currently reports, e.g. 'Pro'; undefined when unknown. */
 type PlanOf = (accountId: string) => string | undefined;
@@ -41,7 +51,10 @@ export function apiBudgetPolicy(
   at = new Date().toISOString(),
   planOf: PlanOf = () => undefined,
 ): ApiBudgetPolicy {
-  const { reset, ...policy } = apiBudgetInput.parse(value);
+  const { reset, ...policy } = apiBudgetStored.parse(value);
+  // A balance reconciled below one reservation stays as it is while other fields are edited; a new amount must fit.
+  const carried = !!previous && !reset && policy.limitUsd !== undefined && policy.limitUsd === previous.limitUsd;
+  if (!carried && !reservationFits(policy)) throw new Error('单次预留不能大于整个预算。');
   const linked = policy.linkedAccountId;
   // Re-saving keeps an existing link even while the account is briefly unreadable.
   if (linked && linked !== previous?.linkedAccountId && !paid(planOf(linked)))

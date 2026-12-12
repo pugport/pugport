@@ -103,6 +103,10 @@ test('pugport budget arguments: list, a card name with spaces, both flag spellin
     [['budget', 'x', '--expires'], /--expires 的格式/],
     [['budget', 'x', '--reset=1'], /不认识：--reset=1/],
     [['budget', 'x', '--limt', '5'], /不认识：--limt/],
+    [['budget', '--sync'], /请写要同步的 API 卡/],
+    [['budget', 'x', '--sync', '--limit', '5'], /--sync 直接读取平台余额/],
+    [['budget', 'x', '--sync', '--reset'], /--sync 直接读取平台余额/],
+    [['budget', 'x', '--sync=1'], /不认识：--sync=1/],
   ] as const) {
     const parsed = parseArgs(argv);
     assert.equal(parsed.kind, 'error', argv.join(' '));
@@ -327,4 +331,142 @@ test('the owner terminal may set an API budget with its session token; PugPort e
   assert.ok(refusal > source.indexOf('app.use(ownerApiGuard('));
   assert.ok(refusal > source.indexOf('app.use(localApiGuard('));
   assert.ok(refusal < source.indexOf("app.put('/api/api-providers/:id/budget', (req, res) => {"));
+});
+
+const synced: ApiProviderView = {
+  ...openai,
+  budget: {
+    ...openai.budget!,
+    policy: { ...openai.budget!.policy, limitUsd: 192.11, expiresAt: '2027-01-12T21:24:52.000Z' },
+    spentUsd: 0,
+    remainingUsd: 192.11,
+  },
+  budgetSync: {
+    status: 'synced',
+    source: 'openai-web',
+    connected: true,
+    lastCheckedAt: '2026-12-11T12:00:00.000Z',
+    lastSyncedAt: '2026-12-11T12:00:00.000Z',
+    observedRemainingUsd: 192.11,
+    observedMonthlyUsd: 200,
+    observedExpiresAt: '2027-01-12T21:24:52.000Z',
+    driftUsd: 108.11,
+  },
+};
+
+test('pugport budget <card> --sync posts to the sync route and prints the balance and exact renewal time', async () => {
+  assert.deepEqual(parseArgs(['budget', 'OpenAI', 'Pro', '--sync', '--json']), {
+    kind: 'budget',
+    card: 'OpenAI Pro',
+    sync: true,
+    json: true,
+  });
+  const calls: { method: string; path: string; body?: unknown }[] = [];
+  let reply: ApiProviderView = synced;
+  const client = {
+    get: async <T>(path: string) => (calls.push({ method: 'GET', path }), { apiProviders: cards } as T),
+    put: async <T>() => assert.fail('a sync never PUTs the budget') as T,
+    post: async <T>(path: string, body?: unknown) => (calls.push({ method: 'POST', path, body }), [reply] as T),
+  };
+  let printed = '';
+  const out = (text: string) => void (printed += text);
+  assert.equal(await runBudget(client, { kind: 'budget', card: 'openai pro', sync: true }, out), 0);
+  assert.deepEqual(calls.at(-1), { method: 'POST', path: '/api/api-providers/api-openai/budget/sync', body: {} });
+  assert.match(printed, /剩余 \$192\.11 \/ \$192\.11/);
+  assert.match(printed, /下次续期 .* · 2027-01-12T21:24:52\.000Z/);
+  assert.match(printed, /已同步 .* · 平台余额 \$192\.11 · 每月 \$200\.00 · 续期 /);
+
+  printed = '';
+  assert.equal(await runBudget(client, { kind: 'budget', card: 'api-openai', sync: true, json: true }, out), 0);
+  const json = JSON.parse(printed);
+  assert.equal(json.remainingUsd, 192.11);
+  assert.equal(json.expiresAt, '2027-01-12T21:24:52.000Z');
+  assert.equal(json.sync.status, 'synced');
+  assert.equal(json.sync.observedExpiresAt, '2027-01-12T21:24:52.000Z');
+
+  // A sign-in that has expired is reported and fails the command.
+  reply = {
+    ...openai,
+    budgetSync: { status: 'login-required', source: 'openai-web', error: '网页登录已过期，请重新登录同步。' },
+  };
+  printed = '';
+  assert.equal(await runBudget(client, { kind: 'budget', card: 'api-openai', sync: true }, out), 1);
+  assert.match(printed, /网页登录已过期.*连接并同步 OpenAI 余额/);
+});
+
+test('inside an executor, pugport budget --sync is refused before asking PugPort', async (t) => {
+  const previous = process.env.PUGPORT_EXECUTOR;
+  process.env.PUGPORT_EXECUTOR = '1';
+  t.after(() => {
+    if (previous === undefined) delete process.env.PUGPORT_EXECUTOR;
+    else process.env.PUGPORT_EXECUTOR = previous;
+  });
+  let stderr = '';
+  let requests = 0;
+  const client = { health: async () => (requests++, true) } as unknown as PugPortClient;
+  const code = await run(
+    { kind: 'budget', card: 'OpenAI Pro', sync: true },
+    { client, stderr: { write: (text: string) => ((stderr += text), true) } as never, ensure: async () => {} },
+  );
+  assert.equal(code, 1);
+  assert.match(stderr, /only the owner can change an API budget/);
+  assert.equal(requests, 0);
+});
+
+test('the sync route takes the owner terminal and desktop window but refuses PugPort executors', async (t) => {
+  async function syncServer(executor: boolean | undefined) {
+    const synced: unknown[] = [];
+    const app = express();
+    const hosts = new Set<string>();
+    app.use(localApiGuard('synthetic-session', hosts, new Set()));
+    app.use(ownerApiGuard('owner'));
+    const { refuseExecutors } = callerGuards(async () => executor);
+    app.use('/api/api-providers/:id/budget', express.json({ limit: '16kb', strict: false }));
+    app.post('/api/api-providers/:id/budget/sync', refuseExecutors);
+    app.get('/api/state', (_req, res) => res.json({ apiProviders: cards }));
+    app.post('/api/api-providers/:id/budget/sync', (req, res) => {
+      synced.push({ id: req.params.id, body: req.body });
+      res.json([synced.length ? { ...openai, budgetSync: { status: 'synced' } } : openai]);
+    });
+    const server = await listenForFetch(app);
+    t.after(() => new Promise<void>((done) => server.close(() => done())));
+    const port = (server.address() as { port: number }).port;
+    hosts.add(`127.0.0.1:${port}`);
+    t.after(publishSessionToken('synthetic-session', port));
+    const post = (headers: Record<string, string> = {}) =>
+      fetch(`http://127.0.0.1:${port}/api/api-providers/api-openai/budget/sync`, {
+        method: 'POST',
+        headers: { 'x-agent-token': 'synthetic-session', 'content-type': 'application/json', ...headers },
+        body: '{}',
+      });
+    return { port, synced, post };
+  }
+  const terminal = await syncServer(false);
+  assert.equal(
+    await runBudget(new PugPortClient(terminal.port), { kind: 'budget', card: 'api-openai', sync: true }, () => {}),
+    0,
+  );
+  assert.deepEqual(terminal.synced, [{ id: 'api-openai', body: {} }]);
+  assert.equal((await terminal.post({ 'x-pugport-executor': '1' })).status, 403, 'an executor saying so is refused');
+
+  const executor = await syncServer(true);
+  const refused = await executor.post();
+  assert.equal(refused.status, 403, 'a process PugPort started is refused even without the header');
+  await assert.rejects(
+    runBudget(new PugPortClient(executor.port), { kind: 'budget', card: 'api-openai', sync: true }, () => {}),
+    (error: unknown) => error instanceof BackendError && error.status === 403,
+  );
+  assert.equal((await executor.post({ 'x-pugport-owner': 'owner' })).status, 200, 'the desktop window still syncs');
+  assert.equal(executor.synced.length, 1);
+
+  const unknown = await syncServer(undefined);
+  assert.equal((await unknown.post()).status, 503, 'a caller that cannot be identified is refused');
+  assert.deepEqual(unknown.synced, []);
+
+  // main.ts: the executor check runs before the sync handler, behind both guards.
+  const source = readFileSync(new URL('../src/server/main.ts', import.meta.url), 'utf8');
+  const refusal = source.indexOf("app.post('/api/api-providers/:id/budget/sync', refuseExecutors);");
+  assert.ok(refusal > source.indexOf('app.use(ownerApiGuard('));
+  assert.ok(refusal > source.indexOf('app.use(localApiGuard('));
+  assert.ok(refusal < source.indexOf("app.post('/api/api-providers/:id/budget/sync', async (req, res) => {"));
 });

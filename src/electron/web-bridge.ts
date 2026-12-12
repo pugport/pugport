@@ -7,7 +7,9 @@ import {
   type WebContents,
 } from 'electron';
 import { isAppPageRequest } from '../shared/local-page.ts';
+import { ApiBillingBridge } from './api-billing.ts';
 import {
+  apiBillingActions,
   webAgentIdPattern,
   webAgentPartition,
   webAgentUrl,
@@ -177,6 +179,7 @@ export class WebBridge {
   private readonly monitors = new Map<string, WebUsageMonitor>();
   private readonly pageSelectors = new Map<string, WebSelectors>();
   private disposed = false;
+  private billing?: ApiBillingBridge;
   private grokLast?: WebAgentResult;
   private grokLoginPending = false;
   private grokBusy = false;
@@ -204,6 +207,14 @@ export class WebBridge {
 
   handle(raw: unknown): Promise<WebAgentResult> {
     const candidate = raw as { agentId?: unknown; action?: unknown } | null;
+    // An API card's billing page has its own isolated profile and windows, apart from every web agent.
+    if ((apiBillingActions as readonly unknown[]).includes(candidate?.action))
+      return this.disposed
+        ? Promise.resolve({ ok: false, code: 'closed' })
+        : (this.billing ??= new ApiBillingBridge({
+            port: this.options.port,
+            ...(this.options.present ? { present: this.options.present } : {}),
+          })).handle(raw);
     if (candidate?.action === 'desktop-start-minimized') {
       if (candidate.agentId !== 'grok-bot') return Promise.resolve({ ok: false, code: 'error' });
       if (this.disposed) return Promise.resolve({ ok: false, code: 'closed' });
@@ -287,10 +298,11 @@ export class WebBridge {
 
   /** Session partitions this run has used, so their stored data can be written out before an early exit. */
   get partitions(): string[] {
-    return [...this.hardened];
+    return [...this.hardened, ...(this.billing?.partitions ?? [])];
   }
   dispose() {
     this.disposed = true;
+    this.billing?.dispose();
     for (const tracker of this.trackers.values()) clearTimeout(tracker.timer);
     this.trackers.clear();
     for (const monitor of this.monitors.values()) monitor.close();

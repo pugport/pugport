@@ -112,6 +112,9 @@ test('file token writes are restricted to the exact allowlist', async (t) => {
     ['DELETE', '/api/api-providers/a'],
     ['PUT', '/api/api-providers/a/budget/b'],
     ['POST', '/api/api-providers/a/budget'],
+    ['PUT', '/api/api-providers/a/budget/sync'],
+    ['POST', '/api/api-providers/a/budget/sync/b'],
+    ['POST', '/api/api-providers/a/balance'],
   ]) {
     assert.equal((await request(path!, method)).status, 403, `${method} ${path}`);
     assert.equal((await request(path!, method, 'owner')).status, 200, `${method} ${path}`);
@@ -139,6 +142,7 @@ test('file token writes are restricted to the exact allowlist', async (t) => {
     ['DELETE', '/api/conversations/a'],
     ['DELETE', '/api/projects/a'],
     ['PUT', '/api/api-providers/a/budget'],
+    ['POST', '/api/api-providers/a/budget/sync'],
   ])
     assert.equal((await request(path!, method)).status, 200, path);
 });

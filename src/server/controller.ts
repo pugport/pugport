@@ -215,6 +215,9 @@ import {
   type ApiProviderView,
   type ApiBudgetView,
   type ApiBudgetInput,
+  type ApiBudgetSyncState,
+  apiBudgetSyncIntervalDefault,
+  apiBudgetSyncSource,
   type WorkspaceLookupFailure,
   apiCreditGone,
   isLoopbackUrl,
@@ -228,6 +231,14 @@ import {
   linkedCreditLapsed,
   renewedApiBudget,
 } from './api-budget.ts';
+import {
+  reconcileBudgetReading,
+  usdBalanceReading,
+  validBillingReading,
+  type BillingReading,
+} from './api-budget-sync.ts';
+import { desktopWebBridge, type DesktopBridge } from './external-agents/web-bridge-client.ts';
+import { underTest } from './platform/under-test.ts';
 import {
   apiTarget,
   detectAnthropicWorkspace,
@@ -1180,6 +1191,12 @@ export class Controller extends EventEmitter {
       }
     }
     this.apiBalances = this.store.config<Record<string, ApiBalance>>('apiBalances', {});
+    // A sync cut short by a restart is no longer running.
+    this.apiBudgetSyncStates = Object.fromEntries(
+      Object.entries(this.store.config<Record<string, ApiBudgetSyncState>>('apiBudgetSyncStates', {})).map(
+        ([id, state]) => [id, state.status === 'syncing' ? { ...state, status: 'idle' as const } : state],
+      ),
+    );
     this.apiExtraUsage = this.store.config('apiExtraUsage', {});
     this.store.setConfig('targets', this.targets);
     this.inbox.reconcile([], this.targets);
@@ -1196,6 +1213,7 @@ export class Controller extends EventEmitter {
       if (target.accountId && this.nativeAccountTarget(target) && this.nativeLoginPending(target))
         this.watchNativeLogin(target.id);
     this.resetTimer();
+    this.startApiBudgetSync();
   }
   private usageHistoryMaintenance?: StartupMaintenance;
   private usageHistoryComplete = false;
@@ -1373,6 +1391,15 @@ export class Controller extends EventEmitter {
     return false;
   }
   private apiBalances: Record<string, ApiBalance> = {};
+  private apiBudgetSyncStates: Record<string, ApiBudgetSyncState> = {};
+  private apiBudgetSyncing?: Set<string>;
+  private apiBudgetSyncTimer?: NodeJS.Timeout;
+  /** Where a budget sync reads the platform; tests replace it. */
+  apiBudgetSyncIo?: {
+    bridge?: DesktopBridge;
+    readKey?: (id: string) => string | undefined;
+    fetchBalance?: typeof fetchBalance;
+  };
   private localApiStatus = new Map<string, boolean>();
   private apiSyncSnapshot(keys: ApiSyncKeys): ApiSyncRecord[] {
     const ids = this.store.config<Record<string, string>>('apiSyncIds', {});
@@ -1524,6 +1551,7 @@ export class Controller extends EventEmitter {
           this.snapshots = this.snapshots.filter((snapshot) => snapshot.id !== id);
           delete ids[id];
           delete this.apiBalances[id];
+          this.forgetApiBudgetSync(id);
           delete this.apiWorkspaceLookups[id];
           this.localApiStatus.delete(id);
           this.inbox.resolveRuntime(id);
@@ -1587,6 +1615,7 @@ export class Controller extends EventEmitter {
           balance: this.apiBalances[target.id],
           currency: preset.currency ?? 'USD',
           ...(target.apiBudget ? { budget: this.apiBudgetFor(target) } : {}),
+          ...(this.apiBudgetSyncStates?.[target.id] ? { budgetSync: this.apiBudgetSyncStates[target.id] } : {}),
           ...(this.apiExtraUsage[target.id] ? { extra: this.apiExtraUsage[target.id] } : {}),
           ...(target.apiWorkspaceId
             ? { workspaceId: target.apiWorkspaceId }
@@ -2209,6 +2238,7 @@ export class Controller extends EventEmitter {
       this.snapshots = this.snapshots.filter((snapshot) => snapshot.id !== id);
       this.clearCursorReference(id);
       delete this.apiBalances[id];
+      this.forgetApiBudgetSync(id);
       delete this.apiWorkspaceLookups[id];
       this.store.setConfig('apiBalances', this.apiBalances);
       this.targetGeneration++;
@@ -2229,6 +2259,150 @@ export class Controller extends EventEmitter {
     this.store.setConfig('apiBalances', this.apiBalances);
     this.broadcast();
     return this.apiBalances[id];
+  }
+  private setApiBudgetSync(id: string, state: ApiBudgetSyncState) {
+    this.apiBudgetSyncStates[id] = state;
+    this.store.setConfig('apiBudgetSyncStates', this.apiBudgetSyncStates);
+    this.broadcast();
+  }
+  private forgetApiBudgetSync(id: string) {
+    if (!this.apiBudgetSyncStates?.[id]) return;
+    delete this.apiBudgetSyncStates[id];
+    this.store.setConfig('apiBudgetSyncStates', this.apiBudgetSyncStates);
+  }
+  /**
+   * Reconciles a card's budget with the platform's real balance and renewal time: OpenAI through its billing page in
+   * the card's own desktop sign-in (`openLogin` shows the sign-in window), OpenRouter / Moonshot through their
+   * balance endpoints. A requested sync always applies the platform's balance; an automatic one only past $0.50 of
+   * drift or a moved renewal. A card with a run in progress is left alone until the run ends.
+   */
+  async syncApiBudget(id: string, options: { openLogin?: boolean; automatic?: boolean } = {}) {
+    const { target, preset } = this.apiTargetFor(id);
+    if (isFreePreset(target.apiProvider)) throw new Error('免费来源不支持预算。');
+    const source = apiBudgetSyncSource(preset.id, preset.currency ?? 'USD');
+    if (!source) throw new Error('这个平台不提供可读的美元余额，请手动填写额度。');
+    const syncing = (this.apiBudgetSyncing ??= new Set());
+    if (syncing.has(id)) return this.apiProviders();
+    syncing.add(id);
+    const previous = this.apiBudgetSyncStates[id];
+    const io = this.apiBudgetSyncIo ?? {};
+    const checkedAt = () => new Date(this.clock()).toISOString();
+    const keep = { source, ...(previous?.connected ? { connected: true } : {}) };
+    this.setApiBudgetSync(id, { ...previous, ...keep, status: 'syncing' });
+    try {
+      let reading: BillingReading | undefined;
+      if (source === 'openai-web') {
+        const bridge = io.bridge ?? desktopWebBridge;
+        if (!bridge.available()) {
+          this.setApiBudgetSync(id, {
+            ...previous,
+            ...keep,
+            status: 'error',
+            lastCheckedAt: checkedAt(),
+            error: '同步 OpenAI 余额需要 PugPort 桌面版。',
+          });
+          return this.apiProviders();
+        }
+        const result = await bridge.request(
+          { action: options.openLogin ? 'openai-billing-login' : 'openai-billing-read', targetId: id },
+          options.openLogin ? 11 * 60_000 : 90_000,
+        );
+        if (result.code === 'login-required' || (!result.ok && result.code === 'closed' && options.openLogin)) {
+          const { connected: _connected, ...rest } = { ...previous, ...keep };
+          this.setApiBudgetSync(id, {
+            ...rest,
+            status: 'login-required',
+            lastCheckedAt: checkedAt(),
+            error: '网页登录已过期，请重新登录同步。',
+          });
+          return this.apiProviders();
+        }
+        reading = result.ok ? validBillingReading(result.billing) : undefined;
+        if (!reading) throw new Error(result.message || '没有在 OpenAI 账单页读到余额。');
+      } else {
+        const key = (io.readKey ?? readApiKey)(id);
+        if (!key) throw new Error('还没有填写 Key。');
+        const balance = await (io.fetchBalance ?? fetchBalance)(preset, key);
+        this.apiBalances[id] = balance;
+        this.store.setConfig('apiBalances', this.apiBalances);
+        reading = usdBalanceReading(balance);
+        if (!reading) throw new Error(balance.error ?? '平台没有返回美元余额。');
+      }
+      // The card may have been removed or edited while the platform was read.
+      const current = this.targets.find((item) => item.id === id && item.gateway === 'api');
+      if (!current) return this.apiProviders();
+      const busy = [...this.active.values()].some(
+        (entry) => entry.run.route.runtimeId === id && this.executing(entry.run),
+      );
+      const at = checkedAt();
+      const view = this.apiBudgetFor(current);
+      const outcome = busy
+        ? ({ action: 'deferred', reason: 'in-flight' } as const)
+        : reconcileBudgetReading({ policy: current.apiBudget, view, reading, force: !options.automatic, at });
+      if (outcome.action === 'updated') {
+        const before = current.apiBudget;
+        current.apiBudget = outcome.policy;
+        this.captureApiExtraBaseline(id);
+        this.spendLedger?.recordBudget(id, before, current.apiBudget, 'sync');
+        this.targetGeneration++;
+        this.store.setConfig('targets', this.targets);
+        this.emit('resources-refreshed');
+      }
+      const local = view?.remainingUsd ?? current.apiBudget?.limitUsd;
+      this.setApiBudgetSync(id, {
+        ...keep,
+        ...(source === 'openai-web' ? { connected: true } : {}),
+        status: outcome.action === 'deferred' ? 'idle' : 'synced',
+        lastCheckedAt: at,
+        lastSyncedAt: outcome.action === 'deferred' ? previous?.lastSyncedAt : at,
+        observedRemainingUsd: reading.remainingUsd,
+        ...(reading.monthlyUsd !== undefined ? { observedMonthlyUsd: reading.monthlyUsd } : {}),
+        ...(reading.expiresAt ? { observedExpiresAt: reading.expiresAt } : {}),
+        ...(outcome.action !== 'deferred'
+          ? { driftUsd: outcome.driftUsd }
+          : local !== undefined
+            ? { driftUsd: Math.round((reading.remainingUsd - local) * 1e6) / 1e6 }
+            : {}),
+        ...(outcome.action === 'deferred' ? { error: '这张卡有任务在运行，结束后再校准余额。' } : {}),
+      });
+      return this.apiProviders();
+    } catch (error) {
+      this.setApiBudgetSync(id, {
+        ...previous,
+        ...keep,
+        status: 'error',
+        lastCheckedAt: checkedAt(),
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return this.apiProviders();
+    } finally {
+      syncing.delete(id);
+    }
+  }
+  /** Cards whose scheduled reconcile is due: enabled, opted in, not waiting for a sign-in and not running a task. */
+  apiBudgetSyncDue(now = this.clock()): string[] {
+    return this.targets.flatMap((target) => {
+      const policy = target.apiBudget;
+      if (target.gateway !== 'api' || !target.enabled || policy?.autoSync !== true) return [];
+      const preset = apiPreset(target.apiProvider);
+      if (!preset || !apiBudgetSyncSource(preset.id, preset.currency ?? 'USD')) return [];
+      const state = this.apiBudgetSyncStates?.[target.id];
+      if (state?.status === 'login-required' || state?.status === 'syncing') return [];
+      const every = (policy.autoSyncIntervalMinutes ?? apiBudgetSyncIntervalDefault) * 60_000;
+      const last = Date.parse(state?.lastCheckedAt ?? '');
+      if (Number.isFinite(last) && now - last < every) return [];
+      if ([...this.active.values()].some((entry) => entry.run.route.runtimeId === target.id)) return [];
+      return [target.id];
+    });
+  }
+  /** Checks every 15 minutes for scheduled budget reconciles; never runs under tests. */
+  private startApiBudgetSync() {
+    if (underTest() || this.apiBudgetSyncTimer) return;
+    this.apiBudgetSyncTimer = setInterval(() => {
+      if (this.closing) return;
+      for (const id of this.apiBudgetSyncDue()) void this.syncApiBudget(id, { automatic: true }).catch(() => undefined);
+    }, 15 * 60_000);
+    this.apiBudgetSyncTimer.unref();
   }
   async addNativeAccount(provider: string, label: string) {
     if (this.closing) throw new Error('应用正在关闭。');
@@ -8073,6 +8247,7 @@ export class Controller extends EventEmitter {
     clearInterval(this.timer);
     clearInterval(this.loginMonitorTimer);
     clearInterval(this.machineTimer);
+    clearInterval(this.apiBudgetSyncTimer);
     this.loginMonitorTimer = undefined;
     this.watchedLogins.clear();
     // Tests build a bare controller from the prototype, without this field.
