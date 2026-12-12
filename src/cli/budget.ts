@@ -12,6 +12,8 @@ export type BudgetCommand = {
   expiresAt?: string;
   perRunUsd?: number;
   reset?: true;
+  /** `--sync`: read the platform's real balance and renewal time instead of typing them in. */
+  sync?: true;
   json?: boolean;
 };
 
@@ -93,6 +95,7 @@ export function parseBudgetArgs(
     if (flag === '-h' || flag === '--help') return { kind: 'help' };
     if (flag === '--json' && inline === undefined) command.json = true;
     else if (flag === '--reset' && inline === undefined) command.reset = true;
+    else if (flag === '--sync' && inline === undefined) command.sync = true;
     else if (Object.hasOwn(money, flag)) {
       const raw = value();
       const amount = Number(raw);
@@ -115,12 +118,22 @@ export function parseBudgetArgs(
   const card = words.join(' ').trim();
   if (card) command.card = card;
   if (!card && budgetChanges(command))
-    return { kind: 'error', message: '请写要修改的 API 卡的名字或 ID，例如 pugport budget OpenAI --limit 84.5。' };
+    return {
+      kind: 'error',
+      message: command.sync
+        ? '请写要同步的 API 卡的名字或 ID，例如 pugport budget OpenAI --sync。'
+        : '请写要修改的 API 卡的名字或 ID，例如 pugport budget OpenAI --limit 84.5。',
+    };
+  if (command.sync && (changes(command) || command.reset))
+    return {
+      kind: 'error',
+      message: '--sync 直接读取平台余额，不能和 --limit、--monthly、--expires、--per-run、--reset 一起用。',
+    };
   return command;
 }
 
 /** Whether the command saves anything, rather than only showing budgets. */
-export const budgetChanges = (command: BudgetCommand) => !!(changes(command) || command.reset);
+export const budgetChanges = (command: BudgetCommand) => !!(changes(command) || command.reset || command.sync);
 
 /** The fields the command changes, as the budget route takes them. */
 function changes(command: BudgetCommand): ApiBudgetInput | undefined {
@@ -219,10 +232,31 @@ export function budgetText(card: ApiProviderView) {
   return [head, ...lines.map((line) => `  ${line}`)].join('\n');
 }
 
+/** The last platform sync of a card, for the terminal; empty when it has never been synced. */
+export function budgetSyncText(card: ApiProviderView) {
+  const sync = card.budgetSync;
+  if (!sync) return '';
+  if (sync.status === 'login-required')
+    return `  ${sync.error ?? '网页登录已过期，请重新登录同步。'}在 PugPort 的「执行器」页面点「连接并同步 OpenAI 余额」。`;
+  if (sync.status === 'error' || (sync.status === 'idle' && sync.error))
+    return `  同步失败：${sync.error ?? '未知原因'}`;
+  if (sync.status !== 'synced') return '';
+  const observed = [
+    `平台余额 ${usd(sync.observedRemainingUsd)}`,
+    ...(sync.observedMonthlyUsd !== undefined ? [`每月 ${usd(sync.observedMonthlyUsd)}`] : []),
+    ...(sync.observedExpiresAt ? [`续期 ${localTime(sync.observedExpiresAt)}`] : []),
+  ];
+  return `  已同步 ${sync.lastCheckedAt ? localTime(sync.lastCheckedAt) : ''} · ${observed.join(' · ')}`;
+}
+
 type Out = (text: string) => void;
 
 /** Lists the API cards' budgets, shows one, or saves one card's changes and shows the result. */
-export async function runBudget(client: Pick<PugPortClient, 'get' | 'put'>, command: BudgetCommand, out: Out) {
+export async function runBudget(
+  client: Pick<PugPortClient, 'get' | 'put'> & Partial<Pick<PugPortClient, 'post'>>,
+  command: BudgetCommand,
+  out: Out,
+) {
   const state = await client.get<{ apiProviders?: ApiProviderView[] }>('/api/state');
   const cards = budgetCards(state.apiProviders);
   if (!command.card) {
@@ -234,6 +268,18 @@ export async function runBudget(client: Pick<PugPortClient, 'get' | 'put'>, comm
     return 0;
   }
   let card = findBudgetCard(cards, command.card);
+  if (command.sync) {
+    if (!client.post) throw new Error('这个客户端不能发起同步。');
+    const updated = await client.post<ApiProviderView[]>(
+      `/api/api-providers/${encodeURIComponent(card.targetId)}/budget/sync`,
+      {},
+    );
+    card = (Array.isArray(updated) ? updated : []).find((item) => item.targetId === card.targetId) ?? card;
+    const failed = card.budgetSync?.status === 'error' || card.budgetSync?.status === 'login-required';
+    if (command.json) out(`${JSON.stringify({ ...budgetJson(card), sync: card.budgetSync ?? null })}\n`);
+    else out(`${[budgetText(card), budgetSyncText(card)].filter(Boolean).join('\n')}\n`);
+    return failed ? 1 : 0;
+  }
   if (budgetChanges(command)) {
     const updated = await client.put<ApiProviderView[]>(
       `/api/api-providers/${encodeURIComponent(card.targetId)}/budget`,

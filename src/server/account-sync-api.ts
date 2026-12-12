@@ -7,7 +7,7 @@ import { stableJson, type SyncValue } from '../shared/account-sync.ts';
 import type { RuntimeTarget } from '../shared/types.ts';
 import { readApiKey, saveApiKey, removeApiKey, validApiKey } from './api-providers.ts';
 import { readApiModelList } from './api-model-discovery.ts';
-import { apiBudgetInput } from './api-budget.ts';
+import { apiBudgetStored } from './api-budget.ts';
 
 const date = z
   .string()
@@ -95,7 +95,7 @@ export function validateApiProviderValue(value: unknown): SyncedApiProvider {
     else if (parsed.card.apiConnection) throw Error('INVALID_API_PROVIDER');
     if (parsed.card.apiBudget) {
       const { startedAt, ...budget } = parsed.card.apiBudget;
-      parsed.card.apiBudget = { ...apiBudgetInput.parse(budget), startedAt };
+      parsed.card.apiBudget = { ...apiBudgetStored.parse(budget), startedAt };
     }
     return parsed;
   } catch {

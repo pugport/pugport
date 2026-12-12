@@ -453,6 +453,8 @@ export type ApiProviderView = {
   /** Calls made outside tasks, such as tidying voice input. */
   extra?: { calls: number; tokens: number; costUsd: number };
   budget?: ApiBudgetView;
+  /** Reconciling the local budget with the platform's real balance and renewal time; absent until first synced. */
+  budgetSync?: ApiBudgetSyncState;
   /** Anthropic: the workspace sent with each request, when the key is not scoped to one. */
   workspaceId?: string;
   /** Anthropic: why the workspace could not be filled in automatically. */
@@ -483,8 +485,39 @@ export type ApiBudgetPolicy = {
   monthlyUsd?: number;
   /** The subscription account that earns the monthly credit; the credit lasts only while it reports a paid plan. */
   linkedAccountId?: string;
+  /** Reconcile the balance and renewal time with the platform on a schedule (off when absent). */
+  autoSync?: boolean;
+  /** How often the scheduled reconcile runs, in minutes (15–1440); 60 when absent. */
+  autoSyncIntervalMinutes?: number;
   startedAt: string;
 };
+export const apiBudgetSyncIntervalDefault = 60;
+
+/**
+ * The last reconcile of a card's budget with the platform: `api` reads a documented balance endpoint with the key,
+ * `openai-web` reads the OpenAI billing page in the card's own isolated desktop sign-in. Observed values are what
+ * the platform reported then; they never carry credentials.
+ */
+export type ApiBudgetSyncState = {
+  status: 'idle' | 'syncing' | 'synced' | 'login-required' | 'error';
+  source?: 'api' | 'openai-web';
+  /** The OpenAI billing sign-in has worked at least once; cleared when it asks to sign in again. */
+  connected?: boolean;
+  lastCheckedAt?: string;
+  lastSyncedAt?: string;
+  observedRemainingUsd?: number;
+  observedMonthlyUsd?: number;
+  observedExpiresAt?: string;
+  /** Platform balance minus the local remaining balance at the last check. */
+  driftUsd?: number;
+  error?: string;
+};
+
+/** How a card's budget can be reconciled with the platform, or undefined when it cannot. */
+export function apiBudgetSyncSource(preset: string, currency: 'CNY' | 'USD'): ApiBudgetSyncState['source'] {
+  if (preset === 'openai') return 'openai-web';
+  return currency === 'USD' && ['openrouter', 'moonshot'].includes(preset) ? 'api' : undefined;
+}
 export type ApiBudgetInput = Partial<Omit<ApiBudgetPolicy, 'startedAt'>> & { reset?: boolean };
 export type ApiBudgetView = {
   policy: ApiBudgetPolicy;

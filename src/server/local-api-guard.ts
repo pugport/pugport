@@ -94,6 +94,8 @@ const fileTokenWrites: [string, RegExp][] = [
   ['DELETE', /^\/api\/projects\/[^/]+$/],
   // `pugport budget` syncs an API card's balance and renewal time; executors are refused (main.ts).
   ['PUT', /^\/api\/api-providers\/[^/]+\/budget$/],
+  // `pugport budget <card> --sync` reads the platform's balance; executors are refused (main.ts).
+  ['POST', /^\/api\/api-providers\/[^/]+\/budget\/sync$/],
 ];
 export function ownerApiGuard(owner: string | undefined): RequestHandler {
   return (req, res, next) => {

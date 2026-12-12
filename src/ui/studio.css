@@ -9916,6 +9916,24 @@ label.exec-option,
   font-size: 11px;
   font-weight: 400;
 }
+/* One-click platform balance sync above the budget fields. */
+.api-budget-sync {
+  display: grid;
+  justify-items: start;
+  gap: 4px;
+  margin: 10px 0 4px;
+}
+.api-budget-sync-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.api-budget-sync > small {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.6;
+}
 
 .image-viewer-caption {
   padding: 0 18px 18px;

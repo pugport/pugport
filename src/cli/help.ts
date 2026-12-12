@@ -75,6 +75,7 @@ const options: Row[] = [
   ],
   ['    --per-run <美元>', '只用于 budget：每次任务预留'],
   ['    --reset', '只用于 budget：已用清零，从现在重新倒数'],
+  ['    --sync', '只用于 budget：从平台读取真实余额和续期时间；OpenAI 先在桌面版连接一次'],
   ['    --json', 'ask、wait、status、budget、agents、tasks、cancel 输出 JSON'],
   ['    --timeout <时长>', '只用于 wait：最长等多久，例如 90s、25m，默认 9m'],
   ['    --port <端口>', '只用于 wait：指定 PugPort 端口'],

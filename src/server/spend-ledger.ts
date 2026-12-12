@@ -179,7 +179,7 @@ export class SpendLedger {
     targetId: string,
     previous: ApiBudgetPolicy | undefined,
     next: ApiBudgetPolicy | undefined,
-    reason: 'edit' | 'renewal' | 'created' = 'edit',
+    reason: 'edit' | 'renewal' | 'created' | 'sync' = 'edit',
     at = this.now(),
   ) {
     if (!previous && !next) return;

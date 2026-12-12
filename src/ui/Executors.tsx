@@ -35,6 +35,7 @@ import {
 import {
   apiLimitDefaults,
   apiLimitRange,
+  apiBudgetSyncSource,
   apiPreset,
   apiPresets,
   apiCreditGone,
@@ -44,11 +45,12 @@ import {
   validateFreeBaseUrl,
   USD_TO_CNY,
   type ApiBudgetPolicy,
+  type ApiBudgetSyncState,
   type ApiBudgetView,
   type ApiProviderView,
   type ApiConnection,
 } from '../shared/api-providers';
-import { quotaOverviewWindows, quotaPlan } from '../shared/quota-summary';
+import { observedLabel, quotaOverviewWindows, quotaPlan } from '../shared/quota-summary';
 import { ProviderMark, TargetEditor, dateLabel, readableError, runtimeLabels } from './App';
 import { AccountQuotaDiagnostics, quotaFreshnessLabel } from './AccountQuotaDiagnostics';
 import { CardName } from './CardName';
@@ -1564,6 +1566,7 @@ function budgetDraft(policy?: ApiBudgetPolicy) {
     monthly: policy?.monthlyUsd !== undefined,
     monthlyUsd: String(policy?.monthlyUsd ?? 200),
     linkedAccountId: policy?.linkedAccountId ?? '',
+    autoSync: policy?.autoSync ?? false,
   };
 }
 
@@ -1573,11 +1576,13 @@ function budgetInput(draft: ReturnType<typeof budgetDraft>, previous?: ApiBudget
   const maxConcurrentRuns = Number(draft.maxConcurrentRuns);
   const burstConcurrentRuns = Number(draft.burstConcurrentRuns);
   const monthlyUsd = draft.monthly ? Number(draft.monthlyUsd) : undefined;
+  // A balance synced from the platform may be below one reservation (or zero); it stays while other fields change.
+  const carried = limitUsd !== undefined && limitUsd === previous?.limitUsd;
   if (monthlyUsd !== undefined && (!Number.isFinite(monthlyUsd) || monthlyUsd <= 0))
     throw new Error('每月额度必须是大于 0 的金额。');
   if (monthlyUsd !== undefined && !draft.expiresAt) throw new Error('每月续期赠金需要填下次续期日。');
   if (
-    (limitUsd !== undefined && (!Number.isFinite(limitUsd) || limitUsd <= 0)) ||
+    (limitUsd !== undefined && (!Number.isFinite(limitUsd) || limitUsd < 0 || (limitUsd === 0 && !carried))) ||
     !Number.isFinite(perRunUsd) ||
     perRunUsd <= 0
   )
@@ -1585,7 +1590,7 @@ function budgetInput(draft: ReturnType<typeof budgetDraft>, previous?: ApiBudget
   if ([maxConcurrentRuns, burstConcurrentRuns].some((value) => !Number.isInteger(value) || value < 1 || value > 16))
     throw new Error('并发数必须是 1～16 的整数。');
   if (burstConcurrentRuns < maxConcurrentRuns) throw new Error('快到期时的并发不能低于平时。');
-  if (limitUsd !== undefined && perRunUsd > limitUsd) throw new Error('每次预留不能大于整个额度。');
+  if (limitUsd !== undefined && perRunUsd > limitUsd && !carried) throw new Error('每次预留不能大于整个额度。');
   const expiresAt = budgetExpiry(draft.expiresAt, previous?.expiresAt);
   return {
     ...(limitUsd === undefined ? {} : { limitUsd }),
@@ -1596,7 +1601,70 @@ function budgetInput(draft: ReturnType<typeof budgetDraft>, previous?: ApiBudget
     preferExpiring: draft.preferExpiring,
     ...(monthlyUsd === undefined ? {} : { monthlyUsd }),
     ...(monthlyUsd !== undefined && draft.linkedAccountId ? { linkedAccountId: draft.linkedAccountId } : {}),
+    ...(draft.autoSync || previous?.autoSync !== undefined ? { autoSync: draft.autoSync } : {}),
   };
+}
+
+/** The last platform sync in one line; empty before the first one. */
+function apiBudgetSyncLine(sync: ApiBudgetSyncState | undefined, now = Date.now()) {
+  if (!sync) return '';
+  if (sync.status === 'syncing') return '正在同步余额…';
+  if (sync.status === 'login-required') return '网页登录已过期，请重新登录同步';
+  if (sync.status === 'error') return sync.error || '同步失败，请稍后再试。';
+  if (sync.error) return sync.error;
+  if (sync.status === 'synced') return `已同步 · ${observedLabel(sync.lastCheckedAt, now)}`;
+  return '';
+}
+
+/** One click to read the platform's real balance and renewal time into the card's budget (no hooks of its own). */
+function apiBudgetSyncControls({
+  provider,
+  disabled,
+  running,
+  error,
+  run,
+}: {
+  provider: ApiProviderView;
+  disabled: boolean;
+  running: boolean;
+  error: string;
+  run: (openLogin: boolean) => void;
+}) {
+  const source = apiBudgetSyncSource(provider.preset, provider.currency);
+  if (!source) return null;
+  const sync = provider.budgetSync;
+  const connected = source === 'openai-web' && !!sync?.connected && sync.status !== 'login-required';
+  const busy = disabled || running || sync?.status === 'syncing';
+  const line = error || (running ? '正在同步余额…' : apiBudgetSyncLine(sync));
+  return (
+    <div className="api-budget-sync">
+      <div className="api-budget-sync-actions">
+        <button
+          type="button"
+          className="button quiet tiny"
+          disabled={busy}
+          onClick={() => run(source === 'openai-web' && !connected)}
+        >
+          {source === 'api' ? '同步平台余额' : connected ? '立即同步余额' : '连接并同步 OpenAI 余额'}
+        </button>
+        {connected && (
+          <button type="button" className="button quiet tiny" disabled={busy} onClick={() => run(true)}>
+            重新登录
+          </button>
+        )}
+      </div>
+      {line && (
+        <small className={sync?.status === 'error' || error ? 'inline-error' : 'quiet-text'} role="status">
+          {line}
+        </small>
+      )}
+      {source === 'openai-web' && !connected && !line && (
+        <small className="quiet-text">
+          在单独的窗口登录 OpenAI 平台一次，之后只读取账单页的余额；不读取浏览器 Cookie。
+        </small>
+      )}
+    </div>
+  );
 }
 
 const apiProtocols: Record<ApiConnection['protocol'], string> = {
@@ -1626,6 +1694,8 @@ function ApiBudgetSettings({
   const [pending, setPending] = useState(0);
   const [error, setError] = useState('');
   const [savedRecently, setSavedRecently] = useState(false);
+  const [syncRunning, setSyncRunning] = useState(false);
+  const [syncError, setSyncError] = useState('');
   const savedTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const queue = useRef(Promise.resolve());
   const inFlight = useRef(0);
@@ -1729,6 +1799,22 @@ function ApiBudgetSettings({
       void saveRef.current();
     };
   }, []);
+  async function syncBalance(openLogin: boolean) {
+    setSyncRunning(true);
+    setSyncError('');
+    try {
+      await api(
+        `/api/api-providers/${encodeURIComponent(provider.targetId)}/budget/sync`,
+        openLogin ? { openLogin: true } : {},
+        'POST',
+      );
+      await reload();
+    } catch (error) {
+      if (mounted.current) setSyncError(readableError(error));
+    } finally {
+      if (mounted.current) setSyncRunning(false);
+    }
+  }
   async function restartCountdown() {
     if (
       await confirmDialog({
@@ -1757,6 +1843,13 @@ function ApiBudgetSettings({
           </p>
         )}
         {runtimeBusy && <p className="quiet-text">请等这个 API 的运行结束后再修改预算。</p>}
+        {apiBudgetSyncControls({
+          provider,
+          disabled: blocked || removing.current,
+          running: syncRunning,
+          error: syncError,
+          run: (openLogin) => void syncBalance(openLogin),
+        })}
         <form
           className="target-body"
           noValidate
@@ -1810,6 +1903,18 @@ function ApiBudgetSettings({
             <p className="quiet-text">
               填控制台里显示的剩余金额，PugPort 从现在起按估算费用倒数，快到期时优先用它。储值没有期限就只填金额。
             </p>
+            {apiBudgetSyncSource(provider.preset, provider.currency) && (
+              <div className="exec-option">
+                <label className="check-row">
+                  <input
+                    type="checkbox"
+                    checked={draft.autoSync}
+                    onChange={(event) => change('autoSync', event.target.checked, true)}
+                  />
+                  <span>定时自动校准余额与到期时间（每小时）</span>
+                </label>
+              </div>
+            )}
             <div className="exec-option">
               <label className="check-row">
                 <input
