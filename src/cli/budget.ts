@@ -48,15 +48,26 @@ export function parseExpiry(text: string): string | undefined {
   const ms = Math.floor(Number(`0${fraction || '.0'}`) * 1000);
   let time: number;
   if (zone) {
-    const offset =
-      zone.toUpperCase() === 'Z'
-        ? 0
-        : (zone[0] === '-' ? -1 : 1) * (Number(zone.slice(1, 3)) * 60 + Number(zone.slice(-2)));
+    let offset = 0;
+    if (zone.toUpperCase() !== 'Z') {
+      const offsetHours = Number(zone.slice(1, 3));
+      const offsetMinutes = Number(zone.slice(-2));
+      if (offsetHours > 14 || offsetMinutes > 59 || (offsetHours === 14 && offsetMinutes > 0)) return;
+      offset = (zone[0] === '-' ? -1 : 1) * (offsetHours * 60 + offsetMinutes);
+    }
     time = Date.UTC(y, mo - 1, d, h, mi, s, ms) - offset * 60_000;
   } else {
     const local = new Date(y, mo - 1, d, h, mi, s, ms);
-    // A local time skipped by a daylight-saving change does not exist on this computer.
-    if (local.getDate() !== d || local.getHours() !== h || local.getMinutes() !== mi) return;
+    const hasTime = match[4] !== undefined;
+    // A local time skipped by a daylight-saving change does not exist on this computer; a date alone still resolves
+    // to the first instant of that calendar day (even where spring-forward begins at 00:00).
+    if (
+      local.getFullYear() !== y ||
+      local.getMonth() !== mo - 1 ||
+      local.getDate() !== d ||
+      (hasTime && (local.getHours() !== h || local.getMinutes() !== mi))
+    )
+      return;
     time = local.getTime();
   }
   return Number.isFinite(time) ? new Date(time).toISOString() : undefined;
