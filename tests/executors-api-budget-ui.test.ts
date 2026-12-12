@@ -66,7 +66,7 @@ test('API budget saves local-time expiry as ISO with independent USD estimates a
   assert.match(text(tree), /费用是本地估算，不是平台账单/);
   field(tree, '额度').props.onChange({ target: { value: '25.5' } });
   tree = harness.render('ApiBudgetSettings', props);
-  field(tree, '到期日').props.onChange({ target: { value: '2026-10-20' } });
+  field(tree, '到期时间').props.onChange({ target: { value: '2026-10-20T16:24' } });
   tree = harness.render('ApiBudgetSettings', props);
   submit(tree);
   await nextTurn();
@@ -76,7 +76,7 @@ test('API budget saves local-time expiry as ISO with independent USD estimates a
       method: 'PUT',
       body: {
         limitUsd: 25.5,
-        expiresAt: new Date('2026-10-20T00:00').toISOString(),
+        expiresAt: new Date('2026-10-20T16:24').toISOString(),
         perRunUsd: 1,
         maxConcurrentRuns: 1,
         burstConcurrentRuns: 4,
@@ -116,6 +116,53 @@ test('editing budget preserves exact expiry and never resets counted spend impli
     undefined,
   );
   assert.ok(findNode(tree, (node) => node.type === 'button' && text(node) === '从现在重新倒数'));
+  harness.unmount();
+});
+
+test('budget expiry is an exact local time; the saved seconds survive until the minute changes', async () => {
+  const harness = uiHarness(await bundle);
+  const writes: any[] = [];
+  const exact = '2026-12-12T21:24:52.000Z';
+  const props = {
+    provider: {
+      ...configured,
+      budget: { ...configured.budget!, policy: { ...configured.budget!.policy, expiresAt: exact } },
+    },
+    blocked: false,
+    api: async (_path: string, body: unknown) => {
+      writes.push(JSON.parse(JSON.stringify(body)));
+      return {};
+    },
+    reload: async () => {},
+    notify() {},
+  };
+  const local = new Date(Date.parse(exact) - new Date(exact).getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
+  let tree = harness.render('ApiBudgetSettings', props);
+  assert.equal(field(tree, '到期时间').props.type, 'datetime-local');
+  assert.equal(field(tree, '到期时间').props.value, local);
+  field(tree, '额度').props.onChange({ target: { value: '30' } });
+  tree = harness.render('ApiBudgetSettings', props);
+  submit(tree);
+  await nextTurn();
+  assert.equal(writes.at(-1).expiresAt, exact, 'another field saved without truncating the renewal time');
+  field(tree, '到期时间').props.onChange({ target: { value: '2026-12-13T08:05' } });
+  tree = harness.render('ApiBudgetSettings', props);
+  submit(tree);
+  await nextTurn();
+  assert.equal(writes.at(-1).expiresAt, new Date('2026-12-13T08:05').toISOString());
+  // A date alone (an older form or a browser without the time picker) still means the start of that local day.
+  field(tree, '到期时间').props.onChange({ target: { value: '2026-12-20' } });
+  tree = harness.render('ApiBudgetSettings', props);
+  submit(tree);
+  await nextTurn();
+  assert.equal(writes.at(-1).expiresAt, new Date('2026-12-20T00:00').toISOString());
+  field(tree, '到期时间').props.onChange({ target: { value: '2026-12-20T25:99' } });
+  tree = harness.render('ApiBudgetSettings', props);
+  submit(tree);
+  await nextTurn();
+  tree = harness.render('ApiBudgetSettings', props);
+  assert.equal(writes.length, 3, 'an impossible time is not sent');
+  assert.match(text(findNode(tree, (node) => node.props.role === 'alert')), /到期日无效/);
   harness.unmount();
 });
 

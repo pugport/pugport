@@ -1539,10 +1539,24 @@ function localBudgetDate(value?: string) {
     ? new Date(date.getTime() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 16)
     : '';
 }
+/**
+ * The ISO time for an expiry field: a local `YYYY-MM-DDTHH:mm` (or a date alone, the start of that day). A value
+ * still showing the saved minute keeps the saved time exactly, so editing another field never drops its seconds.
+ */
+function budgetExpiry(value: string, previous?: string) {
+  if (!value) return undefined;
+  const shown = localBudgetDate(previous);
+  if (previous && (value === shown || value === shown.slice(0, 10))) return previous;
+  const date = /^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2})?)?$/.test(value)
+    ? new Date(value.length === 10 ? `${value}T00:00` : value)
+    : undefined;
+  if (!date || !Number.isFinite(date.getTime())) throw new Error('到期日无效。');
+  return date.toISOString();
+}
 function budgetDraft(policy?: ApiBudgetPolicy) {
   return {
     limitUsd: policy?.limitUsd === undefined ? '' : String(policy.limitUsd),
-    expiresAt: localBudgetDate(policy?.expiresAt).slice(0, 10),
+    expiresAt: localBudgetDate(policy?.expiresAt),
     perRunUsd: String(policy?.perRunUsd ?? 1),
     maxConcurrentRuns: String(policy?.maxConcurrentRuns ?? 1),
     burstConcurrentRuns: String(policy?.burstConcurrentRuns ?? 4),
@@ -1572,19 +1586,10 @@ function budgetInput(draft: ReturnType<typeof budgetDraft>, previous?: ApiBudget
     throw new Error('并发数必须是 1～16 的整数。');
   if (burstConcurrentRuns < maxConcurrentRuns) throw new Error('快到期时的并发不能低于平时。');
   if (limitUsd !== undefined && perRunUsd > limitUsd) throw new Error('每次预留不能大于整个额度。');
-  // A date alone means the start of that day in the user's timezone.
-  const expiry = draft.expiresAt ? new Date(`${draft.expiresAt}T00:00`) : undefined;
-  if (expiry && !Number.isFinite(expiry.getTime())) throw new Error('到期日无效。');
+  const expiresAt = budgetExpiry(draft.expiresAt, previous?.expiresAt);
   return {
     ...(limitUsd === undefined ? {} : { limitUsd }),
-    ...(expiry
-      ? {
-          expiresAt:
-            draft.expiresAt === localBudgetDate(previous?.expiresAt).slice(0, 10)
-              ? previous!.expiresAt!
-              : expiry.toISOString(),
-        }
-      : {}),
+    ...(expiresAt ? { expiresAt } : {}),
     perRunUsd,
     maxConcurrentRuns,
     burstConcurrentRuns,
@@ -1763,7 +1768,9 @@ function ApiBudgetSettings({
             }
           }}
           onBlur={(event) => {
-            if (event.target instanceof HTMLInputElement && event.target.type === 'number') void save();
+            // A time is saved when the field is left, not at each segment typed into it.
+            if (event.target instanceof HTMLInputElement && ['number', 'datetime-local'].includes(event.target.type))
+              void save();
           }}
           onKeyDown={(event) => {
             if (event.key === 'Enter' && event.target instanceof HTMLInputElement) {
@@ -1791,11 +1798,12 @@ function ApiBudgetSettings({
                 />
               </label>
               <label className="field">
-                <span>到期日（可留空）</span>
+                <span>到期时间（可留空）</span>
                 <input
-                  type="date"
+                  type="datetime-local"
+                  name="expiresAt"
                   value={draft.expiresAt}
-                  onChange={(event) => change('expiresAt', event.target.value, true)}
+                  onChange={(event) => change('expiresAt', event.target.value)}
                 />
               </label>
             </div>
@@ -3099,11 +3107,11 @@ export function AddDialog({
                             />
                           </label>
                           <label className="field">
-                            <span>到期日（可留空）</span>
+                            <span>到期时间（可留空）</span>
                             <input
                               name="api-budget-expiry"
-                              aria-label="到期日（可留空）"
-                              type="date"
+                              aria-label="到期时间（可留空）"
+                              type="datetime-local"
                               value={budget.expiresAt}
                               onChange={(event) => setBudget({ ...budget, expiresAt: event.target.value })}
                             />

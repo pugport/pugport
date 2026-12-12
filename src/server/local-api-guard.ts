@@ -92,6 +92,8 @@ const fileTokenWrites: [string, RegExp][] = [
   // Soft deletes the owner's own Claude Code sessions use to clean up after dispatches; both can be restored.
   ['DELETE', /^\/api\/conversations\/[^/]+$/],
   ['DELETE', /^\/api\/projects\/[^/]+$/],
+  // `pugport budget` syncs an API card's balance and renewal time; executors are refused (main.ts).
+  ['PUT', /^\/api\/api-providers\/[^/]+\/budget$/],
 ];
 export function ownerApiGuard(owner: string | undefined): RequestHandler {
   return (req, res, next) => {

@@ -115,7 +115,7 @@ void app.whenReady().then(async()=>{
    await fill('[name=api-model]','synthetic-deployment');
    await fill('[name=api-key]','synthetic-key-not-a-secret');
    await click('.api-add-budget summary');await fill('[name=api-input-price]','2');await fill('[name=api-output-price]','8');
-   await click('[name=api-budget]');await fill('[name=api-budget-limit]','25');await fill('[name=api-budget-expiry]','2027-01-02');
+   await click('[name=api-budget]');await fill('[name=api-budget-limit]','25');await fill('[name=api-budget-expiry]','2027-01-02T00:00');
    assert.equal(await evaluate('document.querySelector("[name=api-budget-reserve]").value'),'1');
    assert.equal(await evaluate('document.querySelector("[name=api-key]").type'),'password');
    assert.equal(await evaluate('document.querySelector(".native-dialog").innerText.includes("synthetic-key-not-a-secret")'),false);

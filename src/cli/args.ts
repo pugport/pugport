@@ -1,3 +1,5 @@
+import { parseBudgetArgs, type BudgetCommand } from './budget.ts';
+
 /** What the user asked `pugport` to do. */
 export type CliCommand =
   | { kind: 'chat'; write: boolean; continueLast: boolean; local?: true; model?: string }
@@ -25,6 +27,7 @@ export type CliCommand =
   | { kind: 'open' }
   | { kind: 'help' }
   | { kind: 'version' }
+  | BudgetCommand
   | NodeCommand
   | { kind: 'error'; message: string };
 
@@ -97,6 +100,7 @@ function parseNodeArgs(argv: readonly string[]): CliCommand {
 
 export function parseArgs(argv: readonly string[]): CliCommand {
   if (argv[0] === 'node') return parseNodeArgs(argv.slice(1));
+  if (argv[0] === 'budget') return parseBudgetArgs(argv.slice(1));
   let timeoutMs: number | undefined;
   let port: number | undefined;
   let write = false;

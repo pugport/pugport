@@ -11,6 +11,7 @@ const all: Locale[] = ['en', 'fr', 'zh-CN', 'zh-TW'];
 const commands = [
   'pugport ask',
   'pugport status',
+  'pugport budget',
   'pugport agents',
   'pugport tasks',
   'pugport wait',
@@ -27,6 +28,11 @@ const flags = [
   '--local',
   '--lean',
   '--file',
+  '--limit',
+  '--monthly',
+  '--expires',
+  '--per-run',
+  '--reset',
   '--json',
   '--timeout',
   '--port',
@@ -141,7 +147,7 @@ test('pugport --help reads in English and in Chinese with the same commands, fla
       .split('\n')
       .filter((line) => /^ {2,6}(pugport|-)/.test(line))
       .map((line) => line.replace(/["<].*$/, '').replace(/ {2,}\S.*$/, ''));
-  assert.equal(left(help['zh-CN']).length, 24);
+  assert.equal(left(help['zh-CN']).length, 31);
   assert.deepEqual(left(help.en), left(help['zh-CN']));
   assert.deepEqual(left(help.fr), left(help['zh-CN']));
   assert.deepEqual(left(help['zh-TW']), left(help['zh-CN']));
