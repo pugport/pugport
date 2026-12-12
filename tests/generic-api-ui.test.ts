@@ -77,7 +77,7 @@ test('generic API adds a normalized Azure deployment and an optional USD budget 
   f.change('输出（USD / 100 万 tokens）', '8');
   f.budget();
   f.change('额度（美元）', '25');
-  f.change('到期日（可留空）', '2027-01-02');
+  f.change('到期时间（可留空）', '2027-01-02T09:30');
   assert.equal(findNode(f.tree(), (node) => node.props['aria-label'] === '每次任务预留（美元）')!.props.value, '1');
   f.submit();
   await nextTurn();
@@ -95,7 +95,7 @@ test('generic API adds a normalized Azure deployment and an optional USD budget 
         },
         budget: {
           limitUsd: 25,
-          expiresAt: new Date('2027-01-02T00:00').toISOString(),
+          expiresAt: new Date('2027-01-02T09:30').toISOString(),
           perRunUsd: 1,
           maxConcurrentRuns: 1,
           burstConcurrentRuns: 4,

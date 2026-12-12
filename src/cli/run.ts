@@ -5,6 +5,7 @@ import type { Locale } from '../shared/i18n/index.ts';
 import { currentHost } from '../server/platform/host.ts';
 import type { CliCommand } from './args.ts';
 import { runAsk, type Output } from './ask.ts';
+import { budgetChanges, runBudget } from './budget.ts';
 import { runWait } from './wait.ts';
 import { TerminalChat } from './chat.ts';
 import { PugPortClient } from './client.ts';
@@ -106,6 +107,10 @@ export async function run(
       return 2;
     }
   }
+  if (command.kind === 'budget' && budgetChanges(command) && process.env.PUGPORT_EXECUTOR === '1') {
+    err("You are inside one of PugPort's executors; only the owner can change an API budget.\n");
+    return 1;
+  }
   if ('write' in command && command.write && process.env.PUGPORT_EXECUTOR === '1') {
     err("You are inside one of PugPort's executors; change files with your own tools instead of pugport --write.\n");
     return 1;
@@ -138,6 +143,7 @@ export async function run(
     out(`${command.json ? JSON.stringify(quota) : quotaReport(quota, createTheme(stdout))}\n`);
     return 0;
   }
+  if (command.kind === 'budget') return runBudget(client, command, out);
   if (command.kind === 'agents' || command.kind === 'tasks' || command.kind === 'cancel') {
     const result =
       command.kind === 'cancel'

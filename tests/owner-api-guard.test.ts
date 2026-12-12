@@ -106,6 +106,12 @@ test('file token writes are restricted to the exact allowlist', async (t) => {
     ['DELETE', '/api/devices/a'],
     ['PUT', '/api/devices/slack-host'],
     ['POST', '/api/remote-servers/disconnect'],
+    // Only an API card's budget is open to the terminal; its key, workspace and the card itself stay owner-only.
+    ['PUT', '/api/api-providers/a/key'],
+    ['PUT', '/api/api-providers/a/workspace'],
+    ['DELETE', '/api/api-providers/a'],
+    ['PUT', '/api/api-providers/a/budget/b'],
+    ['POST', '/api/api-providers/a/budget'],
   ]) {
     assert.equal((await request(path!, method)).status, 403, `${method} ${path}`);
     assert.equal((await request(path!, method, 'owner')).status, 200, `${method} ${path}`);
@@ -132,6 +138,7 @@ test('file token writes are restricted to the exact allowlist', async (t) => {
     ['DELETE', '/api/conversations/a/work/jobs/b'],
     ['DELETE', '/api/conversations/a'],
     ['DELETE', '/api/projects/a'],
+    ['PUT', '/api/api-providers/a/budget'],
   ])
     assert.equal((await request(path!, method)).status, 200, path);
 });

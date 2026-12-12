@@ -80,6 +80,9 @@ export class PugPortClient {
   post<T>(path: string, body?: unknown, options: RequestOptions = {}) {
     return this.request<T>('POST', path, body, options);
   }
+  put<T>(path: string, body?: unknown, options: RequestOptions = {}) {
+    return this.request<T>('PUT', path, body, options);
+  }
   delete<T>(path: string, options: RequestOptions = {}) {
     return this.request<T>('DELETE', path, undefined, options);
   }
@@ -115,7 +118,7 @@ export class PugPortClient {
   }
 
   private async request<T>(
-    method: 'GET' | 'POST' | 'DELETE',
+    method: 'GET' | 'POST' | 'PUT' | 'DELETE',
     path: string,
     body: unknown,
     options: RequestOptions,
@@ -130,7 +133,8 @@ export class PugPortClient {
     const headers: Record<string, string> = await this.session(base);
     if (process.env.PUGPORT_EXECUTOR === '1') headers['x-pugport-executor'] = '1';
     const raw = body instanceof Uint8Array;
-    if (method === 'POST') headers['content-type'] = raw ? 'application/octet-stream' : 'application/json';
+    const sendsBody = method === 'POST' || method === 'PUT';
+    if (sendsBody) headers['content-type'] = raw ? 'application/octet-stream' : 'application/json';
     Object.assign(headers, options.headers);
     let response: Response;
     try {
@@ -138,7 +142,7 @@ export class PugPortClient {
         method,
         headers,
         signal,
-        ...(method === 'POST' ? { body: raw ? new Uint8Array(body) : JSON.stringify(body ?? {}) } : {}),
+        ...(sendsBody ? { body: raw ? new Uint8Array(body) : JSON.stringify(body ?? {}) } : {}),
       });
     } catch (error) {
       if (options.signal?.aborted) throw options.signal.reason ?? error;

@@ -555,6 +555,7 @@ appUpdateRoutes(app, controller.appUpdateCheck);
 app.use('/api/conversations/:id/work', refuseExecutors);
 app.delete('/api/conversations/:id', refuseExecutors);
 app.delete('/api/projects/:id', refuseExecutors);
+app.put('/api/api-providers/:id/budget', refuseExecutors);
 app.post('/api/workflows/:id/cancel', refuseExecutors);
 app.post('/api/workflows/:id/dismiss-attention', refuseExecutors);
 // Story Trajectory's file undo puts files back as the owner; executors use their own undo_organize tool.

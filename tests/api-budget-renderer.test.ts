@@ -243,11 +243,11 @@ void app.whenReady().then(async()=>{
   assert.equal(await evaluate('document.querySelectorAll(".exec-row")[1].querySelector("[role=progressbar]")'),null,'new same-provider account starts without an invented budget');
   await evaluate('document.querySelectorAll(".exec-row")[1].querySelector(".exec-toggle").click()');await frame();
   await evaluate('document.querySelectorAll(".exec-row")[1].querySelector(".target-advanced summary").click()');await frame();
-  await evaluate('(()=>{const row=document.querySelectorAll(".exec-row")[1];for(const [selector,value] of [["input[type=number]","200"],["input[type=date]","2027-01-02"]]){const input=row.querySelector(selector);Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value").set.call(input,value);input.dispatchEvent(new Event("input",{bubbles:true}));}})()');await frame();
+  await evaluate('(()=>{const row=document.querySelectorAll(".exec-row")[1];for(const [selector,value] of [["input[type=number]","200"],["input[type=datetime-local]","2027-01-02T09:30"]]){const input=row.querySelector(selector);Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value").set.call(input,value);input.dispatchEvent(new Event("input",{bubbles:true}));}row.querySelector("input[type=datetime-local]").dispatchEvent(new FocusEvent("focusout",{bubbles:true}));})()');await frame();
   await wait('document.querySelectorAll(".exec-row")[1].querySelector("[role=progressbar]")?.getAttribute("aria-valuenow")==="100"');
   assert.equal(await evaluate('window.fixture.calls.filter(call=>call.method==="PUT").at(-1).path'),'/api/api-providers/api-anthropic-2/budget');
   assert.equal(await evaluate('window.fixture.calls.filter(call=>call.method==="PUT").at(-1).body.limitUsd'),200);
-  assert.equal(await evaluate('window.fixture.calls.filter(call=>call.method==="PUT").at(-1).body.expiresAt'),await evaluate('new Date("2027-01-02T00:00").toISOString()'));
+  assert.equal(await evaluate('window.fixture.calls.filter(call=>call.method==="PUT").at(-1).body.expiresAt'),await evaluate('new Date("2027-01-02T09:30").toISOString()'));
   assert.deepEqual(await evaluate('window.budgets()[0].budget'),await evaluate('window.fixture.originalBudget'),'saving the second Anthropic account never changes the first account');
   assert.equal(await evaluate('window.fixture.calls.some(call=>call.method==="PUT"&&call.path==="/api/api-providers/api-anthropic/budget")'),false);
   await evaluate('document.querySelectorAll(".exec-row")[1].querySelector(".exec-toggle").click()');await frame();
