@@ -1,5 +1,6 @@
 /** /model: fix the executor and model for the following messages, or go back to fully automatic routing. */
 import { automaticApiTarget } from '../shared/automatic-executors.ts';
+import { splitOlderModels } from '../shared/model-groups.ts';
 import type { AppState } from '../shared/types.ts';
 import { availableCoreTargets } from '../ui/core-runtime.ts';
 import { executorName } from './mentions.ts';
@@ -64,7 +65,10 @@ export function pickChoices(
       });
     };
     add(undefined, ['执行器自己的默认模型']);
-    for (const model of runtime?.models ?? []) add(model, []);
+    // As in the desktop picker: newest first, with older generations and dated snapshots after the current models.
+    const { current, older } = splitOlderModels(runtime?.models ?? []);
+    for (const model of current) add(model, []);
+    for (const model of older) add(model, ['更早的型号']);
     for (const model of runtime?.mediaModels ?? [])
       if (model.modality === 'image' && !model.unsupported) add(model, ['生图'], true);
   }

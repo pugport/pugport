@@ -183,7 +183,7 @@ left:box.left,right:box.right,top:box.top,bottom:box.bottom,width:innerWidth,hei
             await evaluate(`document.querySelector('.chip-group-header').click()`);
             await settle();
             s = await state();
-            assert.equal(s.options[1], 'GPT-5.4');
+            assert.equal(s.options[1], 'gpt-5.5');
             assert.ok(!s.options.includes('gpt-4o-2024-08-06'), 'snapshots stay in More models');
             await shot(`after-${suffix}-open`);
 

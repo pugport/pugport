@@ -33,6 +33,7 @@ import type { Locale } from '../shared/i18n/index.ts';
 import { inboxText } from '../shared/inbox.ts';
 import {
   apiMediaModels,
+  apiVoiceModels,
   clearApiModelList,
   keyListedModels,
   mergeApiModels,
@@ -1596,14 +1597,14 @@ export class Controller extends EventEmitter {
       ];
     });
   }
-  /** GPT Live for Mod voice: enabled OpenAI API cards with a key and the model in their list, with budget left. */
+  /** GPT Live for Mod voice: enabled OpenAI API cards with a key and the voice model listed, with budget left. */
   liveVoiceCards(): { targetId: string; key: string; remainingUsd?: number }[] {
     return this.targets.flatMap((target) => {
       if (target.gateway !== 'api' || target.apiProvider !== 'openai' || !target.enabled) return [];
       const key = readApiKey(target.id);
       if (!key) return [];
-      const models = this.snapshots.find((snapshot) => snapshot.id === target.id)?.models ?? [];
-      if (!listsGptLive(models.map((model) => model.id))) return [];
+      // Voice models never join the chat catalog; the card's own model list keeps them apart.
+      if (!listsGptLive(apiVoiceModels(target))) return [];
       const remainingUsd = this.liveVoiceRemaining(target.id);
       return [{ targetId: target.id, key, ...(remainingUsd !== undefined ? { remainingUsd } : {}) }];
     });

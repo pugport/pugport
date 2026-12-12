@@ -16,11 +16,14 @@ import { Controller } from '../src/server/controller.ts';
 import {
   apiCatalog,
   apiMediaModels,
+  apiVoiceModels,
   clearApiModelList,
+  keyListedModels,
   mergeApiModels,
   readApiModelList,
   refreshApiModelList,
 } from '../src/server/api-model-discovery.ts';
+import { listsGptLive } from '../src/server/gpt-live.ts';
 import { apiBudgetPolicy, apiBudgetView } from '../src/server/api-budget.ts';
 import { probeFreeSource } from '../src/server/free-sources.ts';
 import { createPiAdapter, piModels } from '../src/server/adapters/pi.ts';
@@ -152,7 +155,11 @@ for (const id of providers)
       merged.find((model) => model.id === knownId),
       catalog.find((model) => model.id === knownId),
     );
-    assert.equal(merged.length, catalog.length + 1, 'unlisted catalog models stay');
+    assert.deepEqual(
+      merged.map((model) => model.id),
+      [knownId, `${preset.runtimeProvider}/${unknown}`],
+      'catalog models the key no longer lists are hidden',
+    );
     const fresh = merged.at(-1)!;
     assert.equal(fresh.price, undefined);
     assert.deepEqual(fresh, {
@@ -246,6 +253,134 @@ test('OpenAI Luna chat models are discoverable while instruct models are exclude
   assert.ok(
     mergeApiModels(target, piModels({ models: apiCatalog(target) })).some((model) => model.id === 'openai/gpt-99-luna'),
   );
+});
+
+const listing = (rows: Array<Record<string, unknown>>) => async () =>
+  new Response(JSON.stringify({ data: rows, models: rows }));
+const mergedIds = (target: ReturnType<typeof targetFor>) =>
+  mergeApiModels(target, piModels({ models: apiCatalog(target) })).map((model) => model.id);
+
+test('Pi 1.10.0 prices gpt-6.3-astra, so a key that lists it gets it as a catalog model, not a discovered one', async () => {
+  const target = targetFor('openai', '-astra-6-3');
+  assert.ok(apiCatalog(target).some((model) => model.id === 'gpt-6.3-astra'));
+  await refreshApiModelList(target, key, listing([{ id: 'gpt-6.3-astra' }, { id: 'gpt-6.2-sol' }]));
+  const merged = mergeApiModels(target, piModels({ models: apiCatalog(target) }));
+  const astra = merged.find((model) => model.id === 'openai/gpt-6.3-astra')!;
+  assert.equal(astra.discovered, undefined);
+  assert.ok(astra.efforts.length > 0);
+  assert.equal(selectAutomaticModel(merged, 'pi', demand)?.id, 'openai/gpt-6.3-astra');
+});
+
+test('a catalog model the key no longer lists is hidden; without a usable list the catalog stands', async () => {
+  const target = targetFor('openai', '-delisted');
+  const catalog = apiCatalog(target).map((model) => `openai/${model.id}`);
+  // Nothing loaded yet: the whole catalog, as before any request.
+  assert.deepEqual(mergedIds(target), catalog);
+  await refreshApiModelList(
+    target,
+    key,
+    listing([{ id: 'gpt-6.3-astra' }, { id: 'gpt-6-luna' }, { id: 'gpt-99-test' }]),
+  );
+  assert.deepEqual(mergedIds(target), ['openai/gpt-6-luna', 'openai/gpt-6.3-astra', 'openai/gpt-99-test']);
+  assert.ok(!mergedIds(target).includes('openai/gpt-4o'), 'OpenAI drops retired models without a shutdown date');
+  // A failed refresh keeps the last good list, so delisted models stay hidden offline.
+  await refreshApiModelList(target, key, async () => new Response('{}', { status: 503 }), Date.now() + 86_400_000);
+  assert.ok(!mergedIds(target).includes('openai/gpt-4o'));
+
+  // An empty list (a key whose listing failed the first time) hides nothing.
+  const empty = targetFor('openai', '-delisted-empty');
+  await refreshApiModelList(empty, key, async () => new Response('{}', { status: 401 }));
+  assert.deepEqual(mergedIds(empty), catalog);
+
+  // A list naming none of the catalog uses other ids; the catalog stands beside what it found.
+  const foreign = targetFor('openai', '-delisted-foreign');
+  await refreshApiModelList(foreign, key, listing([{ id: 'gpt-99-test' }]));
+  assert.deepEqual(mergedIds(foreign), [...catalog, 'openai/gpt-99-test']);
+});
+
+test('an undated catalog alias counts as listed when the platform lists its dated snapshot, and xAI aliases count', async () => {
+  const anthropic = targetFor('anthropic', '-alias');
+  await refreshApiModelList(
+    anthropic,
+    key,
+    listing([{ id: 'claude-haiku-4-5-20251001' }, { id: 'claude-opus-5-5' }, { id: 'claude-opus-4-5-20251101' }]),
+  );
+  assert.deepEqual(mergedIds(anthropic).sort(), [
+    'anthropic/claude-haiku-4-5',
+    'anthropic/claude-haiku-4-5-20251001',
+    'anthropic/claude-opus-4-5',
+    'anthropic/claude-opus-4-5-20251101',
+    'anthropic/claude-opus-5-5',
+  ]);
+  // The automatic connection test stays inside the same listed models.
+  assert.ok(
+    keyListedModels(anthropic, piModels({ models: apiCatalog(anthropic) })).some(
+      (model) => model.id === 'anthropic/claude-haiku-4-5',
+    ),
+  );
+
+  const xai = targetFor('xai', '-alias');
+  await refreshApiModelList(
+    xai,
+    key,
+    listing([
+      { id: 'grok-4.7-1201', aliases: ['grok-4.7', 'grok-latest', '!unsafe', key], output_modalities: ['text'] },
+    ]),
+  );
+  assert.deepEqual(readApiModelList(xai)?.aliases, ['grok-4.7', 'grok-latest']);
+  assert.deepEqual(mergedIds(xai), ['xai/grok-4.7', 'xai/grok-4.7-1201']);
+  assert.ok(!readFileSync(join(xai.agentDir!, 'model-list.json'), 'utf8').includes(key));
+});
+
+test('OpenAI voice and search-only models never reach the chat list; GPT Live still finds its voice model', async () => {
+  const target = targetFor('openai', '-voice');
+  const rows = [
+    'gpt-6.3-astra',
+    'gpt-live-1',
+    'gpt-live-1.1',
+    'gpt-5-search-api',
+    'gpt-5-search-api-2025-10-14',
+    'gpt-4o-search-preview',
+    'gpt-99-test',
+  ].map((id) => ({ id }));
+  assert.equal(listsGptLive(apiVoiceModels(target)), true, 'a card with no list yet may still host GPT Live');
+  await refreshApiModelList(target, key, listing(rows));
+  const list = readApiModelList(target)!;
+  assert.deepEqual(list.ids, ['gpt-6.3-astra', 'gpt-99-test']);
+  assert.deepEqual(list.voices, ['gpt-live-1', 'gpt-live-1.1']);
+  assert.ok(!mergedIds(target).some((id) => /live|search/.test(id)));
+  assert.equal(listsGptLive(apiVoiceModels(target)), true);
+  // Pi is never told about them either.
+  syncApiModelsConfig(target, apiPreset('openai')!);
+  const config = JSON.parse(readFileSync(join(target.agentDir!, 'models.json'), 'utf8'));
+  assert.deepEqual(
+    config.providers.openai.models.map((model: { id: string }) => model.id),
+    ['gpt-99-test'],
+  );
+
+  // A key that lists no voice model records that, and GPT Live passes the card over.
+  const chatOnly = targetFor('openai', '-voice-none');
+  await refreshApiModelList(chatOnly, key, listing([{ id: 'gpt-6.3-astra' }]));
+  assert.deepEqual(readApiModelList(chatOnly)?.voices, []);
+  assert.equal(listsGptLive(apiVoiceModels(chatOnly)), false);
+
+  // A list written before voice models were kept apart had them among chat ids; reading it moves them out.
+  const old = targetFor('openai', '-voice-old');
+  mkdirSync(old.agentDir!, { recursive: true });
+  writeFileSync(
+    join(old.agentDir!, 'model-list.json'),
+    JSON.stringify({
+      preset: 'openai',
+      checkedAt: Date.now(),
+      ids: ['gpt-6.3-astra', 'gpt-live-1.1', 'gpt-5-search-api'],
+      retired: [],
+      media: true,
+    }),
+  );
+  assert.deepEqual(readApiModelList(old)?.ids, ['gpt-6.3-astra']);
+  assert.deepEqual(readApiModelList(old)?.voices, ['gpt-live-1.1']);
+  assert.ok(!mergedIds(old).some((id) => /live|search/.test(id)));
+  assert.equal(listsGptLive(apiVoiceModels(old)), true);
 });
 
 test('clearing a card allows immediate discovery and ignores the old in-flight result', async () => {
