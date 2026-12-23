@@ -694,6 +694,67 @@ test('shim rejects forged parent messages and accepts one trusted parent port pe
   assert.equal(renewedPort.closed, true);
 });
 
+test('a tool call runs the handler the Mod registered and only accepts its own answer', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = fixture();
+  const listeners = new Map<string, (event: unknown) => void>();
+  const parent = {};
+  const realm = createContext({
+    parent,
+    setTimeout,
+    clearTimeout,
+    addEventListener: (event: string, callback: (event: unknown) => void) => listeners.set(event, callback),
+    removeEventListener: (event: string) => listeners.delete(event),
+  });
+  runInContext('window = globalThis', realm);
+  runInContext(MOD_CLIENT_SHIM, realm);
+  // The two halves of one channel: whatever one side posts, the other receives as a structured copy.
+  const host = new Port();
+  const frame = new Port();
+  const link = (from: Port, to: Port) => {
+    from.postMessage = (value) => {
+      from.sent.push(value);
+      if (!from.closed) to.onmessage?.({ data: structuredClone(value) } as MessageEvent);
+    };
+  };
+  link(host, frame);
+  link(frame, host);
+  listeners.get('message')!({ source: parent, isTrusted: true, data: { pugport: 2, type: 'connect' }, ports: [frame] });
+  f.bridge.connect(host);
+  const settle = () => new Promise((resolve) => setImmediate(resolve));
+
+  const early = f.bridge.callTool('add', { a: 1, b: 2 }, 1000);
+  await settle();
+  runInContext("pugport.tools.handle('add', async ({a, b}) => ({ sum: a + b }))", realm);
+  assert.deepEqual(await early, { ok: true, result: { sum: 3 } }, 'a call may arrive before its handler');
+  assert.throws(() => runInContext("pugport.tools.handle('add')", realm), /Invalid Mod tool handler/);
+
+  runInContext("pugport.tools.handle('fail', () => { throw new Error('locked') })", realm);
+  assert.deepEqual(await f.bridge.callTool('fail', {}, 1000), { ok: false, code: 'E_TOOL', message: 'locked' });
+  runInContext("pugport.tools.handle('none', () => {})", realm);
+  assert.deepEqual(await f.bridge.callTool('none', {}, 1000), { ok: true, result: null });
+  runInContext("pugport.tools.handle('loop', () => { const a = {}; a.a = a; return a; })", realm);
+  assert.equal(((await f.bridge.callTool('loop', {}, 1000)) as { code: string }).code, 'E_TOOL');
+  runInContext("pugport.tools.handle('huge', () => 'x'.repeat(70000))", realm);
+  assert.deepEqual(await f.bridge.callTool('huge', {}, 1000), { ok: false, code: 'E_LIMIT' });
+
+  const unhandled = f.bridge.callTool('missing', {}, 30000);
+  t.mock.timers.tick(5000);
+  assert.match(((await unhandled) as { message: string }).message, /registered no handler/);
+
+  runInContext("pugport.tools.handle('wait', () => new Promise(() => {}))", realm);
+  const slow = f.bridge.callTool('wait', {}, 1000);
+  // A frame cannot answer a call it was not given, and a second answer changes nothing.
+  frame.postMessage({ type: 'tool-result', callId: 'guess', json: '"forged"' });
+  t.mock.timers.tick(1000);
+  assert.deepEqual(await slow, { ok: false, code: 'E_TIMEOUT' });
+
+  const removed = f.bridge.callTool('wait', {}, 30000);
+  f.bridge.detach();
+  assert.deepEqual(await removed, { ok: false, code: 'E_UNAVAILABLE' });
+  assert.deepEqual(await f.bridge.callTool('add', { a: 1, b: 1 }, 1000), { ok: false, code: 'E_UNAVAILABLE' });
+});
+
 test('srcdoc encodes adversarial raw-text parser sequences without changing valid author code', () => {
   const nonce = 'a'.repeat(48);
   const payload = '</ScRiPt><script>escape()</script><!--</STYLE>\u2028\u2029&';

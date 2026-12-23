@@ -70,6 +70,7 @@ import { canUseConversationCollaboration } from '../shared/conversation-collabor
 import type { ReactNode } from 'react';
 import type { ModeCatalogEntry } from '../shared/conversation-modes';
 import { ModBadge } from './mods/ModBadge';
+import { ModToolHost } from './mods/ModToolHost';
 import { removeConversationMod } from './mod-removal';
 import { openModConversation } from './mod-open';
 import { friendlyModError } from './mod-errors';
@@ -2091,6 +2092,7 @@ export default function Studio() {
   if (soloId)
     return (
       <div className="solo-shell">
+        <ModToolHost api={api} hostVersion={state?.app.version ?? ''} notify={notify} />
         <ProblemReporter
           api={api}
           state={state ?? undefined}
@@ -2215,6 +2217,7 @@ export default function Studio() {
     );
   return (
     <div className="studio-shell">
+      <ModToolHost api={api} hostVersion={state?.app.version ?? ''} notify={notify} />
       <ProblemReporter
         api={api}
         state={state ?? undefined}

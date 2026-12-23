@@ -108,6 +108,14 @@ import type {
 } from '../shared/types';
 
 import type { Notice } from './Workspace';
+import {
+  modToolsApprovalNotice,
+  modToolsApprovalReads,
+  modToolsApprovalTitle,
+  modToolsApprovalWrites,
+  modToolWriteTitle,
+} from '../shared/bridge-copy';
+import { MOD_TOOL_OFFER_EVENT } from './mods/mod-tool-frames';
 
 type Api = <T>(path: string, body?: unknown, method?: string, signal?: AbortSignal) => Promise<T>;
 
@@ -302,7 +310,7 @@ function useBackend() {
         sessionRef.current.accept(tokenGeneration, session.token);
         await reload();
         if (!alive) return;
-        events = new EventSource('/api/events');
+        events = new EventSource('/api/events?modTools=1');
         events.onopen = () => {
           const generation = ++sessionGeneration;
           const tokenGeneration = sessionRef.current.clear();
@@ -343,6 +351,11 @@ function useBackend() {
           } catch {
             setError('收到无法解析的状态数据。');
           }
+        });
+        events.addEventListener('mod-tool', (message) => {
+          window.dispatchEvent(
+            new CustomEvent(MOD_TOOL_OFFER_EVENT, { detail: JSON.parse((message as MessageEvent).data) }),
+          );
         });
         events.addEventListener('run', (message) => {
           try {
@@ -2251,7 +2264,13 @@ function ApprovalCard({ approval, api, notify }: { approval: Approval; api: Api;
           id={`approval-${approval.id}`}
           translate={
             toolLabel !== approval.tool ||
-            ['确认 GitHub 写入', '创建邮件草稿', '修改连接器中的内容'].includes(approval.tool)
+            [
+              '确认 GitHub 写入',
+              '创建邮件草稿',
+              '修改连接器中的内容',
+              modToolsApprovalTitle,
+              modToolWriteTitle,
+            ].includes(approval.tool)
               ? undefined
               : 'no'
           }
@@ -2263,10 +2282,14 @@ function ApprovalCard({ approval, api, notify }: { approval: Approval; api: Api;
             <span
               key={index}
               translate={
-                (approval.tool === '创建邮件草稿' || approval.tool === '修改连接器中的内容') &&
-                ((index === 0 && line.startsWith('账号：')) ||
-                  (index === 1 && line === '将创建草稿，不会发送邮件。') ||
-                  (index === 3 && line === '日历操作包含参与者时，服务可能发送邀请、更新或取消通知。'))
+                ((approval.tool === '创建邮件草稿' || approval.tool === '修改连接器中的内容') &&
+                  ((index === 0 && line.startsWith('账号：')) ||
+                    (index === 1 && line === '将创建草稿，不会发送邮件。') ||
+                    (index === 3 && line === '日历操作包含参与者时，服务可能发送邀请、更新或取消通知。'))) ||
+                // Lines a Mod wrote start with a bullet, so they can never equal the host's own three.
+                (approval.tool === modToolsApprovalTitle &&
+                  index > 0 &&
+                  [modToolsApprovalNotice, modToolsApprovalReads, modToolsApprovalWrites].includes(line))
                   ? undefined
                   : 'no'
               }
