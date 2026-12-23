@@ -72,7 +72,6 @@ import {SwarmWorkspaceView, swarmMembers, swarmPlan, swarmChatLines, savedTimeTe
 import {UsageSpend} from './src/ui/UsageSpend';
 import {insightFixture} from './tests/helpers/usage-insights-fixture';
 import {FolderMoveDialog} from './src/ui/ConversationFolders';
-import {webQuotaLabel} from './src/shared/external-agents';
 import {startInterfaceLanguage, shownTitle} from './src/ui/i18n';
 import '@fontsource-variable/geist';
 import '@fontsource-variable/noto-sans-sc';
@@ -184,7 +183,7 @@ const novel={...project,writingPreferences:[{topic:'prose',provider:'codex',mode
 const writingApi=async path=>path.includes('manuscript-candidates')?[]:{};
 // @@ names: PugPort's free chain, a built-in role and an outside agent translate; what people named does not.
 const mentions=[{kind:'executor',id:'named',name:'设置'},{kind:'executor',id:'free-chain',name:'免费'},{kind:'role',id:'investigation',name:'只读调查'},
- {kind:'role',id:'my-role',name:'设置'},{kind:'external',id:'muse',name:'Muse'},{kind:'device',id:'device:device',name:'设置'}];
+ {kind:'role',id:'my-role',name:'设置'},{kind:'device',id:'device:device',name:'设置'}];
 const pixel='data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
 // What people and agents wrote beside interface text: a connected account called 设置 (and its owner's name), a quote
 // and its note, a pinned message, an image search described as 设置, swarm members (a custom role, a device, PugPort's
@@ -235,10 +234,6 @@ const usageApi=async path=>{
    tasks:group==='task'?taskCosts:[],projects:group==='project'?[{...counted,projectPath:'C:/Fixture'}]:[],total:1,offset:0,limit:20};}
  return {...emptySpend,insights,options:{projects:['C:/Fixture'],runtimes:insights.runtimes,accounts:[]}};
 };
-// Web agents' usage lines: at the limit, read, and an older reading.
-const webWindow={id:'five',label:'5h',usedPercent:60,resetsAt:at(3600)};
-const webLabels=[{cooldown:{resetsAt:at(10800),observedAt:stamp}},{quota:{status:'known',source:'fixture',observedAt:stamp,windows:[webWindow]}},
- {quota:{status:'known',source:'fixture',observedAt:stamp,stale:true,windows:[webWindow]}}].map(agent=>webQuotaLabel(agent,now));
 // The main conversation's group chat. Swarm members' lines: a device and a custom role named 设置, and a built-in role.
 const peerLines=()=>swarmChatLines(swarm(),[{id:'peer-a',from:'device',to:'custom',text:'设置',at:at(10),runId:'peer-run'},
  {id:'peer-b',from:'custom',to:'builtin',text:'设置',at:at(11),runId:'peer-run'},{id:'peer-c',from:'builtin',to:'custom',text:'完成',at:at(12),runId:'peer-run'}]);
@@ -249,7 +244,7 @@ const chatTask=(id,fields)=>({...queued,id,status:'completed',phase:'done',...fi
 const chatWorkflows=[chatTask('chat-parent'),chatTask('chat-child',{finalMessageId:'chat-reply',runIds:['chat-child-run'],delegation:{parentId:'chat-parent',
  role:'reviewer',requestId:'chat-review',agent:{label:'Work · 设置',provider:'codex',runtimeId:'named',caller:'Codex · 本机'}}}),
  chatTask('chat-role',{agentPreset:{id:'my-role',name:'设置'},input:{...queued.input,runtimeId:'api-qwen'}}),
- // Subtasks whose last word is PugPort's own: an outside agent's queued status and a system notice.
+ // Subtasks whose last word is PugPort's own: a system notice; and one a removed agent never finished.
  chatTask('chat-grok',{delegation:{parentId:'chat-parent',role:'worker',requestId:'chat-grok',agent:{label:'Grok Bot',externalAgentId:'grok-bot',caller:'Codex · 本机'}}}),
  chatTask('chat-notice',{delegation:{parentId:'chat-parent',role:'worker',requestId:'chat-notice',agent:{label:'Work · 设置',runtimeId:'named',caller:'Codex · 本机'}}})];
 const said=(id,workflowId,role,content,seconds,fields)=>({id,conversationId:'chat',workflowId,role,content,createdAt:at(seconds),...fields});
@@ -258,7 +253,7 @@ const chatMessages=[said('chat-ask','chat-parent','user','Synthetic request',1),
  {...applied,id:'chat-external',createdAt:at(5),externalAgent:{...applied.externalAgent,agentId:'muse',name:'Muse'}},said('chat-role-reply','chat-role','assistant','完成',6,{replyIdentity:{automatic:true,kind:'model',
   runs:[{runId:'chat-role-run',runtimeId:'named',accountLabel:'设置',model:'gpt-5.5',effort:'high',confirmed:true}]}}),
  said('chat-grok-task','chat-grok','user','设置',2.2),said('chat-grok-reply','chat-grok','assistant','已交给 Grok Bot，排队中…',2.4,
-  {externalAgent:{agentId:'grok-bot',name:'Grok Bot',status:'queued',request:'设置',updatedAt:stamp}}),
+  {externalAgent:{agentId:'grok-bot',name:'Grok Bot',status:'queued'}}),
  said('chat-notice-task','chat-notice','user','设置',2.6),said('chat-notice-reply','chat-notice','assistant','已授权写入，正在重跑同一请求。',2.8,
   {systemNotice:{text:'已授权写入，正在重跑同一请求。'}})];
 // Reply identities are shown, so the account a reply ran on (named 设置) appears in its heading.
@@ -371,7 +366,6 @@ void startInterfaceLanguage().then(()=>{
  mount('usage',<UsageSpend state={{...state,targets:[named,local],projects:[{...project,path:'C:/Fixture',name:'设置'}]}} api={usageApi} onInspect={()=>{}}/>);
  mount('folder-move',<FolderMoveDialog chat={{...conversation,title:'设置'}} folders={[{id:'folder',name:'设置',createdAt:stamp,updatedAt:stamp}]}
   api={api} reload={async()=>{}} notify={()=>{}} onClose={()=>{}}/>);
- mount('web-quota',<>{webLabels.map(label=><p key={label}>{label}</p>)}</>);
  const viewer=createRoot(document.getElementById('viewer'));
  viewer.render(<ImageViewer images={[{src:pixel,name:'设置',detail:'1 KB'}]} index={0} onIndex={()=>{}} onClose={()=>{}}/>);
  window.closeViewer=()=>viewer.unmount();
@@ -386,7 +380,7 @@ void startInterfaceLanguage().then(()=>{
     });
     await writeFile(
       join(directory, 'index.html'),
-      '<!doctype html><html><head><meta charset="utf-8"><link rel="stylesheet" href="fixture.css"><style>body{display:grid;grid-template-columns:600px 520px;gap:20px;align-items:start;padding:20px}#side,#names{display:grid;gap:16px}#names .mention-menu{position:static}#notice .notice{position:static}#dialog{display:none}#written{display:grid;gap:16px;grid-column:1/-1}#written .modal-backdrop,#written .quote-editor,#written .side-sheet{position:static}#written .side-sheet{max-height:none}</style></head><body><div id="trajectory"></div><div id="side"><div id="external"></div><div id="queue"></div><div id="task"></div><div id="running-task"></div><div id="delegation"></div><div id="pugport-delegation"></div><div id="output-delegation"></div><div id="relay-delegation"></div><div id="qwen-delegation"></div><div id="named-qwen-delegation"></div><div id="handed-delegation"></div><div id="trace"></div><div id="trace-short"></div><div id="side-chat"></div><div id="notice"></div><div id="reports"></div><div id="devices"></div><div id="slack"></div><div id="extension"></div></div><div id="names"><div id="card-name"></div><div id="folders"></div><div id="installed"></div><div id="quota-card"></div><div id="compact-quota"></div><div id="api-quota"></div><div id="target"></div><div id="background"></div><div id="checklist"></div><div id="routines"></div><div id="taste"></div><div id="taste-ready"></div><div id="writing"></div><div id="mentions"></div></div><div id="written"><div id="connectors"></div><div id="quote-editor"></div><div id="quote-chips"></div><div id="pinned"></div><div id="search"></div><div id="swarm"></div><div id="swarm-summary"></div><div id="usage"></div><div id="folder-move"></div><div id="organize-notice"></div><div id="web-quota"></div><div id="peer-lines"></div><div id="chat-history"></div><div id="reset-hints"></div><div id="expiry"></div></div><div id="confirm"></div><div id="dialog"></div><div id="viewer"></div><script src="fixture.js"></script></body></html>',
+      '<!doctype html><html><head><meta charset="utf-8"><link rel="stylesheet" href="fixture.css"><style>body{display:grid;grid-template-columns:600px 520px;gap:20px;align-items:start;padding:20px}#side,#names{display:grid;gap:16px}#names .mention-menu{position:static}#notice .notice{position:static}#dialog{display:none}#written{display:grid;gap:16px;grid-column:1/-1}#written .modal-backdrop,#written .quote-editor,#written .side-sheet{position:static}#written .side-sheet{max-height:none}</style></head><body><div id="trajectory"></div><div id="side"><div id="external"></div><div id="queue"></div><div id="task"></div><div id="running-task"></div><div id="delegation"></div><div id="pugport-delegation"></div><div id="output-delegation"></div><div id="relay-delegation"></div><div id="qwen-delegation"></div><div id="named-qwen-delegation"></div><div id="handed-delegation"></div><div id="trace"></div><div id="trace-short"></div><div id="side-chat"></div><div id="notice"></div><div id="reports"></div><div id="devices"></div><div id="slack"></div><div id="extension"></div></div><div id="names"><div id="card-name"></div><div id="folders"></div><div id="installed"></div><div id="quota-card"></div><div id="compact-quota"></div><div id="api-quota"></div><div id="target"></div><div id="background"></div><div id="checklist"></div><div id="routines"></div><div id="taste"></div><div id="taste-ready"></div><div id="writing"></div><div id="mentions"></div></div><div id="written"><div id="connectors"></div><div id="quote-editor"></div><div id="quote-chips"></div><div id="pinned"></div><div id="search"></div><div id="swarm"></div><div id="swarm-summary"></div><div id="usage"></div><div id="folder-move"></div><div id="organize-notice"></div><div id="peer-lines"></div><div id="chat-history"></div><div id="reset-hints"></div><div id="expiry"></div></div><div id="confirm"></div><div id="dialog"></div><div id="viewer"></div><script src="fixture.js"></script></body></html>',
     );
     await writeFile(
       join(directory, 'runner.cjs'),
@@ -557,7 +551,7 @@ void app.whenReady().then(async()=>{
   assert.deepEqual(await texts('#taste-ready .taste-test-text p'),['继续','继续']);
   assert.equal(await textOf('#writing .writing-preference-choice > span'),'设置 · gpt-5.5 · high');
   assert.match(await textOf('#writing .writing-preference-choice small'),/picked in a taste test · 继续$/);
-  assert.deepEqual(await texts('#mentions .mention-row strong'),['设置','Free','Read-only investigation','设置','Muse','设置']);
+  assert.deepEqual(await texts('#mentions .mention-row strong'),['设置','Free','Read-only investigation','设置','设置']);
   assert.deepEqual(await attr('.image-viewer','aria-label'),['Image preview 设置']);
   assert.deepEqual(await attr('.image-viewer-name','title'),['设置']);
   assert.deepEqual(await attr('.image-viewer-stage img','alt'),['设置']);
@@ -674,7 +668,6 @@ void app.whenReady().then(async()=>{
   // The exact reset time moved into the hover title (usage simplification, 10-31).
   assert.equal(await textOf('#quota-card .reset-time'),'Resets in 1 h 0 min');
   assert.equal((await attr('#quota-card .reset-time','title')).length,1);
-  assert.deepEqual(await texts('#web-quota p'),['Usage limit reached · Resets in 3 h 0 min','40% left · Resets in 1 h 0 min','Last reading · 40% left · Resets in 1 h 0 min']);
   assert.equal(await evaluate('[...document.querySelectorAll("#taste-ready .taste-test-verdict label")].at(-1).textContent.trim()'),"From now on, this project's Prose goes to it by default");
   // The main conversation's group chat: members' names as shown (a device and a role named 设置 as written, PugPort's
   // built-in role translated), what they said as written, and the turn count as a whole phrase ("1 turn").
@@ -689,8 +682,8 @@ void app.whenReady().then(async()=>{
   assert.deepEqual(await texts(subtask('chat-child')+' .exchange-preview'),['完成']);
   assert.deepEqual(await texts(subtask('chat-child')+' .delegated-message .participant-heading > strong'),['Codex · Local','Work · 设置']);
   assert.deepEqual(await texts(subtask('chat-child')+' .delegated-message .participant-addressee'),['→ Work · 设置','→ Codex · Local']);
-  // PugPort's own last word in a subtask still translates: an outside agent's queued status and a system notice.
-  assert.deepEqual(await texts(subtask('chat-grok')+' .exchange-preview'),['Handed to Grok Bot, queued…']);
+  // PugPort's own last word in a subtask still translates; what an agent removed from PugPort left behind stays as it was saved.
+  assert.deepEqual(await texts(subtask('chat-grok')+' .exchange-preview'),['已交给 Grok Bot，排队中…']);
   assert.deepEqual(await texts(subtask('chat-notice')+' .exchange-preview'),['Write access granted. Rerunning this request.']);
   // Who answered: a device named 设置 on PugPort's default account, an outside agent, a role named 设置 on Qwen 2, and
   // the account that reply ran on (named 设置) in its reply identity.

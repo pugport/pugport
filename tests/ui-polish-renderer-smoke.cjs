@@ -67,7 +67,6 @@ window.fetch=async(url,init={})=>{
  if(url==='/api/deleted-conversations')return response(f.deletedChats);
  if(url.includes('archived-conversations') || url.includes('scheduled-tasks'))return response([]);
  if(url==='/api/state')return response(f.state);
- if(url==='/api/external-agents')return response({agents:[]});
  if(url==='/api/conversations/chat' || url==='/api/conversations/unread-chat')return response({conversation:url.endsWith('/chat')?chat:unreadChat,messages:[],workflows:[],runs:[]});
  return response({});
 };

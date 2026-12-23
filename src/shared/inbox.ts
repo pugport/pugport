@@ -57,8 +57,7 @@ export type InboxSummary = { unread: number; attention: number; open: InboxNotic
 
 export const inboxText = {
   bankReauthTitle: '银行连接需要重新验证',
-  bankReauthBody:
-    '{0} 的授权已失效。已同步的数据都保留着；点下面的「银行连接」重新登录，也可以在Mod 页的详情里管理。',
+  bankReauthBody: '{0} 的授权已失效。已同步的数据都保留着；点下面的「银行连接」重新登录，也可以在Mod 页的详情里管理。',
   bankNewDataTitle: '银行有新交易',
   bankNewDataBody: '{0} 新同步了 {1} 笔交易。',
   ruleAddedTitle: '已添加项目规则',

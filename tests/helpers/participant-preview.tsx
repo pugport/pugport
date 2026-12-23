@@ -1,7 +1,6 @@
 // Synthetic browser review only. No API calls, credentials or application data.
 import { createRoot } from 'react-dom/client';
 import { ConversationHistory } from '../../src/ui/Workspace';
-import { grokBotHandoffNote } from '../../src/shared/external-agents';
 import type { AppState, ConversationMessage } from '../../src/shared/types';
 
 const stamp = '2026-10-13T04:05:00Z';
@@ -21,8 +20,6 @@ const external = (agentId: 'muse' | 'grok-bot', name: string): NonNullable<Conve
   agentId,
   name,
   status: 'done',
-  request: 'Synthetic question',
-  updatedAt: stamp,
 });
 const messages: ConversationMessage[] = [
   { ...message('user', '@@Muse 最近还有什么消息吗'), role: 'user' },
@@ -31,7 +28,7 @@ const messages: ConversationMessage[] = [
     '## 今天的进展\n\n已整理好本地示例。\n\n- 捕获主对话中的新回复\n- 保留列表、代码和表格\n- 等待你确认下一步',
     { ...external('muse', 'Muse'), untrusted: true },
   ),
-  message('handoff', grokBotHandoffNote, external('grok-bot', 'Grok Bot')),
+  message('handoff', '已复制到剪贴板并打开 Grok Bot', { ...external('grok-bot', 'Grok Bot'), status: 'needs-user' }),
   message(
     'long',
     Array.from({ length: 18 }, (_, i) => `${i + 1}. 这是第 ${i + 1} 条合成内容，用于验证长回复可以展开和收起。`).join(

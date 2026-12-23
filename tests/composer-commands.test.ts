@@ -204,10 +204,9 @@ test('the plan toggle preserves write permission and resets after sending', asyn
   view.harness.unmount();
 });
 
-test('devices, external agents and multiple called participants hide and ignore planFirst', async () => {
+test('devices and multiple called participants hide and ignore planFirst', async () => {
   const participants: CalledParticipant[][] = [
     [{ kind: 'device', id: 'fixture-device', name: 'Device' }],
-    [{ kind: 'external', id: 'fixture-external', name: 'External' }],
     [
       { kind: 'executor', id: 'a', name: 'A' },
       { kind: 'executor', id: 'b', name: 'B' },

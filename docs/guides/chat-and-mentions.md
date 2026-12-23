@@ -64,12 +64,11 @@ Typing a single `@` shows:
 - **Executor** — any enabled executor or specific account card on this computer (for example `@Claude`, `@Second Codex`, or `@Free` to pick a free model).
 - **Project files** — in a project chat, type `@` followed by part of a filename or path to reference files in the project folder.
 
-### Tier 2: `@@` — Devices and bots
+### Tier 2: `@@` — Devices
 
 Typing `@@` expands the menu to include:
 
 - **Devices** — your other computers running `pugport node` over Tailscale (for example `@@MacBook`).
-- **External agents** — bots you've added under **Usage & connections** → **Connections** → **Add** → **Bot** (`@@Muse` and `@@Grok Bot`).
 
 ### Tier 3: `@@@` — Remote servers
 
@@ -79,7 +78,7 @@ Typing `@@@` adds:
 
 ### Calling one participant vs several
 
-- **One participant** — routes the message directly to that role, executor, device, bot or server.
+- **One participant** — routes the message directly to that role, executor, device or server.
 - **Two to six participants** — mentioning 2 to 6 participants in one message starts a coordinated workflow where a coordinator delegates each participant's part and combines the results.
 
 ## Pinned messages, branches and side chat

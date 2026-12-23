@@ -2,7 +2,6 @@ import type { Conversation, ConversationMessage, TasteCandidate, Workflow } from
 import type { MessageQuote } from '../shared/quotes';
 import type { DraftAttachment } from './attachments';
 import type { DraftQuote } from './Quotes';
-import { isExternalAgentId } from '../shared/external-agents';
 import { deviceMentionPrefix } from '../shared/devices';
 import type { CalledParticipant } from '../shared/participants';
 import type { MentionItem } from './Mentions';
@@ -23,10 +22,10 @@ export type ComposerDraft = {
   /** A trial writer applies to this draft only and is consumed when the message is sent. */
   writer?: Pick<TasteCandidate, 'runtimeId' | 'model' | 'effort' | 'label'>;
   /**
-   * Who was called with @@, in the order they were picked: roles, executors, agents outside
-   * PugPort and devices alike. One answers the message itself (a role on the usual executor, an executor with its
-   * own defaults, an outside agent or a device), as before; two or more make it a coordinated task. The
-   * conversation's own role and the composer's own executor are unchanged either way.
+   * Who was called by name, in the order they were picked: roles, executors and devices alike. One answers the
+   * message itself (a role on the usual executor, an executor with its own defaults, or a device), as before; two or
+   * more make it a coordinated task. The conversation's own role and the composer's own executor are unchanged either
+   * way.
    */
   called?: CalledParticipant[];
   /** A single recipient inherited from the previous send, independent of @names in the new text. */
@@ -75,23 +74,6 @@ export function draftFromHistory(messages: ConversationMessage[], workflows: Wor
       (message) =>
         message.role === 'assistant' && message.conversationId === user.conversationId && !message.systemNotice,
     );
-  const external = user.externalRequest?.agentId;
-  if (external && isExternalAgentId(external)) {
-    const reply = replies.find(
-      (message) =>
-        message.externalAgent?.agentId === external &&
-        message.externalAgent.status === 'done' &&
-        // Desktop handoff also records done; only a routine reply or a pasted one is an answer from Grok Bot.
-        (external !== 'grok-bot' || message.externalAgent.routine?.replied || !!message.externalAgent.importedAt),
-    );
-    if (reply)
-      return {
-        ...draft,
-        called: [{ kind: 'external', id: external, name: reply.externalAgent!.name }],
-        stickyCalled: true,
-      };
-    return draft;
-  }
   const workflow = workflows.find(
     (item) => item.userMessageId === user.id && item.conversationId === user.conversationId && !item.delegation,
   );

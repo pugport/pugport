@@ -152,9 +152,6 @@ export type RuntimeSnapshot = {
     windows: QuotaWindow[];
     resetCredits?: ResetCredits;
     subscription?: SubscriptionPlan;
-    /** Grok Bot's billing identity and reported period start; never infer a reset from this date. */
-    billingBrand?: string;
-    currentPeriodStart?: string;
     note?: string;
     /** Cursor only: credit grants and on-demand spending, as cursor.com reports them (USD). */
     cursorCredits?: CursorCredits;
@@ -1256,7 +1253,6 @@ export type Conversation = {
   /** Only conversations hidden by project removal are restored with it. */
   removedWithProject?: string;
   pinnedAt?: string;
-  defaultExternalAgentId?: import('./external-agents.ts').ExternalAgentId;
   /** Messages tracked inside this conversation; separate from the sidebar conversation pin. */
   pinnedMessages?: ConversationMessagePin[];
   /** Advances only when the tracked message list or follow-up markers actually change. */
@@ -1335,15 +1331,14 @@ export type ConversationMessage = {
   generatedImages?: import('./image-generation.ts').MessageGeneratedImage[];
   /** Quoted passages shown as capsules on the user's message; `content` holds only what they typed. */
   quotes?: import('./quotes.ts').MessageQuote[];
-  /** A reply from an agent outside PugPort (a web agent) the user called with @@. */
+  /** An old reply from an agent outside PugPort (Muse, Grok Bot), shown read-only; no new ones are written. */
   externalAgent?: import('./external-agents.ts').ExternalAgentMessage;
-  /** The user's message that called such an agent; with a web agent it is left out of executors' context too. */
-  externalRequest?: { agentId: import('./external-agents.ts').ExternalAgentId; thirdParty?: boolean };
+  /** The user's old message to such an agent; with a web agent it is left out of executors' context too. */
+  externalRequest?: { agentId: string; thirdParty?: boolean };
   /** An answer written without tools after reading third-party text; kept out of executors' context. */
   untrustedContent?: boolean;
   /**
-   * The final answer of a message that called web agents, written with no tools from their replies (these names) and
-   * the other results: it carries third-party words, so executors never get it as context, as with the replies.
+   * An old final answer written with no tools from web agents' replies (these names) and the other results: it carries third-party words, so executors never get it as context, as with the replies.
    */
   combinedFrom?: string[];
   /** The coordinator's own answer, which the combined answer (this id) replaced in the conversation. */
@@ -1540,8 +1535,8 @@ export type Delegation = {
     deviceId?: string;
     /** A role (agent preset) the sub-task works in; routing still picks the executor unless one is named too. */
     presetId?: string;
-    /** An agent outside PugPort the user called with @@ (a web agent) answers this part itself. */
-    externalAgentId?: import('./external-agents.ts').ExternalAgentId;
+    /** Old records only: the part went to an agent outside PugPort (Muse, Grok Bot), so it never runs again. */
+    externalAgentId?: string;
     caller?: string;
   };
   /** The calling executor's suggested effort: a target for automatic selection, never a pin. */
@@ -1623,16 +1618,6 @@ export type Workflow = {
    * task continues by itself when that job finishes. Nothing failed, so this is shown as waiting, not an error.
    */
   waitingOn?: { kind: 'media-analysis'; jobId: string; done: number; total: number };
-  /**
-   * A message that called web agents: the coordinator's own answer, which their replies are combined with in a last
-   * tool-less step. Kept so that a reply arriving after the round can still be combined, once.
-   */
-  webCombine?: { answerId: string };
-  /**
-   * A part given to an agent outside PugPort whose reply arrived after the part had settled unanswered (the Grok Bot
-   * routine stops waiting after 30 minutes). Recorded once, so a repeated callback never takes the part up again.
-   */
-  lateReply?: { messageId: string; at: string; state: 'pending' | 'combined' | 'not-combined' };
   /** Review mode: what the automatic reviewer of this result decided, and what was done about it. */
   review?: {
     round: number;

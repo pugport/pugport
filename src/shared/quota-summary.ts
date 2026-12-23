@@ -1,20 +1,11 @@
 import { isNativeCli } from './provider-registry.ts';
 import type { ApiBudgetView } from './api-providers.ts';
 import type { Provider, QuotaWindow, RuntimeSnapshot, RuntimeTarget } from './types.ts';
-import {
-  activeWebCooldown,
-  webQuotaLabel,
-  webResetLabel,
-  webPlanLabel,
-  webQuotaStale,
-  type ExternalAgentView,
-  type WebTokenBalance,
-} from './external-agents.ts';
 
 export type QuotaLine = {
   id: string;
   label: string;
-  provider: Provider | 'web';
+  provider: Provider;
   windows: { name: string; remaining?: number; resetsAt?: string }[];
   plan?: string;
   status?: string;
@@ -27,8 +18,6 @@ export type QuotaLine = {
   pending?: true;
   /** What the bars under the line show: one per separate pool (Cursor's), else one bar (see `quotaBars`). */
   bars?: (number | undefined)[];
-  detail?: string;
-  balances?: WebTokenBalance[];
   /** An API card with a USD credit: the exact local balance behind the percentage (`pugport status`). */
   apiBudget?: {
     remainingUsd: number;
@@ -58,54 +47,12 @@ export function quotaOverviewWindows(runtime: Pick<RuntimeSnapshot, 'provider' |
   return windows;
 }
 
-/** Explicit @@ agents have their own lines, never router targets or platform totals. */
-export function webQuotaLines(agents: ExternalAgentView[], now = Date.now()): QuotaLine[] {
-  return agents
-    .filter(
-      (agent) =>
-        agent.added !== false &&
-        ((agent.kind === 'web' && agent.enabled) || (agent.kind === 'handoff' && agent.usageEnabled)),
-    )
-    .flatMap((agent) => {
-      const cooldown = activeWebCooldown(agent.cooldown, now);
-      const quota = agent.quota;
-      const windows = quota?.status === 'known' ? quota.windows : [];
-      const plan = webPlanLabel(quota);
-      if (!cooldown && !windows.some((window) => window.usedPercent !== null) && !quota?.balances?.length) return [];
-      const left = cooldown
-        ? 0
-        : windows.length
-          ? Math.min(...windows.map((window) => remaining(window) ?? 100))
-          : undefined;
-      return [
-        {
-          id: agent.id,
-          label: agent.name,
-          provider: 'web' as const,
-          status: 'ready',
-          ...(plan ? { plan } : {}),
-          windows: cooldown
-            ? [{ name: '额度', remaining: 0 }]
-            : windows.map((window) => ({
-                name: window.label,
-                remaining: remaining(window),
-                ...(typeof window.resetsAt === 'string' ? { resetsAt: window.resetsAt } : {}),
-              })),
-          ...(left !== undefined ? { tightest: left } : {}),
-          observedAt: cooldown?.observedAt ?? quota?.observedAt ?? null,
-          bars: windows.length || cooldown ? [left] : [],
-          detail: cooldown
-            ? webQuotaLabel(agent, now)
-            : windows.length
-              ? windows[0]?.resetNotReported
-                ? undefined
-                : webResetLabel(windows[0]?.resetsAt, now)
-              : undefined,
-          ...(quota?.balances?.length ? { balances: quota.balances } : {}),
-          ...(webQuotaStale(quota, now) ? { reference: true as const } : {}),
-        },
-      ];
-    });
+export function quotaResetLabel(resetsAt: string | null | undefined, now = Date.now()): string {
+  if (!resetsAt || !Number.isFinite(Date.parse(resetsAt))) return '重置时间未知';
+  const minutes = Math.ceil((Date.parse(resetsAt) - now) / 60_000);
+  if (minutes <= 0) return '等待新读数';
+  // Whole sentences, so the English window translates each one as a whole ("Resets in 1 h 0 min").
+  return minutes >= 60 ? `${Math.floor(minutes / 60)} 小时 ${minutes % 60} 分钟后重置` : `${minutes} 分钟后重置`;
 }
 
 /** "5h", "周", "日": the shortest name for a quota window. */
@@ -213,7 +160,6 @@ export function quotaLines(runtimes: RuntimeSnapshot[], targets: RuntimeTarget[]
 export function quotaTotals(lines: QuotaLine[]): QuotaTotal[] {
   const totals = new Map<Provider, QuotaTotal>();
   for (const line of lines) {
-    if (line.provider === 'web') continue;
     const entry = totals.get(line.provider) ?? { provider: line.provider, accounts: 0, known: 0, total: 0 };
     entry.accounts++;
     if (line.tightest !== undefined) {

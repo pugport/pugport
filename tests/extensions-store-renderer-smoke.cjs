@@ -54,7 +54,6 @@ const api=async(path,body,method)=>{
  if(path==='/api/github') return {enabled:false,state:'off'};
  if(path==='/api/web-search') return {provider:'deepseek',enabled:false,configured:false,monthlyLimitCny:5,month:'2026-10',usage:{requests:0,billableRequests:0,uncertainRequests:0,estimatedCostCny:0,reservedCny:0}};
  if(path==='/api/slack') return {enabled:false,status:'off',users:[],activeTasks:0};
- if(path==='/api/external-agents') return {agents:[]};
  if(path==='/api/devices') return {slackHost:null,devices:[{id:'fixture-device',name:'合成设备',online:true}]};
  if(path==='/api/external/connections') return {server:'synthetic',tools:[],snippet:''};
  if(path==='/api/external/terminal-command') return {folder:'C:/Synthetic/PugPort',platform:'win32'};

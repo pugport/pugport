@@ -141,7 +141,7 @@ What the turn would otherwise send elsewhere either runs on the picked local car
   the local model, which can use [local web search](../LOCAL-WEB-SEARCH.md): only a short query it writes leaves this
   computer. Tools
   that start other models (`run_judge`, lanes, messages to other chats, schedules, pull request watches) are not offered.
-- Calling an outside agent or a device (picked, `@@name`, or in plain words), an online card or the free relay in the
+- Calling a device (picked, `@@name`, or in plain words), an online card or the free relay in the
   same message is refused before anything is handed over.
 - Laya cloud routing, the router training upload, Hindsight, memory tidying, pin summaries, folder sorting and executor
   diagnosis leave the turn out. The turn is marked when it is sent, so this holds for a turn that is queued, cancelled or

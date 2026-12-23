@@ -1,5 +1,5 @@
 /*
- * Who the user called by name in one message (`@` roles and executors, `@@` devices and bots). One called
+ * Who the user called by name in one message (`@` roles and executors, `@@` devices). One called
  * participant answers that message as before; two or more make it a coordinated task, where a coordinator hands
  * each of them the part the user's words give it.
  */
@@ -8,7 +8,7 @@ import { findMentions, withoutMentionName, type MentionTier } from './mentions.t
 
 export const freeChainMentionId = 'free-chain';
 
-export type ParticipantKind = 'role' | 'executor' | 'external' | 'device';
+export type ParticipantKind = 'role' | 'executor' | 'device';
 
 /** One called participant, as the composer keeps it: the name is what follows the @ in the text. */
 export type CalledParticipant = { kind: ParticipantKind; id: string; name: string; tier?: MentionTier };
@@ -18,10 +18,6 @@ export type Participant = CalledParticipant & {
   /** The exact name for `delegate` / `delegate_many` (an executor's full card name, a role's name, …). */
   agent: string;
   description?: string;
-  /** A web agent: its reply is a third party's words, never handed to an executor that has tools. */
-  thirdParty?: boolean;
-  /** Desktop hand-off: delivery only, with no reply channel. */
-  handoff?: boolean;
 };
 
 /** How many may be called in one message; more would be a crowd, not a team. */
@@ -30,12 +26,11 @@ export const participantLimit = 6;
 export const participantKindLabels: Record<ParticipantKind, string> = {
   role: '角色',
   executor: '执行器',
-  external: '外部智能体',
   device: '设备',
 };
 
-/** How many @ a kind needs at least: bots and devices need two, so a passing "@Muse" stays plain text. */
-export const participantTiers: Record<ParticipantKind, MentionTier> = { role: 1, executor: 1, external: 2, device: 2 };
+/** How many @ a kind needs at least: devices need two, so a passing "@name" stays plain text. */
+export const participantTiers: Record<ParticipantKind, MentionTier> = { role: 1, executor: 1, device: 2 };
 
 export const participantKey = (item: Pick<CalledParticipant, 'kind' | 'id'>) => `${item.kind}:${item.id}`;
 
@@ -83,7 +78,6 @@ export const withoutCalledName = (text: string, name: string, called: readonly C
 export function calledFields(called: readonly CalledParticipant[] = []): {
   agentPresetId?: string;
   runtimeId?: string;
-  externalAgentId?: string;
   deviceId?: string;
   participants?: { kind: ParticipantKind; id: string }[];
 } {
@@ -96,6 +90,5 @@ export function calledFields(called: readonly CalledParticipant[] = []): {
   if (!one) return {};
   if (one.kind === 'role') return { agentPresetId: one.id };
   if (one.kind === 'executor') return { runtimeId: one.id };
-  if (one.kind === 'external') return { externalAgentId: one.id };
   return { deviceId: plainId(one) };
 }

@@ -50,10 +50,7 @@ These are local skill files, not the packages' lifecycle hooks. Local provenance
 
 | Requirement | Existing enforcement |
 | --- | --- |
-| New Bot configuration survives restart, remains visible when disabled, and preserves old settings | `tests/external-agent-addition.test.ts` |
-| Bot addition works through the shared dialog and does not send a message or open a login window automatically | `tests/bot-addition-renderer.test.ts`, included by the default `tests/*.test.ts` command |
 | Uninstalled default CLIs stay hidden while configured accounts remain manageable | `tests/native-discovery-visibility.test.ts` |
-| Changed Bot settings discard old service and desktop readings, including an immediate read after clearing the usage URL | `tests/external-agents.test.ts`, `tests/web-usage-live.test.ts` |
 | Completed quota failures and authentication errors do not remain in the initial loading state | `tests/quota-display.test.ts`, `tests/controller-identity-evidence.test.ts` |
 | Claude metadata scans can read usage without changing task execution or inherited privacy controls | `tests/claude.test.ts` |
 | Managed Mac login preserves profile isolation and clears process state after exit or launch failure | `tests/macos-account-login.test.ts` |

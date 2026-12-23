@@ -11,7 +11,7 @@ import {
 import { fetchBalance } from '../src/server/api-providers.ts';
 import { Controller } from '../src/server/controller.ts';
 import { apiBudgetSyncSource, apiPreset, type ApiBudgetPolicy } from '../src/shared/api-providers.ts';
-import { apiBillingPartition, apiBillingTargetPattern } from '../src/shared/web-bridge.ts';
+import { apiBillingPartition, apiBillingTargetPattern } from '../src/shared/api-billing.ts';
 
 const now = Date.parse('2026-12-11T12:00:00Z');
 const at = (hours = 0) => new Date(now + hours * 3_600_000).toISOString();

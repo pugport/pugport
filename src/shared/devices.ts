@@ -78,7 +78,7 @@ export type DevicesView = {
   githubHost?: string | null;
 };
 
-/** In the @@ list a device's id is prefixed, so it never collides with an external agent's. */
+/** In the @@ list a device's id is prefixed, so it never collides with another mention's. */
 export const deviceMentionPrefix = 'device:';
 export const deviceNameLimit = 24;
 

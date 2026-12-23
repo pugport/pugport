@@ -33,7 +33,7 @@ With `--local` the chat starts fixed to the local model, the way `/model` fixes 
 
 Inside the full-screen chat:
 
-- Type `@` to mention a role or executor card, or `@@` to mention a paired device or external bot.
+- Type `@` to mention a role or executor card, or `@@` to mention a paired device.
 - Slash commands:
   - `/new` — start a new chat in this folder.
   - `/status` — display remaining usage limits across your accounts.
@@ -83,14 +83,13 @@ When a local task runs and finishes, `--json` prints one JSON object with these 
 | `result` | `string` | The final assistant reply text. |
 | `error` | `string \| undefined` | Error message when the task did not complete cleanly. |
 
-When a message is queued without starting a local task immediately or handed directly to a paired device or external bot, `--json` prints:
+When a message is queued without starting a task immediately, `--json` prints:
 
 | Field | Type | Description |
 | --- | --- | --- |
 | `conversationId` | `string` | The conversation ID where the message was posted. |
 | `note` | `string \| undefined` | Status note from PugPort. |
 | `queued` | `boolean \| undefined` | `true` when the message was added to the queue. |
-| `handedTo` | `string \| undefined` | Name of the device or external bot that received the task. |
 
 ## `pugport wait`
 

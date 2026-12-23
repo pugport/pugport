@@ -144,7 +144,7 @@ test('Mentions hides free without enabled sources and renders an icon and descri
     mentionItems([], [{ ...target, enabled: false }]).some((item) => item.id === freeChainMentionId),
     false,
   );
-  const item = mentionItems([], [], [], [], [target]).find((row) => row.id === freeChainMentionId)!;
+  const item = mentionItems([], [], [], [target]).find((row) => row.id === freeChainMentionId)!;
   assert.equal(item.name, '免费');
   const html = renderToStaticMarkup(
     createElement(MentionMenu, {

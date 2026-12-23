@@ -67,10 +67,6 @@ test('deep links focus the row unless it has an explicit safe field', async () =
     assert.equal(focused, safeField ? 'field' : 'row');
     h.unmount();
   }
-  const markers = readdirSync('src/ui').filter(
-    (file) => file.endsWith('.tsx') && /\bdata-settings-focus(?:\s|=)/.test(readFileSync(`src/ui/${file}`, 'utf8')),
-  );
-  assert.deepEqual(markers, ['ExternalAgents.tsx']);
 });
 
 test('deep links retry after hidden changes instead of completing on a hidden field', async () => {
@@ -88,7 +84,7 @@ test('deep links retry after hidden changes instead of completing on a hidden fi
     },
   };
   const row = {
-    dataset: { settingsItem: 'grok-bot' },
+    dataset: { settingsItem: 'synthetic' },
     classList: { contains: () => true, add() {}, remove() {} },
     parentElement: null,
     querySelectorAll: () => [],
@@ -118,7 +114,7 @@ test('deep links retry after hidden changes instead of completing on a hidden fi
   findNode(tree, (node) => node.props.className === 'settings-content')!.props.ref.current = {
     querySelectorAll: () => [row],
   };
-  props.target = { id: 'grok-bot', request: 1 };
+  props.target = { id: 'synthetic', request: 1 };
   h.render('SettingsShell', props);
   assert.equal(clicks, 1);
   assert.equal(doc.activeElement, row, 'fall back to the row while details are hidden');
@@ -264,14 +260,7 @@ test('category IDs and order are stable; only the current category supplies comp
   for (const category of settingsCategories) {
     shell().props.onCategory(category.id);
     const tree = render();
-    const names = [
-      'ExtensionsPage',
-      'SlackGateway',
-      'AgentConnect',
-      'TerminalCommand',
-      'ExternalAgentsCard',
-      'DevicesCard',
-    ];
+    const names = ['ExtensionsPage', 'SlackGateway', 'AgentConnect', 'TerminalCommand', 'DevicesCard'];
     const expected = category.id === 'devices' ? ['DevicesCard'] : [];
     for (const name of names)
       assert.equal(
@@ -284,39 +273,6 @@ test('category IDs and order are stable; only the current category supplies comp
   }
   h.unmount();
 });
-
-for (const solo of [false, true]) {
-  test(`Grok routine opens Connections at grok-bot${solo ? ' in the pop-out with a return control' : ''}`, () => {
-    const h = uiHarness(studio, {
-      location: { search: solo ? '?view=conversation&id=c' : '' },
-      localStorage: {
-        getItem: (key: string) =>
-          key === 'agent-studio-conversation' ? 'c' : key === 'agent-studio-project' ? 'p' : null,
-        setItem() {},
-      },
-      __backend: { state, api: async () => ({}), reload: async () => {} },
-    });
-    const tree = h.render('default');
-    const workspace = solo
-      ? findNode(tree, (node) => node.type?.name === 'ConversationWorkspace')!
-      : findNode(tree, (node) => node.type?.name === 'SplitView')!.props.children('', 0);
-    workspace.props.onManageConnectors('grok-bot');
-    const opened = h.render('default');
-    const shell = findNode(opened, (node) => node.type?.name === 'ExtensionsHome')!;
-    assert.equal(shell.props.tab, 'connections');
-    assert.equal(shell.props.target.id, 'grok-bot');
-    shell.props.onTab('skills');
-    assert.equal(
-      findNode(h.render('default'), (node) => node.type?.name === 'ExtensionsHome')!.props.target,
-      undefined,
-    );
-    if (solo) {
-      findNode(opened, (node) => node.type === 'button' && node.props.children === '返回对话')!.props.onClick();
-      assert.ok(findNode(h.render('default'), (node) => node.type?.name === 'ConversationWorkspace'));
-    }
-    h.unmount();
-  });
-}
 
 test('only settings-permissions writes the settings API anywhere in UI sources', () => {
   for (const file of readdirSync('src/ui').filter(

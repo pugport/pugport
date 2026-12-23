@@ -116,59 +116,42 @@ test('one called answers by itself exactly as before; two or more are sent as on
   assert.deepEqual(calledFields([]), {});
   assert.deepEqual(calledFields([role('code-review', '代码审查')]), { agentPresetId: 'code-review' });
   assert.deepEqual(calledFields([{ kind: 'executor', id: 'grok', name: 'Grok' }]), { runtimeId: 'grok' });
-  assert.deepEqual(calledFields([{ kind: 'external', id: 'grok-bot', name: 'Grok Bot' }]), {
-    externalAgentId: 'grok-bot',
-  });
   const device = { kind: 'device' as const, id: 'device:6f9619ff-8b86-4d11-b42d-00c04fc964ff', name: 'box' };
   assert.deepEqual(calledFields([device]), { deviceId: '6f9619ff-8b86-4d11-b42d-00c04fc964ff' });
-  assert.deepEqual(
-    calledFields([role('code-review', '代码审查'), { kind: 'external', id: 'muse', name: 'Muse' }, device]),
-    {
-      participants: [
-        { kind: 'role', id: 'code-review' },
-        { kind: 'external', id: 'muse' },
-        { kind: 'device', id: '6f9619ff-8b86-4d11-b42d-00c04fc964ff' },
-      ],
-    },
-  );
+  assert.deepEqual(calledFields([role('code-review', '代码审查'), device]), {
+    participants: [
+      { kind: 'role', id: 'code-review' },
+      { kind: 'device', id: '6f9619ff-8b86-4d11-b42d-00c04fc964ff' },
+    ],
+  });
 });
 
 const everyone = (): MentionItem[] =>
-  mentionItems(
-    builtinAgentPresets,
-    [card('grok-native', 'grok', 'Grok · 本机'), card('codex-b', 'codex', 'Codex B')],
-    [
-      {
-        id: 'grok-bot',
-        name: 'Grok Bot',
-        kind: 'web',
-        description: '通过它的网页版提问',
-        enabled: true,
-        available: true,
-      },
-    ],
-    [{ id: '6f9619ff-8b86-4d11-b42d-00c04fc964ff', name: 'box', address: 'box', online: true }] as never,
-  );
+  mentionItems(builtinAgentPresets, [card('grok-native', 'grok', 'Grok · 本机'), card('codex-b', 'codex', 'Codex B')], [
+    { id: '6f9619ff-8b86-4d11-b42d-00c04fc964ff', name: 'box', address: 'box', online: true },
+  ] as never);
 
 test('the @@ list: 常用 first when something was called, then one group per kind, each by use and recency', () => {
   const items = everyone();
   const fresh = mentionSections(items, '', {});
   assert.deepEqual(
     fresh.map((section) => section.title),
-    ['角色', '执行器', '设备', '外部智能体'],
+    ['角色', '执行器', '设备'],
     'no 常用 before anything was called',
   );
   const usage = {
     'executor:codex-b': { count: 5, last: 1 },
     'code-review': { count: 3, last: 9 },
     investigation: { count: 3, last: 4 },
-    'external:grok-bot': { count: 1, last: 2 },
+    // Still counted from before Grok Bot was removed: ignored.
+    'external:grok-bot': { count: 9, last: 2 },
+    'executor:grok-native': { count: 1, last: 2 },
     'third-party-review': { count: 1, last: 8 },
   };
   const sections = mentionSections(items, '', usage);
   assert.deepEqual(
     sections.map((section) => section.title),
-    ['常用', '角色', '执行器', '设备', '外部智能体'],
+    ['常用', '角色', '执行器', '设备'],
   );
   assert.deepEqual(
     sections[0]!.items.map((item) => item.name),
@@ -178,20 +161,12 @@ test('the @@ list: 常用 first when something was called, then one group per ki
   const roles = sections.find((section) => section.id === 'role')!;
   assert.ok(!roles.items.some((item) => item.id === 'code-review'), 'what is in 常用 is not listed twice');
   assert.equal(sections.find((section) => section.id === 'executor')!.items[0]!.name, 'Grok');
-  assert.equal(
-    sections.find((section) => section.id === 'external')!.items[0]!.name,
-    'Grok Bot',
-    'Grok Bot was used, but 常用 was already full',
-  );
 
   // Typing filters every group, and empty groups go away.
   const typed = mentionSections(items, 'grok', usage);
   assert.deepEqual(
     typed.map((section) => [section.title, section.items.map((item) => item.name)]),
-    [
-      ['常用', ['Grok Bot']],
-      ['执行器', ['Grok']],
-    ],
+    [['常用', ['Grok']]],
   );
   assert.deepEqual(mentionSections(items, 'zzz', usage), []);
 
@@ -223,7 +198,7 @@ test('the list shows group titles, avatars and one line each; a kind tag only in
       onCreate() {},
     }),
   );
-  for (const title of ['常用', '角色', '执行器', '设备', '外部智能体']) assert.match(html, new RegExp(`>${title}<`));
+  for (const title of ['常用', '角色', '执行器', '设备']) assert.match(html, new RegExp(`>${title}<`));
   assert.equal((html.match(/class="mention-kind"/g) ?? []).length, 1, 'only the 常用 row says what kind it is');
   assert.match(html, /class="avatar /);
   assert.match(html, /aria-disabled="true"[^>]*class="mention-row role[^"]*called/);
@@ -282,11 +257,7 @@ function composer(bodies: any[], remoteServers: unknown[] = []) {
         },
       };
     }
-    if (path === '/api/external-agents')
-      return {
-        agents: [{ id: 'muse', name: 'Muse', kind: 'web', description: '网页版', enabled: true, available: true }],
-      };
-    if (path === '/api/devices') return { devices: [] };
+    if (path === '/api/devices') return { devices: [{ id: 'd1', name: 'box', address: 'box', online: true }] };
     if (path === '/api/remote-servers' || path === '/api/remote-servers?refresh=instabox')
       return { servers: remoteServers };
     return { messages: [] };
@@ -342,24 +313,24 @@ test('in the composer: several called with @@, shown as tags, sent together as o
   view.type('@代码审查 先审查，@Grok 再修 @@');
   await nextTurn();
   view.input();
-  // The agent list arrives a moment after the list opens.
+  // The device list arrives a moment after the list opens.
   await nextTurn();
   const open = view.menu()!;
   assert.deepEqual([...open.props.called], ['role:code-review', 'executor:grok-native'], 'called ones are marked');
-  const muse = open.props.items.find((item: MentionItem) => item.id === 'muse');
+  const box = open.props.items.find((item: MentionItem) => item.name === 'box');
   assert.ok(!open.props.items.some((item: MentionItem) => item.id === 'code-review'), 'roles are not shown in tier 2');
-  view.menu()!.props.onPick(muse);
+  view.menu()!.props.onPick(box);
   assert.deepEqual(
     Array.from(view.draft().called!, (item) => item.name),
-    ['代码审查', 'Grok', 'Muse'],
+    ['代码审查', 'Grok', 'box'],
   );
-  const text = '@代码审查 先审查，@Grok 再修，@@Muse 起个标题';
+  const text = '@代码审查 先审查，@Grok 再修，@@box 跑测试';
   view.type(text);
   const tag = view.node(
     (value) =>
       value.props?.className === 'composer-tag mention' &&
       value.props.children?.[0]?.props?.translate === 'no' &&
-      value.props.children[0].props.children?.[1] === 'Muse',
+      value.props.children[0].props.children?.[1] === 'box',
   );
   assert.ok(tag, 'every called one has its tag');
   view.submit();
@@ -367,11 +338,11 @@ test('in the composer: several called with @@, shown as tags, sent together as o
   assert.deepEqual(JSON.parse(JSON.stringify(bodies[0].participants)), [
     { kind: 'role', id: 'code-review' },
     { kind: 'executor', id: 'grok-native' },
-    { kind: 'external', id: 'muse' },
+    { kind: 'device', id: 'd1' },
   ]);
   assert.equal(bodies[0].agentPresetId, undefined, 'no single role pin');
   assert.equal(bodies[0].runtimeId, undefined, 'no single executor pin');
-  assert.equal(bodies[0].externalAgentId, undefined);
+  assert.equal(bodies[0].deviceId, undefined);
   assert.equal(bodies[0].content, text);
   assert.equal(view.draft().called, undefined, 'the calls are used up');
   view.harness.unmount();
@@ -488,10 +459,11 @@ const said = (id: string, role: 'user' | 'assistant', content: string, extra: Pa
   ({ id, conversationId: 'a', role, content, createdAt: stamp, ...extra }) as ConversationMessage;
 const participants = [
   { kind: 'role' as const, id: 'code-review', name: '代码审查', agent: '代码审查' },
-  { kind: 'external' as const, id: 'grok-bot' as const, name: 'Grok Bot', agent: 'Grok Bot', thirdParty: true },
+  // Saved before Grok Bot was removed from PugPort.
+  { kind: 'external', id: 'grok-bot', name: 'Grok Bot', agent: 'Grok Bot', thirdParty: true } as never,
 ];
 
-test('in the conversation: each part is labelled with who did it, and a web reply keeps its third-party panel', () => {
+test('in the conversation: each part is labelled with who did it, and an old web reply keeps its third-party note', () => {
   const root = task('root', {
     input: { ...task('x').input, content: '@代码审查 审查，@Grok Bot 起口号', swarm: true, participants },
     finalMessageId: 'final',
@@ -528,8 +500,6 @@ test('in the conversation: each part is labelled with who did it, and a web repl
             agentId: 'grok-bot',
             name: 'Grok Bot',
             status: 'done',
-            request: '起一句口号',
-            updatedAt: stamp,
             untrusted: true,
           },
         }),
@@ -632,7 +602,6 @@ test('terminal completion keeps tunnel devices on tier three', async () => {
   const items = terminalItems(
     [],
     [],
-    [],
     [
       {
         id: 'server',
@@ -661,7 +630,7 @@ test('server menu offers connected and unconnected servers as selectable rows', 
       tunnel: { ssh: 'fixture', remotePort: 4318 },
     },
   ];
-  const items = mentionItems([], [], [], devices);
+  const items = mentionItems([], [], devices);
   assert.equal(items[0]?.tier, 3);
   const html = renderToStaticMarkup(
     createElement(MentionMenu, {

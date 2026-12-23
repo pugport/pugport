@@ -80,13 +80,7 @@ import {
   shownMentionName,
   type MentionItem,
 } from './Mentions';
-import {
-  CombinedReplyNote,
-  ExternalReplyPanel,
-  externalPersona,
-  externalReplyIsNotice,
-  useExternalAgents,
-} from './ExternalAgents';
+import { CombinedReplyNote, ExternalReplyPanel, externalPersona } from './ExternalAgents';
 import {
   ConversationExchange,
   MentionText,
@@ -97,12 +91,6 @@ import {
   participantStyle,
   type ParticipantIdentity,
 } from './ParticipantReply';
-import {
-  externalAgentCatalog,
-  externalAgentIds,
-  externalInvocation,
-  type ExternalAgentId,
-} from '../shared/external-agents';
 import { useDevices } from './Devices';
 import { ServerEnroll } from './ServerEnroll';
 import { wakeInstabox } from './instabox';
@@ -304,7 +292,6 @@ import {
   filesFromTransfer,
   isAttachmentImage,
   selectAttachmentFiles,
-  textOnlyRecipients,
   uploadDraftAttachments,
   pastedAttachmentFiles,
   type DraftAttachment,
@@ -2310,11 +2297,9 @@ export function ConversationWorkspace({
   onConversation,
   onBeforeSend,
   onAddProject,
-  onNewExternalChat,
   onInspect,
   traceRequest,
   onSideChat,
-  onManageConnectors,
   onOpenSettings,
   onOpenModeStore,
   onModDetails,
@@ -2357,13 +2342,11 @@ export function ConversationWorkspace({
   onConversation: (conversation: Conversation) => void;
   onBeforeSend?: () => Promise<boolean>;
   onAddProject: () => void;
-  onNewExternalChat?: (agentId: ExternalAgentId) => void;
   onMemory: () => void;
   onInspect: (id: string) => void;
   /** Opens this chat's Trace on a run, e.g. from Run history. A new nonce reopens it. */
   traceRequest?: { runId: string; nonce: number };
   onSideChat?: (workflow: Workflow) => void;
-  onManageConnectors?: () => void;
   onOpenSettings?: (category: SettingsCategory, focusId?: string) => void;
   onOpenModeStore?: (conversationId: string) => void;
   onModDetails?: (modId: string) => void;
@@ -2766,54 +2749,6 @@ export function ConversationWorkspace({
     setSlashOpen(false);
   }, [scope]);
 
-  // Read availability when opening the picker or a bound chat.
-  const { agents: externalAgents, status: externalAgentsStatus } = useExternalAgents(
-    api,
-    !!conversation?.defaultExternalAgentId ||
-      (!!mentionQuery && mentionQuery.tier === 2) ||
-      // Whether a request like "让 Muse 解释…" reaches Muse depends on Muse being ready.
-      (!!attachments.length &&
-        !!externalInvocation(
-          content,
-          externalAgentIds.map((id) => ({ id, name: externalAgentCatalog[id].name })),
-        )),
-    !!conversation?.defaultExternalAgentId,
-  );
-  const boundAgentId = conversation?.defaultExternalAgentId;
-  const boundAgent = externalAgents.find((agent) => agent.id === boundAgentId);
-  const boundAgentReason = externalAgentsStatus
-    ? externalAgentsStatus === 'loading'
-      ? '正在读取智能体状态'
-      : '无法读取智能体状态'
-    : !boundAgent
-      ? '尚未添加'
-      : !boundAgent.enabled
-        ? '已关闭'
-        : !boundAgent.available
-          ? (boundAgent.reason ?? '现在不能用')
-          : undefined;
-  const [unbinding, setUnbinding] = useState(false);
-  const unbindPending = useRef(false);
-  async function unbindExternalAgent() {
-    if (!conversation || unbindPending.current) return;
-    unbindPending.current = true;
-    setUnbinding(true);
-    const capturedScope = scope;
-    try {
-      const updated = await api<Conversation>(
-        `/api/conversations/${conversation.id}`,
-        { defaultExternalAgentId: null },
-        'PATCH',
-      );
-      if (scopeRef.current === capturedScope && mounted.current) onConversation(updated);
-      await reload();
-    } catch (error) {
-      notify({ tone: 'error', message: errorText(error) });
-    } finally {
-      unbindPending.current = false;
-      if (mounted.current) setUnbinding(false);
-    }
-  }
   const availableDevices = useDevices(
     api,
     !conversation?.incognito &&
@@ -2865,8 +2800,8 @@ export function ConversationWorkspace({
     setMentionQuery(undefined);
   };
   const allMentionChoices = useMemo(
-    () => mentionChoicesFor(agentPresets, availableCoreTargets(state.targets), externalAgents, devices, state.targets),
-    [agentPresets, state.targets, externalAgents, devices],
+    () => mentionChoicesFor(agentPresets, availableCoreTargets(state.targets), devices, state.targets),
+    [agentPresets, state.targets, devices],
   );
   // A group chat calls only its own members.
   const groupMemberKeys = useMemo(
@@ -2882,11 +2817,6 @@ export function ConversationWorkspace({
   );
   // Everyone this message calls, in the order they were picked; the list marks them instead of offering them again.
   const called = useMemo(() => draft.called ?? [], [draft.called]);
-  const textOnly = textOnlyRecipients(attachments.length, called, content, externalAgents, boundAgentId);
-  const textOnlyNames = textOnly ? [new Intl.ListFormat(currentLocale()).format(textOnly.names)] : [];
-  const textOnlyNotice = textOnly?.mixed
-    ? '{0} 只能收文字，收不到附件；其他参与者照常可以用附件。'
-    : '{0} 只能收文字，收不到附件。要发附件，请换个参与者。';
   const calledDevice = called.length === 1 && called[0]?.kind === 'device' ? called[0] : undefined;
   const selectedDevice = devices.find((device) => `${deviceMentionPrefix}${device.id}` === calledDevice?.id);
   const deviceFolder = calledDevice ? (draft.deviceFolder?.trim() ?? '') : '';
@@ -2895,10 +2825,7 @@ export function ConversationWorkspace({
     calledDevice && selectedDevice?.allowWrite === false ? '这台设备已关闭写入，请在设备上开启后刷新。' : '';
   const composerReadOnly = !!deviceWriteReason || mode === 'chat' || permission === 'read-only';
   const draftRole = agentPresets.find((preset) => preset.id === draft.agentPresetId);
-  const canPlanFirst =
-    !conversation?.swarm &&
-    called.length <= 1 &&
-    !called.some((item) => item.kind === 'device' || item.kind === 'external');
+  const canPlanFirst = !conversation?.swarm && called.length <= 1 && !called.some((item) => item.kind === 'device');
   const calledKeys = useMemo(() => new Set(called.map(participantKey)), [called]);
   const mentionGroups = useMemo(
     () =>
@@ -2909,7 +2836,7 @@ export function ConversationWorkspace({
                   mentionQuery.tier === 1
                     ? item.kind === 'role' || item.kind === 'executor'
                     : mentionQuery.tier === 2
-                      ? (item.kind === 'device' && item.tier !== 3) || item.kind === 'external'
+                      ? item.kind === 'device' && item.tier !== 3
                       : item.kind === 'device' && item.tier === 3,
                 )
               : [],
@@ -3770,15 +3697,12 @@ export function ConversationWorkspace({
       inputRef.current?.setSelectionRange(caret, caret);
     });
   }
-  function submitComposer(ctrlKey = false, textOnlyChosen = false) {
+  function submitComposer(ctrlKey = false) {
     const queue = running ? (autoSteer ? ctrlKey : !ctrlKey) : undefined;
-    return emptyComposer ? (queue ? undefined : steerEmptyComposer()) : send(queue, undefined, textOnlyChosen);
+    return emptyComposer ? (queue ? undefined : steerEmptyComposer()) : send(queue);
   }
-  /**
-   * `typed` is the composer's text, or a question card's answer (only offered while the composer is empty).
-   * `textOnlyChosen`: the user chose to send a text-only agent the words alone, without the files.
-   */
-  async function send(queue?: boolean, typed = content, textOnlyChosen = false) {
+  /** `typed` is the composer's text, or a question card's answer (only offered while the composer is empty). */
+  async function send(queue?: boolean, typed = content) {
     if (typed.trim() === '/bug') {
       openProblemReport();
       changeDraft(scope, (previous) => ({ ...previous, content: '' }));
@@ -3803,12 +3727,6 @@ export function ConversationWorkspace({
       notify({ tone: 'error', message: '直接搜索暂不支持文件或图片附件，请先移除附件。' });
       return;
     }
-    // A mixed group still goes out: the server gives the agent the words and the others the files.
-    if (!directSearch && textOnly && !textOnly.mixed && !textOnlyChosen) {
-      notify({ tone: 'error', message: textOnlyNotice, names: textOnlyNames });
-      return;
-    }
-    const outgoing = textOnly && !textOnly.mixed ? [] : attachments;
     if (unavailableProfile) {
       notify({ tone: 'error', message: '所选路由方案不可用，请选择自动或另一套路由方案。' });
       return;
@@ -3889,8 +3807,8 @@ export function ConversationWorkspace({
     }
     sendingRef.current = true;
     // Only uploading files keeps the composer busy; a plain message goes out without a wait.
-    setSending(outgoing.length > 0);
-    setSendingLabel(outgoing.length ? '正在上传附件…' : '');
+    setSending(attachments.length > 0);
+    setSendingLabel(attachments.length ? '正在上传附件…' : '');
     const capturedScope = scope;
     const isCurrent = () => mounted.current && scopeRef.current === capturedScope;
     const text = typed.trim() || (quotes.length ? '' : '请查看所附文件或图片，并说明内容与可协助的事项。');
@@ -3904,7 +3822,7 @@ export function ConversationWorkspace({
         scope: capturedScope,
         conversationId: conversation?.id ?? draft.createdConversation?.id,
         content: typed.trim(),
-        images: outgoing.flatMap((item) => (item.previewUrl ? [item.previewUrl] : [])),
+        images: attachments.flatMap((item) => (item.previewUrl ? [item.previewUrl] : [])),
         quotes: sentQuotes(quotes),
         sentAt: new Date().toISOString(),
         snapshot,
@@ -3968,12 +3886,7 @@ export function ConversationWorkspace({
         runtimeId: calledRuntime,
         ...outside
       } = groupCalled ? {} : calledFields(calledNow);
-      const planFirst =
-        snapshot.planFirst &&
-        !conversation?.swarm &&
-        calledNow.length <= 1 &&
-        !outside.deviceId &&
-        !outside.externalAgentId;
+      const planFirst = snapshot.planFirst && !conversation?.swarm && calledNow.length <= 1 && !outside.deviceId;
       const body: MessageInput = directSearch
         ? {
             clientMessageId: pendingId,
@@ -4030,7 +3943,7 @@ export function ConversationWorkspace({
       const targetId = target.id;
       if (!conversation) saveComposerSelection(targetId, remembered);
       sentConversation = target;
-      const attachmentIds = await uploadDraftAttachments(api, targetId, outgoing, isCurrent, (id, attachment) => {
+      const attachmentIds = await uploadDraftAttachments(api, targetId, attachments, isCurrent, (id, attachment) => {
         snapshot.attachments = snapshot.attachments.map((item) =>
           item.id === id ? { ...item, uploaded: { conversationId: targetId, attachment } } : item,
         );
@@ -4043,8 +3956,7 @@ export function ConversationWorkspace({
         {
           ...body,
           ...(attachmentIds.length ? { attachmentIds } : {}),
-          // An external agent called with @ answers this message itself, instead of PugPort's executors; a device
-          // called with @ takes it to another computer; several called go to a coordinator together.
+          // A device called with @ takes this message to another computer; several called go to a coordinator together.
           ...outside,
         },
       );
@@ -5090,7 +5002,6 @@ export function ConversationWorkspace({
                     onAnswer={
                       emptyComposer ? (answer) => void send(running ? !autoSteer : undefined, answer) : undefined
                     }
-                    onManageConnectors={onManageConnectors}
                     messages={messages}
                     workflows={workflows}
                     state={displayState}
@@ -5318,7 +5229,6 @@ export function ConversationWorkspace({
 
               {mentionQuery && (
                 <MentionMenu
-                  externalAgentsStatus={mentionQuery.tier === 2 ? externalAgentsStatus : undefined}
                   unconnectedServers={unconnectedServers}
                   onPickServer={(server) => {
                     const selected = unconnectedServers.find((item) =>
@@ -5441,7 +5351,7 @@ export function ConversationWorkspace({
               )}
               {plusOpen && (
                 <div className="composer-menu" role="menu" ref={plusRef}>
-                  <p className="composer-menu-hint">@ 叫角色或执行器 · @@ 叫设备或 Bot · /search 联网搜索</p>
+                  <p className="composer-menu-hint">@ 叫角色或执行器 · @@ 叫设备 · /search 联网搜索</p>
                   <button
                     type="button"
                     role="menuitem"
@@ -5490,22 +5400,6 @@ export function ConversationWorkspace({
                     <span>只读</span>
                     {composerReadOnly && <Check size={14} className="composer-menu-check" />}
                   </button>
-                  {onNewExternalChat &&
-                    (['grok-bot', 'muse'] as const).map((agentId) => (
-                      <button
-                        key={agentId}
-                        type="button"
-                        role="menuitem"
-                        tabIndex={-1}
-                        onClick={() => {
-                          setPlusOpen(false);
-                          onNewExternalChat(agentId);
-                        }}
-                      >
-                        <AtSign size={15} />
-                        <span>{agentId === 'grok-bot' ? '打开 Grok Bot 对话' : '打开 Muse 对话'}</span>
-                      </button>
-                    ))}
                   <button
                     type="button"
                     role="menuitem"
@@ -5765,26 +5659,6 @@ export function ConversationWorkspace({
                     <span>这个项目的文件夹现在找不到了。可以照常发消息，先按聊天回复；文件夹回来后自动恢复。</span>
                   </div>
                 )}
-                {boundAgentId && (
-                  <div className="composer-once-writer" role="status">
-                    <span translate="no">
-                      {boundAgentReason
-                        ? withNames('{0} 当前不可用：{1}', [
-                            externalAgentCatalog[boundAgentId].name,
-                            translateInterfaceText(boundAgentReason),
-                          ])
-                        : withNames('发送给 {0}', [externalAgentCatalog[boundAgentId].name])}
-                    </span>
-                    <button
-                      type="button"
-                      className="button ghost tiny"
-                      disabled={unbinding}
-                      onClick={() => void unbindExternalAgent()}
-                    >
-                      解除绑定
-                    </button>
-                  </div>
-                )}
                 {draft.writer && (
                   <div className="composer-once-writer" role="status">
                     <span>
@@ -5818,22 +5692,6 @@ export function ConversationWorkspace({
                   <p className="unavailable-runtime" role="alert">
                     {execution.label}。请选择其他执行器或自动调度后发送。
                   </p>
-                )}
-                {!directSearch && textOnly && (
-                  <div className="unavailable-runtime attachment-text-only" role={textOnly.mixed ? 'status' : 'alert'}>
-                    <span translate="no">{withNames(textOnlyNotice, textOnlyNames)}</span>
-                    {!textOnly.mixed && (
-                      <button
-                        type="button"
-                        className="button ghost tiny"
-                        translate="no"
-                        disabled={sending || (!content.trim() && !quotes.length)}
-                        onClick={() => void submitComposer(false, true)}
-                      >
-                        {withNames('只把文字发给 {0}', textOnlyNames)}
-                      </button>
-                    )}
-                  </div>
                 )}
                 {attachments.length > 0 && (
                   <div className="attachment-drafts" aria-label="待发送附件">
@@ -6156,7 +6014,7 @@ export function ConversationWorkspace({
                     >
                       <Plus size={17} />
                     </button>
-                    {atHome && modeChip && !boundAgentId && (!conversation?.workMode || homeHybrid) && (
+                    {atHome && modeChip && (!conversation?.workMode || homeHybrid) && (
                       <div className="home-ways" role="group" aria-label="怎么做">
                         <button type="button" aria-pressed={!homeHybrid} onClick={() => homeHybrid && pickMode(null)}>
                           一只
@@ -6469,7 +6327,6 @@ export function ConversationWorkspace({
             state={state}
             api={api}
             notify={notify}
-            onManageConnectors={onManageConnectors}
             onOpenSettings={onOpenSettings}
             memory={
               project ? (
@@ -6664,7 +6521,6 @@ export const ConversationHistory = memo(function ConversationHistory({
   onMarkup,
   knownMentionNames = [],
   onConversation,
-  onManageConnectors,
   onAnswer,
 }: {
   messages: ConversationMessage[];
@@ -6690,7 +6546,6 @@ export const ConversationHistory = memo(function ConversationHistory({
   onMarkup?: (result: MarkupResult) => boolean;
   knownMentionNames?: string[];
   onConversation?: (conversation: Conversation) => void;
-  onManageConnectors?: () => void;
   /** A question card's button: sent like a typed message. */
   onAnswer?: (text: string) => void;
 }) {
@@ -6738,7 +6593,6 @@ export const ConversationHistory = memo(function ConversationHistory({
         )
           return [message];
         if (
-          externalReplyIsNotice(message) ||
           (message.replyIdentity?.kind === 'system' && !message.systemNotice && !message.device) ||
           !message.content.trim() ||
           message.content.trim() === message.systemNotice?.text.trim()
@@ -6789,10 +6643,7 @@ export const ConversationHistory = memo(function ConversationHistory({
     if (message.role !== 'assistant') continue;
     const owner = message.workflowId ? byId.get(message.workflowId) : byFinalMessage.get(message.id);
     if (!owner || owner.conversationId !== message.conversationId) continue;
-    if (
-      owner.finalMessageId !== message.id &&
-      (message.systemNotice || message.replyIdentity?.kind === 'system' || externalReplyIsNotice(message))
-    )
+    if (owner.finalMessageId !== message.id && (message.systemNotice || message.replyIdentity?.kind === 'system'))
       continue;
     if (!lastReplyAt.has(owner.id) || Date.parse(message.createdAt) > Date.parse(lastReplyAt.get(owner.id)!))
       lastReplyAt.set(owner.id, message.createdAt);
@@ -6826,7 +6677,6 @@ export const ConversationHistory = memo(function ConversationHistory({
   const shownDays = new Set<string>();
   const mentionNames = [
     ...knownMentionNames,
-    ...Object.values(externalAgentCatalog).map((agent) => agent.name),
     ...(state.settings.agentPresets ?? []).map((preset) => preset.name),
     ...state.targets.map((target) => target.label),
     ...messages.flatMap((message) => (message.device ? [message.device.name] : [])),
@@ -7003,7 +6853,6 @@ export const ConversationHistory = memo(function ConversationHistory({
       <DelegatedMessage
         key={`message:${row.message.id}`}
         message={row.message}
-        onManageConnectors={onManageConnectors}
         onConversation={onConversation}
         workflow={owner}
         caller={byId.get(owner.delegation.parentId)}
@@ -7020,7 +6869,6 @@ export const ConversationHistory = memo(function ConversationHistory({
         key={composerMessageKey(row.message)}
         message={row.message}
         searchWorkflow={byId.get(row.message.webSearch?.answer?.workflowId ?? '')}
-        onManageConnectors={onManageConnectors}
         onConversation={onConversation}
         lastUserMessage={row.message.id === lastUserMessageId}
         running={running}
@@ -7277,13 +7125,12 @@ function delegatedPreview(content: string): string {
   return (first || meaningful[1] || '').slice(0, 120);
 }
 /**
- * A message's words as shown: PugPort's own notices (including an outside agent's status while it has no reply)
- * translate, what agents and people wrote stays as written.
+ * A message's words as shown: PugPort's own notices translate, what agents and people wrote stays as written.
  */
 const shownContent = (message: ConversationMessage) =>
   message.systemNotice
     ? translateInterfaceText(message.systemNotice.text)
-    : externalReplyIsNotice(message) || (message.replyIdentity?.kind === 'system' && !message.device)
+    : message.replyIdentity?.kind === 'system' && !message.device
       ? translateInterfaceText(message.content)
       : message.content;
 /**
@@ -7342,10 +7189,8 @@ function DelegatedMessage({
   notify,
   onQuoteMessage,
   onConversation,
-  onManageConnectors,
 }: {
   onConversation?: (conversation: Conversation) => void;
-  onManageConnectors?: () => void;
   message: ConversationMessage;
   workflow: Workflow;
   caller?: Workflow;
@@ -7353,7 +7198,6 @@ function DelegatedMessage({
   pinned?: boolean;
   onPinMessage?: (id: string) => void;
   pinBusy?: boolean;
-  /** For an outside agent's reply: its retry and hand-over buttons. */
   api?: Api;
   notify?: Notify;
   onQuoteMessage?: (message: ConversationMessage) => void;
@@ -7381,7 +7225,7 @@ function DelegatedMessage({
         {state.settings?.showAutomaticReplyIdentity !== false && (
           <ReplyIdentity identity={namedIdentity(replyIdentity(message, workflow, state.runs), state.targets)} />
         )}
-        {externalReplyIsNotice(message) ? null : message.systemNotice ? (
+        {message.systemNotice ? (
           <>
             <SystemNoticeView notice={message.systemNotice} />
             {message.systemNotice.switchExecutor && api && notify && (
@@ -7413,9 +7257,7 @@ function DelegatedMessage({
             <MessageText text={message.content} />
           </ParticipantBody>
         )}
-        {message.externalAgent && notify && (
-          <ExternalReplyPanel message={message} api={api} notify={notify} onManageConnectors={onManageConnectors} />
-        )}
+        <ExternalReplyPanel message={message} />
       </div>
       <div className="message-actions">
         {api && notify && onConversation && (
@@ -7486,14 +7328,12 @@ function Message({
   onQuoteMessage,
   onMarkup,
   onConversation,
-  onManageConnectors,
   lastUserMessage,
   running,
   ownMessage = true,
   switchExecutor,
 }: {
   onConversation?: (conversation: Conversation) => void;
-  onManageConnectors?: () => void;
   lastUserMessage?: boolean;
   running?: boolean;
   ownMessage?: boolean;
@@ -7501,7 +7341,6 @@ function Message({
   switchExecutor?: ReactNode;
   message: ConversationMessage;
   searchWorkflow?: Workflow;
-  /** For an external agent's reply: its actions (apply, retry, hand over). */
   api?: Api;
   /** The role that answered, when it was not the default assistant; already shown (ParticipantHeading). */
   persona?: string;
@@ -7542,7 +7381,7 @@ function Message({
         />
       )}
 
-      {participant && onQuoteMessage && message.content && !externalReplyIsNotice(message) && (
+      {participant && onQuoteMessage && message.content && (
         <button
           type="button"
           className="icon-button"
@@ -7660,7 +7499,7 @@ function Message({
           onConversation={onConversation}
           onCancel={() => setEditing(false)}
         />
-      ) : externalReplyIsNotice(message) ? null : message.systemNotice ? (
+      ) : message.systemNotice ? (
         <>
           <SystemNoticeView notice={message.systemNotice} />
           {switchExecutor}
@@ -7684,9 +7523,7 @@ function Message({
         )
       ) : null}
       {message.combinedFrom?.length ? <CombinedReplyNote names={message.combinedFrom} /> : null}
-      {message.externalAgent && (
-        <ExternalReplyPanel message={message} api={api} notify={notify} onManageConnectors={onManageConnectors} />
-      )}
+      <ExternalReplyPanel message={message} />
       {message.steering && (
         <p className={`steering-status steering-${message.steering.status}`} role="status">
           {message.steering.status === 'pending'

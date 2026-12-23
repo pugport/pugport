@@ -925,40 +925,14 @@ test('recovering an attachment send failure reuses its completed upload on retry
   session.dispose();
 });
 
-const grokPick = { kind: 'external' as const, id: 'grok-bot', name: 'Grok Bot' };
-const grokHistory = [
-  {
-    id: 'request',
-    conversationId: 'a',
-    role: 'user',
-    content: '现在呢？',
-    createdAt: stamp,
-    externalRequest: { agentId: 'grok-bot' },
-  },
-  {
-    id: 'reply',
-    conversationId: 'a',
-    role: 'assistant',
-    content: 'Synthetic reply',
-    createdAt: stamp,
-    externalAgent: {
-      agentId: 'grok-bot',
-      name: 'Grok Bot',
-      status: 'done',
-      request: '现在呢？',
-      updatedAt: stamp,
-      routine: { replyHash: 'synthetic', sentAt: stamp, replied: true },
-    },
-  },
-];
-
-test('sticky Grok sends punctuation, survives switching, replaces on pick and removes with the chip', async () => {
+const devicePick = { kind: 'device' as const, id: 'device:box', name: 'box' };
+test('a sticky device sends punctuation, survives switching, replaces on pick and removes with the chip', async () => {
   const session = new ComposerSession(),
     bodies: any[] = [];
   session.changeDraft('conversation:a', () => ({
     ...emptyDraft(),
-    content: '@@Grok Bot 现在呢？',
-    called: [grokPick],
+    content: '@@box 现在呢？',
+    called: [devicePick],
   }));
   const view = mount(session, async (path: string, body: any) => {
     if (body && path.endsWith('/messages')) {
@@ -969,20 +943,20 @@ test('sticky Grok sends punctuation, survives switching, replaces on pick and re
   });
   view.submit();
   await nextTurn();
-  assert.equal(session.getSnapshot().drafts['conversation:a']?.called?.[0]?.id, 'grok-bot');
-  view.node((node) => node.props['aria-label'] === '不叫 Grok Bot');
+  assert.equal(session.getSnapshot().drafts['conversation:a']?.called?.[0]?.id, 'device:box');
+  view.node((node) => node.props['aria-label'] === '不叫 box');
   view.type('现在呢？');
   view.submit();
   await nextTurn();
   assert.equal(bodies[1].content, '现在呢？');
-  assert.equal(bodies[1].externalAgentId, 'grok-bot');
+  assert.equal(bodies[1].deviceId, 'box');
   view.props.conversation = conversation('b');
   view.type('Other chat');
   view.submit();
   await nextTurn();
-  assert.equal(bodies[2].externalAgentId, undefined);
+  assert.equal(bodies[2].deviceId, undefined);
   view.props.conversation = conversation('a');
-  view.node((node) => node.props['aria-label'] === '不叫 Grok Bot');
+  view.node((node) => node.props['aria-label'] === '不叫 box');
   view.type('@代');
   const menu = view.node((node) => node.type?.name === 'MentionMenu');
   menu.props.onPick(menu.props.items.find((item: any) => item.id === 'code-review'));
@@ -997,7 +971,7 @@ test('sticky Grok sends punctuation, survives switching, replaces on pick and re
   view.submit();
   await nextTurn();
   assert.equal(bodies.at(-1).agentPresetId, undefined);
-  assert.equal(bodies.at(-1).externalAgentId, undefined);
+  assert.equal(bodies.at(-1).deviceId, undefined);
   view.harness.unmount();
   session.dispose();
 });
@@ -1005,7 +979,7 @@ test('sticky Grok sends punctuation, survives switching, replaces on pick and re
 test('typing an unpicked double-at name clears the sticky chip and leaves name resolution to the server', async () => {
   const session = new ComposerSession(),
     bodies: any[] = [];
-  session.changeDraft('conversation:a', () => ({ ...emptyDraft(), called: [grokPick], stickyCalled: true }));
+  session.changeDraft('conversation:a', () => ({ ...emptyDraft(), called: [devicePick], stickyCalled: true }));
   const view = mount(session, async (path: string, body: any) => {
     if (body && path.endsWith('/messages')) {
       bodies.push(body);
@@ -1013,16 +987,16 @@ test('typing an unpicked double-at name clears the sticky chip and leaves name r
     }
     return readApi();
   });
-  view.node((node) => node.props['aria-label'] === '不叫 Grok Bot');
+  view.node((node) => node.props['aria-label'] === '不叫 box');
   view.type('@@Muse 你好');
   assert.equal(
-    findNode(view.render(), (node) => node.props['aria-label'] === '不叫 Grok Bot'),
+    findNode(view.render(), (node) => node.props['aria-label'] === '不叫 box'),
     undefined,
   );
   view.submit();
   await nextTurn();
   assert.equal(bodies[0].content, '@@Muse 你好');
-  assert.equal(bodies[0].externalAgentId, undefined);
+  assert.equal(bodies[0].deviceId, undefined);
   assert.equal(bodies[0].participants, undefined);
   view.harness.unmount();
   session.dispose();
@@ -1031,7 +1005,7 @@ test('typing an unpicked double-at name clears the sticky chip and leaves name r
 test('pasting a single-at name clears the sticky chip and leaves name resolution to the server', async () => {
   const session = new ComposerSession(),
     bodies: any[] = [];
-  session.changeDraft('conversation:a', () => ({ ...emptyDraft(), called: [grokPick], stickyCalled: true }));
+  session.changeDraft('conversation:a', () => ({ ...emptyDraft(), called: [devicePick], stickyCalled: true }));
   const view = mount(session, async (path: string, body: any) => {
     if (body && path.endsWith('/messages')) {
       bodies.push(body);
@@ -1039,16 +1013,16 @@ test('pasting a single-at name clears the sticky chip and leaves name resolution
     }
     return readApi();
   });
-  view.node((node) => node.props['aria-label'] === '不叫 Grok Bot');
+  view.node((node) => node.props['aria-label'] === '不叫 box');
   view.type('@Codex 看下');
   assert.equal(
-    findNode(view.render(), (node) => node.props['aria-label'] === '不叫 Grok Bot'),
+    findNode(view.render(), (node) => node.props['aria-label'] === '不叫 box'),
     undefined,
   );
   view.submit();
   await nextTurn();
   assert.equal(bodies[0].content, '@Codex 看下');
-  assert.equal(bodies[0].externalAgentId, undefined);
+  assert.equal(bodies[0].deviceId, undefined);
   assert.equal(bodies[0].participants, undefined);
   view.harness.unmount();
   session.dispose();
@@ -1059,7 +1033,7 @@ test('leaving a new conversation during its first send clears the next new draft
     delivery = deferred<any>(),
     bodies: any[] = [];
   let selections = 0;
-  session.changeDraft('new:chat', () => ({ ...emptyDraft(), content: '你好', called: [grokPick] }));
+  session.changeDraft('new:chat', () => ({ ...emptyDraft(), content: '你好', called: [devicePick] }));
   const view = mount(
     session,
     async (path: string, body: any) => {
@@ -1092,14 +1066,13 @@ test('leaving a new conversation during its first send clears the next new draft
   view.type('全新的消息');
   view.submit();
   await nextTurn();
-  assert.equal(bodies[1].externalAgentId, undefined);
+  assert.equal(bodies[1].deviceId, undefined);
   view.harness.unmount();
   session.dispose();
 });
 
 test('using a taste-test writer replaces a sticky recipient for the next send', async (t) => {
   for (const pick of [
-    grokPick,
     { kind: 'executor' as const, id: 'card', name: 'Synthetic card' },
     { kind: 'role' as const, id: 'code-review', name: '代码审查' },
     { kind: 'device' as const, id: 'device:remote', name: 'Synthetic device' },
@@ -1137,7 +1110,7 @@ test('using a taste-test writer replaces a sticky recipient for the next send', 
       assert.equal(bodies[0].runtimeId, trialWriter.runtimeId);
       assert.equal(bodies[0].model, trialWriter.model);
       assert.equal(bodies[0].effort, trialWriter.effort);
-      assert.equal(bodies[0].externalAgentId, undefined);
+      assert.equal(bodies[0].deviceId, undefined);
       assert.equal(bodies[0].deviceId, undefined);
       assert.equal(bodies[0].agentPresetId, undefined);
       view.harness.unmount();
@@ -1146,67 +1119,37 @@ test('using a taste-test writer replaces a sticky recipient for the next send', 
   }
 });
 
-test('reopen restores only the last successful explicit external call and respects an edited draft', async (t) => {
-  for (const scenario of [
-    'done',
-    'failed',
-    'queued',
-    'working',
-    'needs-user',
-    'handoff-only',
-    'pasted',
-    'wrong-agent',
-    'no-pick',
-    'draft',
-    'cleared',
-    'late-history',
-    'retired-cloud',
-  ] as const) {
-    await t.test(scenario, async () => {
-      const session = new ComposerSession();
-      const history: any[] = structuredClone(grokHistory);
-      if (['failed', 'queued', 'working', 'needs-user'].includes(scenario)) history[1].externalAgent.status = scenario;
-      if (scenario === 'wrong-agent') history[1].externalAgent.agentId = 'muse';
-      if (scenario === 'retired-cloud') {
-        history[0].externalRequest.agentId = 'codex-cloud';
-        history[1].externalAgent.agentId = 'codex-cloud';
-        history[1].externalAgent.name = 'Codex Cloud';
-      }
-      if (scenario === 'handoff-only' || scenario === 'pasted') delete history[1].externalAgent.routine;
-      // A handoff whose answer the user pasted back is an answer from Grok Bot too.
-      if (scenario === 'pasted') history[1].externalAgent.importedAt = stamp;
-      if (scenario === 'no-pick') history.push({ ...history[0], id: 'new', externalRequest: undefined });
-      if (scenario === 'draft') session.changeDraft('conversation:a', () => ({ ...emptyDraft(), content: 'Unsent' }));
-      if (scenario === 'cleared') session.changeDraft('conversation:a', emptyDraft);
-      const delivery = deferred<any>();
-      const view = mount(session, async () => (scenario === 'late-history' ? delivery.promise : { messages: history }));
-      view.render();
-      if (scenario === 'late-history') {
-        view.type('Typed while loading');
-        delivery.resolve({ messages: history });
-      }
-      await nextTurn();
-      view.render();
-      const restored = session.getSnapshot().drafts['conversation:a'];
-      assert.equal(restored?.called?.[0]?.id, scenario === 'done' || scenario === 'pasted' ? 'grok-bot' : undefined);
-      if (scenario === 'done') {
-        view.node((node) => node.props['aria-label'] === '不叫 Grok Bot').props.onClick();
-        view.render();
-        assert.equal(session.getSnapshot().drafts['conversation:a']?.called, undefined);
-        view.props.conversation = conversation('b');
-        view.render();
-        await nextTurn();
-        view.props.conversation = conversation('a');
-        view.render();
-        await nextTurn();
-        view.render();
-        assert.equal(session.getSnapshot().drafts['conversation:a']?.called, undefined, 'removed choice stays removed');
-      }
-      if (scenario === 'late-history') assert.equal(restored?.content, 'Typed while loading');
-      view.harness.unmount();
-      session.dispose();
-    });
-  }
+test('reopening a chat whose last message went to a removed agent leaves nobody called', async () => {
+  const session = new ComposerSession();
+  const message = { conversationId: 'a', createdAt: stamp };
+  const history = [
+    { ...message, id: 'request', role: 'user', content: '现在呢？', externalRequest: { agentId: 'grok-bot' } },
+    {
+      ...message,
+      id: 'reply',
+      role: 'assistant',
+      content: 'Synthetic reply',
+      externalAgent: { agentId: 'grok-bot', name: 'Grok Bot', status: 'done', importedAt: stamp },
+    },
+  ];
+  const bodies: any[] = [];
+  const view = mount(session, async (path: string, body: any) => {
+    if (body && path.endsWith('/messages')) {
+      bodies.push(body);
+      return sent();
+    }
+    return { messages: history };
+  });
+  view.render();
+  await nextTurn();
+  view.type('接着说');
+  assert.equal(session.getSnapshot().drafts['conversation:a']?.called, undefined);
+  view.submit();
+  await nextTurn();
+  assert.equal(bodies[0].content, '接着说');
+  assert.equal(bodies[0].participants, undefined);
+  view.harness.unmount();
+  session.dispose();
 });
 
 test('history restoration restores devices but never roles or executors', async (t) => {

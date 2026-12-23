@@ -109,7 +109,7 @@ ${rows(options)}
 
 ${theme.bold(t('对话里'))}
   ${t('/new 新对话 · /status 额度 · /model 固定或全自动 · /remove 去掉附件 · /open 桌面应用 · /help 帮助 · /quit 退出')}
-  ${t('@ 叫角色或执行器，@@ 叫设备或 Bot · Esc 取消回复 · Ctrl+C 连按两次退出')}
+  ${t('@ 叫角色或执行器，@@ 叫设备 · Esc 取消回复 · Ctrl+C 连按两次退出')}
 
 ${t('PugPort 桌面应用没开时，pugport 会先把它打开（wait 除外）。')}
 ${t('退出码：0 完成；1 失败、取消或请求失败；2 用法或输入错误；3 暂停；130 Ctrl+C。')}

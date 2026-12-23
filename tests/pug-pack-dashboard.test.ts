@@ -434,7 +434,7 @@ test('dashboard shows the whole pack on one page, blocks fake pause buttons, dis
   assert.doesNotMatch(memberHtml, /暂停此成员|Pause member/i, 'never render a fake pause button');
 
   const externalHtml = renderToStaticMarkup(createElement(PugPackDashboardView, { ...baseProps, selectedId: 'ext' }));
-  assert.match(externalHtml, /外部智能体暂不支持在狗群中直接留言/);
+  assert.match(externalHtml, /这个智能体已从 PugPort 移除，不能再给它留言/);
   assert.match(externalHtml, /<textarea[^>]*disabled=""/);
   for (const html of [page, memberHtml, externalHtml]) assert.doesNotMatch(html, /PRIVATE_REASONING_LEAK_GUARD/);
 

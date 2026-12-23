@@ -44,16 +44,14 @@ const runtime=(id,label,provider='codex')=>({id,label,provider,environment:'nati
 const flows=['first','second','wait'].map((id,index)=>({id,conversationId:id,projectId:'project',status:index===2?'waiting-approval':'running',phase:index===0?'plan':'execute',input:{},runIds:[id],createdAt:stamp,updatedAt:stamp}));
 const runs=flows.map((flow,index)=>({id:flow.id,workflowId:flow.id,status:index===2?'waiting-approval':'running',route:{runtimeId:index===2?'codex':'api-anthropic',model:'fixture'},startedAt:stamp,events:[]}));
 const state={app:{name:'PugPort',version:'fixture'},settings:{maxQuotaAgeSeconds:600},targets:[],runtimes:[runtime('codex','Codex · 本机'),runtime('codex-work','Codex Work'),runtime('claude','Claude')],apiProviders:[{targetId:'api-anthropic',preset:'anthropic',label:'Anthropic',enabled:true,currency:'USD',budget:{policy:{limitUsd:200,startedAt:stamp,expiresAt:'2026-12-01T00:00:00Z'},spentUsd:20,remainingUsd:180,reservedUsd:0,unreportedRuns:0}}],runs,workflows:flows,projects:[],conversations:flows.map((f,index)=>({id:f.id,title:['Review the workspace','设置','Waiting for approval'][index],projectId:'project',createdAt:stamp,updatedAt:stamp})),conversationMessages:[],approvals:[],plugins:[],refreshing:false};
-const agents=['grok-bot','muse'].map((id,index)=>({id,name:index?'Muse':'Grok Bot',kind:index?'web':'handoff',available:true,enabled:true,added:true,quota:{status:'known',source:'fixture',observedAt:stamp,windows:[{id:'weekly',label:'每周额度',durationMinutes:10080,usedPercent:40,resetsAt:'2026-11-01T12:00:00Z'}]}}));
 const f=window.fixture={opened:[],errors:[],calls:[]};
 window.addEventListener('error',event=>f.errors.push(String(event.error||event.message)));
 window.addEventListener('unhandledrejection',event=>f.errors.push(String(event.reason)));
-const api=async(path)=>{f.calls.push(path);if(path==='/api/external-agents')return {agents};if(path.startsWith('/api/devices'))return {devices:[]};if(path.startsWith('/api/remote-servers'))return {servers:[]};throw Error('Unexpected fixture API '+path);};
+const api=async(path)=>{f.calls.push(path);if(path.startsWith('/api/devices'))return {devices:[]};if(path.startsWith('/api/remote-servers'))return {servers:[]};throw Error('Unexpected fixture API '+path);};
 const root=createRoot(document.getElementById('root'));
 window.renderFixture=()=>flushSync(()=>root.render(<UsagePage state={state} api={api} now={now} refreshing={false} refresh={async()=>{}} notify={()=>{}} onInspect={()=>{}} onConversation={id=>f.opened.push(id)}/>));
 window.idle=()=>{state.runs=[];state.workflows=[];window.renderFixture();};
 window.restore=()=>{state.runs=runs;state.workflows=flows;window.renderFixture();};
-window.external=()=>{state.conversationMessages=[{id:'external',conversationId:'first',createdAt:stamp,externalAgent:{agentId:'muse',name:'Not used for identity',status:'working'}}];window.renderFixture();};
 window.authError=()=>{state.runtimes[0].status='auth-required';window.renderFixture();};
 void startInterfaceLanguage().then(()=>{window.renderFixture();f.ready=true;});`,
       },
@@ -86,7 +84,7 @@ win=new BrowserWindow({show:false,width:1280,height:1050,webPreferences:{sandbox
 win.webContents.session.webRequest.onBeforeRequest((details,callback)=>{const allowed=/^(file:|data:)/.test(details.url);if(!allowed)network.push(details.url);callback({cancel:!allowed});});
 win.webContents.setWindowOpenHandler(()=>{network.push('window.open');return {action:'deny'};});
 await win.loadFile(path.join(__dirname,'index.html'),{query:{locale:'en'}});
-await wait('window.fixture?.ready && document.querySelectorAll(".executor-activity").length===6');await frame();
+await wait('window.fixture?.ready && document.querySelectorAll(".executor-activity").length===4');await frame();
 assert.equal(await label('api-anthropic'),'Running · 2');assert.equal(await label('codex'),'Waiting · 1');assert.equal(await label('codex-work'),'Ready');
 assert.equal(await evaluate('document.querySelectorAll(".executor-activity.running").length'),1);
 assert.equal(await evaluate('getComputedStyle(document.querySelector("[data-runtime-id=codex] .runtime-dot")).animationName'),'none');
@@ -117,13 +115,12 @@ await click(status('codex'));
 await evaluate('document.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true}))');await frame();
 assert.equal(await evaluate('document.activeElement.matches("[data-runtime-id=codex] .executor-activity")'),true);
 await evaluate('window.authError()');await frame();assert.equal(await evaluate('document.querySelector("[data-runtime-id=codex] .executor-activity").classList.contains("error")'),true);
-await evaluate('window.external()');await frame();assert.equal(await label('muse'),'Running · 1');await click(status('muse'));await click('[role=menuitem]');assert.deepEqual(await evaluate('window.fixture.opened'),['first','wait','first']);
 assert.deepEqual(await evaluate('window.fixture.errors'),[]);
-await win.loadFile(path.join(__dirname,'index.html'),{query:{locale:'zh-CN'}});await wait('window.fixture?.ready && document.querySelectorAll(".executor-activity").length===6');await frame();
+await win.loadFile(path.join(__dirname,'index.html'),{query:{locale:'zh-CN'}});await wait('window.fixture?.ready && document.querySelectorAll(".executor-activity").length===4');await frame();
 assert.equal(await label('api-anthropic'),'运行中 · 2');assert.equal(await label('codex'),'等待中 · 1');
 await shot('chinese-light-1280');
 assert.deepEqual(await evaluate('window.fixture.errors'),[]);assert.deepEqual(network,[]);assert.equal(win.isVisible(),false);
-console.log('PASS executor activity renderer: statuses, exact list, navigation, geometry, keyboard, errors, compact, external, reduced motion, English/dark and Chinese/light; 0 network requests');app.exit(0);
+console.log('PASS executor activity renderer: statuses, exact list, navigation, geometry, keyboard, errors, compact, reduced motion, English/dark and Chinese/light; 0 network requests');app.exit(0);
 }catch(error){console.error(error);if(win)console.error(await evaluate('JSON.stringify({body:document.body.innerText,errors:window.fixture?.errors,calls:window.fixture?.calls})').catch(()=>''));app.exit(1);}
 });`.replaceAll('SHOTS', JSON.stringify(screenshots)),
     );

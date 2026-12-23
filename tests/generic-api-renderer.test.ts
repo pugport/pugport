@@ -46,14 +46,12 @@ window.addEventListener('error',event=>f.errors.push(event.message));
 window.addEventListener('unhandledrejection',event=>f.errors.push(String(event.reason)));
 window.fetch=()=>{throw Error('Unexpected real fetch');};
 window.open=()=>{throw Error('Unexpected external window');};
-const agents=[{id:'muse',name:'Muse',kind:'web',added:false,enabled:false,available:false,riskAccepted:false,url:'https://muse.ai/'},{id:'grok-bot',name:'Grok Bot',kind:'handoff',added:false,enabled:false,available:false}];
 const accounts={providers:['codex','claude','grok','cursor','gemini'].map(id=>({id,supported:true})),accounts:[]};
 const state={app:{name:'PugPort',version:'fixture',platform:new URLSearchParams(location.search).get('platform')||'darwin',dataDir:'synthetic'},settings:{refreshSeconds:60,reservePercent:10,maxQuotaAgeSeconds:120,toolApprovalMode:'auto',executionPolicy:'cli-first',unknownQuotaPolicy:'manual-only',maxConcurrentRuns:1},targets:[],runtimes:[],runs:[],projects:[],conversations:[],workflows:[],conversationMessages:[],approvals:[],plugins:[],apiProviders:[],refreshing:false};
 const clone=value=>structuredClone(value);
 const api=async(path,body,method)=>{
  f.calls.push({path,body:clone(body),method:method||(body?'POST':'GET')});
  if(path==='/api/accounts'&&!body)return clone(accounts);
- if(path==='/api/external-agents'&&!body)return {agents:clone(agents)};
  if(path==='/api/api-providers'&&body){
   const id='synthetic-api-'+state.apiProviders.length;
   state.targets.push({id,provider:'pi',apiPreset:body.preset,apiConnection:body.connection,label:body.label||'Synthetic API',enabled:true});

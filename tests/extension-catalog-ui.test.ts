@@ -173,9 +173,7 @@ test('skills keep their installed and recommended rows separate from connections
   assert.ok(findNode(tree, (node) => node.type?.name === 'SettingsGroup' && node.props.title === '已安装'));
   assert.match(text(tree), /还没有技能。可以从链接或文件夹添加。/);
   assert.equal(
-    findNode(tree, (node) =>
-      ['AgentConnect', 'ExternalAgentsCard', 'DevicesCard', 'SlackGateway'].includes(node.type?.name),
-    ),
+    findNode(tree, (node) => ['AgentConnect', 'DevicesCard', 'SlackGateway'].includes(node.type?.name)),
     undefined,
   );
   assert.doesNotMatch(text(tree), /已连接账号|连接工作账号|Pi\/API 暂未接入/);

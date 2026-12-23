@@ -210,7 +210,7 @@ test('device dispatch validates before creation and uses the typed path with rea
         { message: 'Continue', callerContext: callerContext(f.directory, 'write-anywhere'), ...selection },
         send,
       ),
-      /device or external agent cannot specify model or effort/,
+      /device cannot specify model or effort/,
     );
     assert.equal(typed.length, sentCount, 'device follow-ups reject model options before sending');
   }
@@ -2086,9 +2086,7 @@ test('list_conversations and read_conversation mark third-party replies and othe
     agentId: 'muse',
     name: 'Muse',
     status: 'done',
-    request: 'What do you think?',
     untrusted: true,
-    updatedAt: new Date().toISOString(),
   };
   store.save('message', reply.id, project.conversationId, reply);
   store.addMessage(project.conversationId, 'user', 'x'.repeat(5000));
@@ -2166,28 +2164,24 @@ test('send_message follows up like typing there: read-only by default, @@ names,
   assert.equal(toolless.permission, 'no tools');
   assert.equal(await f.tasks.follow('missing', { message: 'hi' }), undefined);
 
-  // The message goes through the app's own typing path (external agents, devices) when one is given.
+  // The message goes through the app's own typing path when one is given.
   const bodies: unknown[] = [];
-  const reply = { id: 'r1', externalAgent: { name: 'Muse' } };
-  const handed = await f.tasks.follow(first.conversationId, { message: '@@Muse hi' }, async (_id, body) => {
+  const typed = async (_id: string, body: unknown) => {
     bodies.push(body);
-    return { message: { id: 'm1' }, reply };
-  });
-  assert.deepEqual(handed, {
+    return { message: { id: 'm1' } };
+  };
+  assert.deepEqual(await f.tasks.follow(first.conversationId, { message: '@代码审查 检查，@Claude B 总结' }, typed), {
     conversationId: first.conversationId,
     messageId: 'm1',
-    handedTo: 'Muse',
-    permissionOrigin: { mode: 'read-only', source: 'external' },
   });
-  assert.equal((bodies[0] as MessageInput).permissionMode, 'read-only');
-  await f.tasks.follow(first.conversationId, { message: '@代码审查 检查，@@Muse 总结' }, async (_id, body) => {
-    bodies.push(body);
-    return {};
-  });
-  assert.deepEqual((bodies[1] as MessageInput).participants, [
+  assert.deepEqual((bodies[0] as MessageInput).participants, [
     { kind: 'role', id: 'code-review' },
-    { kind: 'external', id: 'muse' },
+    { kind: 'executor', id: 'claude-b' },
   ]);
+  // Muse is gone: its name is ordinary text, not a participant.
+  await f.tasks.follow(first.conversationId, { message: '@@Muse hi' }, typed);
+  assert.equal((bodies[1] as MessageInput).permissionMode, 'read-only');
+  assert.equal((bodies[1] as MessageInput).participants, undefined);
   f.controller.targets.push({ ...card('api-ollama', 'pi', 'Ollama'), gateway: 'api', apiProvider: 'ollama' });
   await f.tasks.follow(first.conversationId, { message: '@免费 Explain' }, async (_id, body) => {
     bodies.push(body);

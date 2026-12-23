@@ -1,4 +1,4 @@
-/* The 设备 category in Settings; rows reuse the 外部智能体 card's styles. */
+/* The 设备 category in Settings; rows reuse the shared agent card's styles. */
 .device-hint {
   margin: 0;
   color: var(--faint);

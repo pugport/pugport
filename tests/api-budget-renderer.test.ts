@@ -64,7 +64,6 @@ const state={app:{name:'PugPort',version:'fixture',platform:'win32',dataDir:'syn
 const api=async(path,body,method)=>{
  f.calls.push({path,body:structuredClone(body),method:method||(body?'POST':'GET')});
  if(path==='/api/accounts')return {providers:[],accounts:[]};
- if(path==='/api/external-agents')return {agents:[]};
  const match=path.match(/^\/api\/api-providers\/([^/]+)\/budget$/);
  if(match&&method==='PUT'){
   if(f.failNextBudget){const reason=f.failNextBudget;f.failNextBudget=undefined;if(reason==='busy'||reason==='busy-already-idle'){if(reason==='busy')f.reloadFailure=true;else f.refreshIdle=true;throw Error('请等这个 API 的运行结束后再修改预算。');}throw Error(reason);}

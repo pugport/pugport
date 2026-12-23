@@ -1,12 +1,10 @@
 import { isRetiredProvider } from '../shared/provider-registry.ts';
 import type { Provider, RuntimeTarget } from '../shared/types.ts';
 import { providerNames } from '../shared/delegation.ts';
-import type { ExternalAgentId } from '../shared/external-agents.ts';
 
 /**
  * Who an agent may hand a sub-task to: one card, a provider with automatic account choice, or neither (PugPort
- * chooses); a device; a role (agent preset), which leaves the executor to routing unless one is named too; or an
- * agent outside PugPort the user called.
+ * chooses); a device; or a role (agent preset), which leaves the executor to routing unless one is named too.
  */
 export type AgentChoice = {
   label: string;
@@ -14,7 +12,6 @@ export type AgentChoice = {
   runtimeId?: string;
   deviceId?: string;
   presetId?: string;
-  externalAgentId?: ExternalAgentId;
 };
 /** A named card or provider, as the directory lists it. */
 export type NamedAgent = AgentChoice & { provider: Provider };

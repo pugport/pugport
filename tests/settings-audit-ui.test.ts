@@ -15,59 +15,6 @@ const button = (tree: unknown, label: string) => {
   return node;
 };
 
-test('external agents: initial error, retry, polling failure preserves rows and poll success clears error', async () => {
-  let poll = () => {};
-  const h = uiHarness(await code, {
-    Error,
-    setInterval: (fn: () => void, ms: number) => {
-      assert.equal(ms, 5000);
-      poll = fn;
-      return 1;
-    },
-  });
-  let failed = true;
-  const props = {
-    notify() {},
-    api: async () => {
-      if (failed) throw new Error('Synthetic offline');
-      return {
-        agents: [{ id: 'muse', name: 'Synthetic Muse', kind: 'web', enabled: false }],
-      };
-    },
-  };
-  const render = () => h.render('ExternalAgentsCard', props);
-  render();
-  await nextTurn();
-  assert.match(text(render()), /读不到外部智能体：Synthetic offline/);
-  failed = false;
-  button(render(), '重试').props.onClick();
-  await nextTurn();
-  assert.match(text(render()), /Synthetic Muse/);
-  for (const label of ['Synthetic Muse 网址', 'Synthetic Muse 用量页面']) {
-    const input = findNode(render(), (node) => node.props['aria-label'] === label)!;
-    assert.equal(input.props.type, 'url');
-    assert.equal(input.props.spellCheck, false);
-  }
-  assert.equal(
-    findNode(render(), (node) => node.props.role === 'alert'),
-    undefined,
-  );
-  failed = true;
-  poll();
-  await nextTurn();
-  assert.match(text(render()), /Synthetic offline/);
-  assert.match(text(render()), /Synthetic Muse/);
-  failed = false;
-  poll();
-  await nextTurn();
-  assert.match(text(render()), /Synthetic Muse/);
-  assert.equal(
-    findNode(render(), (node) => node.props.role === 'alert'),
-    undefined,
-  );
-  h.unmount();
-});
-
 test('deleting a media workflow waits for confirmation; cancel keeps it', async () => {
   const h = uiHarness(await code);
   const entry = { ...builtinMediaWorkflows[0]!, id: 'synthetic', builtin: false };

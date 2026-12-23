@@ -11,8 +11,7 @@ import { missedCheckReferenceMs, recentCursorIdentity } from '../shared/runtime-
  * Cursor's live usage, read the way Cursor's own dashboard reads it. Cursor publishes no balance query for
  * its CLI, so — only when the user turns it on in Settings — PugPort reads the login the Cursor editor
  * keeps on this computer and asks cursor.com for the current billing period's usage. The login stays in
- * memory for that one request: it is never stored, logged or shown. Grok Bot's usage RPC uses the same login
- * only at the fixed api2.cursor.sh endpoint below.
+ * memory for that one request: it is never stored, logged or shown.
  * The dashboard endpoint is not a published API; when Cursor changes it, the card says so instead of
  * guessing.
  */
@@ -28,104 +27,6 @@ export const cursorReadEndpoints = {
   /** The subscription record; its customerBalance (cents, negative when Cursor owes you) is the account credit. */
   account: { method: 'GET', url: 'https://cursor.com/api/auth/stripe' },
 } as const;
-
-export const grokBotUsageEndpoint = 'https://api2.cursor.sh/aiserver.v1.DashboardService/GetSandUsageStatus';
-const grokSource = 'Cursor 登录 · Grok Bot 用量';
-export function parseGrokBotUsage(
-  payload: unknown,
-  observedAt = new Date().toISOString(),
-  source = grokSource,
-): RuntimeSnapshot['quota'] {
-  const root = object(payload);
-  const used = root.usagePercent;
-  const timestamp = root.nextResetTimestampUtc;
-  const numeric = typeof timestamp === 'number' || (typeof timestamp === 'string' && /^\d+$/.test(timestamp));
-  const reset = instant(numeric ? Number(timestamp) * (Number(timestamp) < 1e12 ? 1000 : 1) : timestamp);
-  const label = (value: unknown) => (typeof value === 'string' && value.trim().length <= 80 ? value.trim() : '');
-  const plan = label(root.grokPlanLabel) || label(root.cursorPlanName) || '未报告套餐';
-  const billingBrand =
-    typeof root.billingBrand === 'string' && /^SAND_BILLING_BRAND_[A-Z_]{1,40}$/.test(root.billingBrand)
-      ? root.billingBrand
-      : undefined;
-  const currentPeriodStart = instant(root.currentPeriodStart);
-  if (typeof used !== 'number' || !Number.isFinite(used) || used < 0 || used > 100)
-    return {
-      status: 'unknown',
-      source,
-      observedAt,
-      windows: [],
-      note: 'Grok Bot 返回的用量格式无法识别。',
-    };
-  return {
-    status: 'known',
-    source,
-    observedAt,
-    windows: [
-      {
-        id: 'grok-bot',
-        label: plan,
-        usedPercent: used,
-        resetsAt: reset,
-        ...(!reset ? { resetNotReported: true } : {}),
-      },
-    ],
-    subscription: {
-      label: `${plan}${billingBrand === 'SAND_BILLING_BRAND_CURSOR' ? ' · Cursor' : ''}`,
-      source,
-      observedAt,
-    },
-    ...(billingBrand ? { billingBrand } : {}),
-    ...(currentPeriodStart ? { currentPeriodStart } : {}),
-  };
-}
-
-/** Same Cursor session and bounded JSON read; never expose response bodies or thrown credential-bearing errors. */
-export async function fetchGrokBotUsage(
-  session: CursorEditorSession | undefined,
-  options: { fetch?: typeof fetch; signal?: AbortSignal; timeoutMs?: number; now?: () => number } = {},
-): Promise<RuntimeSnapshot['quota']> {
-  const observedAt = new Date((options.now ?? Date.now)()).toISOString();
-  const unknown = (note: string): RuntimeSnapshot['quota'] => ({
-    status: 'error',
-    source: grokSource,
-    observedAt,
-    windows: [],
-    note,
-  });
-  if (!session) return unknown('没有找到有效的 Cursor 登录。');
-  const controller = new AbortController();
-  const signal = options.signal ? AbortSignal.any([controller.signal, options.signal]) : controller.signal;
-  const timer = setTimeout(() => controller.abort(), options.timeoutMs ?? 8_000);
-  try {
-    return await bounded(async () => {
-      const response = await (options.fetch ?? fetch)(grokBotUsageEndpoint, {
-        method: 'POST',
-        headers: {
-          authorization: `Bearer ${session.token}`,
-          origin: 'https://cursor.com',
-          referer: 'https://cursor.com/dashboard',
-          'content-type': 'application/json',
-          'connect-protocol-version': '1',
-        },
-        body: '{}',
-        redirect: 'error',
-        signal,
-      });
-      if (response.status === 401 || response.status === 403)
-        return unknown('Cursor 登录失效或无权读取 Grok Bot 用量。');
-      if (!response.ok) return unknown('Grok Bot 用量服务暂时无法读取。');
-      const payload: unknown = await response.json();
-      // A service must never be able to echo the login into a saved plan or error.
-      if (JSON.stringify(payload)?.includes(session.token)) return unknown('Grok Bot 返回的用量格式无法识别。');
-      return parseGrokBotUsage(payload, observedAt);
-    }, signal);
-  } catch {
-    return unknown('暂时无法读取 Grok Bot 用量，稍后会自动重试。');
-  } finally {
-    clearTimeout(timer);
-    controller.abort();
-  }
-}
 
 let enabled = false;
 let usageGeneration = 0;

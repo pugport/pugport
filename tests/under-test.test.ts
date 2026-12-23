@@ -34,7 +34,6 @@ import { appDirs } from '../src/server/platform/dirs.ts';
 import { spawnTarget, collectProcessOutput, terminateProcess } from '../src/server/adapters/process.ts';
 import { resolveDataLocation } from '../src/shared/data-location.ts';
 import { backendPort } from '../src/cli/client.ts';
-import { postGrokRoutine } from '../src/server/external-agents/grok-routine.ts';
 import { fakeHost, fakeFs } from './helpers/fake-host.ts';
 import { productionPaths } from './helpers/production-paths.ts';
 import { secretsDirectory } from '../src/server/api-providers.ts';
@@ -240,23 +239,6 @@ test('fetch rejects public hosts, live app and redirects; another loopback port 
   const port = (server.address() as { port: number }).port;
   assert.equal(await (await fetch(`http://127.0.0.1:${port}/`)).text(), 'synthetic');
   await assert.rejects(fetch(`http://127.0.0.1:${port}/redirect`));
-  const result = await postGrokRoutine(
-    { url: 'https://api2.cursor.sh/automations/webhook/synthetic', key: 'synthetic-key' },
-    'test',
-    'synthetic',
-  );
-  assert.match(result.note!, /PugPort under test: refused network request/);
-  assert.equal(
-    (
-      await postGrokRoutine(
-        { url: 'https://api2.cursor.sh/automations/webhook/synthetic', key: 'synthetic-key' },
-        'test',
-        'synthetic',
-        { fetch: async () => new Response('{}', { status: 200 }) },
-      )
-    ).ok,
-    true,
-  );
 });
 
 test('non-temporary location files are never inspected; temporary roots retain production behavior', () => {

@@ -40,7 +40,6 @@ import { fetchPortAllowed, listenForFetch } from './helpers/fetch-port.ts';
 import { peerTaskStatusSchema } from '../src/server/node/peer-protocol.ts';
 import { permissionLine } from '../src/shared/permission-reason.ts';
 import { inheritedCeiling } from '../src/server/caller-ceiling.ts';
-import { ExternalAgents } from '../src/server/external-agents/service.ts';
 import type { CallerContext } from '../src/shared/caller-signals.ts';
 import { createTranslator } from '../src/shared/i18n/index.ts';
 import { deviceRoutes } from '../src/server/devices/routes.ts';
@@ -1459,11 +1458,9 @@ async function deviceDelegationFixture(t: TestContext, input: Partial<MessageInp
     return 'Synthetic local result';
   };
   if (quote) {
-    const agents = new ExternalAgents(w.workspace, join(w.directory, 'data'), { autoPoll: false });
-    t.after(() => agents.close());
     const quoted = w.workspace.store.addMessage(conversation.id, 'assistant', 'Synthetic third-party text');
     w.workspace.store.save('message', quoted.id, conversation.id, { ...quoted, untrustedContent: true });
-    input = agents.taint({
+    input = w.workspace.taintThirdPartyQuotes({
       content: 'Update the synthetic file on box',
       mode: 'build',
       permissionMode: 'workspace-write',

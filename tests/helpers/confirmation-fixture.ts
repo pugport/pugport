@@ -1,4 +1,3 @@
-export { ExternalAgentsCard, ExternalReplyPanel } from '../../src/ui/ExternalAgents.tsx';
 // ExecutorsPage keeps its account and API rows (CliRow, ApiRow) in the bundle for tests that reach them by name.
 export { AddDialog, ExecutorsPage } from '../../src/ui/Executors.tsx';
 export { DevicesCard } from '../../src/ui/Devices.tsx';

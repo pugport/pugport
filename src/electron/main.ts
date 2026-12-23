@@ -43,7 +43,7 @@ import { createLogFolderHandler } from './log-folder.ts';
 import { APP_USER_MODEL_ID, ensureTaskbarIdentity, watchTaskbarIdentity } from './taskbar-identity.ts';
 import { restoreMainLocale, t } from './locale.ts';
 import { runPageTest, type PageTestRequest } from './page-test.ts';
-import { WebBridge } from './web-bridge.ts';
+import { ApiBillingBridge } from './api-billing.ts';
 import { ProjectTools } from './project-tools.ts';
 import { MacUpdater } from './mac-updater.ts';
 import { flushThenExit } from './keyring-exit.ts';
@@ -81,7 +81,7 @@ let appUpdater: AppUpdater | undefined;
 let desktop: ReturnType<typeof createDesktopShell> | undefined;
 let backend: OwnedBackend | undefined;
 let account: AccountAuth | undefined;
-let webBridge: WebBridge | undefined;
+let apiBilling: ApiBillingBridge | undefined;
 let projectTools: ProjectTools | undefined;
 let macUpdater: MacUpdater | undefined;
 const appWindows = new Set<number>();
@@ -351,7 +351,7 @@ else {
       }
       crashes = createCrashRecord(dataDir);
       previousCrash = crashes.take();
-      const bridge = (webBridge = new WebBridge({ port, dataDir, mainWindow: () => desktop?.window }));
+      const billing = (apiBilling = new ApiBillingBridge({ port }));
       projectTools = new ProjectTools({ origin, token: () => backend?.token });
       projectTools.install();
       backend = new OwnedBackend({
@@ -365,8 +365,7 @@ else {
         },
         crashed: (reason) => crashes?.record('backend', reason, quitting || !!desktop?.exiting),
         pageTest: (request) => runPageTest(request as PageTestRequest, dataDir, port),
-        // Web agents' windows (Grok Bot, Muse …), each with its own sign-in; off unless the user turns one on.
-        webAgent: (request) => bridge.handle(request),
+        apiBilling: (request) => billing.handle(request),
         accountMessage: (message) => {
           void account?.handle(message).catch(() => {});
         },
@@ -700,8 +699,8 @@ else {
     quitting = true;
     clearEndpoint?.();
     desktop?.dispose();
-    const partitions = webBridge?.partitions ?? [];
-    webBridge?.dispose();
+    const partitions = apiBilling?.partitions ?? [];
+    apiBilling?.dispose();
     projectTools?.dispose();
     // macOS asks before a newly signed build reads the account key; while that dialog is unanswered Electron's
     // shutdown never finishes. Everything above has already stopped, so write session data and end here.

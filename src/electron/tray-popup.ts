@@ -1,6 +1,5 @@
-import { observedLabel, type QuotaLine, type QuotaTotal } from '../shared/quota-summary.ts';
+import { observedLabel, quotaResetLabel, type QuotaLine, type QuotaTotal } from '../shared/quota-summary.ts';
 import type { SystemResources } from './system-monitor.ts';
-import { webResetLabel, webTokenLabel } from '../shared/external-agents.ts';
 import { shortHardwareName } from '../shared/hardware-name.ts';
 
 export type TrayData = {
@@ -31,7 +30,7 @@ const openLabel = '打开主界面';
 /** "3 天后重置" a day or more out, else hours and minutes. */
 const resetLabel = (at: string, now: number) => {
   const days = (Date.parse(at) - now) / 86_400_000;
-  return days >= 1 ? `${Math.ceil(days)} 天后重置` : webResetLabel(at, now);
+  return days >= 1 ? `${Math.ceil(days)} 天后重置` : quotaResetLabel(at, now);
 };
 
 const percent = (value?: number) =>
@@ -137,12 +136,7 @@ export function trayPopupHtml(data: TrayData, now = Date.now(), resources?: Syst
             .join('')
         : `<span style="color:#6B6B70">${line.pending ? '正在读取额度…' : '额度未知'}</span>`;
       // Separate pools (Cursor's) get a bar each; any other account one bar (weekly, or 5h when it runs low).
-      const shown =
-        line.pending || (line.provider === 'web' && !line.windows.length)
-          ? []
-          : line.bars?.length
-            ? line.bars
-            : [line.tightest];
+      const shown = line.pending ? [] : line.bars?.length ? line.bars : [line.tightest];
       const bars = shown
         .map((left) => `<div class="bar"><i style="width:${left ?? 0}%;background:${tone(left)}"></i></div>`)
         .join('');
@@ -157,14 +151,8 @@ export function trayPopupHtml(data: TrayData, now = Date.now(), resources?: Syst
             .map((w) => w.resetsAt!)
             .sort()
             .at(-1);
-      const detail = [line.detail, back ? resetLabel(back, now) : ''].filter(Boolean).join(' · ');
-      const balances = (line.balances ?? [])
-        .map(
-          (balance) =>
-            `<div class="windows${balance.stale ? ' reference' : ''}"><span>${escape(balance.label)} · ${balance.stale ? '上次读数 · ' : ''}已使用 ${balance.usedPercent}% · 剩余 ${escape(webTokenLabel(balance.remainingTokens))} · 从不过期</span></div>`,
-        )
-        .join('');
-      return `<div class="row${line.reference ? ' reference' : ''}${line.provider === 'web' ? ' web' : ''}"><div class="line"><span class="name" title="${escape(line.label)}">${escape(line.label)}</span><time>${line.reference ? '上次读数 · ' : ''}${line.pending ? '' : observedLabel(line.observedAt, now)}</time></div>${line.windows.length || !line.balances?.length ? `<div class="windows${columns}">${windows}</div>` : ''}<div class="bars">${bars}</div>${detail ? `<small>${escape(detail)}</small>` : ''}${balances}</div>`;
+      const detail = back ? resetLabel(back, now) : '';
+      return `<div class="row${line.reference ? ' reference' : ''}"><div class="line"><span class="name" title="${escape(line.label)}">${escape(line.label)}</span><time>${line.reference ? '上次读数 · ' : ''}${line.pending ? '' : observedLabel(line.observedAt, now)}</time></div><div class="windows${columns}">${windows}</div><div class="bars">${bars}</div>${detail ? `<small>${escape(detail)}</small>` : ''}</div>`;
     })
     .join('');
   const statuses = [
@@ -210,7 +198,6 @@ header strong{font-size:13px;font-weight:600;letter-spacing:.2px;flex-shrink:0}
 .windows>span{max-width:100%;overflow-wrap:anywhere;color:#8E8E93}.windows b{font-weight:500}
 .windows.split{display:grid;gap:3px 4px}
 .reference .windows b{opacity:.6}
-.row.web.reference .windows,.row.web.reference .bars,.windows.reference{opacity:.55}
 time{font-size:11px;color:#6B6B70;font-variant-numeric:tabular-nums;min-width:44px;text-align:right}
 .bars{display:flex;gap:4px;margin-top:3px}
 .bar{flex:1;height:2px;background:#1E1E22;border-radius:2px;overflow:hidden}.bar i{display:block;height:100%}

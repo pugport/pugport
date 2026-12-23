@@ -15,11 +15,6 @@ export const PUG_ACTIVE_STATUSES: ReadonlyArray<Workflow['status']> = [
 
 export const pugMemberTone = memberState;
 
-/** Backend rejects `swarm-message` for external web/handoff agents; UI must disable nudging them. */
-export function isExternalSwarmMember(member: SwarmMemberView): boolean {
-  return Boolean(member.workflow.delegation?.agent?.externalAgentId);
-}
-
 export type PugPackBoardMessage = {
   id: string;
   at: string;

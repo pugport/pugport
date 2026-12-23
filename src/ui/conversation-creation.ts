@@ -1,5 +1,4 @@
 import type { Conversation } from '../shared/types';
-import type { ExternalAgentId } from '../shared/external-agents';
 
 type CreationTicket = { navigation: number };
 type CreationApi = <T>(path: string, body?: unknown, method?: string) => Promise<T>;
@@ -47,7 +46,6 @@ export async function createSidebarConversation(
     projectId?: string;
     swarm?: boolean;
     incognito?: boolean;
-    externalAgentId?: ExternalAgentId;
     onPending: (pending: boolean) => void;
     onCreated: (conversation: Conversation) => void;
     onError: (stage: ConversationCreationFailure, failure: unknown) => void;
@@ -57,12 +55,10 @@ export async function createSidebarConversation(
   if (!ticket) return;
   options.onPending(true);
   try {
-    let created = options.externalAgentId
-      ? await options.api<Conversation>('/api/conversations/external-agent', { agentId: options.externalAgentId })
-      : await options.api<Conversation>('/api/conversations', {
-          ...(options.projectId ? { projectId: options.projectId } : {}),
-          ...(options.incognito ? { incognito: true } : {}),
-        });
+    let created = await options.api<Conversation>('/api/conversations', {
+      ...(options.projectId ? { projectId: options.projectId } : {}),
+      ...(options.incognito ? { incognito: true } : {}),
+    });
     if (options.swarm) {
       try {
         const updated = await options.api<Conversation>(`/api/conversations/${created.id}`, { swarm: true }, 'PATCH');
