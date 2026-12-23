@@ -32,7 +32,7 @@ import {createRoot} from 'react-dom/client';
 import {flushSync} from 'react-dom';
 import {UsagePage} from './src/ui/UsagePage';
 import {startInterfaceLanguage} from './src/ui/i18n';
-import '@fontsource-variable/inter';
+import '@fontsource-variable/geist';
 import '@fontsource-variable/noto-sans-sc';
 import './src/ui/studio.css';
 const locale = new URLSearchParams(location.search).get('locale') || 'en';

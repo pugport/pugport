@@ -33,7 +33,7 @@ import {flushSync} from 'react-dom';
 import {NeedsYou} from './src/ui/NeedsYou';
 import {activityFilters} from './src/ui/sidebar-activity';
 import {startInterfaceLanguage} from './src/ui/i18n';
-import '@fontsource-variable/inter';
+import '@fontsource-variable/geist';
 import '@fontsource-variable/noto-sans-sc';
 import './src/ui/studio.css';
 const query=new URLSearchParams(location.search);

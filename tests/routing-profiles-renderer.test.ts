@@ -30,7 +30,7 @@ test(
         loader: 'tsx',
         contents: `
 import React,{useState}from'react';import{createRoot}from'react-dom/client';
-import '@fontsource-variable/inter';import '@fontsource-variable/noto-sans-sc';import './src/ui/studio.css';
+import '@fontsource-variable/geist';import '@fontsource-variable/noto-sans-sc';import './src/ui/studio.css';
 import './src/ui/settings.css';import './src/ui/ConversationPanel.css';import './src/ui/composer.css';
 import{SettingsPage}from'./src/ui/App';import{ConversationWorkspace}from'./src/ui/Workspace';import{ConfirmDialogHost}from'./src/ui/ConfirmDialog';
 import{MemoryEditor}from'./src/ui/Workspace';import{uiUpdateBlocked}from'./src/ui/ui-update-guard';window.updateBlocked=uiUpdateBlocked;

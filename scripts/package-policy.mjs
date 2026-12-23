@@ -74,7 +74,8 @@ export const UI_BUNDLED_PACKAGES = [
   'react-dom',
   '@xterm/xterm',
   '@xterm/addon-fit',
-  '@fontsource-variable/inter',
+  '@fontsource-variable/doto',
+  '@fontsource-variable/geist',
   '@fontsource-variable/jetbrains-mono',
   '@fontsource-variable/noto-sans-sc',
 ];

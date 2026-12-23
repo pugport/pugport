@@ -41,7 +41,7 @@ test(
         loader: 'tsx',
         resolveDir: process.cwd(),
         contents: `
-import React from'react';import{createRoot}from'react-dom/client';import{StorePage}from'./src/ui/StorePage';import{ConfirmDialogHost}from'./src/ui/ConfirmDialog';import'@fontsource-variable/inter';import'@fontsource-variable/noto-sans-sc';import'./src/ui/studio.css';import'./src/ui/StorePage.css';
+import React from'react';import{createRoot}from'react-dom/client';import{StorePage}from'./src/ui/StorePage';import{ConfirmDialogHost}from'./src/ui/ConfirmDialog';import'@fontsource-variable/geist';import'@fontsource-variable/noto-sans-sc';import'./src/ui/studio.css';import'./src/ui/StorePage.css';
 const manifest={...${JSON.stringify(example)},id:'fixture.private',version:'1.0.0',title:'Private reading notes',author:'Fixture Studio',homepage:'https://example.invalid/mods/private',readme:${JSON.stringify(readme)}};
 const{ui,state,contributions,readme:fullReadme,...metadata}=manifest;
 const noHomepageManifest={...manifest,id:'fixture.nohomepage',title:'No homepage'};delete noHomepageManifest.homepage;

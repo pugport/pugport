@@ -1,0 +1,110 @@
+/* The shell: a white canvas, one hairline beside the sidebar, and grey only where the pointer or the page is. */
+.studio-sidebar {
+  width: 236px;
+  flex-basis: 236px;
+  padding: 14px 12px 12px;
+  border-right-color: var(--border);
+}
+.studio-brand {
+  height: 36px;
+  padding: 0 4px;
+}
+.studio-brand strong {
+  font-size: 17px;
+  letter-spacing: -0.02em;
+}
+.sidebar-places {
+  display: grid;
+  gap: 1px;
+  margin: 12px 0 14px;
+}
+.studio-sidebar .nav-item {
+  min-height: var(--sidebar-row-height);
+  margin: 0;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--radius);
+  background: transparent;
+  box-shadow: none;
+  color: var(--text);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-regular);
+}
+.studio-sidebar .nav-item:hover:not(:disabled) {
+  background: var(--hover);
+}
+.studio-sidebar .nav-item.active {
+  background: var(--accent-soft-strong);
+  font-weight: var(--weight-medium);
+}
+.studio-sidebar .nav-item kbd {
+  margin-left: auto;
+  border: 0;
+  background: none;
+  color: var(--faint);
+  font: inherit;
+  font-size: var(--text-xs);
+}
+.studio-sidebar .project-heading {
+  min-height: 32px;
+  color: var(--faint);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-regular);
+}
+.studio-sidebar .project-name,
+.studio-sidebar .conversation-link {
+  min-height: var(--sidebar-row-height);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-regular);
+}
+.studio-sidebar .conversation-link {
+  color: var(--text);
+}
+.studio-sidebar .conversation-link.selected {
+  background: var(--accent-soft-strong);
+  box-shadow: none;
+  font-weight: var(--weight-medium);
+}
+.sidebar-tools {
+  margin-top: 8px;
+  padding-top: 0;
+  border-top: 0;
+}
+/* Activity reads as pixels, like everything the Pugs do. */
+.activity-dot,
+.unread-dot {
+  width: 7px;
+  height: 7px;
+  border: 0;
+  border-radius: 0;
+}
+.activity-running {
+  background: var(--text);
+  animation: pixel-blink 1.4s steps(2, jump-none) infinite;
+}
+.activity-attention {
+  background: var(--danger);
+}
+.activity-queued {
+  background: var(--border-strong);
+}
+@keyframes pixel-blink {
+  to {
+    opacity: 0.2;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .activity-running {
+    animation: none;
+  }
+}
+.settings-pages {
+  display: grid;
+  gap: 1px;
+  margin-top: 16px;
+}
+.settings-navigation .settings-pages button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}

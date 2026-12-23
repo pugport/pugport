@@ -33,7 +33,7 @@ import {createRoot} from 'react-dom/client';
 import Studio from './src/ui/Studio';
 import {WorkflowTrace} from './src/ui/Workspace';
 import {startInterfaceLanguage} from './src/ui/i18n';
-import '@fontsource-variable/inter';
+import '@fontsource-variable/geist';
 import '@fontsource-variable/noto-sans-sc';
 import './src/ui/studio.css';
 import './src/ui/composer.css';

@@ -2,12 +2,6 @@ import type { Conversation, Project, Workflow } from '../shared/types';
 import type { ConversationFolder } from '../shared/conversation-folders';
 import { workflowContinuation, workflowNeedsUser } from './queue-utils';
 
-export const activityFilters = [
-  ['all', '全部'],
-  ['running', '运行中'],
-  ['unread', '未读'],
-] as const;
-export type ActivityFilter = (typeof activityFilters)[number][0];
 export type SidebarActivity = { running: boolean; waiting: boolean; unread: boolean };
 
 /** One shared snapshot for counts, filtering and navigation; running and waiting can overlap. */
@@ -36,16 +30,6 @@ export function sidebarActivity(
     counts.unread += Number(flags.unread);
   }
   return { byId, counts };
-}
-
-export function matchesActivity(
-  id: string,
-  byId: Map<string, SidebarActivity>,
-  filter: ActivityFilter,
-  selectedId: string,
-) {
-  const flags = byId.get(id);
-  return !!flags && (id === selectedId || filter === 'all' || flags[filter]);
 }
 
 /**

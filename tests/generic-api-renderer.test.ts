@@ -32,7 +32,7 @@ import {createRoot} from 'react-dom/client';
 import {flushSync} from 'react-dom';
 import {ExecutorsPage} from './src/ui/Executors';
 import {startInterfaceLanguage} from './src/ui/i18n';
-import '@fontsource-variable/inter';
+import '@fontsource-variable/geist';
 import '@fontsource-variable/noto-sans-sc';
 import './src/ui/studio.css';
 import './src/ui/settings.css';

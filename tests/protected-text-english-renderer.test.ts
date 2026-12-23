@@ -74,7 +74,7 @@ import {insightFixture} from './tests/helpers/usage-insights-fixture';
 import {FolderMoveDialog} from './src/ui/ConversationFolders';
 import {webQuotaLabel} from './src/shared/external-agents';
 import {startInterfaceLanguage, shownTitle} from './src/ui/i18n';
-import '@fontsource-variable/inter';
+import '@fontsource-variable/geist';
 import '@fontsource-variable/noto-sans-sc';
 import './src/ui/studio.css';
 import './src/ui/ConversationQueue.css';

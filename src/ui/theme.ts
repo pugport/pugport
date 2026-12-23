@@ -11,7 +11,7 @@ export function useTheme() {
       document.documentElement.dataset.theme = theme === 'system' ? (media.matches ? 'dark' : 'light') : theme;
       document.documentElement.style.colorScheme = document.documentElement.dataset.theme;
       document.documentElement.style.backgroundColor =
-        document.documentElement.dataset.theme === 'dark' ? '#121316' : '#f3f3f5';
+        document.documentElement.dataset.theme === 'dark' ? '#151618' : '#ffffff';
     };
     apply();
     void desktopBridge()?.setTheme?.(theme).catch(console.warn);
@@ -42,7 +42,7 @@ function readTheme(): Theme {
   }
 }
 
-export const accentLabels = { blue: '蓝色', violet: '紫色', teal: '青色', pink: '粉色' } as const;
+export const accentLabels = { blue: '黑白', violet: '紫色', teal: '青色', pink: '粉色' } as const;
 export type Accent = keyof typeof accentLabels;
 function readAccent(): Accent {
   try {

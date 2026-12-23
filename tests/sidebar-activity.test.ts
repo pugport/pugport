@@ -1,13 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { Conversation, Project, Workflow } from '../src/shared/types.ts';
-import {
-  matchesActivity,
-  nextNeedingMe,
-  sidebarActivity,
-  sidebarConversationOrder,
-  sidebarScope,
-} from '../src/ui/sidebar-activity.ts';
+import { nextNeedingMe, sidebarActivity, sidebarConversationOrder, sidebarScope } from '../src/ui/sidebar-activity.ts';
 import { findNode, uiBundle, uiHarness } from './helpers/ui-harness.ts';
 
 const stamp = '2026-10-14T12:00:00Z';
@@ -49,14 +43,14 @@ test('one snapshot counts conversations, not workflows, with independent running
   assert.deepEqual(byId.get('queue'), { running: false, waiting: false, unread: false });
 });
 
-test('a swarm lead running and a member waiting counts in both filters', () => {
+test('a swarm lead running and a member waiting counts as both', () => {
   const { byId, counts } = sidebarActivity(
     [chat('swarm', { swarm: true })],
     [flow('swarm', 'running'), flow('swarm', 'waiting-approval'), flow('swarm', 'waiting-confirmation')],
     () => false,
   );
   assert.deepEqual(counts, { all: 1, running: 1, waiting: 1, unread: 0 });
-  assert.equal(matchesActivity('swarm', byId, 'running', ''), true);
+  assert.deepEqual(byId.get('swarm'), { running: true, waiting: true, unread: false });
 });
 
 test('a cancelled task with a pending load choice no longer needs the user', () => {
@@ -79,20 +73,11 @@ test('archived, deleted and side chats never enter counts, filters or jump order
   ];
   const { byId, counts } = sidebarActivity(conversations, [flow('archived', 'waiting-approval')], () => true);
   assert.deepEqual(counts, { all: 1, running: 0, waiting: 0, unread: 1 });
-  assert.equal(matchesActivity('archived', byId, 'all', 'archived'), false);
+  assert.equal(byId.has('archived'), false);
   assert.deepEqual(
     sidebarConversationOrder(conversations, [project], []).map((item) => item.id),
     ['main'],
   );
-});
-
-test('selected conversation stays visible after its activity clears without inflating counts', () => {
-  const { byId, counts } = sidebarActivity([chat('selected'), chat('other')], [], () => false);
-  for (const filter of ['running', 'unread'] as const) {
-    assert.equal(matchesActivity('selected', byId, filter, 'selected'), true);
-    assert.equal(matchesActivity('other', byId, filter, 'selected'), false);
-    assert.equal(counts[filter], 0);
-  }
 });
 
 test('full jump order includes folded folders and projects, follows sidebar groups and wraps', () => {
@@ -367,15 +352,15 @@ test('filtered folders hide empty sections and reveal the selected chat inside a
   );
 });
 
-test('two hidden MCP-dispatch conversations keep the running filter at zero until made visible', () => {
+test('two hidden MCP-dispatch conversations keep the running count at zero until made visible', () => {
   const conversations = [chat('owner'), chat('dispatch-a'), chat('dispatch-b')];
   const workflows = [flow('dispatch-a', 'running'), flow('dispatch-b', 'planning')];
   for (const show of [false, true]) {
     const scope = sidebarScope(conversations, [project], workflows, ['dispatch-a', 'dispatch-b'], show);
     const activity = sidebarActivity(scope.conversations, workflows, () => false);
-    const filtered = scope.conversations.filter((item) => matchesActivity(item.id, activity.byId, 'running', ''));
+    const running = scope.conversations.filter((item) => activity.byId.get(item.id)?.running);
     assert.equal(activity.counts.running, show ? 2 : 0);
-    assert.equal(filtered.length, activity.counts.running);
+    assert.equal(running.length, activity.counts.running);
   }
 });
 

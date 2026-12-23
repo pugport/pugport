@@ -4,7 +4,7 @@ import { UsageSpend } from '../../src/ui/UsageSpend';
 import { startInterfaceLanguage } from '../../src/ui/i18n';
 import type { AppState } from '../../src/shared/types';
 import type { Api } from '../../src/ui/Workspace';
-import '@fontsource-variable/inter';
+import '@fontsource-variable/geist';
 import '@fontsource-variable/noto-sans-sc';
 import '../../src/ui/studio.css';
 import '../../src/ui/UsageSpend.css';

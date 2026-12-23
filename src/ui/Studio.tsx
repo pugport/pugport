@@ -25,7 +25,6 @@ import {
 } from './execution-records';
 import { activityLabel, localActivity } from '../shared/background-activity';
 import {
-  Activity,
   VenetianMask,
   AlertCircle,
   AppWindow,
@@ -47,7 +46,6 @@ import {
   ChevronRight,
   FolderOpen,
   GitBranch,
-  ListTodo,
   Loader2,
   Menu,
   MoreHorizontal,
@@ -61,6 +59,9 @@ import {
   Blocks,
   ShieldCheck,
   Settings as SettingsIcon,
+  SlidersHorizontal,
+  SquarePen,
+  Waypoints,
   Sun,
   X,
 } from 'lucide-react';
@@ -147,21 +148,13 @@ import { AppUpdateNotice, AppUpdatePill, useUpdateCheckRequests } from './AppUpd
 import { StartChecklistAccountsContext, StartChecklistVisibilityContext } from './StartChecklist';
 import { Logo } from './Logo';
 import { hasSideChatDrafts, mainConversations } from './side-chat';
-import {
-  activityFilters,
-  sidebarActivity,
-  matchesActivity,
-  sidebarConversationOrder,
-  sidebarScope,
-  nextNeedingMe,
-  type ActivityFilter,
-} from './sidebar-activity';
+import { sidebarActivity, sidebarConversationOrder, sidebarScope, nextNeedingMe } from './sidebar-activity';
 import { leaveSwarm } from './swarm-switch';
 import { isActiveWorkflow } from './queue-utils';
 import { ActivityDot } from './ActivityDot';
 import { useModReminders } from './mods/use-mod-reminders';
 import { defaultRequestMethod } from './backend-session';
-import { PugPackClusterSprite, PugPackSidebarPill, pugPackPresence } from './pug-pack';
+import { pugPackPresence } from './pug-pack';
 import { CuratedMemorySettings } from './memory';
 import {
   confirmProjectRemoval,
@@ -184,11 +177,10 @@ const pages: Record<Page, string> = {
   settings: '设置',
   extensions: '扩展',
 };
-/** Three places in the sidebar; related pages share one and switch with tabs at the top. */
-const navGroups = [
-  { id: 'queue', label: '任务列表', pages: ['routines', 'queue', 'runs'] },
+/** Listed in Settings and in the command palette; related pages share one entry and switch with tabs at the top. */
+const settingsPages = [
   { id: 'resources', label: '用量与连接', pages: ['resources', 'spend', 'integrations'] },
-  { id: 'settings', label: '设置', pages: ['settings'] },
+  { id: 'routines', label: '任务列表', pages: ['routines', 'queue', 'runs'] },
 ] as const satisfies readonly { id: Page; label: string; pages: readonly Page[] }[];
 const taskTabs = [
   ['routines', '定时任务'],
@@ -511,11 +503,6 @@ export default function Studio() {
   const selectedConversation = useRef(conversationId);
   selectedConversation.current = conversationId;
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
-  const [activityFilter, setActivityFilter] = useState<ActivityFilter>(() => {
-    const saved = stored('pugport-activity-filter');
-    return activityFilters.find(([key]) => key === saved)?.[0] ?? 'all';
-  });
-  useEffect(() => saveSelection('pugport-activity-filter', activityFilter), [activityFilter]);
   const [selectedRunId, setSelectedRunId] = useState('');
   const [runScope, setRunScope] = useState<string>();
   const [selectedRunTab, setSelectedRunTab] = useState<'output' | 'trajectory'>('output');
@@ -776,6 +763,18 @@ export default function Studio() {
       ),
     [packChatId, state?.workflows, now],
   );
+  const packShown = page === 'workspace' && !!packChatId && packOpenFor === packChatId;
+  const onNewTask =
+    page === 'workspace' &&
+    !packShown &&
+    (!conversation || !(state?.workflows ?? []).some((workflow) => workflow.conversationId === conversation.id));
+  /** 狗群: the open chat's pack when it has one, otherwise the templates that start one. */
+  const openPack = () => {
+    const live = !!packChatId && packPresence.memberCount > 0;
+    setPackOpenFor(live && !packShown ? packChatId : undefined);
+    if (!live) setPackTemplatesRequest(true);
+    if (page !== 'workspace') void openPage('workspace');
+  };
   useEffect(() => {
     const remember = () => {
       if (state)
@@ -894,26 +893,21 @@ export default function Studio() {
   const closePane = (index: number) => setPanes(paneIds.filter((_, at) => at !== index));
   const { unread, markUnread, markRead, markAllRead } = useUnread(ordinaryConversations, visibleIds);
   const sidebarState = sidebarActivity(sidebarConversations, state?.workflows ?? [], unread, now);
-  const matchesFilter = (item: Conversation) =>
-    matchesActivity(item.id, sidebarState.byId, activityFilter, conversationId);
-  const filteredConversations = sidebarConversations.filter(matchesFilter);
-  const filtering = activityFilter !== 'all';
   const fullSidebarOrder = sidebarConversationOrder(
     sidebarConversations,
     allProjects,
     state?.conversationFolders ?? [],
   );
   const pinned = sidebarConversations
-    .filter((item) => item.pinnedAt && matchesFilter(item))
+    .filter((item) => item.pinnedAt)
     .sort((a, b) => (b.pinnedAt ?? '').localeCompare(a.pinnedAt ?? ''));
   // Sidebar order, for Ctrl+1–9 and Ctrl+Tab.
   const sidebarOrder = fullSidebarOrder.filter(
     (item) =>
-      matchesFilter(item) &&
-      (item.pinnedAt ||
-        (projects.some((project) => project.id === item.projectId)
-          ? !collapsed.has(item.projectId)
-          : folderOrder.includes(item.id))),
+      item.pinnedAt ||
+      (projects.some((project) => project.id === item.projectId)
+        ? !collapsed.has(item.projectId)
+        : folderOrder.includes(item.id)),
   );
   useModReminders(api, soloId ? undefined : state?.settings, (id) => {
     void openConversationById(id);
@@ -1934,6 +1928,8 @@ export default function Studio() {
     return (
       <SettingsShell
         category={settingsCategory}
+        pages={settingsPages}
+        onPage={(id) => void openPage(id)}
         onCategory={(category) => openSettings(category)}
         target={settingsTarget}
       >
@@ -2356,90 +2352,37 @@ export default function Studio() {
             <PanelLeftClose size={16} />
           </button>
         </div>
-        <div className="new-conversation-row">
+        <nav className="sidebar-places" aria-label="去哪里">
           <button
-            className="new-conversation-button"
+            type="button"
+            className={`nav-item new-conversation-button ${onNewTask ? 'active' : ''}`}
             disabled={!state || newPending}
             onClick={() => void newConversation()}
           >
-            {newPending ? <Loader2 size={16} className="spinning" /> : <Plus size={16} />}新对话
+            {newPending ? <Loader2 size={17} className="spinning" /> : <SquarePen size={17} strokeWidth={1.6} />}
+            <span>新任务</span>
           </button>
           <button
-            className="icon-button"
-            title="搜索对话"
-            aria-label="搜索对话"
-            onClick={() => setHistorySearchOpen(true)}
+            type="button"
+            className={`nav-item sidebar-pack ${packShown ? 'active' : ''}`}
+            disabled={!state}
+            onClick={openPack}
           >
-            <Search size={17} />
+            <Waypoints size={17} strokeWidth={1.6} />
+            <span>狗群</span>
+            {packPresence.activeCount > 0 && <span className="nav-count">{packPresence.activeCount}</span>}
           </button>
           <button
-            className="icon-button"
-            title="新建隐身对话"
-            aria-label="新建隐身对话"
-            disabled={!state || newPending}
-            onClick={() => void newConversation(undefined, false, true)}
+            type="button"
+            className={`nav-item sidebar-extensions ${page === 'extensions' ? 'active' : ''}`}
+            aria-current={page === 'extensions' ? 'page' : undefined}
+            onClick={() => openExtensions('mods')}
           >
-            <VenetianMask size={17} />
+            <Blocks size={17} strokeWidth={1.6} />
+            <span translate="no">Mod</span>
           </button>
-        </div>
-        <div className="sidebar-activity-bar">
-          <div className="sidebar-activity-filter sidebar-filters" role="group" aria-label="对话活动筛选">
-            {activityFilters.map(([key, label]) => {
-              const Icon = { all: MessageSquare, running: Activity, unread: Mail }[key];
-              return (
-                <button
-                  key={key}
-                  type="button"
-                  aria-pressed={activityFilter === key}
-                  aria-label={`${label} · ${sidebarState.counts[key]}`}
-                  title={label}
-                  onClick={() => setActivityFilter(key)}
-                >
-                  <Icon className="filter-icon" size={14} aria-hidden={true} focusable={false} />
-                  <span className="filter-label">{label}</span>
-                  {key !== 'all' && sidebarState.counts[key] > 0 && (
-                    <span className="filter-count" aria-hidden={true}>
-                      {sidebarState.counts[key]}
-                    </span>
-                  )}
-                </button>
-              );
-            })}
-          </div>
-        </div>
+        </nav>
         <div className="mod-sidebar-slot" ref={setModSidebarTarget} />
-        {state && !(packChatId && packPresence.memberCount > 0) && (
-          <div className="sidebar-pack-slot">
-            <button
-              type="button"
-              className="pug-pack-sidebar-pill pug-pack-launcher"
-              title="用狗群模式模板分工协作"
-              onClick={() => {
-                setPackOpenFor(undefined);
-                setPackTemplatesRequest(true);
-                if (page !== 'workspace') void openPage('workspace');
-              }}
-            >
-              <PugPackClusterSprite scale={1} />
-              <span>狗群模式</span>
-              <span className="pug-pack-sidebar-pill-meta">模板</span>
-            </button>
-          </div>
-        )}
-        {packChatId && packPresence.memberCount > 0 && (
-          <div className="sidebar-pack-slot">
-            <PugPackSidebarPill
-              activeCount={packPresence.activeCount}
-              memberCount={packPresence.memberCount}
-              isOpen={page === 'workspace' && packOpenFor === packChatId}
-              onOpen={() => {
-                const open = !(page === 'workspace' && packOpenFor === packChatId);
-                setPackOpenFor(open ? packChatId : undefined);
-                if (page !== 'workspace') void openPage('workspace');
-              }}
-            />
-          </div>
-        )}
         <div className="sidebar-conversations">
           <NeedsYou
             now={now}
@@ -2458,8 +2401,7 @@ export default function Studio() {
                 });
             }}
           />
-          {filtering && !filteredConversations.length && <p className="sidebar-activity-empty">没有匹配的对话</p>}
-          {state && (
+          {pinned.length > 0 && (
             <div className="general-conversations pinned-conversations">
               <div className="project-heading">
                 <span>已置顶</span>
@@ -2481,8 +2423,8 @@ export default function Studio() {
               }}
             >
               <ChatFolders
-                chats={generalConversations.filter(matchesFilter)}
-                filtering={filtering}
+                chats={generalConversations}
+                filtering={false}
                 selectedId={conversationId}
                 state={state}
                 row={conversationRow}
@@ -2494,10 +2436,7 @@ export default function Studio() {
               />
             </div>
           )}
-          {(!filtering ||
-            filteredConversations.some(
-              (item) => projects.some((project) => project.id === item.projectId) && !item.pinnedAt,
-            )) && (
+          {state && (
             <div className="project-heading">
               <span>项目列表</span>
               <button
@@ -2513,9 +2452,8 @@ export default function Studio() {
           <div className="project-list">
             {sidebarProjects.map((item) => {
               const items = sidebarConversations
-                .filter((value) => value.projectId === item.id && !value.pinnedAt && matchesFilter(value))
+                .filter((value) => value.projectId === item.id && !value.pinnedAt)
                 .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
-              if (filtering && !items.length) return null;
               const isCollapsed = collapsed.has(item.id);
               return (
                 <div className="sidebar-project" key={item.id}>
@@ -2586,7 +2524,7 @@ export default function Studio() {
                 </div>
               );
             })}
-            {!filtering && !projects.length && (
+            {!projects.length && (
               <button className="sidebar-add-project" onClick={() => setAddProject(true)} disabled={!state}>
                 <FolderOpen size={18} />
                 <span>添加你的第一个项目</span>
@@ -2595,32 +2533,20 @@ export default function Studio() {
           </div>
         </div>
         <nav className="sidebar-tools" aria-label="工作台导航">
+          <button type="button" className="nav-item sidebar-search" onClick={() => setPalette(true)}>
+            <Search size={17} strokeWidth={1.6} />
+            <span>搜索和命令</span>
+            <kbd translate="no">{state?.app.platform === 'darwin' ? '⌘K' : 'Ctrl+K'}</kbd>
+          </button>
           <button
             type="button"
-            className={`nav-item sidebar-extensions ${page === 'extensions' ? 'active' : ''}`}
-            aria-current={page === 'extensions' ? 'page' : undefined}
-            onClick={() => openExtensions()}
+            className={`nav-item ${page !== 'workspace' && page !== 'extensions' ? 'active' : ''}`}
+            aria-current={page === 'settings' ? 'page' : undefined}
+            onClick={() => openSettings(settingsCategory)}
           >
-            <Blocks size={16} strokeWidth={1.6} />
-            <span>扩展</span>
+            <SlidersHorizontal size={17} strokeWidth={1.6} />
+            <span>设置</span>
           </button>
-          {navGroups.map((group) => {
-            const Icon = { queue: ListTodo, resources: Activity, settings: SettingsIcon }[group.id];
-            const current = (group.pages as readonly Page[]).includes(page);
-            const count = group.id === 'queue' ? taskCount : 0;
-            return (
-              <button
-                key={group.id}
-                className={`nav-item ${current ? 'active' : ''}`}
-                aria-current={current ? 'page' : undefined}
-                onClick={() => (group.id === 'settings' ? openSettings(settingsCategory) : openPage(group.pages[0]))}
-              >
-                <Icon size={16} strokeWidth={1.6} />
-                <span>{group.label}</span>
-                {count > 0 && <span className="nav-count">{count}</span>}
-              </button>
-            );
-          })}
         </nav>
         <div className="sidebar-status">
           <AccountSyncPill
@@ -2844,7 +2770,7 @@ export default function Studio() {
                     <div
                       className="page-tabs"
                       role="tablist"
-                      aria-label={navGroups.find((group) => (group.pages as readonly Page[]).includes(page))?.label}
+                      aria-label={settingsPages.find((group) => (group.pages as readonly Page[]).includes(page))?.label}
                     >
                       {pageTabs[page]!.map(([id, label, localized]) => (
                         <button

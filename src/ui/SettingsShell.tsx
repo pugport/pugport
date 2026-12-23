@@ -10,7 +10,7 @@ import {
   type DependencyList,
 } from 'react';
 import { createPortal } from 'react-dom';
-import { ChevronLeft } from 'lucide-react';
+import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { settingsCategories, type SettingsCategory } from './settings-categories';
 
 const HeaderActionSlot = createContext<HTMLDivElement | null>(null);
@@ -76,14 +76,19 @@ export function useSettingsTarget(
   }, [contentRef, target, ...deps]);
 }
 
-export function SettingsShell({
+export function SettingsShell<P extends string>({
   category,
   onCategory,
+  pages = [],
+  onPage,
   target,
   children,
 }: {
   category: SettingsCategory;
   onCategory: (category: SettingsCategory) => void;
+  /** Whole pages that live beside the settings categories, such as usage and tasks. */
+  pages?: readonly { id: P; label: string }[];
+  onPage?: (id: P) => void;
   target?: { id: string; request: number };
   children: ReactNode;
 }) {
@@ -137,6 +142,16 @@ export function SettingsShell({
                 <small>{item.description}</small>
               </button>
             ))}
+            {pages.length > 0 && (
+              <div className="settings-pages">
+                {pages.map((item) => (
+                  <button type="button" key={item.id} data-settings-page={item.id} onClick={() => onPage?.(item.id)}>
+                    <span>{item.label}</span>
+                    <ChevronRight size={15} aria-hidden="true" />
+                  </button>
+                ))}
+              </div>
+            )}
           </nav>
           <div className="settings-content" ref={content}>
             <button

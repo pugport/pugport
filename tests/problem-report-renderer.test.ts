@@ -25,7 +25,7 @@ test(
 import React from 'react';import {createRoot} from 'react-dom/client';import {flushSync} from 'react-dom';
 import {ProblemReporter,ReportProblemAction,ProblemReportCard} from './src/ui/ProblemReport';import {WorkflowTrace} from './src/ui/Workspace';import {InboxButton} from './src/ui/InboxPanel';
 import {startInterfaceLanguage} from './src/ui/i18n';
-import './src/ui/studio.css';import './src/ui/ProblemReport.css';import '@fontsource-variable/inter';import '@fontsource-variable/noto-sans-sc';
+import './src/ui/studio.css';import './src/ui/ProblemReport.css';import '@fontsource-variable/geist';import '@fontsource-variable/noto-sans-sc';
 window.fixture={calls:[],notices:[],errors:[],ready:false};const f=window.fixture;
 window.addEventListener('error',e=>f.errors.push(e.message));window.addEventListener('unhandledrejection',e=>f.errors.push(String(e.reason)));
 window.fetch=()=>{throw Error('No real fetch allowed');};window.open=()=>{throw Error('No external windows allowed');};

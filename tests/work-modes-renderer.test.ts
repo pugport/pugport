@@ -30,7 +30,7 @@ test('work modes render offscreen: chip, menu, approval card and Store local bui
         contents: `
 import React,{useState} from 'react';import{createRoot}from'react-dom/client';
 import{ArrowUp,Plus}from'lucide-react';
-import '@fontsource-variable/inter';import '@fontsource-variable/noto-sans-sc';import '@fontsource-variable/jetbrains-mono';
+import '@fontsource-variable/geist';import '@fontsource-variable/noto-sans-sc';import '@fontsource-variable/jetbrains-mono';
 import './src/ui/studio.css';import './src/ui/composer.css';import './src/ui/StorePage.css';import './src/ui/mods/mods.css';
 import{ModeChip,ModeMenu}from'./src/ui/ComposerControls';import{StorePage}from'./src/ui/StorePage';
 import{NavigatorRoutePopover,navigatorRouteLabel}from'./src/ui/Workspace';

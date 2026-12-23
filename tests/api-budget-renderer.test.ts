@@ -35,7 +35,7 @@ import {ExecutorsPage} from './src/ui/Executors';
 import {NoticeToast} from './src/ui/Studio';
 import {ConfirmDialogHost} from './src/ui/ConfirmDialog';
 import {uiUpdateBlocked} from './src/ui/ui-update-guard';
-import '@fontsource-variable/inter';
+import '@fontsource-variable/geist';
 import '@fontsource-variable/noto-sans-sc';
 import './src/ui/studio.css';
 import './src/ui/settings.css';

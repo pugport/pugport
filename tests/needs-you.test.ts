@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { Conversation, RunRecord, Workflow } from '../src/shared/types.ts';
 import { needsContinuation, workflowAttention, workflowNeedsUser } from '../src/shared/conversation-activity.ts';
-import { activityFilters, sidebarActivity, sidebarScope } from '../src/ui/sidebar-activity.ts';
+import { sidebarActivity, sidebarScope } from '../src/ui/sidebar-activity.ts';
 import { findNode, nextTurn, text, uiBundle, uiHarness } from './helpers/ui-harness.ts';
 
 const stamp = new Date().toISOString();
@@ -111,10 +111,6 @@ test('sidebar attention counts and hidden conversation visibility follow the sel
       (item) => item.id,
     ),
     ['q', 's'],
-  );
-  assert.deepEqual(
-    activityFilters.map(([key]) => key),
-    ['all', 'running', 'unread'],
   );
 });
 

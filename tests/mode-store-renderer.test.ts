@@ -42,7 +42,7 @@ test(
         loader: 'tsx',
         contents: `
 import React,{useState} from 'react';import{createRoot}from'react-dom/client';
-import '@fontsource-variable/inter';import '@fontsource-variable/noto-sans-sc';import '@fontsource-variable/jetbrains-mono';
+import '@fontsource-variable/geist';import '@fontsource-variable/noto-sans-sc';import '@fontsource-variable/jetbrains-mono';
 import './src/ui/studio.css';
 import './src/ui/StorePage.css';import './src/ui/mods/mods.css';import './src/ui/ConversationModeView.css';
 import './src/ui/settings.css';
@@ -102,8 +102,8 @@ app.whenReady().then(async()=>{let win;try{
  const shot=async name=>{await evaluate('Promise.all(document.getAnimations().filter(a=>a.effect?.getComputedTiming().iterations!==Infinity).map(a=>a.finished.catch(()=>{})))');await frame();await fs.writeFile(path.join(${JSON.stringify(artifacts)},name+'.png'),(await win.webContents.capturePage()).toPNG());};
  for(let i=0;i<30;i++){await frame();if(await evaluate('!!document.querySelector(".store-empty")'))break;}
  await evaluate('document.fonts.ready');
- assert.match(await evaluate('getComputedStyle(document.body).fontFamily'),/Inter Variable/);
- assert.equal(await evaluate('[...document.fonts].some(f=>f.family.includes("Inter Variable")&&f.status==="loaded")'),true);
+ assert.match(await evaluate('getComputedStyle(document.body).fontFamily'),/Geist Variable/);
+ assert.equal(await evaluate('[...document.fonts].some(f=>f.family.includes("Geist Variable")&&f.status==="loaded")'),true);
  assert.equal(await evaluate('[...document.fonts].some(f=>f.family.includes("Noto Sans SC Variable")&&f.status==="loaded")'),true);
     assert.equal(await evaluate('document.querySelector(".mod-toolbar")'),null);
  assert.equal(await evaluate('getComputedStyle(document.querySelector(".mode-store")).maxWidth'),'1080px');

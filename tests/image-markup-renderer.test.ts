@@ -114,7 +114,7 @@ import {createRoot} from 'react-dom/client';
 import {ConversationWorkspace} from './src/ui/Workspace';
 import {ConfirmDialogHost} from './src/ui/ConfirmDialog';
 import {startInterfaceLanguage} from './src/ui/i18n';
-import '@fontsource-variable/inter';
+import '@fontsource-variable/geist';
 import '@fontsource-variable/noto-sans-sc';
 import './src/ui/studio.css';import './src/ui/composer.css';import './src/ui/mods/mods.css';import './src/ui/ConversationModeView.css';
 localStorage.setItem('comborunner.locale',new URLSearchParams(location.search).get('locale')||'zh-CN');

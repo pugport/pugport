@@ -33,7 +33,7 @@ import {UsagePage} from './src/ui/UsagePage';
 import {ExternalAgentsCard, useExternalAgents} from './src/ui/ExternalAgents';
 import {ConfirmDialogHost} from './src/ui/ConfirmDialog';
 import {startInterfaceLanguage} from './src/ui/i18n';
-import '@fontsource-variable/inter';
+import '@fontsource-variable/geist';
 import '@fontsource-variable/noto-sans-sc';
 import './src/ui/studio.css';
 import './src/ui/settings.css';
