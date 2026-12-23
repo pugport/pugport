@@ -1,0 +1,689 @@
+/* The Pug Pack page: white space instead of dividers. Colour belongs to the pugs, the service bars and "now". */
+
+.svc-claude {
+  --svc: var(--svc-claude, light-dark(#dd6b3a, #f08a5d));
+}
+.svc-codex {
+  --svc: var(--svc-codex, light-dark(#129a75, #3fd0a5));
+}
+.svc-grok {
+  --svc: var(--svc-grok, light-dark(#3d4650, #dfe5ea));
+}
+.svc-cursor {
+  --svc: var(--svc-cursor, light-dark(#7656ee, #a48dff));
+}
+.svc-antigravity {
+  --svc: var(--svc-antigravity, light-dark(#2f6fdb, #7fb0ff));
+}
+.svc-api {
+  --svc: var(--svc-api, light-dark(#b0418a, #ee8fc8));
+}
+.svc-local {
+  --svc: var(--svc-local, light-dark(#b87f08, #f3bd45));
+}
+
+.pug-pack-dashboard {
+  position: relative;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background: var(--surface-1);
+  color: var(--text);
+}
+/* The size container stays off the section, so the side sheet is placed against the whole pane. */
+.pack-page-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  container: pack-page / inline-size;
+}
+.pack-page {
+  box-sizing: border-box;
+  max-width: 1060px;
+  margin: 0 auto;
+  padding: 40px 40px 56px;
+  font-size: 14px;
+  line-height: 1.6;
+}
+:where(.pack-page, .pack-templates) :where(h2, h3, p, ul) {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.pack-page :is(button, select, textarea):focus-visible,
+.pack-notes:focus-visible,
+.pack-template:focus-visible,
+.pack-detail button:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.pack-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 24px;
+}
+.pack-head > div:first-child {
+  min-width: 0;
+}
+.pack-head h2 {
+  font-size: 24px;
+  font-weight: 600;
+  line-height: 1.35;
+  letter-spacing: -0.01em;
+  overflow-wrap: anywhere;
+  text-wrap: balance;
+}
+.pack-head p {
+  max-width: 66ch;
+  margin-top: 6px;
+  color: var(--muted);
+}
+.pack-head p + p {
+  margin-top: 0;
+}
+.pack-facts {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 18px;
+  font-variant-numeric: tabular-nums;
+}
+.pack-head-actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+}
+.pack-button {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 34px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: 13.5px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.pack-button:hover:not(:disabled) {
+  background: var(--surface-3);
+}
+.pack-button:disabled {
+  color: var(--muted);
+}
+.pack-link {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  font-size: 13px;
+  text-align: left;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.pack-link:hover {
+  color: var(--text);
+}
+.pack-empty {
+  color: var(--muted);
+}
+.pack-head ~ .pack-empty,
+.pack-head ~ .pack-templates {
+  margin-top: 36px;
+}
+.pack-error {
+  margin-top: 16px;
+  color: var(--danger);
+}
+
+.pack-pug {
+  display: block;
+  flex: none;
+  color: var(--svc);
+}
+
+/* The chart. Only it scrolls sideways when the pane is narrow; the names stay in view. */
+.pack-chart {
+  --pack-who: 196px;
+  margin-top: 36px;
+}
+.pack-scroll {
+  overflow-x: auto;
+  margin-inline: -6px;
+  padding-inline: 6px;
+}
+.pack-lanes {
+  position: relative;
+  min-width: calc(var(--pack-who) + 460px);
+}
+.pack-clock {
+  position: relative;
+  height: 28px;
+  margin-inline-start: var(--pack-who);
+  color: var(--muted);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+/* Scrolled times pass behind the names' column, like the bars do. */
+.pack-clock::before {
+  position: sticky;
+  left: -6px;
+  z-index: 1;
+  display: block;
+  width: calc(var(--pack-who) + 6px);
+  height: 100%;
+  margin-inline-start: calc(-6px - var(--pack-who));
+  background: var(--surface-1);
+  content: '';
+}
+.pack-clock span {
+  top: 0;
+  position: absolute;
+  white-space: nowrap;
+}
+.pack-lane {
+  display: grid;
+  grid-template-columns: var(--pack-who) minmax(0, 1fr);
+  align-items: center;
+  height: 60px;
+}
+.pack-who-cell {
+  position: sticky;
+  left: -6px;
+  z-index: 3;
+  height: 100%;
+  margin-inline-start: -6px;
+  padding-block: 4px;
+  padding-inline-end: 12px;
+  background: var(--surface-1);
+}
+.pack-who {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  height: 100%;
+  padding: 0 8px 0 6px;
+  border: 0;
+  border-radius: 10px;
+  background: none;
+  color: var(--text);
+  text-align: left;
+}
+.pack-who:hover,
+.pack-who[aria-pressed='true'] {
+  background: var(--surface-2);
+}
+.pack-page .pack-who:focus-visible {
+  outline-offset: -2px;
+}
+.pack-who-text {
+  min-width: 0;
+  font-size: 14px;
+  line-height: 1.4;
+}
+.pack-who-text > * {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pack-who-text small {
+  color: var(--muted);
+  font-size: 13px;
+}
+.pack-who-text small.attention {
+  color: var(--danger);
+}
+.pack-track {
+  position: relative;
+  height: 100%;
+  background: linear-gradient(var(--border), var(--border)) 0 50% / 100% 1px no-repeat;
+}
+.pack-bar {
+  --tint: 16%;
+  position: absolute;
+  top: 12px;
+  display: flex;
+  align-items: center;
+  box-sizing: border-box;
+  height: 36px;
+  padding: 0 8px 0 10px;
+  overflow: hidden;
+  border: 0;
+  border-inline-start: 4px solid var(--svc, var(--faint));
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--svc, var(--faint)) var(--tint), var(--surface-1));
+  color: var(--text);
+  font-size: 13.5px;
+  text-align: left;
+  transition: background var(--dur-1, 100ms);
+}
+.pack-bar:hover,
+.pack-bar[aria-pressed='true'] {
+  --tint: 30%;
+}
+.pack-bar > span {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* Three square pixels while someone is at work. */
+.pack-bar > i {
+  flex: none;
+  width: 20px;
+  height: 4px;
+  margin-inline-start: 8px;
+  background: repeating-linear-gradient(90deg, var(--svc, var(--faint)) 0 4px, transparent 4px 8px);
+  animation: pack-beat 1.2s steps(2) infinite;
+}
+@keyframes pack-beat {
+  50% {
+    opacity: 0.25;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .pack-bar > i {
+    animation: none;
+  }
+  .pack-bar {
+    transition: none;
+  }
+}
+.pack-now-layer {
+  position: absolute;
+  inset: 24px 0 26px var(--pack-who);
+  z-index: 2;
+  pointer-events: none;
+}
+.pack-now {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: var(--danger);
+  font-style: normal;
+}
+.pack-now > span {
+  position: absolute;
+  top: 100%;
+  left: 0;
+  padding-top: 2px;
+  color: var(--danger);
+  font-size: 13px;
+  white-space: nowrap;
+  transform: translateX(-50%);
+}
+.pack-lanes:has(.pack-now) {
+  padding-bottom: 26px;
+}
+.pack-services {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 18px;
+  margin-top: 12px;
+  color: var(--muted);
+  font-size: 13px;
+}
+.pack-source {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  white-space: nowrap;
+}
+.pack-source::before {
+  width: 8px;
+  height: 8px;
+  background: var(--svc, var(--faint));
+  content: '';
+}
+
+.pack-below {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+  gap: 40px 56px;
+  align-items: start;
+}
+.pack-board,
+.pack-below > .pack-templates {
+  margin-top: 44px;
+}
+.pack-board h3,
+.pack-templates h3 {
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.6;
+}
+
+/* What members say to each other. */
+.pack-notes {
+  display: grid;
+  gap: 18px;
+  max-height: 420px;
+  margin: 0 -6px;
+  padding: 16px 6px 6px;
+  overflow: auto;
+  /* Notes fade out under the heading instead of being cut off. */
+  mask-image: linear-gradient(transparent, #000 16px);
+  border-radius: 8px;
+}
+.pack-note {
+  display: grid;
+  grid-template-columns: 32px minmax(0, 1fr);
+  gap: 12px;
+}
+.pack-note-you {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 13px;
+}
+.pack-note header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 8px;
+}
+.pack-note-name {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text);
+  font-size: 14px;
+  font-weight: 500;
+}
+button.pack-note-name:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.pack-note-to {
+  display: inline-flex;
+  gap: 6px;
+  color: var(--muted);
+}
+.pack-note-to .pack-note-name {
+  color: var(--muted);
+  font-weight: 400;
+}
+.pack-note time,
+.pack-note-status {
+  color: var(--faint);
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+}
+.pack-note-text,
+.pack-note p {
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.pack-note-text > :first-child {
+  margin-top: 0;
+}
+.pack-note-text > :last-child {
+  margin-bottom: 0;
+}
+.pack-say {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  margin-top: 18px;
+}
+.pack-say select,
+.pack-say textarea {
+  box-sizing: border-box;
+  height: 38px;
+  min-height: 38px;
+  margin: 0;
+  border: 0;
+  border-radius: 8px;
+  background-color: var(--surface-2);
+  color: var(--text);
+  font-size: 14px;
+}
+.pack-say select {
+  flex: none;
+  width: 116px;
+  text-overflow: ellipsis;
+}
+.pack-say textarea {
+  flex: 1;
+  min-width: 0;
+  max-height: 140px;
+  padding: 8px 12px;
+  line-height: 22px;
+  resize: none;
+  field-sizing: content;
+}
+.pack-say textarea:not(:placeholder-shown) {
+  height: auto;
+}
+.pack-say .pack-button {
+  min-height: 38px;
+}
+.pack-say-note {
+  margin: 8px 0 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+.pack-say-note.failed {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  color: var(--danger);
+}
+
+/* Ready-made teams. */
+.pack-templates > p {
+  color: var(--muted);
+}
+.pack-templates ul {
+  margin-top: 8px;
+}
+.pack-template {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  width: calc(100% + 24px);
+  min-height: 60px;
+  margin-inline: -12px;
+  padding: 8px 12px;
+  border: 0;
+  border-radius: 10px;
+  background: none;
+  color: var(--text);
+  text-align: left;
+}
+.pack-template:hover:not(:disabled) {
+  background: var(--surface-2);
+}
+.pack-template-text {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+  font-size: 13.5px;
+  line-height: 1.45;
+}
+.pack-template-text strong {
+  font-size: 14px;
+  font-weight: 500;
+}
+.pack-template-text span,
+.pack-template > svg {
+  color: var(--muted);
+}
+.pack-template > svg {
+  flex: none;
+}
+.pack-template-pugs {
+  display: flex;
+  flex: none;
+}
+.pack-template-pugs > * + * {
+  margin-inline-start: -6px;
+}
+
+/* One member's details, for whichever side panel shows them. */
+.pack-sheet {
+  box-shadow: none;
+}
+.pack-sheet .side-sheet-head {
+  border-bottom: 0;
+}
+.pack-sheet .side-sheet-title small {
+  font-size: 13px;
+}
+.pack-detail {
+  display: grid;
+  gap: 24px;
+  color: var(--text);
+  font-size: 14px;
+  line-height: 1.6;
+}
+.pack-detail > section {
+  min-width: 0;
+}
+:where(.pack-detail) :where(h4, p, ol, ul, dl, dd) {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.pack-detail h4 {
+  margin-bottom: 6px;
+  font-size: 14px;
+  font-weight: 600;
+}
+.pack-detail-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.pack-detail .pack-button {
+  background: var(--surface-3);
+}
+.pack-detail .pack-button:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--text) 14%, var(--surface-1));
+}
+.pack-detail .delegation-task-progress {
+  padding: 0;
+  border: 0;
+  background: none;
+}
+.pack-detail dl {
+  display: grid;
+  gap: 6px;
+}
+.pack-detail dl > div,
+.pack-detail-plan li,
+.pack-detail-stretches li > span {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+}
+.pack-detail dt,
+.pack-detail-plan small,
+.pack-detail-stretches :is(time, p) {
+  color: var(--muted);
+}
+.pack-detail dd {
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+.pack-detail-stretches {
+  display: grid;
+  gap: 8px;
+}
+.pack-detail-plan {
+  display: grid;
+  gap: 6px;
+}
+.pack-detail-plan small {
+  flex: none;
+  font-size: 13px;
+}
+.pack-detail-stretches time {
+  font-variant-numeric: tabular-nums;
+}
+.pack-detail-people {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.pack-detail-people button {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 32px;
+  padding: 0 12px 0 8px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--surface-3);
+  color: var(--text);
+  font-size: 13.5px;
+}
+.pack-detail-people button:hover {
+  background: color-mix(in srgb, var(--text) 14%, var(--surface-1));
+}
+.pack-detail-thread {
+  display: grid;
+  gap: 12px;
+}
+.pack-detail-thread .swarm-member-history {
+  gap: 14px;
+  min-height: 0;
+  overflow: visible;
+}
+.pack-detail-thread .swarm-history-message.peer {
+  padding-inline: 0;
+  border: 0;
+}
+
+/* The same templates opened over an empty conversation. */
+.pug-pack-template-panel .pack-templates {
+  padding: 12px;
+}
+
+@container pack-page (max-width: 760px) {
+  .pack-page {
+    padding: 24px 20px 40px;
+  }
+  .pack-head h2 {
+    display: -webkit-box;
+    overflow: hidden;
+    font-size: 20px;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 3;
+  }
+  .pack-below {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+  }
+  .pack-chart {
+    --pack-who: 160px;
+  }
+}
+@container pack-page (max-width: 520px) {
+  .pack-head > div:first-child {
+    width: 100%;
+  }
+  .pack-head {
+    flex-direction: column;
+    gap: 12px;
+  }
+  .pack-template-pugs {
+    display: none;
+  }
+}
