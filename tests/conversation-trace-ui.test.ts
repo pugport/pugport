@@ -461,11 +461,13 @@ test('list Home/End and arrows select; Escape closes only outside an open detail
   findNode(result, (node) => node.type === 'button' && text(node) === '查看完整输出')!.props.onClick();
   tree = ui.render('ConversationTrace', fixture);
   assert.equal(findNode(tree, (node) => node.type?.name === 'TrajectoryDetailDialog')?.props.text, output);
-  tree.props.onKeyDown(key('Escape'));
+  const panel = () =>
+    findNode(tree, (node) => node.props.role === 'dialog' && node.props['aria-label'] === '对话轨迹')!;
+  panel().props.onKeyDown(key('Escape'));
   assert.equal(closed, 0);
   findNode(tree, (node) => node.type?.name === 'TrajectoryDetailDialog')!.props.onClose();
   tree = ui.render('ConversationTrace', fixture);
-  tree.props.onKeyDown(key('Escape'));
+  panel().props.onKeyDown(key('Escape'));
   assert.equal(closed, 1);
   ui.unmount();
 });

@@ -130,24 +130,23 @@ test('trajectory sits in the toolbar actions outside scrolling history and opens
   assert.equal(String(entry(toolbar)?.props.children?.props?.['aria-hidden']), 'true');
   const scroll = findNode(tree, (node) => node.props.className === 'conversation-scroll');
   assert.equal(entry(scroll), undefined);
-  assert.equal(scroll?.props.inert, false);
+  assert.ok(!scroll?.props.inert);
   assert.equal(trace(tree), undefined);
   entry(toolbar)!.props.onClick();
   tree = harness.render('ConversationWorkspace', props);
   assert.equal(trace(tree)?.props.initialRunId, 'primary-run');
   assert.equal(entry(tree)?.props['aria-pressed'], true);
-  assert.equal(findNode(tree, (node) => node.props.className === 'conversation-scroll')?.props.inert, true);
-  // The overlay covers the message list only; the header button closes it again.
-  assert.ok(findNode(tree, (node) => node.props.className === 'conversation-scroll-wrap' && Boolean(trace(node))));
+  // The trace opens beside the chat, so the messages stay readable and reachable; the header button closes it again.
+  assert.ok(!findNode(tree, (node) => node.props.className === 'conversation-scroll')!.props.inert);
   entry(tree)!.props.onClick();
   tree = harness.render('ConversationWorkspace', props);
   assert.equal(trace(tree), undefined);
-  assert.equal(findNode(tree, (node) => node.props.className === 'conversation-scroll')?.props.inert, false);
+  assert.ok(!findNode(tree, (node) => node.props.className === 'conversation-scroll')!.props.inert);
   assert.deepEqual(inspected, []);
   harness.unmount();
 });
 
-test('open Trace fills the column: the composer, task dock and stats hide but stay mounted with the draft', async () => {
+test('open Trace leaves the composer, task dock and stats in view with the draft', async () => {
   const harness = uiHarness(code);
   const props = {
     state,
@@ -166,18 +165,18 @@ test('open Trace fills the column: the composer, task dock and stats hide but st
   const input = (value: unknown) => findNode(value, (node) => node.props.id === 'conversation-input');
   input(tree)!.props.onChange({ target: { value: 'half-written draft', selectionStart: 18 } });
   tree = harness.render('ConversationWorkspace', props);
-  assert.equal(wrap(tree)?.props.hidden, false);
+  assert.ok(wrap(tree) && !wrap(tree)!.props.hidden);
   entry(tree)!.props.onClick();
   tree = harness.render('ConversationWorkspace', props);
   assert.ok(trace(tree));
-  // Hidden, never unmounted: the dock, stats row and draft are all still inside the hidden wrap.
-  assert.equal(wrap(tree)?.props.hidden, true);
+  assert.ok(wrap(tree) && !wrap(tree)!.props.hidden);
+  assert.ok(!findNode(wrap(tree), (node) => node.props.className === 'composer-anchor')!.props.hidden);
   assert.ok(findNode(wrap(tree), (node) => node.type?.name === 'ConversationTaskDock' && node.props.stats));
   assert.equal(input(wrap(tree))?.props.value, 'half-written draft');
   entry(tree)!.props.onClick();
   tree = harness.render('ConversationWorkspace', props);
   assert.equal(trace(tree), undefined);
-  assert.equal(wrap(tree)?.props.hidden, false);
+  assert.ok(wrap(tree) && !wrap(tree)!.props.hidden);
   assert.equal(input(tree)?.props.value, 'half-written draft');
   harness.unmount();
 });
@@ -204,7 +203,7 @@ test('changing chats unmounts Trace before the next chat can request a record', 
   tree = harness.render('ConversationWorkspace', { ...props, conversation: other });
   assert.equal(trace(tree), undefined, 'No new-chat Trace mounts, so its request effect cannot fire');
   assert.equal(entry(tree)?.props['aria-pressed'], false);
-  assert.equal(findNode(tree, (node) => node.props.className === 'conversation-scroll')?.props.inert, false);
+  assert.ok(!findNode(tree, (node) => node.props.className === 'conversation-scroll')!.props.inert);
   tree = harness.render('ConversationWorkspace', props);
   assert.equal(trace(tree), undefined, 'Returning to the old chat does not reopen Trace');
   harness.unmount();

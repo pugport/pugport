@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { before, test } from 'node:test';
 import { executionSelectionLabel } from '../src/ui/executor-selection.ts';
 import { ComposerSession } from '../src/ui/composer-session.ts';
-import { findNode, nextTurn, uiBundle, uiHarness, type UiNode } from './helpers/ui-harness.ts';
+import { findNode, nextTurn, openSettingsPage, uiBundle, uiHarness, type UiNode } from './helpers/ui-harness.ts';
 
 let code: string;
 let traceCode: string;
@@ -377,7 +377,7 @@ test('record browsing uses persisted user text and sends only the final assistan
   };
   const harness = uiHarness(await uiBundle('src/ui/Studio.tsx', true), { __backend: backend });
   const render = () => harness.render('default');
-  findNode(render(), (node) => node.type === 'button' && text(node) === '任务列表')!.props.onClick();
+  openSettingsPage(render, '任务列表');
   findNode(render(), (node) => node.type === 'button' && text(node) === '执行记录')!.props.onClick();
   const record = findNode(render(), (node) => node.props.className === 'run-record-item ')!;
   assert.match(text(record), /Original exact user message/);

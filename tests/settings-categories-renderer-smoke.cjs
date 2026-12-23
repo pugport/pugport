@@ -98,7 +98,7 @@ else {
       }
       assert.deepEqual(
         await evaluate("[...document.querySelectorAll('.sidebar-tools button')].map(b=>b.textContent)"),
-        ['扩展', '任务列表', '用量与连接', '设置'],
+        ['搜索和命令Ctrl+K', '设置'],
       );
       const extensionReads = await evaluate("window.fixture.calls.filter(c=>c.path==='/api/extensions').length");
       await extension('mods');
@@ -107,6 +107,10 @@ else {
       assert.equal(await evaluate("!!document.querySelector('[data-settings-item=skills]')"), false);
       assert.equal(await evaluate("window.fixture.calls.filter(c=>c.path==='/api/extensions').length"), extensionReads);
       await nav('设置');
+      assert.deepEqual(
+        await evaluate("[...document.querySelectorAll('.settings-pages button')].map(b=>b.textContent)"),
+        ['用量与连接', '任务列表'],
+      );
       assert.deepEqual(
         await evaluate("[...document.querySelectorAll('[data-settings-category]')].map(e=>e.dataset.settingsCategory)"),
         ['general', 'devices', 'personal', 'routing', 'permissions', 'advanced'],

@@ -3,7 +3,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { settingsCategories, settingsCategory } from '../src/ui/settings-categories.ts';
-import { findNode, nextTurn, text, uiBundle, uiHarness } from './helpers/ui-harness.ts';
+import { findNode, nextTurn, openSettingsPage, text, uiBundle, uiHarness } from './helpers/ui-harness.ts';
 
 const studio = await uiBundle('src/ui/Studio.tsx', true);
 
@@ -204,7 +204,7 @@ test('General Appearance synchronizes zoom, accent and theme, including other wi
     ['紫色', 'violet'],
     ['青色', 'teal'],
     ['粉色', 'pink'],
-    ['蓝色', 'blue'],
+    ['黑白', 'blue'],
   ]) {
     findNode(group('强调色'), (node) => node.props['aria-label'] === name)!.props.onClick();
     render();
@@ -562,7 +562,7 @@ test('refresh is available only in the Usage and connections page header, not gl
     false,
   );
   palette.props.onClose();
-  findNode(render(), (node) => node.type === 'button' && text(node) === '用量与连接')!.props.onClick();
+  openSettingsPage(render, '用量与连接');
   const usage = findNode(render(), (node) => node.type?.name === 'UsagePage')!;
   const usageHarness = uiHarness(await uiBundle('src/ui/UsagePage.tsx'));
   const usageTree = usageHarness.render('UsagePage', usage.props);

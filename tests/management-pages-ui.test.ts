@@ -2,7 +2,7 @@ import { buildSpendOverview } from '../src/server/spend-ledger.ts';
 import { spendFixture } from './helpers/spend-fixture.ts';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { findNode, nextTurn, uiBundle, uiHarness, type UiNode } from './helpers/ui-harness.ts';
+import { findNode, nextTurn, openSettingsPage, uiBundle, uiHarness, type UiNode } from './helpers/ui-harness.ts';
 
 const studioBundle = uiBundle('src/ui/Studio.tsx', true);
 const usageBundle = uiBundle('src/ui/UsagePage.tsx');
@@ -54,7 +54,7 @@ test('usage navigation has one tab level and restores the old consumption select
     }
     button(render(), '连接').props.onClick();
     assert.equal(usage(), undefined);
-    button(render(), '任务列表').props.onClick();
+    openSettingsPage(render, '任务列表');
     button(render(), '执行记录').props.onClick();
     assert.equal(button(render(), '返回对话'), undefined);
     h.unmount();
@@ -67,7 +67,7 @@ test('opening a scheduled run keeps its archived conversation available to the w
     __backend: { state, api: async () => ({}), reload: async () => {}, connection: 'connected' },
   });
   const render = () => h.render('default');
-  button(render(), '任务列表').props.onClick();
+  openSettingsPage(render, '任务列表');
   await findNode(render(), (node) => node.type?.name === 'ScheduledTasks')!.props.onConversation(archived);
   const split = findNode(render(), (node) => node.type?.name === 'SplitView')!;
   const pane = split.props.children('archived', 0);
@@ -78,9 +78,10 @@ test('opening a scheduled run keeps its archived conversation available to the w
 test('history inspection clears an old search and its empty pane asks for a record selection', async () => {
   const backend = { state, api: async () => ({}), reload: async () => {}, connection: 'connected' };
   const harness = uiHarness(await studioBundle, { __backend: backend });
-  let tree = harness.render('default');
+  const render = () => harness.render('default');
+  let tree = render();
   // Run records sit under 任务, one tab over from the queue.
-  button(tree, '任务列表').props.onClick();
+  openSettingsPage(render, '任务列表');
   tree = harness.render('default');
   button(tree, '执行记录').props.onClick();
   tree = harness.render('default');
@@ -89,7 +90,7 @@ test('history inspection clears an old search and its empty pane asks for a reco
   search().props.onChange({ target: { value: 'does-not-match' } });
   tree = harness.render('default');
   assert.match(text(tree), /暂无匹配记录/);
-  button(tree, '用量与连接').props.onClick();
+  openSettingsPage(render, '用量与连接');
   tree = harness.render('default');
   button(tree, '额度').props.onClick();
   tree = harness.render('default');
@@ -130,7 +131,7 @@ test('category navigation resets content and settings restores the selected cate
   tree = h.render('default');
   assert.equal(shell().props.category, 'advanced');
   assert.equal(findNode(tree, (node) => node.type?.name === 'SettingsPage')!.props.category, 'advanced');
-  button(tree, '用量与连接').props.onClick();
+  openSettingsPage(() => h.render('default'), '用量与连接');
   tree = h.render('default');
   assert.equal(shell(), undefined);
   button(tree, '设置').props.onClick();
@@ -340,15 +341,31 @@ function openChatMenu(render: () => UiNode) {
 }
 const menuItem = (items: any[], label: string) => items.find((item) => item !== 'separator' && item.label === label);
 
-test('Store plus existing footer items, sidebar chat-menu archives, and scheduled-first shared task tabs', async () => {
+test('three sidebar places, a two-item footer, chat-menu archives, and scheduled-first shared task tabs', async () => {
   const active = { ...state, runs: [{ ...state.runs[0], status: 'running' }] };
   const h = uiHarness(await studioBundle, {
     __backend: { state: active, api: async () => ({}), reload: async () => {}, connection: 'connected' },
   });
   const render = () => h.render('default');
+  const labels = (className: string) => {
+    const area = findNode(render(), (node) => node.props.className === className)!;
+    const found: string[] = [];
+    findNode(area, (node) => {
+      if (node.type === 'button') found.push(text(findNode(node, (child) => child.type === 'span')));
+      return false;
+    });
+    return found;
+  };
   const footer = () => findNode(render(), (node) => node.props.className === 'sidebar-tools')!;
-  assert.equal(text(footer()), '扩展任务列表1用量与连接设置');
-  button(footer(), '任务列表1').props.onClick();
+  assert.deepEqual(labels('sidebar-places'), ['新任务', '狗群', 'Mod']);
+  assert.deepEqual(labels('sidebar-tools'), ['搜索和命令', '设置']);
+  button(footer(), '设置').props.onClick();
+  const settingsPages = findNode(render(), (node) => node.type?.name === 'SettingsShell')!.props.pages;
+  assert.equal(
+    JSON.stringify(settingsPages.map((page: { label: string }) => page.label)),
+    JSON.stringify(['用量与连接', '任务列表']),
+  );
+  openSettingsPage(render, '任务列表');
   assert.ok(findNode(render(), (node) => node.type?.name === 'ScheduledTasks'));
   const tabs = () => findNode(render(), (node) => node.props.className === 'page-tabs')!;
   assert.equal(text(tabs()), '定时任务任务队列1执行记录');
@@ -404,7 +421,7 @@ test('connector callback stays stable across Studio renders and opens Connection
   assert.equal(workspace().props.onManageConnectors, callback);
   callback();
   const tree = h.render('default');
-  assert.equal(button(tree, '扩展').props['aria-current'], 'page');
+  assert.equal(button(tree, 'Mod').props['aria-current'], 'page');
   assert.equal(findNode(tree, (node) => node.type?.name === 'ExtensionsHome')!.props.tab, 'connections');
   h.unmount();
 });

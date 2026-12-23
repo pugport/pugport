@@ -140,6 +140,7 @@ test('side chat automatic reply identity defaults on and honors explicit opt-out
       conversationMessages: [],
       workflows: [],
       runs: [],
+      targets: [],
       settings: { showAutomaticReplyIdentity: enabled },
     } as unknown as AppState;
     const html = renderToStaticMarkup(createElement(SideChatPanel, { state, api, launch, onClose() {}, notify() {} }));
