@@ -325,12 +325,12 @@ test('device status translates every segment while preserving names and their se
 test('extension instructions point to the shared destination', () => {
   const translate = createTranslator(english);
   const source = '先到“Mod → 连接与服务 → 联网搜索”添加独立的 DeepSeek 搜索 Key 并启用。';
-  assert.match(translate(source)!, /Mods → Connections → Web search/);
+  assert.match(translate(source)!, /Mod → Connections → Web search/);
   assert.ok(keys.includes(source));
   assert.ok(traditional[source as keyof typeof traditional]);
   const frText = createTranslator(french)(source);
   assert.ok(frText);
-  assert.match(frText, /Mods → Connexions →/);
+  assert.match(frText, /Mod → Connexions →/);
   assert.doesNotMatch(frText, /[㐀-鿿]/);
 });
 

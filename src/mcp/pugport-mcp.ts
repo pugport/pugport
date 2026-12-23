@@ -9,7 +9,7 @@ import { readSessionToken } from '../server/platform/desktop-endpoint.ts';
  * The pugport MCP server: lets AI agents outside PugPort (Claude Code, Codex, Cursor …) hand tasks to the PugPort
  * app running on this machine and manage its tasks and conversations. Newline-delimited JSON-RPC over stdio; stdout
  * carries protocol messages only. Registered with e.g. `claude mcp add pugport-app -- <runtime> <this script>` (the
- * Extensions → Connections does it in one click, src/server/mcp-connect.ts).
+ * Mod → Connections does it in one click, src/server/mcp-connect.ts).
  */
 import { createInterface } from 'node:readline';
 import { APP_VERSION } from '../shared/identity.ts';

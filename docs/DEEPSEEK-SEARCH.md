@@ -1,6 +1,6 @@
 # DeepSeek web search
 
-Open **Extensions → Connections → Web search** and save a separate DeepSeek API key. This connection is independent of model API accounts and doesn't borrow their keys or environment variables on its own. If you already added a DeepSeek API card, its row under **Usage & connections → Connections** shows whether web search is connected and offers **Use this key for web search**: only when you select it, PugPort copies that card's key into the web-search credential on the local server, without sending it to the window. Later changes to the card's key don't change the search key. Saving a key enables this connection without making a paid test request. Clear the key or turn the connection off to revoke it, including active searches.
+Open **Mod → Connections → Web search** and save a separate DeepSeek API key. This connection is independent of model API accounts and doesn't borrow their keys or environment variables on its own. If you already added a DeepSeek API card, its row under **Usage & connections → Connections** shows whether web search is connected and offers **Use this key for web search**: only when you select it, PugPort copies that card's key into the web-search credential on the local server, without sending it to the window. Later changes to the card's key don't change the search key. Saving a key enables this connection without making a paid test request. Clear the key or turn the connection off to revoke it, including active searches.
 
 ## Use it
 

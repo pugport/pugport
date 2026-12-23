@@ -110,7 +110,7 @@ const zh = {
 const en: typeof zh = {
   working: 'Got it, working on it…',
   refused:
-    "Sorry, you haven't been paired with this PugPort, so I can't act for you. Its owner can get a pairing code under Extensions → Connections → Slack.",
+    "Sorry, you haven't been paired with this PugPort, so I can't act for you. Its owner can get a pairing code under Mod → Connections → Slack.",
   pairOnlyInDm: 'Pairing only works in a direct message. That code is now void; make a new one in PugPort.',
   pairExpired: 'That pairing code is invalid or has expired. Make a new one in PugPort.',
   pairWrong: "That pairing code doesn't match. Check it and send it again.",

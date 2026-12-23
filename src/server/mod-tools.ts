@@ -215,7 +215,7 @@ export class ModTools {
   /**
    * Which saved data a call works on. Storage belongs to the Mod ID and is the same everywhere; state belongs to one
    * chat. The calling chat's own Mod comes first, because the user sees it beside the conversation. Otherwise it is
-   * the chat Extensions › Mods › Open would show (src/ui/mod-open.ts): the one the Mod was attached to last.
+   * the chat Mod › Open would show (src/ui/mod-open.ts): the one the Mod was attached to last.
    */
   private target(mod: InstalledModTools, callingConversationId?: string): Target | undefined {
     const { store } = this.host;

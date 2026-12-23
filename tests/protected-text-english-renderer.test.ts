@@ -495,7 +495,7 @@ void app.whenReady().then(async()=>{
   assert.equal(await textOf('#task .queue-item-heading > span:nth-child(2)'),'设置');
   assert.equal(await textOf('#devices .settings-row-expand'),'设置');
   assert.deepEqual(await evaluate('[...document.querySelectorAll("#devices button")].filter(node=>node.textContent.includes("Remove device")).map(node=>node.getAttribute("aria-label"))'),['Remove 设置']);
-  // The GitHub maintenance device picker moved to Extensions → Connections → GitHub (UI simplicity audit, 10-31).
+  // The GitHub maintenance device picker moved to Mod → Connections → GitHub (UI simplicity audit, 10-31).
   assert.equal(await count('#devices select'),0);
   assert.equal(await count('#slack .side-sheet'),0);
   await click('#slack button','Manage');

@@ -20,7 +20,7 @@ The block is never a message. It doesn't reach chat history, local memory files 
 
 ## Mods author
 
-Start one with **Extensions › Mods › Create a Mod**, or switch any ordinary chat to Mods author with the mode chip. Then describe the Mod you want.
+Start one with **Mod › Create a Mod**, or switch any ordinary chat to Mods author with the mode chip. Then describe the Mod you want.
 
 ### The folder
 
