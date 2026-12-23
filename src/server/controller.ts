@@ -887,6 +887,8 @@ export class Controller extends EventEmitter {
   private readonly launchingLogins = new Set<string>();
   /** Bridge tool names for curated memory and recall, set by main.ts once both services exist. */
   personalMemoryToolNames?: string[];
+  /** Installed Mods whose tools this run may look up, by its bridge token; set by main.ts. */
+  modToolTitles?: (token: string) => string[];
   private loginMonitorTimer?: NodeJS.Timeout;
   private loginMonitorPromise?: Promise<void>;
   constructor(
@@ -4516,6 +4518,12 @@ export class Controller extends EventEmitter {
       hints.push(
         '外部 MCP、GitHub 和连接器工具按需提供：先用 search_tools 按名称或任务关键词查完整参数，再用 call_read_only_tool（只读）或 call_tool 调用。内置工具和技能按原名称直接调用。',
       );
+    const mods = grant?.deferredTools ? (this.modToolTitles?.(token) ?? []) : [];
+    if (mods.length) {
+      hints.push(
+        `用户安装的这些 Mod 也提供工具，涉及它们保存的内容时，同样先用 search_tools 查：${JSON.stringify(mods.slice(0, 10))}`,
+      );
+    }
     if (target.provider === 'grok' && input.permissionMode === 'read-only')
       hints.push(
         '调用 PugPort 工具时，只选择以 pugport__ 开头的工具；不要调用用户的其他 MCP 服务器，否则 PugPort 会拒绝调用，当前任务会停止。',

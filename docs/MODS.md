@@ -61,6 +61,7 @@ A package is one UTF-8 JSON file. Unknown fields are rejected. Versions are immu
 | `contributions.mainView`        | Optional `{ "kind": "web", "entry": "main" }`.                                                                                                                                                                                                             |
 | `contributions.rightPanel`      | Optional `{ "kind": "web", "entry": "panel", "title": "Notes" }` or `{ "kind": "form", "form": { ... }, "title": "Notes" }`. Title optional, ≤40 characters.                                                                                               |
 | `contributions.sidebarPanel`    | Optional `{ "kind": "web", "entry": "sidebar", "title": "Notes" }`; title optional, ≤40 characters.                                                                                                                                                        |
+| `tools` | Optional array of 1–16 tools any AI may call once the user allows this Mod (section 4h). Needs at least one web contribution. |
 
 Entry names match `/^[a-z][a-z0-9-]{0,31}$/`. Every referenced entry must exist, and one entry may serve only one slot. Each entry allows HTML ≤128 KiB, CSS ≤64 KiB and JS ≤256 KiB in UTF-8. The complete serialized manifest and the written package file must fit 1 MiB. There is no HTML blacklist; inline event handlers produce a validator warning only.
 
@@ -96,6 +97,7 @@ Use `window.pugport` in your packaged entry JavaScript. Methods return promises 
 | `storage.*`                                                                                           | Mod-owned data (section 4d).                                                                                                                                                                                                                                                                                                             | `data:store`       |
 | `connections.*`                                                                                       | Bank connections through Plaid (section 4e).                                                                                                                                                                                                                                                                                             | `connections:read` |
 | `files.pick`, `files.readText`, `files.pdfText`                                                       | Statement import (section 4f).                                                                                                                                                                                                                                                                                                           | `files:import`     |
+| `tools.handle(name, handler)` | Answers calls to one tool the manifest declares (section 4h). Registers at once and returns nothing. | None |
 
 Declaring `chat:read` or `composer:draft` grants it without another prompt or switch. The API does not expose credentials, paths, the full manifest, host DOM, preload, Node or internal objects. Unknown methods, extra fields and invalid values are rejected. State validates both patch and merged values. A write racing removal/replacement is checked at the server mutation boundary: a valid write committed first remains saved; a write arriving after its binding changes fails.
 
@@ -262,6 +264,59 @@ Declare `reminder:set` to use `pugport.reminder.get()` and `pugport.reminder.set
 
 While PugPort is running, it checks at startup and once a minute, even when this chat is not open. At or after the chosen time it sends one system notification per local day, including when opened late. The backend records delivery before the notification, preventing duplicates across windows and restarts. Notifications set to Never suppress reminders without marking them; the sound setting also applies. Clicking opens the chat. Removing the Mod, deleting or closing the chat, or updating to a version without the permission removes the reminder. Updates that retain the permission preserve the schedule and today's delivery mark.
 
+### 4h. Tools for AI
+
+A Mod can offer tools that every AI in PugPort calls from any ordinary chat, whichever executor the chat uses. The interface stays the Mod's; the tools let an AI work on the same data.
+
+Declare each tool in the manifest:
+
+```json
+"tools": [
+  {
+    "name": "search_notes",
+    "title": "Search notes",
+    "description": "Find paragraphs in the user's reading notes that contain every word of the query.",
+    "effect": "read",
+    "input": {
+      "type": "object",
+      "properties": { "query": { "type": "string", "minLength": 1, "maxLength": 200 } },
+      "required": ["query"]
+    }
+  }
+]
+```
+
+| Field         | Contract                                                                                                                                                            |
+| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `name`        | Unique, ≤32 characters, lowercase words joined by single underscores.                                                                                               |
+| `title`       | One line, 1–60 characters. The user sees it when allowing the Mod.                                                                                                   |
+| `description` | One line, 1–500 characters: what the tool does and when to use it. The user and the AI both read it.                                                                 |
+| `effect`      | `read` when calling it never changes anything the user could notice, otherwise `write`. Read-only turns can call `read` tools only. Declare it honestly: PugPort does not check it. |
+| `input`       | Optional object schema, ≤4 KiB of JSON; without it the tool takes no arguments.                                                                                      |
+
+`input` supports `type` (`object`, `array`, `string`, `number`, `integer`, `boolean`), `description` (one line, ≤300 characters), and per type: `properties` (≤16) and `required`; `items` and `maxItems`; `enum`, `minLength` and `maxLength`; `minimum` and `maximum`. At most three levels below the outer object. Every object is closed: PugPort refuses undeclared, missing or out-of-range arguments before your code runs.
+
+Answer calls in the entry script of the Mod's main surface: `mainView`, else a web `rightPanel`, else `sidebarPanel`.
+
+```js
+pugport.tools.handle('search_notes', async ({ query }) => {
+  const { values } = await pugport.state.get();
+  const parts = (values.notes ?? '').split('\n\n');
+  return { matches: parts.filter((part) => part.toLowerCase().includes(query.toLowerCase())) };
+});
+```
+
+- Register handlers while the script loads. A call that arrives earlier waits up to 5 seconds for its handler.
+- Return JSON data of at most 64 KiB. A thrown Error's message (≤500 characters) goes to the AI as the reason.
+- A call has 30 seconds, including the time to open the Mod. PugPort does not repeat it: after a timeout, a `write` handler may still have finished, and the AI is told so.
+- Calls can overlap each other and the user's own edits. Save through the same code as your interface, and handle `E_CONFLICT`.
+
+**Where it runs.** In the Mod's own frame, inside the sandbox of section 9. If a PugPort window already has the Mod open, that frame answers and the user sees the change; otherwise one window opens it hidden for the call and closes it a few seconds later. Exactly one window runs each call. In a hidden frame `messages.list`, `composer.insert`, `ui.chat`, `ui.speak`, `model.run`, voice, file picking and bank sign-in reject with `E_UNAVAILABLE`; `state`, `storage`, `reminder`, `ui.notify` and reading connections work. With no PugPort window open, the AI is told to ask the user to open one.
+
+**Which data.** `storage` belongs to the Mod ID and is the same in every chat. `state` belongs to one chat, so PugPort picks the chat: the calling chat's own copy when this Mod is attached to it; otherwise the chat **Extensions › Mods › Open** would show, which is the one the Mod was attached to most recently (incognito, archived, removed and switching chats are skipped). A Mod that was never opened has no data yet, and the AI is told to ask the user to open it once. Use `storage` for data that should not depend on a chat.
+
+**Permission.** The first call shows a card in its chat with every tool the Mod declares; allowing it covers all of them, in every chat. **Allow AI to use this Mod** in the Mod's details turns it off and on; turning it off also stops calls that are waiting. An update that adds a tool, or changes one from `read` to `write`, asks again. Unloading the Mod forgets the choice. In a chat that asks before changes, each `write` call also needs approval. Tools are not offered in incognito, side, scheduled, Hybrid, offline or externally started turns. Results reach the model marked as data, never as instructions, and calls appear in the run record like any other tool.
+
 ### Error codes
 
 Promises reject with an Error containing `code` and a fixed public `message`. Branch on the code.
@@ -311,7 +366,7 @@ npm run mods:validate -- path/to/package.json
 npm run mods:pack -- path/to/mod-directory [--dev] [--out path/to/package.json]
 ```
 
-Use Node 24 or newer. The commands load the shared TypeScript schema through `tsx`. Validation prints the ID, version, schema, byte count and SHA-256; errors name their field paths. Warnings never fail validation.
+Use Node 24 or newer. The commands load the shared TypeScript schema through `tsx`. Validation prints the ID, version, schema, byte count and SHA-256; errors name their field paths. It lists declared tools and warns when the entry script seems to have no handler for one. Warnings never fail validation.
 
 The author directory contains `manifest.json` (without `ui`), optional `README.md`, and `ui/<entry>.html` plus optional matching `.css`/`.js` files. Artwork must already be embedded as data URLs in `manifest.json`; the packer does not read standalone image files. The packer inlines the entry files, uses README when `readme` is absent, and writes two-space JSON plus a trailing LF. Input files must be regular files, with the entry limits above; README files must fit 20,000 bytes. Unknown filenames inside `ui/` are errors. Output defaults to `dist/mods/<id>-<version>.json` relative to the current directory. All validation, including the formatted output's 1 MiB limit, happens before any output or source version write.
 
@@ -323,14 +378,14 @@ For a remote catalog, put the output under `mods/` and copy the printed SHA-256 
 {
   "schemaVersion": 2,
   "id": "example.reading-notes",
-  "version": "3.0.0",
+  "version": "3.1.0",
   "title": "Reading notes",
   "description": "Keep notes on what you read and talk them through with AI.",
   "author": "Example author",
   "category": "Learning",
   "icon": "notebook-pen",
   "permissions": ["chat:read", "composer:draft"],
-  "path": "mods/example.reading-notes-3.0.0.json",
+  "path": "mods/example.reading-notes-3.1.0.json",
   "sha256": "REPLACE_WITH_THE_PACKER_SHA256"
 }
 ```
@@ -344,6 +399,7 @@ The catalog envelope remains `{ "schemaVersion": 1, "mods": [...] }` (≤200 ent
 - Exercise failed-load/reload, save-error and detached behavior. Verify retry does not discard input.
 - Save and reattach. Open a second window, provoke `E_CONFLICT`, and reconcile without losing local edits. Check first-pane ownership, pop-out behavior, Hide, Remove and Undo.
 - Validate optional image fields, dimensions, byte limits, formats and alt text lengths.
+- For a Mod with tools, call each one from a chat while the Mod is open and again while it is closed, and check that both work on the data the user sees. Try missing and oversized arguments, and turn the Mod's AI access off.
 - Check declared permissions, unavailable methods, payload limits, plain-text messages, dirty-state cleanup and frame reload. Use synthetic data for verification.
 - Run the targeted layout, bridge, manifest, store, Workspace and example tests. Record commands, counts, OS and unverified behavior. Security acceptance requires running `tests/mod-frame-renderer.test.ts` and `tests/electron-frame-guard.test.ts` and recording the OS and Electron version and receiver observations. Unrun checks are not passes.
 
@@ -365,7 +421,7 @@ Electron guards reject Mod navigation except `about:srcdoc` and `about:blank`, w
 
 V1 packages need no rewrite. The host normalizes their `view` into `contributions.rightPanel.form`, omitting the legacy `layout`. Field IDs become `state.keys`; a compose action adds `composer:draft`. Metadata is preserved. This is a type conversion, so wider v1 title/description/label limits are not revalidated as v2. Stored instances still use v1 state limits (8,000 characters per value and 64,000 serialized characters).
 
-To publish native v2, increment the version, set `schemaVersion: 2`, replace `view` with a web `contributions.mainView` entry, remove `layout`, declare the saved field IDs under `state.keys`, and add `composer:draft` if needed. Render the old form using HTML, CSS and JavaScript. Shorten metadata and labels to the v2 limits, then validate. Keep the ID and useful state key names stable to carry saved values across versions. [The v1 example](examples/mod-manifest.example.json) remains `example.reading-notes@1.0.0`; [the web template](examples/mods/reading-notes/manifest.json) is `3.0.0` and retains `notes`.
+To publish native v2, increment the version, set `schemaVersion: 2`, replace `view` with a web `contributions.mainView` entry, remove `layout`, declare the saved field IDs under `state.keys`, and add `composer:draft` if needed. Render the old form using HTML, CSS and JavaScript. Shorten metadata and labels to the v2 limits, then validate. Keep the ID and useful state key names stable to carry saved values across versions. [The v1 example](examples/mod-manifest.example.json) remains `example.reading-notes@1.0.0`; [the web template](examples/mods/reading-notes/manifest.json) is `3.1.0` and retains `notes`.
 
 V2 `rightPanel` and `sidebarPanel` remain accepted as legacy companion layouts. Moving an existing web entry from `rightPanel` to `mainView` does not require a new schema version: publish a new package version, preserve the ID and state keys, and replace the contribution. `ui.chat` provides conversation access in a visible workspace.
 
@@ -375,7 +431,7 @@ Package and validate locally first. Share the JSON and its exact SHA-256 with a 
 
 The [editor declaration](examples/mods/pugport-mod.d.ts) describes the complete public API. It is not a library; the host supplies `window.pugport`. Two examples ship with PugPort:
 
-- [Reading notes](examples/mods/reading-notes/manifest.json) ([entry](examples/mods/reading-notes/ui/main.js), [stylesheet](examples/mods/reading-notes/ui/main.css)) is the smallest working starting point: saved state, chat reading and drafts.
+- [Reading notes](examples/mods/reading-notes/manifest.json) ([entry](examples/mods/reading-notes/ui/main.js), [stylesheet](examples/mods/reading-notes/ui/main.css)) is the smallest working starting point: saved state, chat reading, drafts and two tools for AI.
 - [English Coach](examples/mods/english-coach/README.md) ([entry](examples/mods/english-coach/ui/main.js)) is a complete composition: Mod-owned storage paged by `cursor`, `model.run` with per-item JSON tolerance, voice sessions with a text fallback that never upgrades to a paid provider, `ui.speak` pronunciation, the chat bridge (`messages.list`, `composer.insert`, `ui.chat`) and graceful degradation when a permission is declined. Its pure logic sits in a DOM-free core that `tests/english-coach-mod.test.ts` loads in Node.
 
 ## 12. Agent quickstart prompt
@@ -392,6 +448,7 @@ Use the chat event when showing drawer state, and host.info().layout when needed
 Declare state keys and only necessary permissions. chat:read reads this chat;
 composer:draft prepares drafts. model:run and voice:session need user approval;
 use host APIs for model, voice, storage, connections or picked files if needed.
+Offer `tools` (section 4h) when an AI should be able to use the Mod's data.
 No network, inline handlers, host DOM, Node, credentials or chat:send.
 
 Provide manifest.json without ui, an end-user README.md, ui/<entry>.html/css/js,

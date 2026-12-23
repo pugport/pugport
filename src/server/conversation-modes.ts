@@ -263,6 +263,8 @@ export class ConversationModes {
       this.host.store.db
         .prepare("DELETE FROM workspace_records WHERE kind='mod-reminder' AND json_extract(value,'$.modId')=?")
         .run(modeId);
+      // Loading it again is a new decision: agents ask before using its tools (mod-tools.ts).
+      this.host.store.db.prepare("DELETE FROM workspace_records WHERE kind='mod-agent-access' AND id=?").run(modeId);
     }
     this.host.notify();
     return this.catalog();

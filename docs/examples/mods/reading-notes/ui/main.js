@@ -4,7 +4,7 @@ const [title, notes, status, retry, quote, discuss] = ['title', 'notes', 'status
 let revision = 0;
 let saved = { title: '', notes: '' };
 let timer, onRetry;
-let saving = false, paused = false, attached = true; // a conflict waits for the user's choice
+let saving = false, paused = false, attached = true, loaded = false; // a conflict waits for the user's choice
 const values = () => ({ title: title.value, notes: notes.value });
 const dirty = () => title.value !== saved.title || notes.value !== saved.notes;
 function say(text, action, handler) {
@@ -101,6 +101,7 @@ async function load() {
     const state = await api.state.get();
     if (!attached) return;
     show(state);
+    loaded = true;
     enable(attached);
     say('');
   } catch {
@@ -127,4 +128,30 @@ api.on('detached', () => {
   enable(false);
   say('This Mod was removed from the chat.');
 });
-void load();
+const loading = load();
+
+// Tools any AI can call once the user allows this Mod. They work on the same notes as the page above, and may run
+// while nobody is looking at it, so they use only the saved state and never the chat.
+async function ready() {
+  await loading;
+  if (!loaded || !attached) throw new Error('The notes could not be loaded.');
+}
+api.tools.handle('save_note', async ({ text }) => {
+  await ready();
+  while (saving) await new Promise((resolve) => setTimeout(resolve, 50));
+  if (paused) throw new Error('The notes were also changed in another window. The user has to open them and choose first.');
+  const before = notes.value;
+  const after = `${before.trimEnd()}${before.trim() ? '\n\n' : ''}${text.trim()}\n`;
+  notes.value = after;
+  if (!(await save())) {
+    if (notes.value === after) notes.value = before;
+    throw new Error('The note was not saved. Try again.');
+  }
+  return { saved: true };
+});
+api.tools.handle('search_notes', async ({ query, limit = 5 }) => {
+  await ready();
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+  const found = notes.value.split(/\n\s*\n/).filter((part) => words.every((word) => part.toLowerCase().includes(word)));
+  return { title: title.value, total: found.length, matches: found.slice(0, limit).map((part) => part.trim().slice(0, 2000)) };
+});

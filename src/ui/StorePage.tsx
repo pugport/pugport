@@ -16,6 +16,7 @@ import { ModResources, SavedModResources } from './ModResources';
 import type { Api, Notice } from './Workspace';
 import { confirmDialog } from './confirm-dialog';
 import { saveSettings } from './settings-permissions';
+import { ModAgentSwitch } from './mods/ModAgentSwitch';
 import { ModeSourcePanel } from './ModeSourcePanel';
 import type { ModeSourceView } from '../shared/mode-source';
 import { renderMarkdown } from './markdown';
@@ -849,6 +850,7 @@ function ModeDetail({
                 permissions={mode.permissions}
               />
             )}
+          {installed && <ModAgentSwitch key={mode.id} api={api} notify={notify} modId={mode.id} />}
           {updateFrom && (
             <p className="store-detail-note">{withNames('有可用更新：{0} → {1}', [updateFrom, mode.version])}</p>
           )}

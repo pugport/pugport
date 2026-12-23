@@ -74,6 +74,7 @@ import { quotedContent, quotedIntent } from '../shared/quotes.ts';
 import { modePrompt, withWorkMode } from '../shared/work-modes.ts';
 import { hybridCardReasons, type HybridRun } from '../shared/hybrid.ts';
 import { hybridAttachmentContext, hybridScratch } from './hybrid.ts';
+import { ModTools } from './mod-tools.ts';
 import { ModWorkspaces } from './mod-workspaces.ts';
 import { canonicalQuote } from './message-quotes.ts';
 import { markupCrops } from './markup-crops.ts';
@@ -1182,6 +1183,14 @@ export class Workspace {
       store: this.store,
       requireConversation: (id) => this.requireConversation(id),
       modeSwitchBarrier: (id) => this.modeSwitchBarrier(id),
+      notify: () => this.controller.broadcast(),
+    }));
+  }
+  private modToolManager?: ModTools;
+  get modTools() {
+    return (this.modToolManager ??= new ModTools({
+      store: this.store,
+      events: this.controller,
       notify: () => this.controller.broadcast(),
     }));
   }

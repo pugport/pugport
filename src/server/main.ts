@@ -27,6 +27,7 @@ import { registerRoutingProfileRoutes } from './routing-profile-routes.ts';
 import { draftRoutingProfile } from './routing-draft.ts';
 import { RoutingProfiles } from './routing-profiles.ts';
 import { registerConversationModeRoutes } from './conversation-mode-routes.ts';
+import { registerModToolRoutes } from './mod-tool-routes.ts';
 import { registerModWorkspaceRoutes } from './mod-workspace-routes.ts';
 import { registerConversationPresentationRoutes } from './conversation-presentation-routes.ts';
 import { registerTraceContextRoutes, TraceContext } from './trace-context.ts';
@@ -454,6 +455,8 @@ workspace.personalMemory = personalMemory;
 workspace.sessionRecall = sessionRecall;
 agentBridge.personalMemory = personalMemory;
 agentBridge.sessionRecall = sessionRecall;
+agentBridge.modTools = workspace.modTools;
+controller.modToolTitles = (token) => agentBridge.modToolTitles(token);
 controller.personalMemoryToolNames = ['memory', ...(sessionRecall ? ['recall'] : [])];
 const app = express();
 app.use(timeStateRequest);
@@ -1386,7 +1389,10 @@ app.post('/api/targets/:id/test', async (req, res) => {
 });
 app.get('/api/events', (req, res) => {
   res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
-  connectEventStream(req, res, controller, controller.recentState());
+  connectEventStream(req, res, controller, controller.recentState(), {
+    // Both halves: the window says it can run Mod tools, and the owner header proves it is the desktop window.
+    modTools: res.locals.owner === true && req.query.modTools === '1',
+  });
 });
 const inputSchema = z.object({
   provider: z.enum(activeProviders).optional(),
@@ -1764,6 +1770,7 @@ registerProjectFilesRoutes(app, (id) => workspace.store.projects().find((project
 // Source routes first: /api/modes/source/install would otherwise match /api/modes/:id/install.
 registerModeSourceRoutes(app, workspace.modeSource);
 registerConversationModeRoutes(app, workspace.modes, workspace.modRuns);
+registerModToolRoutes(app, workspace.modTools);
 registerModWorkspaceRoutes(app, workspace.modWorkspaces, {
   setWorkMode: (id) => void conversationActions.setWorkMode(id, 'mods-author'),
   createChat: (title) => workspace.createGeneralConversation(title),

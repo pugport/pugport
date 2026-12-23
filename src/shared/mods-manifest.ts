@@ -8,6 +8,7 @@ import {
   validModImage,
   type ConversationModeManifest,
 } from './conversation-modes.ts';
+import { modToolsSchema } from './mod-tools.ts';
 
 export { validModImage } from './conversation-modes.ts';
 export const MOD_LOGO_MAX_BYTES = 8 * 1024;
@@ -194,9 +195,17 @@ export const modManifestV2Schema = z
       })
       .strict()
       .optional(),
+    /** Tools any AI may call once the user allows this Mod; see mod-tools.ts. */
+    tools: modToolsSchema.optional(),
   })
   .strict()
   .superRefine((manifest, ctx) => {
+    if (manifest.tools && !modToolSlot(manifest))
+      ctx.addIssue({
+        code: 'custom',
+        path: ['tools'],
+        message: 'Tools need a web contribution: their handlers run in its frame',
+      });
     const used = new Set<string>();
     for (const [slot, contribution] of Object.entries(manifest.contributions ?? {})) {
       if (contribution.kind === 'web') {
@@ -229,6 +238,14 @@ export const modManifestV2Schema = z
       ctx.addIssue({ code: 'custom', message: 'Manifest must not exceed 1 MiB UTF-8' });
   });
 export type ModManifestV2 = z.infer<typeof modManifestV2Schema>;
+/** The one web surface whose script answers tool calls: the workspace, else the right panel, else the sidebar. */
+export function modToolSlot(manifest: {
+  contributions?: { [slot in 'mainView' | 'rightPanel' | 'sidebarPanel']?: { kind: string } };
+}) {
+  return (['mainView', 'rightPanel', 'sidebarPanel'] as const).find(
+    (slot) => manifest.contributions?.[slot]?.kind === 'web',
+  );
+}
 export type ModManifest = ConversationModeManifest | ModManifestV2;
 export const modManifestSchema = z.discriminatedUnion('schemaVersion', [
   conversationModeManifestSchema,

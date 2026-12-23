@@ -26,6 +26,30 @@ export const MOD_CLIENT_SHIM = String.raw`
   // Choosing a file waits for the user; reading a PDF runs a local extractor.
   const timeouts = {'files.pick': 600000, 'files.pdfText': 180000, 'connections.authorize': 60000, 'connections.reconnect': 60000};
   const unavailable = () => Object.assign(new Error('Mod is unavailable.'), {code:'E_UNAVAILABLE'});
+  // Tool calls from agents. The author's module may still be loading, so an early call waits for its handler.
+  const handlers = new Map(), early = new Map();
+  const answer = (callId, value) => {
+    if (detached || !port) return;
+    try { port.postMessage({type:'tool-result', callId, ...value}); } catch { /* The host is gone. */ }
+  };
+  const runTool = async (callId, name, args) => {
+    try {
+      const json = JSON.stringify(await handlers.get(name)(args));
+      answer(callId, {json: json === undefined ? 'null' : json});
+    } catch (error) {
+      diag('error', ['Tool ' + name + ': ' + diagText(error)]);
+      answer(callId, {error: String(error instanceof Error ? error.message : error).slice(0, 500)});
+    }
+  };
+  const handle = (name, handler) => {
+    if (typeof name !== 'string' || typeof handler !== 'function') throw new TypeError('Invalid Mod tool handler.');
+    handlers.set(name, handler);
+    for (const [callId, item] of [...early]) {
+      if (item.name !== name) continue;
+      early.delete(callId); clearTimeout(item.timer);
+      void runTool(callId, name, item.args);
+    }
+  };
   let resolveReady;
   const ready = new Promise(resolve => { resolveReady = resolve; });
   const stop = () => {
@@ -98,6 +122,13 @@ export const MOD_CLIENT_SHIM = String.raw`
         pending.delete(data.id); clearTimeout(item.timer);
         if (data.error) item.reject(Object.assign(new Error(data.error.message), {code:data.error.code}));
         else item.resolve(data.result);
+      } else if (data.type === 'tool' && typeof data.callId === 'string') {
+        const {callId, name, args} = data;
+        if (handlers.has(name)) void runTool(callId, name, args);
+        else early.set(callId, {name, args, timer: setTimeout(() => {
+          early.delete(callId);
+          answer(callId, {error: 'The Mod declares this tool but registered no handler for it.'});
+        }, 5000)});
       } else if (data.type === 'event' && events.has(data.event)) {
         if (data.event === 'ready') resolveReady();
         if (data.event === 'detached') stop();
@@ -175,6 +206,7 @@ export const MOD_CLIENT_SHIM = String.raw`
       pick: params => call('files.pick',params), readText: params => call('files.readText',params),
       pdfText: params => call('files.pdfText',params)
     }),
+    tools: Object.freeze({handle}),
     on
   }), writable:false, configurable:false});
 })();
