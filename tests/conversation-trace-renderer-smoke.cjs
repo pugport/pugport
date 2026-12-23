@@ -174,7 +174,7 @@ window.renderTrace();`,
           await evaluate(`document.documentElement.dataset.theme=${JSON.stringify(theme)}`);
           await frame();
           const metrics = await evaluate(
-            `({width:innerWidth,scroll:document.documentElement.scrollWidth,marks:[...document.querySelectorAll('.trajectory-marker[data-lane="tools"]')].map(el=>el.getBoundingClientRect().width), records:document.querySelectorAll('.conversation-trace-record').length, requests:window.traceRequests, errors:window.traceErrors})`,
+            `({width:innerWidth,scroll:document.documentElement.scrollWidth,marks:[...document.querySelectorAll('.trajectory-marker[data-lane="tools"]')].map(el=>el.getBoundingClientRect().width), records:document.querySelectorAll('.conversation-trace-record[data-workflow-id]').length, requests:window.traceRequests, errors:window.traceErrors})`,
           );
           assert.deepEqual(metrics.errors, [], 'The fixture must render without uncaught errors');
           assert.ok(metrics.scroll <= metrics.width, JSON.stringify(metrics));

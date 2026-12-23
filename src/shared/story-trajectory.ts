@@ -63,6 +63,8 @@ export type StoryStep = {
   sources?: StorySource[];
   filePaths?: string[];
   rawToolName?: string;
+  /** A tool permission question PugPort recorded, not something the executor did. */
+  permission?: true;
   /** Redacted raw audit JSON/text shown only inside secondary Raw Audit toggle or opt-in export. */
   rawAuditDetail?: string;
 };
@@ -869,6 +871,7 @@ export function deriveStoryTrajectory(input: DeriveStoryInput): StoryTrajectory 
               ? '操作审批已通过'
               : '等待你的操作审批',
         inputSummary: shortSnippet(row.text, 160) || '请求执行受限操作',
+        permission: true,
         actionSummary: '触发 PugPort 权限确认闸门',
         outputSummary: approvalOutcome,
         exportOutputSummary: approvalOutcome,

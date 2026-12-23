@@ -11,6 +11,7 @@ const checks: Record<string, RegExp> = {
   'confirm-keyboard-renderer-smoke.cjs': /PASS confirmation keyboard: false,true/,
   'coordinator-ui-renderer-smoke.cjs': /PASS coordinator UI renderer:/,
   'conversation-creation-renderer-smoke.cjs': /PASS Studio creation renderer/,
+  'conversation-flow-renderer-smoke.cjs': /Conversation flow renderer smoke passed/,
   'conversation-queue-renderer-smoke.cjs': /PASS queue renderer/,
   'conversation-screenshots-renderer-smoke.cjs': /PASS conversation screenshots renderer:/,
   'conversation-timeline-renderer-smoke.cjs': /PASS timeline renderer/,

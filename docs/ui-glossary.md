@@ -110,6 +110,8 @@ Round 2 decisions approved by the owner on 2026-10-15. These replace the round 1
 | 云端 | cloud: 57 | Cloud | A service hosted outside this computer. | remote as a claim that local data is uploaded | KEEP |
 | 搜索 | search: 56 | Search | Find matching content. | scan when no exhaustive scan occurs | KEEP |
 | 调用 | call: 54; calls: 23 | Call | One invocation of a tool or service. | request count when calls and retries differ | KEEP |
+| 轨迹 | — | Trace | The panel, opened from the chat header or a reply, that shows how a chat was carried out. | history, log, timeline | PROPOSED |
+| 整条对话 | — | Whole chat | The first entry in Trace: every turn from start to finish in one flow. | full trace, overview | PROPOSED |
 | 过程（轨迹页签） | — | Steps | The Trace tab that lists everything a run recorded in order: model replies, tool calls, status, usage and errors. Was 调用 / Calls; the code id stays `calls`. | Calls, which covers only tool calls | Approved 2026-11-04 |
 | 操作 | action: 25; actions: 53; operation: 30; operations: 27 | Action; operation in diagnostics | A requested change or tool operation. | execution for an ordinary UI click | KEEP |
 | 范围 | scope: 50 | Scope | The boundary of allowed or selected work. | sandbox as a synonym for task scope | KEEP |

@@ -188,7 +188,6 @@ import { sentQuotes } from './composer-session';
 import { ClaimsCheck, FactCheck, StepReport } from './ClaimsCheck';
 import { continuedPredecessors, conversationTimeline, type SteeringStage } from './conversation-timeline';
 import { replyAttempts, selectedReplyAttempt } from './reply-attempts';
-import { conversationTrajectoryRunId } from './conversation-trajectory';
 import { ConversationTrace } from './ConversationTrace';
 import { ContextUsage, conversationContextRun } from './ContextUsage';
 import { DelegationProgress, shownAgentLabel } from './DelegationProgress';
@@ -3277,7 +3276,6 @@ export function ConversationWorkspace({
         : undefined,
     [conversation?.id, groupView, workflows, state.workflows, state.conversations],
   );
-  const trajectoryRunId = conversationTrajectoryRunId(conversation?.id, workflows, state.runs);
   useEffect(() => {
     const workflow = traceRequest && workflows.find((item) => item.runIds.includes(traceRequest.runId));
     if (!conversation || !workflow) return;
@@ -4582,7 +4580,7 @@ export function ConversationWorkspace({
                 <div className="toolbar-item">
                   <button
                     type="button"
-                    className={`toolbar-button ${traceOpen ? 'open' : ''}`}
+                    className={`toolbar-button toolbar-trace ${traceOpen ? 'open' : ''}`}
                     aria-label="查看当前对话轨迹"
                     aria-pressed={traceOpen}
                     onClick={() => {
@@ -4591,10 +4589,11 @@ export function ConversationWorkspace({
                     }}
                   >
                     <Activity size={15} aria-hidden="true" />
+                    <span>轨迹</span>
                   </button>
                   <div className="toolbar-tip">
                     <strong>轨迹</strong>
-                    <small>看这条对话每一步做了什么</small>
+                    <small>从头到尾看这条对话的每一步</small>
                   </div>
                 </div>
               )}
@@ -5053,7 +5052,7 @@ export function ConversationWorkspace({
                 api={api}
                 notify={notify}
                 initialWorkflowId={traceSelection?.workflowId}
-                initialRunId={traceSelection ? traceSelection.runId : trajectoryRunId}
+                initialRunId={traceSelection?.runId}
                 onClose={() => setTraceFor(undefined)}
                 onInspect={onInspect}
                 onBranchAndReplay={conversation.incognito ? undefined : (target) => void branchAndReplay(target)}

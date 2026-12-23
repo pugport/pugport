@@ -122,6 +122,10 @@ void app.whenReady().then(async()=>{
   const idleTraceBackground=await traceBackground();
   assert.equal(await evaluate('document.querySelector('+JSON.stringify(traceButton)+').getAttribute("aria-pressed")'),'false');
   await click(traceButton,'');
+  await wait('!!document.querySelector(".conversation-trace-whole[aria-selected=true]")');
+  assert.equal(await textOf('.conversation-trace-whole'),'Whole chat');
+  assert.deepEqual(await evaluate('[...document.querySelectorAll(".flow-totals > div")].map(node=>node.querySelector("dd").textContent+" "+node.querySelector("dt").textContent)'),['1 Turns']);
+  await click('.conversation-trace-record[data-workflow-id]','');
   await wait('!!document.querySelector(".conversation-trace-inspect")');
   assert.equal(await evaluate('document.querySelector('+JSON.stringify(traceButton)+').getAttribute("aria-pressed")'),'true');
   assert.notEqual(await traceBackground(),idleTraceBackground,'Open trace has a visible pressed background');

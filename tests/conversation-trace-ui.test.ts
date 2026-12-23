@@ -57,6 +57,8 @@ function props(
         relatedRuns: [],
       }) as T,
     notify() {},
+    // One task on its own; the whole-conversation view has its own tests.
+    initialTab: 'story',
     onClose() {},
     onInspect() {},
   };
@@ -124,7 +126,8 @@ test('records keep creation order and one nesting level, with original text, sta
   ];
   const ui = uiHarness(code),
     tree = ui.render('ConversationTrace', fixture);
-  const rows = nodes(tree, (node) => node.props.role === 'option');
+  const [whole, ...rows] = nodes(tree, (node) => node.props.role === 'option');
+  assert.equal(text(whole), '整条对话');
   assert.deepEqual(
     rows.map((row) => row.props['data-workflow-id']),
     ['parent', 'child', 'deep', 'later'],
@@ -140,6 +143,51 @@ test('records keep creation order and one nesting level, with original text, sta
     findNode(rows[0], (node) => node.props.className === 'conversation-trace-record-text')?.props.translate,
     'no',
   );
+  ui.unmount();
+});
+
+test('without a chosen tab the trace opens on the whole conversation, also from one reply, and reads nothing for a hidden task', async () => {
+  const fixture = props([workflow('first'), workflow('last', { createdAt: '2026-10-08T13:00:00Z' })]);
+  let requests = 0;
+  const api = fixture.api;
+  fixture.api = async <T>(path: string) => {
+    requests++;
+    return api<T>(path);
+  };
+  fixture.initialTab = undefined;
+  fixture.initialWorkflowId = 'first';
+  const ui = uiHarness(code);
+  let tree = ui.render('ConversationTrace', fixture);
+  const flow = () => findNode(tree, (node) => node.type?.name === 'ConversationFlow')!;
+  const pane = () => findNode(tree, (node) => node.props.className === 'conversation-trace-whole-pane')!;
+  const selected = () => findNode(tree, (node) => node.props.role === 'option' && node.props['aria-selected'])!;
+  assert.equal(pane().props.hidden, false);
+  assert.equal(flow().props.focusId, 'first', 'the reply it was opened from is where the flow starts');
+  assert.deepEqual(
+    [...flow().props.records].map((record: { id: string }) => record.id),
+    ['first', 'last'],
+  );
+  assert.equal(text(selected()), '整条对话');
+  assert.equal(
+    findNode(tree, (node) => node.props.role === 'tab'),
+    undefined,
+  );
+  assert.equal(requests, 0, 'the flow reads its own turns; the hidden single-task view asks for nothing');
+  flow().props.onOpen({ workflowId: 'last', runId: 'last-run', tab: 'calls', auditRowKey: 'last-run:row' });
+  ui.render('ConversationTrace', fixture);
+  await nextTurn();
+  tree = ui.render('ConversationTrace', fixture);
+  assert.equal(pane().props.hidden, true, 'kept, so its place is not lost');
+  assert.equal(selected().props['data-workflow-id'], 'last');
+  assert.equal(tab(tree, '过程').props['aria-selected'], true);
+  assert.equal(
+    findNode(tree, (node) => node.type?.name === 'TrajectoryPanel')?.props.focusRowRequest.key,
+    'last-run:row',
+  );
+  assert.equal(requests, 1);
+  findNode(tree, (node) => node.props.role === 'option')!.props.onClick();
+  tree = ui.render('ConversationTrace', fixture);
+  assert.equal(pane().props.hidden, false);
   ui.unmount();
 });
 
@@ -459,6 +507,13 @@ test('list Home/End and arrows select; Escape closes only outside an open detail
     currentTarget: { querySelectorAll: () => [] },
   });
   findNode(tree, (node) => node.props.role === 'listbox')!.props.onKeyDown(key('Home'));
+  tree = ui.render('ConversationTrace', fixture);
+  assert.equal(
+    text(findNode(tree, (node) => node.props['aria-selected'] === true)),
+    '整条对话',
+    'the whole conversation is the first entry',
+  );
+  findNode(tree, (node) => node.props.role === 'listbox')!.props.onKeyDown(key('ArrowDown'));
   tree = ui.render('ConversationTrace', fixture);
   assert.equal(findNode(tree, (node) => node.props['aria-selected'] === true)?.props['data-workflow-id'], 'first');
   findNode(tree, (node) => node.props.role === 'listbox')!.props.onKeyDown(key('ArrowDown'));
