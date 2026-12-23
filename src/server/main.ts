@@ -1234,7 +1234,7 @@ app.get('/api/voice/status', (_req, res) =>
 // The model starts loading as soon as a recording begins, so it is ready by the time the user stops talking.
 app.post('/api/voice/sessions', (_req, res) => {
   if (!voiceModelDirectory(root)) {
-    res.status(409).json({ error: '语音识别组件未安装：请前往「扩展 → 组件 → 本地组件」安装本地语音。' });
+    res.status(409).json({ error: '语音识别组件未安装：请前往「Mod → 组件 → 本地组件」安装本地语音。' });
     return;
   }
   preloadVoice(root);

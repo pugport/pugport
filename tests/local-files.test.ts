@@ -401,7 +401,7 @@ test('a large spreadsheet is read up to the budget and says how much; one too la
   });
   assert.equal(
     refused.problem,
-    '表格太大，PugPort 自带的读取器读不了；在「扩展」里装「读取本机办公文档」组件后可以读它的开头部分。',
+    '表格太大，PugPort 自带的读取器读不了；在 Mod 页里装「读取本机办公文档」组件后可以读它的开头部分。',
   );
   // A budget smaller than the first row says so, rather than calling the sheet empty or scanned.
   const tight = await localFileText(f.file('tight.xlsx', big), { appRoot, roots: [f.directory], mac: null, limit: 3 });
@@ -747,7 +747,7 @@ test('the composer tells what a pinned local card takes: pictures per model, doc
     );
   assert.equal(nodeText(hint(runtime(true))), '这台电脑上的模型能收：图片和文件');
   assert.equal(nodeText(hint(runtime(false))), '这台电脑上的模型能收：文件（不能看图）');
-  assert.match(hint(runtime(false))!.props.title, /PDF 和 Excel 要先在「扩展」里装/);
+  assert.match(hint(runtime(false))!.props.title, /PDF 和 Excel 要先在 Mod 页里装/);
   assert.match(hint(runtime(false, true))!.props.title, /PDF、Excel 等文件在这台电脑上读成文字/);
   assert.equal(hint({ ...runtime(true), local: false }), undefined, 'a cloud card shows no such line');
 });

@@ -5472,7 +5472,7 @@ export function ConversationWorkspace({
                     >
                       <SquareDashed size={15} />
                       <span>工作模式</span>
-                      <small>领航、混合模式、群聊等</small>
+                      <small>领航、本机把关、群聊等</small>
                     </button>
                   )}
                   <button

@@ -10,7 +10,8 @@ import { ModBridgeError, type ModHostContext } from './mod-host-bridge';
 import { MOD_TOOL_OFFER_EVENT, modToolFrame, waitForModToolFrame } from './mod-tool-frames';
 import { useModHost } from './use-mod-host';
 
-/** A window that already shows the Mod claims first; the others wait this long before opening it hidden. */
+/** A window that shows the Mod claims at once, one that has it hidden soon after, the others last. */
+const HIDDEN_MS = 75;
 const DEFER_MS = 150;
 /** ModFrame itself gives up after 10 seconds. */
 const OPEN_MS = 12_000;
@@ -123,7 +124,9 @@ export function ModToolHost({ api, hostVersion, notify }: { api: Api; hostVersio
     const run = async ({ id, instanceId }: ModToolOffer) => {
       const post = <T,>(step: string, body: unknown = {}) =>
         latest.current<T>(`/api/mod-tool-calls/${encodeURIComponent(id)}/${step}`, body, 'POST');
-      if (modToolFrame(instanceId)?.background !== false) await new Promise((resolve) => setTimeout(resolve, DEFER_MS));
+      const known = modToolFrame(instanceId);
+      if (known?.background !== false)
+        await new Promise((resolve) => setTimeout(resolve, known ? HIDDEN_MS : DEFER_MS));
       if (!alive) return;
       const claim = await post<ModToolClaim>('claim');
       const letUpdate = holdUiUpdate();

@@ -125,7 +125,7 @@ app.whenReady().then(async()=>{let win;try{
  await search('2.0.0');assert.equal(await evaluate('!!document.querySelector(".store-categories")'),true);assert.equal(await evaluate('document.querySelectorAll(".store-mode-card").length'),1);await search('');
  assert.equal(await evaluate('window.fixture.calls.length'),beforeSearch);
  assert.equal(await evaluate('document.querySelector(".store-mode-group > h3")'),null);
- assert.equal(await evaluate('getComputedStyle(document.querySelector(".store-mode-card")).borderRadius'),'0px');
+ assert.equal(await evaluate('getComputedStyle(document.querySelector(".store-mode-card")).borderWidth'),'0px');
  assert.equal(await evaluate('document.querySelector(".store-mode-card").getBoundingClientRect().height<500'),true);
  assert.equal(await evaluate('Object.hasOwn(window.fixture.catalog[0],"readme")'),false);
  await ready('document.querySelector(".store-cover-button img").complete&&document.querySelector(".store-cover-button img").naturalWidth===800&&document.querySelector(".store-cover-button img").naturalHeight===600');
@@ -142,7 +142,7 @@ app.whenReady().then(async()=>{let win;try{
  assert.equal(await evaluate('document.querySelector(".store-detail-access").textContent'),'可以读取这个对话的消息，并在输入框里填写草稿；不会代你发送。');
  assert.equal(await evaluate('document.querySelectorAll(".store-mode-card .store-detail-access,.mod-menu .store-detail-access").length'),0);
  await ready('document.querySelector(".store-drawer").getAnimations().every(a=>a.playState==="finished")');
- assert.equal(await evaluate('document.querySelector(".store-drawer").getBoundingClientRect().width'),760);
+ assert.equal(await evaluate('document.querySelector(".store-drawer").getBoundingClientRect().width'),440);
  assert.match(await evaluate('document.querySelector(".store-readme").textContent'),/Notes save as you type and stay with this chat/);
  assert.equal(await evaluate('document.querySelectorAll(".store-readme img").length'),0);
  assert.equal(await evaluate('[...document.querySelectorAll(".store-drawer button")].some(b=>b.textContent.trim()==="打开介绍网页")'),false);

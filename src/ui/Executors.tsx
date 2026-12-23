@@ -2165,7 +2165,7 @@ function DeepSeekSearchLine({ provider, api, notify }: Pick<Props, 'api' | 'noti
   const connected = view.enabled && view.configured;
   return (
     <p className="quiet-text">
-      {connected ? '网页搜索已连接（扩展 → 连接 → 网页搜索），搜索费用单独计算。' : '网页搜索未连接。'}{' '}
+      {connected ? '网页搜索已连接（Mod → 连接 → 网页搜索），搜索费用单独计算。' : '网页搜索未连接。'}{' '}
       {!connected && (
         <button
           type="button"

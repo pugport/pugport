@@ -155,9 +155,9 @@ createRoot(document.getElementById('root')).render(<ExtensionsHome api={api} not
         await evaluate(
           "[...document.querySelectorAll('.extensions-home > .page-tabs [role=tab]')].map(node=>node.textContent)",
         ),
-        ['Mods', '技能', '连接与服务'],
+        ['商店', '技能', '连接与服务'],
       );
-      assert.equal(await evaluate("document.querySelector('.extensions-heading h1').textContent"), '扩展');
+      assert.equal(await evaluate("document.querySelector('.extensions-heading h1').textContent"), 'Mod');
       assert.equal(
         await evaluate("[...document.querySelectorAll('h1')].some(node=>node.textContent==='Mods Store')"),
         false,

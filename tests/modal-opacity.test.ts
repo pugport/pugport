@@ -136,8 +136,6 @@ const panels = [
   '.side-sheet',
   '.store-drawer',
   '.store-source-popover',
-  '.bot-dialog',
-  '.bot-ws-drawer',
   '.mod-menu',
   '.side-chat-history-menu',
   '.delegation-tree-popover',

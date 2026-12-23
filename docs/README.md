@@ -10,7 +10,7 @@ Find setup instructions, development guides and release records here. Start with
 - [User guides](guides/README.md) — chat, routing, the terminal, remote servers, notices, the desktop and safety.
 - [Features](FEATURES.md) — everything PugPort does, in detail.
 - [Work modes](WORK-MODES.md) — Mods author, Navigator and Group chat: building Mods in a chat, a lead that plans and delegates, and members that answer together.
-- [Hybrid mode](HYBRID.md) — macOS only: a cloud model that thinks, a local model that touches files, and the privacy gate between them.
+- [Local check](HYBRID.md) — macOS only: a cloud model that thinks, a local model that touches files, and the privacy gate between them.
 - [Local web search](LOCAL-WEB-SEARCH.md) — macOS, off by default: a local model's turn searches with only a short query it writes sent to your SearXNG or Wikipedia, and pages read on this computer.
 - [Mac desktop setup and acceptance](MAC-PORT.md) — current desktop priority, local builds, verification limits and deferred device-node plan.
 - [Launchers and platform support](../launchers/README.md) — desktop, web and experimental macOS entry points.

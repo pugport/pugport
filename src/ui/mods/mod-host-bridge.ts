@@ -465,7 +465,17 @@ export function createModHostBridge(
       };
       const timer = setTimeout(() => finish({ ok: false, code: 'E_TIMEOUT' }), timeoutMs);
       toolCalls.set(callId, finish);
-      send(target, { type: 'tool', callId, name, args });
+      // Another window may have saved since this frame last heard; the port keeps order, so the handler sees it first.
+      void Promise.resolve()
+        .then(() => context.getState())
+        .then(
+          (value) => {
+            if (!toolCalls.has(callId)) return;
+            if (value.revision > seenRevision) emit('state', value);
+            send(target, { type: 'tool', callId, name, args });
+          },
+          () => finish({ ok: false, code: 'E_UNAVAILABLE' }),
+        );
     });
   }
   function toolAnswer({ callId, json, error }: z.infer<typeof toolResult>) {
@@ -529,7 +539,7 @@ export function createModHostBridge(
         return result;
       }
       case 'state.get':
-        return checkedState(await context.getState());
+        return delivered(await context.getState());
       case 'state.set': {
         const args = schemas[method].parse(input);
         let values: Record<string, string>;
@@ -538,7 +548,7 @@ export function createModHostBridge(
         } catch {
           throw new ModBridgeError('E_INVALID');
         }
-        return checkedState(await context.setState(values, args.expectedRevision));
+        return delivered(await context.setState(values, args.expectedRevision));
       }
       case 'messages.list': {
         permission('chat:read');
@@ -688,6 +698,13 @@ export function createModHostBridge(
       }
     }
   }
+  /** The newest saved state this frame knows. */
+  let seenRevision = -1;
+  function delivered(value: unknown) {
+    const next = checkedState(value);
+    seenRevision = Math.max(seenRevision, next.revision);
+    return next;
+  }
   function emit(event: ModHostEvent, data: unknown) {
     if (event === 'visibility' && data && typeof data === 'object' && 'visible' in data) {
       visible = data.visible === true;
@@ -702,7 +719,9 @@ export function createModHostBridge(
     if (!parsed.success || !bounded(parsed.data)) return;
     if (event === 'state') {
       try {
-        checkedState(parsed.data);
+        // React may render an older view after a save was already answered; passing it on would undo that save on screen.
+        if (checkedState(parsed.data).revision < seenRevision) return;
+        delivered(parsed.data);
       } catch {
         return;
       }

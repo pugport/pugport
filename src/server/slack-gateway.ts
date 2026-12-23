@@ -86,7 +86,7 @@ export const slackLanguage = (text: string): SlackLanguage => (/[㐀-䶿一-鿿�
 const zh = {
   working: '收到，正在处理…',
   refused:
-    '抱歉，你还没有和这台 PugPort 配对，我不能替你做事。PugPort 的主人可以在「扩展 → 连接与服务 → Slack」里拿到配对码。',
+    '抱歉，你还没有和这台 PugPort 配对，我不能替你做事。PugPort 的主人可以在「Mod → 连接与服务 → Slack」里拿到配对码。',
   pairOnlyInDm: '配对只能在私信里做。这个配对码已作废，请在 PugPort 里重新生成。',
   pairExpired: '配对码无效或已过期，请在 PugPort 里重新生成。',
   pairWrong: '配对码不对，请核对后再发。',

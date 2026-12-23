@@ -667,7 +667,7 @@ export class Controller extends EventEmitter {
 
   commandDeniedRelay(input: RunInput, run: RunRecord, safe: boolean): { input?: RunInput; notice: string } {
     const stay = (reason: string) => ({ notice: `Pi 在这里不能跑命令，${reason}，继续使用当前卡。` });
-    if (input.hybrid) return stay('混合模式固定了执行器');
+    if (input.hybrid) return stay('本机把关固定了执行器');
     if (
       input.confirmedRoute ||
       (!input.automaticExecutorSelection && (input.runtimeId || input.provider || input.model))
@@ -4221,7 +4221,7 @@ export class Controller extends EventEmitter {
     const expected = input.workflowId ? this.hybridFor?.(input.workflowId) : undefined;
     const hybrid = input.hybrid;
     if (!hybrid && !expected) return;
-    if (!hybridModeAvailable(this.host)) throw new Error('混合模式只在 macOS 上可用。');
+    if (!hybridModeAvailable(this.host)) throw new Error('本机把关只在 macOS 上可用。');
     if (
       !hybrid ||
       (this.hybridFor &&
@@ -4231,13 +4231,13 @@ export class Controller extends EventEmitter {
           expected.runtimeId !== hybrid.runtimeId ||
           expected.conversationId !== hybrid.conversationId))
     )
-      throw new Error('这条对话在混合模式下，这一步没有按混合模式的模型安排，已停止。');
+      throw new Error('这条对话在本机把关下，这一步没有按本机把关的模型安排，已停止。');
     const side = hybrid.role === 'cloud' ? '云端' : '本机';
     if (target.id !== hybrid.runtimeId)
-      throw new Error(`混合模式选定的${side}模型现在不能用；任务没有改交给别的执行器。`);
+      throw new Error(`本机把关选定的${side}模型现在不能用；任务没有改交给别的执行器。`);
     const reason =
       hybrid.role === 'cloud' ? hybridCloudReason(target, this.host) : hybridLocalReason(target, this.host);
-    if (reason) throw new Error(`混合模式的${side}模型不能用：${hybridCardReasons[reason]}。`);
+    if (reason) throw new Error(`本机把关的${side}模型不能用：${hybridCardReasons[reason]}。`);
   }
   hybridSession(hybrid: Pick<HybridRun, 'conversationId' | 'ephemeral'>): HybridSession {
     return this.hybridVaults.session(hybrid.conversationId, { persist: !hybrid.ephemeral });

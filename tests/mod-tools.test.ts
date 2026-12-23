@@ -639,7 +639,7 @@ test('data identity: the calling chat first, else exactly the chat that Open wou
   const window = await f.window((_start, claim) => ok(claim.conversation.id));
   f.tools.setAccess('example.notes', true);
   assert.equal(f.tools.list()[0]!.opened, false);
-  assert.match((await f.call(searchName, { query: 'x' })).text, /open it once from Extensions/);
+  assert.match((await f.call(searchName, { query: 'x' })).text, /open it once from the Mod page/);
   assert.equal(window.seen.offers.length, 0);
 
   const ran = async () => /\n"(.*)"$/.exec((await f.call(searchName, { query: 'x' })).text)?.[1];

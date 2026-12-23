@@ -577,7 +577,7 @@ function ChromeConnection({ api, conversationId }: { api: DesktopToolsApi; conve
       <details className="project-chrome-mcp">
         <summary>让 AI 使用 Chrome 的连接配置</summary>
         <p>
-          查看并复制官方 Chrome DevTools MCP 配置，再到“扩展 → 连接与服务”导入和授权。这里的连接不会自动授予 AI
+          查看并复制官方 Chrome DevTools MCP 配置，再到“Mod → 连接与服务”导入和授权。这里的连接不会自动授予 AI
           权限；启用范围仍由项目和扩展权限决定。
         </p>
         <button

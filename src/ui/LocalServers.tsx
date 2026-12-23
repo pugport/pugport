@@ -60,7 +60,7 @@ export function LocalServerSettings({
         <span className="setting-label">
           需要时自动启动本地模型服务
           <small>
-            选定本机模型卡片、用 --local、混合模式或检查来源时，如果它的服务没在运行，PugPort 会用这台 Mac 上已装好的
+            选定本机模型卡片、用 --local、本机把关或检查来源时，如果它的服务没在运行，PugPort 会用这台 Mac 上已装好的
             oMLX、Ollama 或 LM Studio 启动它。不会安装任何东西。
           </small>
         </span>

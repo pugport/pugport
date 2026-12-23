@@ -142,3 +142,11 @@
   outline: 0;
   box-shadow: none;
 }
+.quota-window.healthy .quota-track > span {
+  background: var(--text);
+}
+.quota-window.healthy .quota-window-heading strong,
+.compact-reading.healthy strong,
+.executor-activity.running {
+  color: var(--text);
+}

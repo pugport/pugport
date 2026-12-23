@@ -206,7 +206,7 @@ test('a Hybrid turn: the cloud side sees masked text and no files, the local sid
   const f = fixture(t);
   const { conversation, folder } = await f.chat();
   const actions = new ConversationActions(f.workspace);
-  assert.throws(() => actions.setWorkMode(conversation.id, 'hybrid'), /先为混合模式选好云端模型和本机模型/);
+  assert.throws(() => actions.setWorkMode(conversation.id, 'hybrid'), /先为本机把关选好云端模型和本机模型/);
   assert.throws(
     () => actions.setHybridRoute(conversation.id, { cloud: { runtimeId: 'other' }, local: route.local }),
     /会自己读本机文件/,
@@ -299,7 +299,7 @@ test('a Hybrid turn: the cloud side sees masked text and no files, the local sid
   );
   assert.ok(cloud.listed!.includes('ask_local') && cloud.listed!.includes('ask_user'));
   for (const name of cloud.listed!) assert.ok((hybridCloudTools as readonly string[]).includes(name), name);
-  for (const [name, refusal] of Object.entries(cloud.refused)) assert.match(refusal, /混合模式下云端模型不能用/, name);
+  for (const [name, refusal] of Object.entries(cloud.refused)) assert.match(refusal, /本机把关下云端模型不能用/, name);
   for (const name of cloud.ctx!.agentBridge!.extraTools ?? [])
     assert.ok((hybridCloudTools as readonly string[]).includes(name), name);
   assert.ok(!cloud.steered!.includes(cardNumber) && /\[\[CARD_\d+\]\]/.test(cloud.steered!), cloud.steered ?? '');
@@ -349,8 +349,8 @@ test('a Hybrid turn: the cloud side sees masked text and no files, the local sid
     `Send the summary to ${colleague}?`,
   );
   assert.equal(f.workspace.store.get<Conversation>('conversation', conversation.id)!.memory, 'off');
-  await assert.rejects(f.workspace.setConversationMemory(conversation.id, false), /混合模式的对话不记入记忆/);
-  assert.throws(() => actions.sideChat(conversation.id, {} as never), /混合模式的对话不能创建侧聊/);
+  await assert.rejects(f.workspace.setConversationMemory(conversation.id, false), /本机把关的对话不记入记忆/);
+  assert.throws(() => actions.sideChat(conversation.id, {} as never), /本机把关的对话不能创建侧聊/);
 
   // The next turn carries the earlier answer, which the user read with real values: it is masked again, and the
   // local model has read what the cloud side never saw as written.
@@ -800,7 +800,7 @@ test('after a switch to Hybrid, a task from another mode takes no more words and
   );
   assert.equal(failed.input.workMode, 'navigator');
   actions.setWorkMode(conversation.id, 'hybrid');
-  await assert.rejects(f.workspace.send(conversation.id, message, failed.id), /已切到混合模式/);
+  await assert.rejects(f.workspace.send(conversation.id, message, failed.id), /已切到本机把关/);
 
   // A Normal task too: what it carried over was never read by the local model. Pinned, so it fails rather than
   // moving to another card, and is what a typed "继续" would pick up.
@@ -812,7 +812,7 @@ test('after a switch to Hybrid, a task from another mode takes no more words and
   assert.equal(plain.input.workMode, undefined);
   assert.ok(['failed', 'blocked', 'interrupted'].includes(plain.status), plain.status);
   actions.setWorkMode(conversation.id, 'hybrid');
-  await assert.rejects(f.workspace.send(conversation.id, message, plain.id), /已切到混合模式/);
+  await assert.rejects(f.workspace.send(conversation.id, message, plain.id), /已切到本机把关/);
   // Typing "继续" there starts a new Hybrid task instead of an error.
   const typedContinue = await f.workspace.send(conversation.id, { ...message, content: '继续' });
   assert.notEqual(typedContinue.workflow.id, plain.id);
@@ -916,7 +916,7 @@ test('when the cloud card cannot run, the turn stops instead of moving to anothe
   assert.ok(cloudRuns >= 1);
 
   f.controller.targets.find((target) => target.id === 'cloud')!.enabled = false;
-  await assert.rejects(f.workspace.send(conversation.id, message), /混合模式的云端模型不能用：这张卡已停用/);
+  await assert.rejects(f.workspace.send(conversation.id, message), /本机把关的云端模型不能用：这张卡已停用/);
   assert.deepEqual(f.others, []);
   // A run that did not come through the Hybrid plan is refused for a Hybrid task.
   f.controller.targets.find((target) => target.id === 'cloud')!.enabled = true;
@@ -929,7 +929,7 @@ test('when the cloud card cannot run, the turn stops instead of moving to anothe
       workflowId: failed.id,
       stepId: 'side-door',
     }),
-    /没有按混合模式的模型安排/,
+    /没有按本机把关的模型安排/,
   );
   await assert.rejects(
     f.controller.start({
@@ -939,7 +939,7 @@ test('when the cloud card cannot run, the turn stops instead of moving to anothe
       runtimeId: 'other',
       hybrid: { role: 'cloud', runtimeId: 'cloud', conversationId: conversation.id },
     }),
-    /任务没有改交给别的执行器|混合模式/,
+    /任务没有改交给别的执行器|本机把关/,
   );
 });
 
@@ -1002,8 +1002,8 @@ for (const platform of ['win32', 'linux'] as const)
     assert.equal(state.hybridCards, undefined);
     const { conversation, project } = await f.chat();
     const actions = new ConversationActions(f.workspace);
-    assert.throws(() => actions.setHybridRoute(conversation.id, route), /混合模式只在 macOS 上可用/);
-    assert.throws(() => actions.setWorkMode(conversation.id, 'hybrid'), /混合模式只在 macOS 上可用/);
+    assert.throws(() => actions.setHybridRoute(conversation.id, route), /本机把关只在 macOS 上可用/);
+    assert.throws(() => actions.setWorkMode(conversation.id, 'hybrid'), /本机把关只在 macOS 上可用/);
     assert.equal(f.workspace.store.get<Conversation>('conversation', conversation.id)!.workMode, undefined);
 
     // An ordinary chat is untouched: routed as usual, in the project folder, with the prompt as written.
@@ -1033,7 +1033,7 @@ for (const platform of ['win32', 'linux'] as const)
       hybridRoute: route,
     });
     ordinary = undefined;
-    await assert.rejects(f.workspace.send(synced.id, message), /混合模式只在 macOS 上可用/);
+    await assert.rejects(f.workspace.send(synced.id, message), /本机把关只在 macOS 上可用/);
     assert.equal(ordinary, undefined);
     actions.setWorkMode(synced.id, null);
     assert.equal((await f.settled((await f.workspace.send(synced.id, message)).workflow.id)).status, 'completed');

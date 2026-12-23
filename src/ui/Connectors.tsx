@@ -1142,7 +1142,7 @@ export function ConnectorPicker({
                   </span>
                 </label>
               ))}
-              {!data.accounts.length && <p>还没有连接账号。先在“扩展 → 连接与服务”中添加。</p>}
+              {!data.accounts.length && <p>还没有连接账号。先在“Mod → 连接与服务”中添加。</p>}
             </>
           )}
           {connectorsEnabled && onManage && (

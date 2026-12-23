@@ -1697,7 +1697,7 @@ export function createClaudeAdapter(overrides: Partial<Dependencies> = {}): Adap
                 ctx.emit({
                   at: new Date().toISOString(),
                   type: 'status',
-                  text: '混合模式：Claude 报告的工具超出了云端模型允许的范围，已停止执行。',
+                  text: '本机把关：Claude 报告的工具超出了云端模型允许的范围，已停止执行。',
                   data: { source: 'pugport', kind: 'hybrid-tools-mismatch', detail: hybridProblem },
                 });
                 fail(new Error('runtime-permission-or-sandbox-error'));

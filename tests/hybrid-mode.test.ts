@@ -492,12 +492,20 @@ test('the Hybrid guide is linked, names the interface as the English UI does, an
   for (const [, target] of guide.matchAll(/\]\(((?!https?:|#)[^)\s]+)\)/g))
     assert.ok(existsSync(join('docs', target!.split('#')[0]!)), `docs/HYBRID.md → ${target}`);
   const english = Object.values(JSON.parse(readFileSync(join('src', 'shared', 'i18n', 'en.json'), 'utf8')));
-  for (const label of ['Hybrid', 'Use these two', 'Privacy gate', 'Mask', 'Ask each time', 'Allow', 'Always masked']) {
+  for (const label of [
+    'Local check',
+    'Use these two',
+    'Privacy gate',
+    'Mask',
+    'Ask each time',
+    'Allow',
+    'Always masked',
+  ]) {
     assert.ok(english.includes(label), `en.json has “${label}”`);
     assert.ok(guide.includes(label), `the guide uses “${label}”`);
   }
   for (const name of hybridCloudTools) assert.ok(guide.includes(`\`${name}\``), `the guide lists ${name}`);
   const glossary = readFileSync('docs/ui-glossary.md', 'utf8');
-  for (const term of ['Hybrid', 'Privacy gate'])
+  for (const term of ['Local check', 'Privacy gate'])
     assert.match(glossary, new RegExp(`\\| ${term} \\|[^\\n]*\\| PROPOSED \\|`), term);
 });

@@ -2298,8 +2298,8 @@ export class AgentBridge {
           if (!this.hybridAllows(caller, requestedName))
             throw new Error(
               caller.run.hybrid?.role === 'cloud'
-                ? `混合模式下云端模型不能用 ${requestedName}；要读或改本机文件，用 ask_local 交给本机模型。`
-                : `混合模式下本机模型不能用 ${requestedName}。`,
+                ? `本机把关下云端模型不能用 ${requestedName}；要读或改本机文件，用 ask_local 交给本机模型。`
+                : `本机把关下本机模型不能用 ${requestedName}。`,
             );
           if (
             caller.prohibitCommands &&
@@ -3696,7 +3696,7 @@ export class AgentBridge {
     const parent = parentId ? this.workspace.store.get<Workflow>('workflow', parentId) : undefined;
     const route = parent?.input.hybridRoute;
     if (caller.run.hybrid?.role !== 'cloud' || !parentId || !parent || !route)
-      throw new Error('ask_local 只在混合模式的云端一侧可用。');
+      throw new Error('ask_local 只在本机把关的云端一侧可用。');
     const unavailable = (why: string) => {
       this.controller.recordRunEvent(caller.run.id, {
         at: new Date().toISOString(),

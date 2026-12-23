@@ -109,6 +109,28 @@ function fixture(permissions?: ModManifestV2['permissions']) {
   };
 }
 
+test('a saved-state event older than an answered save never reaches the Mod', async () => {
+  const f = fixture();
+  const states = () => f.port.sent.filter((value) => value.type === 'event' && value.event === 'state');
+  assert.equal(
+    (await f.port.request('state.set', { values: { notes: 'one' }, expectedRevision: 0 })).result.revision,
+    1,
+  );
+  assert.equal(
+    (await f.port.request('state.set', { values: { notes: 'two' }, expectedRevision: 1 })).result.revision,
+    2,
+  );
+  f.bridge.emit('state', { revision: 1, values: { notes: 'one' } });
+  assert.deepEqual(states(), [], 'the late render of the first save is dropped');
+  f.bridge.emit('state', { revision: 2, values: { notes: 'two' } });
+  f.bridge.emit('state', { revision: 3, values: { notes: 'from another window' } });
+  assert.deepEqual(
+    states().map((value) => value.data.revision),
+    [2, 3],
+  );
+  f.bridge.detach();
+});
+
 test('internal chat shortcut only toggles a current visible main workspace frame', () => {
   const f = fixture();
   const original = f.context.info();
@@ -739,17 +761,20 @@ test('a tool call runs the handler the Mod registered and only accepts its own a
   assert.deepEqual(await f.bridge.callTool('huge', {}, 1000), { ok: false, code: 'E_LIMIT' });
 
   const unhandled = f.bridge.callTool('missing', {}, 30000);
+  await settle();
   t.mock.timers.tick(5000);
   assert.match(((await unhandled) as { message: string }).message, /registered no handler/);
 
   runInContext("pugport.tools.handle('wait', () => new Promise(() => {}))", realm);
   const slow = f.bridge.callTool('wait', {}, 1000);
+  await settle();
   // A frame cannot answer a call it was not given, and a second answer changes nothing.
   frame.postMessage({ type: 'tool-result', callId: 'guess', json: '"forged"' });
   t.mock.timers.tick(1000);
   assert.deepEqual(await slow, { ok: false, code: 'E_TIMEOUT' });
 
   const removed = f.bridge.callTool('wait', {}, 30000);
+  await settle();
   f.bridge.detach();
   assert.deepEqual(await removed, { ok: false, code: 'E_UNAVAILABLE' });
   assert.deepEqual(await f.bridge.callTool('add', { a: 1, b: 1 }, 1000), { ok: false, code: 'E_UNAVAILABLE' });

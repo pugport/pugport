@@ -103,7 +103,7 @@ app.whenReady().then(async()=>{let win;try{
  const both=async(name,selector)=>{for(const theme of ['light','dark']){await evaluate('document.documentElement.dataset.theme='+JSON.stringify(theme)+';document.body.style.background=getComputedStyle(document.documentElement).getPropertyValue("--bg")||"";');await frame();await shot(name+'-'+theme,selector);}await evaluate('document.documentElement.dataset.theme="light"');};
  const rows='[...document.querySelectorAll(".composer-mode-menu [role=menuitemradio]")].map(e=>e.querySelector("span").textContent)';
  await ready('!!document.querySelector(".composer-mode-menu")');await evaluate('document.fonts.ready');
- assert.deepEqual(await evaluate(rows),['Normal','Mods author','Navigator','Hybrid','Group chat']);
+ assert.deepEqual(await evaluate(rows),['Normal','Mods author','Navigator','Local check','Group chat']);
  assert.match(await evaluate('document.querySelector(".composer-mode-menu").textContent'),/A cloud model reasons and searches; a local model handles your files and private details\./);
  assert.deepEqual(await evaluate('window.fixture.ready'),[true,false,false,false]);
  await both('mode-menu','.composer-mode-menu, .conversation-composer');
@@ -111,7 +111,7 @@ app.whenReady().then(async()=>{let win;try{
  await evaluate('window.fixture.scene("not-offered")');await ready(rows+'.length===4');
  assert.deepEqual(await evaluate(rows),['Normal','Mods author','Navigator','Group chat']);
  await evaluate('window.fixture.scene("synced")');await ready(rows+'.length===5');
- assert.equal(await evaluate('document.querySelector(".composer-mode-menu [aria-checked=true] span").textContent'),'Hybrid');
+ assert.equal(await evaluate('document.querySelector(".composer-mode-menu [aria-checked=true] span").textContent'),'Local check');
  await evaluate('window.fixture.scene("picker-empty")');await ready('!!document.querySelector(".hybrid-popover")');
  assert.equal(await evaluate('document.querySelector(".hybrid-actions button").disabled'),true,'no pair yet');
  assert.deepEqual(await evaluate('[...document.querySelectorAll(".hybrid-side legend")].map(e=>e.textContent)'),['Cloud model','Local model']);
@@ -128,7 +128,7 @@ app.whenReady().then(async()=>{let win;try{
  assert.equal(await evaluate('document.querySelector(".hybrid-actions button").textContent'),'Use these two');
  await both('picker','.hybrid-popover, .conversation-composer');
  await evaluate('window.fixture.scene("chip")');await ready('!!document.querySelector(".composer-mode-tag")&&!document.querySelector(".hybrid-popover")');
- assert.equal(await evaluate('document.querySelector(".composer-mode-tag .composer-mode-open").textContent'),'Hybrid· Claude · Local + oMLX');
+ assert.equal(await evaluate('document.querySelector(".composer-mode-tag .composer-mode-open").textContent'),'Local check· Claude · Local + oMLX');
  await both('chip','.conversation-composer');
  await evaluate('window.fixture.scene("hybrid-menu")');await ready('!!document.querySelector(".composer-mode-setting")');
  assert.equal(await evaluate('document.querySelector(".composer-mode-setting").textContent'),'Models: Claude · Local + oMLX · Choose…');
@@ -142,9 +142,9 @@ app.whenReady().then(async()=>{let win;try{
  await evaluate('(()=>{const s=document.querySelectorAll(".privacy-gate-row select")[2];s.value="ask";s.dispatchEvent(new Event("change",{bubbles:true}));})()');await ready('window.fixture.policies.length===1');
  assert.deepEqual(await evaluate('window.fixture.policies[0]'),{'person-name':'ask',email:'allow',phone:'ask'});
  await evaluate('window.fixture.scene("transcript")');await ready('!!document.querySelector(".hybrid-line")');
- assert.equal(await evaluate('document.querySelector(".hybrid-line").textContent.split(" ").filter(Boolean).join(" ")'),'Hybrid · Cloud Claude · Local · Local oMLXPrivacy gate: Mask Names ×2 · Card numbers ×1 · Allow Email addresses ×1 · local recognition timed out; this text was not sent to the cloud model');
+ assert.equal(await evaluate('document.querySelector(".hybrid-line").textContent.split(" ").filter(Boolean).join(" ")'),'Local check · Cloud Claude · Local · Local oMLXPrivacy gate: Mask Names ×2 · Card numbers ×1 · Allow Email addresses ×1 · local recognition timed out; this text was not sent to the cloud model');
  const notes=await evaluate('[...document.querySelectorAll(".conversation-trace-note")].map(e=>e.textContent)');
- assert.match(notes[0],/^Hybrid · cloud model: has no tool that reads or changes local files/);assert.match(notes[1],/^Hybrid · local model: works on files on this computer/);
+ assert.match(notes[0],/^Local check · cloud model: has no tool that reads or changes local files/);assert.match(notes[1],/^Local check · local model: works on files on this computer/);
  await both('transcript','.conversation-thread');
  console.log('PASS hybrid mode renderer');app.exit(0);
 }catch(error){console.error(error);app.exit(1);}finally{win?.destroy();}});
