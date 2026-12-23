@@ -7,7 +7,7 @@ import { saveSettings } from './settings-permissions';
 import { readsImagesTitle } from './model-options';
 import { LocalWebSearchSettings } from './LocalWebSearchSettings';
 
-export function LocalServerNote({ view, down }: { view: LocalServerView; down: boolean }) {
+export function LocalServerNote({ view, down, onStop }: { view: LocalServerView; down: boolean; onStop?: () => void }) {
   if (view.starting) return <small role="status">{view.starting}</small>;
   const idle = view.startedByPugPort?.idleStopMinutes;
   return (
@@ -27,11 +27,17 @@ export function LocalServerNote({ view, down }: { view: LocalServerView; down: b
       {!down && view.startedByPugPort && (
         <small>{idle ? `由 PugPort 启动，闲置 ${idle} 分钟后会停止。` : '由 PugPort 启动。'}</small>
       )}
+      {!down && view.startedByPugPort && onStop && (
+        <button type="button" className="button quiet tiny" onClick={onStop}>
+          现在关闭
+        </button>
+      )}
     </>
   );
 }
 
 const idleChoices: [number, string][] = [
+  [2, '2 分钟'],
   [5, '5 分钟'],
   [10, '10 分钟'],
   [30, '30 分钟'],
@@ -60,8 +66,8 @@ export function LocalServerSettings({
         <span className="setting-label">
           需要时自动启动本地模型服务
           <small>
-            选定本机模型卡片、用 --local、本机把关或检查来源时，如果它的服务没在运行，PugPort 会用这台 Mac 上已装好的
-            oMLX、Ollama 或 LM Studio 启动它。不会安装任何东西。
+            只有真的要用时才启动：给本机模型发消息、本地脱敏的消息、--local 或检查来源。打开开关、选模型都不会启动它。
+            用这台 Mac 上已装好的 oMLX、Ollama 或 LM Studio，不会安装任何东西。
           </small>
         </span>
         <span className="switch">
@@ -195,7 +201,13 @@ export function LocalModelSettings({
                 {!!cloud.length && (
                   <small>{`另有 ${cloud.length} 个 Ollama 云端模型，在 ollama.com 上运行，不列在这里。`}</small>
                 )}
-                {card.localServer && <LocalServerNote view={card.localServer} down={runtime?.installed === false} />}
+                {card.localServer && (
+                  <LocalServerNote
+                    view={card.localServer}
+                    down={runtime?.installed === false}
+                    onStop={() => void save(() => api('/api/local-models/stop', {}))}
+                  />
+                )}
               </span>
             </div>
             {models.map((model) => {

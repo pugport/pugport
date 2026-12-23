@@ -878,6 +878,8 @@ export type AppState = {
   };
   /** Hybrid mode only: which cards may take each side, with the reason for those that may not. */
   hybridCards?: import('./hybrid.ts').HybridCards;
+  /** macOS only: the models on this computer, read from disk, and how large a model its memory takes. */
+  localModels?: import('./local-models.ts').LocalModelsView;
   runtimes: RuntimeSnapshot[];
   targets: RuntimeTarget[];
   apiProviders?: import('./api-providers.ts').ApiProviderView[];

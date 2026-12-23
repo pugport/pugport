@@ -1472,11 +1472,11 @@ app.post('/api/approvals/:id', (req, res) => {
   controller.answerApproval(req.params.id, false);
   res.json({ ok: true });
 });
+const localModelChoice = z
+  .object({ runtimeId: z.string().min(1).max(200), model: z.string().min(1).max(400) })
+  .strict();
 app.patch('/api/settings', (req, res) => {
   const provider = z.enum(providerIds);
-  const localModelChoice = z
-    .object({ runtimeId: z.string().min(1).max(200), model: z.string().min(1).max(400) })
-    .strict();
   const patch = z
     .object({
       ...sandboxSettingsSchema.shape,
@@ -1977,7 +1977,14 @@ app.patch('/api/conversations/:id', (req, res) => {
       : workspace.conversation(req.params.id).conversation,
   );
 });
-// Local check in one click: the pair to use, once the local model answers. The chat is changed by the PATCH after it.
+app.post('/api/local-models/use', refuseExecutors, async (req, res) => {
+  res.json(await controller.useInstalledModel(localModelChoice.parse(req.body)));
+});
+app.post('/api/local-models/stop', refuseExecutors, async (_req, res) => {
+  await controller.stopIdleLocalServers();
+  res.json({ ok: true });
+});
+// Local redaction in one click: the pair to use; nothing is started. The chat is changed by the PATCH after it.
 app.post('/api/local-check/pair', refuseExecutors, async (req, res) => {
   const { saved } = z.object({ saved: hybridRouteSchema.optional() }).strict().parse(req.body);
   res.json(await controller.readyHybridRoute(saved));

@@ -122,6 +122,7 @@ import type {
   RunRecord,
   RuntimeSnapshot,
   RuntimeTarget,
+  LocalModelChoice,
   Settings,
   SubscriptionPlan,
   ResetCredits,
@@ -221,8 +222,9 @@ import {
   type WorkspaceLookupFailure,
   apiCreditGone,
   isLoopbackUrl,
+  freePresets,
 } from '../shared/api-providers.ts';
-import { ollamaCloudModel } from '../shared/local-models.ts';
+import { ollamaCloudModel, sameLocalModel, type LocalModelsView } from '../shared/local-models.ts';
 import {
   apiBudgetConcurrency,
   apiBudgetPolicy,
@@ -312,7 +314,8 @@ import { localDocument, localFileContext, withLocalFiles } from './local-files.t
 import { commandKey } from './platform/command-key.ts';
 import { hybridModeAvailable } from './platform/hybrid.ts';
 import { LocalServers, localServerAddress, type LocalServerStart, type SavedLocalServer } from './local-servers.ts';
-import { installedLocalServer, localServerLoading } from './platform/local-servers.ts';
+import { installedLocalModels, localModelLimit, type InstalledLocalModel } from './platform/local-model-files.ts';
+import { installedLocalServer, localServerLoading, localServerName } from './platform/local-servers.ts';
 import {
   checkHybridRoute,
   hybridCardUnavailable,
@@ -668,7 +671,7 @@ export class Controller extends EventEmitter {
 
   commandDeniedRelay(input: RunInput, run: RunRecord, safe: boolean): { input?: RunInput; notice: string } {
     const stay = (reason: string) => ({ notice: `Pi 在这里不能跑命令，${reason}，继续使用当前卡。` });
-    if (input.hybrid) return stay('本机把关固定了执行器');
+    if (input.hybrid) return stay('本地脱敏固定了执行器');
     if (
       input.confirmedRoute ||
       (!input.automaticExecutorSelection && (input.runtimeId || input.provider || input.model))
@@ -1957,7 +1960,7 @@ export class Controller extends EventEmitter {
     }
     if (this.closing) return [];
     if (generation !== this.targetGeneration) return this.apiProviders();
-    this.freeHealth.probe(target, result);
+    this.noteFreeProbe(target, result);
     const snapshot = await createPiAdapter({
       probe: async () => result,
       key: () => undefined,
@@ -2038,6 +2041,84 @@ export class Controller extends EventEmitter {
       ...(!existing ? { added: true as const } : !wasEnabled ? { enabled: true as const } : {}),
       ...(started ? { started: { server: started.server, launcher: started.launcher, seconds: started.seconds } } : {}),
     };
+  }
+  private installed?: { at: number; models: InstalledLocalModel[] };
+  /** The local models on disk, read again at most every half minute unless `fresh`. */
+  private installedModels(fresh = false): InstalledLocalModel[] {
+    if (fresh || !this.installed || this.clock() - this.installed.at > 30_000)
+      this.installed = { at: this.clock(), models: installedLocalModels(this.host) };
+    return this.installed.models;
+  }
+  private localModelsView(fresh = false): LocalModelsView {
+    const memoryBytes = this.host.totalmem();
+    const limitBytes = localModelLimit(memoryBytes);
+    const models = this.installedModels(fresh).map((item) => ({
+      runtimeId: this.targets.find((target) => target.apiProvider === item.server)?.id ?? `api-${item.server}`,
+      model: `${apiPreset(item.server)!.runtimeProvider}/${item.id}`,
+      label: item.id,
+      bytes: item.bytes,
+      images: item.images,
+      fits: item.bytes <= limitBytes,
+      preferred: item.preferred,
+    }));
+    // The one its server prefers first, then the largest that fits: the strongest this Mac can run.
+    const rank = (item: (typeof models)[number]) => (item.fits ? 2 : 0) + (item.preferred ? 1 : 0);
+    models.sort((a, b) => rank(b) - rank(a) || (a.fits ? b.bytes - a.bytes : a.bytes - b.bytes));
+    return { memoryBytes, limitBytes, models: models.map(({ preferred: _preferred, ...item }) => item) };
+  }
+  /** A stopped server's card still lists the models on this Mac, so one can be picked before anything is started. */
+  private withInstalledModels(snapshot: RuntimeSnapshot, target: RuntimeTarget): RuntimeSnapshot {
+    if (snapshot.models?.length || snapshot.status === 'ready' || !localServerName(target, this.host)) return snapshot;
+    const models = this.localModelsView().models.filter((item) => item.runtimeId === target.id);
+    if (!models.length) return snapshot;
+    return {
+      ...snapshot,
+      models: models.map((item) => ({
+        id: item.model,
+        label: item.label,
+        efforts: ['off'],
+        price: { input: 0, output: 0 },
+        ...(item.images ? { imageInput: true } : {}),
+      })),
+    };
+  }
+  /** Turns on (or adds) the card of a model on this Mac and pins nothing else: its server starts when a task needs it. */
+  async useInstalledModel(choice: LocalModelChoice): Promise<{ runtimeId: string; model: string }> {
+    const item = this.localModelsView(true).models.find((value) => sameLocalModel(value, choice));
+    if (!item) throw new Error('这台 Mac 上找不到这个本机模型了，请重新选一个。');
+    if (!item.fits) throw new Error(`${item.label} 对这台 Mac 的内存来说太大，请换一个小一点的。`);
+    const card = this.targets.find((target) => target.id === item.runtimeId);
+    const preset = freePresets.find((value) => value.local && item.model.startsWith(`${value.runtimeProvider}/`))!;
+    if (!card) await this.addFreeSource(preset.id);
+    else if (!card.enabled) this.updateTarget(card.id, { enabled: true });
+    const runtimeId = card?.id ?? this.targets.filter((target) => target.apiProvider === preset.id).at(-1)!.id;
+    if (!this.snapshots.find((value) => value.id === runtimeId)?.models.some((value) => value.id === item.model))
+      await this.refresh({ runtimeIds: [runtimeId] }).catch(() => undefined);
+    return { runtimeId, model: item.model };
+  }
+  /** The local model for Local redaction, chosen without starting anything that is not already running. */
+  private async readyLocalModel(saved?: { runtimeId: string; model?: string }) {
+    if (!this.targets.some((item) => localModelCard(item, this.host))) await this.detectLocalFreeSources();
+    const card =
+      this.targets.find((target) => target.id === saved?.runtimeId) ?? preferredLocalCard(this.targets, this.host);
+    const models = this.localModelsView(true).models;
+    const key = card && !apiPreset(card.apiProvider)?.local ? readApiKey(card.id) : undefined;
+    const answers = !!card && !(await this.freeProbe(card, key, undefined, this.host)).error;
+    // LM Studio and a custom address say what they serve only while they run; without a server there is a step to show.
+    if (answers || (!models.length && installedLocalServer(this.host) !== 'omlx'))
+      return this.useLocalModel(undefined, saved);
+    if (!models.length) throw new Error('这台 Mac 上还没有本机模型。');
+    const wanted = [saved, this.settings.defaultLocalModel]
+      .flatMap((choice) => (choice?.model ? [{ runtimeId: choice.runtimeId, model: choice.model }] : []))
+      .map((choice) => models.find((item) => item.fits && sameLocalModel(item, choice)))
+      .find(Boolean);
+    const chosen = wanted ?? models.find((item) => item.fits);
+    if (!chosen) throw new Error('这台 Mac 上的本机模型都太大，内存装不下。请换一个小一点的。');
+    return this.useInstalledModel(chosen);
+  }
+  /** Stops the local servers PugPort started that no task is using, right away. */
+  async stopIdleLocalServers() {
+    await this.localServers.sweep(this.localServersInUse(), true);
   }
   /**
    * The card when it is a local model card served on this computer: oMLX, Ollama, LM Studio, or on macOS a custom
@@ -2847,6 +2928,11 @@ export class Controller extends EventEmitter {
         .catch(() => undefined);
     }
   }
+  private noteFreeProbe(target: RuntimeTarget, result: FreeProbe) {
+    // A stopped server PugPort can start is not an account to wait for: the next message starts it.
+    if (result.error === 'runtime-network-error' && localServerName(target, this.host)) return;
+    this.freeHealth.probe(target, result);
+  }
   private discoverTarget(target: RuntimeTarget, options: DiscoveryOptions = {}): Promise<RuntimeSnapshot> {
     const running = this.discoveryFlights.get(target.id);
     if (running) return running;
@@ -2861,7 +2947,7 @@ export class Controller extends EventEmitter {
           probe: async (value, key) => {
             const generation = this.targetGeneration;
             const result = await this.freeProbe(value, key, undefined, this.host);
-            if (!this.closed && generation === this.targetGeneration) this.freeHealth.probe(value, result);
+            if (!this.closed && generation === this.targetGeneration) this.noteFreeProbe(value, result);
             return result;
           },
         })
@@ -3297,6 +3383,7 @@ export class Controller extends EventEmitter {
       },
       appUpdate: this.appUpdateCheck?.visible(),
       ...(hybridModeAvailable(this.host) ? { hybridCards: this.hybridCards() } : {}),
+      ...(localModelSources(this.host) ? { localModels: this.localModelsView() } : {}),
       runtimes: measure('runtimes', () => {
         // Account folders share parents; resolve each path once for this build only.
         const paths = new Map<string, string>();
@@ -3307,7 +3394,7 @@ export class Controller extends EventEmitter {
             const guarded = target
               ? this.identityGuard(
                   target,
-                  snapshot,
+                  this.withInstalledModels(snapshot, target),
                   (value) =>
                     (this.identityDisplayCache ??= new NativeAccountDisplayCache()).read(
                       value,
@@ -3488,9 +3575,11 @@ export class Controller extends EventEmitter {
     this.timer.unref();
   }
   private localServersInUse(): Set<string> {
+    // The cloud side of a Local redaction turn asks its local model throughout, so that one stays up as well.
     const cards = [...this.active.values()]
       .filter((entry) => this.executing(entry.run) && !entry.abort.signal.aborted)
-      .map((entry) => this.targets.find((target) => target.id === entry.run.route.runtimeId));
+      .flatMap((entry) => [entry.run.route.runtimeId, entry.run.hybrid?.local?.runtimeId])
+      .map((id) => this.targets.find((target) => target.id === id));
     return new Set(
       cards.flatMap((card) => (card && localModelCard(card, this.host) ? [localServerAddress(card)] : [])),
     );
@@ -4225,7 +4314,7 @@ export class Controller extends EventEmitter {
     const expected = input.workflowId ? this.hybridFor?.(input.workflowId) : undefined;
     const hybrid = input.hybrid;
     if (!hybrid && !expected) return;
-    if (!hybridModeAvailable(this.host)) throw new Error('本机把关只在 macOS 上可用。');
+    if (!hybridModeAvailable(this.host)) throw new Error('本地脱敏只在 macOS 上可用。');
     if (
       !hybrid ||
       (this.hybridFor &&
@@ -4235,13 +4324,13 @@ export class Controller extends EventEmitter {
           expected.runtimeId !== hybrid.runtimeId ||
           expected.conversationId !== hybrid.conversationId))
     )
-      throw new Error('这条对话在本机把关下，这一步没有按本机把关的模型安排，已停止。');
+      throw new Error('这条对话在本地脱敏下，这一步没有按本地脱敏的模型安排，已停止。');
     const side = hybrid.role === 'cloud' ? '云端' : '本机';
     if (target.id !== hybrid.runtimeId)
-      throw new Error(`本机把关选定的${side}模型现在不能用；任务没有改交给别的执行器。`);
+      throw new Error(`本地脱敏选定的${side}模型现在不能用；任务没有改交给别的执行器。`);
     const reason =
       hybrid.role === 'cloud' ? hybridCloudReason(target, this.host) : hybridLocalReason(target, this.host);
-    if (reason) throw new Error(`本机把关的${side}模型不能用：${hybridCardReasons[reason]}。`);
+    if (reason) throw new Error(`本地脱敏的${side}模型不能用：${hybridCardReasons[reason]}。`);
   }
   hybridSession(hybrid: Pick<HybridRun, 'conversationId' | 'ephemeral'>): HybridSession {
     return this.hybridVaults.session(hybrid.conversationId, { persist: !hybrid.ephemeral });
@@ -4303,11 +4392,11 @@ export class Controller extends EventEmitter {
     else this.recordRunEvent(run.id, event);
   }
   /**
-   * Local check in one click: the saved pair where it still works, else the Claude or paid API card with the most
-   * left and the local model this Mac has, with its server started and its card turned on. Nothing is installed.
+   * Local redaction in one click: the saved pair where it still works, else the Claude or paid API card with the most
+   * left and a local model this Mac has, with its card turned on. Its server starts with the first message, not here.
    */
   async readyHybridRoute(saved?: HybridRoute): Promise<HybridRoute> {
-    if (!hybridModeAvailable(this.host)) throw new Error('本机把关只在 macOS 上可用。');
+    if (!hybridModeAvailable(this.host)) throw new Error('本地脱敏只在 macOS 上可用。');
     const cards = this.hybridCards();
     const usable = cards.cloud.filter((card) => !card.reason).map((card) => card.id);
     const target = (id: string) => this.targets.find((item) => item.id === id);
@@ -4318,10 +4407,9 @@ export class Controller extends EventEmitter {
     const cloud = [...usable].sort((a, b) => Number(spent(a)) - Number(spent(b)) || rank(b) - rank(a))[0];
     const keepCloud = saved && !checkHybridRoute(saved, this.targets, this.host).cloud;
     if (!keepCloud && !cloud)
-      throw new Error('本机把关的云端一方需要 Claude 或付费 API，现在一个都不能用。请先在设置里登录 Claude。');
+      throw new Error('本地脱敏的云端一方需要 Claude 或付费 API，现在一个都不能用。请先在设置里登录 Claude。');
     const keepLocal = saved && this.localCard(saved.local.runtimeId, saved.local.model) ? saved.local : undefined;
-    if (!this.targets.some((item) => localModelCard(item, this.host))) await this.detectLocalFreeSources();
-    const local = await this.useLocalModel(undefined, keepLocal);
+    const local = await this.readyLocalModel(keepLocal);
     return {
       cloud: keepCloud ? { ...saved.cloud } : { runtimeId: cloud! },
       local: { runtimeId: local.runtimeId, model: local.model },

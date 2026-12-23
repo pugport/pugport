@@ -8,11 +8,10 @@ import {
   type PackExecutor,
   type PackMember,
 } from '../shared/packs';
-import type { AppState, Conversation, Project, Workflow } from '../shared/types';
-import { ChipSelect } from './ChipSelect';
+import type { AppState } from '../shared/types';
 import { confirmDialog } from './confirm-dialog';
-import { shownTitle, translateInterfaceText, withNames } from './i18n';
-import { PugPixelSprite, pugPackPresence, resolvePugArchetype } from './pug-pack';
+import { translateInterfaceText, withNames } from './i18n';
+import { PugPixelSprite, resolvePugArchetype } from './pug-pack';
 import { SideSheet } from './SideSheet';
 import { SeatFields, type Api, type Notify } from './Workspace';
 
@@ -43,139 +42,58 @@ function MemberPug({ name, scale = 2 }: { name: string; scale?: 1 | 2 | 3 | 4 })
   return <PugPixelSprite archetype={resolvePugArchetype({ id: name, depth: 1, role: name })} scale={scale} />;
 }
 
-/** Chats whose pack is at work right now, with how many members are busy. */
-export function runningPacks(state: Pick<AppState, 'conversations' | 'workflows'>, now: number) {
-  const byChat = new Map<string, Workflow[]>();
-  for (const workflow of state.workflows ?? [])
-    byChat.set(workflow.conversationId, [...(byChat.get(workflow.conversationId) ?? []), workflow]);
-  return (state.conversations ?? []).flatMap((conversation) => {
-    if (conversation.incognito || conversation.deletedAt) return [];
-    const { activeCount } = pugPackPresence(byChat.get(conversation.id) ?? [], now);
-    return activeCount ? [{ conversation, activeCount }] : [];
-  });
-}
-
-/** 狗群: what is running, the user's own packs, and ready-made ones. Choosing one opens a new task with it. */
-export function PacksPage({
+/** Settings › 狗群: the user's own packs and the ready-made ones. A pack is switched on under the composer. */
+export function PackSettings({
   state,
   api,
   reload,
   notify,
-  projects,
-  projectId,
-  running,
-  onStart,
-  onOpenRunning,
 }: {
   state: AppState;
   api: Api;
   reload: () => Promise<void>;
   notify: Notify;
-  projects: readonly Project[];
-  /** The project the user was in: where a pack starts unless another place is chosen. */
-  projectId?: string;
-  running: ReturnType<typeof runningPacks>;
-  onStart: (packId: string, projectId?: string) => Promise<void>;
-  onOpenRunning: (conversation: Conversation) => void;
 }) {
-  const [place, setPlace] = useState(() => (projects.some((item) => item.id === projectId) ? projectId! : ''));
   const [editing, setEditing] = useState<Draft>();
-  const [starting, setStarting] = useState<string>();
   const own = state.settings.packs ?? [];
   const full = own.length >= packLimits.count;
-  const inProject = projects.some((item) => item.id === place);
-  const start = async (id: string) => {
-    if (starting) return;
-    setStarting(id);
-    try {
-      await onStart(id, inProject ? place : undefined);
-    } finally {
-      setStarting(undefined);
-    }
-  };
-  const row = (pack: Pack & { projectOnly?: true }, mine: boolean) => {
-    const blocked = !!pack.projectOnly && !inProject;
-    const shown = mine ? { translate: 'no' as const } : {};
-    return (
-      <li key={pack.id} className="pack-row">
-        <button
-          type="button"
-          className="pack-row-main"
-          disabled={blocked || !!starting}
-          onClick={() => void start(pack.id)}
-        >
-          <span className="pack-row-pugs" aria-hidden="true">
-            {pack.members.map((member) => (
-              <MemberPug key={member.name} name={member.name} />
-            ))}
-          </span>
-          <span className="pack-row-text">
-            <strong {...shown}>{pack.name}</strong>
-            <span {...(blocked ? {} : shown)}>{blocked ? '要在项目里用，先在上面选一个项目。' : pack.goal}</span>
-          </span>
-          {starting === pack.id && <Loader2 size={15} className="spinning" aria-hidden="true" />}
-        </button>
-        <button
-          type="button"
-          className="icon-button"
-          data-names
-          aria-label={withNames(mine ? '编辑「{0}」' : '把「{0}」改成我的', [
-            mine ? pack.name : translateInterfaceText(pack.name),
-          ])}
-          title={translateInterfaceText(mine ? '编辑' : '改成我的')}
-          disabled={!mine && full}
-          onClick={() => setEditing(draftOf(pack, mine))}
-        >
-          {mine ? <Pencil size={15} /> : <Copy size={15} />}
-        </button>
-      </li>
-    );
-  };
+  const row = (pack: Pack & { projectOnly?: true }, mine: boolean) => (
+    <li key={pack.id} className="pack-row">
+      <button
+        type="button"
+        className="pack-row-main"
+        data-names
+        aria-label={withNames(mine ? '编辑「{0}」' : '把「{0}」改成我的', [
+          mine ? pack.name : translateInterfaceText(pack.name),
+        ])}
+        disabled={!mine && full}
+        onClick={() => setEditing(draftOf(pack, mine))}
+      >
+        <span className="pack-row-pugs" aria-hidden="true">
+          {pack.members.map((member) => (
+            <MemberPug key={member.name} name={member.name} />
+          ))}
+        </span>
+        <span className="pack-row-text">
+          <strong translate="no">{mine ? pack.name : translateInterfaceText(pack.name)}</strong>
+          <span translate="no">{mine ? pack.goal : translateInterfaceText(pack.goal)}</span>
+        </span>
+        <span className="pack-row-action">
+          {mine ? <Pencil size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
+          {mine ? '编辑' : '改成我的'}
+        </span>
+      </button>
+    </li>
+  );
   return (
     <div className="packs-page">
       <header className="packs-head">
-        <div>
-          <h1>狗群</h1>
-          <p>选一支，说要做什么。领航员先写计划，再把活分给成员，最后汇总给你。</p>
-        </div>
+        <p>在输入框下面点「狗群」就能打开，点名字可以换一支。打开后，那个对话由这支狗群一起做。</p>
         <button type="button" className="button" disabled={full} onClick={() => setEditing(blank())}>
           <Plus size={15} aria-hidden="true" />
           新建狗群
         </button>
       </header>
-      {projects.length > 0 && (
-        <div className="packs-place composer-chips">
-          <ChipSelect label="在哪里做" ariaLabel="在哪里做" value={place} onChange={setPlace}>
-            <option value="">日常对话</option>
-            {projects.map((project) => (
-              <option key={project.id} value={project.id}>
-                {project.name}
-              </option>
-            ))}
-          </ChipSelect>
-        </div>
-      )}
-      {running.length > 0 && (
-        <section aria-labelledby="packs-running">
-          <h2 id="packs-running">正在跑</h2>
-          <ul>
-            {running.map(({ conversation, activeCount }) => (
-              <li key={conversation.id} className="pack-row">
-                <button type="button" className="pack-row-main" onClick={() => onOpenRunning(conversation)}>
-                  <span className="pack-row-text">
-                    <strong translate="no">{shownTitle(conversation.title)}</strong>
-                    <span translate="no">
-                      {[conversation.pack?.name, withNames('{0} 只在干活', [String(activeCount)])]
-                        .filter(Boolean)
-                        .join('，')}
-                    </span>
-                  </span>
-                </button>
-              </li>
-            ))}
-          </ul>
-        </section>
-      )}
       <section aria-labelledby="packs-own">
         <h2 id="packs-own">我的狗群</h2>
         {own.length ? (

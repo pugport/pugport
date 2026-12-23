@@ -46,7 +46,7 @@ import { SlashCommands, filterSlashCommands, slashCommandAt, type SlashCommand }
 import { archiveConversation } from './ConversationArchive';
 import { MemoryTabs, MemoryAutoPanel } from './MemoryAuto';
 import { FindBar } from './FindBar';
-import type { MemoryAutoView } from '../shared/types';
+import type { LocalModelChoice, MemoryAutoView } from '../shared/types';
 import { permissionLine, summarizeNativeDenied } from '../shared/permission-reason.ts';
 import { verificationLimitedChecks } from '../shared/verification-limited.ts';
 import {
@@ -100,6 +100,7 @@ import { deviceMentionPrefix } from '../shared/devices';
 import { calledFields, participantKey, stillNamed, withParticipant, withoutCalledName } from '../shared/participants';
 import { AgentPresetDialog } from './AgentPresets';
 import { SwarmPlanPanel, SwarmWorkspace, conversationPlan, type SwarmChatLine } from './SwarmWorkspace';
+import { LocalModelGuide, PackPicker, PackToggle, defaultPack, rememberPack } from './ComposerWays';
 import { DispatchNote, HomeTasks, PackHome, PugHome, useRoutePreview } from './PugHome';
 import { PugPackDashboard, PugPackOpenButton, pugPackPresence } from './pug-pack';
 import { StorySummaryStrip } from './trajectory/StorySummaryStrip';
@@ -538,6 +539,8 @@ export function NavigatorRoutePopover({
   );
 }
 
+const addLocalModelValue = 'add-local-model';
+
 /** Compact chips, left to right in choice order: executor, then model once an executor is chosen, then children. */
 export function WorkspaceExecutionFields({
   state,
@@ -549,12 +552,14 @@ export function WorkspaceExecutionFields({
   disabled = false,
   children,
   onModelsOpen,
+  onAddLocalModel,
   routingProfiles = [],
   routingProfileId,
   inheritProjectRouting = false,
   projectRoutingLabel,
 }: {
-  state: Pick<AppState, 'targets' | 'runtimes'> & Partial<Pick<AppState, 'apiProviders' | 'settings' | 'app'>>;
+  state: Pick<AppState, 'targets' | 'runtimes'> &
+    Partial<Pick<AppState, 'apiProviders' | 'settings' | 'app' | 'localModels'>>;
   policy: MessageInput['executionPolicy'];
   selection: string;
   model: string;
@@ -564,6 +569,8 @@ export function WorkspaceExecutionFields({
   disabled?: boolean;
   children?: ReactNode;
   onModelsOpen?: () => void;
+  /** The composer also lists models whose card is not on yet, and a way to add one. */
+  onAddLocalModel?: () => void;
   routingProfiles?: RoutingProfile[];
   routingProfileId?: string;
   inheritProjectRouting?: boolean;
@@ -582,9 +589,18 @@ export function WorkspaceExecutionFields({
   // Ollama lists its cloud models too; they run on ollama.com, so they are no local choice.
   const cloudModel = (runtimeId: string, id: string) =>
     state.targets.find((target) => target.id === runtimeId)?.apiProvider === 'ollama' && ollamaCloudModel(id);
-  const localModels = shownLocalModels(state.settings, localCards).filter(
-    (item) => !cloudModel(item.runtimeId, item.model),
+  // Every model on this Mac that fits, without starting its server, unless the user picked which ones to list.
+  const onDisk = (state.localModels?.models ?? []).filter(
+    (item) => item.fits && (onAddLocalModel || localCards.has(item.runtimeId)),
   );
+  const listed = (item: LocalModelChoice) =>
+    !state.localModels ||
+    onDisk.some((value) => sameLocalModel(value, item)) ||
+    !!state.runtimes.find((entry) => entry.id === item.runtimeId)?.models.some((value) => value.id === item.model);
+  const chosenLocal = shownLocalModels(state.settings, localCards).filter(
+    (item) => !cloudModel(item.runtimeId, item.model) && listed(item),
+  );
+  const localModels: LocalModelChoice[] = chosenLocal.length ? chosenLocal : onDisk;
   const pickedLocalModel = localModels.find((item) => sameLocalModel(item, { runtimeId: selection, model }));
   const groupOf = (target: RuntimeTarget) => (localCards.has(target.id) ? 'local' : executorGroup(target.provider));
   // A model on this computer says whether it reads the pictures dragged in; a cloud card's catalog is not shown here.
@@ -605,6 +621,7 @@ export function WorkspaceExecutionFields({
         }
         disabled={disabled}
         onChange={(value) => {
+          if (value === addLocalModelValue) return onAddLocalModel?.();
           const picked = readLocalModelValue(value);
           if (picked) onSelection(picked.runtimeId, picked.model);
           else onSelection(value);
@@ -634,14 +651,16 @@ export function WorkspaceExecutionFields({
         )}
         {(['cli', 'api', 'local'] as const).map((group) => {
           const targets = choice.targets.filter((target) => groupOf(target) === group);
-          return targets.length ? (
+          return targets.length ||
+            (group === 'local' && (localModels.length || (onAddLocalModel && state.localModels))) ? (
             <optgroup key={group} label={executorGroupLabels[group]} data-group={group}>
               {group === 'local' &&
                 localModels.map((item) => {
                   const listed = state.runtimes
                     .find((entry) => entry.id === item.runtimeId)
                     ?.models.find((entry) => entry.id === item.model);
-                  const reads = listed?.imageInput === true;
+                  const disk = onDisk.find((value) => sameLocalModel(value, item));
+                  const reads = listed?.imageInput === true || disk?.images === true;
                   return (
                     <option
                       key={localModelValue(item)}
@@ -650,9 +669,12 @@ export function WorkspaceExecutionFields({
                       data-reads-images={reads || undefined}
                       title={reads ? readsImagesTitle : undefined}
                     >
-                      {`${targets.find((target) => target.id === item.runtimeId)?.label} · ${listed?.label ?? item.model}${
-                        reads ? ' · 能看图' : ''
-                      }`}
+                      {[
+                        targets.find((target) => target.id === item.runtimeId)?.label,
+                        `${listed?.label ?? disk?.label ?? item.model}${reads ? ' · 能看图' : ''}`,
+                      ]
+                        .filter(Boolean)
+                        .join(' · ')}
                     </option>
                   );
                 })}
@@ -661,6 +683,9 @@ export function WorkspaceExecutionFields({
                   {target.label}
                 </option>
               ))}
+              {group === 'local' && onAddLocalModel && state.localModels && (
+                <option value={addLocalModelValue}>添加本机模型…</option>
+              )}
             </optgroup>
           ) : null;
         })}
@@ -2639,6 +2664,33 @@ export function ConversationWorkspace({
       .then(() => reload())
       .catch((error) => notify({ tone: 'error', message: errorText(error) }));
   };
+  const [guideOpen, setGuideOpen] = useState(false);
+  const guideRef = useRef<HTMLDivElement>(null);
+  useDismiss(guideOpen, guideRef, () => setGuideOpen(false));
+  const [packPickerOpen, setPackPickerOpen] = useState(false);
+  const packPickerRef = useRef<HTMLDivElement>(null);
+  useDismiss(packPickerOpen, packPickerRef, () => setPackPickerOpen(false));
+  const localModelReady =
+    !state.localModels ||
+    state.localModels.models.some((model) => model.fits) ||
+    !!state.hybridCards?.local.some((card) => !card.reason);
+  const pickPack = (packId: string | null) => {
+    setPackPickerOpen(false);
+    if (packId) rememberPack(packId);
+    if ((conversation?.pack?.id ?? null) === packId) return;
+    setModeBusy(true);
+    void (async () => {
+      try {
+        const id = conversation?.id ?? (await ensureMediaConversation());
+        await api(`/api/conversations/${id}`, { packId }, 'PATCH');
+        await reload();
+      } catch (error) {
+        notify({ tone: 'error', message: errorText(error) });
+      } finally {
+        setModeBusy(false);
+      }
+    })();
+  };
   const groupMode = conversation?.workMode === 'group';
   const [groupMembersOpen, setGroupMembersOpen] = useState(false);
   const groupMembersRef = useRef<HTMLDivElement>(null);
@@ -2676,8 +2728,8 @@ export function ConversationWorkspace({
         })();
       }
     : undefined;
-  // Local check turning on: the server picks the pair and starts the local model. Nothing is sent meanwhile, so a
-  // message written for Local check never goes out unchecked; clicking again gives up waiting.
+  // Local redaction turning on: the server picks the pair; the local model starts with the first message. Nothing is
+  // sent meanwhile, so a message written for Local redaction never goes out unchecked; clicking again gives up.
   const [checkPreparing, setCheckPreparing] = useState<string>();
   const checkAttempt = useRef(0);
   const stopPreparing = () => {
@@ -2969,6 +3021,18 @@ export function ConversationWorkspace({
   };
   async function selectExecutionChoice(value: string, picked = '') {
     if (changingProfileRequest.current) return;
+    // A model on this Mac whose card is off or not added yet: turn the card on. Its server starts with the message.
+    if (picked && !state.targets.some((target) => target.id === value && target.enabled)) {
+      const version = scopeVersion.current;
+      try {
+        await api('/api/local-models/use', { runtimeId: value, model: picked });
+        await reload();
+      } catch (error) {
+        notify({ tone: 'error', message: errorText(error) });
+        return;
+      }
+      if (!mounted.current || scopeVersion.current !== version) return;
+    }
     const inherit = value === projectRoutingChoice;
     const profileId = value.startsWith(routingProfilePrefix) ? value.slice(routingProfilePrefix.length) : undefined;
     if (!inherit && !profileId && !routingProfileId && !inheritProjectRouting) {
@@ -3728,7 +3792,7 @@ export function ConversationWorkspace({
     }
     if (changingProfileRequest.current) return;
     if (preparingCheck) {
-      notify({ tone: 'info', message: '本机模型还在准备，好了再发；不想等就再点一次「本机把关」。' });
+      notify({ tone: 'info', message: '本机模型还在准备，好了再发；不想等就再点一次「本地脱敏」。' });
       return;
     }
     if ((!typed.trim() && !attachments.length && !quotes.length) || emptySteerRequests.current.has(scope)) return;
@@ -4140,6 +4204,9 @@ export function ConversationWorkspace({
   // A chat with nothing in it yet: the Pugs sit above the composer, in the middle of the page.
   const atHome = !messages.length && !pendingItems.length && !modWorkspace && !packShown;
   const homeHybrid = conversation?.workMode === 'hybrid';
+  const waysShown =
+    modeChip && !conversation?.incognito && (!conversation?.workMode || homeHybrid || !!conversation.pack);
+  const packInProject = !!project && project.scope !== 'chat';
   const previewPath = project?.path || state.settings.defaultProjectPath;
   const routePreview = useRoutePreview(
     api,
@@ -5313,6 +5380,35 @@ export function ConversationWorkspace({
                   popoverRef={hybridRef}
                 />
               )}
+              {guideOpen && state.localModels && (
+                <LocalModelGuide
+                  view={state.localModels}
+                  popoverRef={guideRef}
+                  onAsk={(prompt) => {
+                    setGuideOpen(false);
+                    // What the user already wrote stays, above the request.
+                    setContent(content.trim() ? `${content.trimEnd()}\n\n${prompt}` : prompt);
+                    setTimeout(() => inputRef.current?.focus());
+                  }}
+                />
+              )}
+              {packPickerOpen && modeChip && (
+                <PackPicker
+                  own={state.settings.packs}
+                  inProject={packInProject}
+                  value={conversation?.pack?.id}
+                  onPick={pickPack}
+                  onManage={
+                    onOpenSettings
+                      ? () => {
+                          setPackPickerOpen(false);
+                          onOpenSettings('packs');
+                        }
+                      : undefined
+                  }
+                  popoverRef={packPickerRef}
+                />
+              )}
               {groupMembersOpen && modeChip && conversation && groupMode && (
                 <GroupMembersPopover
                   choices={allMentionChoices}
@@ -5363,7 +5459,7 @@ export function ConversationWorkspace({
                     >
                       <SquareDashed size={15} />
                       <span>工作模式</span>
-                      <small>领航、本机把关、群聊等</small>
+                      <small>领航、本地脱敏、群聊等</small>
                     </button>
                   )}
                   <button
@@ -5496,6 +5592,10 @@ export function ConversationWorkspace({
                       }}
                       onSelection={(value, picked) => {
                         void selectExecutionChoice(value, picked);
+                      }}
+                      onAddLocalModel={() => {
+                        setOptions(false);
+                        setGuideOpen(true);
                       }}
                       onModel={(value) => {
                         void selectRoute({ model: value, effort: '' });
@@ -5999,21 +6099,41 @@ export function ConversationWorkspace({
                     >
                       <Plus size={17} />
                     </button>
-                    {atHome &&
-                      modeChip &&
-                      state.app?.hybridMode &&
-                      !conversation?.incognito &&
-                      (!conversation?.workMode || homeHybrid) && (
-                        <LocalCheckToggle
-                          on={homeHybrid}
-                          preparing={preparingCheck}
-                          busy={modeBusy}
-                          pair={hybridPairLabel(state, conversation?.hybridRoute)}
-                          onToggle={() => (preparingCheck ? stopPreparing() : pickMode(homeHybrid ? null : 'hybrid'))}
-                          onChoose={() => conversation && setHybridOpen(conversation.id)}
-                        />
-                      )}
-                    {modeChip && conversation?.workMode && !(atHome && homeHybrid) && (
+                    {waysShown && (
+                      <div className={`home-ways${atHome ? '' : ' compact'}`}>
+                        {state.app?.hybridMode && (
+                          <LocalCheckToggle
+                            on={homeHybrid}
+                            available={localModelReady || homeHybrid}
+                            preparing={preparingCheck}
+                            busy={modeBusy || running}
+                            pair={hybridPairLabel(state, conversation?.hybridRoute)}
+                            onToggle={() => {
+                              if (preparingCheck) return stopPreparing();
+                              if (!homeHybrid && !localModelReady) return setGuideOpen(!guideOpen);
+                              pickMode(homeHybrid ? null : 'hybrid');
+                            }}
+                            onChoose={() => conversation && setHybridOpen(conversation.id)}
+                          />
+                        )}
+                        {!preparingCheck && (
+                          <PackToggle
+                            pack={conversation?.pack}
+                            busy={modeBusy || running}
+                            open={packPickerOpen}
+                            onToggle={() =>
+                              pickPack(
+                                conversation?.pack
+                                  ? null
+                                  : (defaultPack(state.settings.packs, packInProject)?.id ?? null),
+                              )
+                            }
+                            onChoose={() => setPackPickerOpen(!packPickerOpen)}
+                          />
+                        )}
+                      </div>
+                    )}
+                    {modeChip && conversation?.workMode && !waysShown && (
                       <ModeChip
                         mode={conversation?.workMode}
                         pack={conversation?.pack?.name}

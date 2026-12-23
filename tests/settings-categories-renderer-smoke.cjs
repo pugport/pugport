@@ -113,7 +113,7 @@ else {
       );
       assert.deepEqual(
         await evaluate("[...document.querySelectorAll('[data-settings-category]')].map(e=>e.dataset.settingsCategory)"),
-        ['general', 'devices', 'personal', 'routing', 'permissions', 'advanced'],
+        ['general', 'devices', 'personal', 'packs', 'routing', 'permissions', 'advanced'],
       );
       assert.equal(
         await evaluate(
@@ -205,7 +205,7 @@ else {
         win.setContentSize(1280, 800);
         await frame();
         await evaluate('document.documentElement.dataset.theme=' + JSON.stringify(theme));
-        for (const id of ['general', 'personal', 'routing', 'devices', 'permissions', 'advanced']) {
+        for (const id of ['general', 'personal', 'packs', 'routing', 'devices', 'permissions', 'advanced']) {
           await category(id);
           await fits();
           assert.equal(await current(), id);
@@ -537,7 +537,7 @@ else {
         await fits();
         assert.equal(await evaluate("document.querySelector('.settings-shell').dataset.view"), 'list');
         await screenshot(theme + '-list-380.png');
-        for (const id of ['general', 'personal', 'routing', 'devices', 'permissions', 'advanced']) {
+        for (const id of ['general', 'personal', 'packs', 'routing', 'devices', 'permissions', 'advanced']) {
           await category(id);
           await fits();
           assert.equal(

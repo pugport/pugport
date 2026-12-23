@@ -181,6 +181,13 @@
   color: var(--text);
   font-weight: var(--weight-medium);
 }
+.home-ways button.unavailable {
+  opacity: 0.45;
+}
+/* In a chat already under way the two stay as icons until one is on. */
+.home-ways.compact button[aria-pressed='false'] .home-ways-label {
+  display: none;
+}
 .home-ways-note {
   align-self: center;
   padding: 0 6px;
@@ -188,6 +195,8 @@
   font-size: var(--text-sm);
 }
 .home-ways .home-ways-pair {
+  /* Not a flex box: only a block shortens a long model name with an ellipsis. */
+  display: block;
   min-width: 0;
   max-width: 34ch;
   overflow: hidden;

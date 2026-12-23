@@ -1,6 +1,6 @@
 import { keepDrafts } from './draft-store';
 import { ErrorBoundary } from './ErrorBoundary';
-import { PacksPage, runningPacks } from './PacksPage';
+import { PackSettings } from './PacksPage';
 import { ProblemReporter } from './ProblemReport';
 import { shownKeys } from './shortcut-keys';
 import { saveSettings } from './settings-permissions';
@@ -65,7 +65,6 @@ import {
   Settings as SettingsIcon,
   SlidersHorizontal,
   SquarePen,
-  Waypoints,
   Sun,
   X,
 } from 'lucide-react';
@@ -169,20 +168,10 @@ import {
 } from './ProjectManagement';
 
 type Page =
-  | 'workspace'
-  | 'packs'
-  | 'queue'
-  | 'runs'
-  | 'routines'
-  | 'resources'
-  | 'spend'
-  | 'integrations'
-  | 'settings'
-  | 'extensions';
+  'workspace' | 'queue' | 'runs' | 'routines' | 'resources' | 'spend' | 'integrations' | 'settings' | 'extensions';
 const updatePageKey = 'pugport-ui-page';
 const pages: Record<Page, string> = {
   workspace: '工作区',
-  packs: '狗群',
   queue: '任务队列',
   runs: '执行记录',
   routines: '定时任务',
@@ -784,10 +773,6 @@ export default function Studio() {
     conversation && !conversation.incognito && canUseConversationCollaboration(project, conversation)
       ? conversation.id
       : '';
-  const packsRunning = useMemo(
-    () => (state ? runningPacks(state, now) : []),
-    [state?.conversations, state?.workflows, now],
-  );
   /** Every side sheet opens here, so they all take the same full-height place on the right. */
   const [sheetLayer, setSheetLayer] = useState<HTMLElement | null>(null);
   const packShown = page === 'workspace' && !!packChatId && packOpenFor === packChatId;
@@ -1770,26 +1755,6 @@ export default function Studio() {
       newChatRequest.current = false;
     }
   }
-  /** A new task that this pack works on; the user still says what to do. */
-  async function startPack(packId: string, inProjectId?: string) {
-    if (!(await leaveIncognito())) return;
-    const gate = creationGate.current;
-    const ticket = gate.begin();
-    if (!ticket) return;
-    try {
-      const created = await api<Conversation>('/api/conversations', inProjectId ? { projectId: inProjectId } : {});
-      const target = await api<Conversation>(`/api/conversations/${created.id}`, { packId }, 'PATCH');
-      await reload();
-      if (!gate.maySelect(ticket)) return;
-      setCreatedSelection(target);
-      await selectConversation(target);
-      setTimeout(() => mainRef.current?.querySelector<HTMLElement>('#conversation-input')?.focus(), 0);
-    } catch (failure) {
-      if (gate.isMounted()) notify({ tone: 'error', message: readableError(failure) });
-    } finally {
-      gate.finish(ticket);
-    }
-  }
   function conversationRow(item: Conversation, icon = false, ancestors = new Set<string>()): ReactNode {
     if (ancestors.has(item.id)) return null;
     const visited = new Set(ancestors).add(item.id);
@@ -2098,6 +2063,7 @@ export default function Studio() {
         ) : (
           <SettingsPage category={settingsCategory} state={state} api={api} reload={reload} notify={notify} />
         )}
+        {settingsCategory === 'packs' && <PackSettings state={state} api={api} reload={reload} notify={notify} />}
         {settingsCategory === 'personal' && <CuratedMemorySettings api={api} notify={notify} />}
       </SettingsShell>
     );
@@ -2384,17 +2350,6 @@ export default function Studio() {
           </button>
           <button
             type="button"
-            className={`nav-item sidebar-pack ${page === 'packs' || packShown ? 'active' : ''}`}
-            disabled={!state}
-            aria-current={page === 'packs' ? 'page' : undefined}
-            onClick={() => void openPage('packs')}
-          >
-            <Waypoints size={17} strokeWidth={1.6} />
-            <span>狗群</span>
-            {packsRunning.length > 0 && <span className="nav-count">{packsRunning.length}</span>}
-          </button>
-          <button
-            type="button"
             className={`nav-item sidebar-extensions ${page === 'extensions' ? 'active' : ''}`}
             aria-current={page === 'extensions' ? 'page' : undefined}
             onClick={() => openExtensions('mods')}
@@ -2561,8 +2516,8 @@ export default function Studio() {
           </button>
           <button
             type="button"
-            className={`nav-item ${page !== 'workspace' && page !== 'packs' && page !== 'extensions' ? 'active' : ''}`}
-            aria-current={page !== 'workspace' && page !== 'packs' && page !== 'extensions' ? 'page' : undefined}
+            className={`nav-item ${page !== 'workspace' && page !== 'extensions' ? 'active' : ''}`}
+            aria-current={page !== 'workspace' && page !== 'extensions' ? 'page' : undefined}
             onClick={() => openSettings(settingsCategory)}
           >
             <SlidersHorizontal size={17} strokeWidth={1.6} />
@@ -2788,22 +2743,6 @@ export default function Studio() {
                         </SplitView>
                       )}
                       {page === 'extensions' && renderExtensions()}
-                      {page === 'packs' && (
-                        <PacksPage
-                          state={state}
-                          api={api}
-                          reload={reload}
-                          notify={notify}
-                          projects={projects}
-                          projectId={project?.scope === 'chat' ? undefined : project?.id}
-                          running={packsRunning}
-                          onStart={startPack}
-                          onOpenRunning={(item) => {
-                            setPackOpenFor(item.id);
-                            void selectConversation(item);
-                          }}
-                        />
-                      )}
                       {pageTabs[page] && (
                         <div
                           className="page-tabs"

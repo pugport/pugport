@@ -341,7 +341,7 @@ function openChatMenu(render: () => UiNode) {
 }
 const menuItem = (items: any[], label: string) => items.find((item) => item !== 'separator' && item.label === label);
 
-test('three sidebar places, a two-item footer, chat-menu archives, and scheduled-first shared task tabs', async () => {
+test('two sidebar places, a two-item footer, chat-menu archives, and scheduled-first shared task tabs', async () => {
   const active = { ...state, runs: [{ ...state.runs[0], status: 'running' }] };
   const h = uiHarness(await studioBundle, {
     __backend: { state: active, api: async () => ({}), reload: async () => {}, connection: 'connected' },
@@ -357,7 +357,7 @@ test('three sidebar places, a two-item footer, chat-menu archives, and scheduled
     return found;
   };
   const footer = () => findNode(render(), (node) => node.props.className === 'sidebar-tools')!;
-  assert.deepEqual(labels('sidebar-places'), ['新任务', '狗群', 'Mod']);
+  assert.deepEqual(labels('sidebar-places'), ['新任务', 'Mod']);
   assert.deepEqual(labels('sidebar-tools'), ['搜索和命令', '设置']);
   button(footer(), '设置').props.onClick();
   const settingsPages = findNode(render(), (node) => node.type?.name === 'SettingsShell')!.props.pages;

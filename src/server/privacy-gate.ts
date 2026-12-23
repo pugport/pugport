@@ -700,7 +700,8 @@ export function localClassifier(options: LocalClassifierOptions): PrivacyClassif
         temperature: 0,
         max_tokens: options.maxTokens ?? 2048,
         stream: false,
-        chat_template_kwargs: { enable_thinking: false },
+        // Templates without an off switch (Muse, gpt-oss) read the effort instead; the others ignore it.
+        chat_template_kwargs: { enable_thinking: false, reasoning_effort: 'low' },
       }),
     });
     if (!response.ok) throw new PrivacyClassifierError(`The local classifier answered HTTP ${response.status}.`);

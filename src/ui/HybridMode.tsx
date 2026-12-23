@@ -43,11 +43,12 @@ export function hybridPairLabel(state: Pick<AppState, 'targets'>, route: HybridR
 const modelName = (id: string) => id.split('/').at(-1)!;
 
 /**
- * Local check on the home composer: one click turns it on with the models found on this computer, and says which.
- * `preparing`: the local model is starting; clicking again gives up.
+ * Local redaction under the composer: one click turns it on with the models found on this computer, and says which.
+ * Nothing is loaded until a message needs it. `available` false: no model here yet, so it is grey and explains itself.
  */
 export function LocalCheckToggle({
   on,
+  available = true,
   preparing,
   busy,
   pair,
@@ -55,6 +56,7 @@ export function LocalCheckToggle({
   onChoose,
 }: {
   on: boolean;
+  available?: boolean;
   preparing: boolean;
   busy: boolean;
   pair: React.ReactNode;
@@ -62,20 +64,25 @@ export function LocalCheckToggle({
   onChoose: () => void;
 }) {
   return (
-    <div className="home-ways">
+    <>
       <button
         type="button"
+        className={available ? '' : 'unavailable'}
+        aria-label="本地脱敏"
         aria-pressed={on || preparing}
         disabled={busy && !preparing}
-        title="本机模型读写文件，云端模型只收到检查过的文字"
+        title={
+          available ? '隐私内容先由本机模型遮住，再发给云端' : '这台 Mac 上还没有能用的本机模型，点一下看看适合装哪种'
+        }
+        onMouseDown={(event) => event.stopPropagation()}
         onClick={onToggle}
       >
         <ShieldHalf size={14} aria-hidden="true" />
-        本机把关
+        <span className="home-ways-label">本地脱敏</span>
       </button>
       {preparing ? (
         <span className="home-ways-note" role="status">
-          正在准备本机模型…
+          正在选模型…
         </span>
       ) : (
         on &&
@@ -85,7 +92,7 @@ export function LocalCheckToggle({
           </button>
         )
       )}
-    </div>
+    </>
   );
 }
 
@@ -176,7 +183,7 @@ export function HybridRoutePopover({
     cards.cloud.some((card) => card.id === cloud.id && (!card.reason || card.reason === 'unavailable')) &&
     cards.local.some((card) => card.id === local.id && (!card.reason || card.reason === 'unavailable'));
   return (
-    <div className="composer-popover hybrid-popover" ref={popoverRef} role="dialog" aria-label="本机把关的模型">
+    <div className="composer-popover hybrid-popover" ref={popoverRef} role="dialog" aria-label="本地脱敏的模型">
       <Side
         state={state}
         title="云端模型"
@@ -278,7 +285,7 @@ export function HybridLine({ workflow, state }: { workflow: Workflow; state: Pic
     <p className="hybrid-line">
       <ShieldHalf size={12} aria-hidden="true" />
       <span>
-        <span>本机把关</span> · <span>云端</span> <span translate="no">{cardName(state, route.cloud.runtimeId)}</span> ·{' '}
+        <span>本地脱敏</span> · <span>云端</span> <span translate="no">{cardName(state, route.cloud.runtimeId)}</span> ·{' '}
         <span>本机</span> <span translate="no">{cardName(state, route.local.runtimeId)}</span>
       </span>
       {gate && <GateText gate={gate} />}
@@ -291,7 +298,7 @@ export function HybridRunNote({ run }: { run: Pick<RunRecord, 'hybrid' | 'hybrid
   if (!run.hybrid) return null;
   return (
     <p className="conversation-trace-note">
-      <strong>{run.hybrid.role === 'cloud' ? '本机把关 · 云端模型' : '本机把关 · 本机模型'}</strong>
+      <strong>{run.hybrid.role === 'cloud' ? '本地脱敏 · 云端模型' : '本地脱敏 · 本机模型'}</strong>
       {run.hybrid.role === 'cloud'
         ? '：没有读写本机文件的工具，只收到经过隐私关卡的文字；显示给你的答复已换回原值。'
         : '：在这台电脑上处理文件，结果先过隐私关卡再交给云端模型。'}
@@ -324,7 +331,7 @@ export function PrivacyGateSettings({
         </div>
       </div>
       <p className="quiet-text">
-        本机把关里，发给云端模型的文字先在这台电脑上检查。遮住的内容换成占位符，云端模型看不到原值；你看到的答复会换回原值。识别靠规则和本机模型，可能漏掉，重要内容请自己再看一眼。
+        本地脱敏里，发给云端模型的文字先在这台电脑上检查。遮住的内容换成占位符，云端模型看不到原值；你看到的答复会换回原值。识别靠规则和本机模型，可能漏掉，重要内容请自己再看一眼。
       </p>
       {privacyCategories.map((category) => (
         <label key={category} className="setting-row privacy-gate-row">

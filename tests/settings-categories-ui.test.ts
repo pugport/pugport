@@ -243,7 +243,7 @@ test('category IDs and order are stable; only the current category supplies comp
   assert.equal(settingsCategory('account'), 'devices');
   assert.deepEqual(
     settingsCategories.map((item) => item.id),
-    ['general', 'devices', 'personal', 'routing', 'permissions', 'advanced'],
+    ['general', 'devices', 'personal', 'packs', 'routing', 'permissions', 'advanced'],
   );
   assert.deepEqual(
     settingsCategories.filter((item) => item.advanced).map((item) => item.id),
@@ -251,7 +251,7 @@ test('category IDs and order are stable; only the current category supplies comp
   );
   assert.deepEqual(
     settingsCategories.map((item) => item.order),
-    [0, 1, 2, 3, 4, 5],
+    [0, 1, 2, 3, 4, 5, 6],
   );
   const h = uiHarness(studio, { __backend: { state, api: async () => ({}), reload: async () => {} } });
   const render = () => h.render('default');

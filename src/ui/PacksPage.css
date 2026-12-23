@@ -1,16 +1,6 @@
-/* 狗群: the Mod page's measure; white space instead of dividers, colour only on the pugs. */
-.management-main:has(.packs-page) {
-  padding: 32px 40px 64px;
-}
-@media (max-width: 900px) {
-  .management-main:has(.packs-page) {
-    padding: 24px 24px 48px;
-  }
-}
+/* 狗群 in Settings: white space instead of dividers, colour only on the pugs. */
 .packs-page {
   width: 100%;
-  max-width: 760px;
-  margin: 0 auto;
   font-size: 14px;
   line-height: 1.6;
 }
@@ -25,22 +15,12 @@
   justify-content: space-between;
   gap: 24px;
 }
-.packs-head h1 {
-  font-size: 20px;
-  font-weight: 600;
-  line-height: 32px;
-}
 .packs-head p,
 .packs-empty {
   color: var(--muted);
 }
 .packs-head .button {
   flex: none;
-}
-.packs-place.composer-chips {
-  margin-top: 16px;
-  padding: 0;
-  border: 0;
 }
 .packs-page > section {
   margin-top: 36px;
@@ -103,6 +83,17 @@
   font-size: 13px;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.pack-row-action {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 13px;
+}
+.pack-row-main:hover:not(:disabled) .pack-row-action {
+  color: var(--text);
 }
 .pack-row-main:disabled .pack-row-pugs {
   opacity: 0.45;

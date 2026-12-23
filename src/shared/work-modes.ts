@@ -14,7 +14,7 @@ export const workModeCopy: Record<WorkMode | 'normal', { label: string; descript
   normal: { label: '普通', description: '照常聊天和处理任务。' },
   'mods-author': { label: 'Mod 作者', description: '在这个对话里制作和调试 PugPort Mod。' },
   navigator: { label: '领航', description: '领航员负责规划、派发和复核，子任务完成具体工作。' },
-  hybrid: { label: '本机把关', description: '云端模型思考和联网，本机模型处理本机文件和敏感内容。' },
+  hybrid: { label: '本地脱敏', description: '云端模型思考和联网，本机模型处理本机文件和敏感内容。' },
   group: { label: '群聊', description: '几位成员各自回答你的消息，能看到彼此的回复，也能互相点名接着做。' },
 };
 

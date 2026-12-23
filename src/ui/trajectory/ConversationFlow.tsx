@@ -84,7 +84,7 @@ const chooserLabels: Record<FlowChooser, string> = {
   lead: '领队选的',
   review: '自动审核',
   handoff: '自动接手',
-  'local-check': '本机把关的分工',
+  'local-check': '本地脱敏的分工',
   auto: '自动选的',
 };
 const handoffLines: Record<NonNullable<RunRecord['relay']>['reason'], string> = {

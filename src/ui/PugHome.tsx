@@ -24,6 +24,8 @@ export type HomePug = {
   line?: QuotaLine;
   /** What is left, 0–100; absent when the service reports nothing. */
   left?: number;
+  /** The service says this account has no limit. */
+  unlimited?: true;
   resetsAt?: string;
   busy: boolean;
 };
@@ -40,7 +42,10 @@ export function pugName(state: Pick<AppState, 'targets'>, label: string) {
 export function homePugs(state: Pick<AppState, 'targets' | 'runtimes' | 'runs'>): HomePug[] {
   const lines = new Map(quotaLines(state.runtimes, state.targets).map((line) => [line.id, line]));
   const running = new Set(state.runs.filter((run) => run.status === 'running').map((run) => run.route.runtimeId));
-  const installed = new Set(state.runtimes.filter((item) => item.status !== 'missing').map((item) => item.id));
+  // A local model's server is off until it is needed; its card still lists the models on this Mac.
+  const installed = new Set(
+    state.runtimes.filter((item) => item.status !== 'missing' || (item.local && item.models.length)).map((i) => i.id),
+  );
   const rank = (pug: HomePug) => (pug.line ? 0 : pug.service === 'local' ? 1 : 2);
   return state.targets
     .filter((target) => target.enabled && installed.has(target.id))
@@ -52,6 +57,7 @@ export function homePugs(state: Pick<AppState, 'targets' | 'runtimes' | 'runs'>)
         service: serviceOf(target),
         ...(line ? { line } : {}),
         ...(left !== undefined ? { left } : {}),
+        ...(state.runtimes.find((item) => item.id === target.id)?.quota.unlimited ? { unlimited: true as const } : {}),
         resetsAt: line?.windows.find((window) => window.remaining === left)?.resetsAt,
         busy: running.has(target.id),
       };
@@ -111,14 +117,17 @@ export function PugHome({
   onAllAccounts?: () => void;
 }) {
   const [openId, setOpenId] = useState<string>();
-  const all = homePugs(state);
+  const every = homePugs(state);
+  // An account whose limit cannot be read says nothing here; it still takes work and stays on the accounts page.
+  const readable = every.filter((pug) => !pug.line || pug.line.pending || pug.left !== undefined || pug.unlimited);
+  const all = readable.length ? readable : every;
   const chosen = hybrid ? [hybrid.cloud.runtimeId, hybrid.local.runtimeId] : [picked || expected || ''].filter(Boolean);
   const first = all.slice(0, rowLimit);
   // The account taking the message is always in the row, even when it is not one of the first few.
-  const missing = all.filter((pug) => chosen.includes(pug.target.id) && !first.includes(pug));
+  const missing = every.filter((pug) => chosen.includes(pug.target.id) && !first.includes(pug));
   const shown = [...first.slice(0, rowLimit - missing.length), ...missing];
   const lit = shown.some((pug) => chosen.includes(pug.target.id));
-  const open = all.find((pug) => pug.target.id === openId);
+  const open = every.find((pug) => pug.target.id === openId);
   const name = (id: string | undefined) =>
     pugName(state, state.targets.find((target) => target.id === id)?.label ?? id ?? '');
   return (
@@ -162,7 +171,9 @@ export function PugHome({
                       <small>%</small>
                     </span>
                   ) : (
-                    <span className="pug-left words">{pug.service === 'local' ? '不限量' : '按量'}</span>
+                    <span className="pug-left words">
+                      {pug.service === 'local' || pug.unlimited ? '不限量' : '按量'}
+                    </span>
                   )}
                   <PixelMeter value={pug.left ?? (pug.service === 'local' ? 100 : undefined)} service={pug.service} />
                   <span className="pug-reset">
@@ -178,9 +189,9 @@ export function PugHome({
           })}
         </div>
       )}
-      {all.length > shown.length && onAllAccounts && (
+      {every.length > shown.length && onAllAccounts && (
         <button type="button" className="button quiet tiny pug-more" onClick={onAllAccounts}>
-          {withNames('还有 {0} 个账号', [String(all.length - shown.length)])}
+          {withNames('还有 {0} 个账号', [String(every.length - shown.length)])}
         </button>
       )}
       {open && (
@@ -319,7 +330,7 @@ export function DispatchNote({
     return (
       <p className="dispatch-note" data-names>
         <ShieldHalf size={14} aria-hidden="true" />
-        {withNames('{0} 在这台电脑上读写文件，{1} 只收到检查过的文字。', [
+        {withNames('{0} 先遮住隐私内容，{1} 只收到遮过的文字。用到时才打开本机模型，用完自动关。', [
           name(hybrid.local.runtimeId),
           name(hybrid.cloud.runtimeId),
         ])}
@@ -331,6 +342,8 @@ export function DispatchNote({
         {pack.confirmPlan ? '领航员先写计划给你看，你同意了再分给成员。' : '领航员先写计划，再分给成员，最后汇总给你。'}
       </p>
     );
+  if (picked && state.apiProviders?.some((item) => item.targetId === picked && item.onThisComputer))
+    return <p className="dispatch-note">全程只用这台电脑上的模型。发送时自动打开，用完自动关。</p>;
   return (
     <p className="dispatch-note" data-names>
       {id &&

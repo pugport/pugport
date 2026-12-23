@@ -3804,7 +3804,7 @@ ${report.text}`,
   async setConversationMemory(id: string, off: boolean) {
     const conversation = this.requireConversation(id);
     if (conversation.incognito && !off) throw Error('隐身对话不能开启记忆。');
-    if (conversation.workMode === 'hybrid' && !off) throw Error('本机把关的对话不记入记忆；先切回普通模式。');
+    if (conversation.workMode === 'hybrid' && !off) throw Error('本地脱敏的对话不记入记忆；先切回普通模式。');
     if (off) conversation.memory = 'off';
     else delete conversation.memory;
     this.controller.layaConsentChanged();
@@ -6084,7 +6084,7 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
     // Not a successor of that task either (it would carry the task over): the message becomes a Hybrid task of its own.
     if (conversation.workMode === 'hybrid' && workflow.input.workMode !== 'hybrid')
       throw new Error(
-        '这条对话已切到本机把关，正在执行的任务不是本机把关；这条消息不插进去，会作为新的本机把关任务执行。',
+        '这条对话已切到本地脱敏，正在执行的任务不是本地脱敏；这条消息不插进去，会作为新的本地脱敏任务执行。',
       );
     const selectedProfile = this.controller.settings.routingProfiles?.find(
       (profile) => profile.id === effectiveRoutingProfileId(conversation, this.requireProject(conversation.projectId)),
@@ -7098,7 +7098,7 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
       previousWorkflow.input.workMode !== 'hybrid'
     )
       throw new Error(
-        '这条对话已切到本机把关，原任务是在别的模式下开始的，不能接着做；请发一条新消息，它会按本机把关执行。',
+        '这条对话已切到本地脱敏，原任务是在别的模式下开始的，不能接着做；请发一条新消息，它会按本地脱敏执行。',
       );
     // Mods author writes only in the chat's own Mod folder, which PugPort owns; other people's words stay read-only.
     if (
@@ -7155,20 +7155,20 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
         runtimeIdFromMode: true,
       };
     if (conversation.workMode === 'hybrid' && !delegation && (remote || input.participants?.length))
-      throw new Error('本机把关下不能把任务交给其他设备或参与者；先切回普通模式。');
+      throw new Error('本地脱敏下不能把任务交给其他设备或参与者；先切回普通模式。');
     // A side chat reads its main chat's messages and has no mode of its own, so it would send them unmasked.
     const mainChat = conversation.sideChat?.parentConversationId;
     if (mainChat && this.store.get<Conversation>('conversation', mainChat)?.workMode === 'hybrid')
-      throw new Error('主对话在本机把关下，侧聊不能使用。');
+      throw new Error('主对话在本地脱敏下，侧聊不能使用。');
     // Hybrid pins both sides for the whole task: the lead to the cloud card, every sub-task to the local card.
     // Nothing here is a preference, so a card that cannot run stops the task instead of handing it elsewhere.
     if (workMode === 'hybrid') {
-      if (!this.controller.hybridAvailable()) throw new Error('本机把关只在 macOS 上可用；先把这条对话切回普通模式。');
+      if (!this.controller.hybridAvailable()) throw new Error('本地脱敏只在 macOS 上可用；先把这条对话切回普通模式。');
       const route = (delegation ? input.hybridRoute : undefined) ?? conversation.hybridRoute;
       const problems = this.controller.hybridRouteCheck(route);
-      if (!route || problems.unset) throw new Error('先为本机把关选好云端模型和本机模型。');
-      if (problems.cloud) throw new Error(`本机把关的云端模型不能用：${hybridCardReasons[problems.cloud]}。`);
-      if (problems.local) throw new Error(`本机把关的本机模型不能用：${hybridCardReasons[problems.local]}。`);
+      if (!route || problems.unset) throw new Error('先为本地脱敏选好云端模型和本机模型。');
+      if (problems.cloud) throw new Error(`本地脱敏的云端模型不能用：${hybridCardReasons[problems.cloud]}。`);
+      if (problems.local) throw new Error(`本地脱敏的本机模型不能用：${hybridCardReasons[problems.local]}。`);
       const side = delegation ? route.local : route.cloud;
       input = {
         ...input,

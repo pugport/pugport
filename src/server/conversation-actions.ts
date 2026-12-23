@@ -126,9 +126,12 @@ export class ConversationActions {
     const project = this.workspace.store.get<Project>('project', value.projectId);
     const chatScope = !project || project.scope === 'chat' || !!project.removedAt;
     if (mode === 'hybrid' && value.workMode !== 'hybrid') {
-      if (!this.workspace.controller.hybridAvailable()) throw new Error('本机把关只在 macOS 上可用。');
+      if (!this.workspace.controller.hybridAvailable()) throw new Error('本地脱敏只在 macOS 上可用。');
       this.hybridPair(value.hybridRoute);
     }
+    // Leaving Local redaction is done with the local model: what PugPort started for it is not kept in memory.
+    if (mode !== 'hybrid' && value.workMode === 'hybrid')
+      void this.workspace.controller.stopIdleLocalServers().catch(() => undefined);
     const enteringGroup = mode === 'group' && value.workMode !== 'group';
     if (enteringGroup && chatScope && value.incognito) throw new Error('隐身对话不能使用群聊模式。');
     if (mode !== 'group' && value.workMode === 'group') {
@@ -221,14 +224,14 @@ export class ConversationActions {
   setHybridRoute(id: string, route: HybridRoute | null) {
     const value = this.conversation(id);
     if (route) {
-      if (!this.workspace.controller.hybridAvailable()) throw new Error('本机把关只在 macOS 上可用。');
+      if (!this.workspace.controller.hybridAvailable()) throw new Error('本地脱敏只在 macOS 上可用。');
       this.hybridPair(route);
       value.hybridRoute = {
         cloud: { ...route.cloud },
         local: { ...route.local },
       };
     } else {
-      if (value.workMode === 'hybrid') throw new Error('先切回普通模式，再清除本机把关的模型。');
+      if (value.workMode === 'hybrid') throw new Error('先切回普通模式，再清除本地脱敏的模型。');
       delete value.hybridRoute;
     }
     this.workspace.store.save('conversation', id, value.projectId, value);
@@ -237,7 +240,7 @@ export class ConversationActions {
   }
   private hybridPair(route: HybridRoute | undefined) {
     const problems = this.workspace.controller.hybridRouteCheck(route);
-    if (problems.unset) throw new Error('先为本机把关选好云端模型和本机模型。');
+    if (problems.unset) throw new Error('先为本地脱敏选好云端模型和本机模型。');
     if (problems.cloud) throw new Error(`云端模型不能用：${hybridCardReasons[problems.cloud]}。`);
     if (problems.local) throw new Error(`本机模型不能用：${hybridCardReasons[problems.local]}。`);
   }
@@ -323,7 +326,7 @@ export class ConversationActions {
   sideChat(parentId: string, input: SideChatInput): Conversation {
     const parent = this.conversation(parentId);
     if (parent.incognito) throw Error('隐身对话不能创建侧聊。');
-    if (parent.workMode === 'hybrid') throw new Error('本机把关的对话不能创建侧聊。');
+    if (parent.workMode === 'hybrid') throw new Error('本地脱敏的对话不能创建侧聊。');
     if (parent.sideChat) throw new Error('请从主对话打开侧聊，不创建嵌套的侧聊记录。');
     const remembered = this.workspace.store.get<{ parentId: string; conversationId: string }>(
       'side-chat-request',

@@ -138,7 +138,7 @@ test('HTTP: the Hybrid pair, mode and privacy policy are accepted on macOS only'
     state.hybridCards!.local.map((card) => card.id),
     ['api-omlx'],
   );
-  await refused(url, { workMode: 'hybrid' }, /先为本机把关选好云端模型和本机模型/);
+  await refused(url, { workMode: 'hybrid' }, /先为本地脱敏选好云端模型和本机模型/);
   await refused(
     url,
     { hybridRoute: { ...pair, cloud: { runtimeId: 'codex-native' } }, workMode: 'hybrid' },

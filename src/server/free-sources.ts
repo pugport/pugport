@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { apiPreset, metaModelIds, validateFreeBaseUrl } from '../shared/api-providers.ts';
 import type { RuntimeTarget } from '../shared/types.ts';
 import { currentHost, type Host } from './platform/host.ts';
+import { installedLocalModels } from './platform/local-model-files.ts';
 import { localModelCard, localModelEntry, type ReportedLimits } from './platform/local-models.ts';
 
 /**
@@ -360,6 +361,9 @@ async function serverVision(
 export function freeModelsJson(target: RuntimeTarget, models: FreeModel[], host: Host = currentHost()) {
   const preset = apiPreset(target.apiProvider);
   if (preset?.tier !== 'free' || !preset.endpoint) throw new Error('未知免费来源。');
+  const effort = new Set(
+    preset.id === 'omlx' ? installedLocalModels(host).flatMap((model) => (model.effort ? [model.id] : [])) : [],
+  );
   return {
     providers: {
       [preset.runtimeProvider]: {
@@ -374,7 +378,7 @@ export function freeModelsJson(target: RuntimeTarget, models: FreeModel[], host:
           cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
           contextWindow: 32768,
           maxTokens: 4096,
-          ...localModelEntry(target, { contextWindow, maxTokens, imageInput }, host),
+          ...localModelEntry(target, { contextWindow, maxTokens, imageInput, effort: effort.has(id) }, host),
         })),
       },
     },

@@ -506,7 +506,7 @@ test('--local turns a disabled oMLX card on, ahead of an enabled Ollama; a silen
   });
 });
 
-test('Local check pairs by itself: Claude before a metered key, the local card turned on, a saved pair kept', async (t) => {
+test('Local redaction pairs by itself: Claude before a metered key, the local card turned on, a saved pair kept', async (t) => {
   let answer = down;
   const { controller, add } = localFixture(t, mac, () => answer);
   const target = (id: string, provider: RuntimeTarget['provider'], extra: Partial<RuntimeTarget> = {}) => {
@@ -554,7 +554,7 @@ test('Local check pairs by itself: Claude before a metered key, the local card t
   });
 });
 
-test('Local check never takes a model Ollama sends to ollama.com as the local one', async (t) => {
+test('Local redaction never takes a model Ollama sends to ollama.com as the local one', async (t) => {
   const { controller, add } = localFixture(t, mac, () => served('gpt-oss:120b-cloud', 'gemma4:12b'));
   add('ollama', true);
   assert.match((await controller.useLocalModel()).model, /gemma4:12b$/);

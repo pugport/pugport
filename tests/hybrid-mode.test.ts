@@ -506,7 +506,7 @@ test('the Hybrid guide is linked, names the interface as the English UI does, an
     assert.ok(existsSync(join('docs', target!.split('#')[0]!)), `docs/HYBRID.md → ${target}`);
   const english = Object.values(JSON.parse(readFileSync(join('src', 'shared', 'i18n', 'en.json'), 'utf8')));
   for (const label of [
-    'Local check',
+    'Local redaction',
     'Use these two',
     'Privacy gate',
     'Mask',
@@ -519,6 +519,6 @@ test('the Hybrid guide is linked, names the interface as the English UI does, an
   }
   for (const name of hybridCloudTools) assert.ok(guide.includes(`\`${name}\``), `the guide lists ${name}`);
   const glossary = readFileSync('docs/ui-glossary.md', 'utf8');
-  for (const term of ['Local check', 'Privacy gate'])
+  for (const term of ['Local redaction', 'Privacy gate'])
     assert.match(glossary, new RegExp(`\\| ${term} \\|[^\\n]*\\| PROPOSED \\|`), term);
 });

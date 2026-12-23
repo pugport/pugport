@@ -178,6 +178,92 @@
   display: grid;
   gap: 10px;
 }
+.composer-popover.ways-popover {
+  left: 44px;
+  right: auto;
+  width: min(420px, calc(100vw - 48px));
+  max-height: min(70vh, 560px);
+  overflow-y: auto;
+}
+.pack-picker ul {
+  margin: 0 0 4px;
+  padding: 0;
+  list-style: none;
+}
+.pack-picker li button {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 52px;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: var(--radius);
+  background: none;
+  color: var(--text);
+  text-align: start;
+}
+.pack-picker li button:hover {
+  background: var(--hover);
+}
+.pack-picker .pack-row-pugs {
+  width: 68px;
+}
+.pack-picker .pack-row-pugs:has(> :nth-child(4)) > * + * {
+  margin-inline-start: 0;
+}
+.composer-popover.model-guide {
+  display: grid;
+  gap: 14px;
+  padding: 20px;
+}
+.model-guide input[type='radio'] {
+  margin: 0;
+  accent-color: var(--text);
+}
+.model-guide :is(h3, p) {
+  margin: 0;
+}
+.model-guide h3 {
+  font-size: 15px;
+  font-weight: 600;
+}
+.model-guide p {
+  color: var(--muted);
+  font-size: var(--text-sm);
+  line-height: 1.6;
+}
+.model-guide-sizes label {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+}
+.model-guide-sizes label > span:first-of-type {
+  display: grid;
+  flex: 1;
+}
+.model-guide-sizes strong {
+  font-weight: 500;
+}
+.model-guide-sizes small,
+.model-guide-gb {
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+.model-guide-uses {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+}
+.model-guide-uses label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.model-guide .button {
+  justify-self: start;
+}
 .hybrid-side {
   margin: 0;
   padding: 0;

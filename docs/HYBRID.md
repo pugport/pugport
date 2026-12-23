@@ -1,16 +1,20 @@
-# Local check (work mode `hybrid`)
+# Local redaction (work mode `hybrid`)
 
-Local check splits one chat between two models. A **cloud model** reasons, plans, searches the web and writes the answer. A **local model** on your Mac reads and changes your files. A **privacy gate** on the Mac decides what the cloud model may see.
+Local redaction splits one chat between two models. A **cloud model** reasons, plans, searches the web and writes the answer. A **local model** on your Mac reads and changes your files. A **privacy gate** on the Mac decides what the cloud model may see.
 
-Local check is available on **macOS only**. On Windows and Linux the mode isn't offered, the settings section isn't shown, and nothing else changes.
+Local redaction is available on **macOS only**. On Windows and Linux the mode isn't offered, the settings section isn't shown, and nothing else changes.
 
 ## Turn it on
 
-Choose **Local check** under the message box in a new task, or in the mode chip next to **+**. The first time, PugPort finds a model server on this Mac (oMLX, Ollama, LM Studio, or a custom address on `127.0.0.1` or `localhost`), starts it if it can, turns its card on and pairs it with Claude or a paid API. Loading a model can take a while; wait for it, or click **Local check** again to stop. If there is no local model or no cloud card that fits, PugPort says which one is missing.
+Choose **Local redaction** under the message box, in a new task or a chat you already have. PugPort finds a local model on this Mac (oMLX, Ollama, LM Studio, or a custom address on `127.0.0.1` or `localhost`), turns its card on and pairs it with Claude or a paid API. Choosing it again turns it off.
+
+**Nothing is loaded when you turn it on.** PugPort reads which models are on the Mac from their folders and picks one that fits its memory. The model opens when you send a message. PugPort closes it again after two minutes without use (Settings › Models and quota changes this), as soon as you turn Local redaction off, and when you quit, even while it is still loading. A server you started yourself is never stopped. LM Studio lists its models only while it runs, so PugPort may start it to look; Ollama.app and LM Studio.app have no stop command PugPort can use, and unload models by their own settings.
+
+If no local model fits, the button is grey. Click it to see which sizes suit this Mac's memory, and choose **Find one with AI** to have a connected AI search for a model and set it up. The request is written in the message box first; you read it and send it.
 
 To choose the two models yourself, open the mode menu, choose **Models: … · Choose…**, pick them and choose **Use these two**.
 
-The chip then shows the pair, for example _Local check · Claude · Local + oMLX_. The pair is saved on the chat and stays on this Mac. To change it, open the mode menu and choose **Models: … · Choose…**.
+The chip then shows the pair, for example _Local redaction · Claude · Local + oMLX_. The pair is saved on the chat and stays on this Mac. To change it, open the mode menu and choose **Models: … · Choose…**.
 
 ### Which cards can take a side
 
@@ -18,7 +22,7 @@ The chip then shows the pair, for example _Local check · Claude · Local + oMLX
 - **Not offered as the cloud model:** Codex, Cursor, Grok, Antigravity and other CLIs, because they read local files themselves; free sources that may log what they receive; local models. The picker lists each with the reason.
 - **Local model:** a card for a model server on this Mac that is turned on.
 
-PugPort picks the pair once, when you turn Local check on, and never replaces a card after that. If the cloud card can't take a turn, the turn stops and says so. The local model checks what goes to the cloud, so if its server can't be started, the turn stops before anything is sent. If the local card stops answering during a turn, the cloud model is told the local model is unavailable and reports that; the work isn't sent anywhere else.
+PugPort picks the pair once, when you turn Local redaction on, and never replaces a card after that. If the cloud card can't take a turn, the turn stops and says so. The local model checks what goes to the cloud, so if its server can't be started, the turn stops before anything is sent. If the local card stops answering during a turn, the cloud model is told the local model is unavailable and reports that; the work isn't sent anywhere else.
 
 ## What happens in a turn
 
@@ -28,7 +32,7 @@ PugPort picks the pair once, when you turn Local check on, and never replaces a 
 4. **The local answer is checked before it goes back.** The full answer stays on the Mac, in the chat's sub-task. The cloud model gets the masked version.
 5. **You read real values.** PugPort puts the values back into the cloud model's answer as it streams.
 
-Under the answer, one line shows which card ran where and what the gate did, with counts only: _Local check · Cloud Claude · Local · Local oMLX · Privacy gate: Mask Names ×2 · Card numbers ×1_.
+Under the answer, one line shows which card ran where and what the gate did, with counts only: _Local redaction · Cloud Claude · Local · Local oMLX · Privacy gate: Mask Names ×2 · Card numbers ×1_.
 
 ### When the local model can't check in time
 
@@ -50,7 +54,7 @@ The host enforces this, not the prompt.
 - **API cards** start with no file, command or code tools and no context files.
 - **PugPort tools come from a fixed list:** `ask_local`, `web_search`, `web_fetch`, `ask_user`, `set_plan` and `report_outcome`. Every other PugPort tool is refused for the cloud side, even when called by name: file finders, document readers, Git, organizing and recycling, GitHub and connectors, delegation and external MCP servers. A tool added to PugPort later stays hidden until it's put on the list.
 - **No attachments.** Files and pictures you attach aren't sent. The cloud model gets their names and paths (masked like everything else) and asks the local model to read them. A local model whose server says it reads pictures (for example an oMLX model listed as `vlm`) opens a picture itself; a text-only one can't, and no other model describes it. The local model reads PDF, Word, Excel, PowerPoint, RTF and text files on the Mac with macOS's own readers and PugPort's, with nothing to install.
-- **No other route.** The turn runs only on the cloud card you picked. Account relays, fallbacks, reviewers, image generation, other devices and `@@` participants are off in a Local check chat. Sub-tasks run only on the local card.
+- **No other route.** The turn runs only on the cloud card you picked. Account relays, fallbacks, reviewers, image generation, other devices and `@@` participants are off in a Local redaction chat. Sub-tasks run only on the local card.
 
 The local model gets the project folder, PugPort's file readers and nothing that reaches the network through PugPort: no web search, no delegation, no connectors. It reads with Pi's file tools and, when the chat is writable and the cloud model asks for `write`, edits with them. It never gets commands (no shell, even in a trusted project), because a command could send the real values off the computer.
 
@@ -80,13 +84,13 @@ The local model gets the project folder, PugPort's file readers and nothing that
 
 - **The cloud model sees masked text and the local model's masked answers.** Budgets, dates, job descriptions and anything else that isn't a listed kind of detail go through as written.
 - **Detection is heuristic.** Rules catch well-formed numbers and addresses. Names and postal addresses depend on the local model, which can miss some. A name it marks is masked wherever it appears as a whole word, short ones such as _Amy_ or _Li_ included. A name of five letters or more, or of several words, is also masked in lowercase and in capitals (_margaret_, _AMY CHEN_), unless it is an everyday word such as _white_ or _price_. A shorter name is masked as written and in Title-case only, since _min_, _song_ or _MAX_ are more often words or code; a two-letter name only as written. Once a full name is masked, each part of it of four letters or more is masked too, but a short part on its own (_Li_ from _Li Wei_) and a name nobody marked pass. Check anything important yourself, and prefer asking for facts over asking for whole documents.
-- **What the local model reads.** Before each turn it reads the recent turns of the chat (your messages and the answers, including turns from before Local check was on, however long), its own earlier answers, the reports of its sub-tasks and the names of attached files, once each. A very long text is read in parts, and a part it has read isn't read again, so text too long for one turn's time limit takes another try or two. Project notes, web pages and other tool results get rule-based masking plus everything the chat has already learned.
-- **Switching to Local check mid-task.** A task that started in another mode keeps running as it started, but a message you type after the switch isn't added to it; it runs as a new Local check task. A task from another mode, Normal included, can't be continued in a Local check chat: **Continue** on it says so, and typing _continue_ starts a new Local check task instead.
+- **What the local model reads.** Before each turn it reads the recent turns of the chat (your messages and the answers, including turns from before Local redaction was on, however long), its own earlier answers, the reports of its sub-tasks and the names of attached files, once each. A very long text is read in parts, and a part it has read isn't read again, so text too long for one turn's time limit takes another try or two. Project notes, web pages and other tool results get rule-based masking plus everything the chat has already learned.
+- **Switching to Local redaction mid-task.** A task that started in another mode keeps running as it started, but a message you type after the switch isn't added to it; it runs as a new Local redaction task. A task from another mode, Normal included, can't be continued in a Local redaction chat: **Continue** on it says so, and typing _continue_ starts a new Local redaction task instead.
 - **The local model's answer is trusted to be about your files.** The gate masks details in it; it doesn't judge whether the rest should be shared.
 - **Web search.** Queries the cloud model writes go to the search provider. Tokens in a query stay tokens. A search you start yourself with `/search` sends your words as typed.
 - **Claude Code's own account-level behavior** is outside PugPort: its sign-in, its telemetry, and the user-level instructions and managed policies the CLI loads by itself.
-- **Leaving Local check.** Switching the chat back to Normal sends later turns, with the chat's history, to whichever executor answers, unmasked.
+- **Leaving Local redaction.** Switching the chat back to Normal sends later turns, with the chat's history, to whichever executor answers, unmasked.
 - **Account sync.** If you turned on account sync, the chat's messages sync like any other chat's. The pair, the privacy settings and the token table don't.
-- **Side chats** can't be opened from a Local check chat, because a side chat has no mode and would read the main chat unmasked.
+- **Side chats** can't be opened from a Local redaction chat, because a side chat has no mode and would read the main chat unmasked.
 
 See also: [Work modes](WORK-MODES.md) and the [Mac desktop notes](MAC-PORT.md).

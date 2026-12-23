@@ -59,6 +59,6 @@ bot check; public SearXNG instances mostly block automated clients, so PugPort n
   taken for an ordinary cloud search.
 - Not for those turns while **本机轮也关掉联网工具** (Settings → Local models) is on: a search engine is another machine.
 - Not when the request or a project rule says not to go online ("不要联网", "Do not use web search").
-- Never in Local check, on either side: the cloud side must not see page text the privacy gate has not read, and the
+- Never in Local redaction, on either side: the cloud side must not see page text the privacy gate has not read, and the
   local side only reads this computer. The cloud side keeps its own search.
 - When PugPort's cloud search would be offered to the same run, that one is used instead; a run never has both.

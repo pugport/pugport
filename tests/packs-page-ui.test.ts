@@ -1,54 +1,28 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { findNode, text, uiBundle, uiHarness, type UiNode } from './helpers/ui-harness.ts';
+import { findNode, text, uiBundle, uiHarness } from './helpers/ui-harness.ts';
 import { builtinPacks } from '../src/shared/packs.ts';
 
 const bundle = uiBundle('src/ui/PacksPage.tsx');
 const own = { id: 'mine', name: 'Synthetic team', goal: 'Check claims.', members: [{ name: 'Finder', job: 'Find.' }] };
 
-async function open(packs: unknown[] = [own], projectId?: string) {
+async function open(packs: unknown[] = [own]) {
   const h = uiHarness(await bundle);
-  const started: unknown[][] = [];
   const calls: unknown[][] = [];
   const props = {
-    state: { settings: { packs }, targets: [], runtimes: [], conversations: [], workflows: [] },
+    state: { settings: { packs }, targets: [], runtimes: [] },
     api: async (...args: unknown[]) => void calls.push(args),
     reload: async () => {},
     notify: () => {},
-    projects: [{ id: 'p', name: 'Fixture project' }],
-    projectId,
-    running: [{ conversation: { id: 'c', title: 'Synthetic chat', pack: own }, activeCount: 2 }],
-    onStart: async (...args: unknown[]) => void started.push(args),
-    onOpenRunning: () => {},
   };
-  const render = () => h.render('PacksPage', props);
-  const row = (name: string) =>
-    findNode(
-      render(),
-      (node) => node.type === 'button' && node.props.className === 'pack-row-main' && text(node).startsWith(name),
-    )!;
-  return { h, render, row, started, calls };
+  const render = () => h.render('PackSettings', props);
+  return { h, render, calls };
 }
 
-test('the pack page starts a pack where the user is, and keeps code review for projects', async () => {
-  const chat = await open();
-  assert.match(text(chat.render()), /正在跑/);
-  assert.match(text(chat.render()), /Synthetic team/);
-  await chat.row('Synthetic team').props.onClick();
-  assert.deepEqual(chat.started, [['mine', undefined]]);
-  const review = builtinPacks.find((pack) => pack.projectOnly)!;
-  assert.equal(chat.row(review.name).props.disabled, true);
-  chat.h.unmount();
-
-  const project = await open([own], 'p');
-  assert.equal(project.row(review.name).props.disabled, false);
-  await project.row(review.name).props.onClick();
-  assert.deepEqual(project.started, [[review.id, 'p']]);
-  project.h.unmount();
-});
-
-test('a ready-made pack is copied as a new one; the own pack is edited in place', async () => {
+test('Settings lists the own packs and every ready-made one; a ready-made one is copied, the own one edited', async () => {
   const f = await open();
+  assert.match(text(f.render()), /Synthetic team/);
+  for (const pack of builtinPacks) assert.ok(text(f.render()).includes(pack.name));
   const edit = (label: RegExp) =>
     findNode(
       f.render(),
