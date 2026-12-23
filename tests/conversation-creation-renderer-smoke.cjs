@@ -51,7 +51,7 @@ window.fetch=async(url,init={})=>{
   return new Promise((resolve,reject)=>f.refreshes.push({resolve:value=>resolve(response(value)),reject}));
  }
  if(url==='/api/conversations'&&method==='POST') {
-  const id='created-'+(f.posts.length+1),created={id,projectId:body.projectId||'general-'+id,title:'Created '+id,createdAt:stamp,updatedAt:stamp};
+  const id='created-'+(f.posts.length+1),created={id,projectId:body.projectId||'general-'+id,title:'Created '+id,createdAt:stamp,updatedAt:stamp,...f.createWith};
   const post={created,resolve:undefined}; f.posts.push(post);
   const result=f.holdPosts?await new Promise(resolve=>post.resolve=resolve):created;
   f.created.push(result);return response(result);
@@ -213,24 +213,24 @@ createRoot(document.getElementById('root')).render(<Studio/>);`,
       );
 
       // Swarm flag changes can have equal timestamps. A successful explicit exit must update the local cache.
-      await evaluate('window.fixture.holdPosts=false');
+      // The menu no longer turns a swarm on; a chat that already is one still offers the way out.
+      await evaluate('window.fixture.holdPosts=false;window.fixture.createWith={swarm:true}');
       await click('.project-new');
-      await evaluate(
-        "document.querySelector('.conversation-link.selected').dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,clientX:120,clientY:160}))",
-      );
-      await frame();
-      await evaluate(
-        "[...document.querySelectorAll('[role=menuitem]')].find(button=>button.textContent.includes('开启蜂群模式')).click()",
-      );
-      await frame();
+      const leaveButton =
+        "[...document.querySelectorAll('button')].find(button=>button.textContent.trim()==='退出蜂群')";
       assert.equal(await title(), 'Created created-3');
-      assert.equal(await evaluate("Boolean(document.querySelector('[aria-label=蜂群成员]'))"), true);
-      await click('[aria-label="切回普通对话"]');
-      assert.equal(await evaluate("Boolean(document.querySelector('[aria-label=蜂群成员]'))"), false);
+      assert.equal(await evaluate(`Boolean(${leaveButton})`), true);
+      await evaluate(`${leaveButton}.click()`);
+      await frame();
+      assert.deepEqual(
+        await evaluate("window.fixture.calls.filter(call=>call.method==='PATCH').map(call=>call.body)"),
+        [{ swarm: false }],
+      );
+      assert.equal(await evaluate(`Boolean(${leaveButton})`), false);
       assert.equal(await title(), 'Created created-3');
       await evaluate('window.fixture.catchUp()');
       await frame();
-      assert.equal(await evaluate("Boolean(document.querySelector('[aria-label=蜂群成员]'))"), false);
+      assert.equal(await evaluate(`Boolean(${leaveButton})`), false);
       assert.equal(await postCount(), 3);
       console.log(
         'PASS Studio creation renderer: project POST opens title/sidebar/composer before pending reload; duplicate click, stale state, refresh failure, navigation, catch-up and same-timestamp swarm exit',
