@@ -10,13 +10,11 @@ on:
     branches: ['claude/windows-*']
 permissions:
   contents: read
-  actions: read
 concurrency:
   group: windows-installer-${{ github.ref }}
   cancel-in-progress: true
 jobs:
   build:
-    if: false
     runs-on: windows-latest
     timeout-minutes: 45
     steps:
@@ -73,8 +71,6 @@ jobs:
         with:
           name: windows-installer
           path: installer
-          run-id: 51460505743
-          github-token: ${{ github.token }}
       - name: Update the published release and use the app
         shell: pwsh
         run: |
