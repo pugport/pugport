@@ -1,0 +1,49 @@
+name: Windows installer
+# Builds the unsigned Windows installer of a tag on a Windows machine and keeps it for 14 days. It never publishes.
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: 'Tag to build, for example v0.3.0'
+        required: true
+  push:
+    branches: ['claude/windows-*']
+permissions:
+  contents: read
+concurrency:
+  group: windows-installer-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref || 'v0.3.0' }}
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+      - run: npm ci
+      - name: Install Electron runtime before packaging
+        run: node node_modules/electron/install.js
+      - run: npm run verify:licenses
+      - run: npm run release:win
+      - run: node scripts/verify-lite-package.mjs release/PugPort-win32-x64
+      - name: Start the package on empty data
+        run: node scripts/smoke-package.mjs
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: smoke-report
+          path: reports/desktop-*/
+          retention-days: 14
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-installer
+          path: |
+            release/installer/
+            !release/installer/**/win-unpacked/
+            release/runtimes/win32-x64/
+          if-no-files-found: error
+          retention-days: 14
