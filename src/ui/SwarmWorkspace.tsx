@@ -783,7 +783,7 @@ export function SwarmWorkspaceView({
   onContinue?: () => void;
   onDeliver?: () => void;
   memberActionPending?: boolean;
-  /** Optional Wave 2B callback to switch the main canvas to the 4-tab Pug Pack dashboard. */
+  /** Optional Wave 2B callback to switch the main canvas to the Pug Pack page. */
   onOpenPack?: () => void;
 }) {
   const selected = members.find((member) => member.id === selectedId);
@@ -1716,7 +1716,7 @@ export function SwarmWorkspace({
   selectedMemberId?: string;
   onSelectMember?: (id?: string) => void;
   draftSession?: { current: Record<string, string> };
-  /** Optional Wave 2B hook to open the 4-tab Pug Pack dashboard from the inline strip. */
+  /** Optional Wave 2B hook to open the Pug Pack page from the inline strip. */
   onOpenPack?: () => void;
 }) {
   const swarm = useSwarmWorkspaceState({
@@ -1800,4 +1800,4 @@ export {
   getPugPackTemplates,
   pugPackActiveCount,
 } from './pug-pack';
-export type { PugPackDashboardProps, PugPackTab, PugPackTemplate } from './pug-pack';
+export type { PugPackDashboardProps, PugPackTemplate } from './pug-pack';

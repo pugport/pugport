@@ -41,14 +41,12 @@ export {
   PUG_ACTIVE_STATUSES,
   isExternalSwarmMember,
   pugMemberTone,
-  type PugPackBoardEntry,
   type PugPackBoardMessage,
-  type PugPackBoardMilestone,
   type PugPackDashboardProps,
   type PugPackFanOutResult,
-  type PugPackTab,
+  type PugMemberPanel,
 } from './pug-pack-types';
-export { PugPackOverview, PugPackTemplatePicker } from './PugPackOverview';
+export { PugPackTemplatePicker } from './PugPackTemplates';
 export {
   BOARD_PAGE_SIZE,
   PugPackBoard,
@@ -57,23 +55,23 @@ export {
   type ParsedBoardTarget,
   type PugPackFailedRetry,
 } from './PugPackBoard';
-export { PugPackMembers, countActiveDescendants } from './PugPackMembers';
+export { PugMemberDetail, countActiveDescendants } from './PugMemberDetail';
 export {
-  GRAPH_COLUMN_GAP,
-  GRAPH_MAX_DEPTH,
-  GRAPH_NODE_HEIGHT,
-  GRAPH_NODE_WIDTH,
-  GRAPH_OVERFLOW_WIDTH,
-  GRAPH_ROW_GAP,
-  GRAPH_SIBLING_LIMIT,
-  PugPackGraph,
-  computePugGraphLayout,
-  type PugGraphEdge,
-  type PugGraphEdgeKind,
-  type PugGraphLayout,
-  type PugGraphNode,
-  type PugGraphOverflow,
-} from './PugPackGraph';
+  PACK_MIN_SPAN_MS,
+  buildPackTimeline,
+  packLocalTargets,
+  packRunSource,
+  packTicks,
+  placePackBars,
+  type PackBar,
+  type PackHandoff,
+  type PackLane,
+  type PackLaneStatus,
+  type PackService,
+  type PackTimelineData,
+  type PackTimelineInput,
+} from './pack-timeline';
+export { PackPug, PackSource, PackTimeline, packStatusText, usePackTimeline } from './PackTimeline';
 export {
   PugPackDashboard,
   PugPackDashboardView,

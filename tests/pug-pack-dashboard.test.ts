@@ -12,24 +12,22 @@ import {
   sendSwarmFanOut,
   swarmMembers,
   swarmMessageIneligibleReason,
+  swarmPlan,
 } from '../src/ui/SwarmWorkspace.tsx';
 import {
   BOARD_PAGE_SIZE,
-  GRAPH_MAX_DEPTH,
-  GRAPH_NODE_HEIGHT,
-  GRAPH_NODE_WIDTH,
-  GRAPH_SIBLING_LIMIT,
   PugPackBoard,
   PugPackDashboardView,
   PugPackOpenButton,
   PugPackSidebarPill,
   activatePugPackTemplate,
   assignPugRoster,
+  buildPackTimeline,
   buildPugBoardTimeline,
-  computePugGraphLayout,
   countActiveDescendants,
   getPugPackTemplates,
   parseBoardTarget,
+  type PugMemberPanel,
 } from '../src/ui/pug-pack/index.ts';
 import { findNode, nextTurn, uiBundle, uiHarness } from './helpers/ui-harness.ts';
 
@@ -204,7 +202,7 @@ test('canShowSwarmMemberPanel unlocks ordinary chats only when collaborationEnab
   harness.unmount();
 });
 
-test('board timeline orders messages chronologically with #seq, deduplicates ids, and interleaves milestones', () => {
+test('board orders what was said by time and shows each message once', () => {
   const root = makeWorkflow('root', { createdAt: '2026-12-09T12:00:00.000Z' });
   const researcher = makeWorkflow('res', {
     createdAt: '2026-12-09T12:01:00.000Z',
@@ -257,23 +255,11 @@ test('board timeline orders messages chronologically with #seq, deduplicates ids
     },
   ];
   const timeline = buildPugBoardTimeline(members, human, comms);
-  const msgs = timeline.filter((entry) => entry.kind === 'message');
-  assert.equal(msgs.length, 2);
   assert.deepEqual(
-    msgs.map((entry) => [entry.seq, entry.id, entry.source]),
+    timeline.map((entry) => [entry.id, entry.source, entry.fromLabel, entry.toLabel]),
     [
-      [1, 'm1', 'agent'],
-      [2, 'm2', 'human'],
-    ],
-  );
-  const milestones = timeline.filter((entry) => entry.kind === 'milestone');
-  assert.deepEqual(
-    milestones.map((entry) => [entry.memberId, entry.event]),
-    [
-      ['res', 'joined'],
-      ['fail', 'joined'],
-      ['res', 'done'],
-      ['fail', 'failed'],
+      ['m1', 'agent', members[0]!.role, '研究员'],
+      ['m2', 'human', '你', '研究员'],
     ],
   );
 
@@ -330,11 +316,11 @@ test('sequential @all fan-out skips external agents and reports partial failures
   assert.equal(result.failed[0]!.memberId, 'worker');
 });
 
-test('graph layout enforces depth <= 4, 160x48 cards, solid/dashed edges, and > 8 sibling collapse', () => {
+test('every member of a large, deep pack keeps its own lane and its dependencies', () => {
   const root = makeWorkflow('root');
   const children = Array.from({ length: 10 }, (_, i) =>
     makeWorkflow(`c${i}`, {
-      createdAt: `2026-12-09T12:00:0${Math.min(9, i)}.000Z`,
+      createdAt: `2026-12-09T12:00:0${i}.000Z`,
       delegation: {
         parentId: 'root',
         requestId: `rc-${i}`,
@@ -343,40 +329,16 @@ test('graph layout enforces depth <= 4, 160x48 cards, solid/dashed edges, and > 
       },
     }),
   );
-  // Deep chain past depth 4: c0 -> d2 -> d3 -> d4 -> d5
-  const d2 = makeWorkflow('d2', { delegation: { parentId: 'c0', requestId: 'd2', role: 'scout' } });
-  const d3 = makeWorkflow('d3', { delegation: { parentId: 'd2', requestId: 'd3', role: 'scout' } });
-  const d4 = makeWorkflow('d4', { delegation: { parentId: 'd3', requestId: 'd4', role: 'scout' } });
-  const d5 = makeWorkflow('d5', { delegation: { parentId: 'd4', requestId: 'd5', role: 'reviewer' } });
-  const members = swarmMembers([root, ...children, d2, d3, d4, d5], [], []);
-
-  const collapsed = computePugGraphLayout(members, [
-    { id: 'comm1', from: 'c0', to: 'c1', text: 'hi', at: baseAt, runId: 'r' },
-  ]);
-  for (const node of collapsed.nodes) {
-    assert.equal(node.width, GRAPH_NODE_WIDTH);
-    assert.equal(node.height, GRAPH_NODE_HEIGHT);
-    assert.ok(node.depth <= GRAPH_MAX_DEPTH, `${node.id} depth ${node.depth} exceeds ${GRAPH_MAX_DEPTH}`);
-  }
-  const directUnderRoot = collapsed.nodes.filter((node) => node.depth === 1);
-  assert.equal(directUnderRoot.length, GRAPH_SIBLING_LIMIT);
-  assert.equal(collapsed.overflow.length, 1);
-  assert.equal(collapsed.overflow[0]!.hiddenCount, 2);
-  assert.ok(collapsed.edges.some((edge) => edge.kind === 'delegation' && edge.from === 'root' && edge.to === 'c0'));
-  assert.ok(collapsed.edges.some((edge) => edge.kind === 'depends' && edge.from === 'c0' && edge.to === 'c1'));
-  assert.ok(
-    collapsed.edges.some(
-      (edge) => edge.kind === 'message' && edge.from === 'c0' && edge.to === 'c1' && edge.count === 1,
-    ),
+  const chain = ['d2', 'd3', 'd4', 'd5'].map((id, i) =>
+    makeWorkflow(id, { delegation: { parentId: i ? `d${i + 1}` : 'c0', requestId: id, role: 'scout' } }),
   );
-
-  // Expanding parent shows all 10 siblings.
-  const expanded = computePugGraphLayout(members, [], new Set(['root']));
-  assert.equal(expanded.nodes.filter((node) => node.depth === 1).length, 10);
-  assert.equal(expanded.overflow[0]!.expanded, true);
+  const members = swarmMembers([root, ...children, ...chain], [], []);
+  const { lanes } = buildPackTimeline({ members, runs: [], now: Date.parse(baseAt) });
+  assert.equal(lanes.length, 15);
+  assert.deepEqual(lanes.find((lane) => lane.id === 'c1')?.dependsOn, ['c0']);
 });
 
-test('dashboard renders all 4 tabs, blocks fake pause buttons, disables external nudge, and protects private reasoning', () => {
+test('dashboard shows the whole pack on one page, blocks fake pause buttons, disables external nudge, and protects private reasoning', () => {
   const root = makeWorkflow('root', {
     taskList: {
       updatedAt: baseAt,
@@ -426,8 +388,6 @@ test('dashboard renders all 4 tabs, blocks fake pause buttons, disables external
     memberMessages: [],
     messages,
     loading: false,
-    onTabChange() {},
-    selectedId: 'res',
     onSelectMember() {},
     sending: false,
     boardDraft: '',
@@ -443,43 +403,67 @@ test('dashboard renders all 4 tabs, blocks fake pause buttons, disables external
     onBackToChat() {},
   };
 
-  // Tab 1: Overview
-  const overviewHtml = renderToStaticMarkup(createElement(PugPackDashboardView, { ...baseProps, tab: 'overview' }));
-  assert.match(overviewHtml, /当前目标/);
-  assert.match(overviewHtml, /并行省了约 8 分钟/);
-  assert.match(overviewHtml, /Checking express train schedules/);
-  assert.match(overviewHtml, /Gather transit options/);
-  assert.doesNotMatch(overviewHtml, /PRIVATE_REASONING_LEAK_GUARD/);
+  // The page: goal, checklist, a lane per member, what they said, and the templates. No tabs, nothing opened by itself.
+  const plan = swarmPlan([root, researcher, external], members)!;
+  const page = renderToStaticMarkup(createElement(PugPackDashboardView, { ...baseProps, plan }));
+  assert.match(page, /Task for root/);
+  assert.match(page, /任务清单做完 0\/1/);
+  assert.match(page, /并行省了约 8 分钟/);
+  assert.equal(page.match(/class="pack-lane"/g)?.length, 3);
+  assert.match(page, /它们在说什么/);
+  assert.match(page, /Start with trains\./);
+  assert.match(page, /<option value="all">整群<\/option>/);
+  assert.match(page, /组一支新的/);
+  assert.match(page, /aria-label="刷新狗群"/);
+  assert.match(page, /返回对话/);
+  assert.doesNotMatch(page, /role="tab"|side-sheet/);
 
-  // Tab 2: Board
-  const boardHtml = renderToStaticMarkup(createElement(PugPackDashboardView, { ...baseProps, tab: 'board' }));
-  assert.match(boardHtml, /#1/);
-  assert.match(boardHtml, /@全体成员/);
-  assert.match(boardHtml, /将跳过 1 位外部智能体|Start with trains/);
+  // Writing to everyone names who is left out.
+  const allHtml = renderToStaticMarkup(createElement(PugPackDashboardView, { ...baseProps, boardTarget: 'all' }));
+  assert.match(allHtml, /将跳过 1 位外部智能体/);
 
-  // Tab 3: Members (normal + external agent)
-  const membersHtml = renderToStaticMarkup(
-    createElement(PugPackDashboardView, { ...baseProps, tab: 'members', selectedId: 'res' }),
+  // One member's details (normal + external agent).
+  const state = { targets: [], runtimes: [], runs, workflows: [root, researcher, external] } as unknown as AppState;
+  const memberHtml = renderToStaticMarkup(
+    createElement(PugPackDashboardView, { ...baseProps, state, selectedId: 'res' }),
   );
-  assert.match(membersHtml, /团队成员/);
-  assert.match(membersHtml, /停止此成员/);
-  assert.doesNotMatch(membersHtml, /暂停此成员|Pause member/i, 'never render a fake pause button');
+  assert.match(memberHtml, /Checking express train schedules/);
+  assert.match(memberHtml, /side-sheet/);
+  assert.match(memberHtml, /最新结果[\s\S]*Found 3 routes\./);
+  assert.match(memberHtml, /停止此成员/);
+  assert.doesNotMatch(memberHtml, /暂停此成员|Pause member/i, 'never render a fake pause button');
 
-  const externalHtml = renderToStaticMarkup(
-    createElement(PugPackDashboardView, { ...baseProps, tab: 'members', selectedId: 'ext' }),
-  );
+  const externalHtml = renderToStaticMarkup(createElement(PugPackDashboardView, { ...baseProps, selectedId: 'ext' }));
   assert.match(externalHtml, /外部智能体暂不支持在狗群中直接留言/);
   assert.match(externalHtml, /<textarea[^>]*disabled=""/);
+  for (const html of [page, memberHtml, externalHtml]) assert.doesNotMatch(html, /PRIVATE_REASONING_LEAK_GUARD/);
 
-  // Tab 4: Graph
-  const graphHtml = renderToStaticMarkup(createElement(PugPackDashboardView, { ...baseProps, tab: 'graph' }));
-  assert.match(graphHtml, /pug-graph-edges/);
-  assert.match(graphHtml, /pug-graph-node/);
-  assert.match(graphHtml, /显示留言连线/);
+  // The lead's details list what the job was split into.
+  assert.match(
+    renderToStaticMarkup(createElement(PugPackDashboardView, { ...baseProps, plan, selectedId: 'root' })),
+    /Gather transit options/,
+  );
+
+  // A host with its own side panel gets the same details instead of the sheet.
+  let panel: PugMemberPanel | undefined;
+  const hosted = renderToStaticMarkup(
+    createElement(PugPackDashboardView, {
+      ...baseProps,
+      selectedId: 'res',
+      renderMemberPanel: (next: PugMemberPanel) => {
+        panel = next;
+        return null;
+      },
+    }),
+  );
+  assert.equal(panel?.member.id, 'res');
+  assert.equal(panel?.title, '研究员');
+  assert.match(renderToStaticMarkup(createElement('div', null, panel?.content)), /Found 3 routes\./);
+  assert.equal(typeof hosted, 'string');
 
   // Empty state renders everyday template picker (no Code Review for scope='chat')
   const emptyHtml = renderToStaticMarkup(
-    createElement(PugPackDashboardView, { ...baseProps, members: [], workflows: [], runs: [], tab: 'overview' }),
+    createElement(PugPackDashboardView, { ...baseProps, members: [], workflows: [], runs: [] }),
   );
   assert.match(emptyHtml, /深度调研团/);
   assert.doesNotMatch(emptyHtml, /项目代码审查团/);
@@ -504,7 +488,7 @@ test('dashboard renders all 4 tabs, blocks fake pause buttons, disables external
   assert.match(openBtnHtml, /pug-pack-open-dot/);
 });
 
-test('interactive dashboard switches to Members on graph node click and opts ordinary chat in via template', async () => {
+test('interactive dashboard opens a member from its lane and opts ordinary chat in via template', async () => {
   const code = await uiBundle('src/ui/pug-pack/PugPackDashboard.tsx');
   const h = uiHarness(code);
   const calls: Array<{ path: string; body: unknown; method?: string }> = [];
@@ -561,17 +545,16 @@ test('interactive dashboard switches to Members on graph node click and opts ord
   assert.equal(incognitoTree, null);
   h.unmount();
 
-  // Clicking a graph node in PugPackDashboardView selects that member and switches tab to 'members'.
+  // Choosing a lane reports that member; the page has no other place to go.
   const root = makeWorkflow('root');
   const worker = makeWorkflow('worker', {
     delegation: { parentId: 'root', requestId: 'r1', role: 'worker', agent: { label: '研究员' } },
   });
   const members = swarmMembers([root, worker], [makeRun('root'), makeRun('worker')], []);
   const roster = assignPugRoster(members);
-  let activeTab = 'graph';
   let pickedMember = '';
   const h2 = uiHarness(code);
-  const graphView = h2.render('PugPackDashboardView', {
+  const packView = h2.render('PugPackDashboardView', {
     conversation,
     project: chatProject,
     runs: [makeRun('root'), makeRun('worker')],
@@ -582,11 +565,6 @@ test('interactive dashboard switches to Members on graph node click and opts ord
     memberMessages: [],
     messages: [],
     loading: false,
-    tab: 'graph',
-    onTabChange: (tab: string) => {
-      activeTab = tab;
-    },
-    selectedId: 'root',
     onSelectMember: (id: string) => {
       pickedMember = id;
     },
@@ -601,11 +579,10 @@ test('interactive dashboard switches to Members on graph node click and opts ord
     onPickTemplate() {},
     onRefresh() {},
   });
-  const graphComp = findNode(graphView, (node) => node.type?.name === 'PugPackGraph');
-  assert.ok(graphComp);
-  graphComp!.props.onSelectMember('worker');
+  const timeline = findNode(packView, (node) => node.type?.name === 'PackTimeline');
+  assert.ok(timeline);
+  timeline!.props.onSelectMember(members[1]);
   assert.equal(pickedMember, 'worker');
-  assert.equal(activeTab, 'members');
   h2.unmount();
 });
 
@@ -656,12 +633,11 @@ test('two-root conversation scopes dashboard & @all strictly to the active root 
     Array.from(view.props.members, (member: { id: string }) => member.id),
     ['new-root', 'new-child'],
   );
-  // Lifted boardTarget survives tab switches and board sends do not wipe an unrelated member draft slot.
+  assert.equal(view.props.selectedId, undefined, 'no member opens by itself');
+  // The board's target survives other renders and board sends do not wipe an unrelated member draft slot.
   view.props.onBoardTargetChange('new-child');
   view.props.onMemberDraft('new-child', 'Same text');
   view.props.onBoardDraft('Same text');
-  view.props.onTabChange('members');
-  view.props.onTabChange('board');
   view = h.render('PugPackDashboard', props);
   assert.equal(view.props.boardTarget, 'new-child');
   await view.props.onSendBoardMember(view.props.members[1], 'Same text', 'Same text');
@@ -690,7 +666,7 @@ test('two-root conversation scopes dashboard & @all strictly to the active root 
   h.unmount();
 });
 
-test('eligibility rules, editable board textarea, stopped roots, waiting blocked, continuations, paging, graph offsets, and stop scope', async () => {
+test('eligibility rules, editable board textarea, stopped roots, waiting blocked, continuations, paging, and stop scope', async () => {
   // 1. Shared eligibility excludes stopped/cancelled members, external agents, and children of a stopped root.
   const stoppedRoot = makeWorkflow('s-root', { status: 'cancelled', stopped: true });
   const childOfStopped = makeWorkflow('s-child', {
@@ -713,7 +689,7 @@ test('eligibility rules, editable board textarea, stopped roots, waiting blocked
   assert.equal(fanCalls.length, 0);
   assert.equal(fanRes.skippedIneligible, 2);
 
-  // 2. Waiting blocked (waitingOn) classifies as 'waiting', not failed milestone; continuations keep immutable joinedAt.
+  // 2. Waiting blocked (waitingOn) classifies as 'waiting', not as a failure; continuations keep immutable joinedAt.
   const root = makeWorkflow('root', { createdAt: '2026-12-09T12:00:00.000Z' });
   const waitingBlocked = makeWorkflow('wb', {
     status: 'blocked',
@@ -762,15 +738,10 @@ test('eligibility rules, editable board textarea, stopped roots, waiting blocked
     ],
     [],
   );
-  assert.ok(
-    !timeline.some((entry) => entry.kind === 'milestone' && entry.memberId === 'wb' && entry.event === 'failed'),
-  );
-  const contJoin = timeline.find(
-    (entry) => entry.kind === 'milestone' && entry.memberId === 'cont-1' && entry.event === 'joined',
-  );
-  assert.equal(contJoin?.at, '2026-12-09T12:02:00.000Z');
+  const lanes = buildPackTimeline({ members, runs: [], now: Date.parse('2026-12-09T12:20:00.000Z') }).lanes;
+  assert.equal(lanes.find((lane) => lane.id === 'wb')?.status, 'background');
 
-  // 3. Board textarea stays editable when typing @External or @Unknown (only submit is disabled), and unavailable pills render as <span>.
+  // 3. Board textarea stays editable when typing @External or @Unknown (only submit is disabled), and names of members no longer here are plain text.
   const roster = assignPugRoster(members);
   const extBoardHtml = renderToStaticMarkup(
     createElement(PugPackBoard, {
@@ -790,7 +761,7 @@ test('eligibility rules, editable board textarea, stopped roots, waiting blocked
   );
   assert.doesNotMatch(extBoardHtml, /<textarea[^>]*disabled/, 'typing @External never locks the board textarea');
   assert.match(extBoardHtml, /<button type="submit"[^>]*disabled=""/);
-  assert.match(extBoardHtml, /<span class="pug-mention-pill unavailable"/);
+  assert.match(extBoardHtml, /<span class="pack-note-name" translate="no">gone-member<\/span>/);
 
   // @all disables submit when every member is external.
   const onlyExternalHtml = renderToStaticMarkup(
@@ -839,15 +810,7 @@ test('eligibility rules, editable board textarea, stopped roots, waiting blocked
   );
   assert.match(pagedHtml, /加载更早记录（还有 5 条）/);
 
-  // 5. Graph offsets reciprocal message edges so a->b and b->a never collide, and stop button names active descendants.
-  const layout = computePugGraphLayout(members, [
-    { id: 'ab', from: 'root', to: 'wb', text: 'a', at: baseAt, runId: 'r' },
-    { id: 'ba', from: 'wb', to: 'root', text: 'b', at: baseAt, runId: 'r' },
-  ]);
-  const ab = layout.edges.find((edge) => edge.kind === 'message' && edge.from === 'root' && edge.to === 'wb')!;
-  const ba = layout.edges.find((edge) => edge.kind === 'message' && edge.from === 'wb' && edge.to === 'root')!;
-  assert.notEqual(ab.mid.x, ba.mid.x, 'reciprocal message edge midpoints do not overlap');
-
+  // 5. The stop button names how many active descendants stop too.
   assert.equal(countActiveDescendants('root', members), 3);
   const stopBranchHtml = renderToStaticMarkup(
     createElement(PugPackDashboardView, {
@@ -861,8 +824,6 @@ test('eligibility rules, editable board textarea, stopped roots, waiting blocked
       memberMessages: [],
       messages: [],
       loading: false,
-      tab: 'members',
-      onTabChange() {},
       selectedId: 'root',
       onSelectMember() {},
       sending: false,
@@ -979,7 +940,7 @@ test('partial @all failure preserves draft and retries only failed members; temp
   assert.deepEqual(routesHit, [`/api/conversations/${conversation.id}/work/settings`]);
 });
 
-test('unmount stops pending template/fan-out, leading-space mentions, Enter retries failed-only, waiting root priority, archived history, exact cancel scope, and folded graph deps', async () => {
+test('unmount stops pending template/fan-out, leading-space mentions, Enter retries failed-only, waiting root priority, archived history, and exact cancel scope', async () => {
   // 1. Unmount mid-template PATCH prevents prefill/onBackToChat; unmount mid-fanOutAll stops remaining sends.
   const dashCode = await uiBundle('src/ui/pug-pack/PugPackDashboard.tsx');
   let resolvePatch!: () => void;
@@ -1133,11 +1094,9 @@ test('unmount stops pending template/fan-out, leading-space mentions, Enter retr
     [],
     fullFamily,
   );
-  const archEntry = archTimeline.find((e) => e.kind === 'message' && e.id === 'arch-msg');
-  assert.equal(archEntry?.kind, 'message');
-  if (archEntry?.kind === 'message') assert.equal(archEntry.toLabel, '已归档研究员');
+  assert.equal(archTimeline.find((entry) => entry.id === 'arch-msg')?.toLabel, '已归档研究员');
 
-  // 5. countActiveDescendants uses exact workflow.id parent linkage, and Graph announces folded dependencies.
+  // 5. countActiveDescendants uses exact workflow.id parent linkage.
   const oldRootRun = makeWorkflow('root-v1', { status: 'completed', createdAt: '2026-12-09T12:00:00.000Z' });
   const newRootRun = makeWorkflow('root-v2', {
     parentWorkflowId: 'root-v1',
@@ -1155,11 +1114,12 @@ test('unmount stops pending template/fan-out, leading-space mentions, Enter retr
   const contFamily = swarmMembers([oldRootRun, newRootRun, childOfOldRun, childOfCurrentRun], [], []);
   assert.equal(countActiveDescendants('root-v1', contFamily), 1, 'only counts active children of current workflow.id');
 
-  // Folded dependency (>8 siblings so c9 is collapsed into +2) is still announced on c0's graph node aria-label.
-  const foldRoot = makeWorkflow('f-root');
-  const foldKids = Array.from({ length: 10 }, (_, idx) =>
+  // Among many members, the one waited for is named in the waiting member's lane and details.
+  const crowdRoot = makeWorkflow('f-root');
+  const crowd = Array.from({ length: 10 }, (_, idx) =>
     makeWorkflow(`fk-${idx}`, {
       createdAt: `2026-12-09T12:00:${String(idx).padStart(2, '0')}.000Z`,
+      ...(idx === 0 ? { status: 'queued', runIds: [] } : {}),
       delegation: {
         parentId: 'f-root',
         requestId: `fk-${idx}`,
@@ -1169,21 +1129,20 @@ test('unmount stops pending template/fan-out, leading-space mentions, Enter retr
       },
     }),
   );
-  const foldMembers = swarmMembers([foldRoot, ...foldKids], [], []);
-  const foldGraphHtml = renderToStaticMarkup(
+  const crowdMembers = swarmMembers([crowdRoot, ...crowd], [], []);
+  const crowdHtml = renderToStaticMarkup(
     createElement(PugPackDashboardView, {
       conversation,
       project: chatProject,
       runs: [],
-      workflows: [foldRoot, ...foldKids],
-      members: foldMembers,
-      roster: assignPugRoster(foldMembers),
+      workflows: [crowdRoot, ...crowd],
+      members: crowdMembers,
+      roster: assignPugRoster(crowdMembers),
       communications: [],
       memberMessages: [],
       messages: [],
       loading: false,
-      tab: 'graph',
-      onTabChange() {},
+      selectedId: 'fk-0',
       onSelectMember() {},
       sending: false,
       boardDraft: '',
@@ -1196,5 +1155,6 @@ test('unmount stops pending template/fan-out, leading-space mentions, Enter retr
       onRefresh() {},
     }),
   );
-  assert.match(foldGraphHtml, /依赖 成员9/, 'announces folded prerequisite dependency in node aria-label');
+  assert.match(crowdHtml, /等 成员9 做完/);
+  assert.match(crowdHtml, /要等谁先做完[\s\S]*成员9/);
 });
