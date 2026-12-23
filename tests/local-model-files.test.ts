@@ -30,12 +30,14 @@ function macHome(t: TestContext, memoryGb = 96) {
   });
   const ran: string[] = [];
   // Reported, never written: NTFS gives a file its full size on disk, and a CI machine has no room for a model.
+  // Looked up with one kind of slash: on Windows this file joins with \\ and the pretend Mac asks with /.
   const sizes = new Map<string, number>();
+  const key = (path: fs.PathLike) => String(path).replaceAll('\\', '/');
   const write = (path: string, value: unknown = {}, bytes?: number) => {
     const file = join(home, path);
     mkdirSync(dirname(file), { recursive: true });
     writeFileSync(file, typeof value === 'string' ? value : JSON.stringify(value), { mode: 0o755 });
-    if (bytes) sizes.set(file, bytes);
+    if (bytes) sizes.set(key(file), bytes);
   };
   write('.omlx/bin/omlx', '#!/bin/sh\n');
   const model = (id: string, size: number, config: object = {}, extra: Record<string, string> = {}) => {
@@ -61,7 +63,7 @@ function macHome(t: TestContext, memoryGb = 96) {
       existsSync: (path: fs.PathLike) => String(path).startsWith(home) && fs.existsSync(path),
       statSync: ((path: fs.PathLike, options?: fs.StatSyncOptions) => {
         const stat = fs.statSync(path, options);
-        const size = sizes.get(String(path));
+        const size = sizes.get(key(path));
         return stat && size ? Object.assign(stat, { size }) : stat;
       }) as typeof fs.statSync,
     },
