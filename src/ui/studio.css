@@ -9571,12 +9571,12 @@ label.exec-option,
 .confirm-dialog .button.danger {
   background: var(--danger-solid);
   border-color: transparent;
-  color: var(--on-accent);
+  color: var(--on-danger);
 }
 .confirm-dialog .button.danger:hover:not(:disabled) {
   background: var(--danger-hover);
   border-color: transparent;
-  color: var(--on-accent);
+  color: var(--on-danger);
 }
 
 .card-name.editing input:focus,
@@ -9821,7 +9821,7 @@ label.exec-option,
   padding: 0;
   border: 0;
   border-radius: 50%;
-  background: #3758d6;
+  background: var(--text);
   cursor: pointer;
 }
 .accent-swatch[data-accent='violet'] {

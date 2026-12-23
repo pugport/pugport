@@ -158,7 +158,7 @@ export class ModTools {
   private refused(mod: InstalledModTools) {
     return new ModToolError(
       'E_PERMISSION',
-      `The user does not allow AI to use the Mod "${mod.title}". Do not try again; they can allow it in Extensions › Mods.`,
+      `The user does not allow AI to use the Mod "${mod.title}". Do not try again; they can allow it on the Mod page.`,
     );
   }
 
@@ -277,7 +277,7 @@ export class ModTools {
     if (!target)
       throw new ModToolError(
         'E_NOT_OPENED',
-        `"${mod.title}" has not been opened yet, so it has no saved data. Ask the user to open it once from Extensions › Mods.`,
+        `"${mod.title}" has not been opened yet, so it has no saved data. Ask the user to open it once from the Mod page.`,
       );
     if (this.pending.size >= maxPending)
       throw new ModToolError('E_LIMIT', 'Too many Mod tool calls are running. Wait for them, then call it again.');

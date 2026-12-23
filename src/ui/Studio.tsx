@@ -767,7 +767,8 @@ export default function Studio() {
   );
   /** Every side sheet opens here, so they all take the same full-height place on the right. */
   const [sheetLayer, setSheetLayer] = useState<HTMLElement | null>(null);
-  const packShown = page === 'workspace' && !!packChatId && packOpenFor === packChatId;
+  const [packPicking, setPackPicking] = useState(false);
+  const packShown = page === 'workspace' && (packPicking || (!!packChatId && packOpenFor === packChatId));
   const onNewTask =
     page === 'workspace' &&
     !packShown &&
@@ -2749,6 +2750,7 @@ export default function Studio() {
                               packOpen={!!item && packOpenFor === item.id}
                               onPackOpen={(open) => setPackOpenFor(open && item ? item.id : undefined)}
                               onAllAccounts={() => void openPage('resources')}
+                              onPackTemplatesShown={index === 0 ? setPackPicking : undefined}
                               packTemplatesRequest={index === 0 && packTemplatesRequest}
                               onPackTemplatesHandled={() => setPackTemplatesRequest(false)}
                               onInspect={(id) => inspectRun(id, item?.id)}

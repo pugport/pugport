@@ -132,3 +132,13 @@
 .message-heading:has(.reply-identity .service-pug) > span:first-child {
   display: none;
 }
+/* Usage: ink for what is left, red only when it runs out; the running mark is enough, no glow around the card. */
+.quota-card:has(.executor-activity.running) {
+  border-color: transparent;
+  animation: none;
+  box-shadow: none;
+}
+.palette-input input:focus-visible {
+  outline: 0;
+  box-shadow: none;
+}

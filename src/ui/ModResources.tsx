@@ -84,8 +84,8 @@ export function SavedModResources({
   return (
     <>
       <p className="store-context saved-mod-resources">
-        <span>已保存的银行和 Mod 数据</span> ·{' '}
-        <button type="button" className="store-detail-button" onClick={() => setManage(true)}>
+        <span>已保存的银行和 Mod 数据</span>
+        <button type="button" className="button quiet tiny" onClick={() => setManage(true)}>
           管理
         </button>
       </p>

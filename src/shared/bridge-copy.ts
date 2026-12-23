@@ -15,7 +15,7 @@ export const mcpApprovalDenied = '用户未同意此 MCP 写入。';
 export const modToolsApprovalTitle = '允许 AI 使用这个 Mod';
 export const modToolWriteTitle = '修改 Mod 中的内容';
 export const modToolsApprovalNotice =
-  '允许后，任何 AI 都能用下面的工具；读到的内容会发给正在使用的模型。随时可以在“扩展 › Mods”里关闭。';
+  '允许后，任何 AI 都能用下面的工具；读到的内容会发给正在使用的模型。随时可以在 Mod 页关闭。';
 export const modToolsApprovalReads = '可以读取';
 export const modToolsApprovalWrites = '可以修改';
 export const mcpPermissionsChanged = '项目或 MCP 权限已变化，此调用未执行。';

@@ -2330,6 +2330,7 @@ export function ConversationWorkspace({
   onPackOpen,
   packTemplatesRequest,
   onAllAccounts,
+  onPackTemplatesShown,
   onPackTemplatesHandled,
 }: {
   /** The pack dashboard replaces this pane's chat; the window keeps it in step with the sidebar pill. */
@@ -2339,6 +2340,8 @@ export function ConversationWorkspace({
   packTemplatesRequest?: boolean;
   /** Opens the usage page, where every account is listed. */
   onAllAccounts?: () => void;
+  /** So the sidebar can mark 狗群 while the user picks who to put together. */
+  onPackTemplatesShown?: (shown: boolean) => void;
   onPackTemplatesHandled?: () => void;
   searchTarget?: { messageId: string; requestId: number };
   /** Extra toolbar buttons when shown in a split pane (close pane). */
@@ -3317,6 +3320,7 @@ export function ConversationWorkspace({
     (!conversation?.incognito && !conversation?.sideChat && !conversation?.lane && !!project && !project.removedAt);
   const packTemplateScope: Project['scope'] | undefined = project?.scope ?? (draftChat ? 'chat' : undefined);
   const packPickerShown = packTemplatesOpen && packTemplatesAllowed && !packShown;
+  useEffect(() => onPackTemplatesShown?.(packPickerShown), [packPickerShown]);
   useEffect(() => {
     if (!packTemplatesRequest) return;
     onPackTemplatesHandled?.();

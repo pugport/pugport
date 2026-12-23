@@ -1813,7 +1813,7 @@ export class AgentBridge {
     tools.check(tool, args);
     if (access === 'off')
       throw new Error(
-        `The user does not allow AI to use the Mod "${mod.title}". Do not try again; they can allow it in Extensions › Mods.`,
+        `The user does not allow AI to use the Mod "${mod.title}". Do not try again; they can allow it on the Mod page.`,
       );
     if (access === 'ask') {
       const key = `${caller.run.id}:${mod.modId}`;
