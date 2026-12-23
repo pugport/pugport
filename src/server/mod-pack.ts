@@ -9,6 +9,7 @@ import {
   MOD_JS_MAX_BYTES,
   MOD_PACKAGE_MAX_BYTES,
   modManifestSchema,
+  modToolSlot,
   type ModManifest,
 } from '../shared/mods-manifest.ts';
 import { trustedDirectory } from './platform/trusted-path.ts';
@@ -45,6 +46,19 @@ export function modWarnings(manifest: ModManifest, packageBytes?: number): strin
           `warn: ui.entries.${key}.${kind}: ${used} of ${limit} bytes (${Math.round((used / limit) * 100)}% of limit)`,
         );
     }
+  }
+  const slot = modToolSlot(manifest);
+  const contribution = slot && manifest.contributions?.[slot];
+  if (manifest.tools && contribution?.kind === 'web') {
+    const source = manifest.ui?.entries[contribution.entry]?.js ?? '';
+    const handled = new Set(
+      [...source.matchAll(/\btools\s*\.\s*handle\s*\(\s*(['"`])([a-z0-9_]+)\1/g)].map((match) => match[2]),
+    );
+    for (const [index, tool] of manifest.tools.entries())
+      if (!handled.has(tool.name))
+        warnings.push(
+          `warn: tools.${index}: no pugport.tools.handle('${tool.name}', …) found in ui.entries.${contribution.entry}.js, the entry that answers tool calls`,
+        );
   }
   const total = packageBytes ?? Buffer.byteLength(`${JSON.stringify(manifest, null, 2)}\n`);
   if (total >= Math.ceil(MOD_PACKAGE_MAX_BYTES * MOD_WARN_THRESHOLD))
