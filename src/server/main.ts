@@ -202,8 +202,6 @@ import { AccountService, accountCliProviders } from './account-service.ts';
 import { accountRoutes } from './account-routes.ts';
 import { registerExternalClaudeProfileRoutes } from './external-claude-profiles.ts';
 import { clearClaudeSubscriptionCache } from './claude-subscription.ts';
-import { BotsService } from './bots.ts';
-import { botRoutes } from './bot-routes.ts';
 import {
   PersonalMemoryService,
   fileProjectMemory,
@@ -212,7 +210,6 @@ import {
 } from './personal-memory.ts';
 import { organizeUndoRoutes } from './organize-undo-routes.ts';
 import { SessionRecallIndex } from './session-recall.ts';
-import type { SlackHandoverBot } from './node/peer-protocol.ts';
 import type { AccountMainMessage } from '../shared/account-ui.ts';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -619,20 +616,12 @@ scheduledTasks.backgroundTick = () => externalDigests.tick();
 externalDigestRoutes(app, externalDigests);
 // A chosen node keeps the handed-over Slack setup in slack-gateway-node.json, separate from this machine's desktop.
 const desktopName = '桌面版 PugPort';
-const {
-  hostsSlack,
-  host: hostSlackHere,
-  restoreBots: restoreSlackBots,
-} = nodeSlackHost({
+const { hostsSlack, host: hostSlackHere } = nodeSlackHost({
   store: slackStore,
   gateway: slack,
   flagFile: join(dataDir, 'slack-host.json'),
   desktopName,
 });
-// A node running Slack answers with the Bot bindings the desktop handed over with it.
-if (role === 'node') restoreSlackBots();
-/** The desktop's Slack Bot bindings, sent along when a device node takes over Slack; set once Bots exist. */
-let slackHandoverBots: () => SlackHandoverBot[] = () => [];
 const githubHostFlag = join(dataDir, 'github-host.json');
 const maintainerConfigFile = join(dataDir, 'maintainer.json');
 let desktopMaintainerConfig: DesktopMaintainerConfig | undefined;
@@ -766,7 +755,6 @@ const devices: Devices | undefined =
         slack: {
           config: () => slackStore.read(),
           standby: (hostedBy) => slack.setStandby(hostedBy),
-          bots: () => slackHandoverBots(),
         },
         github: {
           config: githubHostingConfig,
@@ -906,22 +894,6 @@ externalAgentRoutes(app, externalAgents, () => {
   const address = server.address();
   return address && typeof address !== 'string' ? address.port : 0;
 });
-// Bots bind existing routines, external agents and Slack channels; they add no scheduler or gateway of their own.
-const bots = new BotsService({
-  store: workspace.store,
-  scheduledTasks,
-  customPresets: () => controller.settings.agentPresets ?? [],
-  externalAgents,
-  // On a node the handed-over bindings (restoreSlackBots) answer Slack, not this node's own Bot records.
-  slackGateway: role === 'desktop' ? slack : { view: () => slack.view() },
-  externalEvents: new ExternalEvents(workspace.store),
-  // The device running Slack answers with the bindings handed over with it; keep them current.
-  onSlackBindingsChanged: devices ? () => void devices.syncSlackBots() : undefined,
-});
-slackHandoverBots = () => bots.slackHandoverBindings();
-// Bot writes (create, change, delete, run, stop) act as the owner: PugPort's own executors cannot make them.
-app.use('/api/bots', refuseExecutors);
-botRoutes(app, bots);
 app.post('/mcp', async (req, res) => {
   await sendMcpReply(res, req.headers.accept, (signal) =>
     agentBridge.handle(req.headers.authorization, req.body, signal),

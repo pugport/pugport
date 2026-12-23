@@ -84,8 +84,6 @@ test('sidebar exposes the project menu, missing-folder shortcut and restore API'
       settings: {},
     },
     api: async (path: string) => {
-      // The sidebar Bots list is read at startup; only project actions count here.
-      if (path === '/api/bots') return { bots: [], templates: [] };
       calls.push(path);
       if (rejectMove && path.endsWith('/move-to-chats')) throw Error('文件夹还在，不需要移到对话。');
       if (path.endsWith('/move-to-chats'))

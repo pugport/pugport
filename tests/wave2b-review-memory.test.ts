@@ -421,11 +421,10 @@ test('memory write routes refuse PugPort executors, keep reads open, and report 
   assert.match(((await missing.json()) as { error: string }).error, /未找到/);
 });
 
-test('main.ts guards memory and bots writes before their routes and syncs settings into USER.md', () => {
+test('main.ts guards memory writes before their routes and syncs settings into USER.md', () => {
   const source = readFileSync(join(import.meta.dirname, '..', 'src', 'server', 'main.ts'), 'utf8');
   const guard = source.indexOf("app.use('/api/memory', refuseExecutors);");
   assert.ok(guard > 0 && guard < source.indexOf('registerMemoryRoutes(app, {'));
-  assert.ok(source.indexOf("app.use('/api/bots', refuseExecutors);") < source.indexOf('botRoutes(app'));
   assert.match(
     source,
     /if \(patch\.globalInstructions !== undefined\) personalMemory\.updateUserOwnerBlock\(patch\.globalInstructions\);/,

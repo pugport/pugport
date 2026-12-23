@@ -5,10 +5,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { codexAdapter } from '../src/server/adapters/codex.ts';
 import { PersonalMemoryService } from '../src/server/personal-memory.ts';
-import { handedOverSlackBots, nodeSlackHost } from '../src/server/node/slack-host.ts';
+import { nodeSlackHost } from '../src/server/node/slack-host.ts';
 import { slackHostRequestSchema } from '../src/server/node/peer-protocol.ts';
 import type { SlackConfigStore } from '../src/server/slack-config.ts';
-import type { SlackBotResolver } from '../src/server/slack-gateway.ts';
 import type { ExecuteContext } from '../src/shared/types.ts';
 import { normalPrompt } from './helpers/normal-prompt.ts';
 import { fixture, input, result, settled } from './helpers/session-workspace.ts';
@@ -58,56 +57,28 @@ test('curated memory reaches ordinary chats, never incognito ones, which also lo
   assert.doesNotMatch(prompts[1]!, /SYNTHETIC_OWNER_INSTRUCTION|SYNTHETIC_CURATED_FACT|个人指令|精选记忆/);
 });
 
-test('Slack Bot bindings travel with a node handover, survive a restart and are dropped on release', async (t) => {
-  const dir = tempDir(t, 'pugport-shell-slack-');
-  const flagFile = join(dir, 'slack-host.json');
-  const applied: (SlackBotResolver | undefined)[] = [];
-  const gateway = {
-    saveTokens: async () => {},
-    setStandby: async () => {},
-    setEnabled: async () => {},
-    setBots: (bots: SlackBotResolver | undefined) => void applied.push(bots),
-  };
+test('a handover from a desktop that still has Slack Bots is accepted; its bindings are ignored and not stored', async (t) => {
+  const flagFile = join(tempDir(t, 'pugport-shell-slack-'), 'slack-host.json');
+  const gateway = { saveTokens: async () => {}, setStandby: async () => {}, setEnabled: async () => {} };
   const store = { update: async (change: (config: Record<string, unknown>) => void) => change({}) };
-  const host = () =>
-    nodeSlackHost({
-      store: store as unknown as SlackConfigStore,
-      gateway: gateway as unknown as Parameters<typeof nodeSlackHost>[0]['gateway'],
-      flagFile,
-      desktopName: 'Desktop',
-    });
-  const bots = [
-    { botId: 'bot-channel', channel: 'C0SYNTH', enabled: true, presetId: 'investigation' },
-    { botId: 'bot-default', enabled: false },
-  ];
-  const request = {
-    host: true as const,
+  const host = nodeSlackHost({
+    store: store as unknown as SlackConfigStore,
+    gateway: gateway as unknown as Parameters<typeof nodeSlackHost>[0]['gateway'],
+    flagFile,
+    desktopName: 'Desktop',
+  });
+  // A flag file written before Bots were removed still says who hosts Slack.
+  writeFileSync(flagFile, JSON.stringify({ host: true, bots: [{ botId: 'bot-default', enabled: false }] }));
+  assert.equal(host.hostsSlack(), true);
+  const request = slackHostRequestSchema.parse({
+    host: true,
     appToken: 'xapp-1-A0SYNTH-0000000000-syntheticappsecretAAAA',
     botToken: ['xoxb', '0000000000', '0000000000', 'syntheticbotsecretBBBB'].join('-'),
     users: [],
-    bots,
-  };
-  assert.equal(slackHostRequestSchema.parse(request).host, true);
-  await host().host(request);
-  const resolver = applied.at(-1)!;
-  assert.deepEqual(resolver.resolve({ channel: 'C0SYNTH', user: 'U1', dm: false }), {
-    botId: 'bot-channel',
-    enabled: true,
-    presetId: 'investigation',
-    forceReadOnly: true,
-    forceUntrusted: true,
+    bots: [{ botId: 'bot-channel', channel: 'C0SYNTH', enabled: true, presetId: 'investigation' }],
   });
-  assert.equal(resolver.resolve({ channel: 'D0OWNER', user: 'U1', dm: true }), undefined, 'no DM hijack');
-  assert.equal(resolver.resolve({ channel: 'C0OTHER', user: 'U1', dm: false })?.botId, 'bot-default');
-  // After a restart the saved bindings apply again.
-  host().restoreBots();
-  assert.equal(applied.at(-1)?.resolve({ channel: 'C0SYNTH', user: 'U1', dm: false })?.botId, 'bot-channel');
-  await host().host({ host: false });
-  assert.equal(applied.at(-1), undefined);
+  assert.deepEqual(await host.host(request), { slackHost: true });
+  assert.equal(readFileSync(flagFile, 'utf8'), '{"host":true}\n');
+  await host.host({ host: false });
   assert.equal(readFileSync(flagFile, 'utf8'), '{"host":false}\n');
-  // A tampered flag file never applies malformed bindings.
-  writeFileSync(flagFile, JSON.stringify({ host: true, bots: [{ botId: 7 }] }));
-  host().restoreBots();
-  assert.equal(applied.at(-1), undefined);
-  assert.deepEqual(handedOverSlackBots([]).bindings?.(), []);
 });

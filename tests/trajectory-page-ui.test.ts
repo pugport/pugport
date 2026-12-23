@@ -87,8 +87,7 @@ async function openStudio(
   return uiHarness(await studioBundle, {
     __backend: {
       state: fixture,
-      // The sidebar Bots list is read at startup; the run-history reads under test go to `api`.
-      api: (path: string) => (path === '/api/bots' ? Promise.resolve({ bots: [], templates: [] }) : api(path)),
+      api,
       reload: async () => {},
       connection: 'connected',
     },

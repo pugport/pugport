@@ -161,23 +161,8 @@ import { isActiveWorkflow } from './queue-utils';
 import { ActivityDot } from './ActivityDot';
 import { useModReminders } from './mods/use-mod-reminders';
 import { defaultRequestMethod } from './backend-session';
-import { BotsSidebarSection } from './bots/BotsSidebarSection';
-import { BotCreateDialog } from './bots/BotCreateDialog';
-import { BotDetailView } from './bots/BotDetailView';
-import { BotWorkspace } from './bots/BotWorkspace';
-import { findBotTemplate } from '../shared/bots';
-import type {
-  BotCreateInput,
-  BotRunInput,
-  BotRunResponse,
-  BotTemplateId,
-  BotUpdateInput,
-  BotView,
-  BotsListResponse,
-} from '../shared/bots';
 import { PugPackClusterSprite, PugPackSidebarPill, pugPackPresence } from './pug-pack';
 import { CuratedMemorySettings } from './memory';
-import { listAgentPresets } from '../shared/agent-presets';
 import {
   confirmProjectRemoval,
   projectManagementItems,
@@ -186,16 +171,7 @@ import {
 } from './ProjectManagement';
 
 type Page =
-  | 'workspace'
-  | 'queue'
-  | 'runs'
-  | 'routines'
-  | 'resources'
-  | 'spend'
-  | 'integrations'
-  | 'settings'
-  | 'extensions'
-  | 'bots';
+  'workspace' | 'queue' | 'runs' | 'routines' | 'resources' | 'spend' | 'integrations' | 'settings' | 'extensions';
 const updatePageKey = 'pugport-ui-page';
 const pages: Record<Page, string> = {
   workspace: '工作区',
@@ -207,7 +183,6 @@ const pages: Record<Page, string> = {
   integrations: '连接',
   settings: '设置',
   extensions: '扩展',
-  bots: 'Bots',
 };
 /** Three places in the sidebar; related pages share one and switch with tabs at the top. */
 const navGroups = [
@@ -1550,99 +1525,6 @@ export default function Studio() {
     [openExtensions],
   );
   const openModeStore = useCallback(() => openExtensions('mods'), [openExtensions]);
-  // Bots: scheduled and external helpers listed in the sidebar, backed by /api/bots.
-  const [botList, setBotList] = useState<BotsListResponse>();
-  const [botsLoading, setBotsLoading] = useState(true);
-  const [selectedBotId, setSelectedBotId] = useState<string>();
-  const [botCreateOpen, setBotCreateOpen] = useState(false);
-  const [botCreateTemplate, setBotCreateTemplate] = useState<BotTemplateId>();
-  const openBotCreate = useCallback((templateId?: BotTemplateId) => {
-    setBotCreateTemplate(templateId);
-    setBotCreateOpen(true);
-  }, []);
-  const [botBusyId, setBotBusyId] = useState<string | null>(null);
-  const botsRequest = useRef(0);
-  const loadBots = useCallback(async () => {
-    const request = ++botsRequest.current;
-    try {
-      const result = await api<BotsListResponse>('/api/bots', undefined, 'GET');
-      if (request === botsRequest.current && Array.isArray(result?.bots)) setBotList(result);
-    } catch {
-      // The section keeps the last list it read and its add button.
-    } finally {
-      if (request === botsRequest.current) setBotsLoading(false);
-    }
-  }, [api]);
-  const backendReady = Boolean(state);
-  // A Bot's status follows its runs: reread when tasks start or finish rather than polling.
-  const activeTaskCount = state?.workflows?.filter(isActiveWorkflow).length ?? 0;
-  useEffect(() => {
-    if (!backendReady || soloId) return;
-    void loadBots();
-  }, [backendReady, activeTaskCount, loadBots]);
-  const botViews: readonly BotView[] = botList?.bots ?? [];
-  const selectedBot = botViews.find((bot) => bot.id === selectedBotId);
-  const openBot = (id: string) => {
-    setSelectedBotId(id);
-    void openPage('bots');
-  };
-  async function botAction<T>(id: string, work: () => Promise<T>): Promise<T> {
-    setBotBusyId(id);
-    try {
-      const result = await work();
-      await loadBots();
-      return result;
-    } finally {
-      setBotBusyId((current) => (current === id ? null : current));
-    }
-  }
-  const botPath = (id: string) => `/api/bots/${encodeURIComponent(id)}`;
-  async function createBot(input: BotCreateInput) {
-    const bot = await api<BotView>('/api/bots', input, 'POST');
-    setBotCreateOpen(false);
-    await loadBots();
-    openBot(bot.id);
-  }
-  const patchBot = (id: string, patch: BotUpdateInput) =>
-    botAction(id, () => api<BotView>(botPath(id), patch, 'PATCH'));
-  /** Starts a run from the Bot workspace, which then follows its progress and shows the result in place. */
-  const runBot = (id: string, input: BotRunInput = {}) =>
-    botAction(id, () => api<BotRunResponse>(`${botPath(id)}/run`, { ...input, uiLocale: currentLocale() }, 'POST'));
-  const [botTemplateBusy, setBotTemplateBusy] = useState<BotTemplateId>();
-  /**
-   * One click from a starter goes straight into that Bot's workspace: an existing Bot from the template opens, a
-   * template that needs nothing else is created on the spot, and only one needing a folder or Slack channel asks.
-   */
-  async function openTemplateBot(templateId: BotTemplateId) {
-    if (botTemplateBusy) return;
-    // Before the list has loaded, read it first so a quick click never makes a second Bot from the same template.
-    let known = botViews;
-    if (botsLoading) {
-      try {
-        known = (await api<BotsListResponse>('/api/bots', undefined, 'GET')).bots ?? [];
-      } catch {
-        known = [];
-      }
-    }
-    const existing = known.find((bot) => bot.templateId === templateId);
-    if (existing) return openBot(existing.id);
-    const template = (botList?.templates ?? []).find((item) => item.id === templateId) ?? findBotTemplate(templateId);
-    if (!template || template.availability !== 'active' || template.requiresProject || template.trigger !== 'schedule')
-      return openBotCreate(templateId);
-    setBotTemplateBusy(templateId);
-    try {
-      await createBot({ templateId });
-    } catch (failure) {
-      notify({ tone: 'error', message: readableError(failure) });
-    } finally {
-      setBotTemplateBusy(undefined);
-    }
-  }
-  async function deleteBot(id: string) {
-    await botAction(id, () => api(botPath(id), undefined, 'DELETE'));
-    setSelectedBotId((current) => (current === id ? undefined : current));
-    if (selectedBotId === id) void openPage('workspace');
-  }
   async function openMod(mode: { id: string; version: string; title: string }) {
     if (!(await leaveIncognito())) return;
     const gate = creationGate.current;
@@ -2576,24 +2458,6 @@ export default function Studio() {
                 });
             }}
           />
-          {state && !filtering && (
-            <BotsSidebarSection
-              bots={botViews}
-              templates={botList?.templates}
-              loading={botsLoading}
-              selectedBotId={page === 'bots' ? selectedBotId : undefined}
-              busyBotId={botBusyId}
-              busyTemplateId={botTemplateBusy}
-              onSelect={openBot}
-              onCreate={openBotCreate}
-              onStart={(templateId) => void openTemplateBot(templateId)}
-              onToggleEnabled={(id, enabled) =>
-                void patchBot(id, { enabled }).catch((failure) =>
-                  notify({ tone: 'error', message: readableError(failure) }),
-                )
-              }
-            />
-          )}
           {filtering && !filteredConversations.length && <p className="sidebar-activity-empty">没有匹配的对话</p>}
           {state && (
             <div className="general-conversations pinned-conversations">
@@ -2953,8 +2817,6 @@ export default function Studio() {
                             onPackOpen={(open) => setPackOpenFor(open && item ? item.id : undefined)}
                             packTemplatesRequest={index === 0 && packTemplatesRequest}
                             onPackTemplatesHandled={() => setPackTemplatesRequest(false)}
-                            onCreateBot={() => openBotCreate()}
-                            onOpenResearch={() => void openTemplateBot('deep-research')}
                             onInspect={(id) => inspectRun(id, item?.id)}
                             paneActions={
                               item && (
@@ -2978,51 +2840,6 @@ export default function Studio() {
                     </SplitView>
                   )}
                   {page === 'extensions' && renderExtensions()}
-                  {page === 'bots' &&
-                    (selectedBot ? (
-                      <BotWorkspace
-                        key={selectedBot.id}
-                        bot={selectedBot}
-                        workflows={state.workflows}
-                        api={api}
-                        busy={botBusyId === selectedBot.id}
-                        onRun={(input) => runBot(selectedBot.id, input)}
-                        onStop={async () =>
-                          void (await botAction(selectedBot.id, () =>
-                            api(`${botPath(selectedBot.id)}/stop`, {}, 'POST'),
-                          ))
-                        }
-                        onToggleSchedule={(enabled) =>
-                          void patchBot(selectedBot.id, { enabled }).catch((failure) =>
-                            notify({ tone: 'error', message: readableError(failure) }),
-                          )
-                        }
-                        onOpenConversation={(id) => void openConversationById(id)}
-                        onOpenConnections={() => openExtensions('connections')}
-                        onOpenMod={(mode) => void openMod(mode)}
-                        settings={
-                          <BotDetailView
-                            bot={selectedBot}
-                            presets={listAgentPresets(state.settings.agentPresets)}
-                            projects={allProjects
-                              .filter((item) => !item.removedAt && item.scope !== 'chat')
-                              .map(({ id, name, path }) => ({ id, name, path }))}
-                            runtimes={state.targets.map(({ id, label }) => ({ id, label }))}
-                            busy={botBusyId === selectedBot.id}
-                            onPatch={async (patch) => void (await patchBot(selectedBot.id, patch))}
-                            onDelete={() => deleteBot(selectedBot.id)}
-                            onOpenConversation={(id) => void openConversationById(id)}
-                            onOpenSlackSettings={() => openExtensions('connections')}
-                            onOpenExternalSettings={() => openExtensions('connections')}
-                          />
-                        }
-                      />
-                    ) : (
-                      <EmptyState
-                        title={botsLoading ? '正在读取 Bots' : '选择一个 Bot'}
-                        detail="从左侧 Bots 列表选择一个，或新建一个。"
-                      />
-                    ))}
                   {pageTabs[page] && (
                     <div
                       className="page-tabs"
@@ -3209,19 +3026,6 @@ export default function Studio() {
         <SearchDialog api={api} onSelect={openSearchResult} onClose={() => setHistorySearchOpen(false)} />
       )}
       {shortcutsOpen && <ShortcutHelp onClose={() => setShortcutsOpen(false)} />}
-      {state && botCreateOpen && (
-        <BotCreateDialog
-          open
-          templates={botList?.templates}
-          presets={listAgentPresets(state.settings.agentPresets)}
-          projects={allProjects
-            .filter((item) => !item.removedAt && item.scope !== 'chat')
-            .map(({ id, name, path }) => ({ id, name, path }))}
-          initialTemplateId={botCreateTemplate}
-          onCreate={createBot}
-          onClose={() => setBotCreateOpen(false)}
-        />
-      )}
       {archiveList && (
         <ConversationArchive
           key={archiveList}

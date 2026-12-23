@@ -1,5 +1,7 @@
 # Pug Pack (狗群模式) and Bots v0.2 terminology
 
+> The Bots part (item 3) was replaced on 2026-12-22 by [Bots removed](2026-12-22-remove-bots.md). The Pug Pack part still applies.
+
 Date: 2026-12-09
 Issue: none; owner-approved v0.2.x product and UX blueprint
 Owner ruling: Owner approved the v0.2.x everyday-agent blueprint and terminology rulings (reviewed with Claude Fable 5.2) on 2026-12-09.

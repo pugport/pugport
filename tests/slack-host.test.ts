@@ -96,19 +96,18 @@ test('hosting opens exactly one node socket and releasing closes it', async (t) 
   assert.equal(f.sockets[0]!.closed, true);
 });
 
-test('re-sent Bot bindings with the same tokens keep the running node socket', async (t) => {
+test('a repeat handover with the same tokens keeps the running node socket and drops old Slack Bot bindings', async (t) => {
   const f = await fixture(t);
   const host = nodeSlackHost({ store: f.node, gateway: f.gateway, flagFile: f.flagFile, desktopName });
   await host.host({ host: true, ...setup });
   await f.gateway.start();
   for (let i = 0; i < 500 && f.sockets.length === 0; i++) await new Promise((resolve) => setTimeout(resolve, 10));
   assert.equal(f.sockets.length, 1);
-  const bots = [{ botId: 'bot:synthetic', channel: 'C0SYNTH', enabled: true }];
-  await host.host({ host: true, ...setup, bots });
+  await host.host({ host: true, ...setup, bots: [{ botId: 'bot:synthetic', channel: 'C0SYNTH', enabled: true }] });
   await new Promise((resolve) => setTimeout(resolve, 50));
-  assert.equal(f.sockets.length, 1, 'no reconnect for a bindings-only update');
+  assert.equal(f.sockets.length, 1, 'no reconnect when the tokens are the same');
   assert.equal(f.sockets[0]!.closed, false);
-  assert.deepEqual(JSON.parse(await readFile(f.flagFile, 'utf8')), { host: true, bots });
+  assert.deepEqual(JSON.parse(await readFile(f.flagFile, 'utf8')), { host: true });
   await host.host({ host: false });
 });
 

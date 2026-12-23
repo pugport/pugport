@@ -36,7 +36,6 @@ Round 2 decisions approved by the owner on 2026-10-15. These replace the round 1
 | 狗群模式 | — | Pug Pack | User-facing multi-agent teamwork mode with pixel-art pug members, shared board, and everyday templates. | dog pack, pug swarm, hive | Approved 2026-12-09 |
 | 打开狗群看板 | — | Open Pack | Primary button that opens the 4-tab Pug Pack dashboard (`Overview` / `Board` / `Members` / `Graph`) for the active chat. | open swarm panel, open dashboard | Approved 2026-12-09 |
 | 狗群看板页签（总览 / 留言板 / 成员 / 关系图） | — | Overview / Board / Members / Graph | The four top-level tabs inside the Pug Pack dashboard. | summary, feed, roster, tree | Approved 2026-12-09 |
-| Bots（侧栏） | — | Bots | First-class left-sidebar section grouping recurring routines and external web/channel bots. | automations, robots | Approved 2026-12-09 |
 | 模式芯片 | — | Mode chip | The icon next to + in the composer that picks a chat's work mode; Normal shows only the icon. | mode toggle, mode switcher | Approved 2026-11-04 |
 | Mod 作者 | — | Mods author | The work mode that builds and debugs a Mod in a chat, in its own folder. | Mod builder, creator mode | Approved 2026-11-04 |
 | 群聊 | — | Group chat | The work mode where two to six members each answer your message, see each other's replies and hand off with @. | bot group, roundtable, team chat | PROPOSED |

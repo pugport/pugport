@@ -237,6 +237,42 @@ test('quoted third party content remains tool-less even for owner', async () => 
   assert.equal(f.dispatched[0].readOnly, true);
   f.db.close();
 });
+test('an owner request admitted under a Slack Bot before Bots were removed stays read-only and tool-less', async () => {
+  const f = fixture();
+  const admitted = (ts: string) => {
+    const { event } = f.events.record({
+      source: 'slack',
+      scope: 'channel-mention',
+      senderId: 'UOWNER',
+      senderClass: 'owner',
+      eventId: 'CTEST:' + ts,
+      senderName: 'Owner',
+      channel: 'CTEST',
+      ts,
+      text: 'please do a task',
+      level: 'L1',
+      verdict: 'do-now',
+      reason: 'default',
+    });
+    f.events.receipt(event.id, 'received', 'received');
+    return event.id;
+  };
+  const underBot = admitted('100');
+  const match = { botId: 'bot:synthetic', enabled: true, forceReadOnly: true, forceUntrusted: true };
+  f.store.save('slack-event-bot', underBot, underBot, { botId: match.botId, match });
+  await (f.gateway as any).recoverEvents();
+  await f.settle();
+  assert.equal(f.dispatched[0].readOnly, true);
+  assert.equal(f.dispatched[0].untrusted, true);
+  assert.equal(f.dispatched[0].owner, undefined);
+  // An event no Bot had claimed keeps the owner's own rights.
+  const plain = admitted('101');
+  f.store.save('slack-event-bot', plain, plain, { botId: null });
+  await (f.gateway as any).recoverEvents();
+  await f.settle();
+  assert.equal(f.dispatched[1].owner, true);
+  f.db.close();
+});
 test('L3 approval, rejection, always and duplicate clicks persist without premature dispatch', async () => {
   const f = fixture();
   await f.send('UOTHER', '101', 'CTEST');

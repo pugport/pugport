@@ -1246,7 +1246,7 @@ const builtInTools = new Set([
   memoryBridgeTool.name,
   recallBridgeTool.name,
 ]);
-/** File tools that still wait for the user's decision when the run asks before tool calls (Bots, ask mode). */
+/** File tools that still wait for the user's decision when the run asks before tool calls (ask mode). */
 const askModeFileTools = ['organize_files', 'undo_organize', 'recycle_files'];
 /** Bounds for the outside text kept per run for the memory tool's copy check. */
 const untrustedSnippetChars = 20_000;
@@ -2448,8 +2448,8 @@ export class AgentBridge {
               !extensions
                 .bridgeTools(false, caller.skills, this.mcpScope(caller).servers)
                 .some((tool) => tool.name === name));
-          // Ask mode (a Bot that requires confirmation, or the owner's ask setting): moving or recycling files waits
-          // for the user even though the executor itself pre-approves PugPort's file tools.
+          // Ask mode (a routine that requires confirmation, or the owner's ask setting): moving or recycling files
+          // waits for the user even though the executor itself pre-approves PugPort's file tools.
           if (askModeFileTools.includes(name) && caller.run.toolApprovalMode === 'ask') {
             // A run that could not make the change anyway fails now, not after the user approved it.
             if (name === 'recycle_files' ? !caller.recycle : !caller.write)
