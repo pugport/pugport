@@ -39,7 +39,6 @@ export {
 } from './pug-pack-templates';
 export {
   PUG_ACTIVE_STATUSES,
-  isExternalSwarmMember,
   pugMemberTone,
   type PugPackBoardEntry,
   type PugPackBoardMessage,

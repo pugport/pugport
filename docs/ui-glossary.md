@@ -44,7 +44,7 @@ Round 2 decisions approved by the owner on 2026-10-15. These replace the round 1
 | 混合模式 | — | Hybrid | The work mode (macOS only) that pairs a cloud model, which reasons and searches the web, with a local model that reads and changes files. 混合 alone stays Mixed. | hybrid compute, mixed mode, dual mode | PROPOSED |
 | 隐私关卡 | — | Privacy gate | The check on this computer that masks personal details before text reaches the cloud model in Hybrid, and its settings section. | privacy filter, privacy shield, redaction | PROPOSED |
 | 云端模型 / 本机模型 | — | Cloud model / Local model | The two sides of a Hybrid chat. Local stays the word for this computer, as in the card names. | remote model, on-device model, edge model | PROPOSED |
-| 例程 | routine: 25; routines: 0 | Routine | A saved recurring task or an external bot routine; qualify the host when needed. | recipe for a scheduled task | KEEP |
+| 例程 | routine: 25; routines: 0 | Routine | A saved recurring task. | recipe for a scheduled task | KEEP |
 | 交接 | hand off: 6; handoff: 29; handoffs: 0; relay: 4; relays: 1 | Hand off (verb); handoff (noun) | Continuation of unfinished work with another executor and saved context. | handover; handoff for every queued message | Approved 2026-10-15 |
 | 接力 | account relay: 1; relay continuation: 1; relay source: 1; relay: 4; relays: 1 | Handoff; auto handoff (automatic) | Continuing unfinished work on another account or executor after a usage limit. | relay | Approved 2026-10-15 |
 | 智能路由 | smart routing: 1 | Smart routing | Automatic selection of an account, model and reasoning effort. | intelligent dispatch, smart scheduling for the same feature | KEEP |
@@ -63,7 +63,7 @@ Round 2 decisions approved by the owner on 2026-10-15. These replace the round 1
 | 组件 | component: 20; components: 14 | Component | An installable local runtime or model dependency. | widget for a runtime component | KEEP |
 | 连接 | connect: 52; connection: 55; connections: 16 | Connect (action/category); connection (saved setup) | Access to another service or tool through configured integration. | link as a blanket replacement | KEEP |
 | 连接器 | connector: 26; connectors: 7 | Connector | An integration that exposes a service and its allowed actions. | connection when naming the implementation type | KEEP |
-| 外部智能体 | external agent: 9; external agents: 13 | External agent | An agent outside PugPort that receives a task or supplies a reply. | executor for third-party replies | KEEP |
+| 外部智能体 | external agent: 9; external agents: 13 | External agent | An agent outside PugPort. Muse and Grok Bot were removed on 2026-12-22, so it only names what they left in old chats. | executor for third-party replies | KEEP |
 | 自动插话 | automatic task updates: 1; auto-steer: 1; interject: 5; interjection: 18; interjections: 2; interjecting: 4 | Auto-steer; steer (verb); steering (noun) | Sending a follow-up into the active task when its transport supports it. | interject, interjection, task updates, add to the current task | Approved 2026-10-15 |
 | 快捷聊天 | Quick chat: 4; quick chat: 4; Quick Chat: 0 in en.json, 1 in the voice rules | Quick chat; quick chat mid-sentence | The global shortcut window for a short chat. | Quick Chat | Approved 2026-10-15 |
 | 补充 | follow-up: 35; follow-ups: 2; correction: 14; corrections: 0; steer family: 10 (SQL excluded) | Follow-up | One message added to an active task. 插话 also uses follow-up when it means one message. | correction | Approved 2026-10-15 |
@@ -157,7 +157,7 @@ Round 2 decisions approved by the owner on 2026-10-15. These replace the round 1
 | 桌面 | desktop: 27 | Desktop | The installed desktop app or operating-system desktop. | web app for native-only actions | KEEP |
 | 规则 | rule: 27; rules: 76 | Rule | A saved condition affecting routing or permission behavior. | policy when referring to a single user-authored rule | KEEP |
 | 比较 | comparison: 26 | Comparison | Inspection of differences or similarities. | verification when comparing candidates only | KEEP |
-| 网页 | web: 26 | Web | Browser-based content or an external agent surface. | cloud for every web page | KEEP |
+| 网页 | web: 26 | Web | Browser-based content. | cloud for every web page | KEEP |
 | 终端 | terminal: 24; CLI: 79 | Terminal; CLI | The command window and the command-line interface used in it. | console for every app window | KEEP |
 | 网络 | network: 23 | Network | Connectivity between computers or services. | internet when access may be local only | KEEP |
 | 截止时间 | deadline: 22 | Deadline | The requested latest completion time, not a guarantee. | expiry for task scheduling | KEEP |
@@ -200,10 +200,9 @@ Round 2 decisions approved by the owner on 2026-10-15. These replace the round 1
 ## Context and follow-up work
 
 - The bare 对话 key is the Chats heading; its desktop notification fallback needs a separate Chat key. Use New chat, Rename chat, Delete chat and chat history elsewhere. Avoid repeated chat in the same sentence.
-- Follow-up has three uses; keep their wording apart:
+- Follow-up has two uses; keep their wording apart:
   - 补充 is a message sent to a running task (“Sent as a follow-up”);
-  - 跟进 on pinned messages keeps “Follow-up status”, “To follow up” and “Track as a follow-up”;
-  - 跟进 of an external agent's reply uses “Following”, “Stop following” and “Stopped following”.
+  - 跟进 on pinned messages keeps “Follow-up status”, “To follow up” and “Track as a follow-up”.
 
   Steer/steering names the action or feature.
 

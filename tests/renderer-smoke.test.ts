@@ -17,7 +17,6 @@ const checks: Record<string, RegExp> = {
   'conversation-trace-renderer-smoke.cjs': /Conversation Trace renderer smoke passed/,
   'empty-composer-renderer-smoke.cjs': /PASS empty composer Enter/,
   'extensions-store-renderer-smoke.cjs': /PASS extensions renderer/,
-  'external-agents-renderer-smoke.cjs': /PASS external agents renderer/,
   'hindsight-settings-renderer-smoke.cjs':
     /Hindsight renderer: collapsed default, configuration save, explicit enable, missing dependency, explicit project forgetting, narrow layout and screenshots passed\./,
   'incognito-renderer-smoke.cjs': /PASS incognito renderer: \d+ checks, 0 failures/,
@@ -43,7 +42,6 @@ const checks: Record<string, RegExp> = {
   'trace-context-renderer-smoke.cjs': /Trace Context renderer smoke passed/,
   'tray-resources-renderer-smoke.cjs': /"passed":true/,
   'ui-polish-renderer-smoke.cjs': /PASS ui-polish renderer/,
-  'web-bridge-renderer-smoke.cjs': /PASS web bridge/,
   'web-search-settings-renderer-smoke.cjs': /PASS web search settings renderer:/,
   'workflow-elapsed-renderer-smoke.cjs': /Workflow elapsed renderer smoke passed/,
   'workspace-side-chat-renderer-smoke.cjs': /PASS workspace side-chat mount/,

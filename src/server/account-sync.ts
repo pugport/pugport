@@ -406,8 +406,6 @@ export class SyncEngine {
         ? (this.local.workspace.get<SyncValue>('message', change.id) ?? {})
         : change.value;
     if (this.options.isStreaming?.(value) || value.streaming === true) return true;
-    const external = value.externalAgent as SyncValue | undefined;
-    if (external && ['working', 'queued'].includes(String(external.status))) return true;
     const workflow =
       typeof value.workflowId === 'string'
         ? this.local.workspace.get<SyncValue>('workflow', value.workflowId)

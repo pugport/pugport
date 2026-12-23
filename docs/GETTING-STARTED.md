@@ -55,11 +55,11 @@ Setup installs locked dependencies and runs type checks, tests and a build. To r
 
 If `npm ci` lists install scripts "not yet covered by allowScripts" after a dependency change, read that package's script, run `npm approve-scripts <package>` or `npm deny-scripts <package>`, and commit `package.json` with the change; `npm test` fails until every locked install script has an entry. Keep the policy in `package.json`: while the field exists, npm ignores `allow-scripts` lines in `.npmrc`.
 
-## Connect executors and bots
+## Connect executors
 
 PugPort scans for official CLIs on startup and refresh. **Usage & connections** shows installed clients and their reported account/connection state. Missing default clients stay out of the main list; use **Install or connect a client** for installation options, then **Refresh** to detect a new installation. Configured API accounts, managed accounts and custom executors remain visible when they need attention.
 
-Add **Muse** or **Grok Bot** through **Usage & connections → Connections → Add → Bot**. After adding one, use its Bot row to sign in, configure usage or set up a Grok routine. Existing configurations are retained; bots you haven't added stay out of the account and usage lists. Use `@` to mention a role or executor, `@@` to mention an enabled bot or device, or `@@@` to mention a remote server.
+Use `@` to mention a role or executor, `@@` to mention a paired device, or `@@@` to mention a remote server.
 
 To add your own endpoint, open **Usage & connections → Connections → Add → API → Custom API**. Select Azure Responses, OpenAI Responses, OpenAI Chat Completions or Anthropic Messages, then enter the endpoint, key and model or deployment name. Local budgets need input and output prices. Missing prices remain unknown. On macOS the form also has **Context and output limits (optional)**: a custom connection otherwise reports a 32,768-token context window and a 4,096-token output limit, which is too small for a local model that reasons before it answers. See [Routing](guides/routing.md) and [expiring API credit](guides/routing.md#expiring-api-credit-and-its-window).
 

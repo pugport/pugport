@@ -478,9 +478,6 @@
 .settings-row-details .external-agent-row {
   margin-bottom: 8px;
 }
-.settings-row-details .grok-bot-controls {
-  padding: 0;
-}
 .settings-empty,
 .settings-recommended {
   margin: 0;
@@ -491,9 +488,6 @@
 .settings-recommended {
   border-top: 1px solid var(--border);
   font-weight: 600;
-}
-.settings-content .external-agents {
-  display: block;
 }
 .settings-add {
   position: relative;

@@ -9,7 +9,7 @@ export type ExecutorTask = {
   startedAt: string;
 };
 
-export function executorTasks(state: Pick<AppState, 'runs' | 'workflows' | 'conversationMessages'>) {
+export function executorTasks(state: Pick<AppState, 'runs' | 'workflows'>) {
   const byExecutor = new Map<string, ExecutorTask[]>();
   const workflows = new Map((state.workflows ?? []).map((workflow) => [workflow.id, workflow]));
   const activeWorkflows = new Set<string>();
@@ -42,17 +42,6 @@ export function executorTasks(state: Pick<AppState, 'runs' | 'workflows' | 'conv
       status: 'waiting',
       phase: workflowStatusLabels[workflow.status],
       startedAt: workflow.updatedAt ?? workflow.createdAt,
-    });
-  }
-  for (const message of state.conversationMessages ?? []) {
-    const agent = message.externalAgent;
-    if (!agent || agent.following || !['working', 'queued', 'needs-user'].includes(agent.status)) continue;
-    add(agent.agentId, {
-      id: message.id,
-      conversationId: message.conversationId,
-      status: agent.status === 'working' ? 'running' : 'waiting',
-      phase: agent.status === 'working' ? '正在执行' : agent.status === 'queued' ? '排队中' : '需要处理',
-      startedAt: message.createdAt,
     });
   }
   return byExecutor;

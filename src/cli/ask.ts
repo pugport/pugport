@@ -225,7 +225,7 @@ export async function runAsk(
             callerContext,
           }),
         ];
-  // No taskId: handed to a device or outside agent, or queued.
+  // No taskId: queued.
   const create = () =>
     client.post<{
       taskId?: string;
@@ -233,7 +233,6 @@ export async function runAsk(
       title?: string;
       note?: string;
       queued?: boolean;
-      handedTo?: string;
       local?: LocalModelPick;
     }>(url, body, { timeoutMs: command.local ? localModelTimeoutMs : 60_000 });
   let created: Awaited<ReturnType<typeof create>>;
@@ -257,9 +256,7 @@ export async function runAsk(
   if (!created.taskId) {
     if (created.note) stderr.write(`${created.note}\n`);
     if (command.json)
-      stdout.write(
-        `${JSON.stringify({ conversationId, note: created.note, queued: created.queued, handedTo: created.handedTo })}\n`,
-      );
+      stdout.write(`${JSON.stringify({ conversationId, note: created.note, queued: created.queued })}\n`);
     return 0;
   }
   stderr.write(`任务 ${created.taskId}\n`);

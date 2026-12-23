@@ -3,7 +3,6 @@ import { isFreePreset } from '../shared/api-providers.ts';
 import { mentionPrefixAt } from '../shared/mentions.ts';
 import { freeChainMentionId, participantKindLabels, type CalledParticipant } from '../shared/participants.ts';
 import type { DeviceView } from '../shared/devices.ts';
-import type { ExternalAgentView } from '../shared/external-agents.ts';
 import type { RuntimeTarget } from '../shared/types.ts';
 import { availableCoreTargets } from '../ui/core-runtime.ts';
 import type { AutocompleteItem, AutocompleteProvider, AutocompleteSuggestions } from './pi-tui.ts';
@@ -18,7 +17,6 @@ export const executorName = (target: Pick<RuntimeTarget, 'label'>) => target.lab
 export function mentionItems(
   customPresets: readonly AgentPreset[] = [],
   targets: RuntimeTarget[] = [],
-  externals: readonly ExternalAgentView[] = [],
   devices: readonly DeviceView[] = [],
 ): MentionItem[] {
   return [
@@ -32,14 +30,6 @@ export function mentionItems(
         id: preset.id,
         name: preset.name,
         description: preset.description,
-      })),
-    ...externals
-      .filter((agent) => agent.available)
-      .map((agent): MentionItem => ({
-        kind: 'external',
-        id: agent.id,
-        name: agent.name,
-        description: agent.description,
       })),
     ...devices
       .filter((device) => device.tunnel || device.online !== false)
@@ -108,7 +98,7 @@ export class PugAutocomplete implements AutocompleteProvider {
         mention.tier === 1
           ? item.kind === 'role' || item.kind === 'executor'
           : mention.tier === 2
-            ? (item.kind === 'device' && item.tier !== 3) || item.kind === 'external'
+            ? item.kind === 'device' && item.tier !== 3
             : item.kind === 'device' && item.tier === 3,
       ),
       mention.query,

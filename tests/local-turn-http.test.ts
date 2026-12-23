@@ -37,18 +37,6 @@ test(
     ]);
     store.close();
     mkdirSync(secrets, { recursive: true });
-    // Grok Bot set up through a routine, so a plain-words request selects it (nothing is sent in this test).
-    writeFileSync(
-      join(dataDir, 'external-agents.json'),
-      JSON.stringify({ version: 1, agents: { 'grok-bot': { enabled: true, added: true } } }),
-    );
-    writeFileSync(
-      join(secrets, 'grok-routine.json'),
-      JSON.stringify({
-        url: 'https://api2.cursor.sh/automations/webhook/synthetic-hook',
-        key: 'synthetic-routine-key',
-      }),
-    );
     writeFileSync(
       join(secrets, 'devices.json'),
       JSON.stringify({
@@ -136,16 +124,9 @@ await import(${JSON.stringify(pathToFileURL(join(sourceRoot, 'src/server/main.ts
         mode: 'chat',
         runtimeId,
       });
-    for (const [content, named] of [
-      ['@@Muse 帮我总结这份合同。', 'Muse'],
-      ['@@Grok Bot 帮我总结这份合同。', 'Grok Bot'],
-      ['@@Studio-Box 跑一下测试。', 'Studio-Box'],
-      ['让 Grok Bot 总结这份合同。', 'Grok Bot'],
-    ] as const) {
-      const refused = await send(content);
-      assert.equal(refused.status, 400, `${content}: ${JSON.stringify(refused.body)}`);
-      assert.match(JSON.stringify(refused.body), new RegExp(`这一轮只用本机模型：消息里叫了“${named}”`), content);
-    }
+    const refused = await send('@@Studio-Box 跑一下测试。');
+    assert.equal(refused.status, 400, JSON.stringify(refused.body));
+    assert.match(JSON.stringify(refused.body), /这一轮只用本机模型：消息里叫了“Studio-Box”/);
     // An address on this computer, by name or IPv6, is local; one elsewhere is not.
     for (const card of ['api-ollama-name', 'api-ollama-v6']) {
       const refused = await send('/搜索 最新的合同模板', card);

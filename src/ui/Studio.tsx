@@ -105,7 +105,6 @@ import {
   translateInterfaceText,
   withNames,
 } from './i18n';
-import { type ExternalAgentId } from '../shared/external-agents';
 import { Avatar } from './avatar';
 import { locales, type Locale } from '../shared/i18n';
 import { UsagePage } from './UsagePage';
@@ -1514,10 +1513,6 @@ export default function Studio() {
     },
     [openPage],
   );
-  const manageConnectors = useCallback(
-    (focusId?: string) => openExtensions('connections', typeof focusId === 'string' ? focusId : undefined),
-    [openExtensions],
-  );
   const openModeStore = useCallback(() => openExtensions('mods'), [openExtensions]);
   async function openMod(mode: { id: string; version: string; title: string }) {
     if (!(await leaveIncognito())) return;
@@ -1637,12 +1632,7 @@ export default function Studio() {
     });
     openPage('workspace');
   }
-  async function newConversation(
-    inProject?: Project,
-    swarm = false,
-    incognito = false,
-    externalAgentId?: ExternalAgentId,
-  ) {
+  async function newConversation(inProject?: Project, swarm = false, incognito = false) {
     if (newChatRequest.current) return;
     newChatRequest.current = true;
     try {
@@ -1660,7 +1650,6 @@ export default function Studio() {
         !current.workflowHistoryRevision &&
         !current.modeBinding &&
         !current.pendingModeBinding &&
-        !current.defaultExternalAgentId &&
         !current.pinnedMessages?.length &&
         !current.untrustedContent;
       const freshDraft = () => {
@@ -1690,7 +1679,6 @@ export default function Studio() {
         );
       };
       if (
-        !externalAgentId &&
         candidate &&
         selectedConversation.current === candidate.value.id &&
         candidate.projectId === inProject?.id &&
@@ -1736,7 +1724,6 @@ export default function Studio() {
         projectId: inProject?.id,
         swarm,
         incognito,
-        externalAgentId,
         onPending: setNewPending,
         onCreated: (result) => {
           setCreatedSelection(result);
@@ -1746,10 +1733,7 @@ export default function Studio() {
             return next;
           });
           selection = selectConversation(result).then((selected) => {
-            if (selected)
-              emptyNewChat.current = externalAgentId
-                ? undefined
-                : { value: result, projectId: inProject?.id, swarm, incognito };
+            if (selected) emptyNewChat.current = { value: result, projectId: inProject?.id, swarm, incognito };
             return selected;
           });
         },
@@ -2151,7 +2135,6 @@ export default function Studio() {
                     }}
                     onAddProject={() => undefined}
                     onMemory={() => setMemoryOpen(true)}
-                    onManageConnectors={manageConnectors}
                     onOpenSettings={openSettings}
                     onOpenModeStore={openModeStore}
                     onModDetails={(modId) => openExtensions('mods', modId)}
@@ -2732,9 +2715,7 @@ export default function Studio() {
                                 : selectConversation(value);
                             }}
                             onAddProject={() => setAddProject(true)}
-                            onNewExternalChat={(agentId) => void newConversation(undefined, false, false, agentId)}
                             onMemory={() => setMemoryOpen(true)}
-                            onManageConnectors={manageConnectors}
                             onOpenSettings={openSettings}
                             onOpenModeStore={openModeStore}
                             onModDetails={(modId) => openExtensions('mods', modId)}

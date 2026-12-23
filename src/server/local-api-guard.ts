@@ -32,14 +32,6 @@ export function localApiGuard(token: string, allowedHosts: Set<string>, allowedO
       next();
       return;
     }
-    if (req.method === 'POST' && req.path === '/api/external/grok-bot/replies') {
-      if (!req.is('application/json')) {
-        res.status(415).json({ error: 'JSON required' });
-        return;
-      }
-      next();
-      return;
-    }
     if (
       !['GET', 'HEAD'].includes(req.method) ||
       (api && !/^\/api\/(?:health|connectors\/oauth\/callback)$/i.test(req.path))
@@ -108,7 +100,6 @@ export function ownerApiGuard(owner: string | undefined): RequestHandler {
       req.method === 'GET' ||
       req.method === 'HEAD' ||
       !/^\/api\//i.test(req.path) ||
-      req.path === '/api/external/grok-bot/replies' ||
       fileTokenWrites.some(([method, path]) => method === req.method && path.test(req.path))
     )
       return next();

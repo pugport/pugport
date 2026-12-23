@@ -48,8 +48,8 @@ type Options = {
   crashed?: (reason: 'abnormal-exit') => void;
   /** Runs a page test the server asked for (test_page); the desktop app owns the browser. */
   pageTest?: (request: unknown) => Promise<unknown>;
-  /** Drives a web agent's window for the server (src/electron/web-bridge.ts). */
-  webAgent?: (request: unknown) => Promise<unknown>;
+  /** Reads an API card's billing page for the server (src/electron/api-billing.ts). */
+  apiBilling?: (request: unknown) => Promise<unknown>;
   accountMessage?: (message: AccountBackendMessage) => void;
 };
 const samePath = (a: string, b: string) =>
@@ -258,7 +258,7 @@ export class OwnedBackend {
         COMBORUNNER_PORT: String(this.options.port),
         AGENT_STUDIO_PORT: String(this.options.port),
         ...(guarded ? { PUGPORT_BACKEND_GUARD: process.platform === 'win32' ? 'windows-job' : 'posix-groups' } : {}),
-        ...(this.options.webAgent ? { PUGPORT_WEB_BRIDGE: '1' } : {}),
+        ...(this.options.apiBilling ? { PUGPORT_API_BILLING: '1' } : {}),
       };
       const child = (this.child =
         this.options.launch?.(env) ??
@@ -437,17 +437,18 @@ export class OwnedBackend {
               error: error instanceof Error ? error.message : String(error),
             }),
           );
-    } else if (message.type === 'web-agent' && typeof message.requestId === 'number') {
+    } else if (message.type === 'api-billing' && typeof message.requestId === 'number') {
       const requestId = message.requestId;
       const reply = (result: unknown) =>
         this.child === child &&
         !this.exited &&
         child.connected &&
-        child.send({ type: 'web-agent-result', requestId, result });
-      if (!this.options.webAgent) reply({ ok: false, code: 'unavailable', message: '这个桌面版没有提供网页智能体。' });
+        child.send({ type: 'api-billing-result', requestId, result });
+      if (!this.options.apiBilling)
+        reply({ ok: false, code: 'unavailable', message: '同步 OpenAI 余额需要 PugPort 桌面版。' });
       else
         void this.options
-          .webAgent(message.request)
+          .apiBilling(message.request)
           .then(reply)
           .catch((error: unknown) =>
             reply({ ok: false, code: 'error', message: error instanceof Error ? error.message : String(error) }),

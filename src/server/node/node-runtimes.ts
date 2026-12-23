@@ -30,12 +30,11 @@ export function lineExecutor(value: unknown): PeerExecutor | undefined {
   const line = parsed.data;
   // A personal-only CLI (Antigravity) is never offered to another device.
   if (!allowsSharedUse(line.provider)) return undefined;
-  const web = line.provider === 'web' && line.windows.length === 1;
   return peerExecutorSchema.parse({
     label: line.label,
     provider: line.provider,
     status: line.status ?? 'ready',
-    windows: line.windows.map((window) => ({ ...window, name: web ? '额度' : window.name.slice(0, 60) })),
+    windows: line.windows.map((window) => ({ ...window, name: window.name.slice(0, 60) })),
     plan: line.plan,
     stale: line.reference,
     tightest: line.tightest,

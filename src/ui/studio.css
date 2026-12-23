@@ -2611,7 +2611,6 @@ kbd {
   border-color: var(--border);
 }
 .compact-quota-grid,
-.web-compact-section,
 .compact-quota-grid ~ .device-usage-section .resource-grid,
 .compact-quota-grid ~ .remote-server-section .resource-grid {
   grid-template-columns: repeat(auto-fill, minmax(min(230px, 100%), 1fr));
@@ -2690,16 +2689,6 @@ kbd {
 .compact-slot-chips > .usage-chips {
   display: contents;
 }
-.web-compact-card {
-  cursor: default;
-}
-.grok-usage-empty .compact-quota-slots {
-  grid-template-rows: 26px 22px minmax(22px, auto) 8px minmax(20px, auto) minmax(26px, auto);
-}
-.grok-usage-empty .compact-slot-main span {
-  white-space: normal;
-  overflow-wrap: anywhere;
-}
 .usage-chips {
   display: flex;
   flex-wrap: wrap;
@@ -2727,10 +2716,6 @@ kbd {
 .api-usage-spend {
   font-size: 13px;
   margin-bottom: 8px;
-}
-.web-compact-section {
-  display: grid;
-  margin-top: 24px;
 }
 .device-status.online {
   color: var(--success);
@@ -3000,7 +2985,6 @@ kbd {
 .web-quota-section {
   margin-top: 24px;
 }
-.web-compact-section > h2,
 .web-quota-section > h2 {
   grid-column: 1 / -1;
 }
@@ -3235,19 +3219,6 @@ kbd {
 .quota-window.danger .quota-window-heading strong,
 .compact-reading.danger strong {
   color: var(--danger);
-}
-.web-quota-footer-line {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  min-width: 0;
-  font-size: 11px;
-  color: var(--muted);
-}
-.web-quota-footer-line > span {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 .quota-window-heading strong small {
   color: var(--faint);
@@ -4761,15 +4732,6 @@ kbd {
 }
 .conversation-composer > .unavailable-runtime {
   margin: 0 0 10px;
-}
-.attachment-text-only {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px 12px;
-  /* The composer's expand button sits in the top right corner. */
-  padding-inline-end: 42px;
 }
 
 .attachment-drop-hint {

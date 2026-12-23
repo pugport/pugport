@@ -14,7 +14,6 @@ import { QuotaCard, dateLabel, readableError } from './App';
 import { Savings } from './Savings';
 import { useQuotaDisplay } from './use-quota-display';
 import type { Api, Notice } from './Workspace';
-import { WebAgentQuotas } from './ExternalAgents';
 import { ApiQuotaCard } from './UsageQuota';
 import { QuotaCardActions } from './QuotaCardActions';
 import { useAccounts } from './Executors';
@@ -169,7 +168,6 @@ export function UsagePage({
     () => tab === 'quota' && JSON.parse(sessionStorage.getItem('pugport-usage-selection') ?? 'null')?.[0] !== 'quota',
     'usage-quota',
   );
-  const [webUpdatedAt, setWebUpdatedAt] = useState<string>();
   const [deviceUpdatedAt, setDeviceUpdatedAt] = useState<string>();
   const [revision, setRevision] = useState(0);
   // Pi is a model-execution component, not a separate account or quota source.
@@ -213,7 +211,7 @@ export function UsagePage({
   monthStart.setHours(0, 0, 0, 0);
   const hasSavings =
     state.quotaUtilization || state.usage?.perRun.some((run) => Date.parse(run.startedAt) >= monthStart.getTime());
-  const updatedAt = [...state.runtimes.map((runtime) => runtime.quota.observedAt), webUpdatedAt, deviceUpdatedAt]
+  const updatedAt = [...state.runtimes.map((runtime) => runtime.quota.observedAt), deviceUpdatedAt]
     .filter((at): at is string => !!at && Number.isFinite(Date.parse(at)))
     .sort((a, b) => Date.parse(b) - Date.parse(a))[0];
   const cardActions = (runtime: RuntimeSnapshot) => (
@@ -307,7 +305,6 @@ export function UsagePage({
             />
           </QuotaZoom>
         )}
-        <WebAgentQuotas api={api} now={now} onUpdated={setWebUpdatedAt} />
         <DeviceUsage api={api} now={now} notify={notify} refreshRevision={revision} onUpdated={setDeviceUpdatedAt} />
       </section>
     </ExecutorActivityContext.Provider>

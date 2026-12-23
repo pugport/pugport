@@ -60,7 +60,7 @@ export function saveMemberResult(dataDir: string | undefined, folder: string, ta
 export function thirdPartyResult(name: string, length: number, mode: 'swarm' | 'lane' = 'swarm'): string {
   if (mode === 'lane')
     return `工作线「${name}」已回复（约 ${length} 字）。回复来自第三方网站，不交给能用工具的执行器；用户可在工作线对话中阅读。不要转述或猜测回复内容。`;
-  return `${name} 已经回复（约 ${length} 字）。它的回复来自第三方网站，按规则不交给能用工具的执行器；用户在对话里能直接看到这条回复，大家都交回后由一个不带工具的执行器把它和其他结果合成最终答复。你的答复里写明这一部分由 ${name} 完成，不要转述或猜测它说了什么；要用到它内容的活留到最后这一步。`;
+  return `${name} 已经回复（约 ${length} 字）。它的回复来自第三方网站，按规则不交给能用工具的执行器；用户在对话里能直接看到这条回复。你的答复里写明这一部分由 ${name} 完成，不要转述或猜测它说了什么。`;
 }
 
 /** A finished member's reply as its caller gets it: whole when short or asked for, otherwise summary and file. */

@@ -88,7 +88,7 @@ const reports={
 const workflow={id:'task',conversationId:'main',projectId:'project',userMessageId:'question',finalMessageId:'answer',status:'completed',phase:'done',input:{content:question,mode:'chat',permissionMode:'read-only',review:true},plan:[],runIds:[],memoryRevision:0,memoryExcerpt:'',createdAt:stamp,updatedAt:stamp};
 const state={app:{name:'PugPort',version:'test',platform:'win32',dataDir:'fixture'},settings:{toolApprovalMode:'auto',executionPolicy:'cli-first'},targets:[{id:'codex',provider:'codex',label:'Codex',command:'fixture',environment:'native',enabled:true},{id:'claude',provider:'claude',label:'Claude',command:'fixture',environment:'native',enabled:true}],runtimes:[],approvals:[],plugins:[],refreshing:false,projects:[project],conversations:[conversation],workflows:[],runs:[],conversationMessages:[]};
 const root=createRoot(document.getElementById('root'));
-const api=async(path,body,method)=>path==='/api/external-agents'?{agents:[]}:path==='/api/devices'?{devices:[]}:method==='GET'?{messages:state.conversationMessages}:{};
+const api=async(path,body,method)=>path==='/api/devices'?{devices:[]}:method==='GET'?{messages:state.conversationMessages}:{};
 window.renderFixture=(kind='menu')=>{
  state.workflows=kind==='menu'?[]:[{...workflow,review:{status:kind==='failed'||kind==='tools'?'stopped':'passed',round:0,factCheck:reports[kind]}}];
  state.conversationMessages=kind==='menu'?[]:[{id:'question',conversationId:'main',workflowId:'task',role:'user',content:question,createdAt:stamp},{id:'answer',conversationId:'main',workflowId:'task',role:'assistant',content:answer,createdAt:'2026-10-31T12:00:01Z'}];

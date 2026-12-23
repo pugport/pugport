@@ -12,8 +12,8 @@ test('management and composer copy uses concise English with complete quota temp
   assert.equal(translate('API 密钥'), 'API key');
   assert.equal(translate('添加 API 密钥'), 'Add API key');
   assert.equal(
-    translate('@ 叫角色或执行器 · @@ 叫设备或 Bot · /search 联网搜索'),
-    '@ roles or executors · @@ devices or Bots · /search the web',
+    translate('@ 叫角色或执行器 · @@ 叫设备 · /search 联网搜索'),
+    '@ roles or executors · @@ devices · /search the web',
   );
 });
 
@@ -25,7 +25,6 @@ test('switch messages and named controls translate through the real English cata
     ['关闭 Codex A', 'Codex A'],
     ['停用 github', 'github'],
     ['启用 Codex A', 'Codex A'],
-    ['开启 Codex A', 'Codex A'],
     ['展开 Synthetic', 'Synthetic'],
     ['收起 Synthetic', 'Synthetic'],
     ['Grok 进行中 52%', '52%'],

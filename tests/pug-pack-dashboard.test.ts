@@ -468,7 +468,7 @@ test('dashboard renders all 4 tabs, blocks fake pause buttons, disables external
   const externalHtml = renderToStaticMarkup(
     createElement(PugPackDashboardView, { ...baseProps, tab: 'members', selectedId: 'ext' }),
   );
-  assert.match(externalHtml, /外部智能体暂不支持在狗群中直接留言/);
+  assert.match(externalHtml, /这个智能体已从 PugPort 移除，不能再给它留言/);
   assert.match(externalHtml, /<textarea[^>]*disabled=""/);
 
   // Tab 4: Graph

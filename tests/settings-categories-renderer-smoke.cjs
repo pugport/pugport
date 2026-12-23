@@ -119,9 +119,7 @@ else {
       );
       assert.deepEqual(await counts(), []);
       assert.equal(
-        await evaluate(
-          "window.fixture.calls.some(c=>['/api/external/connections','/api/devices','/api/external-agents'].includes(c.path))",
-        ),
+        await evaluate("window.fixture.calls.some(c=>['/api/external/connections','/api/devices'].includes(c.path))"),
         false,
       );
       await click('.conversation-link');
@@ -309,25 +307,9 @@ else {
         assert.equal(await evaluate("document.activeElement.getAttribute('aria-checked')"), 'true');
         await roving('.goal-picker');
         await evaluate(
-          "window.fixture.agentsError=true;window.fixture.slack={enabled:true,status:'connected',appTokenHint:'synthetic',botTokenHint:'synthetic',users:[{id:'synthetic',name:'Alice',pairedAt:'2026-10-15T12:00:00Z'}],activeTasks:0}",
+          "window.fixture.slack={enabled:true,status:'connected',appTokenHint:'synthetic',botTokenHint:'synthetic',users:[{id:'synthetic',name:'Alice',pairedAt:'2026-10-15T12:00:00Z'}],activeTasks:0}",
         );
         await extension('connections');
-        assert.equal(
-          await evaluate(
-            "document.querySelector('.external-agents [role=alert]').textContent.includes('Synthetic offline')",
-          ),
-          true,
-        );
-        await evaluate("document.querySelector('.external-agents [role=alert]').scrollIntoView({block:'center'})");
-        await frame();
-        await screenshot(theme + '-external-agents-error.png');
-        win.setContentSize(380, 800);
-        await frame();
-        await evaluate("document.querySelector('.external-agents [role=alert]').scrollIntoView({block:'center'})");
-        await fits();
-        await screenshot(theme + '-external-agents-error-380.png');
-        win.setContentSize(1280, 800);
-        await frame();
         assert.equal(await evaluate('!!document.querySelector(\'button[aria-label="移除 Alice"]\')'), false);
         await click('[data-settings-item="slack"] .settings-row-actions button');
         assert.equal(await evaluate('!!document.querySelector(\'.side-sheet[aria-label="Slack"]\')'), true);
@@ -504,7 +486,6 @@ else {
           await evaluate("window.fixture.calls.some(c=>c.path==='/api/slack/users/synthetic'&&c.method==='DELETE')"),
           true,
         );
-        await evaluate('window.fixture.agentsError=false');
         await click('.conversation-link');
         await click('button[aria-label="对话设置"]');
         await evaluate(
@@ -573,7 +554,7 @@ else {
             assert.deepEqual(await counts(), []);
             assert.equal(
               await evaluate(
-                `window.fixture.calls.slice(${before}).some(c=>['/api/external/connections','/api/devices','/api/external-agents'].includes(c.path))`,
+                `window.fixture.calls.slice(${before}).some(c=>['/api/external/connections','/api/devices'].includes(c.path))`,
               ),
               false,
             );
@@ -589,52 +570,6 @@ else {
         win.setContentSize(1280, 800);
         await frame();
         await click('.conversation-link');
-        await evaluate(
-          "[...document.querySelectorAll('button')].find(b=>b.textContent.includes('设置例程，让回复回到 PugPort')).click()",
-        );
-        await frame();
-        assert.equal(await currentExtension(), 'connections');
-        assert.equal(await evaluate('document.activeElement.getAttribute("aria-label")'), '例程 webhook 网址');
-        assert.equal(
-          await evaluate(
-            "document.querySelector('[data-settings-item=grok-bot] .settings-row-expand').getAttribute('aria-expanded')",
-          ),
-          'true',
-        );
-        assert.equal(
-          await evaluate("document.querySelector('[data-settings-item=grok-bot] .settings-row-details').hidden"),
-          false,
-        );
-        assert.equal(await evaluate('document.activeElement.getClientRects().length > 0'), true);
-        win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Space' });
-        win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Space' });
-        await frame();
-        assert.equal(
-          await evaluate("document.querySelector('[data-settings-item=grok-bot] input[type=checkbox]').checked"),
-          true,
-        );
-        assert.equal(
-          await evaluate("document.querySelector('[data-settings-item=grok-bot]').classList.contains('is-target')"),
-          true,
-        );
-        await screenshot(theme + '-grok-deep-link.png');
-        await click('[data-settings-item=grok-bot] .settings-row-expand');
-        assert.equal(
-          await evaluate("document.querySelector('[data-settings-item=grok-bot] .settings-row-details').hidden"),
-          true,
-        );
-        await click('.conversation-link');
-        await evaluate(
-          "[...document.querySelectorAll('button')].find(b=>b.textContent.includes('设置例程，让回复回到 PugPort')).click()",
-        );
-        await frame();
-        assert.equal(
-          await evaluate(
-            "document.querySelector('[data-settings-item=grok-bot] .settings-row-expand').getAttribute('aria-expanded')",
-          ),
-          'true',
-        );
-        assert.equal(await evaluate('document.activeElement.getAttribute("aria-label")'), '例程 webhook 网址');
       }
       // The same keyboard handler used by the desktop restores the last category.
       await category('advanced');
@@ -744,27 +679,12 @@ else {
         await frame();
       for (const theme of ['light', 'dark']) {
         await evaluate('document.documentElement.dataset.theme=' + JSON.stringify(theme));
-        await evaluate(
-          "[...document.querySelectorAll('button')].find(b=>b.textContent.includes('设置例程，让回复回到 PugPort')).click()",
-        );
+        // An old Grok Bot message is read-only: what it said and that it will not finish, nothing to press.
+        const old = await evaluate("document.querySelector('.external-reply').innerText");
+        assert.match(old, /已从 PugPort 移除/);
+        assert.equal(await evaluate("!!document.querySelector('.external-reply button')"), false);
         await frame();
-        assert.equal(await currentExtension(), 'connections');
-        assert.equal(await evaluate('document.activeElement.getAttribute("aria-label")'), '例程 webhook 网址');
-        assert.equal(
-          await evaluate(
-            "document.querySelector('[data-settings-item=grok-bot] .settings-row-expand').getAttribute('aria-expanded')",
-          ),
-          'true',
-        );
-        assert.equal(
-          await evaluate("document.querySelector('[data-settings-item=grok-bot] .settings-row-details').hidden"),
-          false,
-        );
-        assert.equal(await evaluate('document.activeElement.getClientRects().length > 0'), true);
         await screenshot(theme + '-popout.png');
-        await evaluate("[...document.querySelectorAll('button')].find(b=>b.textContent==='返回对话').click()");
-        await frame();
-        assert.equal(await evaluate("!!document.querySelector('.extensions-home')"), false);
       }
       win.setContentSize(380, 800);
       await win.loadFile(path.join(fixture, 'index.html'));

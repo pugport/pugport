@@ -1,7 +1,6 @@
 import { currentLocale } from './i18n';
 import type { CSSProperties, ReactNode } from 'react';
 import { ChevronDown } from 'lucide-react';
-import { externalAgentCatalog, type ExternalAgentId } from '../shared/external-agents';
 import type { ConversationMessage } from '../shared/types';
 import { renderMarkdown } from './markdown';
 
@@ -47,10 +46,7 @@ export function ParticipantAvatar({ name, identity }: { name: string; identity?:
 
 export function participantKind(message: ConversationMessage) {
   if (message.device) return '设备';
-  const kind = message.externalAgent && externalAgentCatalog[message.externalAgent.agentId as ExternalAgentId]?.kind;
-  if (message.externalAgent && !kind) return '历史消息';
-  if (message.externalAgent?.routine) return '例程';
-  return kind === 'handoff' ? '桌面应用' : message.externalAgent ? '网页 · 第三方' : '角色';
+  return message.externalAgent ? '历史消息' : '角色';
 }
 
 /** `name` and `to` are shown as written (translate="no"): pass them already shown, PugPort's own names translated. */

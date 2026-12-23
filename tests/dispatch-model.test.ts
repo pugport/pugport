@@ -167,14 +167,10 @@ test('follow validates executor mentions or the inherited automatic list and rep
   const result = await f.tasks.follow(id, { message: 'inspect', model: 'exact-model', executors: ['Codex A'] });
   assert.equal(f.sent.at(-1)?.executionPolicy, 'cli-only');
   assert.equal(result?.queued, undefined, 'an idle conversation is not reported as queued');
-  await assert.rejects(
-    f.tasks.follow(id, { message: '@@Muse inspect', model: 'exact-model' }),
-    /device or external agent/,
-  );
   f.workspace.remote = { directory: () => [{ id: 'd', name: 'fake' }] } as any;
   await assert.rejects(
     f.tasks.follow(id, { message: '@@fake inspect', model: 'exact-model' }),
-    /device or external agent/,
+    /message to a device cannot specify model or effort/,
   );
 });
 

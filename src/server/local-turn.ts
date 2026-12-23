@@ -12,7 +12,7 @@ export function withoutLocalTurns<T extends Pick<ConversationMessage, 'workflowI
   );
 }
 
-type Participant = { kind: 'role' | 'executor' | 'external' | 'device'; id: string };
+type Participant = { kind: 'role' | 'executor' | 'device'; id: string };
 type LocalPickInput = Pick<MessageInput, 'allowExecutorFallback' | 'hybridRoute' | 'runtimeId' | 'freeChain'>;
 
 /** The owner picked a local model card for this message, in a chat that does not choose its models itself. */
@@ -29,7 +29,7 @@ export const isLocalPick = (
 
 /**
  * Why a message the owner gave a local model card cannot go as it is: a search (unless 本机搜索 is on, which sends only
- * the local model's keywords), an agent outside PugPort or a device (picked, or named in the text), or another card
+ * the local model's keywords), a device (picked, or named in the text), or another card
  * called in it would take the turn off this computer. Undefined when it stays here, or is not local.
  */
 export function localTurnRefusal(
@@ -39,11 +39,8 @@ export function localTurnRefusal(
     searchRequested: boolean;
     /** 本机搜索 is on for turns kept on this computer: a search request goes to the local model, never to cloud search. */
     localSearch?: boolean;
-    externalAgentId?: string;
     deviceId?: string;
     participants?: Participant[];
-    /** An outside agent the text hands the message to (@@name, or in plain words). */
-    namedAgent?: string;
     /** A device the text names with @. */
     namedDevice?: string;
     localCard: (runtimeId: string | undefined) => unknown;
@@ -52,19 +49,15 @@ export function localTurnRefusal(
   if (!isLocalPick(input, context.workMode, context.localCard)) return;
   if (context.searchRequested && !context.localSearch)
     return '这一轮只用本机模型，不能联网搜索。要搜索，请先在执行器里换成线上模型，或到设置 › 本地模型打开「本机搜索」。';
-  const named = context.namedAgent ?? context.namedDevice;
-  if (named && !context.externalAgentId && !context.deviceId)
-    return `这一轮只用本机模型：消息里叫了“${named}”，它会把内容交给别处。要用它，请先在执行器里换成线上模型；只想让本地模型读这段话，去掉 @ 或改写这句。`;
+  if (context.namedDevice && !context.deviceId)
+    return `这一轮只用本机模型：消息里叫了“${context.namedDevice}”，它会把内容交给别处。要用它，请先在执行器里换成线上模型；只想让本地模型读这段话，去掉 @ 或改写这句。`;
   if (
-    context.externalAgentId ||
     context.deviceId ||
     input.freeChain ||
     context.participants?.some(
       (participant) =>
-        participant.kind === 'external' ||
-        participant.kind === 'device' ||
-        (participant.kind === 'executor' && !context.localCard(participant.id)),
+        participant.kind === 'device' || (participant.kind === 'executor' && !context.localCard(participant.id)),
     )
   )
-    return '这一轮只用本机模型：@ 线上执行器、外部智能体、设备或免费接力会把它交给别处。要用它们，请先在执行器里换成线上模型。';
+    return '这一轮只用本机模型：@ 线上执行器、设备或免费接力会把它交给别处。要用它们，请先在执行器里换成线上模型。';
 }

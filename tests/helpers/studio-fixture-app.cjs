@@ -70,7 +70,7 @@ window.setInterval=(fn,ms,...args)=>{ const id=originalInterval(fn,ms,...args);w
 window.clearInterval=id=>{window.activeIntervals.delete(id);originalClear(id);};
 window.permissionCalls=[];window.allowPermission=false;
 window.comboRunnerDesktop={pickDirectory:async()=>null,launchAtLogin:async(value)=>value??false,blackout:async()=>{},blackoutShortcut:async(value)=>({shortcut:value??'Ctrl+Alt+B',registered:true}),quickChatSettings:async(patch)=>({enabled:true,shortcut:'Alt+Space',target:'everyday',registered:true,...patch}),changePermission:async change=>{window.permissionCalls.push(change);return window.allowPermission;}};
-const grokMessage={id:'grok-reply',conversationId:'chat',role:'assistant',content:'Grok Bot 需要设置例程。',createdAt:stamp,externalAgent:{agentId:'grok-bot',name:'Grok Bot',status:'needs-user',handoff:true,untrusted:true,request:'Synthetic',updatedAt:stamp}};
+const grokMessage={id:'grok-reply',conversationId:'chat',role:'assistant',content:'Grok Bot 需要设置例程。',createdAt:stamp,externalAgent:{agentId:'grok-bot',name:'Grok Bot',status:'needs-user',untrusted:true}};
 f.state.conversationMessages=JSON.parse(localStorage.getItem('batch1a-preview') || 'null') ?? [grokMessage];
 f.models=f.state.runtimes[0].models;
 window.broadcast=()=>f.listeners.state({data:JSON.stringify(f.state)});
@@ -85,10 +85,6 @@ window.fetch=async(url,init={})=>{
  if(url==='/api/sandbox/learning')return response([]);
  if(url.includes('archived-conversations') || url.includes('deleted-conversations') || url.includes('scheduled-tasks'))return response([]);
  if(url==='/api/state')return response(f.state);
- if(url==='/api/external-agents' && f.agentsError)return new Response(JSON.stringify({error:'Synthetic offline'}),{status:503,headers:{'Content-Type':'application/json'}});
- if(url==='/api/external-agents')return response({agents:[
- {id:'grok-bot',name:'Grok Bot',kind:'handoff',description:'发给 Grok Bot，回复后回来粘贴',enabled:true,available:true,routine:{url:'https://synthetic.invalid/routine'}},
- {id:'muse',name:'Muse',kind:'web',description:'',enabled:false,available:false,url:'https://synthetic.invalid'}]});
  if(url==='/api/external/connections')return response({tools:[{id:'codex',name:'Codex',detected:true,state:'connected',method:'file',configPath:'/synthetic/config.toml',server:'pugport',manual:'synthetic'}],snippet:'synthetic'});
  if(url==='/api/external/terminal-command') {
   if(f.holdTerminal)await new Promise(done=>f.releaseTerminal=done);

@@ -21,7 +21,6 @@ import { githubRoutes } from './github-routes.ts';
 import { underTest, UnderTestError } from './platform/under-test.ts';
 import { attachmentUploadRoute } from './attachment-routes.ts';
 import { localApiGuard, ownerApiGuard, reportSessionFileProblem } from './local-api-guard.ts';
-import { grokReplyPath } from './external-agents/grok-routine.ts';
 import { registerProjectFilesRoutes } from './project-files-routes.ts';
 import { registerRoutingProfileRoutes } from './routing-profile-routes.ts';
 import { draftRoutingProfile } from './routing-draft.ts';
@@ -147,11 +146,7 @@ import { repairTerminalWrapper, terminalPath } from './platform/terminal-path.ts
 import { SlackGateway } from './slack-gateway.ts';
 import { migrateNodeSlackConfig, nodeSlackHost, slackConfigStoreFor } from './node/slack-host.ts';
 import { slackRoutes } from './slack-routes.ts';
-import { ExternalAgents } from './external-agents/service.ts';
-import { externalAgentRoutes } from './external-agents/routes.ts';
-import { handleWebAgentReply } from './external-agents/web-bridge-client.ts';
-import { externalAgentIds, externalMention } from '../shared/external-agents.ts';
-import { webQuotaLines } from '../shared/quota-summary.ts';
+import { handleApiBillingReply } from './api-billing-client.ts';
 import { serverLockHeld, serverLockText } from './platform/server-lock.ts';
 import { useProcessJobs } from './platform/process-jobs.ts';
 import { listenLoopback } from './platform/loopback-port.ts';
@@ -181,7 +176,6 @@ import { secretsDirectory } from './api-providers.ts';
 import { jevRoutes } from './jev-config.ts';
 import { apiBudgetInput } from './api-budget.ts';
 import { agentDirectory } from './agent-names.ts';
-import { externalAgentCatalog } from '../shared/external-agents.ts';
 import { participantLimit } from '../shared/participants.ts';
 import { groupMemberKey, groupMemberLimit } from '../shared/group-chat.ts';
 import { checkedGroupChat } from './group-chat.ts';
@@ -472,17 +466,6 @@ webSearchRoutes(app, controller.webSearch);
 // Which engine local web search would use now; looks for SearXNG at most once a minute.
 app.get('/api/local-web-search', async (_req, res) => res.json(await controller.localWebSearch.status()));
 jevRoutes(app);
-app.post(grokReplyPath, express.json({ limit: '1mb' }));
-// A pasted Grok Bot answer is as long as a routine reply.
-app.post('/api/external-agents/messages/:messageId/import-reply', express.json({ limit: '1mb' }));
-// Keep parser errors on credential-bearing routes fixed, including malformed JSON and oversized bodies.
-app.put('/api/external-agents/grok-bot/routine', express.json({ limit: '16kb' }));
-app.use(
-  [grokReplyPath, '/api/external-agents/grok-bot/routine'],
-  (error: { type?: string }, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
-    res.status(error.type === 'entity.too.large' ? 413 : 400).json({ error: 'Invalid JSON body' });
-  },
-);
 const { callerKind, ownerLevelCaller, refuseExecutors } = callerGuards((socket) =>
   executorCaller({
     remotePort: socket.remotePort,
@@ -748,10 +731,7 @@ const devices: Devices | undefined =
         monitorOnly: monitorOnlyAliases(join(dataDir, 'remote-servers.json')),
         managedKeys: new ManagedKeyFiles(join(secretsDirectory(), 'server-access')),
         ownSsh: ownSsh(),
-        reservedNames: () => [
-          ...agentDirectory(controller.targets).map((agent) => agent.label),
-          ...Object.values(externalAgentCatalog).map((agent) => agent.name),
-        ],
+        reservedNames: () => agentDirectory(controller.targets).map((agent) => agent.label),
         slack: {
           config: () => slackStore.read(),
           standby: (hostedBy) => slack.setStandby(hostedBy),
@@ -887,13 +867,6 @@ const deviceNode =
 app.post('/api/node/pairing', refuseExecutors);
 app.delete(['/api/node/peers', '/api/node/peers/:id'], refuseExecutors);
 nodeLocalRoutes(app, deviceNode);
-// Agents outside PugPort called with @@: web agents through the desktop app.
-const externalAgents = new ExternalAgents(workspace, dataDir);
-workspace.external = externalAgents;
-externalAgentRoutes(app, externalAgents, () => {
-  const address = server.address();
-  return address && typeof address !== 'string' ? address.port : 0;
-});
 app.post('/mcp', async (req, res) => {
   await sendMcpReply(res, req.headers.accept, (signal) =>
     agentBridge.handle(req.headers.authorization, req.body, signal),
@@ -1073,8 +1046,7 @@ app.post('/api/sandbox/refresh', async (_req, res) => {
   res.json(controller.state());
 });
 app.get('/api/tray', (_req, res) => {
-  const state = controller.trayState();
-  res.json({ ...state, lines: [...state.lines, ...webQuotaLines(externalAgents.list())] });
+  res.json(controller.trayState());
 });
 // Settings kept outside settings.json: folders and local tools.
 app.get('/api/app-info', async (_req, res) =>
@@ -1741,7 +1713,6 @@ const messageSchema = z
     allowExecutorFallback: z.boolean().optional(),
     verificationCommand: z.string().max(4000).optional(),
     schedule: taskScheduleSchema.optional(),
-    externalAgentId: z.enum(externalAgentIds).optional(),
     /** A device node picked from the @@ list: this message goes to it. */
     deviceId: z.string().uuid().optional(),
     deviceFolder: z.string().trim().min(1).max(4000).optional(),
@@ -1751,7 +1722,7 @@ const messageSchema = z
     lean: z.literal(true).optional(),
     /** Several picked from the @@ list: a coordinator hands each of them its part. Names are looked up here. */
     participants: z
-      .array(z.object({ kind: z.enum(['role', 'executor', 'external', 'device']), id: z.string().min(1).max(120) }))
+      .array(z.object({ kind: z.enum(['role', 'executor', 'device']), id: z.string().min(1).max(120) }))
       .min(2)
       .max(participantLimit)
       .optional(),
@@ -1931,19 +1902,11 @@ app.post('/api/conversations', async (req, res) => {
   if (input.projectId) claimDispatchProject(input.projectId);
   res.status(201).json(conversation);
 });
-app.post('/api/conversations/external-agent', async (req, res) => {
-  const { agentId } = z
-    .object({ agentId: z.enum(externalAgentIds) })
-    .strict()
-    .parse(req.body);
-  res.json(await workspace.openExternalAgentConversation(agentId));
-});
 app.patch('/api/conversations/:id', (req, res) => {
   const body = z
     .object({
       title: z.string().trim().min(1).max(150).optional(),
       pinned: z.boolean().optional(),
-      defaultExternalAgentId: z.null().optional(),
       archived: z.boolean().optional(),
       promote: z.literal(true).optional(),
       swarm: z.boolean().optional(),
@@ -1966,7 +1929,6 @@ app.patch('/api/conversations/:id', (req, res) => {
   if (body.workMode !== undefined) conversationActions.setWorkMode(req.params.id, body.workMode);
   if (body.hybridRoute === null) conversationActions.setHybridRoute(req.params.id, null);
   if (body.navigatorRoute !== undefined) conversationActions.setNavigatorRoute(req.params.id, body.navigatorRoute);
-  if (body.defaultExternalAgentId === null) workspace.unbindExternalAgent(req.params.id);
   if (body.archived !== undefined) workspace.archiveConversation(req.params.id, body.archived);
   if (body.pinned !== undefined) workspace.pinConversation(req.params.id, body.pinned);
   if (body.swarm !== undefined) conversationActions.setSwarm(req.params.id, body.swarm);
@@ -2075,7 +2037,7 @@ async function typedMessage(
   permissionOrigin?: MessageInput['permissionOrigin'],
 ) {
   const sent = await routeTypedMessage(conversationId, body, incomingUserMessage, permissionOrigin);
-  // Every path the owner's words take (new task, live supplement, /search, @@ agent) makes the conversation theirs.
+  // Every path the owner's words take (new task, live supplement, /search) makes the conversation theirs.
   if (incomingUserMessage) {
     workspace.store.save('human-message', sent.message.id, conversationId, { id: sent.message.id });
     const conversation = workspace.requireConversation(conversationId);
@@ -2089,57 +2051,29 @@ async function routeTypedMessage(
   incomingUserMessage: boolean,
   permissionOrigin?: MessageInput['permissionOrigin'],
 ) {
-  let { externalAgentId, deviceId, participants, ...parsed } = messageSchema.parse(body);
+  const { deviceId, participants, ...parsed } = messageSchema.parse(body);
   // An executor picked in the composer keeps the whole task: no other executor, model or effort takes over, and what
   // it cannot do stops with the reason. Automatic choices, group members and the free chain may still move on.
   parsed.allowExecutorFallback ??=
     !!parsed.freeChain ||
     workspace.requireConversation(conversationId).workMode === 'group' ||
     !(parsed.runtimeId || parsed.provider || parsed.model);
-  const boundAgentId =
-    incomingUserMessage && !permissionOrigin
-      ? workspace.requireConversation(conversationId).defaultExternalAgentId
-      : undefined;
-  if (boundAgentId) {
-    const otherMention = externalMention(
-      parsed.content,
-      externalAgentIds.filter((id) => id !== boundAgentId).map((id) => ({ id, name: externalAgentCatalog[id].name })),
-    );
-    if (
-      (externalAgentId && externalAgentId !== boundAgentId) ||
-      otherMention ||
-      deviceId ||
-      participants ||
-      parsed.freeChain
-    )
-      throw new Error(
-        `这个对话已绑定 ${externalAgentCatalog[boundAgentId].name}。请先解除绑定，再使用其他智能体、设备、多人分工或免费接力。`,
-      );
-    externalAgentId = boundAgentId;
-  }
-  if (externalAgentId) externalAgents.requireAvailable(externalAgentId);
   if (parsed.quotes) parsed.quotes = parsed.quotes.map(canonicalQuote);
   // Provenance comes only from the internal external-task dispatcher, never from the public message body.
   const input: MessageInput = { ...parsed, ...(permissionOrigin ? { permissionOrigin } : {}) };
   // A message the owner gave a local model card stays on this computer: what in it would leave is refused here,
-  // before an outside agent or a device named in the text could take it.
+  // before a device named in the text could take it.
   const workMode = workspace.requireConversation(conversationId).workMode;
   const localCard = (id: string | undefined) =>
     controller.localCard(id, id === input.runtimeId ? input.model : undefined);
   const localPick = isLocalPick(input, workMode, localCard);
   if (localPick) {
-    const agent = externalAgents.calledAgent(
-      { ...input, externalAgentId, deviceId, participants },
-      incomingUserMessage && !permissionOrigin && !input.untrustedContent,
-    );
     const localRefusal = localTurnRefusal(input, {
       workMode,
       searchRequested: incomingUserMessage && !!(webSearchCommand(input.content) || explicitSearchQuery(input.content)),
       localSearch: controller.localSearchEnabled(true),
-      externalAgentId,
       deviceId,
       participants,
-      namedAgent: agent && externalAgentCatalog[agent].name,
       namedDevice: (await devices?.mentioned(input))?.name,
       localCard,
     });
@@ -2151,7 +2085,6 @@ async function routeTypedMessage(
     incomingUserMessage &&
     !localPick &&
     !permissionOrigin &&
-    !externalAgentId &&
     !deviceId &&
     !participants &&
     !input.freeChain &&
@@ -2159,61 +2092,52 @@ async function routeTypedMessage(
     (webSearchCommand(input.content) || explicitSearchQuery(input.content))
   )
     return conversationWebSearch.send(conversationId, input);
-  if (externalAgentId || deviceId || participants) delete input.planFirst;
+  if (deviceId || participants) delete input.planFirst;
   // A group chat message goes to the group's members (see group-chat.ts); nobody else is called from it.
   if (workspace.requireConversation(conversationId).workMode === 'group') {
-    if (externalAgentId || deviceId || input.freeChain)
-      throw new Error('群聊里只能 @ 群成员；外部智能体、设备和免费接力请在普通对话里用。');
+    if (deviceId || input.freeChain) throw new Error('群聊里只能 @ 群成员；设备和免费接力请在普通对话里用。');
     const called = [...(input.groupMentions ?? []), ...(participants ?? []).map(groupMemberKey)];
     return workspace.send(
       conversationId,
-      externalAgents.taint({ ...input, ...(called.length ? { groupMentions: [...new Set(called)] } : {}) }),
+      workspace.taintThirdPartyQuotes({ ...input, ...(called.length ? { groupMentions: [...new Set(called)] } : {}) }),
       undefined,
       undefined,
       { incomingUserMessage },
     );
   }
   if (input.freeChain)
-    return workspace.send(conversationId, externalAgents.taint(input), undefined, undefined, { incomingUserMessage });
-  if (externalAgentId && deviceId) throw new Error('一条消息只能交给一个外部智能体或设备。');
+    return workspace.send(conversationId, workspace.taintThirdPartyQuotes(input), undefined, undefined, {
+      incomingUserMessage,
+    });
   if (deviceId && !devices) throw new Error('设备节点本身不能再把任务交给设备。');
   // Several called at once: one coordinated task. Its coordinator (the swarm's, on the strongest tier) hands each
   // of them the part the user's words give it, under the usual read/write, approval and tool-less rules.
   if (participants) {
-    if (externalAgentId || deviceId) throw new Error('叫了几位来分工的消息，不能再单独交给一个外部智能体或设备。');
+    if (deviceId) throw new Error('叫了几位来分工的消息，不能再单独交给一个设备。');
     if (devices && participants.some((item) => item.kind === 'device')) await devices.view();
     const called = resolveParticipants(participants, {
       presets: listAgentPresets(controller.settings.agentPresets),
       targets: controller.targets,
-      externals: externalAgents.list(),
       devices: devices?.directory(),
     });
     return workspace.send(
       conversationId,
-      externalAgents.taint({ ...input, participants: called, swarm: true }),
+      workspace.taintThirdPartyQuotes({ ...input, participants: called, swarm: true }),
       undefined,
       undefined,
       { incomingUserMessage },
     );
   }
-  // A device picked from the @@ list gets the message; else an external agent called by it answers, not the router;
-  // else a device named in the text (@名字).
+  // A device picked from the @@ list gets the message; else a device named in the text (@名字).
   const forDevice = deviceId ? await devices!.messageFor(input, deviceId) : undefined;
-  const external = forDevice
-    ? undefined
-    : externalAgents.intercept(
-        conversationId,
-        { ...input, externalAgentId },
-        incomingUserMessage && !permissionOrigin && !input.untrustedContent,
-      );
-  if (external) {
-    if (incomingUserMessage) workspace.answerUserQuestions(conversationId, external.message.id);
-    return external;
-  }
-  const typed = !forDevice && !externalAgentId && devices ? await devices.messageFor(input) : undefined;
-  return workspace.send(conversationId, externalAgents.taint(forDevice ?? typed ?? input), undefined, undefined, {
-    incomingUserMessage,
-  });
+  const typed = !forDevice && devices ? await devices.messageFor(input) : undefined;
+  return workspace.send(
+    conversationId,
+    workspace.taintThirdPartyQuotes(forDevice ?? typed ?? input),
+    undefined,
+    undefined,
+    { incomingUserMessage },
+  );
 }
 app.post('/api/conversations/:id/messages', async (req, res) => {
   if (!(await ownerLevelCaller(req, res, "PugPort's own executors cannot send messages as the owner."))) return;
@@ -2653,7 +2577,6 @@ async function stop(exitCode = 0) {
   await serverEnrollments.close();
   await devices?.close();
   await Promise.allSettled([maintainerDesk?.close(), maintainerHost.close()]);
-  externalAgents.close();
   // First, so a running picture search is saved (shown as interrupted next time) even if shutdown is cut short.
   stopImageBackground();
   stopMemoryIndexing();
@@ -2785,7 +2708,7 @@ process.on('message', async (message) => {
     }
     return;
   }
-  if (handlePageTestReply(message) || handleWebAgentReply(message)) return;
+  if (handlePageTestReply(message) || handleApiBillingReply(message)) return;
   if (message === 'shutdown' || (message as { type?: string })?.type === 'shutdown') {
     void stop();
     return;

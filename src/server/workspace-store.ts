@@ -103,9 +103,6 @@ export class WorkspaceStore {
       db.exec(
         `CREATE TABLE IF NOT EXISTS workspace_records (kind TEXT NOT NULL, id TEXT NOT NULL, owner TEXT NOT NULL, updated_at TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY(kind,id)); CREATE INDEX IF NOT EXISTS workspace_owner ON workspace_records(kind,owner,updated_at); CREATE INDEX IF NOT EXISTS workspace_kind_updated ON workspace_records(kind,updated_at); CREATE INDEX IF NOT EXISTS workspace_status ON workspace_records(kind,json_extract(value,'$.status')); CREATE INDEX IF NOT EXISTS workspace_parent ON workspace_records(kind,json_extract(value,'$.parentWorkflowId'));`,
       );
-      db.exec(
-        `CREATE INDEX IF NOT EXISTS workspace_external_activity ON workspace_records(json_extract(value,'$.externalAgent.status')) WHERE kind='message' AND json_extract(value,'$.externalAgent.following') IS NULL`,
-      );
       // The queue asks every second whether a fact check is waiting; without this it read every task to find none.
       db.exec(
         `CREATE INDEX IF NOT EXISTS workspace_fact_check ON workspace_records(json_extract(value,'$.review.status')) WHERE kind='workflow' AND json_extract(value,'$.review.factCheck') IS NOT NULL`,
@@ -528,28 +525,11 @@ export class WorkspaceStore {
       a.createdAt.localeCompare(b.createdAt),
     );
   }
-  /** Broadcast recent messages plus live external work, even after newer messages fill the history window. */
+  /** The newest messages of every conversation, oldest first, for the state broadcast. */
   recentMessages(limit = 100) {
-    const recent = this.list<ConversationMessage>('message', undefined, limit);
-    // One equality per status: with IN the planner passes over workspace_external_activity and reads every
-    // message (30 ms at the owner's scale, on each state rebuild) to find the few that are live.
-    const active = this.db
-      .prepare(
-        ['working', 'queued', 'needs-user']
-          .map(
-            (status) => `SELECT value FROM workspace_records WHERE kind='message'
-      AND json_extract(value,'$.externalAgent.following') IS NULL
-      AND json_extract(value,'$.externalAgent.status')='${status}'`,
-          )
-          .join(' UNION ALL '),
-      )
-      .all() as { value: string }[];
-    const messages = new Map(recent.map((message) => [message.id, message]));
-    for (const row of active) {
-      const message = JSON.parse(row.value) as ConversationMessage;
-      messages.set(message.id, message);
-    }
-    return [...messages.values()].sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+    return this.list<ConversationMessage>('message', undefined, limit).sort((a, b) =>
+      a.createdAt.localeCompare(b.createdAt),
+    );
   }
   allMessages(conversationId: string): ConversationMessage[] {
     return (

@@ -18,9 +18,9 @@ If the local server is not running it exits 1 with how to start it, and never us
 - `taskId`, `conversationId`, `status` (`completed`, `failed`, `cancelled`, `blocked` or `interrupted`)
 - `executor`, `model`, `result`, `error` (absent fields are left out)
 
-When the reply has no task (handed to a device or outside agent, or queued), it exits 0 with:
+When the reply has no task (the message was queued), it exits 0 with:
 
-- `conversationId`, `note`, `queued` or `handedTo`
+- `conversationId`, `note`, `queued`
 
 Use `pugport agents --json` to list executors and `pugport tasks --json` to list tasks.
 Use `pugport cancel <taskId> --json` to cancel a task.

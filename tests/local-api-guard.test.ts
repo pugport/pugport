@@ -36,12 +36,10 @@ test('API reads require the session token', async (t) => {
     assert.equal((await fetch(base + path)).status, 200);
   assert.equal((await fetch(base + '/api/health', { method: 'HEAD' })).status, 200);
   assert.equal((await fetch(base + '/api/anything', { method: 'POST' })).status, 403);
-  for (const path of ['/mcp', '/api/external/grok-bot/replies'])
-    assert.equal(
-      (await fetch(base + path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }))
-        .status,
-      200,
-    );
+  const post = async (path: string) =>
+    (await fetch(base + path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })).status;
+  assert.equal(await post('/mcp'), 200);
+  assert.equal(await post('/api/external/grok-bot/replies'), 403, 'the removed Grok Bot callback is no exception');
   const error = async () => ((await (await fetch(base + '/api/state')).json()) as { error: string }).error;
   assert.match(await error(), /session token.*update/i);
   reportSessionFileProblem('C:/x/session-1.json: EPERM');

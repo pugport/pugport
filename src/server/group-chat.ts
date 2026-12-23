@@ -35,7 +35,7 @@ export function checkedGroupChat(
   if (value.members.length < 2) throw new Error('群聊至少要两位成员。');
   const resolved = resolveParticipants(
     value.members.map((member) => ({ kind: member.kind as GroupMember['kind'], id: member.id })),
-    { ...sources, externals: [] },
+    sources,
   );
   const members = resolved.map(({ kind, id, name }) => ({ kind: kind as GroupMember['kind'], id, name }));
   if (members.length < 2) throw new Error('群聊至少要两位不同的成员。');

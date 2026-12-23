@@ -234,7 +234,7 @@ export function swarmIneligibleReasonText(reason: SwarmMessageIneligibleReason):
     case 'archived':
       return '此子代理已归档。请在子代理菜单中恢复后再继续。';
     case 'external':
-      return '外部智能体暂不支持在狗群中直接留言，请在其原对话中跟进。';
+      return '这个智能体已从 PugPort 移除，不能再给它留言。';
     case 'root-stopped':
       return '当前狗群主任务已停止，不能直接留言，请显式续接任务。';
     case 'deleted':

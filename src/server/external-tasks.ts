@@ -8,7 +8,7 @@ import { z } from 'zod';
 import { refuseUnknownCaller, type CallerKind } from './caller-identity.ts';
 import { mentionItems } from '../cli/mentions.ts';
 import { messageRouting } from '../cli/routing.ts';
-import { externalAgentCatalog, isExternalAgentId, isThirdPartyExchange } from '../shared/external-agents.ts';
+import { isThirdPartyExchange } from '../shared/external-agents.ts';
 import { calledFields, freeChainMentionId, namedIn } from '../shared/participants.ts';
 import type {
   Approval,
@@ -159,7 +159,7 @@ export const followSchema = z
     lean: z.literal(true).optional(),
   })
   .strict();
-/** What typing a message in a conversation does in the app (main.ts): external agents, devices, then the router. */
+/** What typing a message in a conversation does in the app (main.ts): devices, then the router. */
 export type TypedSend = (conversationId: string, body: unknown) => Promise<unknown>;
 type Sent = {
   message?: ConversationMessage;
@@ -1067,7 +1067,6 @@ export class ExternalTasks {
       messages: messages.slice(-limit).map((message) => {
         const author = messageAuthor(message, label);
         const input = message.workflowId ? workflows.get(message.workflowId)?.input : undefined;
-        const agentId = message.externalRequest?.agentId;
         return {
           messageId: message.id,
           role: message.role,
@@ -1083,7 +1082,6 @@ export class ExternalTasks {
           ...(message.role === 'user' && input?.untrustedContent && !input.untrustedQuotesOnly
             ? { otherPeople: true }
             : {}),
-          ...(agentId && isExternalAgentId(agentId) ? { to: externalAgentCatalog[agentId].name } : {}),
           ...(message.attachments?.length ? { attachments: message.attachments.map((file) => file.name) } : {}),
         };
       }),
@@ -1092,7 +1090,7 @@ export class ExternalTasks {
 
   /**
    * A follow-up in an existing conversation, sent the way the terminal sends what the user types: PugPort's own
-   * routing, `@名字` for a role or executor, and `@@名字` for an external agent or a device (resolved by `send`).
+   * routing, `@名字` for a role or executor, and `@@名字` for a device (resolved by `send`).
    * Inherits the stored caller ceiling; a conversation holding other people's words never gets write access.
    */
   async follow(
@@ -1123,8 +1121,7 @@ export class ExternalTasks {
         ? this.workspace.controller.settings.externalCallers?.[context.client]
         : undefined;
     const controller = this.workspace.controller;
-    // Everyone the message calls by name, as the desktop composer reads it: `@` roles and executors, `@@` devices
-    // and outside agents.
+    // Everyone the message calls by name, as the desktop composer reads it: `@` roles and executors, `@@` devices.
     const servers = (this.workspace.remote?.directory() ?? []).filter((device) => device.tunnel);
     if (
       servers.some((device) => device.id === owner?.deviceId) ||
@@ -1136,11 +1133,6 @@ export class ExternalTasks {
       throw new Error('MCP follow cannot send messages to servers.');
     const called = namedIn(input.message, [
       ...mentionItems(controller.settings.agentPresets, controller.targets),
-      ...Object.entries(externalAgentCatalog).map(([id, agent]) => ({
-        kind: 'external' as const,
-        id,
-        name: agent.name,
-      })),
       ...(this.workspace.remote?.directory() ?? [])
         .filter((device) => !device.tunnel)
         .map(({ id, name }) => ({ kind: 'device' as const, id, name })),
@@ -1168,11 +1160,8 @@ export class ExternalTasks {
     // A device's own conversation keeps going to that device, whoever the text names.
     const freeChain = !owner?.deviceId && called.some((item) => item.id === freeChainMentionId);
     const fields = owner?.deviceId || freeChain ? {} : calledFields(called);
-    if (
-      (input.model || input.effort) &&
-      (owner?.deviceId || called.some((item) => item.kind === 'external' || item.kind === 'device'))
-    )
-      throw new Error('A message to a device or external agent cannot specify model or effort.');
+    if ((input.model || input.effort) && (owner?.deviceId || mentionedDevice))
+      throw new Error('A message to a device cannot specify model or effort.');
     const automaticExecutors = taskExecutors(
       input,
       controller.targets,
@@ -1193,7 +1182,7 @@ export class ExternalTasks {
           .map((target) => target.id),
     );
     const pinned =
-      local || owner?.deviceId || called.some((item) => item.kind === 'external' || item.kind === 'device')
+      local || owner?.deviceId || mentionedDevice
         ? undefined
         : fields.runtimeId
           ? [fields.runtimeId]
@@ -1239,12 +1228,6 @@ export class ExternalTasks {
         : {}),
       ...(sent.steered ? { steered: true } : {}),
       ...(sent.notice ? { note: sent.notice, queued: true } : {}),
-      ...(sent.reply?.externalAgent
-        ? {
-            handedTo: sent.reply.externalAgent.name,
-            permissionOrigin: { mode: 'read-only' as const, source: 'external' as const },
-          }
-        : {}),
     };
   }
 

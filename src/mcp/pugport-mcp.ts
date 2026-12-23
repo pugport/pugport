@@ -74,12 +74,12 @@ const modelFields = {
   model: {
     type: 'string',
     description:
-      'Optional model id from list_agents, case-insensitive. Locks this model for the task; unavailable quota waits. Without agent or an @executor mention, respects the executor checklist and uses CLI cards only. The id default requires an agent. Cannot target a device or external agent.',
+      'Optional model id from list_agents, case-insensitive. Locks this model for the task; unavailable quota waits. Without agent or an @executor mention, respects the executor checklist and uses CLI cards only. The id default requires an agent. Cannot target a device.',
   },
   effort: {
     type: 'string',
     description:
-      'Optional reasoning effort from that model in list_agents, case-insensitive; requires model. The task keeps this effort. Cannot target a device or external agent.',
+      'Optional reasoning effort from that model in list_agents, case-insensitive; requires model. The task keeps this effort. Cannot target a device.',
   },
 };
 const tools = [
@@ -246,7 +246,7 @@ const tools = [
   {
     name: 'send_message',
     description:
-      "Send a follow-up in a PugPort conversation; use @name for a role or executor and @@name for a device or external agent (@@@ for servers comes later), and optional executors/exclude to constrain automatic picks (explicit mentions win). Returns a task_id for task_result; inherits the conversation's permission ceiling and PugPort's approval rules.",
+      "Send a follow-up in a PugPort conversation; use @name for a role or executor and @@name for a device (@@@ for servers comes later), and optional executors/exclude to constrain automatic picks (explicit mentions win). Returns a task_id for task_result; inherits the conversation's permission ceiling and PugPort's approval rules.",
     inputSchema: {
       type: 'object',
       properties: {
@@ -611,16 +611,6 @@ async function callTool(name: string, args: Json): Promise<ToolReply> {
           ...(args.exclude !== undefined ? { exclude: args.exclude } : {}),
         },
       });
-      if (sent.handedTo)
-        return text(
-          `Sent. PugPort handed it to ${String(sent.handedTo)}; its reply appears in the conversation (read_conversation shows it).\n${lines(
-            [
-              ['conversation_id', sent.conversationId],
-              ['message_id', sent.messageId],
-              ['permission', permissionLine(sent)],
-            ],
-          )}`,
-        );
       const command = sent.taskId ? waitCommand(String(sent.taskId)) : undefined;
       return text(
         `Sent to the conversation.\n${lines([

@@ -3,7 +3,7 @@
 The full feature list behind the [README](../README.md) highlights and the [User guides](guides/README.md).
 
 - **One chat, many agents.** Ask a question or describe a task; attach a project folder only when you need file access. Questions run read-only; changes need an explicit request.
-- **Mention participants.** Type `@` to mention roles or executors, or `@@` to mention devices and bots. In project chats, `@` also offers project files. `@@@` also mentions servers connected over SSH.
+- **Mention participants.** Type `@` to mention roles or executors, or `@@` to mention your other devices. In project chats, `@` also offers project files. `@@@` also mentions servers connected over SSH.
 - **Usage-aware routing.** Picks the executor, model and reasoning effort based on the task, what each CLI actually reports, and which limit windows reset soonest. Switch to “Suggest, then confirm” if you want the final say.
 - **Straight-line pacing, reset cards and expiring API credit.** Compares subscription windows against a straight-line spend curve and predicted waste before reset, factors Codex reset cards into pacing (with optional auto-redemption), paces expiring API credit over a 14-day window, and keeps warm 5-minute prompt caches on the same account until it falls ahead of pace.
 - **Routing profiles and Cursor fallback.** Save up to 30 named routing profiles with local natural-language rule parsing, model exclusions (`*` wildcards), and same-model fallback through Cursor when a service's native accounts are below their reserve or cooling down.

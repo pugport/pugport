@@ -237,7 +237,7 @@ import {
   validBillingReading,
   type BillingReading,
 } from './api-budget-sync.ts';
-import { desktopWebBridge, type DesktopBridge } from './external-agents/web-bridge-client.ts';
+import { desktopApiBilling, type ApiBillingBridge } from './api-billing-client.ts';
 import { underTest } from './platform/under-test.ts';
 import {
   apiTarget,
@@ -1398,7 +1398,7 @@ export class Controller extends EventEmitter {
   private apiRunActivity?: Map<string, number>;
   /** Where a budget sync reads the platform; tests replace it. */
   apiBudgetSyncIo?: {
-    bridge?: DesktopBridge;
+    bridge?: ApiBillingBridge;
     readKey?: (id: string) => string | undefined;
     fetchBalance?: typeof fetchBalance;
   };
@@ -2308,7 +2308,7 @@ export class Controller extends EventEmitter {
     try {
       let reading: BillingReading | undefined;
       if (source === 'openai-web') {
-        const bridge = io.bridge ?? desktopWebBridge;
+        const bridge = io.bridge ?? desktopApiBilling;
         if (!bridge.available()) {
           this.setApiBudgetSync(id, {
             ...previous,

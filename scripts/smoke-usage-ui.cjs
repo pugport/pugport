@@ -307,7 +307,6 @@ async function smoke() {
         );
       else if (url.pathname === '/api/devices') res.end(JSON.stringify(devices));
       else if (url.pathname === '/api/remote-servers') res.end(JSON.stringify(remoteServers));
-      else if (url.pathname === '/api/external-agents') res.end(JSON.stringify({ agents: [] }));
       else if (url.pathname === '/api/usage/insights') {
         queries.push(url.search);
         const filters = {

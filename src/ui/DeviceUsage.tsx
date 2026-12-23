@@ -217,8 +217,10 @@ function DeviceResources({ device, compact }: { device: DeviceView; compact: boo
 
 export function DeviceQuotaChips({ device }: { device: DeviceView }) {
   if (!device.executors) return null;
+  // An older PugPort on that device may still list Muse or Grok Bot ('web'); they are not accounts here.
+  const executors = device.executors.filter((executor) => executor.provider !== 'web');
   const totals = quotaTotals(
-    (device.executors ?? []).map((executor, index) => ({
+    executors.map((executor, index) => ({
       ...executor,
       id: String(index),
       windows: [],
@@ -227,20 +229,11 @@ export function DeviceQuotaChips({ device }: { device: DeviceView }) {
       reference: executor.stale ? true : undefined,
     })),
   );
-  const chips = [
-    ...totals.map((total) => ({
-      label: isApiHarness(total.provider) ? 'API' : (providerNames[total.provider] ?? total.provider),
-      value: total.known ? Math.round(total.total * 100) : undefined,
-      stale: total.stale,
-    })),
-    ...(device.executors ?? [])
-      .filter((executor) => executor.provider === 'web')
-      .map((executor) => ({
-        label: executor.label,
-        value: executor.tightest,
-        stale: executor.stale,
-      })),
-  ];
+  const chips = totals.map((total) => ({
+    label: isApiHarness(total.provider) ? 'API' : (providerNames[total.provider] ?? total.provider),
+    value: total.known ? Math.round(total.total * 100) : undefined,
+    stale: total.stale,
+  }));
   return (
     <>
       <div className="device-quota-heading">

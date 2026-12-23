@@ -5,10 +5,14 @@ import { join } from 'node:path';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { ConfirmDialog } from '../src/ui/ConfirmDialog.tsx';
-import { webAgentRisk } from '../src/shared/external-agents.ts';
 import { findNode, uiBundle, uiHarness } from './helpers/ui-harness.ts';
 
-const options = { title: '开启 Grok Bot？', ...webAgentRisk, action: '开启 Grok Bot' };
+const options = {
+  title: '断开设备？',
+  message: '断开后：',
+  points: ['第一点', '第二点', '第三点', '第四点'],
+  action: '断开设备',
+};
 let code: string;
 before(async () => {
   code = await uiBundle('tests/helpers/confirmation-fixture.ts');
@@ -17,10 +21,10 @@ before(async () => {
 test('the app dialog renders an accessible title, four risk points and an action-named button', () => {
   const html = renderToStaticMarkup(createElement(ConfirmDialog, { options, onAnswer() {} }));
   assert.match(html, /role="alertdialog" aria-modal="true" aria-labelledby="[^"]+" aria-describedby="[^"]+"/);
-  assert.match(html, /<h2[^>]*>开启 Grok Bot？<\/h2>/);
+  assert.match(html, /<h2[^>]*>断开设备？<\/h2>/);
   assert.equal((html.match(/<li>/g) ?? []).length, 4);
-  for (const point of webAgentRisk.points) assert.ok(html.includes(point));
-  assert.match(html, /<button[^>]*>开启 Grok Bot<\/button>/);
+  for (const point of options.points) assert.ok(html.includes(point));
+  assert.match(html, /<button[^>]*>断开设备<\/button>/);
   assert.match(html, /<button[^>]*>取消<\/button>/);
   assert.match(
     renderToStaticMarkup(createElement(ConfirmDialog, { options: { ...options, tone: 'danger' }, onAnswer() {} })),
@@ -81,7 +85,6 @@ test('all former renderer callers use the helper and no native confirm, alert or
     'Devices.tsx',
     'Executors.tsx',
     'Extensions.tsx',
-    'ExternalAgents.tsx',
     'SideChatHistory.tsx',
     'swarm-switch.ts',
   ])

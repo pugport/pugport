@@ -493,7 +493,7 @@ const subtaskFields = {
   agent: {
     type: 'string',
     description:
-      '交给谁：执行器名称（按卡片名称匹配，忽略大小写、空格和符号；写平台名如 Claude 时在它的账号里自动选），或设备名，或角色名（如“代码审查”，由 PugPort 挑执行器担任），或用户在这条消息里用 @@ 叫的外部智能体（如“Muse”）。不填时 PugPort 按各账号剩余额度自动选择。',
+      '交给谁：执行器名称（按卡片名称匹配，忽略大小写、空格和符号；写平台名如 Claude 时在它的账号里自动选），或设备名，或角色名（如“代码审查”，由 PugPort 挑执行器担任）。不填时 PugPort 按各账号剩余额度自动选择。',
   },
   role: {
     type: 'string',
@@ -545,7 +545,7 @@ const delegateTools = [
   {
     name: 'list_agents',
     description:
-      '列出可以调用的执行器（名称就是用户在 PugPort 卡片上看到的名称，包括本机账号和独立账号）、设备和角色；用户在这条消息里叫了外部智能体时也列出它们。',
+      '列出可以调用的执行器（名称就是用户在 PugPort 卡片上看到的名称，包括本机账号和独立账号）、设备和角色。',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
   },
   {
@@ -3397,13 +3397,12 @@ export class AgentBridge {
     if (typeof args.role === 'string' && !role)
       throw new Error(`没有叫“${args.role}”的角色。可用：${this.roleNames()}`);
     let agents: AgentChoice[] = [];
-    for (const name of names) agents.push(await this.agentNamed(name, args.write === true));
+    for (const name of names) agents.push(await this.agentNamed(name));
     if (!agents.length) agents.push(role ? { label: role.name, presetId: role.id } : { label: '自动选择' });
     else if (role)
       // "Codex B as the code reviewer": the named executor does the part, in that role.
       agents = agents.map((agent) => {
-        if (agent.deviceId || agent.externalAgentId)
-          throw new Error(`role 只能配这台电脑上的执行器；“${agent.label}”按它自己的方式回答。`);
+        if (agent.deviceId) throw new Error(`role 只能配这台电脑上的执行器；“${agent.label}”按它自己的方式回答。`);
         return { ...agent, label: `${agent.label}（${role.name}）`, presetId: role.id };
       });
     const self = agents.find((agent) => agent.runtimeId === caller.target.id);
@@ -3430,7 +3429,7 @@ export class AgentBridge {
       options.write &&
       options.files?.length &&
       this.workspace.store.get<Workflow>('workflow', parentId)?.input.permissionMode !== 'read-only'
-        ? agents.filter((agent) => !agent.deviceId && !agent.externalAgentId).length
+        ? agents.filter((agent) => !agent.deviceId).length
         : 0;
     return { write: writers > 0, files: options.files, writers };
   }
@@ -3503,19 +3502,12 @@ export class AgentBridge {
    * A device by its name first (an offline one is explained at once, never waited for), else an executor here.
    * A device may write on its own computer; this computer's files are not there.
    */
-  private async agentNamed(name: string, write: boolean): Promise<AgentChoice> {
+  private async agentNamed(name: string): Promise<AgentChoice> {
     const device = this.workspace.remote?.find(name);
     if (device) {
       if (!this.workspace.remote!.directory().some((item) => item.id === device.id && item.tunnel))
         await this.workspace.remote!.ensureReachable(device.id);
       return { label: `设备「${device.name}」`, deviceId: device.id };
-    }
-    // An external agent; only one the user called in this message takes a part (checked when created).
-    const external = this.workspace.external?.find(name);
-    if (external) {
-      if (write) throw new Error(`“${external.name}”在 PugPort 之外，只接只读的部分（write=false）。`);
-      if (!external.available) throw new Error(`${external.name} 现在不能用：${external.reason ?? '没有准备好'}。`);
-      return { label: external.name, externalAgentId: external.id };
     }
     // A role by its name, unless an executor card has exactly that name: routing picks who works in it.
     const wanted = normalizeAgentName(name);
@@ -4208,15 +4200,6 @@ export class AgentBridge {
       lines.push(
         `- ${preset.name}：角色（${preset.description}${preset.permissionMode === 'read-only' ? '；只读' : ''}），PugPort 挑执行器担任；也可以用 role 配上面的执行器`,
       );
-    // Agents outside PugPort only when the user called them in this message.
-    const workflow = caller.run.workflowId
-      ? this.workspace.store.get<Workflow>('workflow', caller.run.workflowId)
-      : undefined;
-    for (const item of workflow?.input.participants ?? [])
-      if (item.kind === 'external')
-        lines.push(
-          `- ${item.name}：外部智能体，用户在这条消息里叫了它（只接只读的部分${item.thirdParty ? '；第三方网站，它的回复不会交给你' : ''}）`,
-        );
     return lines.length ? lines.join('\n') : '没有已启用的执行器。';
   }
 

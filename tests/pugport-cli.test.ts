@@ -715,11 +715,9 @@ test('ask --resume: a reply without taskId prints its note on stderr, exits 0 an
   ]);
 });
 
-test('ask --resume --json reports queued and handed-off replies without polling', async () => {
-  for (const reply of [
-    { conversationId: 'conv 1', note: 'queued', queued: true },
-    { conversationId: 'conv 1', handedTo: 'Mac mini' },
-  ]) {
+test('ask --resume --json reports a queued reply without polling', async () => {
+  {
+    const reply = { conversationId: 'conv 1', note: 'queued', queued: true };
     const { client, calls } = fakeClient({ 'POST /api/external/conversations/conv%201/messages': reply });
     const stdout = captured();
     const stderr = captured();
@@ -731,7 +729,7 @@ test('ask --resume --json reports queued and handed-off replies without polling'
     assert.equal(stdout.text.trimEnd().includes('\n'), false);
     assert.deepEqual(JSON.parse(stdout.text), reply);
     assert.match(stderr.text, /对话 conv 1/);
-    if (reply.note) assert.match(stderr.text, /queued/);
+    assert.match(stderr.text, /queued/);
     assert.deepEqual(calls, [
       'body {"message":"next","write":false}',
       'POST /api/external/conversations/conv%201/messages',
@@ -899,7 +897,6 @@ test('mentions: roles and enabled executors, ranked by name, found in the text, 
     () => [
       ...items,
       { kind: 'device', id: 'mac', name: 'Mac-mini' },
-      { kind: 'external', id: 'muse', name: 'Muse' },
       { kind: 'device', id: 'server', name: 'Fixture-server', tier: 3 },
     ],
     async () => {
@@ -907,12 +904,11 @@ test('mentions: roles and enabled executors, ranked by name, found in the text, 
     },
   );
   assert.equal((await outside.getSuggestions(['@@Mac'], 0, 5))?.items[0]?.value, '@@Mac-mini');
-  assert.equal((await outside.getSuggestions(['@@Muse'], 0, 6))?.items[0]?.value, '@@Muse');
-  assert.equal(await outside.getSuggestions(['@@@Muse'], 0, 7), null);
+  assert.equal(await outside.getSuggestions(['@@@Mac'], 0, 6), null);
   assert.equal((await outside.getSuggestions(['@@@Fixture'], 0, 10))?.items[0]?.value, '@@@Fixture-server');
   assert.equal(await outside.getSuggestions(['@@Fixture'], 0, 9), null);
-  assert.equal(await outside.getSuggestions(['@@@@Muse'], 0, 8), null);
-  assert.equal(loads, 5);
+  assert.equal(await outside.getSuggestions(['@@@@Mac'], 0, 7), null);
+  assert.equal(loads, 4);
   assert.deepEqual(
     namedIn('@Codex B test @@Mac-mini test', [...items, { kind: 'device', id: 'mac', name: 'Mac-mini' }]).map(
       (item) => item.id,

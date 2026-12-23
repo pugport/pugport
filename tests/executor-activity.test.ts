@@ -71,79 +71,12 @@ test('only assigned queued/quota/approval workflows count, without duplicating t
   assert.equal([...tasks.values()].flat().length, 3);
 });
 
-test('external agents use message agentId and exclude done, failed and passive following', () => {
-  const message = (id: string, agentId: string, status: string, following?: object) =>
-    ({
-      id,
-      conversationId: 'chat',
-      createdAt: stamp,
-      externalAgent: { agentId, name: 'Same label', status, following },
-    }) as ConversationMessage;
-  const tasks = executorTasks(
-    state({
-      conversationMessages: [
-        message('g', 'grok-bot', 'working'),
-        message('m', 'muse', 'queued'),
-        message('u', 'muse', 'needs-user'),
-        message('d', 'muse', 'done'),
-        message('f', 'muse', 'failed'),
-        message('p', 'muse', 'working', { trackerId: 'passive' }),
-      ],
-    }),
-  );
-  assert.deepEqual(executorStatus(tasks.get('grok-bot')), { status: 'running', count: 1 });
-  assert.deepEqual(executorStatus(tasks.get('muse')), { status: 'waiting', count: 2 });
-  assert.equal(tasks.get('grok-bot')![0]!.conversationId, 'chat');
-});
-
-test('live external tasks survive the recent-message window without duplicating or retaining settled tasks', () => {
-  const db = new DatabaseSync(':memory:');
-  try {
-    const store = new WorkspaceStore(db, { recoverInterrupted: false });
-    for (const status of ['working', 'queued', 'needs-user', 'done', 'failed']) {
-      const message = {
-        id: status,
-        conversationId: 'chat',
-        createdAt: stamp,
-        externalAgent: { agentId: 'muse', status },
-      };
-      store.save('message', status, 'chat', message);
-    }
-    store.save('message', 'following', 'chat', {
-      id: 'following',
-      createdAt: stamp,
-      externalAgent: { status: 'working', following: { trackerId: 'passive' } },
-    });
-    db.exec("UPDATE workspace_records SET updated_at='2000-01-01' WHERE kind='message'");
-    for (let i = 0; i < 105; i++) store.save('message', `new-${i}`, 'chat', { id: `new-${i}`, createdAt: stamp });
-    let messages = store.recentMessages();
-    assert.equal(messages.length, 103);
-    assert.equal(new Set(messages.map((m) => m.id)).size, 103);
-    assert.deepEqual(
-      messages
-        .filter((m) => m.externalAgent)
-        .map((m) => m.id)
-        .sort(),
-      ['needs-user', 'queued', 'working'],
-    );
-    store.save('message', 'working', 'chat', {
-      id: 'working',
-      createdAt: stamp,
-      externalAgent: { agentId: 'muse', status: 'working' },
-    });
-    messages = store.recentMessages();
-    assert.equal(messages.filter((m) => m.id === 'working').length, 1);
-    store.save('message', 'queued', 'chat', {
-      id: 'queued',
-      createdAt: stamp,
-      externalAgent: { agentId: 'muse', status: 'done' },
-    });
-    db.exec("UPDATE workspace_records SET updated_at='2000-01-01' WHERE id='queued'");
-    assert.equal(
-      store.recentMessages().some((m) => m.id === 'queued'),
-      false,
-    );
-  } finally {
-    db.close();
-  }
+test('an unfinished message of a removed agent is not live work', () => {
+  const message = {
+    id: 'old',
+    conversationId: 'chat',
+    createdAt: stamp,
+    externalAgent: { agentId: 'muse', name: 'Muse', status: 'working' },
+  } as ConversationMessage;
+  assert.equal(executorTasks(state({ conversationMessages: [message] })).size, 0);
 });

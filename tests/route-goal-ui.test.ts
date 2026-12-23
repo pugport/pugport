@@ -69,7 +69,7 @@ test('composer ignores legacy saving values while explicit free relay remains in
     enabled: true,
     apiProvider: 'ollama',
   } as RuntimeTarget;
-  const mention = mentionItems([], [], [], [], [free]).find((item) => item.id === freeChainMentionId);
+  const mention = mentionItems([], [], [], [free]).find((item) => item.id === freeChainMentionId);
   assert.ok(mention);
   for (const freeChain of [false, true]) {
     const session = new ComposerSession();
