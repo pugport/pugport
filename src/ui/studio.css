@@ -10543,3 +10543,34 @@ button.message-attachment-link:hover {
   margin-top: 4px;
   padding-top: 10px;
 }
+.page-error {
+  display: grid;
+  gap: 12px;
+  align-content: center;
+  justify-items: start;
+  width: min(560px, 100%);
+  min-height: 60vh;
+  margin: 0 auto;
+  padding: 24px;
+}
+.page-error h1 {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 600;
+}
+.page-error p {
+  margin: 0;
+  color: var(--muted);
+}
+.page-error pre {
+  max-width: 100%;
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.page-error > div {
+  display: flex;
+  gap: 8px;
+}

@@ -225,10 +225,6 @@ export function swarmMessageIneligibleReason(
   return undefined;
 }
 
-export function canSendSwarmMessageToMember(member: SwarmMemberView, members: readonly SwarmMemberView[]): boolean {
-  return swarmMessageIneligibleReason(member, members) === undefined;
-}
-
 export function swarmIneligibleReasonText(reason: SwarmMessageIneligibleReason): string {
   switch (reason) {
     case 'archived':
@@ -1790,11 +1786,5 @@ export function SwarmWorkspace({
   );
 }
 
-export {
-  PugPackDashboard,
-  PugPackDashboardView,
-  PugPackOpenButton,
-  PugPackSidebarPill,
-  pugPackActiveCount,
-} from './pug-pack';
+export { PugPackDashboard, PugPackDashboardView, PugPackOpenButton, pugPackActiveCount } from './pug-pack';
 export type { PugPackDashboardProps } from './pug-pack';

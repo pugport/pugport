@@ -114,33 +114,3 @@ export function MemoryAutoPanel({
     </section>
   );
 }
-
-/** Unified memory switch for Settings → 个性化与记忆 (Wave 2B wiring). */
-export function UnifiedMemorySwitch({
-  enabled,
-  disabled,
-  onChange,
-}: {
-  enabled: boolean;
-  disabled?: boolean;
-  onChange(enabled: boolean): void;
-}) {
-  return (
-    <label className="setting-row">
-      <span className="setting-label">
-        自动记住偏好与事实
-        <small>在所有非隐身对话中启用双层精选记忆与按需历史检索，每次写入均可一键撤销。</small>
-      </span>
-      <span className="switch">
-        <input
-          type="checkbox"
-          aria-label="自动记住偏好与事实"
-          checked={enabled}
-          disabled={disabled}
-          onChange={(event) => onChange(event.target.checked)}
-        />
-        <span />
-      </span>
-    </label>
-  );
-}

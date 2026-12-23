@@ -1,3 +1,4 @@
+import { rendererRecovery } from './renderer-recovery.ts';
 import { AppUpdater, nativeUpdatesEnabled, WINDOWS_UPDATE_FEED } from './app-updater.ts';
 import {
   APP_UPDATE_CHECK_CHANNEL,
@@ -541,10 +542,14 @@ else {
           reportProblemReady = false;
         }
       });
+      const recoverRenderer = rendererRecovery();
       desktop.window.webContents.on('render-process-gone', (_event, details) => {
-        crashes?.record('renderer', details.reason, quitting || !!desktop?.exiting);
+        const leaving = quitting || !!desktop?.exiting;
+        crashes?.record('renderer', details.reason, leaving);
         reportProblemReady = false;
         conversationSelectionReady = false;
+        // Tasks run in the backend, so a crashed page only needs to load again.
+        if (!leaving && recoverRenderer(details.reason)) desktop?.window?.webContents.reload();
       });
       showState('正在启动…');
       ipcMain.handle(

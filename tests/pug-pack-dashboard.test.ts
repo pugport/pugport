@@ -19,7 +19,6 @@ import {
   PugPackBoard,
   PugPackDashboardView,
   PugPackOpenButton,
-  PugPackSidebarPill,
   assignPugRoster,
   buildPackTimeline,
   buildPugBoardTimeline,
@@ -388,19 +387,6 @@ test('dashboard shows the whole pack on one page, blocks fake pause buttons, dis
     createElement(PugPackDashboardView, { ...baseProps, members: [], workflows: [], runs: [] }),
   );
   assert.match(emptyHtml, /狗群里还没有成员/);
-
-  // Wave 2B Sidebar Pill & Open Pack Button
-  assert.equal(
-    renderToStaticMarkup(
-      createElement(PugPackSidebarPill, { activeCount: 0, memberCount: 0, isOpen: false, onOpen() {} }),
-    ),
-    '',
-  );
-  const pillHtml = renderToStaticMarkup(
-    createElement(PugPackSidebarPill, { activeCount: 2, memberCount: 3, isOpen: false, onOpen() {} }),
-  );
-  assert.match(pillHtml, /狗群/);
-  assert.match(pillHtml, /2 位进行中/);
 
   const openBtnHtml = renderToStaticMarkup(
     createElement(PugPackOpenButton, { open: false, activeCount: 1, onClick() {} }),

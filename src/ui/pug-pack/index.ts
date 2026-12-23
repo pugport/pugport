@@ -49,6 +49,7 @@ export {
 export { PugMemberDetail, countActiveDescendants } from './PugMemberDetail';
 export {
   PACK_MIN_SPAN_MS,
+  packServices,
   buildPackTimeline,
   packLocalTargets,
   packRunSource,
@@ -67,7 +68,6 @@ export {
   PugPackDashboard,
   PugPackDashboardView,
   PugPackOpenButton,
-  PugPackSidebarPill,
   pugPackActiveCount,
   type PugPackDashboardViewProps,
 } from './PugPackDashboard';

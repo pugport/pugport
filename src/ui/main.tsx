@@ -38,6 +38,7 @@ import './trajectory/story-trajectory.css';
 import './trajectory/conversation-flow.css';
 import './pug-pack/pug-pack.css';
 
+import { ErrorBoundary } from './ErrorBoundary';
 import { startInterfaceLanguage } from './i18n';
 
 // The language layer starts first, so the first frame already shows the chosen language.
@@ -46,7 +47,9 @@ void startInterfaceLanguage()
   .finally(() =>
     createRoot(document.getElementById('root')!).render(
       <React.StrictMode>
-        <App />
+        <ErrorBoundary whole>
+          <App />
+        </ErrorBoundary>
         <ConfirmDialogHost />
         <BankLinkDialog />
         <UiUpdateNotice />

@@ -1,3 +1,4 @@
+import { leftBroadcast } from './conversation-history';
 import { openProblemReport, ReportProblemAction } from './ProblemReport';
 import { ConversationTaskDock } from './ConversationTaskDock';
 import { useConversationPresentations } from './conversation-presentations';
@@ -3069,6 +3070,7 @@ export function ConversationWorkspace({
     conversationPresentationRevisions?: Record<string, string>;
   }>();
   const historyRequest = useRef(0);
+  const [historyRefresh, setHistoryRefresh] = useState(0);
   const syncRequest = useRef({ scope, token: 0, pending: false });
   if (syncRequest.current.scope !== scope)
     syncRequest.current = { scope, token: syncRequest.current.token + 1, pending: false };
@@ -3116,7 +3118,45 @@ export function ConversationWorkspace({
     return () => {
       alive = false;
     };
-  }, [conversation?.id, conversation?.workflowHistoryRevision, conversation?.grokHistory?.syncedAt, api]);
+  }, [
+    conversation?.id,
+    conversation?.workflowHistoryRevision,
+    conversation?.grokHistory?.syncedAt,
+    historyRefresh,
+    api,
+  ]);
+  // What leaves the bounded broadcasts joins the history before the next paint; the server then confirms it, since
+  // the user may also have taken it back.
+  const shownFromBroadcast = useRef<{ id?: string; messages: ConversationMessage[]; workflows: Workflow[] }>({
+    messages: [],
+    workflows: [],
+  });
+  useLayoutEffect(() => {
+    const id = conversation?.id;
+    const now = {
+      id,
+      messages: (state.conversationMessages ?? []).filter((item) => item.conversationId === id),
+      workflows: (state.workflows ?? []).filter((item) => item.conversationId === id),
+    };
+    const shown = shownFromBroadcast.current;
+    shownFromBroadcast.current = now;
+    if (!id || shown.id !== id || loadedHistory?.id !== id) return;
+    const gone = {
+      messages: leftBroadcast(shown.messages, now.messages, loadedHistory.messages),
+      workflows: leftBroadcast(shown.workflows, now.workflows, loadedHistory.workflows),
+    };
+    if (!gone.messages.length && !gone.workflows.length) return;
+    setLoadedHistory((current) =>
+      current?.id === id
+        ? {
+            ...current,
+            messages: [...current.messages, ...gone.messages],
+            workflows: [...current.workflows, ...gone.workflows],
+          }
+        : current,
+    );
+    setHistoryRefresh((value) => value + 1);
+  }, [conversation?.id, state.conversationMessages, state.workflows, loadedHistory]);
   const messages = useMemo(() => {
     const messageMap = new Map(
       (loadedHistory?.id === conversation?.id ? (loadedHistory?.messages ?? []) : []).map((message) => [

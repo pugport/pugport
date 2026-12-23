@@ -45,40 +45,6 @@ export function pugPackActiveCount(members: readonly SwarmMemberView[]): number 
 
 const memberCountText = (count: number) => (count === 1 ? '1 位成员' : `${count} 位成员`);
 
-/**
- * Wave 2B: one compact pill in the left sidebar for a chat that has a pack. It stands for the whole pack and never
- * lists workers as fake chats; nothing shows until the pack has someone in it.
- */
-export function PugPackSidebarPill({
-  activeCount,
-  memberCount,
-  isOpen,
-  onOpen,
-}: {
-  activeCount: number;
-  memberCount: number;
-  isOpen: boolean;
-  onOpen: () => void;
-}) {
-  if (memberCount === 0 && activeCount === 0) return null;
-  return (
-    <button
-      type="button"
-      className={['pug-pack-sidebar-pill', isOpen ? 'active' : '', activeCount > 0 ? 'running' : '']
-        .filter(Boolean)
-        .join(' ')}
-      aria-pressed={isOpen}
-      onClick={onOpen}
-    >
-      <PugPackClusterSprite scale={1} />
-      <span>狗群</span>
-      <span className="pug-pack-sidebar-pill-meta">
-        {activeCount > 0 ? `${activeCount} 位进行中` : memberCountText(memberCount)}
-      </span>
-    </button>
-  );
-}
-
 /** Wave 2B: the toolbar button that swaps the chat for the pack dashboard and back. */
 export function PugPackOpenButton({
   open,

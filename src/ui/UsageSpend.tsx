@@ -52,12 +52,6 @@ function restore(): Selection {
   }
   return { filters: { range: '7d', kind: 'all', billing: 'all', project: '', runtime: '' }, group: 'task' };
 }
-export function insightsQuery(filters: InsightFilters) {
-  const query = new URLSearchParams({ range: filters.range, kind: filters.kind });
-  if (filters.project) query.set('project', filters.project);
-  if (filters.runtime) query.set('runtime', filters.runtime);
-  return `/api/usage/insights?${query}`;
-}
 const rate = (v: number | null) => percent(v == null ? null : v * 100);
 const failureLabels: Record<FailureType, string> = {
   'rate-limit': '限流或额度',

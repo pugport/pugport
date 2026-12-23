@@ -488,14 +488,6 @@ export function ConversationTrace({
     <InOverlayLayer>
       <div className="conversation-trace" ref={layer} role="dialog" aria-label="对话轨迹" tabIndex={-1}>
         <header className="conversation-trace-header">
-          <button
-            type="button"
-            className="icon-button conversation-trace-close"
-            aria-label="关闭轨迹"
-            onClick={onClose}
-          >
-            <X size={17} />
-          </button>
           <div className="conversation-trace-heading">
             <h2 translate="no">{withNames('轨迹 · {0}', [safe(shownTitle(conversation.title))])}</h2>
             <span>
@@ -515,6 +507,14 @@ export function ConversationTrace({
               在执行记录中打开
             </button>
           )}
+          <button
+            type="button"
+            className="icon-button conversation-trace-close"
+            aria-label="关闭轨迹"
+            onClick={onClose}
+          >
+            <X size={17} />
+          </button>
         </header>
         {!selected || !workflow ? (
           <p className="conversation-trace-empty">这条对话还没有任务</p>
