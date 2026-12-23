@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { createServer } from 'node:http';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
@@ -30,7 +30,10 @@ const until = async (check, label, ms = 60_000) => {
 };
 const results = [];
 const note = (name, detail = '') => (results.push({ name, ok: true, detail }), console.log(`ok    ${name} ${detail}`));
-const problem = (name, detail = '') => (results.push({ name, ok: false, detail }), console.log(`WRONG ${name} ${detail}`));
+const problem = (name, detail = '') => (
+  results.push({ name, ok: false, detail }),
+  console.log(`WRONG ${name} ${detail}`)
+);
 const step = async (name, run) => {
   try {
     note(name, (await run()) ?? '');
@@ -94,8 +97,7 @@ const installed = () => {
   );
   return text ? [JSON.parse(text)].flat() : [];
 };
-const processes = () =>
-  Number(powershell("@(Get-Process | Where-Object { $_.ProcessName -like 'PugPort*' }).Count"));
+const processes = () => Number(powershell("@(Get-Process | Where-Object { $_.ProcessName -like 'PugPort*' }).Count"));
 
 async function open(executable, { env = process.env } = {}) {
   const debug = 9300 + Math.floor(Math.random() * 500);
@@ -176,7 +178,8 @@ async function open(executable, { env = process.env } = {}) {
   return { js, api, size, shot, click, quit, errors, send };
 }
 
-const project = join(mkdtempSync(join(tmpdir(), 'try-')), 'leap year');
+// The real path: a temporary folder is often reached through a link (macOS) or a short 8.3 name (Windows).
+const project = join(realpathSync.native(mkdtempSync(join(tmpdir(), 'try-'))), 'leap year');
 mkdirSync(join(project, 'src'), { recursive: true });
 writeFileSync(join(project, 'package.json'), '{"name":"leap","type":"module","scripts":{"test":"node --test"}}\n');
 writeFileSync(join(project, 'src', 'date.js'), 'export const isLeapYear = (year) => year % 4 === 0;\n');
@@ -219,11 +222,17 @@ const ask = async (app, chat, content, permissionMode, steps, approve = false) =
     async () => {
       if (approve)
         for (const _ of (await app.api('/api/state')).approvals ?? [])
-          if (await app.js("(()=>{const b=document.querySelector('.approval-card .button.primary');b?.click();return !!b})()"))
+          if (
+            await app.js(
+              "(()=>{const b=document.querySelector('.approval-card .button.primary');b?.click();return !!b})()",
+            )
+          )
             approvals++;
       const full = await app.api(`/api/conversations/${chat.id}`);
       const flow = full.workflows.at(-1);
-      return ['completed', 'failed', 'blocked', 'cancelled', 'interrupted'].includes(flow.status) ? { full, flow } : undefined;
+      return ['completed', 'failed', 'blocked', 'cancelled', 'interrupted'].includes(flow.status)
+        ? { full, flow }
+        : undefined;
     },
     `the task “${content}” ends`,
     90_000,
@@ -310,7 +319,7 @@ for (const [language, tag] of [
       await app.click(`[data-settings-category="${id}"]`);
       await app.shot(`${tag}-settings-${id}`);
     }
-    const crashed = await app.js("/出错了|Something went wrong/.test(document.body.innerText)");
+    const crashed = await app.js('/出错了|Something went wrong/.test(document.body.innerText)');
     assert.equal(crashed, false, 'an error screen is showing');
     return `${ids.length} settings sections`;
   });
@@ -324,7 +333,8 @@ const readBack = (name) =>
     .at(name);
 await step('a task runs a command, edits a file and runs it again', async () => {
   const state = await app.api('/api/state');
-  const place = state.projects.find((item) => item.path === project) ?? (await app.api('/api/projects', { path: project }));
+  const place =
+    state.projects.find((item) => item.path === project) ?? (await app.api('/api/projects', { path: project }));
   chat = await app.api('/api/conversations', { projectId: place.id, title: 'Fix the leap year' });
   await app.js("history.replaceState(null,'','/');1");
   await app.click('.studio-sidebar button', '^Fix the leap year');
@@ -349,20 +359,33 @@ await step('a task runs a command, edits a file and runs it again', async () => 
     ],
     true,
   );
-  writeFileSync(join(out, 'task.json'), JSON.stringify({ flow, messages: full.messages, seen: seen.at(-1)?.messages }, null, 1));
-  writeFileSync(join(out, 'tools.txt'), seen.at(-1)?.tools?.map((t) => t.function.name).join('\n') ?? '');
+  writeFileSync(
+    join(out, 'task.json'),
+    JSON.stringify({ flow, messages: full.messages, seen: seen.at(-1)?.messages }, null, 1),
+  );
+  writeFileSync(
+    join(out, 'tools.txt'),
+    seen
+      .at(-1)
+      ?.tools?.map((t) => t.function.name)
+      .join('\n') ?? '',
+  );
   assert.equal(flow.status, 'completed', JSON.stringify(flow.error));
   assert.match(readFileSync(file, 'utf8'), /year % 400/, `file unchanged; tool said: ${readBack(-2)}`);
   assert.match(readBack(0), /1900 is a common year/, `first test output: ${readBack(0)}`);
   assert.match(readBack(-1), /pass 1/, `second test output: ${readBack(-1)}`);
   assert.ok(approvals >= 2, `only ${approvals} approval cards were answered`);
+  assert.ok(!flow.fileChangeNotice, 'the app says no file changed');
   return `${approvals} approvals`;
 });
 await step('the chat and its trace open', async () => {
   await app.shot('en-chat');
   await app.click('.toolbar-trace');
   await until(() => app.js("!!document.querySelector('.conversation-trace')"), 'trace');
-  await pause(800);
+  await until(
+    () => app.js("!/Loading the record/.test(document.querySelector('.conversation-trace').innerText)"),
+    'the record',
+  );
   await app.shot('en-trace');
   const text = await app.js("document.querySelector('.conversation-trace').innerText");
   writeFileSync(join(out, 'trace.txt'), text);

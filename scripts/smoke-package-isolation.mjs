@@ -28,6 +28,7 @@ export function smokeTargets() {
     ['claude-native', 'claude', 'native'],
     ['grok-native', 'grok', 'native'],
     ['cursor-native', 'cursor', 'native'],
+    ['antigravity-native', 'antigravity', 'native'],
     ['codex-wsl', 'codex', 'wsl'],
     ['pi-local', 'pi', 'native'],
     ['dsh-local', 'dsh', 'native'],

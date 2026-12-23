@@ -93,7 +93,7 @@ Open pull requests that close gaps in this map: [#103](https://github.com/pugpor
 
 ## Quick start
 
-**Download:** the [Mac app and Windows installer](https://pugport.com/#download) (version 0.1.1, with in-app updates and an update button in the sidebar), or build from source below.
+**Download:** the [Mac app and Windows installer](https://pugport.com/#download) (with in-app updates), or build from source below.
 
 **First launch.**
 

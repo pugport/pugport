@@ -43,6 +43,9 @@ jobs:
         shell: pwsh
         run: |
           Set-DisplayResolution -Width 1920 -Height 1080 -Force
+          # A tag keeps its own app; the list of executors to switch off comes from this branch.
+          git fetch -q --depth 1 origin $env:GITHUB_SHA
+          git checkout -q FETCH_HEAD -- scripts/smoke-package-isolation.mjs
           node scripts/smoke-package.mjs
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
@@ -52,6 +55,7 @@ jobs:
           retention-days: 14
   try:
     needs: build
+    if: ${{ !cancelled() }}
     runs-on: windows-latest
     timeout-minutes: 20
     steps:
