@@ -64,7 +64,7 @@ test('all composers use a short placeholder and keep mention and search hints fi
       assert.ok(menu);
       const first = menu.props.children[0];
       assert.equal(first.props.className, 'composer-menu-hint');
-      assert.equal(text(first), '@ 叫角色或执行器 · @@ 叫设备或 Bot · /search 联网搜索');
+      assert.equal(text(first), '@ 叫角色或执行器 · @@ 叫设备 · /search 联网搜索');
       assert.ok(findNode(menu, (node) => node.props.role === 'menuitem' && text(node).includes('添加文件或图片')));
     } finally {
       h.unmount();

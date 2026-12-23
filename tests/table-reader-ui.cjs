@@ -37,7 +37,7 @@ if (!inElectron) {
       import {ReplyPaths} from './src/ui/ReplyPaths';
       import {ParticipantBody, ParticipantHeading, ConversationExchange} from './src/ui/ParticipantReply';
       import {ReasoningStream} from './src/ui/ReasoningStream';
-      import '@fontsource-variable/inter';
+      import '@fontsource-variable/geist';
       import '@fontsource-variable/noto-sans-sc';
       import './src/ui/studio.css';
       import './src/ui/SideChatPanel.css';

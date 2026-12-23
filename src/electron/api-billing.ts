@@ -8,8 +8,8 @@ import {
   openAiBillingOrigin,
   openAiBillingReadPage,
   type ApiBillingRequest,
-  type WebAgentResult,
-} from '../shared/web-bridge.ts';
+  type ApiBillingResult,
+} from '../shared/api-billing.ts';
 import { openAiBillingLoginRequired, parseOpenAiBillingReading } from '../server/api-budget-sync.ts';
 
 /*
@@ -41,7 +41,7 @@ export type ApiBillingOptions = {
 const billingHosts = new Set(['platform.openai.com', 'api.openai.com']);
 /** OpenAI's own sign-in origins, which a silent single sign-on passes through in a hidden read. */
 const authOrigins = new Set(['https://auth.openai.com', 'https://auth0.openai.com']);
-const loginRequired: WebAgentResult = {
+const loginRequired: ApiBillingResult = {
   ok: false,
   code: 'login-required',
   message: 'OpenAI 网页登录已过期，请重新登录同步。',
@@ -127,7 +127,7 @@ function observeBilling(contents: WebContents) {
 }
 
 export class ApiBillingBridge {
-  private readonly running = new Map<string, Promise<WebAgentResult>>();
+  private readonly running = new Map<string, Promise<ApiBillingResult>>();
   private readonly loginWindows = new Map<string, BrowserWindow>();
   private readonly readWindows = new Set<BrowserWindow>();
   /** Sign-in pop-ups each billing window opened; they close with it. */
@@ -141,7 +141,7 @@ export class ApiBillingBridge {
     return [...this.hardened];
   }
 
-  handle(raw: unknown): Promise<WebAgentResult> {
+  handle(raw: unknown): Promise<ApiBillingResult> {
     const request = validate(raw);
     if (!request) return Promise.resolve({ ok: false, code: 'error', message: '请求无效。' });
     if (this.disposed) return Promise.resolve({ ok: false, code: 'closed' });
@@ -153,7 +153,7 @@ export class ApiBillingBridge {
     const next = (
       request.action === 'openai-billing-login' ? this.login(request.targetId) : this.read(request.targetId)
     )
-      .catch((): WebAgentResult => ({ ok: false, code: 'error', message: '读取 OpenAI 账单页失败，请稍后再试。' }))
+      .catch((): ApiBillingResult => ({ ok: false, code: 'error', message: '读取 OpenAI 账单页失败，请稍后再试。' }))
       .finally(() => this.running.delete(request.targetId));
     this.running.set(request.targetId, next);
     return next;
@@ -294,7 +294,7 @@ export class ApiBillingBridge {
     signedOut: () => boolean,
     visible: boolean,
     lastNavigation: () => number = () => 0,
-  ): Promise<WebAgentResult> {
+  ): Promise<ApiBillingResult> {
     const contents = window.webContents;
     let found: ReturnType<typeof parseOpenAiBillingReading>;
     let since = 0;
@@ -339,7 +339,7 @@ export class ApiBillingBridge {
     return { ok: false, code: 'timeout', message: 'OpenAI 账单页没有显示可读的余额，请稍后再试。' };
   }
 
-  private async read(targetId: string): Promise<WebAgentResult> {
+  private async read(targetId: string): Promise<ApiBillingResult> {
     const window = this.create(targetId, false);
     this.readWindows.add(window);
     let left = false;
@@ -371,7 +371,7 @@ export class ApiBillingBridge {
     }
   }
 
-  private async login(targetId: string): Promise<WebAgentResult> {
+  private async login(targetId: string): Promise<ApiBillingResult> {
     const window = this.create(targetId, true);
     this.loginWindows.set(targetId, window);
     this.guard(

@@ -63,6 +63,8 @@ export type StoryStep = {
   sources?: StorySource[];
   filePaths?: string[];
   rawToolName?: string;
+  /** A tool permission question PugPort recorded, not something the executor did. */
+  permission?: true;
   /** Redacted raw audit JSON/text shown only inside secondary Raw Audit toggle or opt-in export. */
   rawAuditDetail?: string;
 };
@@ -260,6 +262,7 @@ function classifyToolKind(toolName: string, args: Record<string, unknown>): Stor
       lower,
     ) ||
     lower.includes('file change') ||
+    lower === 'filechange' ||
     lower.includes('write') ||
     lower.includes('edit') ||
     lower.includes('patch') ||
@@ -369,6 +372,29 @@ function parseRowToolDetails(row: TrajectoryRow): {
   }
 }
 
+/**
+ * A call to PugPort's own tools is seen twice: the CLI reports it, and PugPort records doing it. When the CLI gives no
+ * shared id, the two are one step here if the tool and arguments match and PugPort's lies within the CLI's. The audit
+ * view keeps both records.
+ */
+function nativeDoubles(rows: readonly TrajectoryRow[]): Set<string> {
+  const doubles = new Set<string>();
+  const tools = rows.filter((row) => row.lane === 'tools' && row.startedAt && row.endedAt);
+  const call = (row: TrajectoryRow) => `${bareName(row.label)} ${JSON.stringify(parseRowToolDetails(row).args)}`;
+  for (const own of tools.filter((row) => row.source === 'pugport')) {
+    const native = tools.find(
+      (row) =>
+        row.source === 'native' &&
+        !doubles.has(row.key) &&
+        Date.parse(row.startedAt!) <= Date.parse(own.startedAt!) &&
+        Date.parse(row.endedAt!) >= Date.parse(own.endedAt!) &&
+        call(row) === call(own),
+    );
+    if (native) doubles.add(native.key);
+  }
+  return doubles;
+}
+
 function extractMovePaths(moves: unknown, out: string[]): void {
   if (!Array.isArray(moves)) return;
   for (const item of moves) {
@@ -394,6 +420,7 @@ function extractPaths(args: Record<string, unknown>, result?: unknown): string[]
     }
   }
   extractMovePaths(args.moves, paths);
+  extractMovePaths(args.changes, paths);
   const resObj = asObject(result);
   extractMovePaths(asObject(resObj.structuredContent).moves, paths);
   extractMovePaths(resObj.moves, paths);
@@ -506,7 +533,7 @@ function deriveRouteDecision(run: RunRecord, workflow?: Workflow, executorLabel?
   } else if (workflow?.handlingSource === 'laya' || laya) {
     source = 'laya';
     headline = layaSignals.length
-      ? `智能路由判断「${layaSignals.slice(0, 2).join('、')}」，分配给 ${label}（${model}）`
+      ? `智能路由判断：${layaSignals.slice(0, 2).join('、')}。分配给 ${label}（${model}）`
       : `智能路由自动分配给 ${label}（${model}）`;
   } else {
     headline = `自动分配给 ${label}（${model}）`;
@@ -571,6 +598,15 @@ function statusScopedOutput(status: TrajectoryRow['status'], completedText: stri
   return completedText;
 }
 
+const bareName = (toolName: string) => toolName.toLowerCase().replace(/^(?:mcp__)?pugport__/, '');
+/** PugPort's own bookkeeping tools, named by what they do. */
+const ownTools: Record<string, string> = {
+  report_outcome: '登记任务结果',
+  report_progress: '汇报进度',
+  message_parent: '给主任务发消息',
+  set_plan: '写下任务清单',
+};
+
 function buildStepDescriptions(
   kind: StoryStepKind,
   toolName: string,
@@ -591,8 +627,11 @@ function buildStepDescriptions(
   const query = asString(args.query) || asString(args.pattern) || asString(args.q);
   const url = asString(args.url);
   const targetName = paths[0] ? baseName(paths[0]) : '';
-  const outcome = shortSnippet(row.outcome, 200);
-  const outputIsRaw = outcome.length > 0;
+  // An exit code alone is said in words; everything else is the tool's own text.
+  const exitCode = row.status === 'failed' ? /^exitCode: (-?\d+)$/.exec(row.outcome ?? '')?.[1] : undefined;
+  const reported = shortSnippet(row.outcome, 200);
+  const outcome = exitCode ? `命令失败，没有输出（退出码 ${exitCode}）` : reported;
+  const outputIsRaw = !exitCode && reported.length > 0;
 
   if (kind === 'read') {
     if (toolName.toLowerCase().includes('recall')) {
@@ -698,7 +737,7 @@ function buildStepDescriptions(
   const cmdText = command ? shortSnippet(command, 56) : '';
   const genericOutput = statusScopedOutput(row.status, '执行完成', '执行返回错误');
   return {
-    title: cmdText ? `运行 ${cmdText}` : `执行 ${toolName}`,
+    title: cmdText ? `运行 ${cmdText}` : (ownTools[bareName(toolName)] ?? `执行 ${toolName}`),
     inputSummary: command
       ? `命令：${shortSnippet(command, 160)}`
       : shortSnippet(row.argumentPreview, 160) || `调用 ${toolName}`,
@@ -736,7 +775,9 @@ export function deriveStoryTrajectory(input: DeriveStoryInput): StoryTrajectory 
     if (!sourceMap.has(key)) sourceMap.set(key, source);
   };
 
+  const reportedTwice = nativeDoubles(trajectory.rows);
   for (const row of trajectory.rows) {
+    if (reportedTwice.has(row.key)) continue;
     if (row.lane === 'tools') {
       const { args, result, command, checkpointId: explicitCheckpoint, operationIds } = parseRowToolDetails(row);
       const kind = classifyToolKind(row.label, args);
@@ -869,6 +910,7 @@ export function deriveStoryTrajectory(input: DeriveStoryInput): StoryTrajectory 
               ? '操作审批已通过'
               : '等待你的操作审批',
         inputSummary: shortSnippet(row.text, 160) || '请求执行受限操作',
+        permission: true,
         actionSummary: '触发 PugPort 权限确认闸门',
         outputSummary: approvalOutcome,
         exportOutputSummary: approvalOutcome,

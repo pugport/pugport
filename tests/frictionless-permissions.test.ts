@@ -1087,14 +1087,13 @@ test('ConversationWorkspace keeps pending approval cards visible even when Trace
   assert.equal(openTraceButton?.props['aria-pressed'], true, 'Trace view must be open');
   const wrap = findNode(tree, (node) => node.props.className === 'conversation-composer-wrap');
   assert.ok(wrap);
-  assert.equal(wrap.props.hidden, false, 'composer wrap stays unhidden while an approval is pending');
-  assert.equal(wrap.props['data-trace-covers'], 'true', 'non-approval children hide via CSS without unmounting');
+  assert.ok(!wrap.props.hidden, 'the trace opens beside the conversation, so the composer stays');
   assert.ok(
     findNode(wrap, (node) => node.type?.name === 'ConversationQueue'),
     'ConversationQueue stays mounted while Trace is open so drafts are not lost',
   );
   const composerAnchor = findNode(wrap, (node) => node.props.className === 'composer-anchor');
-  assert.equal(composerAnchor?.props.hidden, true, 'composer form stays hidden while Trace is open');
+  assert.ok(composerAnchor && !composerAnchor.props.hidden, 'a message can be written while Trace is open');
   assert.ok(findNode(wrap, (node) => node.props.approval?.id === 'approval-trace'));
   harness.unmount();
 });

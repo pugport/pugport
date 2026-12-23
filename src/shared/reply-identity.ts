@@ -1,4 +1,5 @@
-import type { ConversationMessage, ReplyExecutionIdentity, RunRecord, Workflow } from './types';
+import type { ConversationMessage, Provider, ReplyExecutionIdentity, RunRecord, Workflow } from './types';
+import { serviceOf } from './service.ts';
 
 export function automaticallyRouted(workflow: Workflow): boolean {
   if (workflow.replyRouting) return workflow.replyRouting === 'auto';
@@ -61,14 +62,19 @@ export function replyIdentity(
 /** API cards and other runs without an account label show the card's name instead of its internal id. */
 export function namedIdentity(
   identity: ReplyExecutionIdentity | undefined,
-  targets: ReadonlyArray<{ id: string; label: string }>,
+  targets: ReadonlyArray<{ id: string; label: string; provider?: Provider; apiBaseUrl?: string }>,
 ): ReplyExecutionIdentity | undefined {
   if (!identity) return;
   return {
     ...identity,
     runs: identity.runs.map((run) => {
-      const label = run.accountLabel ?? targets.find((target) => target.id === run.runtimeId)?.label;
-      return label ? { ...run, accountLabel: label } : run;
+      const target = targets.find((item) => item.id === run.runtimeId);
+      const label = run.accountLabel ?? target?.label;
+      return {
+        ...run,
+        ...(label ? { accountLabel: label } : {}),
+        ...(target?.provider ? { service: serviceOf({ ...target, provider: target.provider }) } : {}),
+      };
     }),
   };
 }

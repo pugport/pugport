@@ -154,8 +154,8 @@ test('fake windows receive saved zoom after navigation, shortcut changes, and na
   });
   t.after(() => desktop.dispose());
   const window = windows[0]!;
-  assert.equal(window.options.backgroundColor, '#121316');
-  assert.equal(window.background, '#121316');
+  assert.equal(window.options.backgroundColor, '#151618');
+  assert.equal(window.background, '#151618');
   assert.equal(window.webContents.zoom, 1.1);
   window.webContents.zoom = 1;
   await window.loadURL('data:text/html,splash');
@@ -180,13 +180,13 @@ test('fake windows receive saved zoom after navigation, shortcut changes, and na
   assert.deepEqual(window.webContents.messages.at(-1), [channels.ZOOM_CHANGED_CHANNEL, 1]);
   call(channels.THEME_SET_CHANNEL, 'light');
   nativeTheme.emit('updated');
-  assert.equal(window.background, '#F3F3F5');
-  assert.equal(windows[1]!.background, '#F3F3F5');
+  assert.equal(window.background, '#ffffff');
+  assert.equal(windows[1]!.background, '#ffffff');
   call(channels.THEME_SET_CHANNEL, 'system');
   systemDark = true;
   nativeTheme.emit('updated');
-  assert.equal(window.background, '#121316');
-  assert.equal(windows[1]!.background, '#121316');
+  assert.equal(window.background, '#151618');
+  assert.equal(windows[1]!.background, '#151618');
   handlers.get(channels.ZOOM_SET_CHANNEL)!(
     { sender: window.webContents, senderFrame: { url: 'https://example.test/' } },
     1.5,

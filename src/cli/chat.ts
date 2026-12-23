@@ -5,7 +5,6 @@
 import { randomUUID } from 'node:crypto';
 import { basename } from 'node:path';
 import type { DevicesView } from '../shared/devices.ts';
-import type { ExternalAgentView } from '../shared/external-agents.ts';
 import { calledFields, freeChainMentionId, namedIn } from '../shared/participants.ts';
 import { APP_VERSION } from '../shared/identity.ts';
 import type { Locale } from '../shared/i18n/index.ts';
@@ -327,13 +326,8 @@ export class TerminalChat {
     if (this.outsidePending) return this.outsidePending;
     if (Date.now() - this.outsideFetchedAt < 30_000) return;
     this.outsidePending = (async () => {
-      const [devices, agents] = await Promise.all([
-        this.deps.client.get<DevicesView>('/api/devices', { signal: this.abort.signal }),
-        this.deps.client.get<{ agents: ExternalAgentView[] }>('/api/external-agents', { signal: this.abort.signal }),
-      ]);
-      this.outside = mentionItems([], [], agents.agents, devices.devices).filter(
-        (item) => item.kind === 'device' || item.kind === 'external',
-      );
+      const { devices } = await this.deps.client.get<DevicesView>('/api/devices', { signal: this.abort.signal });
+      this.outside = mentionItems([], [], devices).filter((item) => item.kind === 'device');
       this.outsideFetchedAt = Date.now();
     })().finally(() => {
       this.outsidePending = undefined;

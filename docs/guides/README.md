@@ -3,7 +3,7 @@
 Step-by-step guides to setting up and using PugPort every day. Every section reflects what is implemented currently.
 
 - [Getting started](getting-started.md) — install from source on Windows, macOS and Linux, launch the app, add CLI subscriptions, second accounts and API keys, and read the **Usage** page.
-- [Chat and mentions](chat-and-mentions.md) — send messages, steer running tasks, manage the queue, use `/` commands, mention `@` roles and executors, `@@` devices and bots, and `@@@` servers, and work with pinned messages, branches and side chats.
+- [Chat and mentions](chat-and-mentions.md) — send messages, steer running tasks, manage the queue, use `/` commands, mention `@` roles and executors, `@@` devices, and `@@@` servers, and work with pinned messages, branches and side chats.
 - [Routing](routing.md) — how PugPort picks an account and model: straight-line pacing, reset cards, expiring API credit, yielding when ahead of pace, technical cooldowns, prompt-cache warmth, Cursor model pools, routing profiles, pins, exclusions and route reasons.
 - [Terminal (`pugport`)](terminal.md) — full-screen terminal chat and one-shot CLI commands (`ask`, `status`, `agents`, `tasks`, `cancel`, `doctor`, `open`, `node`), JSON fields, exit codes and `PATH` setup.
 - [Remote servers and devices](remote-servers-and-devices.md) — Tailscale device nodes (`pugport node …`), connecting a server from the **Usage** page over an SSH tunnel, signing in to CLIs on the server, using `@@` and `@@@`, and sending files back and forth.

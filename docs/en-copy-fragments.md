@@ -27,7 +27,6 @@ This register focuses on grammatical sentences and word-boundary failures. An ic
 | 15 | [src/ui/Executors.tsx:554](../src/ui/Executors.tsx#L554) | 会删掉 + account + 在这台电脑上的登录文件和配置… | Delete the sign-in files and settings for {0} on this computer? They cannot be restored from {1}. Run history and usage will be kept. Enter the account name to confirm: | Use account and platform destination slots; retain the permanent-deletion warning. |
 | 16 | [src/ui/Executors.tsx:1515](../src/ui/Executors.tsx#L1515) | Key 只保存在这台电脑上，只用于调用 + provider + 。 | This key stays on this computer and is used only for {0}. | The final punctuation is its own node. |
 | 17 | [src/ui/Extensions.tsx:834](../src/ui/Extensions.tsx#L834) | 需要补充 + count + 项连接设置 | Connection settings missing: {0} | The current isolated prefix is Complete, which reverses the meaning in isolation. |
-| 18 | [src/ui/ExternalAgents.tsx:761](../src/ui/ExternalAgents.tsx#L761) | 本期从 + date + 开始 | Current period starts {0} | English needs the verb before the date. Use the selected locale for the date too. |
 | 19 | [src/ui/ExternalAgents.tsx:893](../src/ui/ExternalAgents.tsx#L893) | 这条答复用到了 + names + 的第三方回复，只作参考… | This answer uses third-party replies from {0} as reference material. Later messages will not send it to executors. Quote it to continue working on it; that message runs without tools. | The names split the subject and possessive clause. |
 | 20 | [src/ui/ManualResetEditor.tsx:129](../src/ui/ManualResetEditor.tsx#L129) | date or 日期未注明 + 到期 | Expires {0} / Expiry date not specified | English needs the verb before the date; missing dates need a separate whole message. |
 | 21 | [src/ui/MediaWorkflows.tsx:679](../src/ui/MediaWorkflows.tsx#L679) | 视频约每 + seconds + 秒取样 · 每文件最多 + count + 个候选 | Video sampled about every {0} seconds · Up to {1} candidates per file | Adverbs, units and counts form one sentence. |
@@ -69,7 +68,7 @@ These 10 inspected joins are not counted above. They can already form natural En
 ### Audit batch C, 2026-10-29
 
 The navigation headings below still share keys with actions or individual items. Batch C limits
-`Studio.tsx` edits to Run history rows and explicitly excludes `navGroups`; the heading-only scope
+`Studio.tsx` edits to Run history rows and explicitly excludes `navGroups` (now `settingsPages`); the heading-only scope
 exception has been requested but has not been confirmed. These splits are recorded for the navigation
 batch, not applied to the source or the shared English values:
 
@@ -77,7 +76,7 @@ batch, not applied to the source or the shared English values:
 | ----------- | ------------------------------ | -------------------- | --------------- | ------------------------------------------ |
 | 置顶        | Studio pinned chats heading    | 已置顶               | Pinned          | 置顶 / Pin remains the row action.         |
 | 项目        | Studio projects heading        | 项目列表             | Projects        | 项目 / Project remains singular elsewhere. |
-| 任务        | Studio `navGroups` Tasks label | 任务列表             | Tasks           | 任务 / Task remains singular elsewhere.    |
+| 任务        | Settings `settingsPages` label | 任务列表             | Tasks           | 任务 / Task remains singular elsewhere.    |
 
 The active batch C quota label is one complete shared template, `剩余 {0}%` → `{0}% left`, used by
 `UsageBar` and executor account cards. The composer placeholder uses `想做什么？` → `Ask anything`;

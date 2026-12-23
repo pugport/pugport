@@ -102,6 +102,7 @@ type ReadingPosition = { top: number; messageId?: string; offset?: number };
 
 /** What a member is called: a role, account or device someone named stays as written; PugPort's own names translate. */
 function memberRole(task: Workflow) {
+  if (!task.delegation && task.input?.pack) return translateInterfaceText('领航员');
   if (task.agentPreset) return shownMentionName({ kind: 'role', ...task.agentPreset });
   if (task.delegation?.agent) return shownAgentLabel(task.delegation.agent);
   return translateInterfaceText(task.delegation ? delegationRoleLabels[task.delegation.role] : '主 agent');
@@ -225,16 +226,12 @@ export function swarmMessageIneligibleReason(
   return undefined;
 }
 
-export function canSendSwarmMessageToMember(member: SwarmMemberView, members: readonly SwarmMemberView[]): boolean {
-  return swarmMessageIneligibleReason(member, members) === undefined;
-}
-
 export function swarmIneligibleReasonText(reason: SwarmMessageIneligibleReason): string {
   switch (reason) {
     case 'archived':
       return '此子代理已归档。请在子代理菜单中恢复后再继续。';
     case 'external':
-      return '外部智能体暂不支持在狗群中直接留言，请在其原对话中跟进。';
+      return '这个智能体已从 PugPort 移除，不能再给它留言。';
     case 'root-stopped':
       return '当前狗群主任务已停止，不能直接留言，请显式续接任务。';
     case 'deleted':
@@ -783,7 +780,7 @@ export function SwarmWorkspaceView({
   onContinue?: () => void;
   onDeliver?: () => void;
   memberActionPending?: boolean;
-  /** Optional Wave 2B callback to switch the main canvas to the 4-tab Pug Pack dashboard. */
+  /** Optional Wave 2B callback to switch the main canvas to the Pug Pack page. */
   onOpenPack?: () => void;
 }) {
   const selected = members.find((member) => member.id === selectedId);
@@ -1309,7 +1306,7 @@ export function useSwarmWorkspaceState({
     () => allFamilyMembers.filter((member) => !member.workflow.archivedAt || member.id === selectedId),
     [allFamilyMembers, selectedId],
   );
-  const plan = useMemo(() => swarmPlan(workflows, members), [workflows, members]);
+  const plan = useMemo(() => swarmPlan(workflows, allMembers), [workflows, allMembers]);
   const saved = useMemo(() => {
     const figure = swarmSavedTime(members, runs);
     return figure && savedTimeText(figure.savedMs);
@@ -1716,7 +1713,7 @@ export function SwarmWorkspace({
   selectedMemberId?: string;
   onSelectMember?: (id?: string) => void;
   draftSession?: { current: Record<string, string> };
-  /** Optional Wave 2B hook to open the 4-tab Pug Pack dashboard from the inline strip. */
+  /** Optional Wave 2B hook to open the Pug Pack page from the inline strip. */
   onOpenPack?: () => void;
 }) {
   const swarm = useSwarmWorkspaceState({
@@ -1790,14 +1787,5 @@ export function SwarmWorkspace({
   );
 }
 
-export {
-  PugPackDashboard,
-  PugPackDashboardView,
-  PugPackOpenButton,
-  PugPackSidebarPill,
-  PugPackTemplatePicker,
-  activatePugPackTemplate,
-  getPugPackTemplates,
-  pugPackActiveCount,
-} from './pug-pack';
-export type { PugPackDashboardProps, PugPackTab, PugPackTemplate } from './pug-pack';
+export { PugPackDashboard, PugPackDashboardView, PugPackOpenButton, pugPackActiveCount } from './pug-pack';
+export type { PugPackDashboardProps } from './pug-pack';

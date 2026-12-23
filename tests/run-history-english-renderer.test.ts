@@ -33,7 +33,7 @@ import {createRoot} from 'react-dom/client';
 import Studio from './src/ui/Studio';
 import {WorkflowTrace} from './src/ui/Workspace';
 import {startInterfaceLanguage} from './src/ui/i18n';
-import '@fontsource-variable/inter';
+import '@fontsource-variable/geist';
 import '@fontsource-variable/noto-sans-sc';
 import './src/ui/studio.css';
 import './src/ui/composer.css';
@@ -122,6 +122,10 @@ void app.whenReady().then(async()=>{
   const idleTraceBackground=await traceBackground();
   assert.equal(await evaluate('document.querySelector('+JSON.stringify(traceButton)+').getAttribute("aria-pressed")'),'false');
   await click(traceButton,'');
+  await wait('!!document.querySelector(".conversation-trace-whole[aria-selected=true]")');
+  assert.equal(await textOf('.conversation-trace-whole'),'Whole chat');
+  assert.deepEqual(await evaluate('[...document.querySelectorAll(".flow-totals > div")].map(node=>node.querySelector("dd").textContent+" "+node.querySelector("dt").textContent)'),['1 Turns']);
+  await click('.conversation-trace-record[data-workflow-id]','');
   await wait('!!document.querySelector(".conversation-trace-inspect")');
   assert.equal(await evaluate('document.querySelector('+JSON.stringify(traceButton)+').getAttribute("aria-pressed")'),'true');
   assert.notEqual(await traceBackground(),idleTraceBackground,'Open trace has a visible pressed background');
@@ -138,7 +142,7 @@ void app.whenReady().then(async()=>{
   assert.equal(await textOf('.run-record-item.selected > span'),'把发布计划整理成表格');
   assert.equal(await evaluate('[...document.querySelectorAll(".management-heading button")].some(button=>button.textContent.includes("Back to chat"))'),false);
   await click('.conversation-link','Spring launch');
-  await click('.nav-item','Task');await click('[role=tab]','Run history');
+  await click('.nav-item','Settings');await click('.settings-pages button','Task');await click('[role=tab]','Run history');
   await wait('document.querySelectorAll(".run-record-item").length===3');
   await click('.run-record-item','把发布计划整理成表格');
   await wait('!!document.querySelector(".run-prompt")');

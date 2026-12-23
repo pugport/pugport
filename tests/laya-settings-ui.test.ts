@@ -434,7 +434,7 @@ test(
         loader: 'tsx',
         contents: `
 import React,{useState} from 'react';import{createRoot}from'react-dom/client';
-import '@fontsource-variable/inter';import '@fontsource-variable/noto-sans-sc';import './src/ui/studio.css';import './src/ui/settings.css';
+import '@fontsource-variable/geist';import '@fontsource-variable/noto-sans-sc';import './src/ui/studio.css';import './src/ui/settings.css';
 import{LayaSettings}from'./src/ui/LayaSettings';import{LayaFirstUseNotice}from'./src/ui/LayaFirstUseNotice';import{startInterfaceLanguage}from'./src/ui/i18n';import{uiUpdateBlocked}from'./src/ui/ui-update-guard';
 localStorage.setItem('comborunner.locale','zh-CN');
 const f=window.fixture={calls:[],notices:[],readFailure:false,saveFailure:false,configured:false,view:{settings:{},status:{state:'ready',region:'other',modelVersion:'pugport-laya-v4'},training:{directory:'C:/Synthetic/PugPort/routing-training',recording:true}}};

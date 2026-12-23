@@ -1,6 +1,7 @@
 import type { ReplyExecutionIdentity } from '../shared/types';
 import { effortName } from '../shared/effort';
 import { shownName } from './i18n';
+import { ServicePug } from './ServicePug';
 
 /** Reply provenance is saved with the message; live account/model picks never change this label. */
 export function ReplyIdentity({ identity }: { identity?: ReplyExecutionIdentity }) {
@@ -22,8 +23,11 @@ export function ReplyIdentity({ identity }: { identity?: ReplyExecutionIdentity 
           key={run.runId}
           title={run.confirmed ? '配置由执行器报告；未报告的项目单独标注' : '启动配置；执行器未报告最终模型或强度'}
         >
-          <span translate="no">{run.accountLabel ? shownName(run.accountLabel) : run.runtimeId}</span> · {run.model} ·{' '}
-          {run.effort ? effortName(run.effort) : '强度未报告'}
+          <ServicePug service={run.service ?? 'other'} />
+          <b translate="no">{run.accountLabel ? shownName(run.accountLabel) : run.runtimeId}</b>
+          <span className="reply-identity-model">
+            <span translate="no">{run.model}</span> {run.effort ? effortName(run.effort) : '强度未报告'}
+          </span>
           {!run.confirmed && <span className="reply-identity-source">（启动配置）</span>}
         </span>
       ))}

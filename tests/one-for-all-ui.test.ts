@@ -39,7 +39,8 @@ const actions = {
 
 test('a fresh conversation exposes an enabled composer without selecting a project or model', () => {
   const html = renderToStaticMarkup(createElement(ConversationWorkspace, { ...actions, state }));
-  assert.match(html, /今天想完成什么/);
+  assert.match(html, /class="conversation-workspace at-home/);
+  assert.match(html, /<h1[^>]*>新任务<\/h1>/);
   assert.match(html, /placeholder="想做什么？"/);
   assert.doesNotMatch(html.match(/<textarea[^>]*>/)?.[0] ?? '', /disabled/);
   assert.doesNotMatch(html, /先从左侧添加一个项目|任务模式|任务理解方式|任务执行器/);

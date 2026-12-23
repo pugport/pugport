@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { before, test } from 'node:test';
 import { executionSelectionLabel } from '../src/ui/executor-selection.ts';
 import { ComposerSession } from '../src/ui/composer-session.ts';
-import { findNode, nextTurn, uiBundle, uiHarness, type UiNode } from './helpers/ui-harness.ts';
+import { findNode, nextTurn, openSettingsPage, uiBundle, uiHarness, type UiNode } from './helpers/ui-harness.ts';
 
 let code: string;
 let traceCode: string;
@@ -325,6 +325,7 @@ test('the running card links to confirmed model effort in the Trace overview', a
       notify() {},
       initialWorkflowId: task.id,
       initialRunId: run.id,
+      initialTab: 'story',
       onClose() {},
       onInspect() {},
     },
@@ -377,7 +378,7 @@ test('record browsing uses persisted user text and sends only the final assistan
   };
   const harness = uiHarness(await uiBundle('src/ui/Studio.tsx', true), { __backend: backend });
   const render = () => harness.render('default');
-  findNode(render(), (node) => node.type === 'button' && text(node) === '任务列表')!.props.onClick();
+  openSettingsPage(render, '任务列表');
   findNode(render(), (node) => node.type === 'button' && text(node) === '执行记录')!.props.onClick();
   const record = findNode(render(), (node) => node.props.className === 'run-record-item ')!;
   assert.match(text(record), /Original exact user message/);
@@ -483,4 +484,23 @@ test('legacy cloud settings keep the manual executor pin without restoring the r
     assert.equal(findNode(view.render(), (node) => node.type?.name === 'EffortSlider')!.props.value, 'high');
     view.close();
   }
+});
+
+test('a running task moves to the picked executor only when the user says so', async () => {
+  const calls: unknown[] = [];
+  const view = mount(async (path: string, body: unknown) => {
+    if (path.endsWith('/executor-selection')) calls.push([path, body]);
+    return { messages: [] };
+  });
+  const button = () => findNode(view.render(), (node) => /composer-switch-now/.test(node.props.className ?? ''));
+  assert.equal(button(), undefined, 'the task already runs there');
+  view.fields().props.onSelection('new');
+  assert.match(text(button()), /现在就换 Grok/);
+  assert.deepEqual(calls, []);
+  button()!.props.onClick();
+  await nextTurn();
+  assert.equal(JSON.stringify(calls), '[["/api/conversations/chat/executor-selection",{"runtimeId":"new"}]]');
+  view.props.state.workflows[0].status = 'completed';
+  assert.equal(button(), undefined, 'nothing is running');
+  view.close();
 });

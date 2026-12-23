@@ -27,7 +27,6 @@ import { localTurnRefusal, withoutLocalTurns } from '../src/server/local-turn.ts
 import { SessionRecallIndex } from '../src/server/session-recall.ts';
 import { composerLocalPick } from '../src/shared/local-models.ts';
 import { systemNoticeText } from '../src/shared/system-notices.ts';
-import { ExternalAgents } from '../src/server/external-agents/service.ts';
 import { Workspace } from '../src/server/workspace.ts';
 import { fakeHost } from './helpers/fake-host.ts';
 import { idleMachineReading } from './helpers/machine-reading.ts';
@@ -623,7 +622,7 @@ test('Hybrid and group chats are not local turns: they choose their models thems
   f.workspace.cancel(flow.id);
 });
 
-test('a message on a local card that asks for a search or an outside agent is refused with the reason', () => {
+test('a message on a local card that asks for a search, a device or another card is refused with the reason', () => {
   const isLocal = (id: string | undefined) => id === 'local';
   const base = { allowExecutorFallback: false, runtimeId: 'local' };
   const context = { searchRequested: false, localCard: isLocal };
@@ -632,11 +631,10 @@ test('a message on a local card that asks for a search or an outside agent is re
   // With 本机搜索 on, the search goes to the local model (keywords only); what else would leave is still refused.
   assert.equal(localTurnRefusal(base, { ...context, searchRequested: true, localSearch: true }), undefined);
   assert.match(
-    localTurnRefusal(base, { ...context, searchRequested: true, localSearch: true, externalAgentId: 'chatgpt' })!,
-    /这一轮只用本机模型/,
+    localTurnRefusal(base, { ...context, searchRequested: true, localSearch: true, namedDevice: 'box' })!,
+    /这一轮只用本机模型：消息里叫了“box”/,
   );
   for (const extra of [
-    { externalAgentId: 'chatgpt' },
     { deviceId: 'box' },
     {
       participants: [
@@ -671,27 +669,6 @@ test('a message on a local card that asks for a search or an outside agent is re
   assert.equal(localTurnRefusal({ ...base, runtimeId: 'cloud' }, { ...context, searchRequested: true }), undefined);
   assert.equal(localTurnRefusal(base, { ...context, workMode: 'group', searchRequested: true }), undefined);
   assert.equal(localTurnRefusal(base, { ...context, workMode: 'hybrid', searchRequested: true }), undefined);
-});
-
-test('an outside agent named in plain words is recognised without anything being sent to it', () => {
-  const agents = Object.assign(Object.create(ExternalAgents.prototype) as ExternalAgents, {
-    list: () => [{ id: 'muse', name: 'Muse', enabled: true, available: true, added: true }],
-  });
-  assert.equal(agents.calledAgent({ content: '用 Muse 总结这份合同。' }, true), 'muse');
-  assert.equal(agents.calledAgent({ content: '@@Muse 总结这份合同。' }), 'muse');
-  assert.equal(
-    agents.calledAgent({ content: '用 Muse 总结这份合同。' }, false),
-    undefined,
-    'plain words only from the owner',
-  );
-  assert.equal(agents.calledAgent({ content: '总结这份合同。' }, true), undefined);
-  assert.match(
-    localTurnRefusal(
-      { allowExecutorFallback: false, runtimeId: 'local' },
-      { searchRequested: false, namedAgent: 'Muse', localCard: (id) => id === 'local' },
-    )!,
-    /消息里叫了“Muse”/,
-  );
 });
 
 test('the composer sends even a /search with a local pick, so the server keeps it on this computer', () => {

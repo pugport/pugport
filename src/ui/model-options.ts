@@ -10,4 +10,4 @@ export const readsImagesTitle = '这台电脑上的模型服务说它能看图�
 export const localDocumentsAll =
   '文字、代码、Word、PowerPoint、PDF、Excel 等文件在这台电脑上读成文字交给它；视频和音频不行。';
 export const localDocumentsSome =
-  '文字、代码、Word 和 PowerPoint 文件在这台电脑上读成文字交给它；PDF 和 Excel 要先在「扩展」里装「读取本机办公文档」组件；视频和音频不行。';
+  '文字、代码、Word 和 PowerPoint 文件在这台电脑上读成文字交给它；PDF 和 Excel 要先在 Mod 页里装「读取本机办公文档」组件；视频和音频不行。';

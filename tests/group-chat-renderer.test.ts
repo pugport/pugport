@@ -27,7 +27,7 @@ test('group chat renders offscreen: mode row, chip, member picker and member rep
         contents: `
 import React,{useState} from 'react';import{createRoot}from'react-dom/client';
 import{ArrowUp,Plus}from'lucide-react';
-import '@fontsource-variable/inter';import '@fontsource-variable/noto-sans-sc';import '@fontsource-variable/jetbrains-mono';
+import '@fontsource-variable/geist';import '@fontsource-variable/noto-sans-sc';import '@fontsource-variable/jetbrains-mono';
 import './src/ui/studio.css';import './src/ui/composer.css';
 import{ModeChip,ModeMenu}from'./src/ui/ComposerControls';
 import{ConversationHistory}from'./src/ui/Workspace';
@@ -96,7 +96,7 @@ app.whenReady().then(async()=>{let win;try{
   await fs.writeFile(path.join(${JSON.stringify(shots)},name+'.png'),(await win.webContents.capturePage(r)).toPNG());};
  const both=async(name,selector)=>{for(const theme of ['light','dark']){await evaluate('document.documentElement.dataset.theme='+JSON.stringify(theme)+';document.body.style.background=getComputedStyle(document.documentElement).getPropertyValue("--bg")||"";');await frame();await shot(name+'-'+theme,selector);}await evaluate('document.documentElement.dataset.theme="light"');};
  await ready('!!document.querySelector(".composer-mode-menu")');await evaluate('document.fonts.ready');
- assert.deepEqual(await evaluate('[...document.querySelectorAll(".composer-mode-menu [role=menuitemradio]")].map(e=>[e.querySelector("span").textContent,e.getAttribute("aria-checked")])'),[['Normal','false'],['Mods author','false'],['Navigator','false'],['Group chat','true']]);
+ assert.deepEqual(await evaluate('[...document.querySelectorAll(".composer-mode-menu [role=menuitemradio]")].map(e=>[e.querySelector("span").textContent,e.getAttribute("aria-checked")])'),[['Normal','false'],['Mods author','false'],['Group chat','true']]);
  assert.equal(await evaluate('document.querySelector(".composer-mode-setting").textContent'),'Members: Code review and Codex B · Change…');
  assert.match(await evaluate('document.querySelector(".composer-mode-menu").textContent'),/each answer your message, see each other's replies and can hand off to one another/);
  await both('group-menu','.composer-mode-menu, .conversation-composer');

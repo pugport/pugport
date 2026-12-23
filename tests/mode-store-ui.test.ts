@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { findNode, nextTurn, text, uiBundle, uiHarness } from './helpers/ui-harness.ts';
+import { findNode, nextTurn, openSettingsPage, text, uiBundle, uiHarness } from './helpers/ui-harness.ts';
 
 const storeCode = await uiBundle('src/ui/StorePage.tsx');
 const menuCode = await uiBundle('src/ui/mods/ModToolbarButton.tsx');
@@ -417,7 +417,7 @@ test('sidebar Store has no conversation target or apply callback and creates no 
     if (method !== 'GET') writes.push(path);
     return { conversation: f.conversation };
   });
-  button(f.h.render('default'), '扩展').props.onClick();
+  button(f.h.render('default'), 'Mod').props.onClick();
   assert.equal(f.store().props.targetConversationId, undefined);
   assert.equal(f.store().props.onUseMode, undefined);
   assert.deepEqual(writes, []);
@@ -435,7 +435,7 @@ test('opening Store from a conversation never binds it and other navigation stay
   split.props.children('original', 0).props.onOpenModeStore('original');
   assert.equal(f.store().props.targetConversationId, undefined);
   assert.equal(f.store().props.onUseMode, undefined);
-  button(f.h.render('default'), '任务列表').props.onClick();
+  openSettingsPage(() => f.h.render('default'), '任务列表');
   assert.deepEqual(writes, []);
   assert.equal(f.store(), undefined);
   assert.ok(findNode(f.h.render('default'), (node) => node.type?.name === 'ScheduledTasks'));
@@ -445,7 +445,7 @@ test('opening Store from a conversation never binds it and other navigation stay
 test('Extensions keeps tab navigation separate from settings', () => {
   const f = studioFixture(async () => ({}));
   const split = findNode(f.h.render('default'), (node) => node.type?.name === 'SplitView')!;
-  button(f.h.render('default'), '扩展').props.onClick();
+  button(f.h.render('default'), 'Mod').props.onClick();
   const home = () => findNode(f.h.render('default'), (node) => node.type?.name === 'ExtensionsHome')!;
   home().props.onTab('skills');
   assert.equal(home().props.tab, 'skills');
@@ -454,8 +454,17 @@ test('Extensions keeps tab navigation separate from settings', () => {
     findNode(f.h.render('default'), (node) => node.type?.name === 'SettingsShell')!.props.category,
     'general',
   );
-  button(f.h.render('default'), '扩展').props.onClick();
+  // The palette's page entry returns to the last tab; the sidebar's Mod always means Mods.
+  findNode(
+    f.h.render('default'),
+    (node) => node.type === 'button' && text(node).startsWith('搜索和命令'),
+  )!.props.onClick();
+  const palette = findNode(f.h.render('default'), (node) => node.type?.name === 'CommandPalette')!;
+  palette.props.entries.find((entry: { id: string }) => entry.id === 'page-extensions').run();
+  palette.props.onClose();
   assert.equal(home().props.tab, 'skills');
+  button(f.h.render('default'), 'Mod').props.onClick();
+  assert.equal(home().props.tab, 'mods');
   split.props.children('original', 0).props.onOpenModeStore();
   assert.ok(f.store());
   f.h.unmount();
@@ -652,7 +661,7 @@ test('sidebar Store does not use a standalone, deleted, closed or removed projec
     if (unavailable === 'deleted') c.deletedAt = '2026-10-25T00:00:00Z';
     if (unavailable === 'closed') c.closedAt = '2026-10-25T00:00:00Z';
     if (unavailable === 'removed') p.removedAt = '2026-10-25T00:00:00Z';
-    button(f.h.render('default'), '扩展').props.onClick();
+    button(f.h.render('default'), 'Mod').props.onClick();
     assert.equal(f.store().props.targetConversationId, undefined);
     assert.equal(f.store().props.onUseMode, undefined);
     assert.deepEqual(writes, []);

@@ -20,7 +20,7 @@ for (const [index, theme] of ['light', 'dark'].entries()) {
     [...css.split('}')[index]!.matchAll(/--([\w-]+):\s*(#[\da-f]{6})/gi)].map((m) => [m[1], m[2]!]),
   );
   for (const accent of ['blue', 'violet', 'teal', 'pink']) {
-    test(`${theme} ${accent}: accent text and white button labels reach AA`, () => {
+    test(`${theme} ${accent}: accent text and button labels reach AA`, () => {
       const selector = `:root${theme === 'dark' ? "[data-theme='dark']" : ''}[data-accent='${accent}']`;
       const block = css.split('}').find((part) => part.trim().startsWith(selector));
       const tokens = {
@@ -33,7 +33,10 @@ for (const [index, theme] of ['light', 'dark'].entries()) {
           contrast(tokens['accent-text']!, tokens[background]!) >= 4.5,
           `${background}: ${contrast(tokens['accent-text']!, tokens[background]!)}`,
         );
-      assert.ok(contrast('#ffffff', tokens.accent!) >= 4.5, `button: ${contrast('#ffffff', tokens.accent!)}`);
+      const label = contrast(tokens['on-accent']!, tokens.accent!);
+      assert.ok(label >= 4.5, `button: ${label}`);
+      const hovered = contrast(tokens['on-accent']!, tokens['accent-hover']!);
+      assert.ok(hovered >= 4.5, `button on hover: ${hovered}`);
     });
   }
 }
@@ -134,15 +137,16 @@ for (const [index, theme] of ['light', 'dark'].entries()) {
     const tokens = Object.fromEntries(
       [...css.split('}')[index]!.matchAll(/--([\w-]+):\s*(#[\da-f]{6})/gi)].map((match) => [match[1], match[2]!]),
     );
+    const onDanger = css.match(/--on-danger:\s*(#[\da-f]{6})/i)![1]!;
     assert.ok(tokens['danger-solid'], 'danger-solid token');
     assert.ok(tokens['danger-hover'], 'danger-hover token');
     assert.ok(
-      contrast(tokens['on-accent']!, tokens['danger-solid']!) >= 4.5,
-      `danger-solid: ${contrast(tokens['on-accent']!, tokens['danger-solid']!).toFixed(2)}:1`,
+      contrast(onDanger, tokens['danger-solid']!) >= 4.5,
+      `danger-solid: ${contrast(onDanger, tokens['danger-solid']!).toFixed(2)}:1`,
     );
     assert.ok(
-      contrast(tokens['on-accent']!, tokens['danger-hover']!) >= 4.5,
-      `danger-hover: ${contrast(tokens['on-accent']!, tokens['danger-hover']!).toFixed(2)}:1`,
+      contrast(onDanger, tokens['danger-hover']!) >= 4.5,
+      `danger-hover: ${contrast(onDanger, tokens['danger-hover']!).toFixed(2)}:1`,
     );
     assert.match(css, /\.button\.primary\.danger:hover:not\(:disabled\)\s*\{[^}]*background:\s*var\(--danger-hover\)/);
     assert.match(

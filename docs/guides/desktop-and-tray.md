@@ -31,9 +31,9 @@ In **Settings** → **General**:
 The left sidebar organizes your work into:
 
 - **New chat (`Ctrl+N`)** and **New incognito chat (`Ctrl+Shift+N`)** — an incognito chat runs without saving to long-term history and is permanently deleted when you leave or close it.
-- **Activity filter bar** — filter the sidebar by **All**, **Running**, **Needs me** (needs approval or confirmation) or **Unread**. Click `…` beside the filter bar to **Mark all as read**, or press `Ctrl+Shift+J` to jump to the next chat that is waiting for you or unread.
+- **Waiting for you** — chats that need an approval or a reply are listed first. Press `Ctrl+Shift+J` to jump to the next one that is waiting or unread; right-click the **Chats** heading to **Mark all as read**.
 - **Pinned**, **Chats** (with custom folders) and **Projects** — right-click any chat to **Pin**, **Mark as unread** (`Ctrl+Shift+U`), **Move to category**, **Open in split view** (`Ctrl+Click` or middle-click, up to 3 side-by-side panes), **Open in new window** (`Ctrl+Shift+O`), **Export** (`Markdown` or `JSON`), **Archive** or **Delete**.
-- **Bottom navigation** — **Extensions** (**Mods**, **Skills**, **Connections**, **Components**), **Tasks** (**Scheduled**, **Queue**, **Run history**), **Usage & connections** (**Quota**, **Spend**, **Connections**), **Settings** (`Ctrl+,`) and **Inbox**. Press `Ctrl+B` to collapse or expand the sidebar.
+- **Sidebar** — **New task**, **Pug Pack** and **Mod** (**Store**, **Skills**, **Connections**) at the top, **Search** (`Ctrl+K`), **Settings** (`Ctrl+,`) and **Inbox** at the bottom. Usage & connections and the task list open from Settings or from Search. Press `Ctrl+B` to collapse or expand the sidebar.
 
 ### Hiding chats started by other agents
 

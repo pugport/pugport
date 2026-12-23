@@ -7,7 +7,6 @@ import { builtinAgentPresets, type AgentPreset } from '../shared/agent-presets';
 import { Avatar } from './avatar';
 import { ProviderMark } from './App';
 import type { RuntimeTarget } from '../shared/types';
-import { isThirdPartyAgent, type ExternalAgentView } from '../shared/external-agents';
 import { deviceMentionPrefix, type DeviceView } from '../shared/devices';
 import {
   freeChainMentionId,
@@ -21,9 +20,9 @@ const usageKey = 'pugport.mention-usage';
 type MentionUsage = Record<string, { count: number; last: number }>;
 
 /**
- * Someone you can call with @@: a role (how to answer), an executor (who answers), an agent outside PugPort
- * (a web agent) that answers itself, or one of the owner's other computers (a device node, id
- * prefixed with "device:") that picks an executor by its own quota. One message may call several of them.
+ * Someone you can call by name: a role (how to answer), an executor (who answers), or one of the owner's other
+ * computers (a device node, id prefixed with "device:") that picks an executor by its own quota. One message may
+ * call several of them.
  */
 export type MentionItem = {
   kind: ParticipantKind;
@@ -39,12 +38,11 @@ export type MentionItem = {
 export type MentionSection = { id: 'frequent' | ParticipantKind; title: string; items: MentionItem[] };
 
 const sectionTitles: Record<MentionSection['id'], string> = { frequent: '常用', ...participantKindLabels };
-const kindOrder: ParticipantKind[] = ['role', 'executor', 'device', 'external'];
+const kindOrder: ParticipantKind[] = ['role', 'executor', 'device'];
 /** The short tag a 常用 row carries, since that group mixes kinds. */
 const kindTags: Record<ParticipantKind, string> = {
   role: '角色',
   executor: '执行器',
-  external: '外部',
   device: '设备',
 };
 /** How many the 常用 group shows at most: a glance, not a second list. */
@@ -54,11 +52,11 @@ const usageId = (item: Pick<MentionItem, 'kind' | 'id'>) =>
   item.kind === 'role' ? item.id : `${item.kind}:${item.id}`;
 
 /**
- * A called name as shown (translate="no"): PugPort's own (the free chain, built-in roles, agents outside PugPort,
- * default source names) translate; roles, accounts and devices people named stay as written.
+ * A called name as shown (translate="no"): PugPort's own (the free chain, built-in roles, default source
+ * names) translate; roles, accounts and devices people named stay as written.
  */
 export function shownMentionName(item: Pick<MentionItem, 'kind' | 'id' | 'name'>) {
-  if (item.kind === 'external' || item.id === freeChainMentionId) return translateInterfaceText(item.name);
+  if (item.id === freeChainMentionId) return translateInterfaceText(item.name);
   if (item.kind === 'role')
     return builtinAgentPresets.some((preset) => preset.id === item.id) ? translateInterfaceText(item.name) : item.name;
   return shownName(item.name);
@@ -70,7 +68,6 @@ export const executorMentionName = (target: Pick<RuntimeTarget, 'label'>) => tar
 export function mentionItems(
   presets: readonly AgentPreset[],
   executors: readonly RuntimeTarget[],
-  externals: readonly ExternalAgentView[] = [],
   devices: readonly DeviceView[] = [],
   freeSources: readonly RuntimeTarget[] = executors,
 ): MentionItem[] {
@@ -104,15 +101,6 @@ export function mentionItems(
         ? { apiMark: (apiPreset(target.apiProvider)?.label ?? target.label).slice(0, 1) }
         : {}),
     })),
-    // Only ones ready to answer; the 外部智能体 settings card says what the others still need.
-    ...externals
-      .filter((agent) => agent.available)
-      .map((agent): MentionItem => ({
-        kind: 'external',
-        id: agent.id,
-        name: agent.name,
-        description: isThirdPartyAgent(agent) ? `${agent.description}；它的回复来自第三方` : agent.description,
-      })),
     // Ones known to be offline are left out; the 设备 card says why.
     ...devices
       .filter((device) => device.tunnel || device.online !== false)
@@ -162,7 +150,7 @@ export function rankMentions(items: readonly MentionItem[], query: string, usage
 
 /**
  * The @@ list in groups: 常用 (the few called most, across every kind; only once something has been called), then
- * 角色, 执行器, 外部智能体 and 设备, each by use and then by how recently. What is typed filters every group, and a
+ * 角色, 执行器 and 设备, each by use and then by how recently. What is typed filters every group, and a
  * group left empty is not shown. Ones already called in this message stay in their group, last, to be marked.
  */
 export function mentionSections(
@@ -196,7 +184,6 @@ export function MentionMenu({
   onCreate,
   frequent = 0,
   called,
-  externalAgentsStatus,
   tier = 1,
   files,
   fileError,
@@ -214,7 +201,6 @@ export function MentionMenu({
   frequent?: number;
   /** Already called in this message (participant keys): shown marked, and not offered again. */
   called?: ReadonlySet<string>;
-  externalAgentsStatus?: 'loading' | 'retrying' | 'failed';
   tier?: MentionTier;
   files?: readonly FileReference[];
   fileError?: string;
@@ -245,7 +231,7 @@ export function MentionMenu({
     <div
       className="mention-menu composer-command-menu"
       role="listbox"
-      aria-label="叫一个角色、执行器、外部智能体或设备来回答"
+      aria-label="叫一个角色、执行器或设备来回答"
       ref={list}
     >
       {groups.map((group) => (
@@ -334,20 +320,6 @@ export function MentionMenu({
           </div>
         );
       })}
-      {externalAgentsStatus && (
-        <div className="mention-group" role="group" aria-label="外部智能体">
-          <div className="mention-section" aria-hidden="true">
-            外部智能体
-          </div>
-          <p className="mention-empty" role="status">
-            {externalAgentsStatus === 'loading'
-              ? '正在加载外部智能体…'
-              : externalAgentsStatus === 'retrying'
-                ? '外部智能体暂时没加载出来，正在重试…'
-                : '外部智能体没加载出来，关掉再打开 @@ 重试'}
-          </p>
-        </div>
-      )}
       {!!(files?.length || fileError) && (
         <div className="mention-group" role="group" aria-label="项目文件">
           <div className="mention-section" aria-hidden="true">
@@ -388,7 +360,7 @@ export function MentionMenu({
           新建角色
         </button>
       )}
-      {tier === 1 && <p className="mention-empty">再打一个 @ 叫设备或 Bot</p>}
+      {tier === 1 && <p className="mention-empty">再打一个 @ 叫设备</p>}
     </div>
   );
 }

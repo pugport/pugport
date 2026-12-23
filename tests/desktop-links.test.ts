@@ -80,7 +80,7 @@ async function fixture(argv: string[] = [], packaged = false, smoke = '') {
       './taskbar-identity.ts':
         'export const APP_USER_MODEL_ID="fixture",ensureTaskbarIdentity=()=>{},watchTaskbarIdentity=()=>()=>{};',
       './locale.ts': 'export const restoreMainLocale=()=>{},t=text=>text;',
-      './web-bridge.ts': 'export class WebBridge {}',
+      './api-billing.ts': 'export class ApiBillingBridge {}',
       './page-test.ts': 'export const runPageTest=()=>{};',
     },
   );

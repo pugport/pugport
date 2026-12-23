@@ -152,9 +152,6 @@ export type RuntimeSnapshot = {
     windows: QuotaWindow[];
     resetCredits?: ResetCredits;
     subscription?: SubscriptionPlan;
-    /** Grok Bot's billing identity and reported period start; never infer a reset from this date. */
-    billingBrand?: string;
-    currentPeriodStart?: string;
     note?: string;
     /** Cursor only: credit grants and on-demand spending, as cursor.com reports them (USD). */
     cursorCredits?: CursorCredits;
@@ -553,6 +550,8 @@ export type RunRecord = {
     unconfirmedTools: Array<{ id: string; status: string }>;
     blockedReason?:
       'untrusted-progress' | 'unverified-error' | 'unconfirmed-tool' | 'missing-checkpoint' | 'host-mutation';
+    /** Approvals alone make it unsafe: each was granted or withdrawn unanswered. Enough for an executor a person picks. */
+    onlyApprovals?: true;
   };
   account?: { id: string; label: string; provider: Provider; fingerprint?: string };
   relay?: {
@@ -640,6 +639,8 @@ export type Settings = {
   /** Legacy global checklist, read only during migration. */
   automaticExecutors?: string[];
   agentPresets?: import('./agent-presets.ts').AgentPreset[];
+  /** The user's own packs. Seats name cards of this computer, so they are not synced. */
+  packs?: import('./packs.ts').Pack[];
   toolApprovalMode?: 'auto' | 'ask';
   /** Legacy 'jev' values are decoded for migration; all active settings are local. */
   taskJudgment?: 'local' | 'jev';
@@ -870,6 +871,8 @@ export type AppState = {
     localModelSources?: boolean;
     /** Hybrid mode and the privacy gate settings are offered on this computer. */
     hybridMode?: boolean;
+    /** Shortcuts are written with ⌘ instead of Ctrl (macOS). */
+    commandKey?: boolean;
     /** The default local Cursor and Antigravity cards sign in by opening the CLI's own login in Terminal (macOS). */
     terminalSignIn?: boolean;
     /** Automatic update checks run hourly and at every launch here (the signed Mac feed). */
@@ -877,6 +880,8 @@ export type AppState = {
   };
   /** Hybrid mode only: which cards may take each side, with the reason for those that may not. */
   hybridCards?: import('./hybrid.ts').HybridCards;
+  /** macOS only: the models on this computer, read from disk, and how large a model its memory takes. */
+  localModels?: import('./local-models.ts').LocalModelsView;
   runtimes: RuntimeSnapshot[];
   targets: RuntimeTarget[];
   apiProviders?: import('./api-providers.ts').ApiProviderView[];
@@ -938,7 +943,8 @@ export type ExecuteContext = {
   nativeSessionConfiguration?: string;
   signal: AbortSignal;
   emit: (event: RunEvent) => void;
-  approve: (tool: string, description: string, key?: ApprovalKey) => Promise<boolean>;
+  /** toolCallId: the native call that waits for this answer, when nothing of it has run yet. */
+  approve: (tool: string, description: string, key?: ApprovalKey, toolCallId?: string) => Promise<boolean>;
   /** Local MCP endpoint and this run's bearer token, valid only while the run is active. */
   agentBridge?: {
     url: string;
@@ -1193,6 +1199,8 @@ export type Conversation = {
   };
   /** Composer work mode; absent = Normal. Snapshotted onto each task at enqueue. */
   workMode?: import('./work-modes.ts').WorkMode;
+  /** Navigator only: the pack this chat works with; absent = the lead picks sub-tasks freely. */
+  pack?: import('./packs.ts').ConversationPack;
   /** Navigator only: the card/model/effort the lead runs on; absent = automatic. A preference that re-routes. */
   navigatorRoute?: { runtimeId: string; model?: string; effort?: string };
   /** Navigator only: the swarm/collaboration flags from before the mode, restored when leaving it. */
@@ -1254,7 +1262,6 @@ export type Conversation = {
   /** Only conversations hidden by project removal are restored with it. */
   removedWithProject?: string;
   pinnedAt?: string;
-  defaultExternalAgentId?: import('./external-agents.ts').ExternalAgentId;
   /** Messages tracked inside this conversation; separate from the sidebar conversation pin. */
   pinnedMessages?: ConversationMessagePin[];
   /** Advances only when the tracked message list or follow-up markers actually change. */
@@ -1333,15 +1340,14 @@ export type ConversationMessage = {
   generatedImages?: import('./image-generation.ts').MessageGeneratedImage[];
   /** Quoted passages shown as capsules on the user's message; `content` holds only what they typed. */
   quotes?: import('./quotes.ts').MessageQuote[];
-  /** A reply from an agent outside PugPort (a web agent) the user called with @@. */
+  /** An old reply from an agent outside PugPort (Muse, Grok Bot), shown read-only; no new ones are written. */
   externalAgent?: import('./external-agents.ts').ExternalAgentMessage;
-  /** The user's message that called such an agent; with a web agent it is left out of executors' context too. */
-  externalRequest?: { agentId: import('./external-agents.ts').ExternalAgentId; thirdParty?: boolean };
+  /** The user's old message to such an agent; with a web agent it is left out of executors' context too. */
+  externalRequest?: { agentId: string; thirdParty?: boolean };
   /** An answer written without tools after reading third-party text; kept out of executors' context. */
   untrustedContent?: boolean;
   /**
-   * The final answer of a message that called web agents, written with no tools from their replies (these names) and
-   * the other results: it carries third-party words, so executors never get it as context, as with the replies.
+   * An old final answer written with no tools from web agents' replies (these names) and the other results: it carries third-party words, so executors never get it as context, as with the replies.
    */
   combinedFrom?: string[];
   /** The coordinator's own answer, which the combined answer (this id) replaced in the conversation. */
@@ -1367,6 +1373,8 @@ export type ReplyExecutionIdentity = {
     runId: string;
     runtimeId: string;
     accountLabel?: string;
+    /** Filled in for display only (namedIdentity): which service's Pug stands beside the reply. */
+    service?: import('./service.ts').ServiceId;
     model: string;
     effort?: string;
     /** True only when the runtime reported its effective settings, otherwise these are launch settings. */
@@ -1450,6 +1458,10 @@ export type MessageInput = {
   agentPresetId?: string;
   /** Conversation work mode at enqueue (server-set, never from the message schema); immutable for the task. */
   workMode?: import('./work-modes.ts').WorkMode;
+  /** The pack this turn's lead hands work to (server-set, with workMode navigator); sub-tasks carry none. */
+  pack?: import('./packs.ts').ConversationPack;
+  /** The pack asked to show its plan first, and this message answers that plan (server-set). */
+  packConfirmed?: boolean;
   /** runtimeId came from the chat's saved Navigator route (server-set): a preference that never blocks. */
   runtimeIdFromMode?: boolean;
   /** Hybrid only (server-set): the pair this task started with; its sub-tasks run on the local card. */
@@ -1536,8 +1548,10 @@ export type Delegation = {
     deviceId?: string;
     /** A role (agent preset) the sub-task works in; routing still picks the executor unless one is named too. */
     presetId?: string;
-    /** An agent outside PugPort the user called with @@ (a web agent) answers this part itself. */
-    externalAgentId?: import('./external-agents.ts').ExternalAgentId;
+    /** `label` names a member of the chat's pack. */
+    member?: true;
+    /** Old records only: the part went to an agent outside PugPort (Muse, Grok Bot), so it never runs again. */
+    externalAgentId?: string;
     caller?: string;
   };
   /** The calling executor's suggested effort: a target for automatic selection, never a pin. */
@@ -1619,16 +1633,6 @@ export type Workflow = {
    * task continues by itself when that job finishes. Nothing failed, so this is shown as waiting, not an error.
    */
   waitingOn?: { kind: 'media-analysis'; jobId: string; done: number; total: number };
-  /**
-   * A message that called web agents: the coordinator's own answer, which their replies are combined with in a last
-   * tool-less step. Kept so that a reply arriving after the round can still be combined, once.
-   */
-  webCombine?: { answerId: string };
-  /**
-   * A part given to an agent outside PugPort whose reply arrived after the part had settled unanswered (the Grok Bot
-   * routine stops waiting after 30 minutes). Recorded once, so a repeated callback never takes the part up again.
-   */
-  lateReply?: { messageId: string; at: string; state: 'pending' | 'combined' | 'not-combined' };
   /** Review mode: what the automatic reviewer of this result decided, and what was done about it. */
   review?: {
     round: number;

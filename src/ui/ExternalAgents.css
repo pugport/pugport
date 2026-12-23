@@ -1,8 +1,4 @@
-/* The 外部智能体 card in 设置 → 连接. */
-.external-agents {
-  display: grid;
-  gap: 10px;
-}
+/* Rows shared by the connection and device cards. */
 .external-agent-row {
   display: grid;
   gap: 8px;
@@ -65,30 +61,6 @@
   padding: 4px 30px 4px 8px;
   font-size: 12px;
 }
-.grok-bot-controls {
-  display: grid;
-  gap: 8px;
-  padding: 10px 12px;
-}
-.grok-bot-controls input[type='checkbox'] {
-  margin-right: 6px;
-}
-.grok-routine-controls {
-  display: grid;
-  gap: 8px;
-  min-width: 0;
-  padding-bottom: 12px;
-  border-bottom: 1px solid var(--border);
-}
-.grok-routine-controls .external-agent-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-.quota-card.compact-quota-card.grok-bot-card {
-  height: auto;
-}
-
 /* Under an external agent's reply. */
 .external-reply {
   display: grid;
@@ -103,10 +75,6 @@
   margin: 0;
   color: var(--muted);
   font-size: 12px;
-}
-.external-reply.failed .external-reply-note,
-.external-reply.needs-user .external-reply-note {
-  color: var(--danger);
 }
 .external-reply-trust {
   color: var(--faint);
@@ -136,24 +104,4 @@
 .external-reply-diff small {
   color: var(--faint);
   font-size: 12px;
-}
-.external-reply-import {
-  display: grid;
-  gap: 6px;
-}
-.external-reply-import p {
-  margin: 0;
-  color: var(--muted);
-  font-size: 12px;
-}
-.external-reply-import textarea {
-  padding: 6px 10px;
-}
-.external-reply-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-.external-reply-actions:empty {
-  display: none;
 }

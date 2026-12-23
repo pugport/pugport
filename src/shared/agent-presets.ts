@@ -175,10 +175,7 @@ export function draftAgentPreset(description: string): AgentPresetDraft {
     permissionMode: edit ? 'workspace-write' : 'read-only',
   };
 }
-/**
- * A role a Bot binding names, or undefined (the built-in default) when that role is gone: a deleted custom role on
- * the desktop, or a custom role a paired device node never had. Bots keep answering instead of failing every task.
- */
+/** The role a stored setting names, or undefined when that custom role has been deleted since. */
 export function availableAgentPresetId(
   id: string | undefined,
   custom: readonly AgentPreset[] = [],

@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { z } from 'zod';
 import { apiPreset, isFreePreset } from '../shared/api-providers.ts';
 import type { GateSummary, HybridCardReason, HybridRoute } from '../shared/hybrid.ts';
+import { ollamaCloudModel } from '../shared/local-models.ts';
 import type { PrivacyPolicy } from '../shared/privacy-gate.ts';
 import type { RunAttachment, RuntimeSnapshot, RuntimeTarget } from '../shared/types.ts';
 import type { Host } from './platform/host.ts';
@@ -72,10 +73,12 @@ export function checkHybridRoute(
     targets.find((target) => target.id === route.cloud.runtimeId),
     host,
   );
-  const local = hybridLocalReason(
-    targets.find((target) => target.id === route.local.runtimeId),
-    host,
-  );
+  const localCard = targets.find((target) => target.id === route.local.runtimeId);
+  // Ollama lists models it sends to ollama.com next to the ones on this computer.
+  const local =
+    localCard?.apiProvider === 'ollama' && ollamaCloudModel(route.local.model)
+      ? 'not-local'
+      : hybridLocalReason(localCard, host);
   return { ...(cloud ? { cloud } : {}), ...(local ? { local } : {}) };
 }
 

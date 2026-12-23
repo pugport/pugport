@@ -23,6 +23,7 @@ import { JudgmentStore } from '../src/server/judgment-store.ts';
 import type { RunRecord, Workflow } from '../src/shared/types.ts';
 import { runOutputTail } from '../src/shared/run-output.ts';
 import { listenForFetch } from './helpers/fetch-port.ts';
+import { fakeHost } from './helpers/fake-host.ts';
 import { removeTreeOptions } from './helpers/temp-dir.ts';
 
 function fixture(t: TestContext) {
@@ -50,6 +51,7 @@ function fixture(t: TestContext) {
     tastes: { list: () => [] },
   }) as Workspace;
   const controller = Object.assign(Object.setPrototypeOf(new EventEmitter(), Controller.prototype), {
+    host: fakeHost('linux'),
     root: directory,
     dataDir: directory,
     store,

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { findNode, nextTurn, text, uiBundle, uiHarness, type UiNode } from './helpers/ui-harness.ts';
+import { findNode, nextTurn, openSettingsPage, text, uiBundle, uiHarness, type UiNode } from './helpers/ui-harness.ts';
 
 const studioBundle = uiBundle('src/ui/Studio.tsx', true);
 const at = (time: string) => `2026-10-19T${time}:00Z`;
@@ -87,8 +87,7 @@ async function openStudio(
   return uiHarness(await studioBundle, {
     __backend: {
       state: fixture,
-      // The sidebar Bots list is read at startup; the run-history reads under test go to `api`.
-      api: (path: string) => (path === '/api/bots' ? Promise.resolve({ bots: [], templates: [] }) : api(path)),
+      api,
       reload: async () => {},
       connection: 'connected',
     },
@@ -163,7 +162,7 @@ test('trajectory from a conversation scopes history to that chat and All runs pr
   assert.equal(button(tree, '全部记录'), undefined);
   assert.equal(findNode(tree, (node) => node.type?.name === 'RunOutput')!.props.run.id, 'timeline-run');
   findNode(tree, (node) => node.props.className === 'studio-brand')!.props.onClick();
-  button(harness.render('default'), '任务列表').props.onClick();
+  openSettingsPage(() => harness.render('default'), '任务列表');
   button(harness.render('default'), '执行记录').props.onClick();
   tree = harness.render('default');
   assert.equal(groups(tree).length, 4, 'leaving history clears the chat scope');
@@ -173,7 +172,7 @@ test('trajectory from a conversation scopes history to that chat and All runs pr
 
 test('run history lists sections and tasks newest first, merging archived and deleted chats in date order', async () => {
   const harness = await openStudio();
-  button(harness.render('default'), '任务列表').props.onClick();
+  openSettingsPage(() => harness.render('default'), '任务列表');
   button(harness.render('default'), '执行记录').props.onClick();
   let tree = harness.render('default');
   assert.deepEqual(

@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { apiPreset, metaModelIds, validateFreeBaseUrl } from '../shared/api-providers.ts';
 import type { RuntimeTarget } from '../shared/types.ts';
 import { currentHost, type Host } from './platform/host.ts';
+import { installedLocalModels } from './platform/local-model-files.ts';
 import { localModelCard, localModelEntry, type ReportedLimits } from './platform/local-models.ts';
 
 /**
@@ -226,7 +227,9 @@ export async function probeFreeSource(
     }
     if (serverLimits && models.length) {
       const status = await statusLimits(base, headers, signal, fetchImpl);
-      for (const model of models) Object.assign(model, status.get(model.id));
+      for (const model of models) Object.assign(model, status.limits.get(model.id));
+      // The first model is the one used when nobody picked another: the one the server keeps ready, not the first name.
+      models.sort((a, b) => Number(status.ready.has(b.id)) - Number(status.ready.has(a.id)));
     }
     if (localModelCard(target, host) && models.length)
       for (const id of await serverVision(preset.id, base, models, headers, fetchImpl)) {
@@ -260,28 +263,32 @@ const nonChatModelTypes = new Set([
 const tokenCount = (value: unknown) =>
   typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : undefined;
 
-/** oMLX reports each model's context window and output limit here; other servers refuse it and keep /models. */
+/** oMLX reports each model's limits and which it pins or has loaded; other servers refuse it and keep /models. */
 async function statusLimits(
   base: string,
   headers: Record<string, string>,
   signal: AbortSignal,
   fetchImpl: typeof fetch,
-): Promise<Map<string, ReportedLimits>> {
+): Promise<{ limits: Map<string, ReportedLimits>; ready: Set<string> }> {
   const limits = new Map<string, ReportedLimits>();
+  const ready = new Set<string>();
+  const pinned = new Set<string>();
   try {
     const response = await fetchImpl(`${base}/models/status`, { headers, signal, redirect: 'error' });
-    if (!response.ok) return limits;
+    if (!response.ok) return { limits, ready };
     const body = await response.json();
     for (const item of Array.isArray(body?.models) ? body.models : []) {
       if (typeof item?.id !== 'string') continue;
       const contextWindow = tokenCount(item.max_context_window),
         maxTokens = tokenCount(item.max_tokens);
       limits.set(item.id, { ...(contextWindow ? { contextWindow } : {}), ...(maxTokens ? { maxTokens } : {}) });
+      if (item.pinned === true) pinned.add(item.id);
+      if (item.loaded === true || item.is_loading === true) ready.add(item.id);
     }
   } catch {
     /* The listing stands without limits; the fixed defaults apply. */
   }
-  return limits;
+  return { limits, ready: pinned.size ? pinned : ready };
 }
 
 /**
@@ -354,6 +361,9 @@ async function serverVision(
 export function freeModelsJson(target: RuntimeTarget, models: FreeModel[], host: Host = currentHost()) {
   const preset = apiPreset(target.apiProvider);
   if (preset?.tier !== 'free' || !preset.endpoint) throw new Error('未知免费来源。');
+  const effort = new Set(
+    preset.id === 'omlx' ? installedLocalModels(host).flatMap((model) => (model.effort ? [model.id] : [])) : [],
+  );
   return {
     providers: {
       [preset.runtimeProvider]: {
@@ -368,7 +378,7 @@ export function freeModelsJson(target: RuntimeTarget, models: FreeModel[], host:
           cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
           contextWindow: 32768,
           maxTokens: 4096,
-          ...localModelEntry(target, { contextWindow, maxTokens, imageInput }, host),
+          ...localModelEntry(target, { contextWindow, maxTokens, imageInput, effort: effort.has(id) }, host),
         })),
       },
     },

@@ -82,9 +82,11 @@ export function ConversationTaskDock({
       <details>
         <summary translate="no">
           {/* Calls only once every turn's projection is loaded and there was at least one; never a dash. */}
+          {/* "1 轮" and "1 次调用" are their own keys, so English says "1 turn · 1 call". */}
+          {workflows.length === 1 ? withNames('1 轮', []) : withNames('{0} 轮', [String(workflows.length)])}
           {callsComplete && calls > 0
-            ? withNames('{0} 轮 · {1} 次调用', [String(workflows.length), String(calls)])
-            : withNames('{0} 轮', [String(workflows.length)])}
+            ? ' · ' + (calls === 1 ? withNames('1 次调用', []) : withNames('{0} 次调用', [String(calls)]))
+            : ''}
         </summary>
         <pre translate="no">{runs.map((r) => `${r.route.runtimeId} · ${r.route.model}`).join('\n')}</pre>
       </details>

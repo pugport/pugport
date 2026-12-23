@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { Conversation, RunRecord, Workflow } from '../src/shared/types.ts';
 import { needsContinuation, workflowAttention, workflowNeedsUser } from '../src/shared/conversation-activity.ts';
-import { activityFilters, sidebarActivity, sidebarScope } from '../src/ui/sidebar-activity.ts';
+import { sidebarActivity, sidebarScope } from '../src/ui/sidebar-activity.ts';
 import { findNode, nextTurn, text, uiBundle, uiHarness } from './helpers/ui-harness.ts';
 
 const stamp = new Date().toISOString();
@@ -112,10 +112,6 @@ test('sidebar attention counts and hidden conversation visibility follow the sel
     ),
     ['q', 's'],
   );
-  assert.deepEqual(
-    activityFilters.map(([key]) => key),
-    ['all', 'running', 'unread'],
-  );
 });
 
 test('inbox renders only active owner conversations, expands newest-first, and uses workflow actions', async () => {
@@ -181,27 +177,39 @@ test('inbox renders only active owner conversations, expands newest-first, and u
   );
 });
 
-test('old waiting filter falls back to all and the filter row has no retired button', async () => {
+test('a filter saved by an older version no longer hides any chat from the sidebar', async () => {
   const storage = new Map([['pugport-activity-filter', 'waiting']]);
+  const project = {
+    id: 'chats',
+    name: 'Chats',
+    path: 'C:/Synthetic',
+    scope: 'chat',
+    createdAt: stamp,
+    updatedAt: stamp,
+  };
+  const idle = { id: 'idle', projectId: project.id, title: 'Idle chat', createdAt: stamp, updatedAt: stamp };
+  const state = {
+    app: { version: 'fixture' },
+    projects: [project],
+    conversations: [idle],
+    workflows: [],
+    runs: [],
+    runtimes: [],
+    targets: [],
+    approvals: [],
+    settings: {},
+  };
   const harness = uiHarness(await uiBundle('src/ui/Studio.tsx', true), {
-    __backend: { state: undefined, api: async () => ({}), reload: async () => {}, connection: 'connecting' },
+    __backend: { state, api: async () => ({}), reload: async () => {}, connection: 'connected' },
     localStorage: {
       getItem: (key: string) => storage.get(key) ?? null,
       setItem: (key: string, value: string) => storage.set(key, value),
     },
   });
-  const tree = harness.render('default');
-  assert.equal(findNode(tree, (node) => node.type === 'button' && node.key === 'all')!.props['aria-pressed'], true);
-  assert.equal(
-    findNode(tree, (node) => node.type === 'button' && node.key === 'waiting'),
-    undefined,
-  );
-  assert.ok(
-    !text(findNode(tree, (node) => node.props.className === 'sidebar-activity-filter sidebar-filters')).includes(
-      '等我处理',
-    ),
-  );
-  assert.equal(storage.get('pugport-activity-filter'), 'all');
+  const folders = findNode(harness.render('default'), (node) => node.type?.name === 'ChatFolders')!;
+  assert.equal(folders.props.filtering, false);
+  assert.equal(folders.props.chats.map((chat: { id: string }) => chat.id).join(), 'idle');
+  harness.unmount();
 });
 
 test('stopped attention expires after 14 days and superseding preserves continuation and live questions', () => {

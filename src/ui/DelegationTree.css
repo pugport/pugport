@@ -118,11 +118,6 @@
   padding: 4px;
   margin: 0;
 }
-.delegation-detail .side-sheet {
-  position: fixed;
-  width: min(490px, 100vw);
-  z-index: 90;
-}
 
 .delegation-running-dot {
   width: 7px;

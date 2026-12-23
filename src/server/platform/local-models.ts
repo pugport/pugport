@@ -88,7 +88,7 @@ const chatTemplateThinking = new Set(['omlx', 'custom']);
  */
 export function localModelEntry(
   target: FreeCard,
-  reported: ReportedLimits & { imageInput?: boolean },
+  reported: ReportedLimits & { imageInput?: boolean; effort?: boolean },
   host: Host = currentHost(),
 ) {
   if (!localModelCard(target, host)) return undefined;
@@ -96,7 +96,16 @@ export function localModelEntry(
   const output = limit(reported.maxTokens);
   const thinking = chatTemplateThinking.has(apiPreset(target.apiProvider)!.id);
   const compat = {
-    ...(thinking ? { thinkingFormat: 'qwen-chat-template', supportsReasoningEffort: false } : {}),
+    // A template with an effort and no off switch thinks at its highest unless told: medium keeps a turn usable.
+    ...(thinking && reported.effort
+      ? {
+          thinkingFormat: 'chat-template',
+          chatTemplateKwargs: { reasoning_effort: 'medium' },
+          supportsReasoningEffort: false,
+        }
+      : thinking
+        ? { thinkingFormat: 'qwen-chat-template', supportsReasoningEffort: false }
+        : {}),
     // Pi sends max_completion_tokens by default, which oMLX 0.8.5 ignores; a limit the server reported goes in the
     // max_tokens field local servers read. Without one, requests stay as they were.
     ...(output !== undefined ? { maxTokensField: 'max_tokens' } : {}),

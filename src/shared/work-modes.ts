@@ -1,3 +1,5 @@
+import { packPrompt, type ConversationPack } from './packs.ts';
+
 /**
  * Conversation work modes (docs: .design/modes/design.md). Absent means Normal. A mode adds one prompt block after
  * personal instructions and never becomes a message, so no memory sink can store it.
@@ -12,7 +14,7 @@ export const workModeCopy: Record<WorkMode | 'normal', { label: string; descript
   normal: { label: '普通', description: '照常聊天和处理任务。' },
   'mods-author': { label: 'Mod 作者', description: '在这个对话里制作和调试 PugPort Mod。' },
   navigator: { label: '领航', description: '领航员负责规划、派发和复核，子任务完成具体工作。' },
-  hybrid: { label: '混合模式', description: '云端模型思考和联网，本机模型处理本机文件和敏感内容。' },
+  hybrid: { label: '本地脱敏', description: '云端模型思考和联网，本机模型处理本机文件和敏感内容。' },
   group: { label: '群聊', description: '几位成员各自回答你的消息，能看到彼此的回复，也能互相点名接着做。' },
 };
 
@@ -66,7 +68,7 @@ ${write ? navigatorDispatchWrite : navigatorDispatchRead}
   (role 第三方评审 or 代码审查) and treat must/should findings as a new sub-task for the implementer, nits as
   notes. Never mark a sub-task done on its own say-so; verified claims and file receipts count, prose does not.
 5 Summarize — one answer in the user's words: what was asked, what was done and verified, what remains, and
-  where the files are. Then call report_outcome once and stop.
+  where the files are. Then stop; if this session has report_outcome, call it once first. Never mention it.
 Sub-tasks pick their own executor, model and effort; do not pass yours. ${precedence}`;
 
 const hybridLead = (
@@ -97,12 +99,12 @@ Do not put personal details into web_search queries. ${precedence}`;
 export function modePrompt(
   kind: WorkMode | undefined,
   variant: 'lead' | 'member',
-  context: { write: boolean } = { write: true },
+  context: { write: boolean; pack?: ConversationPack; packConfirmed?: boolean } = { write: true },
 ): string {
   if (kind === 'mods-author')
     return `<pugport-mode kind="mods-author">\n${variant === 'lead' ? modsAuthorLead : modsAuthorMember}\n</pugport-mode>`;
   if (kind === 'navigator' && variant === 'lead')
-    return `<pugport-mode kind="navigator">\n${navigatorLead(context.write)}\n</pugport-mode>`;
+    return `<pugport-mode kind="navigator">\n${navigatorLead(context.write)}${context.pack ? `\n\n${packPrompt(context.pack, context.packConfirmed === true)}` : ''}\n</pugport-mode>`;
   if (kind === 'hybrid' && variant === 'lead')
     return `<pugport-mode kind="hybrid">\n${hybridLead(context.write)}\n</pugport-mode>`;
   return '';

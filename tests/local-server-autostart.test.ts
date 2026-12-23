@@ -598,6 +598,21 @@ test('quitting PugPort stops the servers it started within seconds, unless they 
   assert.ok(localServerCloseMs <= 5_000, 'quitting PugPort waits a few seconds at most');
 });
 
+test('quitting while the model still loads stops that server too; done with local models stops an unused one at once', async () => {
+  const f = servers({ upAfter: 1000 });
+  assert.equal((await f.local.check(omlx, 'task')).state, 'starting');
+  await f.local.close();
+  assert.deepEqual(f.ran().slice(-2), ['services info omlx --json', 'services stop omlx']);
+
+  const g = servers({ upAfter: 1, idle: 0 });
+  await g.local.ensure(omlx);
+  await g.local.sweep(new Set([address]), true);
+  assert.deepEqual(g.ran(), ['services run omlx'], 'a running task keeps it');
+  await g.local.sweep(new Set(), true);
+  assert.deepEqual(g.ran().at(-1), 'services stop omlx');
+  assert.deepEqual(g.stopped, [address]);
+});
+
 test('a restarted PugPort keeps stopping the server the last one started, and trusts no saved command', async () => {
   const f = servers({ upAfter: 1, idle: 10 });
   await f.local.ensure(omlx);
@@ -893,7 +908,7 @@ test('the card connection test starts its stopped server; the card says how it w
   const providers = await f.controller.probeFreeSource('api-omlx');
   assert.deepEqual(f.commands, [[brew, 'services', 'run', 'omlx']]);
   assert.equal(providers.find((item) => item.targetId === 'api-omlx')?.detected, true);
-  assert.deepEqual(view().localServer, { launcher: 'Homebrew', startedByPugPort: { idleStopMinutes: 10 } });
+  assert.deepEqual(view().localServer, { launcher: 'Homebrew', startedByPugPort: { idleStopMinutes: 2 } });
 
   f.controller.settings.localServerIdleStopMinutes = 0;
   assert.deepEqual(view().localServer, { launcher: 'Homebrew', startedByPugPort: {} });
@@ -1077,18 +1092,18 @@ test('a desktop chat pinned to the oMLX card waits while PugPort starts its serv
   assert.deepEqual((record?.data?.detail as { command: string[] }).command, [brew, 'services', 'run', 'omlx']);
 
   // Running now: the next message goes straight to the card, and nothing is started or recorded again. It counts as
-  // use, however short, so the server is stopped only the default 10 minutes after it, not after the start.
-  f.state.clock += 9 * minute;
+  // use, however short, so the server is stopped only the default 2 minutes after it, not after the start.
+  f.state.clock += 1.5 * minute;
   const again = await f.settled(
     (await f.workspace.send(f.conversation.id, { ...message, runtimeId: 'local' })).workflow.id,
   );
   assert.equal(again.status, 'completed', again.error ?? again.status);
   assert.equal(f.commands.length, 1);
   assert.deepEqual(startRecords(f, again), []);
-  f.state.clock += 9 * minute;
+  f.state.clock += 1.5 * minute;
   await f.controller.localServers.sweep(new Set());
   assert.equal(f.commands.length, 1);
-  f.state.clock += 2 * minute;
+  f.state.clock += minute;
   await f.controller.localServers.sweep(new Set());
   assert.deepEqual(f.commands.at(-1), [brew, 'services', 'stop', 'omlx']);
 });
@@ -1263,6 +1278,29 @@ test('a Hybrid turn starts its local card’s stopped server before either side 
   assert.deepEqual(order, ['cloud ran, server up', 'local ran on local']);
   assert.deepEqual(f.commands, [[brew, 'services', 'run', 'omlx']]);
   assert.equal(startRecords(f, flow).length, 1);
+});
+
+test('a long cloud side keeps its local model up; leaving Local redaction stops it right away', async (t) => {
+  const f = await chatFixture(t);
+  const actions = new ConversationActions(f.workspace);
+  actions.setHybridRoute(f.conversation.id, {
+    cloud: { runtimeId: 'cloud', model: 'cloud-model' },
+    local: { runtimeId: 'local', model: 'pugport-omlx/qwen' },
+  });
+  actions.setWorkMode(f.conversation.id, 'hybrid');
+  assert.deepEqual(f.commands, [], 'turning it on starts nothing');
+  t.mock.method(claudeAdapter, 'execute', async () => {
+    f.state.clock += 30 * minute;
+    await f.controller.stopIdleLocalServers();
+    assert.equal(f.state.up, true);
+    return { output: 'Done.' };
+  });
+  const flow = await f.settled((await f.workspace.send(f.conversation.id, message)).workflow.id);
+  assert.equal(flow.status, 'completed', flow.error ?? flow.status);
+  assert.deepEqual(f.commands, [[brew, 'services', 'run', 'omlx']]);
+  actions.setWorkMode(f.conversation.id, null);
+  for (let i = 0; i < 100 && f.state.up; i++) await new Promise((resolve) => setTimeout(resolve, 5));
+  assert.deepEqual(f.commands.at(-1), [brew, 'services', 'stop', 'omlx']);
 });
 
 test('a Hybrid turn whose local server cannot start stops before the cloud side runs', async (t) => {

@@ -6,7 +6,6 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { AppState, QuotaWindow, RuntimeSnapshot } from '../src/shared/types.ts';
 import type { ApiProviderView, ApiBudgetView } from '../src/shared/api-providers.ts';
-import type { ExternalAgentView } from '../src/shared/external-agents.ts';
 import { QuotaCard } from '../src/ui/App.tsx';
 import { CompactQuotaCard } from '../src/ui/UsageQuota.tsx';
 import { findNode, nextTurn, uiBundle, uiHarness, type UiNode } from './helpers/ui-harness.ts';
@@ -126,44 +125,6 @@ const props = {
 };
 const pageBundle = uiBundle('src/ui/UsagePage.tsx');
 const quotaBundle = uiBundle('src/ui/UsageQuota.tsx');
-const webBundle = uiBundle('src/ui/ExternalAgents.tsx');
-
-test('external usage results and new API callbacks never refetch or recreate the single poller', async () => {
-  let requests = 0;
-  let resolve: (value: unknown) => void = () => {};
-  const timers = new Set<() => void>();
-  const h = uiHarness(await webBundle, {
-    setInterval(fn: () => void) {
-      timers.add(fn);
-      return fn;
-    },
-    clearInterval(fn: () => void) {
-      timers.delete(fn);
-    },
-  });
-  const api = () => {
-    requests++;
-    return new Promise((done) => {
-      resolve = done;
-    });
-  };
-  h.render('WebAgentQuotas', { api, now });
-  assert.equal(requests, 1);
-  assert.equal(timers.size, 1);
-  for (const poll of timers) poll();
-  assert.equal(requests, 1, 'an unfinished reading cannot overlap');
-  resolve({ agents: [] });
-  await nextTurn();
-  for (let i = 0; i < 5; i++) h.render('WebAgentQuotas', { api: () => api(), now });
-  assert.equal(requests, 1, 'receiving a fresh array and rendering must not fetch');
-  assert.equal(timers.size, 1);
-  for (const poll of timers) poll();
-  assert.equal(requests, 2);
-  resolve({ agents: [] });
-  await nextTurn();
-  h.unmount();
-  assert.equal(timers.size, 0);
-});
 
 // These leaf components have no hooks; expand them so assertions inspect bars/chips, not component names.
 function leaves(tree: any): any {
@@ -220,7 +181,6 @@ test('account grid ignores the retired view preference and opens only the clicke
   assert.equal(button(tree, '展开'), undefined);
   assert.equal(button(tree, '紧凑'), undefined);
   assert.equal(saved.get('pugport-usage-view'), 'compact');
-  assert.equal(findNode(tree, (node) => node.type?.name === 'WebAgentQuotas')!.props.compact, undefined);
   const grid = () => findNode(tree, (node) => node.type?.name === 'EvenCards')!;
   grid().props.onOpen('claude', { width: 230, height: 120 });
   tree = harness.render('UsagePage', props);
@@ -237,7 +197,6 @@ test('account grid ignores the retired view preference and opens only the clicke
   tree = remount.render('UsagePage', props);
   assert.equal(button(tree, '紧凑'), undefined);
   assert.equal(findNode(tree, (node) => node.type?.name === 'EvenCards') !== undefined, true);
-  assert.equal(findNode(tree, (node) => node.type?.name === 'WebAgentQuotas')!.props.compact, undefined);
   assert.equal(saved.get('pugport-usage-view'), 'compact', 'the obsolete preference is no longer written');
   remount.unmount();
   const unavailable = uiHarness(await pageBundle, {
@@ -566,63 +525,6 @@ test('expiry chips highlight Cursor grants, API credits, and Codex reset cards o
   assert.match(html, /usage-chip expiry-warning[^>]*>重置卡/);
 });
 
-test('web agents share quota bars and slots without nested cards or stale chips', async () => {
-  const harness = uiHarness(await webBundle);
-  const agents = ['Grok Bot', 'Muse'].map((name, index) => ({
-    id: String(index),
-    name,
-    kind: 'web',
-    enabled: true,
-    available: true,
-    quota: {
-      ...claude.quota,
-      windows: [week],
-      balances:
-        name === 'Muse'
-          ? [{ id: 'extra', label: '额外额度', usedPercent: 0, remainingTokens: 25.9e9, observedAt: at(0) }]
-          : [],
-    },
-  })) as ExternalAgentView[];
-  for (const compact of [false, true]) {
-    const tree = leaves(harness.render('WebAgentQuotaRows', { agents, now, compact, onRead() {} }));
-    assert.equal(tree.props['aria-label'], '外部智能体');
-    assert.match(text(tree), /Grok Bot.*Muse/);
-    const details = all(tree, (node) => node.type === 'details');
-    assert.equal(details.length, compact ? 0 : 2);
-    if (compact) {
-      const tiles = all(tree, (node) => node.props.className?.includes('web-compact-card'));
-      assert.equal(tiles.length, 2);
-      for (const tile of tiles) {
-        assertCompactSlots(tile);
-        assert.equal(bars(slot(tile, 'bars')).length, 1);
-        if (text(tile).includes('Muse')) assert.match(tile.props.title, /剩余 259 亿词元 · 从不过期/);
-        assert.match(text(slot(tile, 'reset')), /6 天后重置/);
-      }
-      assert.equal(all(tree, (node) => node.type === 'button').length, 0);
-    } else {
-      assert.equal(all(tree, (node) => node.type === 'button').length, 0);
-      assert.match(text(tree), /剩余 259 亿词元 · 从不过期/);
-      assert.equal(bars(tree).length, 2);
-    }
-  }
-  const unread = leaves(
-    harness.render('WebAgentQuotaRows', { agents: [{ ...agents[0], quota: undefined }], now, compact: true }),
-  );
-  assertCompactSlots(unread);
-  assert.equal(bars(slot(unread, 'bars')).length, 0);
-  assert.equal(text(slot(unread, 'reset')), '');
-  assert.ok(findNode(unread, (node) => node.type === 'footer'));
-  const stale = leaves(
-    harness.render('WebAgentQuotaRows', {
-      agents: [{ ...agents[1], quota: { ...agents[1]!.quota!, stale: true } }],
-      now,
-      compact: true,
-    }),
-  );
-  assert.ok(findNode(stale, (node) => node.props.style?.opacity === 0.55));
-  assert.equal(all(stale, (node) => node.props.className?.split(' ').includes('usage-chip')).length, 0);
-});
-
 test('compact slots reserve empty rows and retain full names and labels in tooltips', async () => {
   const harness = uiHarness(await quotaBundle);
   const label = 'A very long account name that should stay on one line';
@@ -699,7 +601,7 @@ test('Cursor shares its reported plan across expanded and compact cards and uses
   );
 });
 
-test('expanded subscription, API and web cards stretch rows and pin the same footer skeleton', async () => {
+test('expanded subscription and API cards stretch rows and pin the same footer skeleton', async () => {
   const css = readFileSync('src/ui/studio.css', 'utf8');
   assert.match(
     css,
@@ -713,13 +615,7 @@ test('expanded subscription, API and web cards stretch rows and pin the same foo
     runtime: apiRuntime(anthropic, budget),
     now,
   });
-  const web = uiHarness(await webBundle).render('WebAgentQuotaRows', {
-    agents: [
-      { id: 'muse', name: 'Muse', kind: 'web', enabled: true, available: true, description: '', quota: claude.quota },
-    ],
-    now,
-  });
-  for (const tree of [native, api, web]) {
+  for (const tree of [native, api]) {
     const card = findNode(tree, (node) => node.type === 'article')!;
     const children = all(card, (node) =>
       ['quota-heading', 'quota-body', 'quota-footer'].includes(node.props.className),
@@ -786,68 +682,6 @@ test('Cursor timeout reference has exactly one amber header status and compact g
     );
     assert.doesNotMatch(text(tree), /runtime-/);
   }
-});
-
-test('web cards share percentage, plan, reset and timestamp formatting', async () => {
-  const observedAt = new Date(now).toISOString();
-  const agent: ExternalAgentView = {
-    id: 'muse',
-    name: 'Muse',
-    kind: 'web',
-    description: '',
-    enabled: true,
-    available: true,
-    quota: {
-      ...claude.quota,
-      observedAt,
-      subscription: { label: '免费版', source: 'fixture', observedAt },
-      windows: [window('每周额度', 10080, 87, 2)],
-    },
-  };
-  const h = uiHarness(await webBundle);
-  const tree = leaves(h.render('WebAgentQuotaRows', { agents: [agent], now }));
-  assert.equal(all(tree, (node) => node.type === 'article').length, 1);
-  assert.doesNotMatch(text(tree), /dot|网页|每 10 分钟自动刷新|打开设置时刷新用量/);
-  assert.match(text(tree), /免费版/);
-  const percentage = findNode(tree, (node) => node.type === 'strong')!;
-  assert.equal(text(percentage), '剩余 13%');
-  assert.equal(percentage.props.translate, 'no');
-  assert.equal(
-    findNode(percentage, (node) => node.type === 'small'),
-    undefined,
-  );
-  const reset = findNode(tree, (node) => node.props.className === 'reset-time')!;
-  assert.equal(text(reset), '2 天后重置');
-  assert.ok(reset.props.title);
-  assert.equal(
-    findNode(tree, (node) => node.type === 'time'),
-    undefined,
-  );
-  const old = leaves(h.render('WebAgentQuotaRows', { agents: [agent], now: now + 10 * 60_000 }));
-  assert.ok(findNode(old, (node) => node.props.title === '上次读数' && node.props.style?.opacity === 0.55));
-  const noPlan = leaves(
-    h.render('WebAgentQuotaRows', {
-      agents: [
-        {
-          ...agent,
-          id: 'grok-bot',
-          name: 'Grok Bot',
-          kind: 'handoff',
-          quota: {
-            ...agent.quota!,
-            subscription: undefined,
-            windows: [{ ...week, resetsAt: null, resetNotReported: true }],
-          },
-        },
-      ],
-      now,
-    }),
-  );
-  assert.equal(
-    findNode(noPlan, (node) => node.props.className === 'plan-badge'),
-    undefined,
-  );
-  assert.equal(text(findNode(noPlan, (node) => node.props.className === 'reset-time')), 'Cursor 没有提供重置时间');
 });
 
 test('Grok extra credits show an amount only when enabled or nonzero', () => {

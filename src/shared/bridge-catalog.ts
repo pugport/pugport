@@ -20,7 +20,7 @@ export const deferredBridgeTools: BridgeCatalogTool[] = [
   {
     name: 'search_tools',
     description:
-      'Find authorized external MCP, GitHub and connector tools and their complete input schemas before calling them. Search by exact names or query words; use nextOffset to continue a page. Built-in tools and skills remain directly available.',
+      'Find authorized external MCP, GitHub, connector and installed Mod tools and their complete input schemas before calling them. Search by exact names or query words; use nextOffset to continue a page. Built-in tools and skills remain directly available.',
     inputSchema: {
       type: 'object',
       properties: {

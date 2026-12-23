@@ -103,17 +103,13 @@ To add a pay-as-you-go API key or a free model endpoint:
 
 Meta Model API defaults to `muse-spark-1.3` and offers only the four standard text models: `muse-wonder-1.0`, `muse-spark-1.3`, `muse-spark-1.2` and `muse-spark-1.1`. API usage is billed by Meta separately from your Muse web login. Use [Meta’s developer site](https://dev.meta.ai/) for API keys and billing. Contributor and multimedia models are excluded.
 
-### Bots (`Muse` and `Grok Bot`)
-
-Under **Usage & connections** → **Connections** → **Add** → **Bot**, you can add **Muse** (Meta's web chat) or **Grok Bot**. They stay out of your account list unless you add them, and you can call them in chat with `@@Muse` or `@@Grok Bot`.
-
 ## The Usage page
 
 Open **Usage & connections** to see three tabs: **Quota**, **Spend**, and **Connections**.
 
 ### Usage limits and connections
 
-- **Account cards** — shows each enabled subscription card, API card with a budget, and bot.
+- **Account cards** — shows each enabled subscription card and API card with a budget.
 - **What each card shows** — connection status (**Ready**, **Sign-in required**, **Connection error** or **Not installed**), each usage limit window (5-hour, daily, weekly, monthly, or model-specific windows) with its remaining percentage and reset countdown, available Codex reset cards, Cursor model-pool bars and credits, and Grok billing/credits.
 - **Details** — expand **Details** on any card to see the subscription plan, account identity fingerprint, usage source, environment (`Local` vs `WSL`), last update time, manual reset-time overrides, and the **Test connection** button in the **Connections** tab.
 - **Devices** and **Remote servers** — below your account cards, PugPort lists paired Tailscale device nodes and servers from `remote-servers.json` with their CPU, memory, disk, service health and days left before expiry.

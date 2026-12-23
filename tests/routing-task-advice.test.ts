@@ -258,3 +258,15 @@ test('a route records the tier it aimed at, even when that tier is unavailable',
   const picked = choose({ suggestedTier: 'light' }, [strongOnly]);
   assert.deepEqual([picked.model, picked.targetTier], ['opus', 'light']);
 });
+
+test('the reason names the content the task was judged to be, without changing the choice', () => {
+  const prompt = 'Fix the leap year bug in src/date.ts and add a test';
+  const plain = choose({ prompt, category: { id: 'other', confidence: 'low', reason: 'synthetic' } });
+  const judged = choose({ prompt, category: { id: 'code', confidence: 'low', reason: 'synthetic' } });
+  assert.deepEqual([judged.runtimeId, judged.model, judged.effort], [plain.runtimeId, plain.model, plain.effort]);
+  assert.ok(plain.reasons.includes('任务分类：一般任务 → 任意平台'), plain.reasons.join('\n'));
+  assert.ok(judged.reasons.includes('任务分类：代码 → 任意平台'), judged.reasons.join('\n'));
+  assert.ok(judged.reasons.some((reason) => reason.startsWith('按内容判断为代码任务')));
+  // The Trace reads 固定 and 指定 in a reason as the user's own pick.
+  assert.ok(!judged.reasons.some((reason) => /任务类型不明确|固定|指定/.test(reason)));
+});

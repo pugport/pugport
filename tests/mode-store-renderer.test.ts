@@ -42,7 +42,7 @@ test(
         loader: 'tsx',
         contents: `
 import React,{useState} from 'react';import{createRoot}from'react-dom/client';
-import '@fontsource-variable/inter';import '@fontsource-variable/noto-sans-sc';import '@fontsource-variable/jetbrains-mono';
+import '@fontsource-variable/geist';import '@fontsource-variable/noto-sans-sc';import '@fontsource-variable/jetbrains-mono';
 import './src/ui/studio.css';
 import './src/ui/StorePage.css';import './src/ui/mods/mods.css';import './src/ui/ConversationModeView.css';
 import './src/ui/settings.css';
@@ -102,8 +102,8 @@ app.whenReady().then(async()=>{let win;try{
  const shot=async name=>{await evaluate('Promise.all(document.getAnimations().filter(a=>a.effect?.getComputedTiming().iterations!==Infinity).map(a=>a.finished.catch(()=>{})))');await frame();await fs.writeFile(path.join(${JSON.stringify(artifacts)},name+'.png'),(await win.webContents.capturePage()).toPNG());};
  for(let i=0;i<30;i++){await frame();if(await evaluate('!!document.querySelector(".store-empty")'))break;}
  await evaluate('document.fonts.ready');
- assert.match(await evaluate('getComputedStyle(document.body).fontFamily'),/Inter Variable/);
- assert.equal(await evaluate('[...document.fonts].some(f=>f.family.includes("Inter Variable")&&f.status==="loaded")'),true);
+ assert.match(await evaluate('getComputedStyle(document.body).fontFamily'),/Geist Variable/);
+ assert.equal(await evaluate('[...document.fonts].some(f=>f.family.includes("Geist Variable")&&f.status==="loaded")'),true);
  assert.equal(await evaluate('[...document.fonts].some(f=>f.family.includes("Noto Sans SC Variable")&&f.status==="loaded")'),true);
     assert.equal(await evaluate('document.querySelector(".mod-toolbar")'),null);
  assert.equal(await evaluate('getComputedStyle(document.querySelector(".mode-store")).maxWidth'),'1080px');
@@ -125,7 +125,7 @@ app.whenReady().then(async()=>{let win;try{
  await search('2.0.0');assert.equal(await evaluate('!!document.querySelector(".store-categories")'),true);assert.equal(await evaluate('document.querySelectorAll(".store-mode-card").length'),1);await search('');
  assert.equal(await evaluate('window.fixture.calls.length'),beforeSearch);
  assert.equal(await evaluate('document.querySelector(".store-mode-group > h3")'),null);
- assert.equal(await evaluate('getComputedStyle(document.querySelector(".store-mode-card")).borderRadius'),'0px');
+ assert.equal(await evaluate('getComputedStyle(document.querySelector(".store-mode-card")).borderWidth'),'0px');
  assert.equal(await evaluate('document.querySelector(".store-mode-card").getBoundingClientRect().height<500'),true);
  assert.equal(await evaluate('Object.hasOwn(window.fixture.catalog[0],"readme")'),false);
  await ready('document.querySelector(".store-cover-button img").complete&&document.querySelector(".store-cover-button img").naturalWidth===800&&document.querySelector(".store-cover-button img").naturalHeight===600');
@@ -142,7 +142,7 @@ app.whenReady().then(async()=>{let win;try{
  assert.equal(await evaluate('document.querySelector(".store-detail-access").textContent'),'可以读取这个对话的消息，并在输入框里填写草稿；不会代你发送。');
  assert.equal(await evaluate('document.querySelectorAll(".store-mode-card .store-detail-access,.mod-menu .store-detail-access").length'),0);
  await ready('document.querySelector(".store-drawer").getAnimations().every(a=>a.playState==="finished")');
- assert.equal(await evaluate('document.querySelector(".store-drawer").getBoundingClientRect().width'),760);
+ assert.equal(await evaluate('document.querySelector(".store-drawer").getBoundingClientRect().width'),440);
  assert.match(await evaluate('document.querySelector(".store-readme").textContent'),/Notes save as you type and stay with this chat/);
  assert.equal(await evaluate('document.querySelectorAll(".store-readme img").length'),0);
  assert.equal(await evaluate('[...document.querySelectorAll(".store-drawer button")].some(b=>b.textContent.trim()==="打开介绍网页")'),false);

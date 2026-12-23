@@ -1,3 +1,4 @@
+import { conversationPack, findPack } from '../shared/packs.ts';
 import { validateAutomaticExecutors } from '../shared/automatic-executors.ts';
 import { randomUUID } from 'node:crypto';
 import type {
@@ -125,9 +126,12 @@ export class ConversationActions {
     const project = this.workspace.store.get<Project>('project', value.projectId);
     const chatScope = !project || project.scope === 'chat' || !!project.removedAt;
     if (mode === 'hybrid' && value.workMode !== 'hybrid') {
-      if (!this.workspace.controller.hybridAvailable()) throw new Error('混合模式只在 macOS 上可用。');
+      if (!this.workspace.controller.hybridAvailable()) throw new Error('本地脱敏只在 macOS 上可用。');
       this.hybridPair(value.hybridRoute);
     }
+    // Leaving Local redaction is done with the local model: what PugPort started for it is not kept in memory.
+    if (mode !== 'hybrid' && value.workMode === 'hybrid')
+      void this.workspace.controller.stopIdleLocalServers().catch(() => undefined);
     const enteringGroup = mode === 'group' && value.workMode !== 'group';
     if (enteringGroup && chatScope && value.incognito) throw new Error('隐身对话不能使用群聊模式。');
     if (mode !== 'group' && value.workMode === 'group') {
@@ -164,6 +168,7 @@ export class ConversationActions {
     }
     if (mode) value.workMode = mode;
     else delete value.workMode;
+    if (mode !== 'navigator') delete value.pack;
     // What a Hybrid chat says must not come back through memory into another chat's cloud prompt. Memory goes off
     // with the mode and stays off until the user turns it on again in Normal mode.
     const forget = mode === 'hybrid' && value.memory !== 'off';
@@ -183,6 +188,29 @@ export class ConversationActions {
     this.workspace.notifyConversationChanged(id);
     return value;
   }
+  /** Calling several AIs in one message is asking them to work together: an everyday chat allows that from then on. */
+  openCollaboration(id: string) {
+    const value = this.conversation(id);
+    const project = this.workspace.store.get<Project>('project', value.projectId);
+    if (project?.scope !== 'chat' || value.collaborationEnabled || value.incognito) return;
+    value.collaborationEnabled = true;
+    this.workspace.store.save('conversation', id, value.projectId, value);
+    this.workspace.notifyConversationChanged(id);
+  }
+  /** Hands the chat to a pack from the next message on (its lead plans, its members do the work); null ends that. */
+  setPack(id: string, packId: string | null) {
+    if (!packId) return this.setWorkMode(id, null);
+    const pack = findPack(packId, this.workspace.controller.settings.packs);
+    if (!pack) throw new Error('这支狗群已不存在，请重新选择。');
+    this.setWorkMode(id, 'navigator');
+    const value = this.conversation(id);
+    value.pack = conversationPack(pack);
+    if (pack.lead) value.navigatorRoute = { ...pack.lead };
+    else delete value.navigatorRoute;
+    this.workspace.store.save('conversation', id, value.projectId, value);
+    this.workspace.notifyConversationChanged(id);
+    return value;
+  }
   /** The card/model/effort a Navigator turn runs on; null goes back to automatic. */
   setNavigatorRoute(id: string, route: NonNullable<Conversation['navigatorRoute']> | null) {
     const value = this.conversation(id);
@@ -196,14 +224,14 @@ export class ConversationActions {
   setHybridRoute(id: string, route: HybridRoute | null) {
     const value = this.conversation(id);
     if (route) {
-      if (!this.workspace.controller.hybridAvailable()) throw new Error('混合模式只在 macOS 上可用。');
+      if (!this.workspace.controller.hybridAvailable()) throw new Error('本地脱敏只在 macOS 上可用。');
       this.hybridPair(route);
       value.hybridRoute = {
         cloud: { ...route.cloud },
         local: { ...route.local },
       };
     } else {
-      if (value.workMode === 'hybrid') throw new Error('先切回普通模式，再清除混合模式的模型。');
+      if (value.workMode === 'hybrid') throw new Error('先切回普通模式，再清除本地脱敏的模型。');
       delete value.hybridRoute;
     }
     this.workspace.store.save('conversation', id, value.projectId, value);
@@ -212,7 +240,7 @@ export class ConversationActions {
   }
   private hybridPair(route: HybridRoute | undefined) {
     const problems = this.workspace.controller.hybridRouteCheck(route);
-    if (problems.unset) throw new Error('先为混合模式选好云端模型和本机模型。');
+    if (problems.unset) throw new Error('先为本地脱敏选好云端模型和本机模型。');
     if (problems.cloud) throw new Error(`云端模型不能用：${hybridCardReasons[problems.cloud]}。`);
     if (problems.local) throw new Error(`本机模型不能用：${hybridCardReasons[problems.local]}。`);
   }
@@ -298,7 +326,7 @@ export class ConversationActions {
   sideChat(parentId: string, input: SideChatInput): Conversation {
     const parent = this.conversation(parentId);
     if (parent.incognito) throw Error('隐身对话不能创建侧聊。');
-    if (parent.workMode === 'hybrid') throw new Error('混合模式的对话不能创建侧聊。');
+    if (parent.workMode === 'hybrid') throw new Error('本地脱敏的对话不能创建侧聊。');
     if (parent.sideChat) throw new Error('请从主对话打开侧聊，不创建嵌套的侧聊记录。');
     const remembered = this.workspace.store.get<{ parentId: string; conversationId: string }>(
       'side-chat-request',

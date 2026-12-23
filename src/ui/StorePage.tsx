@@ -16,11 +16,10 @@ import { ModResources, SavedModResources } from './ModResources';
 import type { Api, Notice } from './Workspace';
 import { confirmDialog } from './confirm-dialog';
 import { saveSettings } from './settings-permissions';
+import { ModAgentSwitch } from './mods/ModAgentSwitch';
 import { ModeSourcePanel } from './ModeSourcePanel';
 import type { ModeSourceView } from '../shared/mode-source';
 import { renderMarkdown } from './markdown';
-import fallbackCover from './assets/mod-cover.png';
-import fallbackCard from './assets/mod-card.png';
 import { friendlyModError, type FriendlyModError } from './mod-errors';
 import { withNames } from './i18n';
 
@@ -516,7 +515,6 @@ export function StorePage({
         )}
         <ModeSourcePanel api={api} onSource={acceptSource} onBusyChange={setSourceBusy} />
       </div>
-      {data && <SavedModResources api={api} notify={notify} modes={data} />}
       {error && (
         <div className="store-error" role="alert">
           <span>{error.text}</span>
@@ -606,7 +604,6 @@ export function StorePage({
                 </button>
                 <div className="store-mode-copy">
                   <div className="store-mode-title">
-                    <ModeIcon mode={mode} size={16} />
                     <h4>
                       <button type="button" aria-haspopup="dialog" onClick={() => setDetail(mode)}>
                         {mode.title}
@@ -655,6 +652,7 @@ export function StorePage({
           </div>
         </section>
       )}
+      {data && <SavedModResources api={api} notify={notify} modes={data} />}
       {detail && (
         <ModeDetail
           api={api}
@@ -849,6 +847,7 @@ function ModeDetail({
                 permissions={mode.permissions}
               />
             )}
+          {installed && <ModAgentSwitch key={`agents:${mode.id}`} api={api} notify={notify} modId={mode.id} />}
           {updateFrom && (
             <p className="store-detail-note">{withNames('有可用更新：{0} → {1}', [updateFrom, mode.version])}</p>
           )}
@@ -870,30 +869,32 @@ function ModeDetail({
 
 function ModeCover({ mode, detail = false }: { mode: Mode; detail?: boolean }) {
   const art = detail ? mode.cover : (mode.card ?? mode.cover);
-  const fallback = detail ? fallbackCover : fallbackCard;
+  const [broken, setBroken] = useState(false);
+  // No art of its own: the grid shows the Mod's icon, and the details simply start with its name.
+  if (!art || broken)
+    return detail ? null : (
+      <span className="store-mode-glyph">
+        <ModeIcon mode={mode} size={22} />
+      </span>
+    );
   // A 16:9 cover in the 4:3 grid is shown whole over a blurred copy, so no Mod loses the edges of its art.
   const wide = !detail && !mode.card && !!mode.cover;
   const image = (
     <img
       className={wide ? 'store-mode-cover store-mode-cover-wide' : 'store-mode-cover'}
-      src={art?.src ?? fallback}
-      alt={art?.alt ?? `${mode.title} Mod 封面`}
+      src={art.src}
+      alt={art.alt ?? `${mode.title} Mod 封面`}
       width={detail || wide ? 960 : 480}
       height={detail || wide ? 540 : 360}
       loading={detail ? 'eager' : 'lazy'}
       decoding="async"
-      onError={(event) => {
-        if (event.currentTarget.dataset.fallback !== 'true') {
-          event.currentTarget.dataset.fallback = 'true';
-          event.currentTarget.src = fallback;
-        }
-      }}
+      onError={() => setBroken(true)}
     />
   );
   if (!wide) return image;
   return (
     <span className="store-mode-cover-frame">
-      <img className="store-mode-cover-backdrop" src={art!.src} alt="" aria-hidden="true" decoding="async" />
+      <img className="store-mode-cover-backdrop" src={art.src} alt="" aria-hidden="true" decoding="async" />
       {image}
     </span>
   );

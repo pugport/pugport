@@ -11,7 +11,7 @@ import {
   quotaReadingPending,
 } from '../shared/quota-summary';
 import { quotaPeriodLabel, quotaWindowLabel } from '../shared/quota-label';
-import { webResetLabel } from '../shared/external-agents';
+import { quotaResetLabel } from '../shared/quota-summary';
 import { accountExecutionStatus } from './AccountQuotaDiagnostics';
 import { shownName, translateInterfaceText, withNames } from './i18n';
 
@@ -49,7 +49,7 @@ export function compactResetLabel(at: string | null | undefined, now: number) {
         ? '1 天后重置'
         : days > 1
           ? `${Math.ceil(days)} 天后重置`
-          : webResetLabel(at, now);
+          : quotaResetLabel(at, now);
   return countdown;
 }
 

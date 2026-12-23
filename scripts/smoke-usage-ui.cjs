@@ -270,11 +270,18 @@ async function select(selector, value) {
   );
   await pause(160);
 }
+/** Settings lists the usage page at the bottom of its navigation. */
+async function openUsage() {
+  await evaluate("document.querySelector('.sidebar-tools .nav-item:last-child').click()");
+  await wait("!!document.querySelector('[data-settings-page=resources]')");
+  await evaluate("document.querySelector('[data-settings-page=resources]').click()");
+  await pause(100);
+}
 async function theme(value) {
   await clickText('.nav-item', '设置');
   await evaluate("document.querySelector('[data-settings-category=general]').click()");
   await clickText('.theme-options button', { light: '浅色', dark: '深色', system: '跟随系统' }[value]);
-  await clickText('.nav-item', '用量与连接');
+  await openUsage();
   await clickText('.page-tabs button', '消耗');
   await wait("!!document.querySelector('.insight-kpis')");
 }
@@ -307,7 +314,6 @@ async function smoke() {
         );
       else if (url.pathname === '/api/devices') res.end(JSON.stringify(devices));
       else if (url.pathname === '/api/remote-servers') res.end(JSON.stringify(remoteServers));
-      else if (url.pathname === '/api/external-agents') res.end(JSON.stringify({ agents: [] }));
       else if (url.pathname === '/api/usage/insights') {
         queries.push(url.search);
         const filters = {
@@ -384,18 +390,18 @@ async function smoke() {
     await window.loadURL(window.webContents.getURL());
     await wait("document.documentElement.lang==='zh-Hans' && !!document.querySelector('.connection-dot.connected')");
     await evaluate('window.comboRunnerDesktop = { pickDirectory: async () => null, pickFiles: async () => [] }; true');
-    await clickText('.nav-item', '用量与连接');
+    await openUsage();
     await wait("document.querySelectorAll('.remote-server-card').length===2");
     window.setSize(1480, 1180);
     for (const locale of ['zh-CN', 'en']) {
       if (locale === 'en') {
         await evaluate("localStorage.setItem('comborunner.locale', 'en')");
         await window.loadURL(window.webContents.getURL());
-        await wait("document.documentElement.lang==='en' && document.body.innerText.includes('Usage & connections')");
+        await wait("document.documentElement.lang==='en' && !!document.querySelector('.connection-dot.connected')");
         await evaluate(
           'window.comboRunnerDesktop = { pickDirectory: async () => null, pickFiles: async () => [] }; true',
         );
-        await clickText('.nav-item', 'Usage & connections');
+        await openUsage();
         await wait("document.querySelectorAll('.remote-server-card').length===2");
       }
       await evaluate("document.querySelector('.device-usage-section').scrollIntoView({block:'start'})");
@@ -476,7 +482,7 @@ async function smoke() {
     await wait("document.documentElement.lang==='zh-Hans' && !!document.querySelector('.connection-dot.connected')");
     window.setSize(1480, 980);
 
-    await clickText('.nav-item', '用量与连接');
+    await openUsage();
     await clickText('.page-tabs button', '消耗');
     await wait(`!!document.querySelector('.insight-kpis')`);
     assert.equal(await evaluate(`document.querySelectorAll('.insight-kpi').length`), 6);
@@ -492,11 +498,11 @@ async function smoke() {
     assert.ok(await evaluate("document.querySelector('.insight-executor-table').innerText.includes('Pi Native RPC')"));
     await evaluate("document.querySelector('.insight-expand').click()");
     assert.ok(await evaluate("document.querySelector('.insight-model-row').innerText.includes('fixture-model')"));
-    await clickText('.usage-group-tabs button', '按项目');
+    await clickText('.insight-details-heading .insight-segmented button', '按项目');
     assert.ok(
       await evaluate("document.querySelector('.insight-details .usage-table').innerText.includes('Fixture project')"),
     );
-    await clickText('.usage-group-tabs button', '每次调用');
+    await clickText('.insight-details-heading .insight-segmented button', '每次调用');
     assert.ok(
       await evaluate("document.querySelector('.insight-details .usage-table').innerText.includes('按用量统计')"),
     );

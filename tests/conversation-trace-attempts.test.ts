@@ -61,6 +61,7 @@ function props(tasks: Workflow[], runs = tasks.map((task) => run(task))): Conver
         relatedRuns: [],
       }) as T,
     notify() {},
+    initialTab: 'story',
     onClose() {},
     onInspect() {},
   };
@@ -68,7 +69,7 @@ function props(tasks: Workflow[], runs = tasks.map((task) => run(task))): Conver
 function records(tree: unknown): UiNode[] {
   const rows: UiNode[] = [];
   findNode(tree, (node) => {
-    if (node.props.role === 'option') rows.push(node);
+    if (node.props.role === 'option' && node.props['data-workflow-id']) rows.push(node);
     return false;
   });
   return rows;

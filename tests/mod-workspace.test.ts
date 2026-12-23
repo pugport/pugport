@@ -163,6 +163,8 @@ test('side chat yields and restores the Mod column while retaining the original 
     try {
       let tree = await ready(f);
       const key = component(tree, 'ModPanel')!.key;
+      findNode(tree, (node) => node.props['aria-label'] === '更多对话工具')!.props.onClick();
+      tree = f.render();
       findNode(tree, (node) => node.props['aria-label'] === '新侧聊')!.props.onClick();
       tree = f.render();
       assert.ok(component(tree, 'SideChatPanel'));
@@ -333,7 +335,6 @@ test('Web main keeps chat in a nonmodal region and preserves frame keys when hid
     assert.equal(drawer(tree).props.hidden, true);
     assert.equal(drawer(tree).props.role, 'region');
     assert.equal(findNode(tree, (n) => n.props.className === 'mod-workspace-surface')!.props.inert, undefined);
-    assert.equal(findNode(tree, (n) => n.props.className === 'conversation-scroll')!.props.inert, false);
     expectChat(tree);
     component(tree, 'ModWorkspaceBar')!.props.onChat();
     tree = f.render();

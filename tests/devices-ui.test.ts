@@ -95,12 +95,7 @@ for (const scenario of ['mixed', 'server-only', 'failed-list']) {
 }
 
 test('the @@ list offers devices that are not known to be offline, as their own kind', () => {
-  const items = mentionItems(
-    [],
-    [],
-    [],
-    [online, offline, { ...offline, id: 'x', name: 'unchecked', online: undefined }],
-  );
+  const items = mentionItems([], [], [online, offline, { ...offline, id: 'x', name: 'unchecked', online: undefined }]);
   assert.deepEqual(
     items.map((item) => [item.kind, item.id, item.name]),
     [
@@ -358,7 +353,7 @@ test('small device cards have three resource cells, model details and no account
   assert.equal(deviceBytes(512 * 1024 ** 2), '512 MB');
 });
 
-test('small chips sum CLI headroom, keep web accounts separate and report running or idle', () => {
+test('small chips sum CLI headroom, leave out an older device’s web agents and report running or idle', () => {
   const account = { label: 'Claude A', provider: 'claude', status: 'ready', tightest: 62, windows: [], plan: 'Max' };
   const device = {
     ...hardwareDevice,
@@ -366,18 +361,15 @@ test('small chips sum CLI headroom, keep web accounts separate and report runnin
       account,
       { ...account, label: 'Claude B', tightest: 12, stale: true },
       { ...account, label: 'Grok Bot', provider: 'web', tightest: 100 },
-      { ...account, label: 'Other Bot', provider: 'web', tightest: undefined },
     ],
     running: 2,
   };
   const html = smallCards([device]);
-  assert.equal((html.match(/class="device-quota-chip /g) ?? []).length, 3);
+  assert.equal((html.match(/class="device-quota-chip /g) ?? []).length, 1);
   assert.match(html, /Claude<\/span> 74%/);
-  assert.match(html, /Grok Bot<\/span> 100%/);
-  assert.match(html, /Other Bot<\/span> —/);
   assert.match(html, /2 个 Agent 任务运行中/);
   assert.match(html, /opacity:0.55/);
-  assert.doesNotMatch(html, /Claude A|Claude B|Max|device-account/);
+  assert.doesNotMatch(html, /Claude A|Claude B|Grok Bot|Max|device-account/);
   assert.match(smallCards([{ ...device, running: 0 }]), /空闲/);
 });
 

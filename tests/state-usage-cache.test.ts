@@ -9,6 +9,7 @@ import { Store } from '../src/server/store.ts';
 import { UsageLedger } from '../src/server/usage.ts';
 import { installedPlugins } from '../src/server/plugins.ts';
 import type { RunRecord, RuntimeTarget } from '../src/shared/types.ts';
+import { fakeHost } from './helpers/fake-host.ts';
 import { removeTreeOptions } from './helpers/temp-dir.ts';
 test('Controller state serializes 2000 usage rows with no repeated usage JSON parsing', (t) => {
   const directory = mkdtempSync(join(tmpdir(), 'studio-state-cache-test-'));
@@ -44,6 +45,7 @@ test('Controller state serializes 2000 usage rows with no repeated usage JSON pa
   }
   // Exercise the real state/broadcast methods without constructor login probes, credentials or timers.
   const controller = Object.assign(Object.setPrototypeOf(new EventEmitter(), Controller.prototype), {
+    host: fakeHost('linux'),
     root: directory,
     dataDir: directory,
     store,

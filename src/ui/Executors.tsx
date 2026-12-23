@@ -59,14 +59,6 @@ import { ResetCardExpiryBadge, ResetCreditsSummary } from './ResetCreditsSummary
 import { SubscriptionSummary } from './SubscriptionSummary';
 import { compactResetLabel } from './UsageQuota';
 import { cliReadiness, hasUsableAccount, showDiscoveredCli } from '../shared/runtime-readiness';
-import {
-  externalAgentCatalog,
-  grokBotIdPattern,
-  webAgentRisk,
-  type ExternalAgentView,
-} from '../shared/external-agents';
-import { webAgentUrl } from '../shared/web-bridge';
-import { ExternalAgentsCard } from './ExternalAgents';
 import { shownName, translateInterfaceText, withNames } from './i18n';
 import type { Api, Notice } from './Workspace';
 import type { WebSearchView } from '../shared/web-search';
@@ -2165,7 +2157,7 @@ function DeepSeekSearchLine({ provider, api, notify }: Pick<Props, 'api' | 'noti
   const connected = view.enabled && view.configured;
   return (
     <p className="quiet-text">
-      {connected ? '网页搜索已连接（扩展 → 连接 → 网页搜索），搜索费用单独计算。' : '网页搜索未连接。'}{' '}
+      {connected ? '网页搜索已连接（Mod → 连接 → 网页搜索），搜索费用单独计算。' : '网页搜索未连接。'}{' '}
       {!connected && (
         <button
           type="button"
@@ -2639,21 +2631,17 @@ const accountProviders: Record<string, string> = {
   grok: 'Grok',
   cursor: 'Cursor',
 };
-type AddKind = 'cli' | 'api' | 'free' | 'bot';
-type BotId = 'muse' | 'grok-bot';
-const botIds: BotId[] = ['muse', 'grok-bot'];
+type AddKind = 'cli' | 'api' | 'free';
 
 export function AddDialog({
   accounts,
   onClose,
-  onBotAdded,
   onExternalLinked,
   initialKind = 'cli',
   ...props
 }: Props & {
   accounts?: NativeAccountsState;
   onClose: () => void;
-  onBotAdded?: () => void;
   onExternalLinked?: () => void;
   initialKind?: AddKind;
 }) {
@@ -2685,46 +2673,7 @@ export function AddDialog({
   }, [error]);
   const [busy, setBusy] = useState(false);
   const submitting = useRef(false);
-  const [bot, setBot] = useState<BotId>('muse');
-  const [botAgents, setBotAgents] = useState<ExternalAgentView[]>();
-  const [botLoading, setBotLoading] = useState(false);
-  const [botLoadError, setBotLoadError] = useState('');
-  const [botLoadAttempt, setBotLoadAttempt] = useState(0);
-  const [museUrl, setMuseUrl] = useState(externalAgentCatalog.muse.defaultUrl ?? '');
-  const [grokBotId, setGrokBotId] = useState('');
   useEffect(() => ref.current?.showModal(), []);
-  useEffect(() => {
-    if (kind !== 'bot') return;
-    let live = true;
-    setBotLoading(true);
-    setBotLoadError('');
-    void props.api<{ agents: ExternalAgentView[] }>('/api/external-agents', undefined, 'GET').then(
-      ({ agents }) => {
-        if (!live) return;
-        if (!Array.isArray(agents) || botIds.some((id) => !agents.some((agent) => agent.id === id))) {
-          setBotLoadError('Bot 列表不完整，请重试。');
-          setBotLoading(false);
-          return;
-        }
-        setBotAgents(agents);
-        setBot((current) => {
-          if (agents.some((agent) => agent.id === current && agent.added === false)) return current;
-          return botIds.find((id) => agents.some((agent) => agent.id === id && agent.added === false)) ?? current;
-        });
-        setMuseUrl(agents.find((agent) => agent.id === 'muse')?.url || externalAgentCatalog.muse.defaultUrl || '');
-        setGrokBotId(agents.find((agent) => agent.id === 'grok-bot')?.botId ?? '');
-        setBotLoading(false);
-      },
-      (error) => {
-        if (!live) return;
-        setBotLoadError(readableError(error));
-        setBotLoading(false);
-      },
-    );
-    return () => {
-      live = false;
-    };
-  }, [kind, props.api, botLoadAttempt]);
   const supported = (id: string) => accounts?.providers.some((item) => item.id === id && item.supported);
   const chosen = apiPreset(preset)!;
   const customApi = kind === 'api' && preset === 'custom-api';
@@ -2733,47 +2682,22 @@ export function AddDialog({
   const localAddress = localSources && preset === 'custom' && isLoopbackUrl(baseUrl.trim());
   // Context and output limits are a macOS setting; the server ignores them on other systems.
   const customLimits = customApi && props.state.app.platform === 'darwin';
-  const selectedBot = botAgents?.find((agent) => agent.id === bot);
-  const botAdded = !!selectedBot && selectedBot.added !== false;
   const submitBlocked =
     busy ||
-    (kind === 'bot'
-      ? botLoading || !!botLoadError || !selectedBot || botAdded || (bot === 'muse' && !museUrl.trim())
-      : kind === 'free'
-        ? preset === 'custom'
-          ? !baseUrl.trim()
-          : !chosen.keyless && !key.trim()
-        : kind === 'api'
-          ? !key.trim()
-          : !supported(provider));
+    (kind === 'free'
+      ? preset === 'custom'
+        ? !baseUrl.trim()
+        : !chosen.keyless && !key.trim()
+      : kind === 'api'
+        ? !key.trim()
+        : !supported(provider));
   async function submit() {
     if (submitting.current || submitBlocked) return;
     submitting.current = true;
     setBusy(true);
     setError('');
     try {
-      if (kind === 'bot' && selectedBot) {
-        const body: Record<string, unknown> = { added: true, enabled: true };
-        if (bot === 'muse') {
-          const url = museUrl.trim();
-          if (!webAgentUrl(url)) throw new Error('网址要以 https:// 开头。');
-          body.url = url;
-          if (!selectedBot.riskAccepted) {
-            if (!(await confirmDialog({ title: '添加 Muse？', ...webAgentRisk, action: '添加 Muse' }))) return;
-            body.acceptRisk = true;
-          }
-        } else {
-          const id = grokBotId.trim();
-          if (id && !grokBotIdPattern.test(id)) throw new Error('Bot ID 只能包含字母、数字、下划线和连字符。');
-          body.botId = id;
-        }
-        const result = await props.api<{ agents: ExternalAgentView[] }>(`/api/external-agents/${bot}`, body, 'PATCH');
-        setBotAgents(result.agents);
-        onBotAdded?.();
-        props.notify({ tone: 'success', message: `${selectedBot.name} 已添加。` });
-        onClose();
-        return;
-      } else if (kind === 'free') {
+      if (kind === 'free') {
         const url = preset === 'custom' ? validateFreeBaseUrl(baseUrl) : undefined;
         await props.api('/api/free-sources', {
           preset,
@@ -2912,88 +2836,8 @@ export function AddDialog({
               >
                 免费
               </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={kind === 'bot'}
-                disabled={busy}
-                onClick={() => setKind('bot')}
-              >
-                Bot
-              </button>
             </div>
-            {kind === 'bot' ? (
-              <>
-                <label className="field">
-                  <span>平台</span>
-                  <select
-                    aria-label="Bot 平台"
-                    value={bot}
-                    disabled={busy || botLoading || !!botLoadError}
-                    onChange={(event) => setBot(event.target.value as BotId)}
-                  >
-                    {botIds.map((id) => {
-                      const added = botAgents?.some((agent) => agent.id === id && agent.added !== false);
-                      return (
-                        <option key={id} value={id} disabled={added}>
-                          {added ? `${externalAgentCatalog[id].name}（已添加）` : externalAgentCatalog[id].name}
-                        </option>
-                      );
-                    })}
-                  </select>
-                </label>
-                {botLoading ? (
-                  <p className="quiet-text" role="status">
-                    正在读取 Bot 列表…
-                  </p>
-                ) : botLoadError ? (
-                  <div className="inline-error" role="alert">
-                    读不到 Bot 列表：{botLoadError}
-                    <button
-                      type="button"
-                      className="button secondary tiny"
-                      onClick={() => setBotLoadAttempt((value) => value + 1)}
-                    >
-                      重试
-                    </button>
-                  </div>
-                ) : botAdded ? (
-                  <p className="quiet-text">已添加的 Bot 可在下方 Bot 列表里管理。</p>
-                ) : bot === 'muse' ? (
-                  <>
-                    <label className="field">
-                      <span>Muse 网址</span>
-                      <input
-                        aria-label="Muse 网址"
-                        type="url"
-                        value={museUrl}
-                        maxLength={2000}
-                        spellCheck={false}
-                        disabled={busy}
-                        onChange={(event) => setMuseUrl(event.target.value)}
-                      />
-                    </label>
-                    <p className="quiet-text">添加后，在 Bot 列表里打开 Muse 并登录。</p>
-                  </>
-                ) : (
-                  <>
-                    <label className="field">
-                      <span>Bot ID（可选）</span>
-                      <input
-                        aria-label="Bot ID（可选）"
-                        value={grokBotId}
-                        maxLength={200}
-                        autoComplete="off"
-                        spellCheck={false}
-                        disabled={busy}
-                        onChange={(event) => setGrokBotId(event.target.value)}
-                      />
-                    </label>
-                    <p className="quiet-text">留空使用 Grok Bot 首页；添加后可在 Bot 列表里管理。</p>
-                  </>
-                )}
-              </>
-            ) : kind === 'free' ? (
+            {kind === 'free' ? (
               <>
                 <div className="preset-grid" role="radiogroup" aria-label="免费来源">
                   {freePresets
@@ -3328,12 +3172,10 @@ export function AddDialog({
                 )}
               </>
             )}
-            {kind !== 'bot' && (
-              <label className="field">
-                <span>名称（可选）</span>
-                <input value={label} maxLength={60} onChange={(event) => setLabel(event.target.value)} />
-              </label>
-            )}
+            <label className="field">
+              <span>名称（可选）</span>
+              <input value={label} maxLength={60} onChange={(event) => setLabel(event.target.value)} />
+            </label>
             {error && (
               <p ref={errorRef} className="inline-error" role="alert">
                 {error}
@@ -3393,7 +3235,6 @@ export function ExecutorsPage({
     document.addEventListener('pointerdown', outside);
     return () => document.removeEventListener('pointerdown', outside);
   }, [addMenuOpen]);
-  const [botRefreshKey, setBotRefreshKey] = useState(0);
   const [externalProfileRefreshKey, setExternalProfileRefreshKey] = useState(0);
   const [connecting, setConnecting] = useState(false);
   const snapshot = (id: string) => state.runtimes.find((runtime) => runtime.id === id);
@@ -3605,14 +3446,12 @@ export function ExecutorsPage({
           ))}
         </section>
       )}
-      <ExternalAgentsCard api={props.api} notify={props.notify} mode="bots" refreshKey={botRefreshKey} />
       {adding && (
         <AddDialog
           {...props}
           initialKind={adding}
           reload={reload}
           accounts={accounts}
-          onBotAdded={() => setBotRefreshKey((value) => value + 1)}
           onExternalLinked={() => setExternalProfileRefreshKey((value) => value + 1)}
           onClose={() => setAdding(undefined)}
         />

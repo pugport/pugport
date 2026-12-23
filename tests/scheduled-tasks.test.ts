@@ -50,7 +50,7 @@ function fixture(t: TestContext) {
   const runs = new Map<string, RunRecord>();
   const workspace = {
     store,
-    controller: { store: durableStore, inbox, run: (id: string) => runs.get(id) },
+    controller: { store: durableStore, inbox, run: (id: string) => runs.get(id), settings: { agentPresets: [] } },
     createProject: async (path: string) => {
       projects.push(path);
       const project = { id: 'project', path } as Project;
@@ -1173,4 +1173,118 @@ test('deleting a routine ends a run waiting for approval; a run with work in pro
   });
   f.tasks.remove(retrying.id);
   assert.equal(f.workspace.store.get<Workflow>('workflow', started)?.status, 'waiting-resource');
+});
+
+/** Records as PugPort 0.2 wrote them: a Bot, the tombstone of a deleted one, and the routine the Bot created. */
+function savedByBots(f: ReturnType<typeof fixture>, changes: Record<string, unknown> = {}) {
+  const store = f.workspace.store;
+  const botId = 'bot:synthetic';
+  const records = [
+    ['bot', botId, { id: botId, name: 'Synthetic brief', trigger: 'schedule', enabled: true, avatar: 'planner' }],
+    ['bot', 'bot:channel', { id: 'bot:channel', name: 'Synthetic Q&A', trigger: 'slack', enabled: true }],
+    ['bot-tombstone', 'bot:deleted', { id: 'bot:deleted', deletedAt: '2026-01-01T00:00:00Z' }],
+  ] as const;
+  for (const [kind, id, value] of records) store.save(kind, id, id, value);
+  const routine = {
+    ...input,
+    id: 'routine-of-bot',
+    botId,
+    agentPresetId: 'investigation',
+    toolApprovalMode: 'ask',
+    enabled: true,
+    createdAt: '2026-01-01T00:00:00Z',
+    nextRunAt: '2026-01-05T11:00:00Z',
+    history: [{ at: '2026-01-04T09:00:00Z', workflowId: '', status: 'completed', request: 'One-off request' }],
+    ...changes,
+  };
+  store.save('routine', routine.id, routine.id, routine);
+  const untouched = () => {
+    for (const [kind, id, value] of records) assert.deepEqual(store.get(kind, id), value);
+  };
+  return { id: routine.id, untouched };
+}
+
+test('a routine a Bot created keeps running where it can be seen, stopped, edited, paused and deleted', async (t) => {
+  const f = fixture(t);
+  const { id, untouched } = savedByBots(f);
+  const app = express();
+  app.use(express.json());
+  scheduledTaskRoutes(app, f.tasks);
+  const server = await listenForFetch(app);
+  t.after(() => server.close());
+  const { port } = server.address() as { port: number };
+  const request = async (suffix = '', method = 'GET', body?: unknown) => {
+    const response = await fetch(`http://127.0.0.1:${port}/api/scheduled-tasks${suffix}`, {
+      method,
+      headers: { 'content-type': 'application/json' },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    });
+    assert.equal(response.status, 200, `${method} ${suffix}`);
+    return response.json();
+  };
+  const listed = async () => (await request()) as Routine[];
+  assert.deepEqual(
+    (await listed()).map((routine) => [routine.id, routine.name, routine.enabled]),
+    [[id, input.name, true]],
+  );
+
+  // It still runs on time, with the role and the confirmation its Bot had given it.
+  await f.tasks.tick();
+  assert.equal(f.sent.length, 1);
+  assert.equal(f.sent[0]!.input.agentPresetId, 'investigation');
+  assert.equal(f.sent[0]!.input.toolApprovalMode, 'ask');
+  assert.equal(f.sent[0]!.input.permissionMode, 'read-only');
+  assert.deepEqual(f.sent[0]!.input.backgroundTrigger, { kind: 'schedule', id });
+  assert.equal((await listed())[0]!.history.at(-1)!.status, 'queued');
+
+  await request(`/${id}/stop`, 'POST', {});
+  assert.equal((await listed())[0]!.history.at(-1)!.status, 'cancelled');
+
+  await request(`/${id}`, 'PUT', { ...input, name: 'Renamed' });
+  const edited = (await listed())[0]!;
+  assert.equal(edited.name, 'Renamed');
+  assert.equal(edited.agentPresetId, 'investigation');
+  assert.equal(edited.toolApprovalMode, 'ask');
+
+  await request(`/${id}`, 'PATCH', { enabled: false });
+  f.time('2026-01-09T12:00:00Z');
+  await f.tasks.tick();
+  assert.equal(f.sent.length, 1);
+  untouched();
+
+  await request(`/${id}`, 'DELETE');
+  assert.deepEqual(await listed(), []);
+  untouched();
+});
+
+test('a routine whose custom role was deleted runs without it, read-only', async (t) => {
+  const f = fixture(t);
+  const { id } = savedByBots(f, {
+    agentPresetId: 'custom:deleted-synthetic-role',
+    permissionMode: 'workspace-write',
+    projectPath: source,
+  });
+  await f.tasks.runNow(id);
+  assert.equal(f.sent[0]!.input.agentPresetId, undefined);
+  assert.equal(f.sent[0]!.input.permissionMode, 'read-only');
+  assert.equal(f.sent[0]!.input.explicitWrite, false);
+});
+
+test('a routine made read-only while its run is being prepared is sent read-only', async (t) => {
+  const f = fixture(t);
+  const writable = { ...input, permissionMode: 'workspace-write' as const, projectPath: source };
+  const routine = f.tasks.create(writable);
+  const createProject = f.workspace.createProject.bind(f.workspace);
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => (release = resolve));
+  f.workspace.createProject = async (path: string) => {
+    await held;
+    return createProject(path);
+  };
+  const run = f.tasks.runNow(routine.id);
+  f.tasks.update(routine.id, { ...writable, permissionMode: 'read-only' });
+  release();
+  await run;
+  assert.equal(f.sent[0]!.input.permissionMode, 'read-only');
+  assert.equal(f.sent[0]!.input.explicitWrite, false);
 });

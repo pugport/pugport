@@ -269,10 +269,10 @@ details.swarm-chat-line > summary::-webkit-details-marker {
   z-index: 60;
   display: flex;
   flex-direction: column;
-  width: min(440px, 92%);
-  border-left: 1px solid var(--border-strong);
+  width: min(400px, 92%);
+  border-left: 1px solid var(--border);
   background: var(--surface-1);
-  box-shadow: var(--shadow-lg);
+  box-shadow: -24px 0 48px -32px rgba(0, 0, 0, 0.16);
   animation: side-sheet-in 0.18s ease-out;
 }
 .side-sheet-head {
@@ -280,8 +280,7 @@ details.swarm-chat-line > summary::-webkit-details-marker {
   flex: none;
   align-items: center;
   gap: 10px;
-  padding: 14px 16px 12px;
-  border-bottom: 1px solid var(--border);
+  padding: 16px 16px 8px 24px;
 }
 .side-sheet-title {
   display: grid;
@@ -289,8 +288,8 @@ details.swarm-chat-line > summary::-webkit-details-marker {
 }
 .side-sheet-title strong {
   overflow: hidden;
-  font-size: 15px;
-  font-weight: 600;
+  font-size: var(--text-lg);
+  font-weight: var(--weight-medium);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -314,7 +313,7 @@ details.swarm-chat-line > summary::-webkit-details-marker {
   gap: 12px;
   min-height: 0;
   overflow: auto;
-  padding: 14px 16px 16px;
+  padding: 12px 24px 24px;
 }
 @keyframes side-sheet-in {
   from {
@@ -510,8 +509,4 @@ details.swarm-chat-line > summary::-webkit-details-marker {
 .swarm-history-message:hover .swarm-full-text,
 .swarm-full-text:focus-visible {
   opacity: 1;
-}
-
-:root[data-theme='dark'] .side-sheet {
-  background: var(--surface-2);
 }

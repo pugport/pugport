@@ -445,11 +445,17 @@ export class LocalServers {
     this.options.changed?.();
   }
 
-  /** Quitting PugPort stops the servers it started, unless they are kept running; it waits a few seconds at most. */
+  /**
+   * Quitting PugPort stops the servers it started, one still loading its model included, unless they are kept running;
+   * it waits a few seconds at most.
+   */
   async close(budgetMs = localServerCloseMs) {
     if (this.options.settings().idleStopMinutes > 0) {
-      const stops = [...this.owned]
-        .filter(([, owned]) => owned.launcher.stop && !this.running(owned.card))
+      const mine = new Map(this.owned);
+      for (const [address, { settled, theirs, launcher, card, started }] of this.attempts)
+        if (!settled && !theirs && launcher && !mine.has(address)) mine.set(address, { card, launcher, used: started });
+      const stops = [...mine]
+        .filter(([, owned]) => owned.launcher.stop)
         .map(([address, owned]) => this.release(address, owned));
       await Promise.race([Promise.allSettled(stops), sleep(budgetMs)]);
     }
@@ -459,12 +465,13 @@ export class LocalServers {
   /**
    * Stops each server PugPort started that no running task has used for the idle setting. A server that stopped
    * answering in between was stopped or restarted by someone else and is no longer PugPort's to stop.
+   * `now`: the user is done with local models, so an unused one is stopped without waiting for the idle setting.
    */
-  async sweep(inUse: ReadonlySet<string>) {
+  async sweep(inUse: ReadonlySet<string>, now = false) {
     if (this.sweeping || !this.owned.size) return;
     this.sweeping = true;
     try {
-      const minutes = this.options.settings().idleStopMinutes;
+      const minutes = now ? 0 : this.options.settings().idleStopMinutes;
       for (const [address, owned] of [...this.owned]) {
         if (inUse.has(address)) {
           owned.used = this.now();
@@ -480,7 +487,8 @@ export class LocalServers {
           this.options.changed?.();
           continue;
         }
-        if (minutes <= 0 || !owned.launcher.stop || this.now() - owned.used < minutes * 60_000) continue;
+        if (!owned.launcher.stop) continue;
+        if (!now && (minutes <= 0 || this.now() - owned.used < minutes * 60_000)) continue;
         await this.release(address, owned);
       }
     } finally {

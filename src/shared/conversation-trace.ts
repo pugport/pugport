@@ -69,6 +69,12 @@ export function traceRecords(
   return result;
 }
 
+/** A member's row names its task; what PugPort wrapped around it is in the record of what was sent. */
+export const recordTitle = ({ workflow, text }: TraceRecord): string =>
+  workflow.delegation && workflow.input.intentText
+    ? safeToolEventText(workflow.input.intentText, workflow.input.intentText.length)
+    : text;
+
 export type SentPart = {
   key: string;
   title: string;

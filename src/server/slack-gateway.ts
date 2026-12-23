@@ -3,12 +3,7 @@ import { AdmissionRules, admit, textPreference } from './external-admission.ts';
 import type { Inbox } from './inbox.ts';
 import { assertTestUrl } from './platform/under-test.ts';
 import { createHash, randomInt, timingSafeEqual } from 'node:crypto';
-import type {
-  SlackBotBinding,
-  SlackConnectionStatus,
-  SlackGatewayView,
-  SlackPairingCode,
-} from '../shared/slack-gateway.ts';
+import type { SlackConnectionStatus, SlackGatewayView, SlackPairingCode } from '../shared/slack-gateway.ts';
 import { keyHint } from './api-providers.ts';
 import { SlackConnectionLock, type SlackLockOptions } from './slack-connection-lock.ts';
 import {
@@ -44,42 +39,11 @@ export interface SlackTaskRunner {
     owner?: boolean;
     untrusted?: boolean;
     conversationId?: string;
-    /** Optional Bot record attached outward to this Slack trigger. */
-    botId?: string;
-    /** Optional AgentPreset ID; may only narrow permissions, never widen them. */
-    agentPresetId?: string;
   }): Promise<{ taskId: string; conversationId: string }>;
   result(
     taskId: string,
     waitSeconds: number,
   ): Promise<{ status: string; result?: string; error?: string; code?: 'no-safe-executor' }>;
-}
-
-/** Outward Bot match resolved by BotsService; carries no write-granting fields. */
-export interface SlackBotMatch {
-  botId: string;
-  enabled: boolean;
-  presetId?: string;
-  /** Defaults to true so Slack bots stay read-only and never escalate above existing owner checks. */
-  forceReadOnly?: boolean;
-  /** When true, forces untrustedContent tainting even if Slack context reported no other speakers. */
-  forceUntrusted?: boolean;
-}
-
-export interface SlackBotDispatchRecord {
-  botId: string;
-  workflowId: string;
-  conversationId: string;
-  channel: string;
-  user: string;
-  eventId?: string;
-  at: string;
-}
-
-export interface SlackBotResolver {
-  resolve(input: { channel: string; user: string; dm: boolean }): SlackBotMatch | undefined;
-  bindings?(): SlackBotBinding[];
-  onDispatch?(record: SlackBotDispatchRecord): void;
 }
 
 /** The part of the WHATWG WebSocket (global in Node 24) the gateway uses. */
@@ -113,8 +77,6 @@ export interface SlackGatewayOptions {
   role?: 'desktop' | 'node';
   /** Tests can model distinct processes/config roots with one shared machine secrets directory. */
   lock?: Omit<SlackLockOptions, 'role'>;
-  /** Optional outward Bot resolver (zero parallel gateway; preserves admission, readOnly & untrustedContent). */
-  bots?: SlackBotResolver;
 }
 
 export type SlackLanguage = 'zh' | 'en';
@@ -124,7 +86,7 @@ export const slackLanguage = (text: string): SlackLanguage => (/[㐀-䶿一-鿿�
 const zh = {
   working: '收到，正在处理…',
   refused:
-    '抱歉，你还没有和这台 PugPort 配对，我不能替你做事。PugPort 的主人可以在「扩展 → 连接与服务 → Slack」里拿到配对码。',
+    '抱歉，你还没有和这台 PugPort 配对，我不能替你做事。PugPort 的主人可以在「Mod → 连接与服务 → Slack」里拿到配对码。',
   pairOnlyInDm: '配对只能在私信里做。这个配对码已作废，请在 PugPort 里重新生成。',
   pairExpired: '配对码无效或已过期，请在 PugPort 里重新生成。',
   pairWrong: '配对码不对，请核对后再发。',
@@ -148,7 +110,7 @@ const zh = {
 const en: typeof zh = {
   working: 'Got it, working on it…',
   refused:
-    "Sorry, you haven't been paired with this PugPort, so I can't act for you. Its owner can get a pairing code under Extensions → Connections → Slack.",
+    "Sorry, you haven't been paired with this PugPort, so I can't act for you. Its owner can get a pairing code under Mod → Connections → Slack.",
   pairOnlyInDm: 'Pairing only works in a direct message. That code is now void; make a new one in PugPort.',
   pairExpired: 'That pairing code is invalid or has expired. Make a new one in PugPort.',
   pairWrong: "That pairing code doesn't match. Check it and send it again.",
@@ -189,12 +151,6 @@ const pairingAlphabet = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
 const pairingLifetimeMs = 10 * 60 * 1000;
 const refusalCooldownMs = 10 * 60 * 1000;
 
-/** Stored per Slack ExternalEvent so later Bot creation never retroactively claims earlier unmatched events. */
-export type SlackEventBotRecord = {
-  botId: string | null;
-  match?: SlackBotMatch;
-};
-
 interface Incoming {
   eventKey?: string;
   user: string;
@@ -204,8 +160,6 @@ interface Incoming {
   text: string;
   dm: boolean;
   lang: SlackLanguage;
-  /** Outward Bot match captured at intake so queued messages never lose restrictions if the Bot changes. */
-  botMatch?: SlackBotMatch;
 }
 interface PendingAck {
   channel: string;
@@ -242,7 +196,6 @@ export class SlackGateway {
   private readonly now: () => number;
   private readonly retryDelays: number[];
   private tasks?: SlackTaskRunner;
-  private bots?: SlackBotResolver;
   private status: SlackConnectionStatus = 'off';
   private error?: string;
   private socket?: SlackSocket;
@@ -277,7 +230,6 @@ export class SlackGateway {
 
   constructor(private readonly options: SlackGatewayOptions) {
     this.tasks = options.tasks;
-    this.bots = options.bots;
     this.fetch = options.fetch ?? fetch;
     this.createSocket =
       options.createSocket ??
@@ -297,11 +249,6 @@ export class SlackGateway {
     this.tasks = tasks;
   }
 
-  /** Wired after construction, once BotsService exists. */
-  setBots(bots: SlackBotResolver | undefined) {
-    this.bots = bots;
-  }
-
   async start() {
     const config = await this.options.store.read();
     if (this.socket && this.status === 'connected') return;
@@ -318,8 +265,6 @@ export class SlackGateway {
   async view(): Promise<SlackGatewayView> {
     const config = await this.options.store.read();
     const pairing = this.pairing && this.pairing.expiresAt > this.now() ? this.pairing : undefined;
-    const bindings = this.bots?.bindings?.() ?? [];
-    const defaultBot = bindings.find((binding) => !binding.channel)?.botId;
     return {
       enabled: config.enabled,
       status: config.enabled ? this.status : 'off',
@@ -337,8 +282,6 @@ export class SlackGateway {
       })),
       activeTasks: [...this.active.values()].reduce((sum, count) => sum + count, 0),
       ...(this.standby || this.lockHost ? { hostedBy: this.standby?.hostedBy ?? this.lockHost } : {}),
-      ...(defaultBot ? { botId: defaultBot } : {}),
-      ...(bindings.length ? { botBindings: bindings } : {}),
     };
   }
 
@@ -742,9 +685,6 @@ export class SlackGateway {
     const text = slackText[message.lang];
     if (pair) return this.pair(message, pair[1]!, paired);
     if (!paired && (!this.options.events || message.dm)) return this.refuse(message);
-    const botMatch = this.bots?.resolve({ channel: message.channel, user: message.user, dm: message.dm });
-    if (botMatch && !botMatch.enabled) return;
-    if (botMatch) message.botMatch = botMatch;
     if (this.options.events)
       return this.admitMessage(
         message,
@@ -863,11 +803,9 @@ export class SlackGateway {
     }
   }
 
-  private savedEventBot(eventId: string): SlackBotMatch | undefined {
-    const raw = this.options.events?.store.get<SlackEventBotRecord | SlackBotMatch>('slack-event-bot', eventId);
-    if (!raw) return undefined;
-    if ('match' in raw || raw.botId === null) return (raw as SlackEventBotRecord).match;
-    return 'enabled' in raw ? (raw as SlackBotMatch) : undefined;
+  /** An event admitted under a Slack Bot, before Bots were removed (2026-12-22), keeps that Bot's restrictions. */
+  private admittedByBot(eventId: string) {
+    return !!this.options.events?.store.get<{ botId?: string | null }>('slack-event-bot', eventId)?.botId;
   }
 
   private async answer(message: Incoming, key: string, thread: Thread, session: AbortSignal, ack?: PendingAck) {
@@ -913,43 +851,16 @@ export class SlackGateway {
         throw error;
       }
       if (session.aborted) return;
-      const intakeMatch = message.botMatch ?? (message.eventKey ? this.savedEventBot(message.eventKey) : undefined);
       const config = await this.options.store.read();
-      const liveMatch = this.bots?.resolve({ channel: message.channel, user: message.user, dm: message.dm });
-      if (intakeMatch) {
-        // Never drop restrictions or fall back to legacy owner-write if the Bot was paused, moved, or deleted while queued.
-        if (!liveMatch || liveMatch.botId !== intakeMatch.botId || !liveMatch.enabled)
-          throw new Notice(
-            message.lang === 'zh'
-              ? '该 Bot 已暂停，暂不处理新消息。'
-              : 'This Bot is paused and is not handling new messages.',
-          );
-      } else if (liveMatch && !liveMatch.enabled) {
-        throw new Notice(
-          message.lang === 'zh'
-            ? '该 Bot 已暂停，暂不处理新消息。'
-            : 'This Bot is paused and is not handling new messages.',
-        );
-      }
-      const botMatch = liveMatch ?? intakeMatch;
       const record = message.eventKey ? this.options.events?.get(message.eventKey) : undefined;
       if (record) {
         record.quotedContext = context.text;
         record.dispatching = true;
         this.options.events!.save(record);
       }
-      // A Bot binding can never strip untrustedContent tainting or widen write access beyond host-verified owner checks.
-      const untrusted =
-        context.fromOthers || intakeMatch?.forceUntrusted === true || liveMatch?.forceUntrusted === true;
-      const botForcesReadOnly =
-        (intakeMatch ? intakeMatch.forceReadOnly !== false : false) ||
-        (liveMatch ? liveMatch.forceReadOnly !== false : false);
+      const untrusted = context.fromOthers || (!!message.eventKey && this.admittedByBot(message.eventKey));
       const owner =
-        !botForcesReadOnly &&
-        !untrusted &&
-        record?.level === 'L1' &&
-        config.users.some((u) => u.id === message.user && u.isOwner) &&
-        !context.fromOthers;
+        !untrusted && record?.level === 'L1' && config.users.some((u) => u.id === message.user && u.isOwner);
       const continued = !!thread.conversationId;
       const { taskId, conversationId } = await tasks.dispatch({
         task: slackPrompt({ requester, request: message.text, context: context.text, continued }),
@@ -960,23 +871,7 @@ export class SlackGateway {
         // PugPort keeps a conversation tool-less once this was set, so later follow-ups stay that way too.
         ...(untrusted ? { untrusted: true } : {}),
         ...(thread.conversationId ? { conversationId: thread.conversationId } : {}),
-        ...(botMatch
-          ? {
-              botId: botMatch.botId,
-              ...(botMatch.presetId ? { agentPresetId: botMatch.presetId } : {}),
-            }
-          : {}),
       });
-      if (botMatch)
-        this.bots?.onDispatch?.({
-          botId: botMatch.botId,
-          workflowId: taskId,
-          conversationId,
-          channel: message.channel,
-          user: message.user,
-          ...(record ? { eventId: record.id } : {}),
-          at: new Date(this.now()).toISOString(),
-        });
       if (record) {
         const latest = this.options.events!.get(record.id)!;
         latest.workflowId = taskId;
@@ -1120,14 +1015,6 @@ export class SlackGateway {
     });
     if (!fresh) return;
     message.eventKey = e.id;
-    events.store.save(
-      'slack-event-bot',
-      e.id,
-      e.id,
-      (message.botMatch
-        ? { botId: message.botMatch.botId, match: message.botMatch }
-        : { botId: null }) satisfies SlackEventBotRecord,
-    );
     if (e.verdict === 'ignore') return;
     if (e.verdict === 'digest') {
       events.receipt(e.id, 'noted', '');
@@ -1212,7 +1099,6 @@ export class SlackGateway {
       }
       recent.push(this.now());
       this.recent.set(e.senderId, recent);
-      const savedBot = this.savedEventBot(id);
       this.queue({
         eventKey: id,
         user: e.senderId,
@@ -1222,7 +1108,6 @@ export class SlackGateway {
         text: e.text,
         dm: e.scope === 'dm',
         lang: slackLanguage(e.text),
-        ...(savedBot ? { botMatch: savedBot } : {}),
       });
     }
     return events!.get(id);
@@ -1279,8 +1164,7 @@ export class SlackGateway {
           (e.receipt?.state === 'received' || e.receipt?.state === 'working')
         ) {
           if (e.dispatching) this.finishEvent(e.id, '没做成：任务启动结果未确认，请在 PugPort 查看');
-          else {
-            const savedBot = this.savedEventBot(e.id);
+          else
             this.queue({
               eventKey: e.id,
               user: e.senderId,
@@ -1290,9 +1174,7 @@ export class SlackGateway {
               text: e.text,
               dm: e.scope === 'dm',
               lang: slackLanguage(e.text),
-              ...(savedBot ? { botMatch: savedBot } : {}),
             });
-          }
         }
         await this.flushReceipt(e.id);
       }

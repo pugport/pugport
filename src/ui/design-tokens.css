@@ -10,13 +10,13 @@
   --surface-l2: rgba(16, 18, 28, 0.035);
   --surface-l2-hover: rgba(16, 18, 28, 0.06);
 
-  --radius-control: 6px;
-  --radius-card: 10px;
-  --radius-overlay: 14px;
+  --radius-control: 8px;
+  --radius-card: 12px;
+  --radius-overlay: 16px;
 
   --text-xs: 12px;
-  --text-sm: 13px;
-  --text-md: 15px;
+  --text-sm: 14px;
+  --text-md: 16px;
   --text-lg: 20px;
 
   --weight-regular: 400;
@@ -30,7 +30,7 @@
   --space-6: 24px;
   --space-8: 32px;
 
-  --sidebar-row-height: 30px;
+  --sidebar-row-height: 34px;
 
   --control-surface: var(--surface-l2);
   --control-border: var(--border-strong);

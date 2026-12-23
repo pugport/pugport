@@ -1,3 +1,4 @@
+import { leftBroadcast } from './conversation-history';
 import { openProblemReport, ReportProblemAction } from './ProblemReport';
 import { ConversationTaskDock } from './ConversationTaskDock';
 import { useConversationPresentations } from './conversation-presentations';
@@ -45,7 +46,7 @@ import { SlashCommands, filterSlashCommands, slashCommandAt, type SlashCommand }
 import { archiveConversation } from './ConversationArchive';
 import { MemoryTabs, MemoryAutoPanel } from './MemoryAuto';
 import { FindBar } from './FindBar';
-import type { MemoryAutoView } from '../shared/types';
+import type { LocalModelChoice, MemoryAutoView } from '../shared/types';
 import { permissionLine, summarizeNativeDenied } from '../shared/permission-reason.ts';
 import { verificationLimitedChecks } from '../shared/verification-limited.ts';
 import {
@@ -80,13 +81,7 @@ import {
   shownMentionName,
   type MentionItem,
 } from './Mentions';
-import {
-  CombinedReplyNote,
-  ExternalReplyPanel,
-  externalPersona,
-  externalReplyIsNotice,
-  useExternalAgents,
-} from './ExternalAgents';
+import { CombinedReplyNote, ExternalReplyPanel, externalPersona } from './ExternalAgents';
 import {
   ConversationExchange,
   MentionText,
@@ -97,12 +92,6 @@ import {
   participantStyle,
   type ParticipantIdentity,
 } from './ParticipantReply';
-import {
-  externalAgentCatalog,
-  externalAgentIds,
-  externalInvocation,
-  type ExternalAgentId,
-} from '../shared/external-agents';
 import { useDevices } from './Devices';
 import { ServerEnroll } from './ServerEnroll';
 import { wakeInstabox } from './instabox';
@@ -111,15 +100,9 @@ import { deviceMentionPrefix } from '../shared/devices';
 import { calledFields, participantKey, stillNamed, withParticipant, withoutCalledName } from '../shared/participants';
 import { AgentPresetDialog } from './AgentPresets';
 import { SwarmPlanPanel, SwarmWorkspace, conversationPlan, type SwarmChatLine } from './SwarmWorkspace';
-import { WorkspaceWelcome, WorkspaceWelcomeBadge, prefillDraft } from './WorkspaceWelcome';
-import {
-  PugPackDashboard,
-  PugPackOpenButton,
-  PugPackTemplatePicker,
-  activatePugPackTemplate,
-  pugPackPresence,
-  type PugPackTemplate,
-} from './pug-pack';
+import { LocalModelGuide, PackPicker, PackToggle, defaultPack, rememberPack } from './ComposerWays';
+import { DispatchNote, HomeTasks, PackHome, PugHome, useRoutePreview } from './PugHome';
+import { PugPackDashboard, PugPackOpenButton, pugPackPresence } from './pug-pack';
 import { StorySummaryStrip } from './trajectory/StorySummaryStrip';
 import { MemoryWriteToast } from './memory/MemoryWriteToast';
 import { runMemoryNotices } from '../shared/memory';
@@ -129,6 +112,7 @@ import {
   Activity,
   AlertCircle,
   ArrowDown,
+  ArrowRightLeft,
   ArrowUp,
   AtSign,
   Check,
@@ -147,6 +131,7 @@ import {
   PinOff,
   Plus,
   RefreshCw,
+  ShieldHalf,
   Square,
   SquareTerminal,
   X,
@@ -174,7 +159,7 @@ import {
   type PendingComposerSend,
 } from './composer-session';
 import { composerEfforts, EffortSlider, ModeChip, ModeMenu, SchedulePanel } from './ComposerControls';
-import { HybridLine, hybridPairLabel, hybridPairReady, HybridRoutePopover } from './HybridMode';
+import { HybridLine, hybridPairLabel, HybridRoutePopover, LocalCheckToggle } from './HybridMode';
 import { GroupMembersPopover, groupDraftAudience, groupMembersLabel, groupTurnMember, shownMember } from './GroupChat';
 import { groupMemberKey } from '../shared/group-chat';
 import type { WorkMode } from '../shared/work-modes';
@@ -206,7 +191,6 @@ import { sentQuotes } from './composer-session';
 import { ClaimsCheck, FactCheck, StepReport } from './ClaimsCheck';
 import { continuedPredecessors, conversationTimeline, type SteeringStage } from './conversation-timeline';
 import { replyAttempts, selectedReplyAttempt } from './reply-attempts';
-import { conversationTrajectoryRunId } from './conversation-trajectory';
 import { ConversationTrace } from './ConversationTrace';
 import { ContextUsage, conversationContextRun } from './ContextUsage';
 import { DelegationProgress, shownAgentLabel } from './DelegationProgress';
@@ -303,7 +287,6 @@ import {
   filesFromTransfer,
   isAttachmentImage,
   selectAttachmentFiles,
-  textOnlyRecipients,
   uploadDraftAttachments,
   pastedAttachmentFiles,
   type DraftAttachment,
@@ -482,6 +465,49 @@ export function navigatorRouteLabel(state: Pick<AppState, 'runtimes'>, route: Na
   );
 }
 
+/** Executor, model and effort of one seat (a chat's Navigator, a pack's lead or member); null is automatic. */
+export function SeatFields({
+  state,
+  policy = 'cli-first',
+  route,
+  onChange,
+}: {
+  state: Pick<AppState, 'targets' | 'runtimes'>;
+  policy?: MessageInput['executionPolicy'];
+  route: NavigatorRoute | undefined;
+  onChange: (route: NavigatorRoute | null) => void;
+}) {
+  const runtime = state.runtimes.find((item) => item.id === route?.runtimeId);
+  const efforts = composerEfforts(runtime, route?.model ?? '');
+  return (
+    <WorkspaceExecutionFields
+      state={state}
+      policy={policy}
+      selection={route?.runtimeId ?? ''}
+      model={route?.model ?? ''}
+      onSelection={(value, picked) =>
+        onChange(value ? { runtimeId: value, ...(picked ? { model: picked } : {}) } : null)
+      }
+      onModel={(value) => route && onChange({ runtimeId: route.runtimeId, ...(value ? { model: value } : {}) })}
+    >
+      {route && efforts.levels.length > 0 && (
+        <EffortSlider
+          levels={efforts.levels}
+          title={efforts.title}
+          value={route.effort ?? ''}
+          onChange={(value) =>
+            onChange({
+              runtimeId: route.runtimeId,
+              ...(route.model ? { model: route.model } : {}),
+              ...(value ? { effort: value } : {}),
+            })
+          }
+        />
+      )}
+    </WorkspaceExecutionFields>
+  );
+}
+
 /**
  * Navigator › Runs on: the same executor, model and effort controls as a message's route, saved on the chat. A
  * card that cannot take a turn is re-routed with a note, so nothing here ever blocks.
@@ -499,8 +525,6 @@ export function NavigatorRoutePopover({
   onChange: (route: NavigatorRoute | null) => void;
   popoverRef?: RefObject<HTMLDivElement | null>;
 }) {
-  const runtime = state.runtimes.find((item) => item.id === route?.runtimeId);
-  const efforts = composerEfforts(runtime, route?.model ?? '');
   return (
     <div
       className="composer-popover route-popover navigator-route-popover"
@@ -510,35 +534,13 @@ export function NavigatorRoutePopover({
     >
       <p className="composer-menu-hint">领航员使用的执行器；不可用时自动改派，并在记录里说明</p>
       <div className="composer-chips">
-        <WorkspaceExecutionFields
-          state={state}
-          policy={policy}
-          selection={route?.runtimeId ?? ''}
-          model={route?.model ?? ''}
-          onSelection={(value, picked) =>
-            onChange(value ? { runtimeId: value, ...(picked ? { model: picked } : {}) } : null)
-          }
-          onModel={(value) => route && onChange({ runtimeId: route.runtimeId, ...(value ? { model: value } : {}) })}
-        >
-          {route && efforts.levels.length > 0 && (
-            <EffortSlider
-              levels={efforts.levels}
-              title={efforts.title}
-              value={route.effort ?? ''}
-              onChange={(value) =>
-                onChange({
-                  runtimeId: route.runtimeId,
-                  ...(route.model ? { model: route.model } : {}),
-                  ...(value ? { effort: value } : {}),
-                })
-              }
-            />
-          )}
-        </WorkspaceExecutionFields>
+        <SeatFields state={state} policy={policy} route={route} onChange={onChange} />
       </div>
     </div>
   );
 }
+
+const addLocalModelValue = 'add-local-model';
 
 /** Compact chips, left to right in choice order: executor, then model once an executor is chosen, then children. */
 export function WorkspaceExecutionFields({
@@ -551,12 +553,14 @@ export function WorkspaceExecutionFields({
   disabled = false,
   children,
   onModelsOpen,
+  onAddLocalModel,
   routingProfiles = [],
   routingProfileId,
   inheritProjectRouting = false,
   projectRoutingLabel,
 }: {
-  state: Pick<AppState, 'targets' | 'runtimes'> & Partial<Pick<AppState, 'apiProviders' | 'settings' | 'app'>>;
+  state: Pick<AppState, 'targets' | 'runtimes'> &
+    Partial<Pick<AppState, 'apiProviders' | 'settings' | 'app' | 'localModels'>>;
   policy: MessageInput['executionPolicy'];
   selection: string;
   model: string;
@@ -566,6 +570,8 @@ export function WorkspaceExecutionFields({
   disabled?: boolean;
   children?: ReactNode;
   onModelsOpen?: () => void;
+  /** The composer also lists models whose card is not on yet, and a way to add one. */
+  onAddLocalModel?: () => void;
   routingProfiles?: RoutingProfile[];
   routingProfileId?: string;
   inheritProjectRouting?: boolean;
@@ -584,9 +590,18 @@ export function WorkspaceExecutionFields({
   // Ollama lists its cloud models too; they run on ollama.com, so they are no local choice.
   const cloudModel = (runtimeId: string, id: string) =>
     state.targets.find((target) => target.id === runtimeId)?.apiProvider === 'ollama' && ollamaCloudModel(id);
-  const localModels = shownLocalModels(state.settings, localCards).filter(
-    (item) => !cloudModel(item.runtimeId, item.model),
+  // Every model on this Mac that fits, without starting its server, unless the user picked which ones to list.
+  const onDisk = (state.localModels?.models ?? []).filter(
+    (item) => item.fits && (onAddLocalModel || localCards.has(item.runtimeId)),
   );
+  const listed = (item: LocalModelChoice) =>
+    !state.localModels ||
+    onDisk.some((value) => sameLocalModel(value, item)) ||
+    !!state.runtimes.find((entry) => entry.id === item.runtimeId)?.models.some((value) => value.id === item.model);
+  const chosenLocal = shownLocalModels(state.settings, localCards).filter(
+    (item) => !cloudModel(item.runtimeId, item.model) && listed(item),
+  );
+  const localModels: LocalModelChoice[] = chosenLocal.length ? chosenLocal : onDisk;
   const pickedLocalModel = localModels.find((item) => sameLocalModel(item, { runtimeId: selection, model }));
   const groupOf = (target: RuntimeTarget) => (localCards.has(target.id) ? 'local' : executorGroup(target.provider));
   // A model on this computer says whether it reads the pictures dragged in; a cloud card's catalog is not shown here.
@@ -607,6 +622,7 @@ export function WorkspaceExecutionFields({
         }
         disabled={disabled}
         onChange={(value) => {
+          if (value === addLocalModelValue) return onAddLocalModel?.();
           const picked = readLocalModelValue(value);
           if (picked) onSelection(picked.runtimeId, picked.model);
           else onSelection(value);
@@ -636,14 +652,16 @@ export function WorkspaceExecutionFields({
         )}
         {(['cli', 'api', 'local'] as const).map((group) => {
           const targets = choice.targets.filter((target) => groupOf(target) === group);
-          return targets.length ? (
+          return targets.length ||
+            (group === 'local' && (localModels.length || (onAddLocalModel && state.localModels))) ? (
             <optgroup key={group} label={executorGroupLabels[group]} data-group={group}>
               {group === 'local' &&
                 localModels.map((item) => {
                   const listed = state.runtimes
                     .find((entry) => entry.id === item.runtimeId)
                     ?.models.find((entry) => entry.id === item.model);
-                  const reads = listed?.imageInput === true;
+                  const disk = onDisk.find((value) => sameLocalModel(value, item));
+                  const reads = listed?.imageInput === true || disk?.images === true;
                   return (
                     <option
                       key={localModelValue(item)}
@@ -652,9 +670,12 @@ export function WorkspaceExecutionFields({
                       data-reads-images={reads || undefined}
                       title={reads ? readsImagesTitle : undefined}
                     >
-                      {`${targets.find((target) => target.id === item.runtimeId)?.label} · ${listed?.label ?? item.model}${
-                        reads ? ' · 能看图' : ''
-                      }`}
+                      {[
+                        targets.find((target) => target.id === item.runtimeId)?.label,
+                        `${listed?.label ?? disk?.label ?? item.model}${reads ? ' · 能看图' : ''}`,
+                      ]
+                        .filter(Boolean)
+                        .join(' · ')}
                     </option>
                   );
                 })}
@@ -663,6 +684,9 @@ export function WorkspaceExecutionFields({
                   {target.label}
                 </option>
               ))}
+              {group === 'local' && onAddLocalModel && state.localModels && (
+                <option value={addLocalModelValue}>添加本机模型…</option>
+              )}
             </optgroup>
           ) : null;
         })}
@@ -2309,11 +2333,9 @@ export function ConversationWorkspace({
   onConversation,
   onBeforeSend,
   onAddProject,
-  onNewExternalChat,
   onInspect,
   traceRequest,
   onSideChat,
-  onManageConnectors,
   onOpenSettings,
   onOpenModeStore,
   onModDetails,
@@ -2327,21 +2349,15 @@ export function ConversationWorkspace({
   searchTarget,
   packOpen,
   onPackOpen,
-  packTemplatesRequest,
-  onPackTemplatesHandled,
-  onCreateBot,
-  onOpenResearch,
+  onAllAccounts,
 }: {
   /** The pack dashboard replaces this pane's chat; the window keeps it in step with the sidebar pill. */
   packOpen?: boolean;
   onPackOpen?: (open: boolean) => void;
   /** The sidebar's 狗群模式 entry asked for the Pug Pack templates; the pane reports it handled the request. */
-  packTemplatesRequest?: boolean;
-  onPackTemplatesHandled?: () => void;
-  /** Opens the window's Bot create dialog from the new-chat starters. */
-  onCreateBot?: () => void;
-  /** Opens the Deep Research Bot's workspace from the research starter instead of prefilling plain text. */
-  onOpenResearch?: () => void;
+  /** Opens the usage page, where every account is listed. */
+  onAllAccounts?: () => void;
+  /** So the sidebar can mark 狗群 while the user picks who to put together. */
   searchTarget?: { messageId: string; requestId: number };
   /** Extra toolbar buttons when shown in a split pane (close pane). */
   paneActions?: ReactNode;
@@ -2356,13 +2372,11 @@ export function ConversationWorkspace({
   onConversation: (conversation: Conversation) => void;
   onBeforeSend?: () => Promise<boolean>;
   onAddProject: () => void;
-  onNewExternalChat?: (agentId: ExternalAgentId) => void;
   onMemory: () => void;
   onInspect: (id: string) => void;
   /** Opens this chat's Trace on a run, e.g. from Run history. A new nonce reopens it. */
   traceRequest?: { runId: string; nonce: number };
   onSideChat?: (workflow: Workflow) => void;
-  onManageConnectors?: () => void;
   onOpenSettings?: (category: SettingsCategory, focusId?: string) => void;
   onOpenModeStore?: (conversationId: string) => void;
   onModDetails?: (modId: string) => void;
@@ -2651,6 +2665,33 @@ export function ConversationWorkspace({
       .then(() => reload())
       .catch((error) => notify({ tone: 'error', message: errorText(error) }));
   };
+  const [guideOpen, setGuideOpen] = useState(false);
+  const guideRef = useRef<HTMLDivElement>(null);
+  useDismiss(guideOpen, guideRef, () => setGuideOpen(false));
+  const [packPickerOpen, setPackPickerOpen] = useState(false);
+  const packPickerRef = useRef<HTMLDivElement>(null);
+  useDismiss(packPickerOpen, packPickerRef, () => setPackPickerOpen(false));
+  const localModelReady =
+    !state.localModels ||
+    state.localModels.models.some((model) => model.fits) ||
+    !!state.hybridCards?.local.some((card) => !card.reason);
+  const pickPack = (packId: string | null) => {
+    setPackPickerOpen(false);
+    if (packId) rememberPack(packId);
+    if ((conversation?.pack?.id ?? null) === packId) return;
+    setModeBusy(true);
+    void (async () => {
+      try {
+        const id = conversation?.id ?? (await ensureMediaConversation());
+        await api(`/api/conversations/${id}`, { packId }, 'PATCH');
+        await reload();
+      } catch (error) {
+        notify({ tone: 'error', message: errorText(error) });
+      } finally {
+        setModeBusy(false);
+      }
+    })();
+  };
   const groupMode = conversation?.workMode === 'group';
   const [groupMembersOpen, setGroupMembersOpen] = useState(false);
   const groupMembersRef = useRef<HTMLDivElement>(null);
@@ -2688,21 +2729,44 @@ export function ConversationWorkspace({
         })();
       }
     : undefined;
+  // Local redaction turning on: the server picks the pair; the local model starts with the first message. Nothing is
+  // sent meanwhile, so a message written for Local redaction never goes out unchecked; clicking again gives up.
+  const [checkPreparing, setCheckPreparing] = useState<string>();
+  const checkAttempt = useRef(0);
+  const stopPreparing = () => {
+    checkAttempt.current++;
+    setCheckPreparing(undefined);
+    setModeBusy(false);
+  };
+  const prepareLocalCheck = async (id: string) => {
+    const attempt = ++checkAttempt.current;
+    setCheckPreparing(id);
+    try {
+      const saved = conversation?.hybridRoute;
+      const route = await api<NonNullable<Conversation['hybridRoute']>>('/api/local-check/pair', {
+        ...(saved ? { saved } : {}),
+      });
+      if (attempt !== checkAttempt.current) return;
+      await api(`/api/conversations/${id}`, { hybridRoute: route, workMode: 'hybrid' }, 'PATCH');
+      await reload();
+    } catch (error) {
+      if (attempt === checkAttempt.current) throw error;
+    } finally {
+      if (attempt === checkAttempt.current) setCheckPreparing(undefined);
+    }
+  };
+  const preparingCheck = !!checkPreparing && checkPreparing === conversation?.id;
   const pickMode = (next: WorkMode | null) => {
     setModeOpen(false);
+    if (preparingCheck) stopPreparing();
     if ((conversation?.workMode ?? null) === next) return;
     setModeBusy(true);
     void (async () => {
       try {
         const id = conversation?.id ?? (await ensureMediaConversation());
-        if (next === 'hybrid' && !hybridPairReady(state.hybridCards, conversation?.hybridRoute)) {
-          setHybridOpen(id);
-          return;
-        }
+        if (next === 'hybrid') return await prepareLocalCheck(id);
         await api(`/api/conversations/${id}`, { workMode: next }, 'PATCH');
         await reload();
-        // A new group has nobody in it yet: pick the members right away.
-        if (next === 'group' && !conversation?.groupChat) setGroupMembersOpen(true);
       } catch (error) {
         notify({ tone: 'error', message: errorText(error) });
       } finally {
@@ -2765,54 +2829,6 @@ export function ConversationWorkspace({
     setSlashOpen(false);
   }, [scope]);
 
-  // Read availability when opening the picker or a bound chat.
-  const { agents: externalAgents, status: externalAgentsStatus } = useExternalAgents(
-    api,
-    !!conversation?.defaultExternalAgentId ||
-      (!!mentionQuery && mentionQuery.tier === 2) ||
-      // Whether a request like "让 Muse 解释…" reaches Muse depends on Muse being ready.
-      (!!attachments.length &&
-        !!externalInvocation(
-          content,
-          externalAgentIds.map((id) => ({ id, name: externalAgentCatalog[id].name })),
-        )),
-    !!conversation?.defaultExternalAgentId,
-  );
-  const boundAgentId = conversation?.defaultExternalAgentId;
-  const boundAgent = externalAgents.find((agent) => agent.id === boundAgentId);
-  const boundAgentReason = externalAgentsStatus
-    ? externalAgentsStatus === 'loading'
-      ? '正在读取智能体状态'
-      : '无法读取智能体状态'
-    : !boundAgent
-      ? '尚未添加'
-      : !boundAgent.enabled
-        ? '已关闭'
-        : !boundAgent.available
-          ? (boundAgent.reason ?? '现在不能用')
-          : undefined;
-  const [unbinding, setUnbinding] = useState(false);
-  const unbindPending = useRef(false);
-  async function unbindExternalAgent() {
-    if (!conversation || unbindPending.current) return;
-    unbindPending.current = true;
-    setUnbinding(true);
-    const capturedScope = scope;
-    try {
-      const updated = await api<Conversation>(
-        `/api/conversations/${conversation.id}`,
-        { defaultExternalAgentId: null },
-        'PATCH',
-      );
-      if (scopeRef.current === capturedScope && mounted.current) onConversation(updated);
-      await reload();
-    } catch (error) {
-      notify({ tone: 'error', message: errorText(error) });
-    } finally {
-      unbindPending.current = false;
-      if (mounted.current) setUnbinding(false);
-    }
-  }
   const availableDevices = useDevices(
     api,
     !conversation?.incognito &&
@@ -2864,8 +2880,8 @@ export function ConversationWorkspace({
     setMentionQuery(undefined);
   };
   const allMentionChoices = useMemo(
-    () => mentionChoicesFor(agentPresets, availableCoreTargets(state.targets), externalAgents, devices, state.targets),
-    [agentPresets, state.targets, externalAgents, devices],
+    () => mentionChoicesFor(agentPresets, availableCoreTargets(state.targets), devices, state.targets),
+    [agentPresets, state.targets, devices],
   );
   // A group chat calls only its own members.
   const groupMemberKeys = useMemo(
@@ -2881,11 +2897,6 @@ export function ConversationWorkspace({
   );
   // Everyone this message calls, in the order they were picked; the list marks them instead of offering them again.
   const called = useMemo(() => draft.called ?? [], [draft.called]);
-  const textOnly = textOnlyRecipients(attachments.length, called, content, externalAgents, boundAgentId);
-  const textOnlyNames = textOnly ? [new Intl.ListFormat(currentLocale()).format(textOnly.names)] : [];
-  const textOnlyNotice = textOnly?.mixed
-    ? '{0} 只能收文字，收不到附件；其他参与者照常可以用附件。'
-    : '{0} 只能收文字，收不到附件。要发附件，请换个参与者。';
   const calledDevice = called.length === 1 && called[0]?.kind === 'device' ? called[0] : undefined;
   const selectedDevice = devices.find((device) => `${deviceMentionPrefix}${device.id}` === calledDevice?.id);
   const deviceFolder = calledDevice ? (draft.deviceFolder?.trim() ?? '') : '';
@@ -2894,10 +2905,7 @@ export function ConversationWorkspace({
     calledDevice && selectedDevice?.allowWrite === false ? '这台设备已关闭写入，请在设备上开启后刷新。' : '';
   const composerReadOnly = !!deviceWriteReason || mode === 'chat' || permission === 'read-only';
   const draftRole = agentPresets.find((preset) => preset.id === draft.agentPresetId);
-  const canPlanFirst =
-    !conversation?.swarm &&
-    called.length <= 1 &&
-    !called.some((item) => item.kind === 'device' || item.kind === 'external');
+  const canPlanFirst = !conversation?.swarm && called.length <= 1 && !called.some((item) => item.kind === 'device');
   const calledKeys = useMemo(() => new Set(called.map(participantKey)), [called]);
   const mentionGroups = useMemo(
     () =>
@@ -2908,7 +2916,7 @@ export function ConversationWorkspace({
                   mentionQuery.tier === 1
                     ? item.kind === 'role' || item.kind === 'executor'
                     : mentionQuery.tier === 2
-                      ? (item.kind === 'device' && item.tier !== 3) || item.kind === 'external'
+                      ? item.kind === 'device' && item.tier !== 3
                       : item.kind === 'device' && item.tier === 3,
                 )
               : [],
@@ -3014,6 +3022,18 @@ export function ConversationWorkspace({
   };
   async function selectExecutionChoice(value: string, picked = '') {
     if (changingProfileRequest.current) return;
+    // A model on this Mac whose card is off or not added yet: turn the card on. Its server starts with the message.
+    if (picked && !state.targets.some((target) => target.id === value && target.enabled)) {
+      const version = scopeVersion.current;
+      try {
+        await api('/api/local-models/use', { runtimeId: value, model: picked });
+        await reload();
+      } catch (error) {
+        notify({ tone: 'error', message: errorText(error) });
+        return;
+      }
+      if (!mounted.current || scopeVersion.current !== version) return;
+    }
     const inherit = value === projectRoutingChoice;
     const profileId = value.startsWith(routingProfilePrefix) ? value.slice(routingProfilePrefix.length) : undefined;
     if (!inherit && !profileId && !routingProfileId && !inheritProjectRouting) {
@@ -3115,6 +3135,7 @@ export function ConversationWorkspace({
     conversationPresentationRevisions?: Record<string, string>;
   }>();
   const historyRequest = useRef(0);
+  const [historyRefresh, setHistoryRefresh] = useState(0);
   const syncRequest = useRef({ scope, token: 0, pending: false });
   if (syncRequest.current.scope !== scope)
     syncRequest.current = { scope, token: syncRequest.current.token + 1, pending: false };
@@ -3162,7 +3183,45 @@ export function ConversationWorkspace({
     return () => {
       alive = false;
     };
-  }, [conversation?.id, conversation?.workflowHistoryRevision, conversation?.grokHistory?.syncedAt, api]);
+  }, [
+    conversation?.id,
+    conversation?.workflowHistoryRevision,
+    conversation?.grokHistory?.syncedAt,
+    historyRefresh,
+    api,
+  ]);
+  // What leaves the bounded broadcasts joins the history before the next paint; the server then confirms it, since
+  // the user may also have taken it back.
+  const shownFromBroadcast = useRef<{ id?: string; messages: ConversationMessage[]; workflows: Workflow[] }>({
+    messages: [],
+    workflows: [],
+  });
+  useLayoutEffect(() => {
+    const id = conversation?.id;
+    const now = {
+      id,
+      messages: (state.conversationMessages ?? []).filter((item) => item.conversationId === id),
+      workflows: (state.workflows ?? []).filter((item) => item.conversationId === id),
+    };
+    const shown = shownFromBroadcast.current;
+    shownFromBroadcast.current = now;
+    if (!id || shown.id !== id || loadedHistory?.id !== id) return;
+    const gone = {
+      messages: leftBroadcast(shown.messages, now.messages, loadedHistory.messages),
+      workflows: leftBroadcast(shown.workflows, now.workflows, loadedHistory.workflows),
+    };
+    if (!gone.messages.length && !gone.workflows.length) return;
+    setLoadedHistory((current) =>
+      current?.id === id
+        ? {
+            ...current,
+            messages: [...current.messages, ...gone.messages],
+            workflows: [...current.workflows, ...gone.workflows],
+          }
+        : current,
+    );
+    setHistoryRefresh((value) => value + 1);
+  }, [conversation?.id, state.conversationMessages, state.workflows, loadedHistory]);
   const messages = useMemo(() => {
     const messageMap = new Map(
       (loadedHistory?.id === conversation?.id ? (loadedHistory?.messages ?? []) : []).map((message) => [
@@ -3239,6 +3298,8 @@ export function ConversationWorkspace({
   const groupView =
     !!conversation &&
     canUseConversationCollaboration(project, conversation) &&
+    // A pack has its own board, the same in a project and in an everyday chat.
+    !conversation.pack &&
     (conversation.swarm === true ||
       workflows.some(
         (workflow) => !workflow.delegation && !workflow.deletedAt && (workflow.input.participants?.length ?? 0) > 1,
@@ -3293,17 +3354,14 @@ export function ConversationWorkspace({
       notify({ tone: 'error', message: errorText(error) });
     }
   };
-  // Pug Pack: the dashboard swaps in for the chat; templates prefill the composer and never send on their own.
+  // Pug Pack: the dashboard swaps in for the chat.
   const [ownPackOpen, setOwnPackOpen] = useState(false);
-  const [packTemplatesOpen, setPackTemplatesOpen] = useState(false);
-  const [packTemplatePending, setPackTemplatePending] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
   const moreRef = useRef<HTMLDivElement>(null);
   useMenuKeys(moreOpen, moreRef, () => setMoreOpen(false));
   useDismiss(moreOpen, moreRef, () => setMoreOpen(false));
   useEffect(() => {
     setOwnPackOpen(false);
-    setPackTemplatesOpen(false);
     setMoreOpen(false);
   }, [scope]);
   const setPackOpen = onPackOpen ?? setOwnPackOpen;
@@ -3311,51 +3369,6 @@ export function ConversationWorkspace({
     !!conversation && !conversation.incognito && canUseConversationCollaboration(project, conversation);
   const pack = useMemo(() => pugPackPresence(packAllowed ? workflows : []), [packAllowed, workflows]);
   const packShown = packAllowed && (packOpen ?? ownPackOpen);
-  // A draft chat with no conversation or project yet (fresh install, or after deleting the open chat) may start a
-  // pack too: picking a template creates the ordinary chat first, then turns collaboration on for it.
-  const draftChat = !conversation && !project;
-  const packTemplatesAllowed =
-    draftChat ||
-    (!conversation?.incognito && !conversation?.sideChat && !conversation?.lane && !!project && !project.removedAt);
-  const packTemplateScope: Project['scope'] | undefined = project?.scope ?? (draftChat ? 'chat' : undefined);
-  const packPickerShown = packTemplatesOpen && packTemplatesAllowed && !packShown;
-  useEffect(() => {
-    if (!packTemplatesRequest) return;
-    onPackTemplatesHandled?.();
-    if (!packTemplatesAllowed) {
-      notify({ tone: 'info', message: '这个对话不能使用狗群模式，请先新建一个普通对话。' });
-      return;
-    }
-    setPackOpen(false);
-    setPackTemplatesOpen(true);
-  }, [packTemplatesRequest]);
-  const pickPackTemplate = async (template: PugPackTemplate) => {
-    if (packTemplatePending) return;
-    const capturedScope = scope;
-    const isCurrent = () => mounted.current && scopeRef.current === capturedScope;
-    setPackTemplatePending(true);
-    try {
-      const target = await ensureDraftConversation();
-      const prefilled = await activatePugPackTemplate({
-        api,
-        conversationId: target.id,
-        projectScope: packTemplateScope,
-        childWorkspaceMode: target.childWorkspaceMode,
-        template,
-        onPrefill: (prompt) => changeDraft(capturedScope, (previous) => ({ ...previous, content: prompt })),
-        reload,
-        isCurrent,
-      });
-      if (!prefilled || !isCurrent()) return;
-      setPackTemplatesOpen(false);
-      setPackOpen(false);
-      setTimeout(() => inputRef.current?.focus());
-    } catch (error) {
-      if (isCurrent()) notify({ tone: 'error', message: errorText(error) });
-    } finally {
-      if (mounted.current) setPackTemplatePending(false);
-    }
-  };
   // Lane tasks live in other conversations, so the broadcast window adds them to this chat's full history.
   const plan = useMemo(
     () =>
@@ -3368,7 +3381,6 @@ export function ConversationWorkspace({
         : undefined,
     [conversation?.id, groupView, workflows, state.workflows, state.conversations],
   );
-  const trajectoryRunId = conversationTrajectoryRunId(conversation?.id, workflows, state.runs);
   useEffect(() => {
     const workflow = traceRequest && workflows.find((item) => item.runIds.includes(traceRequest.runId));
     if (!conversation || !workflow) return;
@@ -3470,6 +3482,13 @@ export function ConversationWorkspace({
       if (mounted.current) setPinBusy(false);
     }
   }
+  /** A member's steps open in this conversation's Trace; only a run it does not know goes to the run history. */
+  function openRunTrace(runId: string) {
+    const workflow = workflows.find((item) => item.runIds.includes(runId));
+    if (!conversation || !workflow) return onInspect(runId);
+    setTraceSelection({ workflowId: workflow.id, runId });
+    setTraceFor(conversation.id);
+  }
   function jumpToMessage(id: string) {
     const timeline = conversationTimeline(messages, workflows, state.runs);
     const index = timeline.findIndex((row) =>
@@ -3518,7 +3537,12 @@ export function ConversationWorkspace({
     if (runId) onInspect(runId);
     else if (workflow) jumpToMessage(workflow.userMessageId);
   }
-  const { active, steeringRun, caption: steeringCaption } = resolveComposerSteering(state, conversation?.id);
+  const {
+    active,
+    currentRun,
+    steeringRun,
+    caption: steeringCaption,
+  } = resolveComposerSteering(state, conversation?.id);
   const stopTarget =
     workflows
       .filter((workflow) => !workflow.delegation && isExecutingWorkflow(workflow))
@@ -3565,6 +3589,39 @@ export function ConversationWorkspace({
       (draft.agentPresetId && !['standard', 'auto'].includes(draft.agentPresetId))
     );
   const chosenRuntime = execution.chosenRuntime;
+  // Picking an executor only sets the next message. While a task runs on another one, moving that task over is a
+  // choice of its own; packs, the Navigator and local redaction pick their own executors.
+  const liveRuntimeId = currentRun?.route?.runtimeId ?? active?.input?.runtimeId;
+  const switchNow =
+    running &&
+    active &&
+    !active.delegation &&
+    !active.input.pack &&
+    !active.input.hybridRoute &&
+    active.input.workMode !== 'navigator' &&
+    active.selectionSwitch?.state !== 'switching' &&
+    chosenRuntime?.status === 'ready' &&
+    liveRuntimeId &&
+    liveRuntimeId !== runtimeId
+      ? chosenRuntime
+      : undefined;
+  const [switching, setSwitching] = useState(false);
+  async function switchRunningTask() {
+    if (!conversation || !switchNow || switching) return;
+    setSwitching(true);
+    try {
+      await api(`/api/conversations/${conversation.id}/executor-selection`, {
+        runtimeId,
+        ...(model ? { model } : {}),
+        ...(effort ? { effort } : {}),
+      });
+      await reload?.();
+    } catch (error) {
+      notify({ tone: 'error', message: errorText(error) });
+    } finally {
+      if (mounted.current) setSwitching(false);
+    }
+  }
   const selectedModel = cursorModelForPin(execution.models, model);
   const mediaModelChosen = execution.mediaModels.some((item) => item.id === model);
   useEffect(() => setModelFallback(''), [scope]);
@@ -3768,21 +3825,22 @@ export function ConversationWorkspace({
       inputRef.current?.setSelectionRange(caret, caret);
     });
   }
-  function submitComposer(ctrlKey = false, textOnlyChosen = false) {
+  function submitComposer(ctrlKey = false) {
     const queue = running ? (autoSteer ? ctrlKey : !ctrlKey) : undefined;
-    return emptyComposer ? (queue ? undefined : steerEmptyComposer()) : send(queue, undefined, textOnlyChosen);
+    return emptyComposer ? (queue ? undefined : steerEmptyComposer()) : send(queue);
   }
-  /**
-   * `typed` is the composer's text, or a question card's answer (only offered while the composer is empty).
-   * `textOnlyChosen`: the user chose to send a text-only agent the words alone, without the files.
-   */
-  async function send(queue?: boolean, typed = content, textOnlyChosen = false) {
+  /** `typed` is the composer's text, or a question card's answer (only offered while the composer is empty). */
+  async function send(queue?: boolean, typed = content) {
     if (typed.trim() === '/bug') {
       openProblemReport();
       changeDraft(scope, (previous) => ({ ...previous, content: '' }));
       return;
     }
     if (changingProfileRequest.current) return;
+    if (preparingCheck) {
+      notify({ tone: 'info', message: '本机模型还在准备，好了再发；不想等就再点一次「本地脱敏」。' });
+      return;
+    }
     if ((!typed.trim() && !attachments.length && !quotes.length) || emptySteerRequests.current.has(scope)) return;
     // Enter pressed while the previous message is still going out is kept and sent right after it, not lost.
     if (sendingRef.current) {
@@ -3801,12 +3859,6 @@ export function ConversationWorkspace({
       notify({ tone: 'error', message: '直接搜索暂不支持文件或图片附件，请先移除附件。' });
       return;
     }
-    // A mixed group still goes out: the server gives the agent the words and the others the files.
-    if (!directSearch && textOnly && !textOnly.mixed && !textOnlyChosen) {
-      notify({ tone: 'error', message: textOnlyNotice, names: textOnlyNames });
-      return;
-    }
-    const outgoing = textOnly && !textOnly.mixed ? [] : attachments;
     if (unavailableProfile) {
       notify({ tone: 'error', message: '所选路由方案不可用，请选择自动或另一套路由方案。' });
       return;
@@ -3887,8 +3939,8 @@ export function ConversationWorkspace({
     }
     sendingRef.current = true;
     // Only uploading files keeps the composer busy; a plain message goes out without a wait.
-    setSending(outgoing.length > 0);
-    setSendingLabel(outgoing.length ? '正在上传附件…' : '');
+    setSending(attachments.length > 0);
+    setSendingLabel(attachments.length ? '正在上传附件…' : '');
     const capturedScope = scope;
     const isCurrent = () => mounted.current && scopeRef.current === capturedScope;
     const text = typed.trim() || (quotes.length ? '' : '请查看所附文件或图片，并说明内容与可协助的事项。');
@@ -3902,7 +3954,7 @@ export function ConversationWorkspace({
         scope: capturedScope,
         conversationId: conversation?.id ?? draft.createdConversation?.id,
         content: typed.trim(),
-        images: outgoing.flatMap((item) => (item.previewUrl ? [item.previewUrl] : [])),
+        images: attachments.flatMap((item) => (item.previewUrl ? [item.previewUrl] : [])),
         quotes: sentQuotes(quotes),
         sentAt: new Date().toISOString(),
         snapshot,
@@ -3966,12 +4018,7 @@ export function ConversationWorkspace({
         runtimeId: calledRuntime,
         ...outside
       } = groupCalled ? {} : calledFields(calledNow);
-      const planFirst =
-        snapshot.planFirst &&
-        !conversation?.swarm &&
-        calledNow.length <= 1 &&
-        !outside.deviceId &&
-        !outside.externalAgentId;
+      const planFirst = snapshot.planFirst && !conversation?.swarm && calledNow.length <= 1 && !outside.deviceId;
       const body: MessageInput = directSearch
         ? {
             clientMessageId: pendingId,
@@ -4028,7 +4075,7 @@ export function ConversationWorkspace({
       const targetId = target.id;
       if (!conversation) saveComposerSelection(targetId, remembered);
       sentConversation = target;
-      const attachmentIds = await uploadDraftAttachments(api, targetId, outgoing, isCurrent, (id, attachment) => {
+      const attachmentIds = await uploadDraftAttachments(api, targetId, attachments, isCurrent, (id, attachment) => {
         snapshot.attachments = snapshot.attachments.map((item) =>
           item.id === id ? { ...item, uploaded: { conversationId: targetId, attachment } } : item,
         );
@@ -4041,8 +4088,7 @@ export function ConversationWorkspace({
         {
           ...body,
           ...(attachmentIds.length ? { attachmentIds } : {}),
-          // An external agent called with @ answers this message itself, instead of PugPort's executors; a device
-          // called with @ takes it to another computer; several called go to a coordinator together.
+          // A device called with @ takes this message to another computer; several called go to a coordinator together.
           ...outside,
         },
       );
@@ -4201,7 +4247,19 @@ export function ConversationWorkspace({
   );
   const hasModSurface = modLayout.hasSurface;
   const modWorkspace = modLayout.main === 'mod' || (modsAllowed && !!modBinding && !modHidden && !experience.view);
-  const traceCovers = !modWorkspace && traceOpen;
+  // A chat with nothing in it yet: the Pugs sit above the composer, in the middle of the page.
+  const atHome = !messages.length && !pendingItems.length && !modWorkspace && !packShown;
+  const homeHybrid = conversation?.workMode === 'hybrid';
+  const waysShown =
+    modeChip && !conversation?.incognito && (!conversation?.workMode || homeHybrid || !!conversation.pack);
+  const packInProject = !!project && project.scope !== 'chat';
+  const previewPath = project?.path || state.settings.defaultProjectPath;
+  const routePreview = useRoutePreview(
+    api,
+    atHome && !runtimeId && !conversation?.workMode && !called.length && content.trim() && previewPath
+      ? { prompt: content, projectPath: previewPath }
+      : undefined,
+  );
   const pinLayout = pinRailLayout(modWorkspace ? 0 : pinGutter, pins.length);
   const modMetadata =
     experience.view?.manifest ??
@@ -4484,7 +4542,7 @@ export function ConversationWorkspace({
           id={modChatId}
           hidden={modWorkspace && !modChatOpen}
           role={modWorkspace ? 'region' : undefined}
-          className={`conversation-workspace ${modWorkspace ? 'mod-chat-drawer' : ''} ${dragging ? 'attachment-dragging' : ''}`}
+          className={`conversation-workspace ${atHome ? 'at-home' : ''} ${modWorkspace ? 'mod-chat-drawer' : ''} ${dragging ? 'attachment-dragging' : ''}`}
           aria-label={modWorkspace ? '聊天' : inProject ? '项目对话' : '日常对话'}
           onDragEnter={(event) => {
             if (event.dataTransfer.types.includes('Files')) {
@@ -4554,39 +4612,25 @@ export function ConversationWorkspace({
                     ''
                   }
                 />
-                {conversation?.swarm && (
+                {conversation?.swarm && conversation.workMode !== 'navigator' && (
                   <button
                     type="button"
-                    className={`conversation-trajectory-button ${conversation?.swarm ? 'open' : ''}`}
-                    aria-label={conversation?.swarm ? '切回普通对话' : '打开蜂群模式'}
-                    title={
-                      conversation?.swarm
-                        ? '回到普通对话；正在工作的成员会继续做完'
-                        : '蜂群模式：主 agent 可以招募多个成员分工协作，你能看到并直接指挥每个成员'
-                    }
-                    aria-pressed={conversation?.swarm ?? false}
+                    className="conversation-trajectory-button open"
+                    title="回到普通对话；正在工作的成员会继续做完"
                     disabled={swarmBusy}
                     onClick={() => {
-                      const enabled = !conversation?.swarm;
                       setSwarmBusy(true);
-                      void (async () => {
-                        try {
-                          const id = conversation?.id ?? (await ensureMediaConversation());
-                          let message = '已进入蜂群模式：左边是成员，右边是协作图，在下方给主 agent 布置任务。';
-                          if (enabled) await api(`/api/conversations/${id}`, { swarm: true }, 'PATCH');
-                          else message = await leaveSwarm(api, id, state.workflows);
+                      void leaveSwarm(api, conversation.id, state.workflows)
+                        .then(async (message) => {
                           await reload();
                           notify({ tone: 'success', message });
-                        } catch (error) {
-                          notify({ tone: 'error', message: errorText(error) });
-                        } finally {
-                          setSwarmBusy(false);
-                        }
-                      })();
+                        })
+                        .catch((error) => notify({ tone: 'error', message: errorText(error) }))
+                        .finally(() => setSwarmBusy(false));
                     }}
                   >
                     <GitBranch size={14} aria-hidden="true" />
-                    {conversation?.swarm ? '退出蜂群' : '蜂群'}
+                    退出蜂群
                   </button>
                 )}
               </div>
@@ -4611,13 +4655,16 @@ export function ConversationWorkspace({
             </div>
             <div className="toolbar-actions">
               {modToolbar}
-              {packAllowed && pack.memberCount > 0 && (
-                <PugPackOpenButton
-                  open={packShown}
-                  activeCount={pack.activeCount}
-                  onClick={() => setPackOpen(!packShown)}
-                />
-              )}
+              {packAllowed &&
+                // A pack's timeline stays open to look back on; other chats offer it only while members are recent.
+                (pack.memberCount > 0 ||
+                  (!!conversation?.pack && workflows.some((item) => item.delegation && !item.deletedAt))) && (
+                  <PugPackOpenButton
+                    open={packShown}
+                    activeCount={pack.activeCount}
+                    onClick={() => setPackOpen(!packShown)}
+                  />
+                )}
               {conversation && !conversation.incognito && (
                 <>
                   {savedSideChats.length > 0 && (
@@ -4650,15 +4697,6 @@ export function ConversationWorkspace({
                       }}
                     />
                   )}
-                  <div className="toolbar-item">
-                    <button type="button" className="toolbar-button" aria-label="新侧聊" onClick={() => openSideChat()}>
-                      <MessageSquarePlus size={15} />
-                    </button>
-                    <div className="toolbar-tip">
-                      <strong>新侧聊</strong>
-                      <small>在旁边单独提问，不打断这条对话</small>
-                    </div>
-                  </div>
                 </>
               )}
               <GrokHistorySync
@@ -4698,7 +4736,7 @@ export function ConversationWorkspace({
                 <div className="toolbar-item">
                   <button
                     type="button"
-                    className={`toolbar-button ${traceOpen ? 'open' : ''}`}
+                    className={`toolbar-button toolbar-trace ${traceOpen ? 'open' : ''}`}
                     aria-label="查看当前对话轨迹"
                     aria-pressed={traceOpen}
                     onClick={() => {
@@ -4707,42 +4745,14 @@ export function ConversationWorkspace({
                     }}
                   >
                     <Activity size={15} aria-hidden="true" />
+                    <span>轨迹</span>
                   </button>
                   <div className="toolbar-tip">
                     <strong>轨迹</strong>
-                    <small>看这条对话每一步做了什么</small>
+                    <small>从头到尾看这条对话的每一步</small>
                   </div>
                 </div>
               )}
-              <div className="toolbar-item">
-                <button
-                  type="button"
-                  className="toolbar-button conversation-tools-button"
-                  aria-label="协作与后台工作"
-                  aria-pressed={toolsPane === 'work'}
-                  onClick={() => {
-                    if (toolsPane === 'work') {
-                      setToolsWorkOpened(false);
-                      setToolsPane(toolsDesktopOpened ? 'desktop' : undefined);
-                      return;
-                    }
-                    void ensureDraftConversation()
-                      .then((target) => {
-                        if (toolsConversation?.id !== target.id) setToolsDesktopOpened(false);
-                        setToolsConversation(target);
-                        setToolsWorkOpened(true);
-                        setToolsPane('work');
-                      })
-                      .catch((error) => notify({ tone: 'error', message: errorText(error) }));
-                  }}
-                >
-                  <Users size={15} aria-hidden="true" />
-                </button>
-                <div className="toolbar-tip">
-                  <strong>协作</strong>
-                  <small>工作线、对话消息、定时和 PR 监控</small>
-                </div>
-              </div>
               <div className="toolbar-item toolbar-more" ref={moreRef}>
                 <button
                   type="button"
@@ -4756,6 +4766,54 @@ export function ConversationWorkspace({
                 </button>
                 {moreOpen && (
                   <div className="context-menu toolbar-more-menu" role="menu" aria-label="更多对话工具">
+                    {conversation && !conversation.incognito && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        tabIndex={-1}
+                        aria-label="新侧聊"
+                        title="在旁边单独提问，不打断这条对话"
+                        onClick={() => {
+                          setMoreOpen(false);
+                          openSideChat();
+                        }}
+                      >
+                        <span className="context-icon">
+                          <MessageSquarePlus size={14} aria-hidden="true" />
+                        </span>
+                        <span>新侧聊</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      role="menuitemcheckbox"
+                      tabIndex={-1}
+                      aria-label="协作与后台工作"
+                      aria-checked={toolsPane === 'work'}
+                      title="工作线、对话消息、定时和 PR 监控"
+                      onClick={() => {
+                        setMoreOpen(false);
+                        if (toolsPane === 'work') {
+                          setToolsWorkOpened(false);
+                          setToolsPane(toolsDesktopOpened ? 'desktop' : undefined);
+                          return;
+                        }
+                        void ensureDraftConversation()
+                          .then((target) => {
+                            if (toolsConversation?.id !== target.id) setToolsDesktopOpened(false);
+                            setToolsConversation(target);
+                            setToolsWorkOpened(true);
+                            setToolsPane('work');
+                          })
+                          .catch((error) => notify({ tone: 'error', message: errorText(error) }));
+                      }}
+                    >
+                      <span className="context-icon">
+                        <Clock size={14} aria-hidden="true" />
+                      </span>
+                      <span>协作和定时</span>
+                      {toolsPane === 'work' && <Check size={14} className="toolbar-more-check" aria-hidden="true" />}
+                    </button>
                     <button
                       type="button"
                       role="menuitemcheckbox"
@@ -4785,23 +4843,6 @@ export function ConversationWorkspace({
                       <span>终端 / 网页</span>
                       {toolsPane === 'desktop' && <Check size={14} className="toolbar-more-check" aria-hidden="true" />}
                     </button>
-                    {packTemplatesAllowed && (
-                      <button
-                        type="button"
-                        role="menuitem"
-                        tabIndex={-1}
-                        onClick={() => {
-                          setMoreOpen(false);
-                          setPackOpen(false);
-                          setPackTemplatesOpen(true);
-                        }}
-                      >
-                        <span className="context-icon">
-                          <Users size={14} aria-hidden="true" />
-                        </span>
-                        <span>狗群模式模板</span>
-                      </button>
-                    )}
                   </div>
                 )}
               </div>
@@ -4881,7 +4922,7 @@ export function ConversationWorkspace({
               api={api}
               reload={reload}
               notify={notify}
-              onInspect={onInspect}
+              onInspect={openRunTrace}
               onLines={(lines) => setSwarmLines({ conversationId: conversation.id, lines })}
               onExample={conversation.swarm ? setContent : undefined}
             />
@@ -4907,26 +4948,8 @@ export function ConversationWorkspace({
                 api={api}
                 reload={reload}
                 notify={notify}
-                onInspect={onInspect}
+                onInspect={openRunTrace}
                 onBackToChat={() => setPackOpen(false)}
-                onPickTemplate={(template) => void pickPackTemplate(template)}
-              />
-            </div>
-          )}
-          {packPickerShown && (
-            <div className="pug-pack-template-panel">
-              <button
-                type="button"
-                className="icon-button pug-pack-template-close"
-                aria-label="关闭狗群模式模板"
-                onClick={() => setPackTemplatesOpen(false)}
-              >
-                <X size={14} aria-hidden="true" />
-              </button>
-              <PugPackTemplatePicker
-                projectScope={packTemplateScope}
-                disabled={packTemplatePending}
-                onPickTemplate={(template) => void pickPackTemplate(template)}
               />
             </div>
           )}
@@ -4947,7 +4970,6 @@ export function ConversationWorkspace({
             <ReplyPaths ref={replyPathsRef} scope={scope} projectPath={project?.path} api={api} notify={notify}>
               <div
                 className="conversation-scroll"
-                inert={!modWorkspace && traceOpen}
                 ref={scrollRef}
                 onContextMenu={(event) => {
                   const pathTarget = (event.target as Element).closest('[data-local-path], [data-relative-path]');
@@ -5043,31 +5065,21 @@ export function ConversationWorkspace({
                   modWorkspace ? (
                     <div className="mod-chat-empty">有问题，在这里问。</div>
                   ) : (
-                    // The template picker above replaces the welcome while it is open, so the hero is never cut off.
-                    <div className="conversation-empty" hidden={packPickerShown}>
-                      <WorkspaceWelcomeBadge />
-                      <h1>{inProject ? `在 ${project.name} 中开始` : '今天想完成什么？'}</h1>
-                      <WorkspaceWelcome
-                        onPrefill={(text) => {
-                          changeDraft(scope, (previous) => prefillDraft(previous, text));
-                          setTimeout(() => {
-                            const input = inputRef.current;
-                            if (!input) return;
-                            input.focus();
-                            input.setSelectionRange(input.value.length, input.value.length);
-                          });
-                        }}
-                        onOpenPack={
-                          packTemplatesAllowed
-                            ? () => {
-                                setPackOpen(false);
-                                setPackTemplatesOpen(true);
-                              }
-                            : undefined
-                        }
-                        onCreateBot={conversation?.incognito ? undefined : onCreateBot}
-                        onOpenResearch={conversation?.incognito ? undefined : onOpenResearch}
-                      />
+                    <div className="conversation-empty">
+                      {conversation?.pack ? (
+                        <PackHome state={state} pack={conversation.pack} lead={conversation.navigatorRoute} />
+                      ) : (
+                        <PugHome
+                          state={state}
+                          projectName={inProject ? project.name : undefined}
+                          picked={runtimeId || undefined}
+                          expected={routePreview?.runtimeId}
+                          hybrid={conversation?.workMode === 'hybrid' ? conversation.hybridRoute : undefined}
+                          now={Date.now()}
+                          onPick={(value) => void selectExecutionChoice(value)}
+                          onAllAccounts={onAllAccounts}
+                        />
+                      )}
                       <StartChecklist
                         visible={modLayout.main !== 'mod'}
                         state={state}
@@ -5083,7 +5095,6 @@ export function ConversationWorkspace({
                     onAnswer={
                       emptyComposer ? (answer) => void send(running ? !autoSteer : undefined, answer) : undefined
                     }
-                    onManageConnectors={onManageConnectors}
                     messages={messages}
                     workflows={workflows}
                     state={displayState}
@@ -5197,7 +5208,7 @@ export function ConversationWorkspace({
                 api={api}
                 notify={notify}
                 initialWorkflowId={traceSelection?.workflowId}
-                initialRunId={traceSelection ? traceSelection.runId : trajectoryRunId}
+                initialRunId={traceSelection?.runId}
                 onClose={() => setTraceFor(undefined)}
                 onInspect={onInspect}
                 onBranchAndReplay={conversation.incognito ? undefined : (target) => void branchAndReplay(target)}
@@ -5218,11 +5229,7 @@ export function ConversationWorkspace({
             }
             onSideChat={conversation?.incognito ? undefined : (text, messageId) => openSideChat(text, messageId)}
           />
-          <div
-            className="conversation-composer-wrap"
-            data-trace-covers={traceCovers ? 'true' : undefined}
-            hidden={traceCovers && ownApprovals.length === 0}
-          >
+          <div className="conversation-composer-wrap">
             {!following && messages.length > 0 && (
               <button
                 className="scroll-latest icon-button"
@@ -5302,7 +5309,7 @@ export function ConversationWorkspace({
             )}
             {onOpenSettings && !conversation?.incognito && <LayaFirstUseNotice onOpenSettings={onOpenSettings} />}
             <ConversationTaskDock workflows={workflows} state={displayState} />
-            <div className="composer-anchor" hidden={traceCovers}>
+            <div className="composer-anchor">
               {slashOpen && (
                 <SlashCommands
                   incognito={conversation?.incognito}
@@ -5315,7 +5322,6 @@ export function ConversationWorkspace({
 
               {mentionQuery && (
                 <MentionMenu
-                  externalAgentsStatus={mentionQuery.tier === 2 ? externalAgentsStatus : undefined}
                   unconnectedServers={unconnectedServers}
                   onPickServer={(server) => {
                     const selected = unconnectedServers.find((item) =>
@@ -5373,6 +5379,7 @@ export function ConversationWorkspace({
               {modeOpen && modeChip && (
                 <ModeMenu
                   mode={conversation?.workMode}
+                  pack={conversation?.pack?.name}
                   menuRef={modeRef}
                   onPick={pickMode}
                   route={navigatorRouteLabel(state, conversation?.navigatorRoute)}
@@ -5419,6 +5426,35 @@ export function ConversationWorkspace({
                   popoverRef={hybridRef}
                 />
               )}
+              {guideOpen && state.localModels && (
+                <LocalModelGuide
+                  view={state.localModels}
+                  popoverRef={guideRef}
+                  onAsk={(prompt) => {
+                    setGuideOpen(false);
+                    // What the user already wrote stays, above the request.
+                    setContent(content.trim() ? `${content.trimEnd()}\n\n${prompt}` : prompt);
+                    setTimeout(() => inputRef.current?.focus());
+                  }}
+                />
+              )}
+              {packPickerOpen && modeChip && (
+                <PackPicker
+                  own={state.settings.packs}
+                  inProject={packInProject}
+                  value={conversation?.pack?.id}
+                  onPick={pickPack}
+                  onManage={
+                    onOpenSettings
+                      ? () => {
+                          setPackPickerOpen(false);
+                          onOpenSettings('packs');
+                        }
+                      : undefined
+                  }
+                  popoverRef={packPickerRef}
+                />
+              )}
               {groupMembersOpen && modeChip && conversation && groupMode && (
                 <GroupMembersPopover
                   choices={allMentionChoices}
@@ -5438,7 +5474,7 @@ export function ConversationWorkspace({
               )}
               {plusOpen && (
                 <div className="composer-menu" role="menu" ref={plusRef}>
-                  <p className="composer-menu-hint">@ 叫角色或执行器 · @@ 叫设备或 Bot · /search 联网搜索</p>
+                  <p className="composer-menu-hint">@ 叫角色或执行器 · @@ 叫设备 · /search 联网搜索</p>
                   <button
                     type="button"
                     role="menuitem"
@@ -5469,7 +5505,7 @@ export function ConversationWorkspace({
                     >
                       <SquareDashed size={15} />
                       <span>工作模式</span>
-                      <small>领航、混合模式、群聊等</small>
+                      <small>领航、本地脱敏、群聊等</small>
                     </button>
                   )}
                   <button
@@ -5487,22 +5523,6 @@ export function ConversationWorkspace({
                     <span>只读</span>
                     {composerReadOnly && <Check size={14} className="composer-menu-check" />}
                   </button>
-                  {onNewExternalChat &&
-                    (['grok-bot', 'muse'] as const).map((agentId) => (
-                      <button
-                        key={agentId}
-                        type="button"
-                        role="menuitem"
-                        tabIndex={-1}
-                        onClick={() => {
-                          setPlusOpen(false);
-                          onNewExternalChat(agentId);
-                        }}
-                      >
-                        <AtSign size={15} />
-                        <span>{agentId === 'grok-bot' ? '打开 Grok Bot 对话' : '打开 Muse 对话'}</span>
-                      </button>
-                    ))}
                   <button
                     type="button"
                     role="menuitem"
@@ -5618,6 +5638,10 @@ export function ConversationWorkspace({
                       }}
                       onSelection={(value, picked) => {
                         void selectExecutionChoice(value, picked);
+                      }}
+                      onAddLocalModel={() => {
+                        setOptions(false);
+                        setGuideOpen(true);
                       }}
                       onModel={(value) => {
                         void selectRoute({ model: value, effort: '' });
@@ -5762,26 +5786,6 @@ export function ConversationWorkspace({
                     <span>这个项目的文件夹现在找不到了。可以照常发消息，先按聊天回复；文件夹回来后自动恢复。</span>
                   </div>
                 )}
-                {boundAgentId && (
-                  <div className="composer-once-writer" role="status">
-                    <span translate="no">
-                      {boundAgentReason
-                        ? withNames('{0} 当前不可用：{1}', [
-                            externalAgentCatalog[boundAgentId].name,
-                            translateInterfaceText(boundAgentReason),
-                          ])
-                        : withNames('发送给 {0}', [externalAgentCatalog[boundAgentId].name])}
-                    </span>
-                    <button
-                      type="button"
-                      className="button ghost tiny"
-                      disabled={unbinding}
-                      onClick={() => void unbindExternalAgent()}
-                    >
-                      解除绑定
-                    </button>
-                  </div>
-                )}
                 {draft.writer && (
                   <div className="composer-once-writer" role="status">
                     <span>
@@ -5815,22 +5819,6 @@ export function ConversationWorkspace({
                   <p className="unavailable-runtime" role="alert">
                     {execution.label}。请选择其他执行器或自动调度后发送。
                   </p>
-                )}
-                {!directSearch && textOnly && (
-                  <div className="unavailable-runtime attachment-text-only" role={textOnly.mixed ? 'status' : 'alert'}>
-                    <span translate="no">{withNames(textOnlyNotice, textOnlyNames)}</span>
-                    {!textOnly.mixed && (
-                      <button
-                        type="button"
-                        className="button ghost tiny"
-                        translate="no"
-                        disabled={sending || (!content.trim() && !quotes.length)}
-                        onClick={() => void submitComposer(false, true)}
-                      >
-                        {withNames('只把文字发给 {0}', textOnlyNames)}
-                      </button>
-                    )}
-                  </div>
                 )}
                 {attachments.length > 0 && (
                   <div className="attachment-drafts" aria-label="待发送附件">
@@ -6003,7 +5991,11 @@ export function ConversationWorkspace({
                       void pastedAttachmentFiles(files).then((recovered) => addFiles(recovered, pasteScope));
                     }
                   }}
-                  placeholder="想做什么？"
+                  placeholder={
+                    atHome && conversation?.pack
+                      ? withNames('要「{0}」做什么？', [translateInterfaceText(conversation.pack.name)])
+                      : '想做什么？'
+                  }
                   rows={3}
                   onCompositionStart={() => {
                     composition.current = { active: true, endedAt: -Infinity };
@@ -6153,9 +6145,44 @@ export function ConversationWorkspace({
                     >
                       <Plus size={17} />
                     </button>
-                    {modeChip && conversation?.workMode && (
+                    {waysShown && (
+                      <div className={`home-ways${atHome ? '' : ' compact'}`}>
+                        {state.app?.hybridMode && (
+                          <LocalCheckToggle
+                            on={homeHybrid}
+                            available={localModelReady || homeHybrid}
+                            preparing={preparingCheck}
+                            busy={modeBusy || running}
+                            pair={hybridPairLabel(state, conversation?.hybridRoute)}
+                            onToggle={() => {
+                              if (preparingCheck) return stopPreparing();
+                              if (!homeHybrid && !localModelReady) return setGuideOpen(!guideOpen);
+                              pickMode(homeHybrid ? null : 'hybrid');
+                            }}
+                            onChoose={() => conversation && setHybridOpen(conversation.id)}
+                          />
+                        )}
+                        {!preparingCheck && (
+                          <PackToggle
+                            pack={conversation?.pack}
+                            busy={modeBusy || running}
+                            open={packPickerOpen}
+                            onToggle={() =>
+                              pickPack(
+                                conversation?.pack
+                                  ? null
+                                  : (defaultPack(state.settings.packs, packInProject)?.id ?? null),
+                              )
+                            }
+                            onChoose={() => setPackPickerOpen(!packPickerOpen)}
+                          />
+                        )}
+                      </div>
+                    )}
+                    {modeChip && conversation?.workMode && !waysShown && (
                       <ModeChip
                         mode={conversation?.workMode}
+                        pack={conversation?.pack?.name}
                         open={modeOpen}
                         disabled={running || modeBusy}
                         onToggle={() => {
@@ -6166,13 +6193,15 @@ export function ConversationWorkspace({
                         }}
                         onClear={() => pickMode(null)}
                         detail={
-                          conversation?.workMode === 'navigator'
-                            ? navigatorRouteLabel(state, conversation.navigatorRoute)
-                            : conversation?.workMode === 'hybrid'
-                              ? hybridPairLabel(state, conversation.hybridRoute)
-                              : groupMode && conversation?.groupChat
-                                ? withNames('{0} 位成员', [String(conversation.groupChat.members.length)])
-                                : undefined
+                          conversation?.pack
+                            ? undefined
+                            : conversation?.workMode === 'navigator'
+                              ? navigatorRouteLabel(state, conversation.navigatorRoute)
+                              : conversation?.workMode === 'hybrid'
+                                ? hybridPairLabel(state, conversation.hybridRoute)
+                                : groupMode && conversation?.groupChat
+                                  ? withNames('{0} 位成员', [String(conversation.groupChat.members.length)])
+                                  : undefined
                         }
                       />
                     )}
@@ -6267,6 +6296,18 @@ export function ConversationWorkspace({
                           <X size={11} />
                         </button>
                       </span>
+                    )}
+                    {switchNow && (
+                      <button
+                        type="button"
+                        className="composer-tag composer-switch-now"
+                        disabled={switching}
+                        onClick={() => void switchRunningTask()}
+                        title="停下正在做的这一步，由它接着做；做完的步骤都留着。不点的话，从下一条消息开始用它。"
+                      >
+                        <ArrowRightLeft size={11} aria-hidden="true" />
+                        <span translate="no">{withNames('现在就换 {0}', [switchNow.label])}</span>
+                      </button>
                     )}
                     {hasSchedule && (
                       <button
@@ -6401,6 +6442,23 @@ export function ConversationWorkspace({
                 </div>
               </form>
             </div>
+            {atHome && (
+              <>
+                <DispatchNote
+                  state={state}
+                  picked={runtimeId || undefined}
+                  expected={routePreview?.runtimeId}
+                  hybrid={homeHybrid ? conversation?.hybridRoute : undefined}
+                  pack={conversation?.pack}
+                />
+                <HomeTasks
+                  state={state}
+                  conversations={state.conversations ?? []}
+                  now={Date.now()}
+                  onOpen={(value) => onConversation(value)}
+                />
+              </>
+            )}
             <ConversationTaskDock workflows={workflows} state={displayState} stats />
             {/* Persistent hints only describe confirmation and read-only mode. */}
             {hint && (
@@ -6421,7 +6479,6 @@ export function ConversationWorkspace({
             state={state}
             api={api}
             notify={notify}
-            onManageConnectors={onManageConnectors}
             onOpenSettings={onOpenSettings}
             memory={
               project ? (
@@ -6616,7 +6673,6 @@ export const ConversationHistory = memo(function ConversationHistory({
   onMarkup,
   knownMentionNames = [],
   onConversation,
-  onManageConnectors,
   onAnswer,
 }: {
   messages: ConversationMessage[];
@@ -6642,7 +6698,6 @@ export const ConversationHistory = memo(function ConversationHistory({
   onMarkup?: (result: MarkupResult) => boolean;
   knownMentionNames?: string[];
   onConversation?: (conversation: Conversation) => void;
-  onManageConnectors?: () => void;
   /** A question card's button: sent like a typed message. */
   onAnswer?: (text: string) => void;
 }) {
@@ -6690,7 +6745,6 @@ export const ConversationHistory = memo(function ConversationHistory({
         )
           return [message];
         if (
-          externalReplyIsNotice(message) ||
           (message.replyIdentity?.kind === 'system' && !message.systemNotice && !message.device) ||
           !message.content.trim() ||
           message.content.trim() === message.systemNotice?.text.trim()
@@ -6741,10 +6795,7 @@ export const ConversationHistory = memo(function ConversationHistory({
     if (message.role !== 'assistant') continue;
     const owner = message.workflowId ? byId.get(message.workflowId) : byFinalMessage.get(message.id);
     if (!owner || owner.conversationId !== message.conversationId) continue;
-    if (
-      owner.finalMessageId !== message.id &&
-      (message.systemNotice || message.replyIdentity?.kind === 'system' || externalReplyIsNotice(message))
-    )
+    if (owner.finalMessageId !== message.id && (message.systemNotice || message.replyIdentity?.kind === 'system'))
       continue;
     if (!lastReplyAt.has(owner.id) || Date.parse(message.createdAt) > Date.parse(lastReplyAt.get(owner.id)!))
       lastReplyAt.set(owner.id, message.createdAt);
@@ -6778,7 +6829,6 @@ export const ConversationHistory = memo(function ConversationHistory({
   const shownDays = new Set<string>();
   const mentionNames = [
     ...knownMentionNames,
-    ...Object.values(externalAgentCatalog).map((agent) => agent.name),
     ...(state.settings.agentPresets ?? []).map((preset) => preset.name),
     ...state.targets.map((target) => target.label),
     ...messages.flatMap((message) => (message.device ? [message.device.name] : [])),
@@ -6955,7 +7005,6 @@ export const ConversationHistory = memo(function ConversationHistory({
       <DelegatedMessage
         key={`message:${row.message.id}`}
         message={row.message}
-        onManageConnectors={onManageConnectors}
         onConversation={onConversation}
         workflow={owner}
         caller={byId.get(owner.delegation.parentId)}
@@ -6972,7 +7021,6 @@ export const ConversationHistory = memo(function ConversationHistory({
         key={composerMessageKey(row.message)}
         message={row.message}
         searchWorkflow={byId.get(row.message.webSearch?.answer?.workflowId ?? '')}
-        onManageConnectors={onManageConnectors}
         onConversation={onConversation}
         lastUserMessage={row.message.id === lastUserMessageId}
         running={running}
@@ -6997,7 +7045,8 @@ export const ConversationHistory = memo(function ConversationHistory({
                 owner?.agentPreset && owner.agentPreset.id !== 'standard'
                   ? shownMentionName({ kind: 'role', ...owner.agentPreset })
                   : undefined,
-                owner?.input.runtimeId
+                // The account a mode or pack keeps for its lead is not someone the user called.
+                owner?.input.runtimeId && !owner.input.runtimeIdFromMode
                   ? (() => {
                       const target = state.targets.find((item) => item.id === owner.input.runtimeId);
                       return target && shownName(executorMentionName(target));
@@ -7229,13 +7278,12 @@ function delegatedPreview(content: string): string {
   return (first || meaningful[1] || '').slice(0, 120);
 }
 /**
- * A message's words as shown: PugPort's own notices (including an outside agent's status while it has no reply)
- * translate, what agents and people wrote stays as written.
+ * A message's words as shown: PugPort's own notices translate, what agents and people wrote stays as written.
  */
 const shownContent = (message: ConversationMessage) =>
   message.systemNotice
     ? translateInterfaceText(message.systemNotice.text)
-    : externalReplyIsNotice(message) || (message.replyIdentity?.kind === 'system' && !message.device)
+    : message.replyIdentity?.kind === 'system' && !message.device
       ? translateInterfaceText(message.content)
       : message.content;
 /**
@@ -7294,10 +7342,8 @@ function DelegatedMessage({
   notify,
   onQuoteMessage,
   onConversation,
-  onManageConnectors,
 }: {
   onConversation?: (conversation: Conversation) => void;
-  onManageConnectors?: () => void;
   message: ConversationMessage;
   workflow: Workflow;
   caller?: Workflow;
@@ -7305,7 +7351,6 @@ function DelegatedMessage({
   pinned?: boolean;
   onPinMessage?: (id: string) => void;
   pinBusy?: boolean;
-  /** For an outside agent's reply: its retry and hand-over buttons. */
   api?: Api;
   notify?: Notify;
   onQuoteMessage?: (message: ConversationMessage) => void;
@@ -7333,7 +7378,7 @@ function DelegatedMessage({
         {state.settings?.showAutomaticReplyIdentity !== false && (
           <ReplyIdentity identity={namedIdentity(replyIdentity(message, workflow, state.runs), state.targets)} />
         )}
-        {externalReplyIsNotice(message) ? null : message.systemNotice ? (
+        {message.systemNotice ? (
           <>
             <SystemNoticeView notice={message.systemNotice} />
             {message.systemNotice.switchExecutor && api && notify && (
@@ -7365,9 +7410,7 @@ function DelegatedMessage({
             <MessageText text={message.content} />
           </ParticipantBody>
         )}
-        {message.externalAgent && notify && (
-          <ExternalReplyPanel message={message} api={api} notify={notify} onManageConnectors={onManageConnectors} />
-        )}
+        <ExternalReplyPanel message={message} />
       </div>
       <div className="message-actions">
         {api && notify && onConversation && (
@@ -7438,14 +7481,12 @@ function Message({
   onQuoteMessage,
   onMarkup,
   onConversation,
-  onManageConnectors,
   lastUserMessage,
   running,
   ownMessage = true,
   switchExecutor,
 }: {
   onConversation?: (conversation: Conversation) => void;
-  onManageConnectors?: () => void;
   lastUserMessage?: boolean;
   running?: boolean;
   ownMessage?: boolean;
@@ -7453,7 +7494,6 @@ function Message({
   switchExecutor?: ReactNode;
   message: ConversationMessage;
   searchWorkflow?: Workflow;
-  /** For an external agent's reply: its actions (apply, retry, hand over). */
   api?: Api;
   /** The role that answered, when it was not the default assistant; already shown (ParticipantHeading). */
   persona?: string;
@@ -7494,7 +7534,7 @@ function Message({
         />
       )}
 
-      {participant && onQuoteMessage && message.content && !externalReplyIsNotice(message) && (
+      {participant && onQuoteMessage && message.content && (
         <button
           type="button"
           className="icon-button"
@@ -7612,7 +7652,7 @@ function Message({
           onConversation={onConversation}
           onCancel={() => setEditing(false)}
         />
-      ) : externalReplyIsNotice(message) ? null : message.systemNotice ? (
+      ) : message.systemNotice ? (
         <>
           <SystemNoticeView notice={message.systemNotice} />
           {switchExecutor}
@@ -7636,9 +7676,7 @@ function Message({
         )
       ) : null}
       {message.combinedFrom?.length ? <CombinedReplyNote names={message.combinedFrom} /> : null}
-      {message.externalAgent && (
-        <ExternalReplyPanel message={message} api={api} notify={notify} onManageConnectors={onManageConnectors} />
-      )}
+      <ExternalReplyPanel message={message} />
       {message.steering && (
         <p className={`steering-status steering-${message.steering.status}`} role="status">
           {message.steering.status === 'pending'

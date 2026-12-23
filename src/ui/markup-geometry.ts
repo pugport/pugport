@@ -131,4 +131,4 @@ export function gestureToMark(
 export const markHalo = (color: string) => (color === '#ffffff' ? 'rgba(0,0,0,.65)' : 'rgba(255,255,255,.92)');
 export const badgeInk = (color: string) => (color === '#ffffff' || color === '#f59e0b' ? '#111827' : '#ffffff');
 export const markFont = (size: number) =>
-  `700 ${size}px "Inter Variable", "Noto Sans SC Variable", "Segoe UI", sans-serif`;
+  `700 ${size}px "Geist Variable", "Noto Sans SC Variable", "Segoe UI", sans-serif`;

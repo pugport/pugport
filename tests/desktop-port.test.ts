@@ -492,8 +492,8 @@ test('main shares the selected origin with all consumers and publishes only afte
         'export class OwnedBackend {state={phase:"ready"};constructor(options){holder.changed=options.changed;calls.push(["backend",options.port]);}async start(){await starting;holder.changed(this.state);}async stop(){}sendAccount(){}}',
       './shell.ts':
         'export const createDesktopShell=options=>{calls.push(["shell",options.origin]);options.onWindowCreated(desktop.window);return desktop;};',
-      './web-bridge.ts':
-        'export class WebBridge {constructor(options){calls.push(["bridge",options.port]);}dispose(){}}',
+      './api-billing.ts':
+        'export class ApiBillingBridge {constructor(options){calls.push(["bridge",options.port]);}dispose(){}}',
       './project-tools.ts':
         'export class ProjectTools {activeTerminals=0;constructor(options){calls.push(["tools",options.origin]);}install(){calls.push(["tools-installed"]);}register(window){calls.push(["tools-window",window===desktop.window]);}dispose(){calls.push(["tools-disposed"]);}}',
       './data-directory.ts': 'export const desktopDataDirectory=()=>"isolated-unused";',

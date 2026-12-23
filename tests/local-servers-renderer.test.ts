@@ -29,7 +29,7 @@ test(
           loader: 'tsx',
           contents: `
 import React,{useState} from 'react';import{createRoot}from'react-dom/client';
-import '@fontsource-variable/inter';import '@fontsource-variable/noto-sans-sc';import '@fontsource-variable/jetbrains-mono';
+import '@fontsource-variable/geist';import '@fontsource-variable/noto-sans-sc';import '@fontsource-variable/jetbrains-mono';
 import './src/ui/studio.css';import './src/ui/settings.css';
 import{FreeSourceRow}from'./src/ui/Executors';
 import{LocalServerSettings}from'./src/ui/LocalServers';

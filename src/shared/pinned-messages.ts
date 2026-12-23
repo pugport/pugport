@@ -136,7 +136,7 @@ const clip = (text: string, max: number) => {
 };
 
 /** Plain words from one Markdown line: no markers, links keep their text, code keeps its content. */
-const plainLine = (line: string) =>
+export const plainLine = (line: string) =>
   line
     .replace(/^\s{0,3}(?:#{1,6}\s+|>\s*|[-*+]\s+|\d+[.)]\s+)/, '')
     .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')

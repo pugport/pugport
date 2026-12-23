@@ -193,8 +193,10 @@ export function resolvePugArchetype(input: PugRosterInput): PugArchetypeId {
 
   if (delegation?.role === 'scout') return 'scout';
 
-  if (!input.id) return 'helper';
-  return NON_RESERVED_PUG_POOL[fnv1a32(input.id) % NON_RESERVED_PUG_POOL.length] ?? 'helper';
+  // A pack member keeps the pug its name has on the pack's page, whichever task it is on.
+  const seed = delegation?.agent?.member ? delegation.agent.label : input.id;
+  if (!seed) return 'helper';
+  return NON_RESERVED_PUG_POOL[fnv1a32(seed) % NON_RESERVED_PUG_POOL.length] ?? 'helper';
 }
 
 /** Returns a 6-color collar ring starting with the archetype's canonical collar. */

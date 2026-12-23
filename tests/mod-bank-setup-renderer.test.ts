@@ -28,7 +28,7 @@ test(
           loader: 'tsx',
           contents: `
 import React,{useState} from 'react';import{createRoot}from'react-dom/client';
-import '@fontsource-variable/inter';import '@fontsource-variable/noto-sans-sc';
+import '@fontsource-variable/geist';import '@fontsource-variable/noto-sans-sc';
 import './src/ui/studio.css';import './src/ui/settings.css';import './src/ui/StorePage.css';
 import {StorePage} from './src/ui/StorePage';import {BankLinkDialog} from './src/ui/BankLinkDialog';
 import {ConfirmDialogHost} from './src/ui/ConfirmDialog';import {InboxButton} from './src/ui/InboxPanel';

@@ -227,6 +227,14 @@ declare global {
         fromPage?: number;
       }): Promise<{ pageCount: number; pages: { page: number; text: string }[]; nextPage?: number }>;
     };
+    tools: {
+      /**
+       * Answers calls to one tool declared in the manifest. Register it while the entry script loads: PugPort may open
+       * the Mod hidden just for a call. Arguments already match the declared input. Return JSON data of at most 64 KiB;
+       * a thrown Error's message goes to the AI.
+       */
+      handle(name: string, handler: (args: any) => unknown): void;
+    };
     on<K extends keyof ModEvents>(event: K, listener: (data: ModEvents[K]) => void): () => void;
   }
 }

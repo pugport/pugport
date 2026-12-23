@@ -141,20 +141,15 @@ async function fakePugPort(t: TestContext, readOnlyTrigger?: string, scopeNote?:
       });
     if (posted && url.pathname === '/api/external/conversations/conv-1/messages') {
       const body = JSON.parse(raw || '{}');
-      return reply(
-        201,
-        /@@Muse/.test(body.message)
-          ? { conversationId: 'conv-1', messageId: 'm4', handedTo: 'Muse' }
-          : {
-              conversationId: 'conv-1',
-              messageId: 'm5',
-              taskId: 'task-9',
-              status: 'queued',
-              permission: body.write ? 'workspace-write' : 'read-only',
-              readOnlyTrigger,
-              scopeNote,
-            },
-      );
+      return reply(201, {
+        conversationId: 'conv-1',
+        messageId: 'm5',
+        taskId: 'task-9',
+        status: 'queued',
+        permission: body.write ? 'workspace-write' : 'read-only',
+        readOnlyTrigger,
+        scopeNote,
+      });
     }
     if (posted && url.pathname === '/api/external/conversations/conv-2/messages')
       return reply(400, { error: 'write: true is not possible here.' });
@@ -887,8 +882,6 @@ test('an agent manages PugPort like a thread manager: tasks, conversations, foll
   assert.equal(posts().at(-1)!.token, token);
   await client.call('send_message', { conversation_id: 'conv-1', message: 'Fix it', write: true });
   assert.deepEqual(posts().at(-1)!.body, { message: 'Fix it', write: true, callerContext });
-  const handed = await client.call('send_message', { conversation_id: 'conv-1', message: '@@Muse what do you think?' });
-  assert.match(handed.text, /^Sent\. PugPort handed it to Muse/);
   const refused = await client.call('send_message', { conversation_id: 'conv-2', message: 'x', write: true });
   assert.deepEqual([refused.isError, refused.text], [true, 'write: true is not possible here.']);
   assert.equal((await client.call('send_message', { conversation_id: 'conv-1' })).isError, true);

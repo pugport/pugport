@@ -289,7 +289,7 @@ test('legacy lane-bound write children block and read-only children run inherite
 });
 
 test(
-  'device and external children bypass lane paths; unbound lane children preserve their selected workspace mode',
+  'device children bypass lane paths; unbound lane children preserve their selected workspace mode',
   { timeout: 120000 },
   async (t) => {
     const f = await laneFixture(t);
@@ -299,7 +299,7 @@ test(
     const internal = f.workspace as unknown as {
       prepareExecutionWorkspace(workflow: Workflow, project: Project): Promise<void>;
     };
-    for (const kind of ['device', 'external', 'branch', 'snapshot'] as const) {
+    for (const kind of ['device', 'branch', 'snapshot'] as const) {
       const child: Workflow = {
         ...structuredClone(parent),
         id: randomUUID(),
@@ -316,7 +316,7 @@ test(
           parentId: parent.id,
           role: 'worker',
           requestId: randomUUID(),
-          agent: { label: 'Synthetic child', externalAgentId: kind === 'external' ? 'muse' : undefined },
+          agent: { label: 'Synthetic child' },
         },
       };
       if (kind === 'branch' || kind === 'snapshot') {
@@ -326,7 +326,7 @@ test(
       }
       f.workspace.store.save('workflow', child.id, child.conversationId, child);
       await internal.prepareExecutionWorkspace(child, f.project);
-      if (kind === 'device' || kind === 'external') {
+      if (kind === 'device') {
         assert.equal(child.executionWorkspaceId, undefined);
         assert.equal(child.executionWorkspace, undefined);
         assert.equal(f.workspace.executionPath(child), f.project.path);

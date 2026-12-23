@@ -32,7 +32,7 @@ test(
  const target={id:'api-synthetic',provider:'pi',gateway:'api',apiProvider:'custom-api',label:'Synced local API',enabled:true,environment:'native',command:'synthetic'};
  const provider={targetId:target.id,preset:'custom-api',label:target.label,enabled:true,keyHint:'…fake',console:'',currency:'USD',unavailable:'这台电脑的本地 API 或模型不可用。',connection:{protocol:'openai-completions',baseUrl:'http://127.0.0.1:43199/v1',model:'synthetic'}};
  const state={app:{name:'PugPort',version:'fixture',platform:'win32',dataDir:'synthetic'},settings:{refreshSeconds:60,reservePercent:10,maxQuotaAgeSeconds:120,toolApprovalMode:'auto',executionPolicy:'cli-first',unknownQuotaPolicy:'manual-only',maxConcurrentRuns:1,excludedExecutors:[target.id]},targets:[target],runtimes:[],runs:[],projects:[],conversations:[],workflows:[],conversationMessages:[],approvals:[],plugins:[],apiProviders:[provider],refreshing:false};
- const api=async(path)=>path==='/api/accounts'?{providers:[],accounts:[]}:path==='/api/external-agents'?{agents:[]}:{};
+ const api=async(path)=>path==='/api/accounts'?{providers:[],accounts:[]}:{};
  startInterfaceLanguage().then(()=>createRoot(document.getElementById('root')).render(<ExecutorsPage state={state} api={api} reload={async()=>{}} refresh={async()=>{}} refreshing={false} notify={()=>{}}/>));
  `,
       },

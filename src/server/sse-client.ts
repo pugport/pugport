@@ -11,7 +11,14 @@ function stateEvent(value: object) {
 }
 
 /** One latest state per reader; run deltas are recoverable from the next full state. */
-export function connectEventStream(req: IncomingMessage, res: ServerResponse, source: EventEmitter, initial: object) {
+export function connectEventStream(
+  req: IncomingMessage,
+  res: ServerResponse,
+  source: EventEmitter,
+  initial: object,
+  /** The desktop window: only its stream carries Mod tool calls, and its listener is what "a window is open" means. */
+  options: { modTools?: boolean } = {},
+) {
   let full = false;
   let closed = false;
   let pendingState: string | undefined;
@@ -25,6 +32,7 @@ export function connectEventStream(req: IncomingMessage, res: ServerResponse, so
     clearTimeout(stall);
     source.off('state', state);
     source.off('run', run);
+    source.off('mod-tool', modTool);
     res.off('drain', drain);
     res.off('close', cleanup);
     req.off('close', cleanup);
@@ -60,9 +68,9 @@ export function connectEventStream(req: IncomingMessage, res: ServerResponse, so
       trim();
     }
   };
-  const run = (value: unknown) => {
+  const queued = (event: 'run' | 'mod-tool') => (value: unknown) => {
     if (closed) return;
-    const text = `event: run\ndata: ${JSON.stringify(value)}\n\n`;
+    const text = `event: ${event}\ndata: ${JSON.stringify(value)}\n\n`;
     if (!full) write(text);
     else {
       pendingRuns.push(text);
@@ -70,6 +78,8 @@ export function connectEventStream(req: IncomingMessage, res: ServerResponse, so
       trim();
     }
   };
+  const run = queued('run');
+  const modTool = queued('mod-tool');
   const drain = () => {
     clearTimeout(stall);
     stall = undefined;
@@ -94,6 +104,7 @@ export function connectEventStream(req: IncomingMessage, res: ServerResponse, so
   req.on('close', cleanup);
   source.on('state', state);
   source.on('run', run);
+  if (options.modTools) source.on('mod-tool', modTool);
   state(initial);
   return () => ({ pendingStates: pendingState ? 1 : 0, pendingRuns: pendingRuns.length, pendingBytes, closed });
 }

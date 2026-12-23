@@ -1,14 +1,19 @@
 .conversation-trace {
   position: absolute;
-  inset: 0;
-  z-index: 5;
+  inset: 0 0 0 auto;
+  z-index: 60;
   display: flex;
   flex-direction: column;
+  width: min(860px, 100%);
   min-width: 0;
+  border-left: 1px solid var(--border);
+  box-shadow: -24px 0 48px -32px rgba(0, 0, 0, 0.16);
+  animation: side-sheet-in 0.18s ease-out;
   min-height: 0;
   overflow: hidden;
   background: var(--surface-1);
   color: var(--text);
+  container: trace / inline-size;
 }
 .conversation-trace-header {
   display: flex;
@@ -16,8 +21,7 @@
   gap: 12px;
   flex: none;
   min-width: 0;
-  padding: 14px 18px;
-  border-bottom: 1px solid var(--border);
+  padding: 16px 16px 8px 24px;
 }
 .conversation-trace-heading {
   flex: 1;
@@ -46,22 +50,44 @@
 .conversation-trace-body {
   flex: 1;
   display: grid;
-  grid-template-columns: 300px minmax(0, 1fr);
+  grid-template-rows: fit-content(28%) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
   min-height: 0;
   overflow: hidden;
+}
+/* Wide enough: the list stands beside the detail instead of above it. */
+@container trace (min-width: 720px) {
+  .conversation-trace-body {
+    grid-template-rows: minmax(0, 1fr);
+    grid-template-columns: 216px minmax(0, 1fr);
+  }
+}
+/* Too narrow for that: the whole conversation keeps most of the height, the list only shows its start. */
+@container trace (max-width: 719px) {
+  .conversation-trace-body:has(.conversation-trace-whole[aria-selected='true']) {
+    grid-template-rows: fit-content(100px) minmax(0, 1fr);
+  }
+}
+.conversation-trace-whole-pane {
+  min-width: 0;
+  overflow: auto;
+  padding: 4px 24px 40px;
+  scrollbar-gutter: stable;
+}
+.conversation-trace-whole-pane[hidden] {
+  display: none;
+}
+.conversation-trace-record.conversation-trace-whole {
+  font-size: 13px;
+  font-weight: 600;
 }
 .conversation-trace-records {
   min-width: 0;
   overflow: auto;
-  border-right: 1px solid var(--border);
-  padding: 14px 10px;
-  background: var(--surface-2);
+  padding: 0 14px 8px;
 }
 .conversation-trace-records h3 {
-  margin: 0 10px 12px;
-  font-size: 11px;
-  font-weight: 500;
-  color: var(--muted);
+  display: none;
 }
 .conversation-trace-record {
   display: block;
@@ -81,12 +107,10 @@
 }
 .conversation-trace-record[aria-selected='true'] {
   background: var(--accent-soft);
-  border-color: var(--border);
 }
 .conversation-trace-record[data-depth='1'] {
   width: calc(100% - 16px);
   margin-left: 16px;
-  border-left-color: var(--border-strong);
 }
 .conversation-trace-record[data-removed='true'] {
   color: var(--muted);
@@ -120,18 +144,23 @@
   border-radius: 50%;
   background: var(--muted);
 }
+/* Quiet when done, ink while working, red only when something needs the user. */
+.conversation-trace-status[data-status='completed'],
+.conversation-trace-status[data-status='cancelled'] {
+  background: var(--border-strong);
+}
 .conversation-trace-status[data-status='running'],
-.conversation-trace-status[data-status='planning'],
-.conversation-trace-status[data-status='completed'] {
-  background: var(--success);
+.conversation-trace-status[data-status='planning'] {
+  background: var(--text);
 }
-.conversation-trace-status[data-status='failed'],
-.conversation-trace-status[data-status='interrupted'] {
+.conversation-trace-status:is(
+  [data-status='failed'],
+  [data-status='interrupted'],
+  [data-status='waiting-approval'],
+  [data-status='waiting-confirmation'],
+  [data-status='blocked']
+) {
   background: var(--danger);
-}
-.conversation-trace-status[data-status='waiting-approval'],
-.conversation-trace-status[data-status='blocked'] {
-  background: var(--warning);
 }
 .conversation-trace-detail {
   min-width: 0;
@@ -399,49 +428,21 @@
 .conversation-trace .trajectory-panel {
   min-width: 0;
 }
-@media (max-width: 1100px) {
-  .conversation-trace-body {
-    grid-template-columns: 240px minmax(0, 1fr);
-  }
-  .conversation-trace-detail {
-    padding-right: 16px;
-    padding-left: 16px;
-  }
-  .conversation-trace-tabs {
-    margin-right: -16px;
-    margin-left: -16px;
-    padding: 0 16px;
-  }
-  .conversation-trace-header {
-    gap: 8px;
-    padding: 12px;
-  }
-}
 @media (max-width: 760px) {
-  .conversation-trace-body {
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: minmax(90px, 28%) minmax(0, 1fr);
-  }
-  .conversation-trace-records {
-    border-right: 0;
-    border-bottom: 1px solid var(--border);
-    padding: 8px;
-  }
-  .conversation-trace-records h3 {
-    display: none;
-  }
   .conversation-trace-record {
     padding: 7px 10px;
   }
   .conversation-trace-record-text {
     -webkit-line-clamp: 1;
   }
-  .conversation-trace-record-meta {
-    margin-top: 3px;
-  }
   .conversation-trace-inspect {
     max-width: 135px;
     white-space: normal;
     font-size: 11px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .conversation-trace {
+    animation: none;
   }
 }

@@ -140,7 +140,7 @@ export class ConversationWebSearch {
       }
     }
     if (!this.search.available())
-      throw new Error('先到“扩展 → 连接与服务 → 联网搜索”添加独立的 DeepSeek 搜索 Key 并启用。');
+      throw new Error('先到“Mod → 连接与服务 → 联网搜索”添加独立的 DeepSeek 搜索 Key 并启用。');
     const message = store.addMessage(conversationId, 'user', input.content);
     const searchQuery = quotedQuery
       ? compactSearchQuery(quotedQuery)

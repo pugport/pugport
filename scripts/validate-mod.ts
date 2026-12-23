@@ -57,6 +57,8 @@ if (isMain(import.meta.url)) {
       console.log(
         `OK ${result.manifest.id}@${result.manifest.version} (schema ${result.manifest.schemaVersion}, ${result.bytes} bytes, ${result.sha256})`,
       );
+      if (result.manifest.schemaVersion === 2 && result.manifest.tools)
+        console.log(`Tools: ${result.manifest.tools.map((tool) => `${tool.name} (${tool.effect})`).join(', ')}`);
     } else {
       for (const issue of result.issues) console.error(issue);
       process.exitCode = 1;

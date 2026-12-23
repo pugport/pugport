@@ -40,7 +40,6 @@ import { fetchPortAllowed, listenForFetch } from './helpers/fetch-port.ts';
 import { peerTaskStatusSchema } from '../src/server/node/peer-protocol.ts';
 import { permissionLine } from '../src/shared/permission-reason.ts';
 import { inheritedCeiling } from '../src/server/caller-ceiling.ts';
-import { ExternalAgents } from '../src/server/external-agents/service.ts';
 import type { CallerContext } from '../src/shared/caller-signals.ts';
 import { createTranslator } from '../src/shared/i18n/index.ts';
 import { deviceRoutes } from '../src/server/devices/routes.ts';
@@ -1082,55 +1081,6 @@ test('Slack switch confirms release before starting the next host, including fai
   assert.deepEqual(events, ['node:stop', 'desktop:start']);
 });
 
-test('changed Slack Bot bindings are re-sent to the device running Slack, and only to it', async (t) => {
-  const peer = await startPeer(t);
-  let bots = [{ botId: 'bot:synthetic', channel: 'C0SYNTH', enabled: false, presetId: 'investigation' }];
-  let failing: 'config' | 'bots' | undefined;
-  const f = devicesFor(t, {
-    slack: {
-      config: async () => {
-        if (failing === 'config') throw new Error('Synthetic unreadable Slack setup');
-        return {
-          appToken: 'xapp-1-fixture-app-token-0000',
-          botToken: 'xoxb-fixture-bot-token-0000',
-          users: [],
-        };
-      },
-      standby: async () => {},
-      bots: () => {
-        if (failing === 'bots') throw new Error('Synthetic bindings failure');
-        return bots;
-      },
-    },
-  });
-  // Nothing hosts Slack yet: nothing is sent.
-  assert.equal(await f.devices.syncSlackBots(), false);
-  assert.equal(peer.slackCalls.length, 0);
-  const { code } = peer.registry.createCode();
-  const id = (await f.devices.add({ address: peer.address, code, name: 'box' })).devices[0]!.id;
-  await f.devices.setSlackHost(id);
-  assert.deepEqual((peer.slackCalls.at(-1) as { bots?: unknown }).bots, bots);
-  bots = [{ ...bots[0]!, enabled: true }];
-  assert.equal(await f.devices.syncSlackBots(), true);
-  assert.deepEqual((peer.slackCalls.at(-1) as { bots?: unknown }).bots, bots);
-  // The last Slack Bot deleted: an empty list clears the node's bindings.
-  bots = [];
-  assert.equal(await f.devices.syncSlackBots(), true);
-  assert.deepEqual((peer.slackCalls.at(-1) as { bots?: unknown }).bots, []);
-  // Callers fire and forget it: a failing Slack setup read or bindings list resolves false, never rejects.
-  for (const failure of ['config', 'bots'] as const) {
-    failing = failure;
-    const before: number = peer.slackCalls.length;
-    assert.equal(await f.devices.syncSlackBots(), false);
-    assert.equal(peer.slackCalls.length, before);
-  }
-  failing = undefined;
-  await f.devices.setSlackHost(null);
-  const calls = peer.slackCalls.length;
-  assert.equal(await f.devices.syncSlackBots(), false);
-  assert.equal(peer.slackCalls.length, calls);
-});
-
 test('only one PugPort runs Slack: handing it to a device and taking it back', async (t) => {
   const peer = await startPeer(t);
   const f = devicesFor(t);
@@ -1508,11 +1458,9 @@ async function deviceDelegationFixture(t: TestContext, input: Partial<MessageInp
     return 'Synthetic local result';
   };
   if (quote) {
-    const agents = new ExternalAgents(w.workspace, join(w.directory, 'data'), { autoPoll: false });
-    t.after(() => agents.close());
     const quoted = w.workspace.store.addMessage(conversation.id, 'assistant', 'Synthetic third-party text');
     w.workspace.store.save('message', quoted.id, conversation.id, { ...quoted, untrustedContent: true });
-    input = agents.taint({
+    input = w.workspace.taintThirdPartyQuotes({
       content: 'Update the synthetic file on box',
       mode: 'build',
       permissionMode: 'workspace-write',

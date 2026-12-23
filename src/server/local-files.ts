@@ -268,7 +268,7 @@ export async function localFileText(file: RunAttachment, options: LocalFileOptio
         if (!office.ok)
           return problem(
             office.tooLarge
-              ? `${kind.whole}太大，PugPort 自带的读取器读不了；在「扩展」里装「读取本机办公文档」组件后可以读它的开头部分。`
+              ? `${kind.whole}太大，PugPort 自带的读取器读不了；在 Mod 页里装「读取本机办公文档」组件后可以读它的开头部分。`
               : '这台电脑读不出它的文字，文件可能已损坏。',
           );
         if (office.truncated && !office.text.trim())
@@ -295,7 +295,7 @@ export async function localFileText(file: RunAttachment, options: LocalFileOptio
     }
     if (server && 'problem' in server) return problem(server.problem);
     return problem(
-      `要在这台电脑上读 ${extension.slice(1).toUpperCase()}，先在「扩展」里装「读取本机办公文档」组件${options.omlxCard ? '，或在 oMLX 的设置里打开 MarkItDown 模型' : ''}。`,
+      `要在这台电脑上读 ${extension.slice(1).toUpperCase()}，先在 Mod 页里装「读取本机办公文档」组件${options.omlxCard ? '，或在 oMLX 的设置里打开 MarkItDown 模型' : ''}。`,
     );
   }
   // Any other file is text when its bytes are: code, data, logs and files with no extension alike.

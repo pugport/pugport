@@ -75,7 +75,7 @@ export function connectorRoutes(app: Express, connectors: ConnectorService, work
       'Content-Security-Policy',
       "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
     );
-    let text = '连接已完成。请回到 PugPort 的“扩展 → 连接与服务”查看账号，并在对话里选择它。';
+    let text = '连接已完成。请回到 PugPort 的“Mod → 连接与服务”查看账号，并在对话里选择它。';
     let success = true;
     try {
       const input = z

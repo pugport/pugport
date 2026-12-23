@@ -1166,7 +1166,7 @@ test('node hardware refresh never blocks start or info, coalesces reads and catc
   assert.deepEqual(node.info().hardware, hardware);
 });
 
-test('node runtimes merge desktop extras by label, cap web plans, retain stale extras only through tray failures', async () => {
+test('node runtimes merge desktop extras by label, cap plans, retain stale extras only through tray failures', async () => {
   const own = {
     id: 'local',
     label: 'Codex',
@@ -1182,8 +1182,8 @@ test('node runtimes merge desktop extras by label, cap web plans, retain stale e
   let lines: unknown[] = [
     { ...own, windows: [{ name: '5h', remaining: 1 }] },
     {
-      label: 'Muse',
-      provider: 'web',
+      label: 'Long plan',
+      provider: 'codex',
       plan: 'M'.repeat(80),
       windows: [{ name: '每周额度', remaining: 72 }],
       observedAt: null,
@@ -1205,7 +1205,7 @@ test('node runtimes merge desktop extras by label, cap web plans, retain stale e
   assert.equal(first.executors[0]!.plan, 'Plus');
   assert.equal(first.executors[0]!.stale, true);
   assert.equal(first.executors[1]!.plan?.length, 60);
-  assert.equal(first.executors[1]!.windows[0]!.name, '额度');
+  assert.equal(first.executors[1]!.windows[0]!.name, '每周额度');
   assert.equal(first.executors[2]!.status, 'auth-required');
   fail = true;
   assert.equal((await runtimes()).executors[1]!.stale, true);

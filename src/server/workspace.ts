@@ -74,6 +74,7 @@ import { quotedContent, quotedIntent } from '../shared/quotes.ts';
 import { modePrompt, withWorkMode } from '../shared/work-modes.ts';
 import { hybridCardReasons, type HybridRun } from '../shared/hybrid.ts';
 import { hybridAttachmentContext, hybridScratch } from './hybrid.ts';
+import { ModTools } from './mod-tools.ts';
 import { ModWorkspaces } from './mod-workspaces.ts';
 import { canonicalQuote } from './message-quotes.ts';
 import { markupCrops } from './markup-crops.ts';
@@ -132,7 +133,7 @@ import type {
 import { delegationHeading, delegationRoleLabels, providerNames } from '../shared/delegation.ts';
 import { Controller, removedMagpieMessage } from './controller.ts';
 import type { AgentChoice } from './agent-names.ts';
-import { externalAgentCatalog, isThirdPartyExchange, type ExternalAgentId } from '../shared/external-agents.ts';
+import { carriesThirdPartyWords, isThirdPartyExchange } from '../shared/external-agents.ts';
 import { participantsNote } from './participants.ts';
 import { groupOutcomeNotice, runGroupPost } from './group-chat.ts';
 import { groupSpeakerName, type GroupLine } from './group-chat-prompt.ts';
@@ -211,15 +212,7 @@ import {
   taskContinuationLimit,
   type TaskContinuationBudget,
 } from './task-continuation.ts';
-import {
-  estimateTaskMinutes,
-  locallyComplex,
-  matureContent,
-  noToollessExecutor,
-  RouteUnavailableError,
-  supportsToolless,
-} from './routing.ts';
-import { combineFailure, combinePrompt, combineSources, noCombineRequested } from './combined-reply.ts';
+import { estimateTaskMinutes, locallyComplex, matureContent, RouteUnavailableError } from './routing.ts';
 import { preferenceNotes, TasteTests, withPreferences, writingRequest } from './taste-test.ts';
 import { checkStyle, manuscriptCandidates, resolveBook } from './style-check.ts';
 import { fictionContext } from '../shared/fiction.ts';
@@ -491,18 +484,6 @@ export type RemoteDevices = {
     repo?: RemoteRepository,
   ): Promise<RemoteResult>;
 };
-/**
- * Agents outside PugPort the user called with @@ (src/server/external-agents), as a coordinator hands them a part:
- * found by name, and run as a sub-task whose answer is their own reply message in the conversation.
- */
-export type ExternalRunners = {
-  find(name: string): { id: ExternalAgentId; name: string; available: boolean; reason?: string } | undefined;
-  run(
-    workflow: Workflow,
-    signal: AbortSignal,
-    report: (note: string) => void,
-  ): Promise<{ messageId: string; ok: boolean; note?: string; name: string; thirdParty: boolean; handoff?: boolean }>;
-};
 class QueueDeferred extends Error {}
 class HandoffChildrenChanged extends Error {}
 class ExecutorSelectionChanged extends Error {}
@@ -640,6 +621,8 @@ export type AgentDelegationOptions = {
   workspaceMode?: 'snapshot' | 'branch';
   write?: boolean;
   caller?: string;
+  /** What the member is told besides its task: who it is and what is asked of the result. Never part of the title. */
+  brief?: string;
   files?: string[];
   effort?: string;
   tier?: Delegation['suggestedTier'];
@@ -1185,6 +1168,14 @@ export class Workspace {
       notify: () => this.controller.broadcast(),
     }));
   }
+  private modToolManager?: ModTools;
+  get modTools() {
+    return (this.modToolManager ??= new ModTools({
+      store: this.store,
+      events: this.controller,
+      notify: () => this.controller.broadcast(),
+    }));
+  }
   private modWorkspaceManager?: ModWorkspaces;
   get modWorkspaces() {
     return (this.modWorkspaceManager ??= new ModWorkspaces({
@@ -1348,8 +1339,6 @@ export class Workspace {
   backgroundWait?: (workflow: Workflow) => Workflow['waitingOn'];
   /** Set by main on the desktop: the device nodes tasks can be handed to. */
   remote?: RemoteDevices;
-  /** Set by main: External agents, for the parts of a coordinated task the user gave them. */
-  external?: ExternalRunners;
   private memoryExports: LocalMemoryScheduler;
   readonly memoryDistillation: MemoryDistillationScheduler;
   readonly hindsightRuntime: HindsightRuntime;
@@ -2094,13 +2083,7 @@ ${report.text}`,
       if (recovered.state !== 'ready') throw new Error(recovered.error ?? '子任务工作目录需要核对后恢复。');
       return;
     }
-    if (
-      (!workflow.delegation && !laneTurn) ||
-      workflow.input.deviceId ||
-      workflow.delegation?.agent?.externalAgentId ||
-      workflow.input.folderMissing
-    )
-      return;
+    if ((!workflow.delegation && !laneTurn) || workflow.input.deviceId || workflow.input.folderMissing) return;
     const parent = this.store.get<Workflow>('workflow', workflow.delegation?.parentId ?? laneTurn!.sourceWorkflowId);
     if (!parent || parent.deletedAt || parent.status === 'cancelled')
       throw new Error('调用方已停止或删除，子任务没有启动。');
@@ -3428,6 +3411,7 @@ ${report.text}`,
       title: `${original.title}（分支）`,
       // A fork of a Mods author chat is still about the same Mod.
       ...(original.workMode ? { workMode: original.workMode } : {}),
+      ...(original.pack ? { pack: structuredClone(original.pack) } : {}),
       createdAt: this.now(),
       updatedAt: this.now(),
       // A branch must not remove the source conversation's tool boundary.
@@ -3628,39 +3612,16 @@ ${report.text}`,
       rerun: true,
     });
   }
-  private externalAgentConversations = new Map<ExternalAgentId, Promise<Conversation>>();
-  openExternalAgentConversation(agentId: ExternalAgentId) {
-    const pending = this.externalAgentConversations.get(agentId);
-    if (pending) return pending;
-    // Plain-chat creation awaits filesystem work, so a synchronous store transaction cannot cover it.
-    const opening = (async () => {
-      const existing = this.store
-        .list<Conversation>('conversation', undefined, Number.MAX_SAFE_INTEGER)
-        .find(
-          (item) =>
-            item.defaultExternalAgentId === agentId &&
-            !item.deletedAt &&
-            !item.archivedAt &&
-            !item.incognito &&
-            !item.sideChat,
-        );
-      if (existing) return existing.pinnedAt ? existing : this.pinConversation(existing.id, true);
-      const conversation = await this.createGeneralConversation(externalAgentCatalog[agentId].name);
-      conversation.defaultExternalAgentId = agentId;
-      conversation.pinnedAt = this.now();
-      this.store.save('conversation', conversation.id, conversation.projectId, conversation);
-      this.publish();
-      return conversation;
-    })().finally(() => this.externalAgentConversations.delete(agentId));
-    this.externalAgentConversations.set(agentId, opening);
-    return opening;
-  }
-  unbindExternalAgent(id: string) {
-    const conversation = this.requireConversation(id);
-    delete conversation.defaultExternalAgentId;
-    this.store.save('conversation', id, conversation.projectId, conversation);
-    this.publish();
-    return conversation;
+  /**
+   * Quoting an old web agent's reply (or an answer combined from such replies) brings third-party words into that one
+   * message: it runs tool-less. Later messages keep only the typed text, so the rest of the conversation keeps its tools.
+   */
+  taintThirdPartyQuotes<T extends MessageInput>(input: T): T {
+    const quoted = input.quotes?.some((quote) => {
+      const message = quote.messageId && this.store.get<ConversationMessage>('message', quote.messageId);
+      return !!message && carriesThirdPartyWords(message);
+    });
+    return quoted ? { ...input, untrustedContent: true, untrustedQuotesOnly: true } : input;
   }
   async createGeneralConversation(title = '新对话', incognito = false) {
     const project = await this.createProject(
@@ -3843,7 +3804,7 @@ ${report.text}`,
   async setConversationMemory(id: string, off: boolean) {
     const conversation = this.requireConversation(id);
     if (conversation.incognito && !off) throw Error('隐身对话不能开启记忆。');
-    if (conversation.workMode === 'hybrid' && !off) throw Error('混合模式的对话不记入记忆；先切回普通模式。');
+    if (conversation.workMode === 'hybrid' && !off) throw Error('本地脱敏的对话不记入记忆；先切回普通模式。');
     if (off) conversation.memory = 'off';
     else delete conversation.memory;
     this.controller.layaConsentChanged();
@@ -4566,7 +4527,7 @@ ${(report || '尚无最终结果，请先检查实际项目状态。').slice(-12
     // A turn the owner gave a local model hands its parts to that model only.
     const local = this.localTurn(parent);
     if (local) {
-      const named = agent.deviceId || agent.externalAgentId || agent.runtimeId || agent.provider;
+      const named = agent.deviceId || agent.runtimeId || agent.provider;
       if (named && agent.runtimeId !== local.id && !(!agent.runtimeId && agent.provider === local.provider))
         throw Error(
           `这一轮只用本机模型，不能交给“${agent.label}”。不指定执行器时，子任务交给同一个本地模型“${local.label}”。`,
@@ -4599,17 +4560,9 @@ ${(report || '尚无最终结果，请先检查实际项目状态。').slice(-12
     // A strict rule may send the part to another executor; the role it was given still applies there.
     agent = routed.redirected && agent.presetId ? { ...routed.agent, presetId: agent.presetId } : routed.agent;
     const device = agent.deviceId;
-    const external = agent.externalAgentId;
     // A device works in its own directory and cannot forward a sub-task to another device.
     if (device && (parent.input.permissionOrigin?.source === 'device' || parent.input.deviceId))
       throw Error('设备上的任务不能再交给另一台设备。');
-    // An agent outside PugPort never touches this computer's files.
-    if (external && options.write === true)
-      throw Error(
-        `“${agent.label}”在 PugPort 之外，只接只读的部分：去掉 write=true，要改本机文件的部分交给这台电脑上的执行器。`,
-      );
-    if (external && !parent.input.participants?.some((item) => item.kind === 'external' && item.id === external))
-      throw Error(`用户没有在这条消息里用 @@ 叫“${agent.label}”，不能把任务交给它；外部智能体只接用户点名给它的部分。`);
     if (
       device &&
       this.remote?.directory().some((item) => item.id === device && item.tunnel) &&
@@ -4659,23 +4612,28 @@ ${(report || '尚无最终结果，请先检查实际项目状态。').slice(-12
     const resultNote = write
       ? '最后一段以「结论：」开头，用几行写清做了什么、改了哪些文件、还有什么没解决；很长的报告写进项目里合适的文件，并在结论后写「详细结果：文件路径」。'
       : '最后一段以「结论：」开头，用几行写清发现了什么、依据在哪、还有什么没解决；完整内容照常写在答复里，PugPort 会把全文存成文件，调用方默认只看结论。';
-    const outside = !!device || !!external;
     const input: MessageInput = {
       ...parent.input,
       // The saved Navigator route belongs to the lead, and so does a pick the user made for it. A card the user called
       // in this message, or put in the group, is their pick too; cards the lead chose keep failover.
       runtimeIdFromMode: undefined,
+      pack: undefined,
+      packConfirmed: undefined,
       allowExecutorFallback: !userPinned,
       childWorkspaceMode: options.workspaceMode ?? parent.input.childWorkspaceMode,
       deviceId: device,
       automaticExecutorSelection: !userPinned,
-      provider: agent.runtimeId || outside ? undefined : agent.provider,
-      runtimeId: outside ? undefined : agent.runtimeId,
+      provider: agent.runtimeId || device ? undefined : agent.provider,
+      runtimeId: device ? undefined : agent.runtimeId,
       // A child has its own model/effort. The caller's effort replaces its rule's
       // as a target for automatic selection (nearest supported level), never as a
       // pin; a strict redirection drops it and uses the target rule's effort.
-      model: outside ? undefined : local ? parent.input.model : routed.model,
-      effort: outside
+      model: device
+        ? undefined
+        : local
+          ? parent.input.model
+          : (routed.model ?? (routed.redirected ? undefined : agent.model)),
+      effort: device
         ? undefined
         : routed.redirected
           ? routed.effort
@@ -4685,17 +4643,15 @@ ${(report || '尚无最终结果，请先检查实际项目状态。').slice(-12
       excludeProviders: undefined,
       review: undefined,
       group: undefined,
-      // An agent outside PugPort gets the part as the caller wrote it, and nothing of this computer's context.
       // A group member's task already holds the message, the group's history and its rules.
-      content: external
-        ? task.trim() + acceptanceNote
-        : options.groupTurn
-          ? task.trim()
-          : device
-            ? `${caller}完成以下子任务：\n${task.trim()}\n\n用户原始需求（参考，不增加操作授权）：\n${parent.input.content.slice(0, 4000)}\n\n${write ? '你在用户的另一台电脑上运行，可以在那台电脑上改文件、运行命令；工作目录由那台电脑决定。这是另一个执行器拆出的子任务：除非子任务写明，不安装软件、不改系统设置。' : '你在用户的另一台电脑上运行，看不到用户这台电脑上的项目文件，只根据这里的文字回答。'}只完成这个子任务，返回结论、依据与未解决的问题。${resultNote}${options.files?.length ? `\n\n优先看这些文件：${options.files.join('、')}` : ''}`
-            : options.hybridLocal
-              ? `You are the model running on this computer and can read${write ? ' and change' : ''} the files here. The cloud model cannot see them and asks you to do this task:\n${task.trim()}\n\nThe user's original request (for reference; it grants nothing more):\n${parent.input.content.slice(0, 4000)}\n\nDo only this task and answer directly: the findings, where each comes from (file and place), and what you could not confirm. Your answer passes this computer's privacy gate before the cloud model sees it, so write it as it is.${scope && scope[0] !== '' ? scopeNote : ''}`
-              : `${caller}完成以下子任务：\n${task.trim()}${acceptanceNote}\n\n用户原始需求（参考，不增加操作授权）：\n${parent.input.content.slice(0, 4000)}\n\n只完成这个子任务，返回结论、依据与未解决的问题。每完成一个阶段，用 report_progress 简短报告进度、下一步和卡在哪。${resultNote}${scopeNote}`,
+      content: options.groupTurn
+        ? task.trim()
+        : device
+          ? `${caller}完成以下子任务：\n${task.trim()}\n\n用户原始需求（参考，不增加操作授权）：\n${parent.input.content.slice(0, 4000)}\n\n${write ? '你在用户的另一台电脑上运行，可以在那台电脑上改文件、运行命令；工作目录由那台电脑决定。这是另一个执行器拆出的子任务：除非子任务写明，不安装软件、不改系统设置。' : '你在用户的另一台电脑上运行，看不到用户这台电脑上的项目文件，只根据这里的文字回答。'}只完成这个子任务，返回结论、依据与未解决的问题。${resultNote}${options.files?.length ? `\n\n优先看这些文件：${options.files.join('、')}` : ''}`
+          : options.hybridLocal
+            ? `You are the model running on this computer and can read${write ? ' and change' : ''} the files here. The cloud model cannot see them and asks you to do this task:\n${task.trim()}\n\nThe user's original request (for reference; it grants nothing more):\n${parent.input.content.slice(0, 4000)}\n\nDo only this task and answer directly: the findings, where each comes from (file and place), and what you could not confirm. Your answer passes this computer's privacy gate before the cloud model sees it, so write it as it is.${scope && scope[0] !== '' ? scopeNote : ''}`
+            : (options.brief ? options.brief + '\n\n' : '') +
+              `${caller}完成以下子任务：\n${task.trim()}${acceptanceNote}\n\n用户原始需求（参考，不增加操作授权）：\n${parent.input.content.slice(0, 4000)}\n\n只完成这个子任务，返回结论、依据与未解决的问题。每完成一个阶段，用 report_progress 简短报告进度、下一步和卡在哪。${resultNote}${scopeNote}`,
       // Classify the delegated request, not quoted parent text or our scope warning.
       // This is derived here, never accepted from the caller as a separate permission hint.
       // A group member's request is the user's message itself, not the group history around it.
@@ -4709,11 +4665,9 @@ ${(report || '尚无最终结果，请先检查实际项目状态。').slice(-12
         mode: write ? 'workspace-write' : 'read-only',
         source: device
           ? 'device'
-          : external
-            ? 'external'
-            : options.write === true && !write
-              ? 'parent'
-              : (parent.input.permissionOrigin?.source ?? 'user'),
+          : options.write === true && !write
+            ? 'parent'
+            : (parent.input.permissionOrigin?.source ?? 'user'),
       },
       executionPolicy: parent.input.executionPolicy ?? 'cli-first',
       attachmentIds: undefined,
@@ -4738,7 +4692,7 @@ ${(report || '尚无最终结果，请先检查实际项目状态。').slice(-12
     let { agent } = prepared;
     const parentId = parent.id;
     // A task the caller left to PugPort is named by its turn among the caller's members.
-    if (!agent.provider && !agent.runtimeId && !agent.deviceId && !agent.externalAgentId && !preset) {
+    if (!agent.member && !agent.provider && !agent.runtimeId && !agent.deviceId && !preset) {
       const { count } = this.store.db
         .prepare(
           "SELECT COUNT(*) AS count FROM workspace_records WHERE kind='workflow' AND json_extract(value,'$.delegation.parentId')=? AND json_extract(value,'$.delegation.agent') IS NOT NULL AND json_extract(value,'$.parentWorkflowId') IS NULL",
@@ -4932,8 +4886,24 @@ ${(report || '尚无最终结果，请先检查实际项目状态。').slice(-12
   ) {
     const workflow = this.active.get(workflowId)?.workflow ?? this.store.get<Workflow>('workflow', workflowId);
     if (!workflow) throw Error('任务不存在，不能提问。');
-    workflow.userQuestion = question;
+    // The user can answer while the turn that asked is still running; that answer waits as a task of its own. Asking
+    // again before the turn ends is the same open question, so it must not wait for a second answer.
+    const answeredBy = question.relay ? undefined : workflow.userQuestion?.answeredMessageId;
+    const answer = answeredBy ? this.store.get<ConversationMessage>('message', answeredBy) : undefined;
+    workflow.userQuestion = {
+      ...question,
+      ...(answer?.workflowId && answer.workflowId !== workflow.id ? { answeredMessageId: answer.id } : {}),
+    };
     this.publish(workflow);
+  }
+  /** The latest pack turn showed a plan and asked about it: the next message is the user's answer to that plan. */
+  private packPlanAnswered(conversationId: string, packId: string): boolean {
+    const last = this.store
+      .conversationWorkflows(conversationId)
+      .filter((workflow) => !workflow.delegation && workflow.input.pack?.id === packId)
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+      .at(-1);
+    return Boolean(last?.taskList?.items.length && last.userQuestion && !last.input.packConfirmed);
   }
   /** Any next user message answers every open question of the conversation's root tasks. */
   answerUserQuestions(conversationId: string, messageId: string) {
@@ -5161,11 +5131,8 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
       this.active.get(target.id)?.abort.signal.aborted
     )
       throw Error('任务已停止或删除，蜂群消息不能自动恢复被撤销的任务。请显式续接任务。');
-    // Waking it would send this computer's notes to an agent outside PugPort; it takes only its own part.
     if (target.delegation?.agent?.externalAgentId)
-      throw Error(
-        `${target.delegation.agent.label} 在 PugPort 之外，不接成员留言；要它再做一次，请在对话里重新 @@ 它。`,
-      );
+      throw Error(`${target.delegation.agent.label} 已从 PugPort 移除，不能再接成员留言。`);
     if (source.source === 'agent') {
       const sender = all.find((workflow) => workflow.id === source.fromWorkflowId);
       if (
@@ -6027,7 +5994,7 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
           return true;
         })
         .map((agent) => agent.workflow)
-        .filter((child) => !child.delegation?.review && !child.delegation?.agent?.externalAgentId);
+        .filter((child) => !child.delegation?.review);
     };
     const current = children();
     if (
@@ -6124,7 +6091,7 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
     // Not a successor of that task either (it would carry the task over): the message becomes a Hybrid task of its own.
     if (conversation.workMode === 'hybrid' && workflow.input.workMode !== 'hybrid')
       throw new Error(
-        '这条对话已切到混合模式，正在执行的任务不是混合模式；这条消息不插进去，会作为新的混合模式任务执行。',
+        '这条对话已切到本地脱敏，正在执行的任务不是本地脱敏；这条消息不插进去，会作为新的本地脱敏任务执行。',
       );
     const selectedProfile = this.controller.settings.routingProfiles?.find(
       (profile) => profile.id === effectiveRoutingProfileId(conversation, this.requireProject(conversation.projectId)),
@@ -6863,15 +6830,15 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
       if (!parentWorkflowId) delegation = { ...delegation, role: 'scout' };
       if (deviceReason && parentWorkflowId) this.queueNotice(delegation.parentId, deviceReason);
     }
-    if (remote || delegation?.agent?.externalAgentId)
+    if (remote)
       input = {
         ...input,
-        mode: remote && !remoteWrite ? 'chat' : input.mode,
+        mode: remoteWrite ? input.mode : 'chat',
         permissionMode: remoteWrite ? 'workspace-write' : 'read-only',
         permissionOrigin: {
           mode: remoteWrite ? 'workspace-write' : 'read-only',
-          source: remote ? 'device' : 'external',
-          ...(remote && delegation && !remoteWrite && (deviceReason || input.permissionOrigin?.note)
+          source: 'device',
+          ...(delegation && !remoteWrite && (deviceReason || input.permissionOrigin?.note)
             ? { note: deviceReason || input.permissionOrigin?.note }
             : {}),
         },
@@ -7138,7 +7105,7 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
       previousWorkflow.input.workMode !== 'hybrid'
     )
       throw new Error(
-        '这条对话已切到混合模式，原任务是在别的模式下开始的，不能接着做；请发一条新消息，它会按混合模式执行。',
+        '这条对话已切到本地脱敏，原任务是在别的模式下开始的，不能接着做；请发一条新消息，它会按本地脱敏执行。',
       );
     // Mods author writes only in the chat's own Mod folder, which PugPort owns; other people's words stay read-only.
     if (
@@ -7161,6 +7128,19 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
         input.permissionOrigin = { mode: 'workspace-write', source: 'mode' };
       }
     }
+    if (workMode === 'navigator' && !delegation) {
+      // AIs the user calls in the message itself do this one instead of the pack.
+      const pack = input.participants?.length
+        ? undefined
+        : parentWorkflowId
+          ? (previousWorkflow?.input.pack ?? conversation.pack)
+          : conversation.pack;
+      input = {
+        ...input,
+        pack: pack && structuredClone(pack),
+        packConfirmed: pack?.confirmPlan && this.packPlanAnswered(conversation.id, pack.id) ? true : undefined,
+      };
+    }
     // The saved Navigator route is a preference for the lead only: it re-routes with a note when the card cannot
     // take the turn. A card pinned on the message itself stays a hard choice; children never inherit either.
     const navigatorRoute = conversation.navigatorRoute;
@@ -7182,20 +7162,20 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
         runtimeIdFromMode: true,
       };
     if (conversation.workMode === 'hybrid' && !delegation && (remote || input.participants?.length))
-      throw new Error('混合模式下不能把任务交给其他设备或参与者；先切回普通模式。');
+      throw new Error('本地脱敏下不能把任务交给其他设备或参与者；先切回普通模式。');
     // A side chat reads its main chat's messages and has no mode of its own, so it would send them unmasked.
     const mainChat = conversation.sideChat?.parentConversationId;
     if (mainChat && this.store.get<Conversation>('conversation', mainChat)?.workMode === 'hybrid')
-      throw new Error('主对话在混合模式下，侧聊不能使用。');
+      throw new Error('主对话在本地脱敏下，侧聊不能使用。');
     // Hybrid pins both sides for the whole task: the lead to the cloud card, every sub-task to the local card.
     // Nothing here is a preference, so a card that cannot run stops the task instead of handing it elsewhere.
     if (workMode === 'hybrid') {
-      if (!this.controller.hybridAvailable()) throw new Error('混合模式只在 macOS 上可用；先把这条对话切回普通模式。');
+      if (!this.controller.hybridAvailable()) throw new Error('本地脱敏只在 macOS 上可用；先把这条对话切回普通模式。');
       const route = (delegation ? input.hybridRoute : undefined) ?? conversation.hybridRoute;
       const problems = this.controller.hybridRouteCheck(route);
-      if (!route || problems.unset) throw new Error('先为混合模式选好云端模型和本机模型。');
-      if (problems.cloud) throw new Error(`混合模式的云端模型不能用：${hybridCardReasons[problems.cloud]}。`);
-      if (problems.local) throw new Error(`混合模式的本机模型不能用：${hybridCardReasons[problems.local]}。`);
+      if (!route || problems.unset) throw new Error('先为本地脱敏选好云端模型和本机模型。');
+      if (problems.cloud) throw new Error(`本地脱敏的云端模型不能用：${hybridCardReasons[problems.cloud]}。`);
+      if (problems.local) throw new Error(`本地脱敏的本机模型不能用：${hybridCardReasons[problems.local]}。`);
       const side = delegation ? route.local : route.cloud;
       input = {
         ...input,
@@ -7480,13 +7460,9 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
         replyRouting:
           options.replyRouting ??
           (!ownSelection.runtimeId && !ownSelection.provider && !ownSelection.model ? 'auto' : 'manual'),
-        // Nothing to confirm about a route that is not chosen here: a device or an agent outside PugPort answers.
+        // Nothing to confirm about a route that is not chosen here: a device answers.
         requiresConfirmation:
-          this.controller.settings.decisionMode === 'confirm' &&
-          !options.unattended &&
-          !input.group &&
-          !remote &&
-          !delegation?.agent?.externalAgentId,
+          this.controller.settings.decisionMode === 'confirm' && !options.unattended && !input.group && !remote,
         status: 'queued',
         phase: 'queue',
         plan: [],
@@ -8148,12 +8124,10 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
         intentText: explicitWrite
           ? [recoveredIntent || old.input.intentText || request.originalRequest, content].filter(Boolean).join('\n\n')
           : content || recoveredIntent || old.input.intentText || request.originalRequest,
-        // A device or an agent outside PugPort gets the request again as it was (with what was added), not this
-        // computer's resume notes.
-        content:
-          old.input.deviceId || old.delegation?.agent?.externalAgentId
-            ? [request.originalRequest, ...request.supplements].join('\n\n补充：')
-            : continuationPrompt(request, context),
+        // A device gets the request again as it was (with what was added), not this computer's resume notes.
+        content: old.input.deviceId
+          ? [request.originalRequest, ...request.supplements].join('\n\n补充：')
+          : continuationPrompt(request, context),
       },
       id,
       old.delegation,
@@ -11589,379 +11563,6 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
       return [{ speaker: '用户', text: said?.content ?? post.input.content }, ...replies];
     });
   }
-  private async executeOnExternal(workflow: Workflow, signal: AbortSignal) {
-    const step: WorkflowStep = {
-      id: 'reply',
-      title: '交给外部智能体',
-      instruction: workflow.input.content,
-      kind: 'auto',
-      transport: 'auto',
-      dependsOn: [],
-      status: 'running',
-      runIds: [],
-    };
-    workflow.plan = [step];
-    workflow.activeStepId = step.id;
-    workflow.status = 'running';
-    workflow.phase = 'execute';
-    this.publish(workflow);
-    const report = (note: string) => {
-      if (signal.aborted) return;
-      this.scheduling(workflow, note);
-      this.publish(workflow);
-    };
-    try {
-      if (!this.external) throw new Error('这台 PugPort 不能把任务交给外部智能体。');
-      const answer = await this.external.run(workflow, signal, report);
-      this.assertRunning(signal);
-      workflow.finalMessageId = answer.messageId;
-      workflow.phase = 'summarize';
-      if (answer.ok) {
-        step.status = 'completed';
-        workflow.status = 'completed';
-        this.scheduling(workflow, answer.handoff ? answer.note! : `由 ${answer.name} 完成。`);
-        const reply = this.store.get<ConversationMessage>('message', answer.messageId);
-        if (!answer.thirdParty && reply)
-          this.store.addWorklog(workflow, `交给 ${answer.name}：${workflow.input.content}\n${reply.content}`);
-      } else {
-        step.status = 'failed';
-        workflow.status = 'blocked';
-        workflow.error = answer.note || `${answer.name} 这次没有回复。`;
-      }
-      this.publish(workflow);
-    } catch (error) {
-      workflow.status = this.closing ? 'interrupted' : signal.aborted ? 'cancelled' : 'blocked';
-      workflow.error = this.closing
-        ? '应用关闭，交给外部智能体的任务已停止；请核对后手动继续。'
-        : signal.aborted
-          ? '已停止。'
-          : error instanceof Error
-            ? error.message
-            : '交给外部智能体的任务没有完成。';
-      if (workflow.status === 'cancelled') workflow.stopped = true;
-      step.status = 'failed';
-      if (!workflow.finalMessageId) {
-        const notice = failureNotice(workflow, []);
-        const message = this.store.addMessage(workflow.conversationId, 'assistant', notice.text, workflow.id);
-        message.systemNotice = notice;
-        message.replyIdentity = captureReplyIdentity(workflow, [], 'system');
-        this.store.save('message', message.id, message.conversationId, message);
-        workflow.finalMessageId = message.id;
-      }
-      this.publish(workflow);
-    }
-  }
-  /**
-   * An agent outside PugPort answered after its part of a coordinated message had settled unanswered (the Grok Bot
-   * routine stops waiting after 30 minutes). That part is taken up once: it counts as answered, and its reply goes
-   * through the same tool-less last step a reply in time goes through. Nothing is sent to the agent again, no part
-   * that already finished runs again, and no run with tools reads the reply: the coordinator only hears that it came.
-   * Only while the message is still the conversation's latest task and nobody stopped, resent or continued it or that
-   * part; otherwise the reply simply stays in its own bubble, as before.
-   */
-  async resumeLateExternalReply(messageId: string): Promise<void> {
-    if (this.closing) return;
-    const message = this.store.get<ConversationMessage>('message', messageId);
-    const agent = message?.externalAgent;
-    if (!message?.workflowId || agent?.status !== 'done' || !agent.untrusted || !message.content.trim()) return;
-    const member = this.store.get<Workflow>('workflow', message.workflowId);
-    if (
-      !member?.delegation ||
-      member.delegation.agent?.externalAgentId !== agent.agentId ||
-      member.finalMessageId !== message.id ||
-      // Settled unanswered. A part the user stopped, or one the app interrupted, is left as it is.
-      member.status !== 'blocked' ||
-      member.lateReply ||
-      member.stopped ||
-      member.userCancelled ||
-      member.deletedAt ||
-      member.archivedAt ||
-      member.followUp ||
-      member.supersededBy ||
-      this.active.has(member.id) ||
-      !this.lateReplyLead(member, agent.agentId)
-    )
-      return;
-    // Claimed before anything else can run: a repeated callback finds the part already taken up.
-    member.lateReply = { messageId, at: this.now(), state: 'pending' };
-    member.status = 'completed';
-    member.error = undefined;
-    for (const step of member.plan) if (step.status === 'failed') step.status = 'completed';
-    this.scheduling(member, `${agent.name} 的回复晚到了，已收下（没有重新发送）。`);
-    this.publish(member);
-    const parentId = member.delegation.parentId;
-    const running = this.active.get(parentId);
-    if (running) {
-      // Still working on the message: its own last step reads the reply. Its coordinator only hears that it came.
-      const outcome = `已完成：\n${this.memberResult(member, message.content)}`;
-      void this.notifyRun(
-        parentId,
-        `[子任务结果] ${member.delegation.agent?.label ?? agent.name}（task_id: ${member.id}）${outcome}`,
-        { source: 'member-result' },
-      ).catch(() => false);
-      await running.done.catch(() => undefined);
-      if (this.store.get<Workflow>('workflow', member.id)?.lateReply?.state !== 'pending') return;
-    }
-    const lead = this.lateReplyLead(member, agent.agentId);
-    const answer = lead?.webCombine && this.store.get<ConversationMessage>('message', lead.webCombine.answerId);
-    const project = lead && this.store.get<Project>('project', lead.projectId);
-    // Done without a last step (the coordinator said the replies stand on their own), or no longer this round.
-    if (!lead || lead.status !== 'completed' || this.active.has(lead.id) || !answer || !project || this.closing) {
-      this.settleLateReply(member.id, 'not-combined');
-      return;
-    }
-    // The message's last step runs once more, for this reply, under the message's own task (the user can stop it).
-    const abort = new AbortController();
-    const entry = { abort, done: Promise.resolve(), pendingStart: true, workflow: lead };
-    this.active.set(lead.id, entry);
-    lead.status = 'running';
-    lead.error = undefined;
-    this.scheduling(lead, `${agent.name} 的回复晚到了，正在把它合进这条答复…`);
-    this.publish(lead);
-    entry.done = (async () => {
-      try {
-        await this.combineWebReplies(lead, project, answer, abort.signal);
-      } finally {
-        this.settleLateReply(member.id, 'not-combined');
-        lead.status = 'completed';
-        lead.phase = 'summarize';
-        lead.activeStepId = lead.plan.at(-1)?.id;
-        this.active.delete(lead.id);
-        this.publish(lead);
-        this.scheduleTick(false);
-      }
-    })();
-    await entry.done;
-  }
-  /** The coordinated message a late reply belongs to, while it may still take the reply in. */
-  private lateReplyLead(member: Workflow, agentId: string): Workflow | undefined {
-    const lead = member.delegation && this.store.get<Workflow>('workflow', member.delegation.parentId);
-    const conversation = lead && this.store.get<Conversation>('conversation', lead.conversationId);
-    const project = lead && this.store.get<Project>('project', lead.projectId);
-    if (
-      !lead ||
-      // Only a message the user sent has the tool-less last step.
-      lead.delegation ||
-      lead.deletedAt ||
-      lead.stopped ||
-      lead.userCancelled ||
-      lead.supersededBy ||
-      lead.followUp ||
-      !(lead.status === 'completed' || this.active.has(lead.id)) ||
-      // The user called this agent in this very message.
-      !lead.input.participants?.some((item) => item.kind === 'external' && item.thirdParty && item.id === agentId) ||
-      !conversation ||
-      conversation.deletedAt ||
-      conversation.archivedAt ||
-      conversation.incognito ||
-      !project ||
-      project.removedAt
-    )
-      return undefined;
-    // The user has moved on: a later message, or a resend of this one, is the conversation's task now.
-    const later = this.store
-      .conversationWorkflows(lead.conversationId)
-      .some((item) => item.id !== lead.id && !item.delegation && !item.deletedAt && item.createdAt >= lead.createdAt);
-    return later ? undefined : lead;
-  }
-  /** A late reply is combined once, whatever came of it; a pending one is settled here. */
-  private settleLateReply(id: string, state: 'combined' | 'not-combined') {
-    const workflow = this.store.get<Workflow>('workflow', id);
-    if (workflow?.lateReply?.state !== 'pending') return;
-    workflow.lateReply = { ...workflow.lateReply, state };
-    this.store.save('workflow', workflow.id, workflow.conversationId, workflow);
-  }
-  /**
-   * The last step of a message that called web agents: once each of them has replied (or given up), one run with no
-   * tools reads their replies, every participant's result and the coordinator's answer, and writes the final answer.
-   * It is the only run that ever reads those replies. A called executor that can run tool-less writes it, else the
-   * router's usual tier for a plain answer (not the coordinator's strongest). The conversation then shows the combined
-   * answer and the swarm panel keeps the coordinator's; with no reply there is nothing to combine, and when it cannot
-   * be written the coordinator's answer stays the reply, with one line saying why.
-   */
-  private async combineWebReplies(
-    workflow: Workflow,
-    project: Project,
-    answer: ConversationMessage,
-    signal: AbortSignal,
-  ) {
-    const web = (workflow.input.participants ?? []).filter((item) => item.thirdParty);
-    const isWeb = (child: Workflow) => web.some((item) => item.id === child.delegation?.agent?.externalAgentId);
-    const children = () =>
-      this.store
-        .conversationWorkflows(workflow.conversationId)
-        .filter((child) => child.delegation?.parentId === workflow.id && !child.deletedAt && !child.delegation.review);
-    if (!children().some(isWeb)) return;
-    // A reply that arrives after this round is combined with this same answer (see resumeLateExternalReply).
-    workflow.webCombine = { answerId: answer.id };
-    let names = web.map((item) => item.name).join('、');
-    // Taken up again for a late reply: the step is run again in its place, keeping the runs it already had.
-    const earlier = workflow.plan.find((item) => item.id === 'combine-web-replies');
-    const step: WorkflowStep = {
-      id: 'combine-web-replies',
-      title: `合并 ${names} 的回复`,
-      instruction: `等 ${names} 回复后，不带工具地把它们的回复和其他参与者的结果合成这条消息的最终答复。`,
-      kind: 'general',
-      transport: 'auto',
-      dependsOn: [],
-      status: 'running',
-      runIds: earlier?.runIds ?? [],
-    };
-    if (earlier) workflow.plan[workflow.plan.indexOf(earlier)] = step;
-    else workflow.plan.push(step);
-    workflow.activeStepId = step.id;
-    workflow.phase = 'execute';
-    const current = () => this.store.get<ConversationMessage>('message', answer.id) ?? answer;
-    // What the conversation shows: the coordinator's answer, or one combined before a late reply came in.
-    const shown = () =>
-      (workflow.finalMessageId && this.store.get<ConversationMessage>('message', workflow.finalMessageId)) || current();
-    // Parts whose reply came late and is read by this run; each is combined once, whatever the outcome.
-    let late: Workflow[] = [];
-    const fallback = (reason: string) => {
-      step.status = 'skipped';
-      const kept = shown();
-      kept.content = `${kept.content}\n\n${combineFailure(names, reason)}`;
-      this.store.save('message', kept.id, kept.conversationId, kept);
-      this.postContentRelayNotice(workflow, kept);
-      this.scheduling(workflow, combineFailure(names, reason));
-      for (const child of late) this.settleLateReply(child.id, 'not-combined');
-    };
-    try {
-      // Wait for web agents whose replies can return to the conversation.
-      for (let shown = ''; ;) {
-        const pending = children().filter((child) => isWeb(child) && stillRunning(child));
-        if (!pending.length) break;
-        const note = `正在等 ${[...new Set(pending.map((child) => child.delegation?.agent?.label))].join('、')} 回复…`;
-        if (note !== shown) {
-          shown = note;
-          this.scheduling(workflow, note);
-          this.publish(workflow);
-        }
-        this.assertRunning(signal);
-        await new Promise((done) => setTimeout(done, 200));
-      }
-      const settled = children();
-      const { replies, members } = combineSources(settled, isWeb, (id) =>
-        this.store.get<ConversationMessage>('message', id),
-      );
-      late = settled.filter((child) => isWeb(child) && child.lateReply?.state === 'pending');
-      const answered = [...new Set(replies.filter((reply) => reply.text).map((reply) => reply.name))];
-      if (!answered.length) {
-        // Nothing to combine: each web agent's own bubble says what happened to its part.
-        workflow.plan = earlier
-          ? workflow.plan.map((item) => (item === step ? earlier : item))
-          : workflow.plan.filter((item) => item !== step);
-        workflow.activeStepId = workflow.plan.at(-1)?.id;
-        return;
-      }
-      names = answered.join('、');
-      step.title = `合并 ${names} 的回复`;
-      const base = this.input(workflow, project, '');
-      const input: RunInput = {
-        ...base,
-        prompt: combinePrompt({
-          request: workflow.input.content,
-          coordinator: current().content,
-          members,
-          replies,
-          toolless: toollessNote,
-          style: [
-            replyStyle,
-            replyLanguage(
-              workflow.input.intentText ?? workflow.input.content,
-              workflow.input.uiLocale,
-              workflow.input.replyLanguageOverride,
-            ),
-          ],
-        }),
-        routingPrompt: workflow.input.intentText ?? workflow.input.content,
-        attachments: undefined,
-        kind: 'general',
-        taskJudgment: undefined,
-        coordinator: undefined,
-        calledParticipants: undefined,
-        agentPreset: undefined,
-        skills: undefined,
-        fiction: undefined,
-        writeShare: undefined,
-        confirmedRoute: undefined,
-        runtimeId: undefined,
-        provider: undefined,
-        model: undefined,
-        effort: undefined,
-        permissionMode: 'read-only',
-        untrustedContent: true,
-        verificationCommand: undefined,
-      };
-      // An executor the user called or picked writes it when it can run tool-less right now. Else the router picks
-      // one, unless the user picked an executor: then no executor they did not call or pick writes it.
-      const pinned = userPicked(workflow) ? workflow.input.runtimeId : undefined;
-      const named = [
-        ...(workflow.input.participants ?? []).filter((item) => item.kind === 'executor').map((item) => item.id),
-        ...(pinned ? [pinned] : []),
-      ].filter((id) => supportsToolless(this.controller.snapshots.find((snapshot) => snapshot.id === id)));
-      let routed: RunInput | undefined;
-      let refusal: unknown;
-      for (const runtimeId of [...new Set(named), ...(pinned ? [] : [undefined])]) {
-        try {
-          const picked =
-            runtimeId && runtimeId === pinned ? { model: workflow.input.model, effort: workflow.input.effort } : {};
-          this.controller.preview({
-            ...input,
-            ...picked,
-            runtimeId,
-            automaticExecutorSelection: !runtimeId,
-            ...(runtimeId ? { allowExecutorFallback: false } : {}),
-          });
-          routed = { ...input, ...picked, runtimeId, automaticExecutorSelection: !runtimeId };
-          break;
-        } catch (error) {
-          refusal = error;
-        }
-      }
-      if (!routed)
-        return fallback(
-          pinned
-            ? '你固定的执行器现在不能不带工具合并这些回复，没有改用别的执行器'
-            : refusal instanceof Error && refusal.message.includes(noToollessExecutor)
-              ? '没有能不带工具运行的执行器（Claude、Grok 或 API 执行器）可用'
-              : '能不带工具运行的执行器现在都用不了',
-        );
-      const note = `正在把 ${names} 的回复和其他结果合在一起…`;
-      this.stepNotes.set(step, note);
-      this.scheduling(workflow, note);
-      this.publish(workflow);
-      const result = await this.attempt(workflow, step, routed, signal);
-      if (result.status !== 'completed' || !result.output.trim())
-        return fallback(result.status === 'cancelled' ? '已停止' : '负责合并的执行器这次没有完成');
-      step.status = 'completed';
-      const combined = this.store.addMessage(workflow.conversationId, 'assistant', result.output.trim(), workflow.id);
-      combined.replyIdentity = captureReplyIdentity(workflow, [result]);
-      combined.combinedFrom = answered;
-      combined.untrustedContent = true;
-      this.store.save('message', combined.id, combined.conversationId, combined);
-      // An answer combined before a late reply came in gives way to this one too.
-      const visible = shown();
-      for (const replaced of visible.id === answer.id ? [current()] : [current(), visible]) {
-        replaced.replacedBy = combined.id;
-        this.store.save('message', replaced.id, replaced.conversationId, replaced);
-      }
-      workflow.finalMessageId = combined.id;
-      for (const child of late) this.settleLateReply(child.id, 'combined');
-      this.postContentRelayNotice(workflow, combined);
-      this.scheduling(workflow, `已把 ${names} 的回复和其他结果合成最终答复；协调者自己的答复在蜂群面板里。`);
-    } catch (error) {
-      fallback(
-        this.closing
-          ? '应用关闭了'
-          : signal.aborted
-            ? '已停止'
-            : error instanceof Error && /[一-鿿]/.test(error.message)
-              ? error.message
-              : '负责合并的执行器出错了',
-      );
-    }
-  }
   /** Subtitles or a local transcript of the video links in the message, with progress in the task's status line. */
   private async readVideos(workflow: Workflow, signal: AbortSignal): Promise<string> {
     const links = videoLinks(workflow.input.content);
@@ -11997,7 +11598,6 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
   }
   private async execute(workflow: Workflow, project: Project, signal: AbortSignal) {
     if (workflow.input.deviceId) return this.executeOnDevice(workflow, signal);
-    if (workflow.delegation?.agent?.externalAgentId) return this.executeOnExternal(workflow, signal);
     if (workflow.input.group && !workflow.delegation) return this.executeGroup(workflow, signal);
     let final = '';
     let endFinalisation: (() => void) | undefined;
@@ -12009,6 +11609,9 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
     let videoPromise: Promise<string> | undefined;
     let prepSettled = false;
     try {
+      // An old part of Muse or Grok Bot: never handed to an executor here instead.
+      if (workflow.delegation?.agent?.externalAgentId)
+        throw new Error(`${workflow.delegation.agent.label} 已从 PugPort 移除，这部分不会再执行。`);
       const evidencePath = this.executionPath(workflow);
       // Started before judgment and retrieval so a slow git overlaps them, and awaited before any run starts.
       workflowBaseline =
@@ -12315,6 +11918,8 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
             ? ''
             : modePrompt(workflow.input.workMode, workflow.delegation ? 'member' : 'lead', {
                 write: workflow.input.permissionMode === 'workspace-write',
+                pack: workflow.input.pack,
+                packConfirmed: workflow.input.packConfirmed,
               });
           // Mods author lead only: what the running Mod reported since the last turn. Changes every turn, so it
           // follows the request instead of sitting in the stable prefix.
@@ -12560,13 +12165,6 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
         outputRuns.some((run) => run.fileChangeNotice);
       const failedChecks = [...new Set(outputRuns.flatMap((run) => run.failedChecks ?? []))];
       workflow.failedChecks = failedChecks.length ? failedChecks : undefined;
-      // A message that called web agents ends with one tool-less step combining their replies, unless the
-      // coordinator, who read the user's words, says they stand on their own (「无需合并」).
-      const combine =
-        !plannerDecline && !workflow.delegation && !!workflow.input.participants?.some((item) => item.thirdParty)
-          ? noCombineRequested(final)
-          : undefined;
-      if (combine) final = combine.text;
       const message = this.store.addMessage(
         workflow.conversationId,
         'assistant',
@@ -12591,7 +12189,6 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
       this.store.save('message', message.id, message.conversationId, message);
       workflow.finalMessageId = message.id;
       this.postContentRelayNotice(workflow, message);
-      if (combine && !combine.skip) await this.combineWebReplies(workflow, project, message, signal);
       workflow.status = 'completed';
       workflow.waitingOn = undefined;
       // Quoted third-party words stay with their own message: the project's worklog keeps what the user typed.

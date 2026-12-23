@@ -2,11 +2,12 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Loader2, Mic } from 'lucide-react';
 import { withNames } from '../i18n';
 import { ModeIcon } from './mod-icons';
-import type { ModManifestV2 } from '../../shared/mods-manifest';
+import { modToolSlot, type ModManifestV2 } from '../../shared/mods-manifest';
 import { buildModSrcDoc, createModNonce } from '../../shared/mod-client-shim';
 import type { ModRunView } from '../../shared/conversation-modes';
 import { createModHostBridge, modelEvent, type ModHostContext, type ModState } from './mod-host-bridge';
 import type { ModSlot } from './mod-layout';
+import { registerModToolFrame } from './mod-tool-frames';
 import { modTheme } from './use-mod-host';
 import { markModLoaded, recordModDiagnostic, useModDebug } from './mod-debug-store';
 
@@ -20,6 +21,8 @@ export type ModFrameProps = {
   runs?: ModRunView[];
   chatOpen?: boolean;
   onOpenChat?(): void;
+  /** Opened by ModToolHost for a tool call only; see mod-tool-frames.ts. */
+  background?: boolean;
 };
 
 export function ModLoading({ title }: { title: string }) {
@@ -82,10 +85,19 @@ export function ModFrame({
   runs,
   chatOpen = false,
   onOpenChat,
+  background = false,
 }: ModFrameProps) {
   const iframe = useRef<HTMLIFrameElement>(null);
   const bridge = useRef<ReturnType<typeof createModHostBridge> | undefined>(undefined);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const offerTools = useRef<(() => void) | undefined>(undefined);
+  const detach = () => {
+    clearTimeout(timer.current);
+    offerTools.current?.();
+    offerTools.current = undefined;
+    bridge.current?.detach();
+    bridge.current = undefined;
+  };
   const [reload, setReload] = useState(0);
   const [failed, setFailed] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -111,9 +123,7 @@ export function ModFrame({
         at: Date.now(),
       });
     focusReload.current = document.activeElement === iframe.current;
-    clearTimeout(timer.current);
-    bridge.current?.detach();
-    bridge.current = undefined;
+    detach();
     setFailed(true);
     setLoading(false);
   };
@@ -121,11 +131,7 @@ export function ModFrame({
     setFailed(false);
     setLoading(true);
     timer.current = setTimeout(fail, 10000);
-    return () => {
-      clearTimeout(timer.current);
-      bridge.current?.detach();
-      bridge.current = undefined;
-    };
+    return detach;
   }, [host, slot, srcDoc]);
   const events = () => {
     const value = latest.current;
@@ -168,8 +174,7 @@ export function ModFrame({
     return () => observer.disconnect();
   }, []);
   function connect() {
-    clearTimeout(timer.current);
-    bridge.current?.detach();
+    detach();
     if (!iframe.current?.contentWindow || !host.isCurrent()) return fail();
     try {
       const channel = new MessageChannel();
@@ -186,13 +191,18 @@ export function ModFrame({
         },
         { voiceChanged: setVoice },
       );
-      bridge.current.connect(channel.port1);
+      const connected = bridge.current;
+      connected.connect(channel.port1);
       const receive = channel.port1.onmessage;
       channel.port1.onmessage = (event) => {
         if (event.data?.type === 'request' && event.data?.id === 'handshake' && event.data?.method === 'host.info') {
           clearTimeout(timer.current);
           setLoading(false);
           markModLoaded(host.conversationId, host.version);
+          if (host.manifest.tools && slot === modToolSlot(host.manifest)) {
+            offerTools.current?.();
+            offerTools.current = registerModToolFrame(host.instanceId, { background, call: connected.callTool });
+          }
         }
         receive?.call(channel.port1, event);
       };

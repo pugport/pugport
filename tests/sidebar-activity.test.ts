@@ -1,13 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { Conversation, Project, Workflow } from '../src/shared/types.ts';
-import {
-  matchesActivity,
-  nextNeedingMe,
-  sidebarActivity,
-  sidebarConversationOrder,
-  sidebarScope,
-} from '../src/ui/sidebar-activity.ts';
+import { nextNeedingMe, sidebarActivity, sidebarConversationOrder, sidebarScope } from '../src/ui/sidebar-activity.ts';
 import { findNode, uiBundle, uiHarness } from './helpers/ui-harness.ts';
 
 const stamp = '2026-10-14T12:00:00Z';
@@ -49,14 +43,14 @@ test('one snapshot counts conversations, not workflows, with independent running
   assert.deepEqual(byId.get('queue'), { running: false, waiting: false, unread: false });
 });
 
-test('a swarm lead running and a member waiting counts in both filters', () => {
+test('a swarm lead running and a member waiting counts as both', () => {
   const { byId, counts } = sidebarActivity(
     [chat('swarm', { swarm: true })],
     [flow('swarm', 'running'), flow('swarm', 'waiting-approval'), flow('swarm', 'waiting-confirmation')],
     () => false,
   );
   assert.deepEqual(counts, { all: 1, running: 1, waiting: 1, unread: 0 });
-  assert.equal(matchesActivity('swarm', byId, 'running', ''), true);
+  assert.deepEqual(byId.get('swarm'), { running: true, waiting: true, unread: false });
 });
 
 test('a cancelled task with a pending load choice no longer needs the user', () => {
@@ -79,20 +73,11 @@ test('archived, deleted and side chats never enter counts, filters or jump order
   ];
   const { byId, counts } = sidebarActivity(conversations, [flow('archived', 'waiting-approval')], () => true);
   assert.deepEqual(counts, { all: 1, running: 0, waiting: 0, unread: 1 });
-  assert.equal(matchesActivity('archived', byId, 'all', 'archived'), false);
+  assert.equal(byId.has('archived'), false);
   assert.deepEqual(
     sidebarConversationOrder(conversations, [project], []).map((item) => item.id),
     ['main'],
   );
-});
-
-test('selected conversation stays visible after its activity clears without inflating counts', () => {
-  const { byId, counts } = sidebarActivity([chat('selected'), chat('other')], [], () => false);
-  for (const filter of ['running', 'unread'] as const) {
-    assert.equal(matchesActivity('selected', byId, filter, 'selected'), true);
-    assert.equal(matchesActivity('other', byId, filter, 'selected'), false);
-    assert.equal(counts[filter], 0);
-  }
 });
 
 test('full jump order includes folded folders and projects, follows sidebar groups and wraps', () => {
@@ -209,7 +194,7 @@ test('markAllRead persists every conversation, preserves other markers, and late
   assert.equal(render().unread(conversations[1]!), false, 'an already open menu reads the latest timestamps');
 });
 
-test('sidebar filtering persists, hides empty projects, keeps selection, and shortcut expands a folded project', async () => {
+test('a waiting chat is marked, and the shortcut expands a folded project', async () => {
   const storage = new Map([['agent-studio-conversation', 'selected']]);
   const listeners = new Set<(event: unknown) => void>();
   const state = {
@@ -244,10 +229,7 @@ test('sidebar filtering persists, hides empty projects, keeps selection, and sho
   });
   const render = () => harness.render('default');
   const label = (tree: unknown, value: string) => findNode(tree, (node) => node.props['aria-label'] === value);
-  const filter = (value: string) => findNode(render(), (node) => node.type === 'button' && node.key === value)!;
-  filter('running').props.onClick();
   let tree = render();
-  assert.equal(storage.get('pugport-activity-filter'), 'running');
   const waitingRow = findNode(
     tree,
     (node) =>
@@ -256,13 +238,6 @@ test('sidebar filtering persists, hides empty projects, keeps selection, and sho
   )!;
   assert.ok(findNode(waitingRow, (node) => node.props.activity === 'attention'));
   assert.ok(findNode(tree, (node) => node.props.className?.includes('conversation-link selected')));
-  assert.equal(label(tree, '展开 Empty'), undefined);
-  assert.equal(label(tree, '收起 Empty'), undefined);
-  assert.equal(
-    findNode(tree, (node) => node.props.className === 'empty-conversation-link'),
-    undefined,
-  );
-  filter('all').props.onClick();
   label(render(), '收起 Fixture')!.props.onClick();
   assert.ok(label(render(), '展开 Fixture'));
   let prevented = false;
@@ -280,125 +255,12 @@ test('sidebar filtering persists, hides empty projects, keeps selection, and sho
   assert.equal(prevented, true);
   assert.equal(storage.get('agent-studio-conversation'), 'waiting');
   assert.ok(label(tree, '收起 Fixture'));
-  filter('unread').props.onClick();
-  render();
-  harness.remount();
-  assert.equal(filter('unread').props['aria-pressed'], true);
-  storage.set('agent-studio-conversation', '');
-  harness.remount();
-  tree = render();
-  assert.ok(findNode(tree, (node) => node.props.className === 'sidebar-activity-empty'));
-  assert.equal(
-    findNode(tree, (node) => node.props.className === 'sidebar-project'),
-    undefined,
-  );
-  filter('all').props.onClick();
   state.conversations.push(chat('pinned', { pinnedAt: stamp }));
   state.workflows.push(flow('pinned', 'waiting-confirmation', { id: 'confirmation' }));
   label(render(), '收起 Fixture')!.props.onClick();
-  filter('running').props.onClick();
   assert.ok(label(render(), '展开 Fixture'));
   for (const listener of listeners)
     listener({ key: 'j', ctrlKey: true, shiftKey: true, target: { tagName: 'TEXTAREA' }, preventDefault() {} });
   assert.ok(label(render(), '展开 Fixture'), 'jumping to a pinned conversation keeps its project collapsed');
   assert.equal(storage.get('agent-studio-conversation'), 'pinned');
-  state.conversations = [];
-  state.workflows = [];
-  filter('all').props.onClick();
-  assert.equal(
-    findNode(render(), (node) => node.props.className === 'sidebar-activity-empty'),
-    undefined,
-  );
-  filter('running').props.onClick();
-  assert.ok(findNode(render(), (node) => node.props.className === 'sidebar-activity-empty'));
-});
-
-test('all mode shows no filter-empty message while state is loading', async () => {
-  const harness = uiHarness(await uiBundle('src/ui/Studio.tsx', true), {
-    __backend: { state: undefined, api: async () => ({}), reload: async () => {}, connection: 'connecting' },
-  });
-  assert.equal(
-    findNode(harness.render('default'), (node) => node.props.className === 'sidebar-activity-empty'),
-    undefined,
-  );
-});
-
-test('filtered folders hide empty sections and reveal the selected chat inside a collapsed folder', async () => {
-  const harness = uiHarness(await uiBundle('src/ui/ConversationFolders.tsx'), {
-    localStorage: { getItem: () => '["folder"]', setItem() {} },
-  });
-  const folders = ['folder', 'empty'].map((id) => ({ id, name: id, createdAt: stamp, updatedAt: stamp }));
-  const props = {
-    chats: [chat('filed', { folderId: 'folder' })],
-    state: { conversationFolders: folders },
-    filtering: true,
-    selectedId: '',
-    row: (item: Conversation) => ({ type: 'chat-row', props: { id: item.id } }),
-    api: async () => ({}),
-    reload: async () => {},
-    notify() {},
-    onVisibleOrder() {},
-  };
-  let tree = harness.render('ChatFolders', props);
-  assert.equal(
-    findNode(tree, (node) => node.type === 'chat-row'),
-    undefined,
-  );
-  assert.equal(
-    findNode(tree, (node) => node.key === 'empty'),
-    undefined,
-  );
-  assert.equal(
-    findNode(tree, (node) => node.props.className === 'folder-empty'),
-    undefined,
-  );
-  tree = harness.render('ChatFolders', { ...props, selectedId: 'filed' });
-  tree = harness.render('ChatFolders', { ...props, selectedId: 'filed' });
-  assert.ok(findNode(tree, (node) => node.type === 'chat-row' && node.props.id === 'filed'));
-  assert.equal(findNode(tree, (node) => node.props.className === 'chat-folder-toggle')!.props['aria-expanded'], true);
-  tree = harness.render('ChatFolders', { ...props, chats: [] });
-  assert.equal(
-    findNode(tree, (node) => node.type === 'section'),
-    undefined,
-  );
-  assert.equal(
-    findNode(tree, (node) => node.props.className === 'project-heading'),
-    undefined,
-  );
-});
-
-test('two hidden MCP-dispatch conversations keep the running filter at zero until made visible', () => {
-  const conversations = [chat('owner'), chat('dispatch-a'), chat('dispatch-b')];
-  const workflows = [flow('dispatch-a', 'running'), flow('dispatch-b', 'planning')];
-  for (const show of [false, true]) {
-    const scope = sidebarScope(conversations, [project], workflows, ['dispatch-a', 'dispatch-b'], show);
-    const activity = sidebarActivity(scope.conversations, workflows, () => false);
-    const filtered = scope.conversations.filter((item) => matchesActivity(item.id, activity.byId, 'running', ''));
-    assert.equal(activity.counts.running, show ? 2 : 0);
-    assert.equal(filtered.length, activity.counts.running);
-  }
-});
-
-test('dispatch projects require an owner chat even when no hidden ids remain', () => {
-  const projects: Project[] = [
-    { ...project, id: 'normal-empty' },
-    { ...project, id: 'dispatch-empty', origin: 'dispatch' },
-    { ...project, id: 'dispatch-hidden', origin: 'dispatch' },
-    { ...project, id: 'dispatch-owner', origin: 'dispatch' },
-  ];
-  const conversations = [
-    chat('agent', { projectId: 'dispatch-hidden' }),
-    chat('owner', { projectId: 'dispatch-owner' }),
-  ];
-  const ids = (items: { id: string }[]) => items.map((item) => item.id);
-  assert.deepEqual(ids(sidebarScope(conversations, projects, [], ['agent'], false).projects), [
-    'normal-empty',
-    'dispatch-owner',
-  ]);
-  assert.deepEqual(ids(sidebarScope([], projects, [], [], false).projects), ['normal-empty']);
-  assert.deepEqual(ids(sidebarScope([], projects, [], [], true).projects), ids(projects));
-  assert.deepEqual(
-    ids(sidebarScope(conversations, projects, [flow('agent', 'waiting-approval')], ['agent'], false).projects),
-    ['normal-empty', 'dispatch-hidden', 'dispatch-owner'],
-  );
 });

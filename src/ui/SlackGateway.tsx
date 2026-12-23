@@ -22,7 +22,7 @@ export function slackStatusText(view: SlackGatewayView): string {
   return translateInterfaceText('连接中…');
 }
 
-/** Slack setup in 扩展 → 连接与服务: app manifest, two tokens, on/off, pairing and the paired people. */
+/** Slack setup in Mod → 连接与服务: app manifest, two tokens, on/off, pairing and the paired people. */
 export function SlackGateway({ api, notify }: { api: Api; notify: Notify }) {
   const [view, setView] = useState<SlackGatewayView>();
   const [loadError, setLoadError] = useState('');

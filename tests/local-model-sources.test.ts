@@ -137,6 +137,28 @@ const omlxRoutes = {
   }),
 };
 
+test('the model oMLX pins, else one it has loaded, is listed first', async () => {
+  const list = async (status: object[]) => {
+    const { fetchImpl } = recordingFetch({
+      ...omlxRoutes,
+      'http://127.0.0.1:8000/v1/models/status': json({ models: status }),
+    });
+    return (await probeFreeSource(card('omlx'), undefined, fetchImpl, mac)).models.map((model) => model.id);
+  };
+  assert.deepEqual(
+    await list([
+      { id: 'synthetic-reasoner', loaded: true },
+      { id: 'synthetic-bare', pinned: true },
+    ]),
+    ['synthetic-bare', 'synthetic-reasoner', 'synthetic-small'],
+  );
+  assert.deepEqual(await list([{ id: 'synthetic-small', is_loading: true }]), [
+    'synthetic-small',
+    'synthetic-reasoner',
+    'synthetic-bare',
+  ]);
+});
+
 test('on macOS a local OpenAI-style probe reads limits from /models/status, then /models', async () => {
   const { urls, fetchImpl } = recordingFetch(omlxRoutes);
   const result = await probeFreeSource(card('omlx'), undefined, fetchImpl, mac);
@@ -482,6 +504,65 @@ test('--local turns a disabled oMLX card on, ahead of an enabled Ollama; a silen
     message:
       '本机模型服务 http://127.0.0.1:11434/v1 没有回应，这台 Mac 上也没找到 Ollama。安装：https://ollama.com/download',
   });
+});
+
+test('Local redaction pairs by itself: Claude before a metered key, the local card turned on, a saved pair kept', async (t) => {
+  let answer = down;
+  const { controller, add } = localFixture(t, mac, () => answer);
+  const target = (id: string, provider: RuntimeTarget['provider'], extra: Partial<RuntimeTarget> = {}) => {
+    controller.targets.push({
+      id,
+      provider,
+      label: id,
+      command: 'unused',
+      environment: 'native',
+      enabled: true,
+      ...extra,
+    });
+    controller.snapshots.push({
+      id,
+      provider,
+      label: id,
+      status: 'ready',
+      models: [{ id: 'm', label: 'm', efforts: [] }],
+      quota: { status: 'unknown', windows: [] },
+    } as never);
+  };
+  await assert.rejects(controller.readyHybridRoute(), /云端一方需要 Claude 或付费 API/);
+  target('api-paid', 'pi', { gateway: 'api', apiProvider: 'openai' });
+  target('claude-native', 'claude');
+  target('codex-native', 'codex');
+  // No local server installed or answering: nothing is changed, the reason says what to install.
+  await assert.rejects(controller.readyHybridRoute(), /没找到 oMLX/);
+  const omlx = add('omlx', false);
+  answer = served('qwen-a', 'qwen-b');
+  assert.deepEqual(await controller.readyHybridRoute(), {
+    cloud: { runtimeId: 'claude-native' },
+    local: { runtimeId: 'api-omlx', model: 'pugport-omlx/qwen-a' },
+  });
+  assert.equal(omlx.enabled, true);
+  const saved = {
+    cloud: { runtimeId: 'api-paid', model: 'm' },
+    local: { runtimeId: 'api-omlx', model: 'pugport-omlx/qwen-b' },
+  };
+  assert.deepEqual(await controller.readyHybridRoute(saved), saved);
+  // A saved model the server no longer has gives way to one it does; a saved card that is gone, to a usable one.
+  answer = served('qwen-a');
+  assert.deepEqual(await controller.readyHybridRoute({ ...saved, cloud: { runtimeId: 'gone' } }), {
+    cloud: { runtimeId: 'claude-native' },
+    local: { runtimeId: 'api-omlx', model: 'pugport-omlx/qwen-a' },
+  });
+});
+
+test('Local redaction never takes a model Ollama sends to ollama.com as the local one', async (t) => {
+  const { controller, add } = localFixture(t, mac, () => served('gpt-oss:120b-cloud', 'gemma4:12b'));
+  add('ollama', true);
+  assert.match((await controller.useLocalModel()).model, /gemma4:12b$/);
+  assert.deepEqual(
+    controller.hybridRouteCheck({ cloud: { runtimeId: 'x' }, local: { runtimeId: 'api-ollama', model: 'a:cloud' } })
+      .local,
+    'not-local',
+  );
 });
 
 test('--local model: --model with or without the provider prefix, else the first the server reports', async (t) => {

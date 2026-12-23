@@ -18,7 +18,6 @@ import { ContextMenu, type MenuItem } from './DesktopFeatures';
 import { WebSearchSettings } from './WebSearchSettings';
 import { SlackGateway } from './SlackGateway';
 import { AgentConnect } from './AgentConnect';
-import { ExternalAgentsCard } from './ExternalAgents';
 import {
   discoveryEntries,
   ExtensionCatalog,
@@ -450,7 +449,6 @@ export function ExtensionsPage({
             <AgentConnect api={api} notify={notify} externalCallers={externalCallers} />
             <TerminalCommand api={api} notify={notify} />
           </SettingsGroup>
-          <ExternalAgentsCard api={api} notify={notify} />
         </>
       )}
       {(section === 'connections' || section === 'components') && (

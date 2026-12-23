@@ -43,7 +43,7 @@ test(
 import React from 'react';import {createRoot} from 'react-dom/client';
 import {ProjectTools} from './src/ui/ProjectTools';import {ConfirmDialogHost} from './src/ui/ConfirmDialog';
 import {startInterfaceLanguage} from './src/ui/i18n';
-import '@fontsource-variable/inter';import '@fontsource-variable/noto-sans-sc';
+import '@fontsource-variable/geist';import '@fontsource-variable/noto-sans-sc';
 import './src/ui/studio.css';import './src/ui/composer.css';
 localStorage.setItem('comborunner.locale','zh-CN');
 window.received=[];window.accept=true;window.errors=[];window.addEventListener('error',e=>window.errors.push(e.message));

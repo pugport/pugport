@@ -16,6 +16,7 @@ import { join } from 'node:path';
 import * as accounts from '../src/server/native-accounts.ts';
 import { Controller } from '../src/server/controller.ts';
 import type { RuntimeTarget, RuntimeSnapshot } from '../src/shared/types.ts';
+import { fakeHost } from './helpers/fake-host.ts';
 type Reader = (target: RuntimeTarget) => string | undefined;
 type Cache = { read(target: RuntimeTarget, reader: Reader): string | undefined; clear(): void };
 function cache(): Cache {
@@ -215,6 +216,7 @@ test('controller display guard accepts cached reader while routing and execution
     return accounts.nativeAccountFingerprint(value);
   };
   const controller = Object.assign(Object.create(Controller.prototype), {
+    host: fakeHost('linux'),
     readAccountIdentity: reader,
     nativeLoginPending: () => false,
   }) as { identityGuard(target: RuntimeTarget, snapshot: RuntimeSnapshot, reader?: Reader): RuntimeSnapshot };

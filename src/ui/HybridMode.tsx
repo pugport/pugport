@@ -25,21 +25,73 @@ const cardName = (state: Pick<AppState, 'targets'>, id: string | undefined) => {
   return target ? shownName(target.label) : (id ?? '');
 };
 
-/** Whether the saved pair can be used as it is; anything else opens the picker first. */
-export function hybridPairReady(cards: HybridCards | undefined, route: HybridRoute | undefined): boolean {
-  const usable = (side: HybridCards['cloud'], id: string) =>
-    side.some((card) => card.id === id && (!card.reason || card.reason === 'unavailable'));
-  return !!cards && !!route && usable(cards.cloud, route.cloud.runtimeId) && usable(cards.local, route.local.runtimeId);
-}
-
-/** "Claude · 本机 + oMLX": the pair as the chip and the menu show it. */
+/** "Claude + Qwen4-35B": the pair as the chip and the menu show it. */
 export function hybridPairLabel(state: Pick<AppState, 'targets'>, route: HybridRoute | undefined) {
   if (!route) return undefined;
   return (
     <>
       <span translate="no">{cardName(state, route.cloud.runtimeId)}</span>
       {' + '}
-      <span translate="no">{cardName(state, route.local.runtimeId)}</span>
+      <span translate="no">
+        {route.local.model ? modelName(route.local.model) : cardName(state, route.local.runtimeId)}
+      </span>
+    </>
+  );
+}
+
+/** A local model's own name: `pugport-omlx/org/Qwen4-35B-A3B-oQ8e-mtp` reads "Qwen4-35B-A3B-oQ8e-mtp". */
+const modelName = (id: string) => id.split('/').at(-1)!;
+
+/**
+ * Local redaction under the composer: one click turns it on with the models found on this computer, and says which.
+ * Nothing is loaded until a message needs it. `available` false: no model here yet, so it is grey and explains itself.
+ */
+export function LocalCheckToggle({
+  on,
+  available = true,
+  preparing,
+  busy,
+  pair,
+  onToggle,
+  onChoose,
+}: {
+  on: boolean;
+  available?: boolean;
+  preparing: boolean;
+  busy: boolean;
+  pair: React.ReactNode;
+  onToggle: () => void;
+  onChoose: () => void;
+}) {
+  return (
+    <>
+      <button
+        type="button"
+        className={available ? '' : 'unavailable'}
+        aria-label="本地脱敏"
+        aria-pressed={on || preparing}
+        disabled={busy && !preparing}
+        title={
+          available ? '隐私内容先由本机模型遮住，再发给云端' : '这台 Mac 上还没有能用的本机模型，点一下看看适合装哪种'
+        }
+        onMouseDown={(event) => event.stopPropagation()}
+        onClick={onToggle}
+      >
+        <ShieldHalf size={14} aria-hidden="true" />
+        <span className="home-ways-label">本地脱敏</span>
+      </button>
+      {preparing ? (
+        <span className="home-ways-note" role="status">
+          正在选模型…
+        </span>
+      ) : (
+        on &&
+        pair && (
+          <button type="button" className="home-ways-pair" title="更换这两个模型" onClick={onChoose}>
+            {pair}
+          </button>
+        )
+      )}
     </>
   );
 }
@@ -131,7 +183,7 @@ export function HybridRoutePopover({
     cards.cloud.some((card) => card.id === cloud.id && (!card.reason || card.reason === 'unavailable')) &&
     cards.local.some((card) => card.id === local.id && (!card.reason || card.reason === 'unavailable'));
   return (
-    <div className="composer-popover hybrid-popover" ref={popoverRef} role="dialog" aria-label="混合模式的模型">
+    <div className="composer-popover hybrid-popover" ref={popoverRef} role="dialog" aria-label="本地脱敏的模型">
       <Side
         state={state}
         title="云端模型"
@@ -233,7 +285,7 @@ export function HybridLine({ workflow, state }: { workflow: Workflow; state: Pic
     <p className="hybrid-line">
       <ShieldHalf size={12} aria-hidden="true" />
       <span>
-        <span>混合模式</span> · <span>云端</span> <span translate="no">{cardName(state, route.cloud.runtimeId)}</span> ·{' '}
+        <span>本地脱敏</span> · <span>云端</span> <span translate="no">{cardName(state, route.cloud.runtimeId)}</span> ·{' '}
         <span>本机</span> <span translate="no">{cardName(state, route.local.runtimeId)}</span>
       </span>
       {gate && <GateText gate={gate} />}
@@ -246,7 +298,7 @@ export function HybridRunNote({ run }: { run: Pick<RunRecord, 'hybrid' | 'hybrid
   if (!run.hybrid) return null;
   return (
     <p className="conversation-trace-note">
-      <strong>{run.hybrid.role === 'cloud' ? '混合模式 · 云端模型' : '混合模式 · 本机模型'}</strong>
+      <strong>{run.hybrid.role === 'cloud' ? '本地脱敏 · 云端模型' : '本地脱敏 · 本机模型'}</strong>
       {run.hybrid.role === 'cloud'
         ? '：没有读写本机文件的工具，只收到经过隐私关卡的文字；显示给你的答复已换回原值。'
         : '：在这台电脑上处理文件，结果先过隐私关卡再交给云端模型。'}
@@ -279,7 +331,7 @@ export function PrivacyGateSettings({
         </div>
       </div>
       <p className="quiet-text">
-        混合模式里，发给云端模型的文字先在这台电脑上检查。遮住的内容换成占位符，云端模型看不到原值；你看到的答复会换回原值。识别靠规则和本机模型，可能漏掉，重要内容请自己再看一眼。
+        本地脱敏里，发给云端模型的文字先在这台电脑上检查。遮住的内容换成占位符，云端模型看不到原值；你看到的答复会换回原值。识别靠规则和本机模型，可能漏掉，重要内容请自己再看一眼。
       </p>
       {privacyCategories.map((category) => (
         <label key={category} className="setting-row privacy-gate-row">

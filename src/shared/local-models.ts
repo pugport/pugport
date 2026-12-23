@@ -1,5 +1,15 @@
 import type { LocalModelChoice, Settings } from './types.ts';
 
+/** One model on this Mac, known without starting its server. `runtimeId`: the card it runs on, added when first used. */
+export type LocalModelOption = LocalModelChoice & {
+  label: string;
+  bytes: number;
+  images: boolean;
+  /** Small enough for this computer's memory. */
+  fits: boolean;
+};
+export type LocalModelsView = { memoryBytes: number; limitBytes: number; models: LocalModelOption[] };
+
 /**
  * An Ollama cloud model (`gemma4:cloud`, older `gpt-oss:120b-cloud`): the Ollama on this computer lists it but sends
  * the request to ollama.com, so it is not a local model.

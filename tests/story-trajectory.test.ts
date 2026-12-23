@@ -7,6 +7,8 @@ import {
   formatStorySummaryStrip,
   redactExportText,
 } from '../src/shared/story-trajectory.ts';
+import { createTranslator } from '../src/shared/i18n/index.ts';
+import en from '../src/shared/i18n/en.json' with { type: 'json' };
 import { deriveTrajectory } from '../src/shared/trajectory.ts';
 import type { RunRecord, Workflow } from '../src/shared/types.ts';
 
@@ -536,4 +538,65 @@ test('Findings #6 & #7: default exports omit raw tool outcomes, URL creds & JSON
   const failedSgpt = exportStoryShareGPT(failedStory, { exportedAt: '2026-12-09T10:15:00Z' });
   assert.doesNotMatch(JSON.stringify(failedSgpt), /RAW_INTERNAL_STACK_SECRET_DIAGNOSTIC/);
   assert.equal(failedSgpt.conversations.at(-1)!.value, '任务未完成');
+});
+
+test('a story names Codex file changes and PugPort bookkeeping in words, and an empty failure by its exit code', () => {
+  const { run, workflow } = sampleRun();
+  const step = (id: string, data: Record<string, unknown>) => ({
+    at: at(3),
+    type: 'tool' as const,
+    text: `${String(data.kind ?? '')}: started`,
+    data: { itemId: id, status: 'completed', ...data },
+  });
+  const { steps, routeDecision } = deriveStoryTrajectory({
+    run: {
+      ...run,
+      events: [
+        step('a', { kind: 'fileChange', arguments: { changes: [{ path: '/Users/alice/work/src/date.ts' }] } }),
+        step('b', { tool: 'mcp__pugport__report_outcome', arguments: { status: 'completed' } }),
+        step('c', { kind: 'commandExecution', command: 'npm test', exitCode: 1 }),
+      ],
+    },
+    workflow,
+  });
+  assert.deepEqual(
+    steps.slice(0, 3).map((item) => [item.kind, item.title]),
+    [
+      ['edit', '修改 src/date.ts'],
+      ['run', '登记任务结果'],
+      ['run', '运行 npm test'],
+    ],
+  );
+  assert.equal(steps[2]!.outputSummary, '命令失败，没有输出（退出码 1）');
+  assert.equal(steps[2]!.outputIsRaw, false);
+  const english = createTranslator(en);
+  const shown = english(routeDecision!.headline!);
+  assert.ok(shown);
+  assert.doesNotMatch(shown, /[\u4e00-\u9fff]/);
+});
+
+test('a PugPort tool call that Codex and PugPort both report is one step', () => {
+  const { run, workflow } = sampleRun();
+  const call = (sec: number, id: string, source: string, status: string, args: Record<string, unknown>) => ({
+    at: at(sec),
+    type: 'tool' as const,
+    text: 'report_outcome',
+    data: { tool: 'report_outcome', toolCallId: id, source, status, arguments: args },
+  });
+  const steps = (host: Record<string, unknown>) =>
+    deriveStoryTrajectory({
+      run: {
+        ...run,
+        output: '',
+        events: [
+          call(1, 'exec-1', 'native', 'inProgress', { status: 'completed' }),
+          call(2, 'bridge-1', 'pugport', 'inProgress', host),
+          call(3, 'bridge-1', 'pugport', 'completed', host),
+          call(4, 'exec-1', 'native', 'completed', { status: 'completed' }),
+        ],
+      },
+      workflow,
+    }).steps.filter((item) => item.title === '登记任务结果').length;
+  assert.equal(steps({ status: 'completed' }), 1);
+  assert.equal(steps({ status: 'blocked' }), 2, 'a different call stays a step of its own');
 });

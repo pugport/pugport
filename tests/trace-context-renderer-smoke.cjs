@@ -46,7 +46,7 @@ if (!process.versions.electron) {
       const strip = (css) => css.replace(/^@import .*;\r?\n/gm, '');
       await fs.writeFile(
         path.join(fixture, 'style.css'),
-        (await fontFaces('@fontsource-variable/inter')) +
+        (await fontFaces('@fontsource-variable/geist')) +
           (await fontFaces('@fontsource-variable/jetbrains-mono')) +
           strip(await fs.readFile(path.join(root, 'src/ui/studio.css'), 'utf8')) +
           (await fs.readFile(path.join(root, 'src/ui/ConversationTrace.css'), 'utf8')) +

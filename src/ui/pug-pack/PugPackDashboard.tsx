@@ -9,23 +9,31 @@ import {
   type SwarmPlanView,
 } from '../SwarmWorkspace';
 import { CreateChildDialog } from '../CreateChildDialog';
-import { PugAvatarTile, PugPackClusterSprite } from './PugPixelAvatars';
+import { SideSheet } from '../SideSheet';
+import { formatElapsedDuration } from '../WorkflowElapsed';
+import { withNames, shownTitle } from '../i18n';
+import { PugPackClusterSprite } from './PugPixelAvatars';
 import { assignPugRoster, type PugAssignment } from './pug-roster';
-import { activatePugPackTemplate, type PugPackTemplate } from './pug-pack-templates';
-import { pugMemberTone, type PugPackDashboardProps, type PugPackFanOutResult, type PugPackTab } from './pug-pack-types';
-import { PugPackOverview, PugPackTemplatePicker } from './PugPackOverview';
-import { PugPackGraph } from './PugPackGraph';
+import {
+  pugMemberTone,
+  type PugMemberPanel,
+  type PugPackDashboardProps,
+  type PugPackFanOutResult,
+} from './pug-pack-types';
+import {
+  PackPug,
+  PackTimeline,
+  packLaneButtonId,
+  packMemberNames,
+  packSourceName,
+  packStatusText,
+  usePackTimeline,
+} from './PackTimeline';
+import { packLocalTargets } from './pack-timeline';
 import { PugPackBoard, buildPugBoardTimeline, type PugPackFailedRetry } from './PugPackBoard';
-import { PugPackMembers } from './PugPackMembers';
+import { PugMemberDetail } from './PugMemberDetail';
 
 const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));
-
-const tabs: ReadonlyArray<{ id: PugPackTab; label: string }> = [
-  { id: 'overview', label: '总览' },
-  { id: 'board', label: '留言板' },
-  { id: 'members', label: '成员' },
-  { id: 'graph', label: '关系图' },
-];
 
 /** Members still working or waiting their turn (including `blocked && waitingOn`); finished/stopped do not count. */
 export function pugPackActiveCount(members: readonly SwarmMemberView[]): number {
@@ -35,41 +43,11 @@ export function pugPackActiveCount(members: readonly SwarmMemberView[]): number 
   }).length;
 }
 
-const memberCountText = (count: number) => (count === 1 ? '1 位成员' : `${count} 位成员`);
+/** Finished members archive themselves and stay on the timeline; one the user archived leaves it unless selected. */
+export const timelineMembers = (family: readonly SwarmMemberView[], selectedId?: string) =>
+  family.filter(({ id, workflow }) => !workflow.archivedAt || workflow.archivedBy === 'auto' || id === selectedId);
 
-/**
- * Wave 2B: one compact pill in the left sidebar for a chat that has a pack. It stands for the whole pack and never
- * lists workers as fake chats; nothing shows until the pack has someone in it.
- */
-export function PugPackSidebarPill({
-  activeCount,
-  memberCount,
-  isOpen,
-  onOpen,
-}: {
-  activeCount: number;
-  memberCount: number;
-  isOpen: boolean;
-  onOpen: () => void;
-}) {
-  if (memberCount === 0 && activeCount === 0) return null;
-  return (
-    <button
-      type="button"
-      className={['pug-pack-sidebar-pill', isOpen ? 'active' : '', activeCount > 0 ? 'running' : '']
-        .filter(Boolean)
-        .join(' ')}
-      aria-pressed={isOpen}
-      onClick={onOpen}
-    >
-      <PugPackClusterSprite scale={1} />
-      <span>狗群</span>
-      <span className="pug-pack-sidebar-pill-meta">
-        {activeCount > 0 ? `${activeCount} 位进行中` : memberCountText(memberCount)}
-      </span>
-    </button>
-  );
-}
+const memberCountText = (count: number) => (count === 1 ? '1 位成员' : `${count} 位成员`);
 
 /** Wave 2B: the toolbar button that swaps the chat for the pack dashboard and back. */
 export function PugPackOpenButton({
@@ -107,10 +85,14 @@ export type PugPackDashboardViewProps = {
   messages: ConversationMessage[];
   loading: boolean;
   error?: string;
-  tab: PugPackTab;
-  onTabChange: (tab: PugPackTab) => void;
+  /** The member whose details are open. */
   selectedId?: string;
-  onSelectMember: (id: string) => void;
+  /** Undefined closes the details. */
+  onSelectMember: (id?: string) => void;
+  /** See PugPackDashboardProps. */
+  renderMemberPanel?: (panel: PugMemberPanel) => ReactNode;
+  /** Fixed clock for previews and tests. */
+  now?: number;
   boardTarget?: 'all' | string;
   onBoardTargetChange?: (target: 'all' | string) => void;
   boardFailedRetry?: PugPackFailedRetry;
@@ -129,11 +111,8 @@ export type PugPackDashboardViewProps = {
     subset?: readonly SwarmMemberView[],
   ) => Promise<PugPackFanOutResult | undefined>;
   onInspect: (runId: string) => void;
-  onPickTemplate?: (template: PugPackTemplate) => void;
-  templateDisabled?: boolean;
   onRefresh: () => void;
   onBackToChat?: () => void;
-  headerExtra?: ReactNode;
   onCreateChild?: (member: SwarmMemberView) => void;
   onCancel?: (member: SwarmMemberView) => void;
   cancelling?: boolean;
@@ -143,185 +122,199 @@ export type PugPackDashboardViewProps = {
   childDialog?: ReactNode;
 };
 
-/** The 4-tab pack dashboard, from data alone; `PugPackDashboard` connects it to the live swarm records. */
+const GOAL_LIMIT = 90;
+
+/** The whole pack on one page, from data alone; `PugPackDashboard` connects it to the live swarm records. */
 export function PugPackDashboardView(props: PugPackDashboardViewProps) {
-  const {
-    conversation,
-    project,
+  const { project, state, members, roster, loading, error, selectedId, onSelectMember, onBackToChat } = props;
+  const localTargetIds = useMemo(() => packLocalTargets(state), [state?.apiProviders]);
+  const data = usePackTimeline({
     members,
-    roster,
-    loading,
-    error,
-    tab,
-    onTabChange,
-    selectedId,
-    onSelectMember,
-    onBackToChat,
-    headerExtra,
-  } = props;
-  const activeCount = pugPackActiveCount(members);
-  const timeline = useMemo(
+    runs: props.runs,
+    workflows: props.workflows,
+    targets: state?.targets,
+    localTargetIds,
+    now: props.now,
+  });
+  const messages = useMemo(
     () => buildPugBoardTimeline(members, props.memberMessages, props.communications, props.historicalMembers),
     [members, props.memberMessages, props.communications, props.historicalMembers],
   );
-  const boardCount = useMemo(() => timeline.filter((entry) => entry.kind === 'message').length, [timeline]);
-  const counts: Partial<Record<PugPackTab, number>> = { board: boardCount, members: members.length };
-  const selected = members.find((member) => member.id === selectedId) ?? members[0];
-  const openMember = useCallback(
-    (id: string) => {
-      onSelectMember(id);
-      onTabChange('members');
-    },
-    [onSelectMember, onTabChange],
-  );
-  const tabId = (id: PugPackTab) => `pug-pack-tab-${conversation.id}-${id}`;
-  const panelId = `pug-pack-panel-${conversation.id}`;
-  const empty = !members.length && !loading;
+  const serviceKey = data.lanes.map((lane) => `${lane.id}:${lane.service ?? ''}`).join('|');
+  const services = useMemo(() => new Map(data.lanes.map((lane) => [lane.id, lane.service])), [serviceKey]);
+  const names = useMemo(() => packMemberNames(members), [members]);
+  const choose = useCallback((member: SwarmMemberView) => onSelectMember(member.id), [onSelectMember]);
+  const panelRef = useRef<HTMLDivElement>(null);
+
+  const selected = members.find((member) => member.id === selectedId);
+  const lane = selected && data.lanes.find((item) => item.id === selected.id);
+  const empty = !members.length;
+  // The last message of a pack chat may be just a go-ahead for its plan; the chat's title says what it is about.
+  const goal = props.conversation.pack
+    ? shownTitle(props.conversation.title)
+    : ((members.find((member) => !member.parentId) ?? members[0])?.task.replace(/\s+/g, ' ').trim() ?? '');
+  const handoff = data.lanes
+    .flatMap((item) => item.bars.flatMap((bar) => (bar.handoff?.from ? [{ item, bar, from: bar.handoff.from }] : [])))
+    .sort((a, b) => a.bar.start - b.bar.start)
+    .at(-1);
+
+  const close = () => {
+    // Focus inside the closing panel would be lost; give it back to the member it came from.
+    const back = selected && panelRef.current?.contains(document.activeElement) ? selected.id : undefined;
+    onSelectMember(undefined);
+    if (back) document.getElementById(packLaneButtonId(back))?.focus();
+  };
+  const panel: PugMemberPanel | undefined = selected &&
+    lane && {
+      member: selected,
+      title: names.get(selected.id)!,
+      status: packStatusText(lane, names),
+      avatar: <PackPug assignment={roster.get(selected.id)} service={lane.service} />,
+      onClose: close,
+      content: (
+        <PugMemberDetail
+          key={selected.id}
+          member={selected}
+          lane={lane}
+          plan={props.plan}
+          members={members}
+          roster={roster}
+          state={state}
+          runs={props.runs}
+          messages={props.messages}
+          memberMessages={props.memberMessages}
+          communications={props.communications}
+          loading={loading}
+          sending={props.sending}
+          draft={props.memberDraft}
+          delivery={props.delivery && props.delivery.memberId === selected.id ? props.delivery.text : undefined}
+          cancelling={props.cancelling}
+          memberActionPending={props.memberActionPending}
+          onSelect={onSelectMember}
+          onDraft={(text) => props.onMemberDraft(selected.id, text)}
+          onSendMember={(member, text) => void props.onSendMember(member, text)}
+          onInspect={props.onInspect}
+          onCreateChild={props.onCreateChild}
+          onCancel={props.onCancel}
+          onContinue={props.onContinue}
+          onDeliver={props.onDeliver}
+        />
+      ),
+    };
 
   return (
     <section className="pug-pack-dashboard" aria-label="狗群看板">
       {props.childDialog}
-      <header className="pug-pack-header">
-        <div className="pug-pack-header-left">
-          <PugAvatarTile packAll scale={1} />
-          <div className="pug-pack-title-group">
-            <h2>狗群看板</h2>
-            <span className="pug-pack-summary-chip">
-              {[memberCountText(members.length), activeCount ? `${activeCount} 位进行中` : '', props.saved ?? '']
-                .filter(Boolean)
-                .join(' · ')}
-            </span>
-          </div>
-        </div>
-        <div className="pug-pack-tabs" role="tablist" aria-label="狗群看板页签">
-          {tabs.map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              role="tab"
-              id={tabId(item.id)}
-              className="pug-pack-tab"
-              aria-selected={tab === item.id}
-              aria-controls={panelId}
-              tabIndex={tab === item.id ? 0 : -1}
-              onClick={() => onTabChange(item.id)}
-              onKeyDown={(event) => {
-                if (event.key !== 'ArrowRight' && event.key !== 'ArrowLeft') return;
-                event.preventDefault();
-                const index = tabs.findIndex((entry) => entry.id === tab);
-                const next = tabs[(index + (event.key === 'ArrowRight' ? 1 : tabs.length - 1)) % tabs.length]!;
-                onTabChange(next.id);
-                document.getElementById(tabId(next.id))?.focus();
-              }}
-            >
-              {item.label}
-              {Boolean(counts[item.id]) && <span className="pug-pack-tab-count">{counts[item.id]}</span>}
-            </button>
-          ))}
-        </div>
-        <div className="pug-pack-header-actions">
-          {headerExtra}
-          <button type="button" className="icon-button" aria-label="刷新狗群" title="刷新" onClick={props.onRefresh}>
-            <RefreshCw size={14} aria-hidden="true" />
-          </button>
-          {onBackToChat && (
-            <button type="button" className="pug-pack-open-btn" onClick={onBackToChat}>
-              <PugPackClusterSprite scale={1} />
-              <span>返回对话</span>
-            </button>
-          )}
-        </div>
-      </header>
-      <div className="pug-pack-body" role="tabpanel" id={panelId} aria-labelledby={tabId(tab)}>
-        <div className="pug-pack-container">
+      <div className="pack-page-scroll">
+        <div className="pack-page">
+          <header className="pack-head">
+            <div>
+              {goal ? (
+                <h2 translate="no" title={goal}>
+                  {goal.length > GOAL_LIMIT ? `${goal.slice(0, GOAL_LIMIT)}…` : goal}
+                </h2>
+              ) : (
+                <h2>狗群</h2>
+              )}
+              {empty ? (
+                !loading && <p>几只一起干活：一只分工，其他的各做一块，最后汇总给你。</p>
+              ) : (
+                <p className="pack-facts">
+                  <span>{memberCountText(members.length)}</span>
+                  {data.elapsedMs !== undefined && (
+                    <span>
+                      {data.axis?.now !== undefined ? '已经干了' : '一共用了'}{' '}
+                      <span>{formatElapsedDuration(data.elapsedMs)}</span>
+                    </span>
+                  )}
+                  {props.plan && <span>{`任务清单做完 ${props.plan.done}/${props.plan.rows.length}`}</span>}
+                  {props.saved && <span>{props.saved}</span>}
+                </p>
+              )}
+              {handoff && (
+                <p translate="no">
+                  {withNames('{0} 中途从 {1} 换成了 {2}。', [
+                    names.get(handoff.item.id)!,
+                    packSourceName(handoff.from),
+                    packSourceName(handoff.bar),
+                  ])}
+                </p>
+              )}
+            </div>
+            <div className="pack-head-actions">
+              <button
+                type="button"
+                className="icon-button"
+                aria-label="刷新狗群"
+                title="刷新"
+                onClick={props.onRefresh}
+              >
+                <RefreshCw size={15} aria-hidden="true" />
+              </button>
+              {onBackToChat && (
+                <button type="button" className="pack-button" onClick={onBackToChat}>
+                  返回对话
+                </button>
+              )}
+            </div>
+          </header>
           {error && (
-            <p className="pug-pack-error-banner" role="alert">
+            <p className="pack-error" role="alert">
               {error}
             </p>
           )}
-          {tab === 'overview' ? (
-            <PugPackOverview
-              conversation={conversation}
-              project={project}
-              runs={props.runs}
-              workflows={props.workflows}
-              members={members}
-              roster={roster}
-              plan={props.plan}
-              saved={props.saved}
-              loading={loading}
-              onOpenMember={openMember}
-              onInspect={props.onInspect}
-              onPickTemplate={props.onPickTemplate}
-              templateDisabled={props.templateDisabled}
-            />
-          ) : empty && props.onPickTemplate ? (
-            <PugPackTemplatePicker
-              projectScope={project?.scope}
-              disabled={props.templateDisabled}
-              onPickTemplate={props.onPickTemplate}
-            />
-          ) : tab === 'board' ? (
-            <PugPackBoard
-              members={members}
-              roster={roster}
-              timeline={timeline}
-              memberMessages={props.memberMessages}
-              communications={props.communications}
-              loading={loading}
-              sending={props.sending}
-              draft={props.boardDraft}
-              target={props.boardTarget}
-              onTargetChange={props.onBoardTargetChange}
-              failedRetry={props.boardFailedRetry}
-              onFailedRetryChange={props.onBoardFailedRetryChange}
-              onDraft={props.onBoardDraft}
-              onSelectMember={openMember}
-              onSendMember={(member, text, submittedDraft) =>
-                props.onSendBoardMember
-                  ? props.onSendBoardMember(member, text, submittedDraft)
-                  : props.onSendMember(member, text, submittedDraft)
-              }
-              onSendAll={(text, submittedDraft, subset) => props.onSendAll(text, submittedDraft, subset)}
-            />
-          ) : tab === 'members' ? (
-            <PugPackMembers
-              members={members}
-              roster={roster}
-              selectedId={selected?.id}
-              state={props.state}
-              runs={props.runs}
-              messages={props.messages}
-              memberMessages={props.memberMessages}
-              communications={props.communications}
-              loading={loading}
-              sending={props.sending}
-              draft={props.memberDraft}
-              delivery={props.delivery && props.delivery.memberId === selected?.id ? props.delivery.text : undefined}
-              cancelling={props.cancelling}
-              memberActionPending={props.memberActionPending}
-              onSelect={onSelectMember}
-              onDraft={(text) => {
-                if (selected) props.onMemberDraft(selected.id, text);
-              }}
-              onSendMember={(member, text) => void props.onSendMember(member, text)}
-              onInspect={props.onInspect}
-              onCreateChild={props.onCreateChild}
-              onCancel={props.onCancel}
-              onContinue={props.onContinue}
-              onDeliver={props.onDeliver}
-            />
+          {empty ? (
+            loading ? (
+              <p className="pack-empty">正在读取狗群成员…</p>
+            ) : (
+              <p className="pack-empty">狗群里还没有成员</p>
+            )
           ) : (
-            <PugPackGraph
-              members={members}
-              roster={roster}
-              communications={props.communications}
-              selectedId={selected?.id}
-              onSelectMember={openMember}
-            />
+            <>
+              <PackTimeline data={data} roster={roster} selectedId={selected?.id} onSelectMember={choose} />
+              <PugPackBoard
+                members={members}
+                roster={roster}
+                services={services}
+                timeline={messages}
+                memberMessages={props.memberMessages}
+                communications={props.communications}
+                loading={loading}
+                sending={props.sending}
+                draft={props.boardDraft}
+                target={props.boardTarget}
+                onTargetChange={props.onBoardTargetChange}
+                failedRetry={props.boardFailedRetry}
+                onFailedRetryChange={props.onBoardFailedRetryChange}
+                onDraft={props.onBoardDraft}
+                onSelectMember={onSelectMember}
+                onSendMember={(member, text, submittedDraft) =>
+                  props.onSendBoardMember
+                    ? props.onSendBoardMember(member, text, submittedDraft)
+                    : props.onSendMember(member, text, submittedDraft)
+                }
+                onSendAll={(text, submittedDraft, subset) => props.onSendAll(text, submittedDraft, subset)}
+              />
+            </>
           )}
         </div>
       </div>
+      {panel &&
+        (props.renderMemberPanel?.(panel) ?? (
+          <div ref={panelRef}>
+            <SideSheet
+              title={<span translate="no">{panel.title}</span>}
+              label={panel.title}
+              names
+              subtitle={<span translate="no">{panel.status}</span>}
+              leading={panel.avatar}
+              className="pack-sheet"
+              onClose={panel.onClose}
+            >
+              {panel.content}
+            </SideSheet>
+          </div>
+        ))}
     </section>
   );
 }
@@ -338,36 +331,16 @@ export function PugPackDashboard({
   notify,
   onInspect,
   onBackToChat,
-  onPrefillComposer,
-  onPickTemplate,
-  initialTab = 'overview',
   initialMemberId,
-  headerExtra,
+  renderMemberPanel,
 }: PugPackDashboardProps) {
-  const [tab, setTab] = useState<PugPackTab>(initialTab);
   const [boardTarget, setBoardTarget] = useState<'all' | string>();
   const [boardFailedRetry, setBoardFailedRetry] = useState<PugPackFailedRetry>();
-  const [templatePending, setTemplatePending] = useState(false);
-  const templateLockRef = useRef(false);
-  const mountedRef = useRef(true);
-  const conversationRef = useRef(conversation.id);
-  conversationRef.current = conversation.id;
-
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-      templateLockRef.current = false;
-    };
-  }, []);
-
   const swarm = useSwarmWorkspaceState({ state, conversation, api, reload, notify });
 
   useEffect(() => {
     setBoardTarget(undefined);
     setBoardFailedRetry(undefined);
-    templateLockRef.current = false;
-    setTemplatePending(false);
   }, [conversation.id]);
 
   // Scope the dashboard strictly to the current root pack family; retain archived family members for Board history.
@@ -376,8 +349,8 @@ export function PugPackDashboard({
     [swarm.projectAllowed, swarm.allFamilyMembers],
   );
   const activeMembers = useMemo(
-    () => (swarm.projectAllowed ? swarm.familyMembers : []),
-    [swarm.projectAllowed, swarm.familyMembers],
+    () => (swarm.projectAllowed ? timelineMembers(swarm.allFamilyMembers, swarm.selectionKey) : []),
+    [swarm.projectAllowed, swarm.allFamilyMembers, swarm.selectionKey],
   );
   const activeMemberIds = useMemo(() => new Set(activeMembers.map((member) => member.id)), [activeMembers]);
   const historyMemberIds = useMemo(() => new Set(fullFamilyMembers.map((member) => member.id)), [fullFamilyMembers]);
@@ -413,7 +386,7 @@ export function PugPackDashboard({
     [swarm.projectAllowed, swarm.messages, historyWorkflowIds],
   );
 
-  // Pick the member the dashboard was opened for once it has loaded; later choices are the user's.
+  // Open the member the dashboard was opened for once it has loaded; later choices are the user's.
   const initialSelection = useRef(initialMemberId);
   const pendingInitial = Boolean(
     initialSelection.current && activeMembers.some((member) => member.id === initialSelection.current),
@@ -432,71 +405,9 @@ export function PugPackDashboard({
   }, [boardTarget, activeMemberIds]);
 
   const roster = useMemo(() => assignPugRoster(fullFamilyMembers), [fullFamilyMembers]);
-  const selected = activeMembers.find((member) => member.id === swarm.selectionKey) ?? activeMembers[0];
+  const selected = activeMembers.find((member) => member.id === swarm.selectionKey);
 
-  const hasTemplateHandler = Boolean((onPickTemplate || onPrefillComposer) && !conversation.incognito);
-  const pickTemplate = hasTemplateHandler
-    ? (template: PugPackTemplate) => {
-        if (templateLockRef.current) return;
-        const ownerId = conversation.id;
-        templateLockRef.current = true;
-        setTemplatePending(true);
-        if (onPickTemplate) {
-          void Promise.resolve(onPickTemplate(template))
-            .catch((cause) => {
-              if (mountedRef.current && conversationRef.current === ownerId)
-                notify({ tone: 'error', message: errorText(cause) });
-            })
-            .finally(() => {
-              if (mountedRef.current && conversationRef.current === ownerId) {
-                templateLockRef.current = false;
-                setTemplatePending(false);
-              }
-            });
-          return;
-        }
-        if (!onPrefillComposer) {
-          templateLockRef.current = false;
-          setTemplatePending(false);
-          return;
-        }
-        void activatePugPackTemplate({
-          api,
-          conversationId: ownerId,
-          projectScope: swarm.project?.scope,
-          childWorkspaceMode: conversation.childWorkspaceMode,
-          template,
-          onPrefill: onPrefillComposer,
-          reload,
-          isCurrent: () => mountedRef.current && conversationRef.current === ownerId,
-        })
-          .then((stillCurrent) => {
-            if (stillCurrent && mountedRef.current && conversationRef.current === ownerId) onBackToChat?.();
-          })
-          .catch((cause) => {
-            if (mountedRef.current && conversationRef.current === ownerId)
-              notify({ tone: 'error', message: errorText(cause) });
-          })
-          .finally(() => {
-            if (mountedRef.current && conversationRef.current === ownerId) {
-              templateLockRef.current = false;
-              setTemplatePending(false);
-            }
-          });
-      }
-    : undefined;
-
-  const projectUsable = Boolean(
-    swarm.project &&
-    swarm.project.id === conversation.projectId &&
-    !swarm.project.removedAt &&
-    !conversation.deletedAt &&
-    !conversation.closedAt,
-  );
-  const canShowOnboarding =
-    projectUsable && swarm.project?.scope === 'chat' && !conversation.collaborationEnabled && !conversation.incognito;
-
-  if (!swarm.projectAllowed && !canShowOnboarding) return null;
+  if (!swarm.projectAllowed) return null;
   return (
     <PugPackDashboardView
       conversation={conversation}
@@ -514,8 +425,6 @@ export function PugPackDashboard({
       messages={activeMessages}
       loading={swarm.projectAllowed ? swarm.loading : false}
       error={swarm.projectAllowed ? swarm.error : undefined}
-      tab={tab}
-      onTabChange={setTab}
       selectedId={selected?.id}
       onSelectMember={swarm.select}
       boardTarget={boardTarget}
@@ -548,11 +457,9 @@ export function PugPackDashboard({
         })
       }
       onInspect={onInspect}
-      onPickTemplate={pickTemplate}
-      templateDisabled={templatePending || !hasTemplateHandler}
       onRefresh={swarm.refresh}
       onBackToChat={onBackToChat}
-      headerExtra={headerExtra}
+      renderMemberPanel={renderMemberPanel}
       onCreateChild={swarm.projectAllowed ? (member) => swarm.setChildParent(member.workflow) : undefined}
       onCancel={swarm.projectAllowed ? (member) => void swarm.cancel(member) : undefined}
       cancelling={swarm.cancelling}
@@ -570,7 +477,6 @@ export function PugPackDashboard({
             onCreated={(workflow) => {
               swarm.refresh();
               swarm.select(workflow.id);
-              setTab('members');
               void reload().catch((cause) =>
                 notify({ tone: 'error', message: `子任务已创建，但列表刷新失败：${errorText(cause)}` }),
               );

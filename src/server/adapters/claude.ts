@@ -603,7 +603,7 @@ export function claudeExecutionArgs(
           name.startsWith('github_') ||
           deferredBridgeToolNames.includes(name) ||
           personalMemoryBridgeTools.includes(name) ||
-          ['web_search', 'web_fetch'].includes(name),
+          ['web_search', 'web_fetch', 'report_outcome'].includes(name),
       )
       .map((name) => 'mcp__pugport__' + name);
     const allowedTools = [...(readOnlyDontAsk ? ['Read', 'Glob', 'Grep'] : []), ...agentBridgeTools, ...extensionTools];
@@ -1411,6 +1411,9 @@ export function createClaudeAdapter(overrides: Partial<Dependencies> = {}): Adap
                   prompt: ctx.input.prompt,
                 });
               currentUserId = randomUUID();
+              // A new turn answers a new message, so the same words again are an answer, not a repeat.
+              endBlock();
+              lastBlock = '';
               turnOutputStart = output.length;
               pending.accepted = packetWaiter();
               hasSteered = true;
@@ -1442,7 +1445,24 @@ export function createClaudeAdapter(overrides: Partial<Dependencies> = {}): Adap
               publishSteer();
             }
           };
+          // Claude sometimes writes its whole answer again after a bookkeeping tool call. A text block that repeats
+          // the one before it word for word is dropped; anything that differs is shown from its first character.
+          let lastBlock = '';
+          let block = '';
+          let held = '';
+          const endBlock = (): void => {
+            if (held && held.trim() !== lastBlock) sendText(held);
+            if (block.trim()) lastBlock = block.trim();
+            block = held = '';
+          };
           const emitText = (chunk: string): void => {
+            block += chunk;
+            held += chunk;
+            if (lastBlock.length >= 8 && lastBlock.startsWith(held.trim()) && held === block) return;
+            sendText(held);
+            held = '';
+          };
+          const sendText = (chunk: string): void => {
             if (chunk) {
               output += chunk;
               ctx.emit({
@@ -1622,7 +1642,12 @@ export function createClaudeAdapter(overrides: Partial<Dependencies> = {}): Adap
                       ? false
                       : (await inScopeRead)
                         ? true
-                        : await ctx.approve(tool, description, approvalKey(tool, toolInput, ctx.input.projectPath));
+                        : await ctx.approve(
+                            tool,
+                            description,
+                            approvalKey(tool, toolInput, ctx.input.projectPath),
+                            text(request.tool_use_id).slice(0, 512) || undefined,
+                          );
                   if (ctx.signal.aborted || settled) return;
                   if (automatic)
                     ctx.emit({
@@ -1697,7 +1722,7 @@ export function createClaudeAdapter(overrides: Partial<Dependencies> = {}): Adap
                 ctx.emit({
                   at: new Date().toISOString(),
                   type: 'status',
-                  text: '混合模式：Claude 报告的工具超出了云端模型允许的范围，已停止执行。',
+                  text: '本地脱敏：Claude 报告的工具超出了云端模型允许的范围，已停止执行。',
                   data: { source: 'pugport', kind: 'hybrid-tools-mismatch', detail: hybridProblem },
                 });
                 fail(new Error('runtime-permission-or-sandbox-error'));
@@ -1782,7 +1807,11 @@ export function createClaudeAdapter(overrides: Partial<Dependencies> = {}): Adap
               });
             } else if (packet.type === 'stream_event') {
               const event = object(packet.event);
-              if (event.type === 'message_start' || event.type === 'content_block_start') textItem++;
+              if (event.type === 'message_start' || event.type === 'content_block_start') {
+                endBlock();
+                textItem++;
+              }
+              if (event.type === 'content_block_stop' || event.type === 'message_stop') endBlock();
               if (event.type === 'message_start') {
                 streamedThisMessage = false;
                 thoughtThisMessage = false;
@@ -1826,8 +1855,10 @@ export function createClaudeAdapter(overrides: Partial<Dependencies> = {}): Adap
                 for (const item of content) {
                   const block = object(item);
                   if (block.type === 'text' && !streamedThisMessage) {
+                    endBlock();
                     textItem++;
                     emitText(text(block.text));
+                    endBlock();
                   }
                   if (block.type === 'thinking' && !thoughtThisMessage && text(block.thinking)) {
                     hadAssistantOutput = true;
@@ -1974,8 +2005,11 @@ export function createClaudeAdapter(overrides: Partial<Dependencies> = {}): Adap
                   },
                 });
               }
-              if ((answers(currentUserId) || (!hasSteered && !transition)) && output.length === turnOutputStart)
+              endBlock();
+              if ((answers(currentUserId) || (!hasSteered && !transition)) && output.length === turnOutputStart) {
                 emitText(text(packet.result));
+                endBlock();
+              }
               // The CLI reports each model's real context window only in the result (Claude 5 models run 1M).
               const reported = lastContextUsage && claudeContextWindow(packet, lastContextUsage.model);
               if (reported && lastContextUsage) {

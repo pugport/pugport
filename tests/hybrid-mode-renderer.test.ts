@@ -31,10 +31,10 @@ test(
           contents: `
 import React,{useState} from 'react';import{createRoot}from'react-dom/client';
 import{ArrowUp,Plus}from'lucide-react';
-import '@fontsource-variable/inter';import '@fontsource-variable/noto-sans-sc';import '@fontsource-variable/jetbrains-mono';
+import '@fontsource-variable/geist';import '@fontsource-variable/noto-sans-sc';import '@fontsource-variable/jetbrains-mono';
 import './src/ui/studio.css';import './src/ui/composer.css';
 import{ModeChip,ModeMenu}from'./src/ui/ComposerControls';
-import{HybridLine,HybridRoutePopover,HybridRunNote,PrivacyGateSettings,hybridPairLabel,hybridPairReady}from'./src/ui/HybridMode';
+import{HybridLine,HybridRoutePopover,HybridRunNote,PrivacyGateSettings,LocalCheckToggle,hybridPairLabel}from'./src/ui/HybridMode';
 import{startInterfaceLanguage}from'./src/ui/i18n';
 window.fixture={saved:[],policies:[]};
 const target=(id,provider,label,extra={})=>({id,provider,label,command:'unused',environment:'native',enabled:true,...extra});
@@ -71,8 +71,8 @@ function Fixture(){const[scene,setScene]=useState('menu');window.fixture.scene=s
  if(scene==='chip')return <Composer mode="hybrid" open={false} route={pair}/>;
  if(scene==='hybrid-menu')return <Composer mode="hybrid" open={true} route={pair}/>;
  if(scene==='settings')return <Settings/>;
+ if(scene.startsWith('toggle'))return <div className="home-ways" style={{padding:24}}><LocalCheckToggle available={scene!=='toggle-none'} on={scene==='toggle-on'} preparing={scene==='toggle-preparing'} busy={scene==='toggle-preparing'} pair={hybridPairLabel(state,pair)} onToggle={()=>window.fixture.saved.push('toggle')} onChoose={()=>window.fixture.saved.push('choose')}/></div>;
  return <Transcript/>;}
-window.fixture.ready=[hybridPairReady(state.hybridCards,pair),hybridPairReady(state.hybridCards,{...pair,cloud:{runtimeId:'codex-native'}}),hybridPairReady(state.hybridCards,undefined),hybridPairReady(undefined,pair)];
 localStorage.setItem('comborunner.locale','en');
 startInterfaceLanguage().then(()=>createRoot(document.getElementById('root')).render(<Fixture/>));
 `,
@@ -103,15 +103,14 @@ app.whenReady().then(async()=>{let win;try{
  const both=async(name,selector)=>{for(const theme of ['light','dark']){await evaluate('document.documentElement.dataset.theme='+JSON.stringify(theme)+';document.body.style.background=getComputedStyle(document.documentElement).getPropertyValue("--bg")||"";');await frame();await shot(name+'-'+theme,selector);}await evaluate('document.documentElement.dataset.theme="light"');};
  const rows='[...document.querySelectorAll(".composer-mode-menu [role=menuitemradio]")].map(e=>e.querySelector("span").textContent)';
  await ready('!!document.querySelector(".composer-mode-menu")');await evaluate('document.fonts.ready');
- assert.deepEqual(await evaluate(rows),['Normal','Mods author','Navigator','Hybrid','Group chat']);
+ assert.deepEqual(await evaluate(rows),['Normal','Mods author','Local redaction']);
  assert.match(await evaluate('document.querySelector(".composer-mode-menu").textContent'),/A cloud model reasons and searches; a local model handles your files and private details\./);
- assert.deepEqual(await evaluate('window.fixture.ready'),[true,false,false,false]);
  await both('mode-menu','.composer-mode-menu, .conversation-composer');
  // Where the server does not offer it, the row is absent; a chat that arrived already in Hybrid can still leave it.
- await evaluate('window.fixture.scene("not-offered")');await ready(rows+'.length===4');
- assert.deepEqual(await evaluate(rows),['Normal','Mods author','Navigator','Group chat']);
- await evaluate('window.fixture.scene("synced")');await ready(rows+'.length===5');
- assert.equal(await evaluate('document.querySelector(".composer-mode-menu [aria-checked=true] span").textContent'),'Hybrid');
+ await evaluate('window.fixture.scene("not-offered")');await ready(rows+'.length===2');
+ assert.deepEqual(await evaluate(rows),['Normal','Mods author']);
+ await evaluate('window.fixture.scene("synced")');await ready(rows+'.length===3');
+ assert.equal(await evaluate('document.querySelector(".composer-mode-menu [aria-checked=true] span").textContent'),'Local redaction');
  await evaluate('window.fixture.scene("picker-empty")');await ready('!!document.querySelector(".hybrid-popover")');
  assert.equal(await evaluate('document.querySelector(".hybrid-actions button").disabled'),true,'no pair yet');
  assert.deepEqual(await evaluate('[...document.querySelectorAll(".hybrid-side legend")].map(e=>e.textContent)'),['Cloud model','Local model']);
@@ -127,11 +126,23 @@ app.whenReady().then(async()=>{let win;try{
  assert.deepEqual(await evaluate('[...document.querySelectorAll(".hybrid-model select")].map(e=>e.value)'),['haiku','pugport-omlx/synthetic-local-35b']);
  assert.equal(await evaluate('document.querySelector(".hybrid-actions button").textContent'),'Use these two');
  await both('picker','.hybrid-popover, .conversation-composer');
+ // One click on the home composer: off, preparing (clicking again gives up) and on with the pair it found.
+ const toggle='[...document.querySelectorAll(".home-ways button")].map(e=>[e.textContent,e.getAttribute("aria-pressed"),e.disabled])';
+ await evaluate('window.fixture.scene("toggle-off")');await ready('!!document.querySelector(".home-ways")');
+ assert.deepEqual(await evaluate(toggle),[['Local redaction','false',false]]);
+ await evaluate('window.fixture.scene("toggle-none")');await ready('!!document.querySelector(".home-ways .unavailable")');
+ assert.deepEqual(await evaluate(toggle),[['Local redaction','false',false]],'grey, but a click still explains');
+ await evaluate('window.fixture.scene("toggle-preparing")');await ready('!!document.querySelector(".home-ways [role=status]")');
+ assert.deepEqual(await evaluate(toggle),[['Local redaction','true',false]]);
+ await evaluate('window.fixture.scene("toggle-on")');await ready('!!document.querySelector(".home-ways-pair")');
+ assert.equal(await evaluate('document.querySelector(".home-ways-pair").textContent'),'Claude · Local + synthetic-local-35b');
+ await evaluate('document.querySelector(".home-ways-pair").click()');
+ assert.equal(await evaluate('window.fixture.saved.at(-1)'),'choose');
  await evaluate('window.fixture.scene("chip")');await ready('!!document.querySelector(".composer-mode-tag")&&!document.querySelector(".hybrid-popover")');
- assert.equal(await evaluate('document.querySelector(".composer-mode-tag .composer-mode-open").textContent'),'Hybrid· Claude · Local + oMLX');
+ assert.equal(await evaluate('document.querySelector(".composer-mode-tag .composer-mode-open").textContent'),'Local redaction· Claude · Local + synthetic-local-35b');
  await both('chip','.conversation-composer');
  await evaluate('window.fixture.scene("hybrid-menu")');await ready('!!document.querySelector(".composer-mode-setting")');
- assert.equal(await evaluate('document.querySelector(".composer-mode-setting").textContent'),'Models: Claude · Local + oMLX · Choose…');
+ assert.equal(await evaluate('document.querySelector(".composer-mode-setting").textContent'),'Models: Claude · Local + synthetic-local-35b · Choose…');
  await both('hybrid-menu','.composer-mode-menu, .conversation-composer');
  await evaluate('window.fixture.scene("settings")');await ready('!!document.querySelector(".privacy-gate-settings")');
  assert.equal(await evaluate('document.querySelector(".privacy-gate-settings h2").textContent'),'Privacy gate');
@@ -142,9 +153,9 @@ app.whenReady().then(async()=>{let win;try{
  await evaluate('(()=>{const s=document.querySelectorAll(".privacy-gate-row select")[2];s.value="ask";s.dispatchEvent(new Event("change",{bubbles:true}));})()');await ready('window.fixture.policies.length===1');
  assert.deepEqual(await evaluate('window.fixture.policies[0]'),{'person-name':'ask',email:'allow',phone:'ask'});
  await evaluate('window.fixture.scene("transcript")');await ready('!!document.querySelector(".hybrid-line")');
- assert.equal(await evaluate('document.querySelector(".hybrid-line").textContent.split(" ").filter(Boolean).join(" ")'),'Hybrid · Cloud Claude · Local · Local oMLXPrivacy gate: Mask Names ×2 · Card numbers ×1 · Allow Email addresses ×1 · local recognition timed out; this text was not sent to the cloud model');
+ assert.equal(await evaluate('document.querySelector(".hybrid-line").textContent.split(" ").filter(Boolean).join(" ")'),'Local redaction · Cloud Claude · Local · Local oMLXPrivacy gate: Mask Names ×2 · Card numbers ×1 · Allow Email addresses ×1 · local recognition timed out; this text was not sent to the cloud model');
  const notes=await evaluate('[...document.querySelectorAll(".conversation-trace-note")].map(e=>e.textContent)');
- assert.match(notes[0],/^Hybrid · cloud model: has no tool that reads or changes local files/);assert.match(notes[1],/^Hybrid · local model: works on files on this computer/);
+ assert.match(notes[0],/^Local redaction · cloud model: has no tool that reads or changes local files/);assert.match(notes[1],/^Local redaction · local model: works on files on this computer/);
  await both('transcript','.conversation-thread');
  console.log('PASS hybrid mode renderer');app.exit(0);
 }catch(error){console.error(error);app.exit(1);}finally{win?.destroy();}});

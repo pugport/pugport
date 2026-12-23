@@ -64,9 +64,7 @@ function fixture(
   const h = uiHarness(code, {
     __backend: {
       state,
-      // The sidebar Bots list is read once at startup; only Mod metadata reads count here.
-      api: (path: string, ...rest: [unknown?, string?, AbortSignal?]) =>
-        path === '/api/bots' ? Promise.resolve({ bots: [], templates: [] }) : api(path, ...rest),
+      api,
       reload: async () => {},
       connection: 'connected',
     },

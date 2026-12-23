@@ -241,10 +241,6 @@ test(
         commandDiscovery: 'fixed',
       })),
     );
-    writeFileSync(
-      join(data, 'external-agents.json'),
-      JSON.stringify({ version: 1, agents: { 'grok-bot': { usageEnabled: false } } }),
-    );
     store.save('conversation', id, 'project', { id, projectId: 'project' });
     db.close();
     const child = fork(resolve('src/server/main.ts'), [], {

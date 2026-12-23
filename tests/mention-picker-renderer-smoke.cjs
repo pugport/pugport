@@ -38,8 +38,6 @@ window.calls=[];window.notices=[];
 const root=createRoot(document.getElementById('root'));
 const api=async(path,body,method)=>{
  window.calls.push({path,body,method});const state=window.fixture.state;
- if(path==='/api/external-agents')return {agents:[
-  {id:'muse',name:'Muse',kind:'web',description:'通过 Meta Muse 网页版提问',enabled:true,available:true}]};
  if(path==='/api/devices')return {devices:[{id:'6f9619ff-8b86-4d11-b42d-00c04fc964ff',name:'家里的Ubuntu',address:'home',online:true}]};
  if(path.endsWith('/messages')){const message={id:'sent-'+window.calls.length,conversationId:'main',role:'user',content:body.content,createdAt:stamp};state.conversationMessages.push(message);window.renderFixture();return {message};}
  if(method==='GET')return {messages:state.conversationMessages};
@@ -330,8 +328,7 @@ window.renderFixture();`,
         `[...document.querySelectorAll('.mention-group')].map(group=>group.getAttribute('aria-label'))`,
       );
       assert.ok(groups.includes('角色') && groups.includes('执行器'));
-      assert.ok(!groups.includes('设备') && !groups.includes('外部智能体'));
-      assert.doesNotMatch(await text('.mention-group[aria-label="常用"]'), /Muse/);
+      assert.ok(!groups.includes('设备'));
       assert.deepEqual(groups, ['常用', '角色', '执行器']);
       await shot('picker-tier1-dark');
       await theme('light');
@@ -382,7 +379,7 @@ window.renderFixture();`,
       );
       assert.ok(groups.includes('设备'));
       assert.ok(!groups.includes('角色') && !groups.includes('执行器'));
-      assert.match(await text('.mention-menu'), /Muse/);
+      assert.doesNotMatch(await text('.mention-menu'), /Muse/, 'a removed agent someone used often is not offered');
       assert.doesNotMatch(await text('.mention-menu'), /Codex B|代码审查/);
       await shot('picker-tier2-dark');
       await evaluate(
@@ -443,7 +440,7 @@ window.renderFixture();`,
       assert.equal(sent[0].participants[1].id, 'codex-b');
       assert.equal(sent[0].runtimeId, undefined);
       await evaluate(
-        `window.fixture.state.targets.push({id:'api-ollama',provider:'pi',label:'Ollama',command:'fixture',environment:'native',enabled:true,gateway:'api',apiProvider:'ollama'});window.renderFixture()`,
+        `window.fixture.state.targets=[...window.fixture.state.targets,{id:'api-ollama',provider:'pi',label:'Ollama',command:'fixture',environment:'native',enabled:true,gateway:'api',apiProvider:'ollama'}];window.renderFixture()`,
       );
       await fill('@免费');
       assert.equal(await text('.mention-row strong'), '免费');
@@ -459,7 +456,9 @@ window.renderFixture();`,
       assert.equal(freeSent.freeChain, true);
       assert.equal(freeSent.runtimeId, undefined);
       assert.equal(freeSent.participants, undefined);
-      await evaluate(`window.fixture.state.targets.at(-1).enabled=false;window.renderFixture()`);
+      await evaluate(
+        `window.fixture.state.targets=window.fixture.state.targets.map(target=>target.id==='api-ollama'?{...target,enabled:false}:target);window.renderFixture()`,
+      );
       await fill('@免费');
       assert.equal(await evaluate(`document.querySelectorAll('.mention-row').length`), 0);
       console.log(`mention picker smoke passed; screenshots in ${screenshots}`);

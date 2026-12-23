@@ -164,6 +164,35 @@ test('read-only live switch starts a fresh executor in the same workflow and pre
   assert.equal(f.workspace.store.messages(f.conversation.id).filter((message) => message.role === 'user').length, 1);
 });
 
+for (const [name, toolCallId, continues] of [
+  ['a command still waiting for approval never ran, so the picked executor continues', 'write-1', true],
+  ['a command nobody can prove untouched stops the switch', undefined, false],
+] as const)
+  test(`switching while an approval is open: ${name}`, async (t) => {
+    const f = await fixture(t);
+    f.controller.settings.toolApprovalMode = 'ask';
+    f.behavior(async (context) => {
+      if (context.target.provider !== 'grok') return { output: 'New executor completed.' };
+      context.emit({
+        at: new Date().toISOString(),
+        type: 'tool',
+        text: 'Bash',
+        data: { toolCallId: 'write-1', tool: 'Bash', status: 'inProgress' },
+      });
+      await context.approve('Bash', 'touch file', undefined, toolCallId);
+      return { output: '' };
+    });
+    const sent = await f.workspace.send(f.conversation.id, { ...base, permissionMode: 'workspace-write' });
+    await f.workspace.tickQueue();
+    await until(() => f.controller.approvals.size === 1, 'approval requested');
+    await f.workspace.selectExecutor(f.conversation.id, { runtimeId: 'selection-codex', provider: 'codex' });
+    await until(() => !f.controller.active.size, 'old executor settled');
+    await f.workspace.tickQueue();
+    const expected = continues ? 'continued' : 'blocked';
+    await until(() => f.flow(sent.workflow.id).selectionSwitch?.state === expected, expected);
+    assert.equal(f.calls.length, continues ? 2 : 1);
+  });
+
 test('fixed to automatic selection lets the current executor finish without cancellation or replay', async (t) => {
   const f = await fixture(t);
   let release!: () => void;

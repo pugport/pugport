@@ -11,6 +11,7 @@ import { modDataMethodSchemas, modDataPermission, type ModDataMethod } from '../
 import type { ModDataHost } from './mod-data-host';
 import { modRunRequestSchema, type ModRunView } from '../../shared/conversation-modes';
 import { registerUiUpdateBlocker } from '../ui-update-guard';
+import { MOD_TOOL_ERROR_MAX, MOD_TOOL_RESULT_MAX_BYTES, type ModToolSettle } from '../../shared/mod-tools';
 import { MOD_DIAGNOSTIC_TEXT_MAX, type ModDiagnostic } from '../../shared/mod-debug';
 import {
   MOD_VOICE_INSTRUCTIONS_MAX,
@@ -41,6 +42,15 @@ export const MOD_LANGUAGE_TAG =
   /^[a-z]{2,3}(?:-[a-z]{4})?(?:-(?:[a-z]{2}|\d{3}))?(?:-(?:[a-z\d]{5,8}|\d[a-z\d]{3}))*(?:-[a-wyz\d](?:-[a-z\d]{2,8})+)*(?:-x(?:-[a-z\d]{1,8})+)?$/i;
 const pageHidden = () => typeof document !== 'undefined' && document.hidden;
 const empty = z.object({}).strict();
+/** JSON text, not a value: its size is known before anything parses it. */
+const toolResult = z
+  .object({
+    type: z.literal('tool-result'),
+    callId: z.string().max(100),
+    json: z.string().optional(),
+    error: z.string().optional(),
+  })
+  .strict();
 const tokens = z.record(z.string().max(80), z.string().max(200));
 const theme = z.enum(['light', 'dark']);
 const state = z.object({ revision: z.number().int().nonnegative(), values: z.record(z.string(), z.string()) }).strict();
@@ -440,7 +450,49 @@ export function createModHostBridge(
     void check();
     watching = setInterval(() => void check(), 5000);
   }
+  /** Tool calls the frame is running, by the id its answer must carry. */
+  const toolCalls = new Map<string, (outcome: ModToolSettle) => void>();
+  /** Runs the author's handler for one declared tool. The host started this call; the frame can only answer it. */
+  function callTool(name: string, args: Record<string, unknown>, timeoutMs: number): Promise<ModToolSettle> {
+    if (!port || !current()) return Promise.resolve({ ok: false, code: 'E_UNAVAILABLE' });
+    const target = port;
+    const callId = crypto.randomUUID();
+    return new Promise((resolve) => {
+      const finish = (outcome: ModToolSettle) => {
+        clearTimeout(timer);
+        toolCalls.delete(callId);
+        resolve(outcome);
+      };
+      const timer = setTimeout(() => finish({ ok: false, code: 'E_TIMEOUT' }), timeoutMs);
+      toolCalls.set(callId, finish);
+      // Another window may have saved since this frame last heard; the port keeps order, so the handler sees it first.
+      void Promise.resolve()
+        .then(() => context.getState())
+        .then(
+          (value) => {
+            if (!toolCalls.has(callId)) return;
+            if (value.revision > seenRevision) emit('state', value);
+            send(target, { type: 'tool', callId, name, args });
+          },
+          () => finish({ ok: false, code: 'E_UNAVAILABLE' }),
+        );
+    });
+  }
+  function toolAnswer({ callId, json, error }: z.infer<typeof toolResult>) {
+    const finish = toolCalls.get(callId);
+    if (!finish) return;
+    if (json === undefined)
+      return finish({ ok: false, code: 'E_TOOL', message: (error ?? '').slice(0, MOD_TOOL_ERROR_MAX) });
+    if (new TextEncoder().encode(json).length > MOD_TOOL_RESULT_MAX_BYTES)
+      return finish({ ok: false, code: 'E_LIMIT' });
+    try {
+      finish({ ok: true, result: JSON.parse(json) });
+    } catch {
+      finish({ ok: false, code: 'E_TOOL', message: 'The handler did not return JSON.' });
+    }
+  }
   function clean() {
+    for (const finish of [...toolCalls.values()]) finish({ ok: false, code: 'E_UNAVAILABLE' });
     stopVoice('detached');
     stopSpeak();
     clearInterval(watching);
@@ -487,7 +539,7 @@ export function createModHostBridge(
         return result;
       }
       case 'state.get':
-        return checkedState(await context.getState());
+        return delivered(await context.getState());
       case 'state.set': {
         const args = schemas[method].parse(input);
         let values: Record<string, string>;
@@ -496,7 +548,7 @@ export function createModHostBridge(
         } catch {
           throw new ModBridgeError('E_INVALID');
         }
-        return checkedState(await context.setState(values, args.expectedRevision));
+        return delivered(await context.setState(values, args.expectedRevision));
       }
       case 'messages.list': {
         permission('chat:read');
@@ -646,6 +698,13 @@ export function createModHostBridge(
       }
     }
   }
+  /** The newest saved state this frame knows. */
+  let seenRevision = -1;
+  function delivered(value: unknown) {
+    const next = checkedState(value);
+    seenRevision = Math.max(seenRevision, next.revision);
+    return next;
+  }
   function emit(event: ModHostEvent, data: unknown) {
     if (event === 'visibility' && data && typeof data === 'object' && 'visible' in data) {
       visible = data.visible === true;
@@ -660,7 +719,9 @@ export function createModHostBridge(
     if (!parsed.success || !bounded(parsed.data)) return;
     if (event === 'state') {
       try {
-        checkedState(parsed.data);
+        // React may render an older view after a save was already answered; passing it on would undo that save on screen.
+        if (checkedState(parsed.data).revision < seenRevision) return;
+        delivered(parsed.data);
       } catch {
         return;
       }
@@ -686,6 +747,11 @@ export function createModHostBridge(
     };
     next.onmessage = (event) => {
       const raw: unknown = event.data;
+      const answer = toolResult.safeParse(raw);
+      if (answer.success) {
+        if (ticket === generation && current()) toolAnswer(answer.data);
+        return;
+      }
       const line = diag.safeParse(raw);
       if (line.success) {
         record({
@@ -771,6 +837,7 @@ export function createModHostBridge(
   return {
     connect,
     emit,
+    callTool,
     /** The host's own Stop control; the Mod receives a stopped state with reason `user`. */
     stopVoice: () => stopVoice('user'),
     detach() {

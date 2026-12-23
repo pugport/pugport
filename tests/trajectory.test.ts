@@ -6,6 +6,7 @@ import {
   deriveTrajectory,
   isProtocolTrajectoryRow,
   type TrajectoryRow,
+  failureExcerpt,
 } from '../src/shared/trajectory.ts';
 import type { RunEvent, RunRecord } from '../src/shared/types.ts';
 
@@ -1093,4 +1094,57 @@ test('short tool summaries do not claim capture loss and full details retain the
   assert.doesNotMatch(`${row.argumentPreview} ${row.outcome}`, /capture truncated/);
   assert.match(row.detail!, /command-tail\.txt/);
   assert.match(row.detail!, /result-tail/);
+});
+
+test('a failed command says what went wrong beside its exit code, and a passing one stays short', () => {
+  const output = [
+    '> synthetic@1.0.0 test',
+    '\u001b[31m✖ February has 29 days in a leap year\u001b[39m',
+    '  AssertionError: Expected values to be strictly equal: 28 !== 29',
+    'ℹ pass 3',
+    'ℹ fail 1',
+    '✖ failing tests:',
+  ].join('\n');
+  const outcome = (exitCode: number, text?: string) =>
+    deriveTrajectory(
+      run([
+        {
+          type: 'tool',
+          at: at(1),
+          text: 'commandExecution: completed',
+          data: {
+            itemId: 'a',
+            kind: 'commandExecution',
+            status: 'completed',
+            command: 'npm test',
+            exitCode,
+            output: text,
+          },
+        },
+      ]),
+    ).rows.find((row) => row.lane === 'tools')!;
+  const failed = outcome(1, output);
+  assert.equal(failed.status, 'failed');
+  assert.match(failed.outcome!, /^✖ February has 29 days in a leap year · AssertionError: .*28 !== 29 · exitCode: 1$/);
+  assert.equal(outcome(0, output).outcome, 'exitCode: 0');
+  assert.equal(outcome(2).outcome, 'exitCode: 2');
+  assert.equal(failureExcerpt('first\nsecond\nthird'), 'second · third');
+});
+
+test('a Codex item is named by its type, not by the text of its first event', () => {
+  const rows = deriveTrajectory(
+    run([
+      { type: 'tool', at: at(1), text: 'fileChange: started', data: { itemId: 'b', kind: 'fileChange' } },
+      {
+        type: 'tool',
+        at: at(2),
+        text: 'fileChange: completed',
+        data: { itemId: 'b', kind: 'fileChange', status: 'completed' },
+      },
+    ]),
+  ).rows.filter((row) => row.lane === 'tools');
+  assert.deepEqual(
+    rows.map((row) => [row.label, row.status]),
+    [['fileChange', 'completed']],
+  );
 });

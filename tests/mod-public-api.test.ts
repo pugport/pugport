@@ -175,6 +175,10 @@ test('public author types match bridge payloads and shim calls, events and error
       ['files.pdfText', { fileId: 'f', fromPage: 2 }],
     ],
   );
+  api.tools.handle('double', ({ value }: { value: number }) => ({ value: value * 2 }));
+  port.onmessage!({ data: { type: 'tool', callId: 'call', name: 'double', args: { value: 2 } } });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(requests.at(-1), { type: 'tool-result', callId: 'call', json: '{"value":4}' });
   // The voice handle hears only its own session.
   assert.equal(voice.sessionId, 's');
   assert.equal(voice.provider, 'gpt-live');
@@ -240,6 +244,7 @@ test('public author types match bridge payloads and shim calls, events and error
     'reminder',
     'state',
     'storage',
+    'tools',
     'ui',
     'voice',
   ]);

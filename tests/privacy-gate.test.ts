@@ -384,7 +384,7 @@ test('the local classifier sends the model, disables thinking, forbids redirects
   assert.equal(init.redirect, 'error');
   assert.equal((init.headers as Record<string, string>).authorization, 'Bearer FAKE');
   assert.equal(body.model, 'local-model');
-  assert.deepEqual(body.chat_template_kwargs, { enable_thinking: false });
+  assert.deepEqual(body.chat_template_kwargs, { enable_thinking: false, reasoning_effort: 'low' });
   assert.equal(body.messages.at(-1).content, 'Zhang Wei and Li Na use Linux; Li Nan is another name');
 });
 

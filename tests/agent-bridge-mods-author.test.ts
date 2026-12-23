@@ -73,14 +73,14 @@ test('mod_load packs, installs and binds the reading-notes Mod; the Store sees a
   const value = loaded.json();
   assert.equal(value.loaded, true);
   assert.equal(value.id, 'example.reading-notes');
-  assert.equal(value.version, '3.0.0');
+  assert.equal(value.version, '3.1.0');
   assert.equal(value.sha256, expected.sha256);
   assert.equal(value.packageBytes, expected.bytes);
   assert.deepEqual(value.permissions, ['chat:read', 'composer:draft']);
   const conversation = chat.f.workspace.store.get<Conversation>('conversation', chat.conversation.id)!;
   assert.deepEqual(
     { id: conversation.modeBinding?.modeId, version: conversation.modeBinding?.version },
-    { id: 'example.reading-notes', version: '3.0.0' },
+    { id: 'example.reading-notes', version: '3.1.0' },
   );
   const catalog = chat.f.workspace.modes.catalog();
   const selection = selectStoreModes(catalog).get('example.reading-notes')!;
@@ -89,10 +89,10 @@ test('mod_load packs, installs and binds the reading-notes Mod; the Store sees a
     conversationId: chat.conversation.id,
     conversationTitle: 'Reading notes',
   });
-  assert.equal(selection.installation?.version, '3.0.0');
+  assert.equal(selection.installation?.version, '3.1.0');
   const debug = (await chat.call('mod_debug')).json();
   assert.equal(debug.lastLoad.ok, true);
-  assert.deepEqual(debug.bound, { id: 'example.reading-notes', version: '3.0.0' });
+  assert.deepEqual(debug.bound, { id: 'example.reading-notes', version: '3.1.0' });
   assert.deepEqual(debug.state, {}, 'nothing saved yet; only key names and sizes are ever shown');
   // Loading again right away is refused; the folder is never rebuilt in a loop.
   assert.match((await chat.call('mod_load')).text, /at most once every 10 seconds/);
@@ -167,7 +167,7 @@ test('mod_load refuses an installed id owned by another Mod without inheriting g
   assert.equal(chat.f.workspace.requireConversation(other.id).modeBinding?.version, original.version);
   assert.equal(chat.f.workspace.requireConversation(chat.conversation.id).modeBinding, undefined);
   assert.equal(JSON.parse(readFileSync(join(chat.record!.path, 'manifest.json'), 'utf8')).version, original.version);
-  assert.throws(() => chat.f.workspace.modes.export(original.id, '3.0.1'));
+  assert.throws(() => chat.f.workspace.modes.export(original.id, '3.1.1'));
 });
 
 test('mod_load refuses a workspace root replaced by a junction or symlink', async (t) => {
@@ -206,7 +206,7 @@ test('a permission that needs approval is saved, not installed, until the user a
   );
   assert.equal(
     chat.f.workspace.store.get<Conversation>('conversation', chat.conversation.id)!.modeBinding?.version,
-    '3.0.0',
+    '3.1.0',
   );
 });
 

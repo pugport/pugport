@@ -114,6 +114,13 @@ createRoot(document.getElementById('root')).render(<><Studio/><ConfirmDialogHost
     );
     await frame();
   };
+  const newIncognito = async () => {
+    await click('.sidebar-search');
+    await evaluate(
+      "[...document.querySelectorAll('.palette button')].find(item=>item.textContent.trim().startsWith('新建隐身对话')).click()",
+    );
+    await frame();
+  };
   const check = async (source, expected) => {
     assert.deepEqual(await evaluate(source), expected);
     checks++;
@@ -133,10 +140,14 @@ createRoot(document.getElementById('root')).render(<><Studio/><ConfirmDialogHost
       });
       await window.loadFile(path.join(directory, 'index.html'));
       await frame();
-      await click('[aria-label="新建隐身对话"]');
+      await newIncognito();
       await check("document.querySelector('.conversation-title-line strong').textContent", '隐身对话');
       await check("document.querySelectorAll('.incognito-label').length", 2);
-      await check("Boolean(document.querySelector('[aria-label=新侧聊]'))", false);
+      await click('[aria-label="更多对话工具"]');
+      await check("Boolean(document.querySelector('.toolbar-more-menu [aria-label=协作与后台工作]'))", true);
+      await check("Boolean(document.querySelector('.toolbar-more-menu [aria-label=新侧聊]'))", false);
+      await click('[aria-label="更多对话工具"]');
+      await check("Boolean(document.querySelector('.toolbar-more-menu'))", false);
       await click('[aria-label="对话设置"]');
       for (let round = 0; round < 3; round++) {
         for (const tab of ['路由规则', '记忆', 'Skills', '路由规则']) {
@@ -163,7 +174,7 @@ createRoot(document.getElementById('root')).render(<><Studio/><ConfirmDialogHost
         "[...document.querySelectorAll('button')].find(item=>item.textContent.includes('切换主题')).click()",
       );
       await frame();
-      await check("getComputedStyle(document.documentElement).getPropertyValue('--bg').trim()", '#141518');
+      await check("getComputedStyle(document.documentElement).getPropertyValue('--bg').trim()", '#151618');
       await screenshot('incognito-dark');
       window.setSize(420, 850);
       await frame();
@@ -248,7 +259,7 @@ createRoot(document.getElementById('root')).render(<><Studio/><ConfirmDialogHost
       await textClick('退出 PugPort');
       await check('window.fixture.quitResult', true);
       await check('window.fixture.deleted.length', 3);
-      await click('[aria-label="新建隐身对话"]');
+      await newIncognito();
       await click('[aria-label="对话 隐身对话 的更多操作"]');
       await textClick('删除');
       await check("document.querySelector('[role=alertdialog]').textContent.includes('永久删除，不能撤销')", true);
@@ -256,7 +267,7 @@ createRoot(document.getElementById('root')).render(<><Studio/><ConfirmDialogHost
       await textClick('删除');
       await check('window.fixture.deleted.length', 4);
       await check("[...document.querySelectorAll('button')].some(item=>item.textContent.trim()==='撤销')", false);
-      await click('[aria-label="新建隐身对话"]');
+      await newIncognito();
       await evaluate('window.fixture.failDelete=true');
       await click('[aria-label="对话 隐身对话 的更多操作"]');
       await textClick('删除');

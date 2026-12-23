@@ -568,3 +568,41 @@ test('host-proven unexecuted Pi command permits handoff but uncertain tools stil
   p.observe(tool({ toolCallId: 'other', tool: 'write', status: 'inProgress' }));
   assert.equal(p.handoffState(run()).safe, false);
 });
+
+test('an executor a person picks may continue past approvals that were granted or withdrawn, never past a refusal', () => {
+  const approval = (status: string, data: Record<string, unknown> = {}): RunEvent => ({
+    at: '',
+    type: 'approval',
+    data: { approvalId: 'a', status, ...data },
+  });
+  const state = (...events: RunEvent[]) => {
+    const progress = new TaskContinuationProgress();
+    for (const event of events) progress.observe(event);
+    return progress.handoffState(run());
+  };
+  const started: RunEvent = { at: '', type: 'tool', data: { toolCallId: 'write', tool: 'Bash', status: 'inProgress' } };
+  const ended: RunEvent = {
+    at: '',
+    type: 'tool',
+    data: { toolCallId: 'write', tool: 'Bash', status: 'completed', exitCode: 0 },
+  };
+  const waiting = { approvalForTool: 'write' };
+
+  const granted = state(started, approval('requested', waiting), approval('approved', waiting), ended);
+  assert.equal(granted.safe, false, 'automatic handoffs still stop at any approval');
+  assert.equal(granted.onlyApprovals, true);
+  const withdrawn = state(started, approval('requested', waiting), approval('cancelled', waiting));
+  assert.equal(withdrawn.onlyApprovals, true, 'the command never ran');
+  assert.deepEqual(withdrawn.unconfirmedTools, []);
+
+  for (const uncertain of [
+    state(started, approval('requested', waiting), approval('approved', waiting)),
+    state(started, approval('requested'), approval('cancelled')),
+    state(started, approval('requested', waiting), approval('denied', waiting)),
+    state(started, approval('requested', waiting), approval('expired', waiting)),
+    state({ at: '', type: 'approval' }, ended),
+  ]) {
+    assert.equal(uncertain.safe, false);
+    assert.equal(uncertain.onlyApprovals, undefined);
+  }
+});

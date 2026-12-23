@@ -8,7 +8,7 @@ import { OverlayLayer } from './SideSheet';
 
 export type ExtensionsTab = 'mods' | 'skills' | 'connections' | 'components';
 const tabs = [
-  ['mods', 'Mods'],
+  ['mods', '商店'],
   ['skills', '技能'],
   ['connections', '连接与服务'],
 ] as const;
@@ -67,13 +67,13 @@ export function ExtensionsHome({
       <OverlayLayer value={layer}>
         <div className={'extensions-home' + (selected === 'mods' ? ' extensions-home-mods' : '')}>
           <header className="extensions-heading">
-            <h1>扩展</h1>
+            <h1>Mod</h1>
             <div className="settings-header-action" ref={setHeaderAction} />
           </header>
           <div
             className="page-tabs"
             role="tablist"
-            aria-label="扩展"
+            aria-label="Mod"
             onKeyDown={(event) => {
               if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
               const buttons = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]')];

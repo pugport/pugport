@@ -1,0 +1,319 @@
+/* Home: one row of Pugs above the composer, everything centred on an empty page. */
+.service-pug {
+  display: block;
+  flex: none;
+}
+.pixel-meter {
+  display: flex;
+  gap: 2px;
+}
+.pixel-meter i {
+  width: 6px;
+  height: 6px;
+  background: var(--surface-3);
+}
+.pixel-meter i.on {
+  background: var(--c);
+}
+.pixel-meter.low i.on {
+  background: var(--danger);
+}
+.conversation-workspace.at-home {
+  overflow-y: auto;
+}
+/* Auto margins centre the group and still let a short window scroll from the top. */
+.at-home > .conversation-scroll-wrap {
+  margin-top: auto;
+}
+.at-home > .conversation-composer-wrap {
+  margin-bottom: auto;
+}
+.at-home > .conversation-toolbar {
+  border-bottom-color: transparent;
+}
+.at-home > .conversation-toolbar .conversation-heading {
+  visibility: hidden;
+}
+.at-home .conversation-scroll-wrap,
+.at-home .conversation-scroll {
+  flex: 0 0 auto;
+  min-height: 0;
+  height: auto;
+  overflow: visible;
+}
+.at-home .conversation-empty {
+  min-height: 0;
+  max-width: 808px;
+  padding: 24px 24px 28px;
+}
+.pug-home {
+  width: 100%;
+}
+.conversation-empty .pug-home-project {
+  margin-bottom: 8px;
+  color: var(--muted);
+  font-size: var(--text-md);
+  font-weight: var(--weight-regular);
+  letter-spacing: 0;
+}
+.pug-row {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 148px);
+  justify-content: center;
+}
+.pug-seat {
+  position: relative;
+  display: grid;
+  width: 100%;
+  justify-items: center;
+  padding: 28px 4px 14px;
+  border: 0;
+  border-radius: var(--radius-lg);
+  background: none;
+  color: var(--text);
+  transition:
+    background-color var(--dur-2) var(--ease),
+    opacity var(--dur-3) var(--ease);
+}
+.pug-seat:hover,
+.pug-seat[aria-expanded='true'] {
+  background: var(--accent-soft);
+}
+.pug-seat .service-pug {
+  transition: transform 240ms steps(4);
+}
+.pug-row.lit .pug-seat:not(.on) {
+  opacity: 0.32;
+}
+.pug-row.lit .pug-seat:not(.on):is(:hover, :focus-visible, [aria-expanded='true']) {
+  opacity: 1;
+}
+.pug-row.lit .pug-seat.on .service-pug {
+  transform: translateY(-12px);
+}
+.pug-name {
+  max-width: 100%;
+  margin-top: 12px;
+  overflow: hidden;
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pug-left {
+  margin: 2px 0 8px;
+  font-family: var(--pixel);
+  font-size: 30px;
+  font-weight: 900;
+  letter-spacing: -0.02em;
+  line-height: 34px;
+}
+.pug-left small {
+  font-size: 20px;
+}
+.pug-left.words {
+  font-family: var(--font);
+  font-size: var(--text-md);
+  font-weight: var(--weight-medium);
+}
+.pug-reset {
+  min-height: 1.5em;
+  margin-top: 8px;
+  color: var(--muted);
+  font-size: var(--text-xs);
+}
+.pug-busy,
+.pug-asleep {
+  position: absolute;
+  top: 20px;
+  left: calc(50% + 34px);
+}
+.pug-busy {
+  display: flex;
+  gap: 4px;
+}
+.pug-busy i {
+  width: 4px;
+  height: 4px;
+  background: var(--text);
+  animation: pixel-blink 1.2s steps(2, jump-none) infinite;
+}
+.pug-busy i:nth-child(2) {
+  animation-delay: 0.2s;
+}
+.pug-busy i:nth-child(3) {
+  animation-delay: 0.4s;
+}
+.pug-asleep {
+  top: 10px;
+  color: var(--faint);
+  font-family: var(--pixel);
+  font-size: 18px;
+  font-weight: 900;
+}
+.pug-more {
+  margin-top: 8px;
+}
+.home-ways {
+  display: flex;
+  gap: 2px;
+}
+.home-ways button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 0 11px;
+  border: 0;
+  border-radius: var(--radius);
+  background: none;
+  color: var(--muted);
+  font-size: var(--text-sm);
+  white-space: nowrap;
+}
+.home-ways button:hover:not(:disabled) {
+  background: var(--hover);
+  color: var(--text);
+}
+.home-ways button[aria-pressed='true'] {
+  background: var(--accent-soft-strong);
+  color: var(--text);
+  font-weight: var(--weight-medium);
+}
+.home-ways button.unavailable {
+  opacity: 0.45;
+}
+/* In a chat already under way the two stay as icons until one is on. */
+.home-ways.compact button[aria-pressed='false'] .home-ways-label {
+  display: none;
+}
+.home-ways-note {
+  align-self: center;
+  padding: 0 6px;
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+.home-ways .home-ways-pair {
+  /* Not a flex box: only a block shortens a long model name with an ellipsis. */
+  display: block;
+  min-width: 0;
+  max-width: 34ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.dispatch-note {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 34px;
+  padding: 8px 4px 0;
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+.home-tasks {
+  display: grid;
+  margin-top: 12px;
+}
+.home-tasks button {
+  display: grid;
+  grid-template-columns: 32px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  min-height: 48px;
+  padding: 0 12px 0 8px;
+  border: 0;
+  border-radius: var(--radius-lg);
+  background: none;
+  color: var(--muted);
+  font-size: var(--text-sm);
+  text-align: left;
+}
+.home-tasks button:hover {
+  background: var(--accent-soft);
+}
+.home-task-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.home-task-title b {
+  margin-right: 10px;
+  color: var(--text);
+  font-weight: var(--weight-medium);
+}
+.home-task-title .waiting {
+  color: var(--danger);
+}
+.account-detail > .pixel-meter {
+  margin: 14px 0 20px;
+}
+.account-detail > .pixel-meter i {
+  flex: 1;
+  height: 10px;
+}
+.account-detail dl {
+  margin: 16px 0 24px;
+}
+.account-detail dl > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 7px 0;
+  font-size: var(--text-sm);
+}
+.account-detail dt {
+  color: var(--muted);
+}
+.account-detail dd {
+  margin: 0;
+  text-align: right;
+}
+.account-detail dd small {
+  display: block;
+  color: var(--muted);
+  font-size: var(--text-xs);
+}
+.pug-take {
+  width: 100%;
+  min-height: 38px;
+}
+@media (max-width: 700px) {
+  .pug-seat .service-pug {
+    width: 48px;
+    height: 48px;
+  }
+  .pug-left {
+    font-size: 24px;
+  }
+  .pug-reset {
+    display: none;
+  }
+  .pug-seat .pixel-meter {
+    gap: 1px;
+  }
+  .pug-seat .pixel-meter i {
+    width: 4px;
+    height: 4px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .pug-seat,
+  .pug-seat .service-pug {
+    transition: none;
+  }
+  .pug-busy i {
+    animation: none;
+  }
+}
+
+/* A pack's new task: who is in it, in the accounts' places. */
+.pack-home-seat {
+  display: grid;
+  justify-items: center;
+  gap: 4px;
+  min-width: 96px;
+}
+.pack-home-seat .pug-name {
+  margin-top: 8px;
+}

@@ -48,7 +48,7 @@ Installing the Mod approves every permission in its manifest. To decline `model:
 
 - If GPT Live is unavailable, its option is disabled and shows why. Text roleplay and local voice still work.
 - If `model:run` is turned off, review, the Notebook and manual card editing all keep working, and AI actions say that AI is off for this Mod. If AI Fill is not allowed, your card is saved as you typed it. A run that fails for another reason offers **Try again**.
-- Local voice needs the voice-input component (Extensions › Components); without it, its option is disabled.
+- Local voice needs the voice-input component (Mod › Components); without it, its option is disabled.
 - Pronunciation uses `ui.speak`. When playback is unavailable, the 🔊 buttons are hidden.
 
 ## Pack and validate
