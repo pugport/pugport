@@ -4542,13 +4542,16 @@ export function ConversationWorkspace({
             </div>
             <div className="toolbar-actions">
               {modToolbar}
-              {packAllowed && pack.memberCount > 0 && (
-                <PugPackOpenButton
-                  open={packShown}
-                  activeCount={pack.activeCount}
-                  onClick={() => setPackOpen(!packShown)}
-                />
-              )}
+              {packAllowed &&
+                // A pack's timeline stays open to look back on; other chats offer it only while members are recent.
+                (pack.memberCount > 0 ||
+                  (!!conversation?.pack && workflows.some((item) => item.delegation && !item.deletedAt))) && (
+                  <PugPackOpenButton
+                    open={packShown}
+                    activeCount={pack.activeCount}
+                    onClick={() => setPackOpen(!packShown)}
+                  />
+                )}
               {conversation && !conversation.incognito && (
                 <>
                   {savedSideChats.length > 0 && (

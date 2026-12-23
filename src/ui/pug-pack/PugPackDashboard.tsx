@@ -11,7 +11,7 @@ import {
 import { CreateChildDialog } from '../CreateChildDialog';
 import { SideSheet } from '../SideSheet';
 import { formatElapsedDuration } from '../WorkflowElapsed';
-import { withNames } from '../i18n';
+import { withNames, shownTitle } from '../i18n';
 import { PugPackClusterSprite } from './PugPixelAvatars';
 import { assignPugRoster, type PugAssignment } from './pug-roster';
 import {
@@ -42,6 +42,10 @@ export function pugPackActiveCount(members: readonly SwarmMemberView[]): number 
     return tone === 'running' || tone === 'waiting';
   }).length;
 }
+
+/** Finished members archive themselves and stay on the timeline; one the user archived leaves it unless selected. */
+export const timelineMembers = (family: readonly SwarmMemberView[], selectedId?: string) =>
+  family.filter(({ id, workflow }) => !workflow.archivedAt || workflow.archivedBy === 'auto' || id === selectedId);
 
 const memberCountText = (count: number) => (count === 1 ? '1 位成员' : `${count} 位成员`);
 
@@ -145,7 +149,10 @@ export function PugPackDashboardView(props: PugPackDashboardViewProps) {
   const selected = members.find((member) => member.id === selectedId);
   const lane = selected && data.lanes.find((item) => item.id === selected.id);
   const empty = !members.length;
-  const goal = (members.find((member) => !member.parentId) ?? members[0])?.task.replace(/\s+/g, ' ').trim() ?? '';
+  // The last message of a pack chat may be just a go-ahead for its plan; the chat's title says what it is about.
+  const goal = props.conversation.pack
+    ? shownTitle(props.conversation.title)
+    : ((members.find((member) => !member.parentId) ?? members[0])?.task.replace(/\s+/g, ' ').trim() ?? '');
   const handoff = data.lanes
     .flatMap((item) => item.bars.flatMap((bar) => (bar.handoff?.from ? [{ item, bar, from: bar.handoff.from }] : [])))
     .sort((a, b) => a.bar.start - b.bar.start)
@@ -342,8 +349,8 @@ export function PugPackDashboard({
     [swarm.projectAllowed, swarm.allFamilyMembers],
   );
   const activeMembers = useMemo(
-    () => (swarm.projectAllowed ? swarm.familyMembers : []),
-    [swarm.projectAllowed, swarm.familyMembers],
+    () => (swarm.projectAllowed ? timelineMembers(swarm.allFamilyMembers, swarm.selectionKey) : []),
+    [swarm.projectAllowed, swarm.allFamilyMembers, swarm.selectionKey],
   );
   const activeMemberIds = useMemo(() => new Set(activeMembers.map((member) => member.id)), [activeMembers]);
   const historyMemberIds = useMemo(() => new Set(fullFamilyMembers.map((member) => member.id)), [fullFamilyMembers]);

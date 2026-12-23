@@ -102,6 +102,7 @@ type ReadingPosition = { top: number; messageId?: string; offset?: number };
 
 /** What a member is called: a role, account or device someone named stays as written; PugPort's own names translate. */
 function memberRole(task: Workflow) {
+  if (!task.delegation && task.input?.pack) return translateInterfaceText('领航员');
   if (task.agentPreset) return shownMentionName({ kind: 'role', ...task.agentPreset });
   if (task.delegation?.agent) return shownAgentLabel(task.delegation.agent);
   return translateInterfaceText(task.delegation ? delegationRoleLabels[task.delegation.role] : '主 agent');
@@ -1305,7 +1306,7 @@ export function useSwarmWorkspaceState({
     () => allFamilyMembers.filter((member) => !member.workflow.archivedAt || member.id === selectedId),
     [allFamilyMembers, selectedId],
   );
-  const plan = useMemo(() => swarmPlan(workflows, members), [workflows, members]);
+  const plan = useMemo(() => swarmPlan(workflows, allMembers), [workflows, allMembers]);
   const saved = useMemo(() => {
     const figure = swarmSavedTime(members, runs);
     return figure && savedTimeText(figure.savedMs);

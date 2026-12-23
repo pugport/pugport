@@ -67,6 +67,7 @@ export { PackPug, PackSource, PackTimeline, packStatusText, usePackTimeline } fr
 export {
   PugPackDashboard,
   PugPackDashboardView,
+  timelineMembers,
   PugPackOpenButton,
   pugPackActiveCount,
   type PugPackDashboardViewProps,

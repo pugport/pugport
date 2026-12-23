@@ -24,6 +24,7 @@ import {
   buildPugBoardTimeline,
   countActiveDescendants,
   parseBoardTarget,
+  timelineMembers,
   type PugMemberPanel,
 } from '../src/ui/pug-pack/index.ts';
 import { findNode, nextTurn, uiBundle, uiHarness } from './helpers/ui-harness.ts';
@@ -961,4 +962,24 @@ test('unmount stops pending fan-out, leading-space mentions, Enter retries faile
   );
   assert.match(crowdHtml, /等 成员9 做完/);
   assert.match(crowdHtml, /要等谁先做完[\s\S]*成员9/);
+});
+
+test('a finished pack keeps its members on the timeline, and its lead is the Navigator', () => {
+  const pack = { id: 'p', name: 'Synthetic pack', goal: '', members: [{ name: 'Finder', job: '' }] };
+  const lead = makeWorkflow('lead', { status: 'completed' });
+  lead.input.pack = pack;
+  lead.agentPreset = { id: 'standard', name: '通用助手' } as Workflow['agentPreset'];
+  const done = (id: string, archivedBy: 'auto' | 'user') =>
+    makeWorkflow(id, {
+      status: 'completed',
+      archivedAt: baseAt,
+      archivedBy,
+      delegation: { parentId: 'lead', requestId: id, role: 'worker', agent: { label: id } } as Workflow['delegation'],
+    });
+  const family = swarmMembers([lead, done('Finder', 'auto'), done('Hidden', 'user')], [], []);
+  assert.deepEqual(
+    timelineMembers(family).map((member) => member.role),
+    ['领航员', 'Finder'],
+  );
+  assert.equal(timelineMembers(family, 'Hidden').length, 3);
 });
