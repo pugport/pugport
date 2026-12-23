@@ -30,14 +30,6 @@ jobs:
       - run: npm run verify:licenses
       - run: npm run release:win
       - run: node scripts/verify-lite-package.mjs release/PugPort-win32-x64
-      - name: Start the package on empty data
-        run: node scripts/smoke-package.mjs
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
-        with:
-          name: smoke-report
-          path: reports/desktop-*/
-          retention-days: 14
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows-installer
@@ -46,4 +38,41 @@ jobs:
             !release/installer/**/win-unpacked/
             release/runtimes/win32-x64/
           if-no-files-found: error
+          retention-days: 14
+      - name: Start the package on empty data
+        shell: pwsh
+        run: |
+          Set-DisplayResolution -Width 1920 -Height 1080 -Force
+          node scripts/smoke-package.mjs
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: smoke-report
+          path: reports/desktop-*/
+          retention-days: 14
+  try:
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: windows-installer
+          path: installer
+      - name: Update the published release and use the app
+        shell: pwsh
+        run: |
+          Set-DisplayResolution -Width 1920 -Height 1080 -Force
+          curl.exe -sSfo old.exe https://download.pugport.com/windows/PugPort-Setup.exe
+          $new = (Get-ChildItem installer -Recurse -Filter 'PugPort-Setup-*.exe' | Select-Object -First 1).FullName
+          node scripts/try-installer.mjs $new (Resolve-Path old.exe).Path try-output
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: try-output
+          path: try-output/
           retention-days: 14
