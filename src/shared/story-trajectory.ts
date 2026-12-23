@@ -605,6 +605,10 @@ const ownTools: Record<string, string> = {
   report_progress: '汇报进度',
   message_parent: '给主任务发消息',
   set_plan: '写下任务清单',
+  use_skill: '打开技能说明',
+  read_run_detail: '查看成员的执行记录',
+  get_result: '收成员的结果',
+  search_tools: '查找可用工具',
 };
 
 function buildStepDescriptions(
@@ -627,11 +631,13 @@ function buildStepDescriptions(
   const query = asString(args.query) || asString(args.pattern) || asString(args.q);
   const url = asString(args.url);
   const targetName = paths[0] ? baseName(paths[0]) : '';
-  // An exit code alone is said in words; everything else is the tool's own text.
+  // An exit code alone is said in words. After the tool's own text it adds nothing, so it is left out.
   const exitCode = row.status === 'failed' ? /^exitCode: (-?\d+)$/.exec(row.outcome ?? '')?.[1] : undefined;
-  const reported = shortSnippet(row.outcome, 200);
+  const reported = shortSnippet((row.outcome ?? '').replace(/(?:^| · )exitCode: -?\d+$/, ''), 200);
   const outcome = exitCode ? `命令失败，没有输出（退出码 ${exitCode}）` : reported;
   const outputIsRaw = !exitCode && reported.length > 0;
+
+  const ownTool = ownTools[bareName(toolName)];
 
   if (kind === 'read') {
     if (toolName.toLowerCase().includes('recall')) {
@@ -647,11 +653,11 @@ function buildStepDescriptions(
     }
     const genericOutput = statusScopedOutput(row.status, '读取完成', '读取失败');
     return {
-      title: targetName ? `读取 ${targetName}` : `查看资料（${toolName}）`,
+      title: targetName ? `读取 ${targetName}` : (ownTool ?? `查看资料（${toolName}）`),
       inputSummary: paths.length
         ? `目标路径：${paths.slice(0, 3).join('、')}`
         : shortSnippet(row.argumentPreview, 160) || '读取工作区信息',
-      actionSummary: `调用 ${toolName} 读取内容`,
+      actionSummary: ownTool ?? `调用 ${toolName} 读取内容`,
       outputSummary: outcome || genericOutput,
       outputIsRaw,
       exportOutputSummary: genericOutput,
@@ -663,7 +669,7 @@ function buildStepDescriptions(
       ? `搜索「${shortSnippet(query, 36)}」`
       : url
         ? `读取网页 ${shortSnippet(url, 48)}`
-        : `搜索资料（${toolName}）`;
+        : (ownTool ?? `搜索资料（${toolName}）`);
     return {
       title: label,
       inputSummary: query
@@ -671,7 +677,7 @@ function buildStepDescriptions(
         : url
           ? `网址：${shortSnippet(url, 140)}`
           : shortSnippet(row.argumentPreview, 160) || '执行检索',
-      actionSummary: `调用 ${toolName} 搜集参考来源`,
+      actionSummary: ownTool ?? `调用 ${toolName} 搜集参考来源`,
       outputSummary: outcome || genericOutput,
       outputIsRaw,
       exportOutputSummary: genericOutput,
@@ -702,7 +708,7 @@ function buildStepDescriptions(
       inputSummary: paths.length
         ? `目标文件：${paths.slice(0, 4).join('、')}`
         : shortSnippet(row.argumentPreview, 160) || '更新工作区文件',
-      actionSummary: `调用 ${toolName} 应用变更`,
+      actionSummary: /^file_?change$/i.test(toolName) ? '写入文件改动' : `调用 ${toolName} 应用变更`,
       outputSummary: outcome || genericOutput,
       outputIsRaw,
       exportOutputSummary: genericOutput,
@@ -737,11 +743,11 @@ function buildStepDescriptions(
   const cmdText = command ? shortSnippet(command, 56) : '';
   const genericOutput = statusScopedOutput(row.status, '执行完成', '执行返回错误');
   return {
-    title: cmdText ? `运行 ${cmdText}` : (ownTools[bareName(toolName)] ?? `执行 ${toolName}`),
+    title: cmdText ? `运行 ${cmdText}` : (ownTool ?? `执行 ${toolName}`),
     inputSummary: command
       ? `命令：${shortSnippet(command, 160)}`
       : shortSnippet(row.argumentPreview, 160) || `调用 ${toolName}`,
-    actionSummary: `运行 ${toolName} 检查或执行操作`,
+    actionSummary: command ? '在终端运行命令' : (ownTool ?? `运行 ${toolName} 检查或执行操作`),
     outputSummary: outcome || genericOutput,
     outputIsRaw,
     exportOutputSummary: genericOutput,
