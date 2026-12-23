@@ -1,4 +1,5 @@
 import { ProblemReporter } from './ProblemReport';
+import { shownKeys } from './shortcut-keys';
 import { saveSettings } from './settings-permissions';
 import type { Settings } from '../shared/types';
 import { useRadioKeys } from './use-radio-keys';
@@ -2207,7 +2208,7 @@ export default function Studio() {
         {historySearchOpen && (
           <SearchDialog api={api} onSelect={openSearchResult} onClose={() => setHistorySearchOpen(false)} />
         )}
-        {shortcutsOpen && <ShortcutHelp onClose={() => setShortcutsOpen(false)} />}
+        {shortcutsOpen && <ShortcutHelp commandKey={state?.app.commandKey} onClose={() => setShortcutsOpen(false)} />}
         {visibleNotice && <NoticeToast notice={visibleNotice} state={state} onClose={closeNotice} />}
         <AppUpdateNotice update={state?.appUpdate} enabled={state?.settings.updateCheck !== false} />
         {memoryOpen && project && (
@@ -2543,12 +2544,12 @@ export default function Studio() {
           <button type="button" className="nav-item sidebar-search" onClick={() => setPalette(true)}>
             <Search size={17} strokeWidth={1.6} />
             <span>搜索和命令</span>
-            <kbd translate="no">{state?.app.platform === 'darwin' ? '⌘K' : 'Ctrl+K'}</kbd>
+            <kbd translate="no">{shownKeys('Ctrl+K', state?.app.commandKey)}</kbd>
           </button>
           <button
             type="button"
             className={`nav-item ${page !== 'workspace' && page !== 'extensions' ? 'active' : ''}`}
-            aria-current={page === 'settings' ? 'page' : undefined}
+            aria-current={page !== 'workspace' && page !== 'extensions' ? 'page' : undefined}
             onClick={() => openSettings(settingsCategory)}
           >
             <SlidersHorizontal size={17} strokeWidth={1.6} />
@@ -2956,17 +2957,20 @@ export default function Studio() {
       </div>
       {menu && (
         <ContextMenu
+          commandKey={state?.app.commandKey}
           x={menu.x}
           y={menu.y}
           items={menu.items === 'chat-heading' ? chatHeadingMenu() : menu.items}
           onClose={() => setMenu(undefined)}
         />
       )}
-      {palette && <CommandPalette entries={paletteEntries} onClose={() => setPalette(false)} />}
+      {palette && (
+        <CommandPalette commandKey={state?.app.commandKey} entries={paletteEntries} onClose={() => setPalette(false)} />
+      )}
       {historySearchOpen && (
         <SearchDialog api={api} onSelect={openSearchResult} onClose={() => setHistorySearchOpen(false)} />
       )}
-      {shortcutsOpen && <ShortcutHelp onClose={() => setShortcutsOpen(false)} />}
+      {shortcutsOpen && <ShortcutHelp commandKey={state?.app.commandKey} onClose={() => setShortcutsOpen(false)} />}
       {archiveList && (
         <ConversationArchive
           key={archiveList}

@@ -309,6 +309,7 @@ import {
 } from './platform/local-models.ts';
 import { attachmentDirectory } from './attachments.ts';
 import { localDocument, localFileContext, withLocalFiles } from './local-files.ts';
+import { commandKey } from './platform/command-key.ts';
 import { hybridModeAvailable } from './platform/hybrid.ts';
 import { LocalServers, localServerAddress, type LocalServerStart, type SavedLocalServer } from './local-servers.ts';
 import { localServerLoading } from './platform/local-servers.ts';
@@ -3288,6 +3289,7 @@ export class Controller extends EventEmitter {
         packaged: process.env.COMBORUNNER_PACKAGED === '1',
         ...(localModelSources(this.host) ? { localModelSources: true } : {}),
         ...(hybridModeAvailable(this.host) ? { hybridMode: true } : {}),
+        ...(commandKey(this.host) ? { commandKey: true } : {}),
         ...(terminalSignInAvailable(this.host) ? { terminalSignIn: true } : {}),
         ...(this.appUpdateCheck?.checksHourly() ? { updateHourly: true } : {}),
       },

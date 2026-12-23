@@ -455,21 +455,21 @@ export function ConversationTrace({
   const failure =
     request && request.workflowId === workflowId && request.status === 'failed' ? request.error : undefined;
 
+  // Like SideSheet: Escape closes it from the composer too; the first press closes the full-text dialog on top.
+  const closing = useRef({ onClose, dialog });
+  closing.current = { onClose, dialog };
+  useEffect(() => {
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !event.isComposing && !event.defaultPrevented && !closing.current.dialog)
+        closing.current.onClose();
+    };
+    document.addEventListener('keydown', escape);
+    return () => document.removeEventListener('keydown', escape);
+  }, []);
+
   return (
     <InOverlayLayer>
-      <div
-        className="conversation-trace"
-        ref={layer}
-        role="dialog"
-        aria-label="对话轨迹"
-        tabIndex={-1}
-        onKeyDown={(event) => {
-          if (event.key === 'Escape' && !dialog && !event.defaultPrevented) {
-            event.stopPropagation();
-            onClose();
-          }
-        }}
-      >
+      <div className="conversation-trace" ref={layer} role="dialog" aria-label="对话轨迹" tabIndex={-1}>
         <header className="conversation-trace-header">
           <button
             type="button"

@@ -8,6 +8,7 @@ import {
   type MouseEvent as ReactMouseEvent,
 } from 'react';
 import { useMenuKeys } from './use-menu-keys';
+import { shownKeys } from './shortcut-keys';
 import { shownTitle, translateInterfaceText } from './i18n';
 import { CornerDownLeft, Search } from 'lucide-react';
 import type { Conversation, Settings, Workflow } from '../shared/types';
@@ -33,11 +34,13 @@ export function ContextMenu({
   x,
   y,
   items,
+  commandKey,
   onClose,
 }: {
   x: number;
   y: number;
   items: MenuItem[];
+  commandKey?: boolean;
   onClose: () => void;
 }) {
   const ref = useRef<HTMLDivElement>(null);
@@ -90,7 +93,7 @@ export function ContextMenu({
             {item.count !== undefined ? (
               <span className="context-menu-count">{item.count}</span>
             ) : (
-              item.shortcut && <kbd>{item.shortcut}</kbd>
+              item.shortcut && <kbd>{shownKeys(item.shortcut, commandKey)}</kbd>
             )}
           </button>
         ),
@@ -111,7 +114,15 @@ export type PaletteEntry = {
 };
 
 /** Ctrl+K: jump to any conversation or page, or run an action, by typing a few letters. */
-export function CommandPalette({ entries, onClose }: { entries: PaletteEntry[]; onClose: () => void }) {
+export function CommandPalette({
+  entries,
+  commandKey,
+  onClose,
+}: {
+  entries: PaletteEntry[];
+  commandKey?: boolean;
+  onClose: () => void;
+}) {
   const [query, setQuery] = useState('');
   const [active, setActive] = useState(0);
   const list = useRef<HTMLDivElement>(null);
@@ -176,7 +187,11 @@ export function CommandPalette({ entries, onClose }: { entries: PaletteEntry[]; 
                     {entry.label}
                     {entry.detail && <small>{entry.detail}</small>}
                   </span>
-                  {entry.shortcut ? <kbd>{entry.shortcut}</kbd> : index === active && <CornerDownLeft size={13} />}
+                  {entry.shortcut ? (
+                    <kbd>{shownKeys(entry.shortcut, commandKey)}</kbd>
+                  ) : (
+                    index === active && <CornerDownLeft size={13} />
+                  )}
                 </button>
               </div>
             );
@@ -205,7 +220,7 @@ export const shortcutList: Array<[string, string]> = [
   ['Ctrl+/', '快捷键一览'],
 ];
 
-export function ShortcutHelp({ onClose }: { onClose: () => void }) {
+export function ShortcutHelp({ commandKey, onClose }: { commandKey?: boolean; onClose: () => void }) {
   useEffect(() => {
     const key = (event: KeyboardEvent) => event.key === 'Escape' && onClose();
     window.addEventListener('keydown', key);
@@ -220,7 +235,7 @@ export function ShortcutHelp({ onClose }: { onClose: () => void }) {
             <div key={keys}>
               <dt>
                 {keys.split(' / ').map((part) => (
-                  <kbd key={part}>{part}</kbd>
+                  <kbd key={part}>{shownKeys(part, commandKey)}</kbd>
                 ))}
               </dt>
               <dd>{label}</dd>

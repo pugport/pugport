@@ -15,6 +15,8 @@ import {
   HybridVaults,
   StreamUnmasker,
 } from '../src/server/hybrid.ts';
+import { commandKey } from '../src/server/platform/command-key.ts';
+import { shownKeys } from '../src/ui/shortcut-keys.ts';
 import { hybridModeAvailable } from '../src/server/platform/hybrid.ts';
 import { PrivacyVault } from '../src/server/privacy-gate.ts';
 import { freeTierAllowed } from '../src/server/routing.ts';
@@ -64,6 +66,17 @@ const hostedFree = card('api-free', {
   apiProvider: 'custom',
   apiBaseUrl: 'https://free.example.test/v1',
   apiMayLog: true,
+});
+
+test('shortcuts are written with Command on macOS only, and Ctrl+Tab stays', () => {
+  assert.deepEqual(
+    [commandKey(mac), commandKey(fakeHost('win32')), commandKey(fakeHost('linux'))],
+    [true, false, false],
+  );
+  assert.equal(shownKeys('Ctrl+Shift+F', true), '⇧⌘F');
+  assert.equal(shownKeys('Ctrl+K', true), '⌘K');
+  assert.equal(shownKeys('Ctrl+Tab', true), 'Ctrl+Tab');
+  assert.equal(shownKeys('Ctrl+K', undefined), 'Ctrl+K');
 });
 
 test('Hybrid is offered on macOS only', () => {

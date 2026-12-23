@@ -121,7 +121,7 @@ function windowIcon(iconsDir?: string): string | undefined {
 function followThemeIcon(window: BrowserWindow, iconsDir?: string) {
   const update = () => {
     if (window.isDestroyed()) return;
-    window.setBackgroundColor(nativeTheme.shouldUseDarkColors ? '#121316' : '#F3F3F5');
+    window.setBackgroundColor(nativeTheme.shouldUseDarkColors ? '#151618' : '#ffffff');
     const icon = windowIcon(iconsDir);
     if (icon && !window.isDestroyed()) window.setIcon(icon);
   };
@@ -200,7 +200,7 @@ export function createDesktopShell(options: Options) {
     minHeight: 700,
     title: 'PugPort',
     autoHideMenuBar: true,
-    backgroundColor: nativeTheme.shouldUseDarkColors ? '#121316' : '#F3F3F5',
+    backgroundColor: nativeTheme.shouldUseDarkColors ? '#151618' : '#ffffff',
     ...(windowIcon(options.iconsDir) ? { icon: windowIcon(options.iconsDir) } : {}),
     ...options.windowOptions,
     webPreferences: {
@@ -506,7 +506,7 @@ export function createDesktopShell(options: Options) {
       minHeight: 500,
       title: 'PugPort',
       autoHideMenuBar: true,
-      backgroundColor: nativeTheme.shouldUseDarkColors ? '#121316' : '#F3F3F5',
+      backgroundColor: nativeTheme.shouldUseDarkColors ? '#151618' : '#ffffff',
       ...(windowIcon(options.iconsDir) ? { icon: windowIcon(options.iconsDir) } : {}),
       webPreferences: {
         preload: options.preload,

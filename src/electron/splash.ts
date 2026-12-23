@@ -12,7 +12,7 @@ export function splashHtml(message: string, failed = false, logo = ''): string {
   const bone =
     '<svg class="bone" viewBox="0 0 24 24"><path transform="rotate(-35 12 12)" d="M7.2 9.6C6.6 8.1 5.1 7.4 3.8 8 2.4 8.6 2.1 10.3 3 11.3 1.9 11.9 1.7 13.5 2.6 14.4 3.7 15.5 5.6 15.1 6.3 13.9L17.7 13.9C18.4 15.1 20.3 15.5 21.4 14.4 22.3 13.5 22.1 11.9 21 11.3 21.9 10.3 21.6 8.6 20.2 8 18.9 7.4 17.4 8.1 16.8 9.6Z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>';
   return `<!doctype html><html lang="zh"><meta charset="utf-8"><title>PugPort</title><style>
-html,body{height:100%;margin:0;overflow:hidden;background:#121316;color:#EDEDEF;font-family:"Segoe UI Variable Display","Segoe UI","Microsoft YaHei UI",sans-serif;-webkit-user-select:none;user-select:none}
+html,body{height:100%;margin:0;overflow:hidden;background:#151618;color:#EDEDEF;font-family:"Segoe UI Variable Display","Segoe UI","Microsoft YaHei UI",sans-serif;-webkit-user-select:none;user-select:none}
 main{height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;animation:in .4s ease-out}
 @keyframes in{from{opacity:0;transform:translateY(4px)}}
 h1{margin:0;font-size:20px;font-weight:600;letter-spacing:.2px}
@@ -26,7 +26,7 @@ p{margin:0;font-size:13px;color:${failed ? '#F87171' : '#8B8B92'};max-width:520p
 .got .pug img{animation:none;transform:translateY(-6px)}
 .got .bone{transform:translate(-12px,-1px) rotate(35deg) scale(1.5)}
 .still{width:56px;height:56px}.still img{width:100%;height:100%;${failed ? 'filter:grayscale(1);opacity:.7' : ''}}
-@media (prefers-color-scheme:light){html,body{background:#F3F3F5;color:#1B1C20}p{color:${failed ? '#C43A3A' : '#5F6270'}}.bone{color:#1B1C20}.ground{background:linear-gradient(90deg,transparent,#DCDCE1 12%,#DCDCE1 88%,transparent)}}
+@media (prefers-color-scheme:light){html,body{background:#ffffff;color:#1B1C20}p{color:${failed ? '#C43A3A' : '#5F6270'}}.bone{color:#1B1C20}.ground{background:linear-gradient(90deg,transparent,#DCDCE1 12%,#DCDCE1 88%,transparent)}}
 @media (prefers-reduced-motion:reduce){.pug img{animation:none}}
 </style><main>
 ${

@@ -441,7 +441,16 @@ test('list Home/End and arrows select; Escape closes only outside an open detail
   for (const run of fixture.state.runs) run.output = output;
   let closed = 0;
   fixture.onClose = () => closed++;
-  const ui = uiHarness(code);
+  const listeners = new Set<(event: unknown) => void>();
+  const ui = uiHarness(code, {
+    document: {
+      documentElement: { dataset: {}, style: {} },
+      addEventListener: (type: string, run: (event: unknown) => void) => type === 'keydown' && listeners.add(run),
+      removeEventListener: (_type: string, run: (event: unknown) => void) => listeners.delete(run),
+    },
+  });
+  /** Focus may be anywhere, the composer included. */
+  const escape = (init = {}) => listeners.forEach((run) => run({ key: 'Escape', ...init }));
   let tree = ui.render('ConversationTrace', fixture);
   const key = (name: string) => ({
     key: name,
@@ -461,15 +470,16 @@ test('list Home/End and arrows select; Escape closes only outside an open detail
   findNode(result, (node) => node.type === 'button' && text(node) === '查看完整输出')!.props.onClick();
   tree = ui.render('ConversationTrace', fixture);
   assert.equal(findNode(tree, (node) => node.type?.name === 'TrajectoryDetailDialog')?.props.text, output);
-  const panel = () =>
-    findNode(tree, (node) => node.props.role === 'dialog' && node.props['aria-label'] === '对话轨迹')!;
-  panel().props.onKeyDown(key('Escape'));
+  escape();
   assert.equal(closed, 0);
   findNode(tree, (node) => node.type?.name === 'TrajectoryDetailDialog')!.props.onClose();
   tree = ui.render('ConversationTrace', fixture);
-  panel().props.onKeyDown(key('Escape'));
+  escape({ isComposing: true });
+  assert.equal(closed, 0, 'Escape that cancels a pinyin candidate keeps the panel');
+  escape();
   assert.equal(closed, 1);
   ui.unmount();
+  assert.equal(listeners.size, 0);
 });
 
 test('empty chats have an honest empty state', () => {
