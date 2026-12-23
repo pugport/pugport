@@ -637,6 +637,8 @@ export type Settings = {
   /** Legacy global checklist, read only during migration. */
   automaticExecutors?: string[];
   agentPresets?: import('./agent-presets.ts').AgentPreset[];
+  /** The user's own packs. Seats name cards of this computer, so they are not synced. */
+  packs?: import('./packs.ts').Pack[];
   toolApprovalMode?: 'auto' | 'ask';
   /** Legacy 'jev' values are decoded for migration; all active settings are local. */
   taskJudgment?: 'local' | 'jev';
@@ -1192,6 +1194,8 @@ export type Conversation = {
   };
   /** Composer work mode; absent = Normal. Snapshotted onto each task at enqueue. */
   workMode?: import('./work-modes.ts').WorkMode;
+  /** Navigator only: the pack this chat works with; absent = the lead picks sub-tasks freely. */
+  pack?: import('./packs.ts').ConversationPack;
   /** Navigator only: the card/model/effort the lead runs on; absent = automatic. A preference that re-routes. */
   navigatorRoute?: { runtimeId: string; model?: string; effort?: string };
   /** Navigator only: the swarm/collaboration flags from before the mode, restored when leaving it. */
@@ -1449,6 +1453,10 @@ export type MessageInput = {
   agentPresetId?: string;
   /** Conversation work mode at enqueue (server-set, never from the message schema); immutable for the task. */
   workMode?: import('./work-modes.ts').WorkMode;
+  /** The pack this turn's lead hands work to (server-set, with workMode navigator); sub-tasks carry none. */
+  pack?: import('./packs.ts').ConversationPack;
+  /** The pack asked to show its plan first, and this message answers that plan (server-set). */
+  packConfirmed?: boolean;
   /** runtimeId came from the chat's saved Navigator route (server-set): a preference that never blocks. */
   runtimeIdFromMode?: boolean;
   /** Hybrid only (server-set): the pair this task started with; its sub-tasks run on the local card. */

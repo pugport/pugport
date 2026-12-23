@@ -3409,6 +3409,7 @@ ${report.text}`,
       title: `${original.title}（分支）`,
       // A fork of a Mods author chat is still about the same Mod.
       ...(original.workMode ? { workMode: original.workMode } : {}),
+      ...(original.pack ? { pack: structuredClone(original.pack) } : {}),
       createdAt: this.now(),
       updatedAt: this.now(),
       // A branch must not remove the source conversation's tool boundary.
@@ -4614,6 +4615,8 @@ ${(report || '尚无最终结果，请先检查实际项目状态。').slice(-12
       // The saved Navigator route belongs to the lead, and so does a pick the user made for it. A card the user called
       // in this message, or put in the group, is their pick too; cards the lead chose keep failover.
       runtimeIdFromMode: undefined,
+      pack: undefined,
+      packConfirmed: undefined,
       allowExecutorFallback: !userPinned,
       childWorkspaceMode: options.workspaceMode ?? parent.input.childWorkspaceMode,
       deviceId: device,
@@ -4623,7 +4626,11 @@ ${(report || '尚无最终结果，请先检查实际项目状态。').slice(-12
       // A child has its own model/effort. The caller's effort replaces its rule's
       // as a target for automatic selection (nearest supported level), never as a
       // pin; a strict redirection drops it and uses the target rule's effort.
-      model: device ? undefined : local ? parent.input.model : routed.model,
+      model: device
+        ? undefined
+        : local
+          ? parent.input.model
+          : (routed.model ?? (routed.redirected ? undefined : agent.model)),
       effort: device
         ? undefined
         : routed.redirected
@@ -4682,7 +4689,7 @@ ${(report || '尚无最终结果，请先检查实际项目状态。').slice(-12
     let { agent } = prepared;
     const parentId = parent.id;
     // A task the caller left to PugPort is named by its turn among the caller's members.
-    if (!agent.provider && !agent.runtimeId && !agent.deviceId && !preset) {
+    if (!agent.member && !agent.provider && !agent.runtimeId && !agent.deviceId && !preset) {
       const { count } = this.store.db
         .prepare(
           "SELECT COUNT(*) AS count FROM workspace_records WHERE kind='workflow' AND json_extract(value,'$.delegation.parentId')=? AND json_extract(value,'$.delegation.agent') IS NOT NULL AND json_extract(value,'$.parentWorkflowId') IS NULL",
@@ -4878,6 +4885,15 @@ ${(report || '尚无最终结果，请先检查实际项目状态。').slice(-12
     if (!workflow) throw Error('任务不存在，不能提问。');
     workflow.userQuestion = question;
     this.publish(workflow);
+  }
+  /** The latest pack turn showed a plan and asked about it: the next message is the user's answer to that plan. */
+  private packPlanAnswered(conversationId: string, packId: string): boolean {
+    const last = this.store
+      .conversationWorkflows(conversationId)
+      .filter((workflow) => !workflow.delegation && workflow.input.pack?.id === packId)
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+      .at(-1);
+    return Boolean(last?.taskList?.items.length && last.userQuestion && !last.input.packConfirmed);
   }
   /** Any next user message answers every open question of the conversation's root tasks. */
   answerUserQuestions(conversationId: string, messageId: string) {
@@ -7101,6 +7117,19 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
         input.permissionMode = originalIntent.permissionMode = 'workspace-write';
         input.permissionOrigin = { mode: 'workspace-write', source: 'mode' };
       }
+    }
+    if (workMode === 'navigator' && !delegation) {
+      // AIs the user calls in the message itself do this one instead of the pack.
+      const pack = input.participants?.length
+        ? undefined
+        : parentWorkflowId
+          ? (previousWorkflow?.input.pack ?? conversation.pack)
+          : conversation.pack;
+      input = {
+        ...input,
+        pack: pack && structuredClone(pack),
+        packConfirmed: pack?.confirmPlan && this.packPlanAnswered(conversation.id, pack.id) ? true : undefined,
+      };
     }
     // The saved Navigator route is a preference for the lead only: it re-routes with a note when the card cannot
     // take the turn. A card pinned on the message itself stays a hard choice; children never inherit either.
@@ -11879,6 +11908,8 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
             ? ''
             : modePrompt(workflow.input.workMode, workflow.delegation ? 'member' : 'lead', {
                 write: workflow.input.permissionMode === 'workspace-write',
+                pack: workflow.input.pack,
+                packConfirmed: workflow.input.packConfirmed,
               });
           // Mods author lead only: what the running Mod reported since the last turn. Changes every turn, so it
           // follows the request instead of sitting in the stable prefix.

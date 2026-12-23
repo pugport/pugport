@@ -1,3 +1,5 @@
+import { packPrompt, type ConversationPack } from './packs.ts';
+
 /**
  * Conversation work modes (docs: .design/modes/design.md). Absent means Normal. A mode adds one prompt block after
  * personal instructions and never becomes a message, so no memory sink can store it.
@@ -97,12 +99,12 @@ Do not put personal details into web_search queries. ${precedence}`;
 export function modePrompt(
   kind: WorkMode | undefined,
   variant: 'lead' | 'member',
-  context: { write: boolean } = { write: true },
+  context: { write: boolean; pack?: ConversationPack; packConfirmed?: boolean } = { write: true },
 ): string {
   if (kind === 'mods-author')
     return `<pugport-mode kind="mods-author">\n${variant === 'lead' ? modsAuthorLead : modsAuthorMember}\n</pugport-mode>`;
   if (kind === 'navigator' && variant === 'lead')
-    return `<pugport-mode kind="navigator">\n${navigatorLead(context.write)}\n</pugport-mode>`;
+    return `<pugport-mode kind="navigator">\n${navigatorLead(context.write)}${context.pack ? `\n\n${packPrompt(context.pack, context.packConfirmed === true)}` : ''}\n</pugport-mode>`;
   if (kind === 'hybrid' && variant === 'lead')
     return `<pugport-mode kind="hybrid">\n${hybridLead(context.write)}\n</pugport-mode>`;
   return '';

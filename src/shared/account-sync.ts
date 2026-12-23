@@ -56,8 +56,8 @@ export const localLaneKeys = [
   'baseBranch',
   'executionDirectory',
 ] as const;
-// hybridRoute names cards of this computer: another computer picks its own pair.
-export const localConversationKeys = ['modWorkspaceId', 'modApproval', 'hybridRoute'] as const;
+// hybridRoute and pack name cards of this computer: another computer picks its own.
+export const localConversationKeys = ['modWorkspaceId', 'modApproval', 'hybridRoute', 'pack'] as const;
 /**
  * Fields of a remote-servers.json entry that stay on this computer. PugPort 0.1.5 and older reject a synced server
  * with a field they do not know, which stops their whole pull, so these never go up; a pull keeps them in the file.

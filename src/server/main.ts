@@ -181,6 +181,7 @@ import { participantLimit } from '../shared/participants.ts';
 import { groupMemberKey, groupMemberLimit } from '../shared/group-chat.ts';
 import { checkedGroupChat } from './group-chat.ts';
 import { workModeIds } from '../shared/work-modes.ts';
+import { packLimits, validatePack } from '../shared/packs.ts';
 import { hybridRouteSchema } from './hybrid.ts';
 import { privacyPolicySchema } from '../shared/privacy-gate.ts';
 import { resolveParticipants } from './participants.ts';
@@ -1657,6 +1658,35 @@ app.delete('/api/agent-presets/:id', (req, res) => {
   controller.updateSettings({ agentPresets: current.filter((preset) => preset.id !== req.params.id) });
   res.json({ ok: true });
 });
+// The user's packs. A pack only says who does what; it grants nothing, and chats keep their own copy.
+app.use('/api/packs', refuseExecutors);
+app.post('/api/packs', (req, res) => {
+  const current = controller.settings.packs ?? [];
+  if (current.length >= packLimits.count) throw new Error(`最多保存 ${packLimits.count} 支狗群。`);
+  const now = new Date().toISOString();
+  const pack = { ...validatePack(req.body, randomUUID()), createdAt: now, updatedAt: now };
+  controller.updateSettings({ packs: [...current, pack] });
+  res.status(201).json({ pack });
+});
+app.put('/api/packs/:id', (req, res) => {
+  const current = controller.settings.packs ?? [];
+  const previous = current.find((pack) => pack.id === req.params.id);
+  if (!previous) return void res.status(404).json({ error: '这支狗群已不存在。' });
+  const pack = {
+    ...validatePack(req.body, previous.id),
+    createdAt: previous.createdAt,
+    updatedAt: new Date().toISOString(),
+  };
+  controller.updateSettings({ packs: current.map((item) => (item.id === pack.id ? pack : item)) });
+  res.json({ pack });
+});
+app.delete('/api/packs/:id', (req, res) => {
+  const current = controller.settings.packs ?? [];
+  if (!current.some((pack) => pack.id === req.params.id))
+    return void res.status(404).json({ error: '这支狗群已不存在。' });
+  controller.updateSettings({ packs: current.filter((pack) => pack.id !== req.params.id) });
+  res.json({ ok: true });
+});
 app.patch('/api/targets/:id', (req, res) => {
   const patch = z
     .object({
@@ -1928,6 +1958,7 @@ app.patch('/api/conversations/:id', (req, res) => {
         .nullable()
         .optional(),
       hybridRoute: hybridRouteSchema.nullable().optional(),
+      packId: z.string().min(1).max(100).nullable().optional(),
     })
     .parse(req.body);
   if (body.promote) workspace.promoteSideChat(req.params.id);
@@ -1935,6 +1966,7 @@ app.patch('/api/conversations/:id', (req, res) => {
   if (body.hybridRoute) conversationActions.setHybridRoute(req.params.id, body.hybridRoute);
   if (body.workMode !== undefined) conversationActions.setWorkMode(req.params.id, body.workMode);
   if (body.hybridRoute === null) conversationActions.setHybridRoute(req.params.id, null);
+  if (body.packId !== undefined) conversationActions.setPack(req.params.id, body.packId);
   if (body.navigatorRoute !== undefined) conversationActions.setNavigatorRoute(req.params.id, body.navigatorRoute);
   if (body.archived !== undefined) workspace.archiveConversation(req.params.id, body.archived);
   if (body.pinned !== undefined) workspace.pinConversation(req.params.id, body.pinned);
@@ -2132,6 +2164,7 @@ async function routeTypedMessage(
       targets: controller.targets,
       devices: devices?.directory(),
     });
+    conversationActions.openCollaboration(conversationId);
     return workspace.send(
       conversationId,
       workspace.taintThirdPartyQuotes({ ...input, participants: called, swarm: true }),

@@ -1,3 +1,4 @@
+import { conversationPack, findPack } from '../shared/packs.ts';
 import { validateAutomaticExecutors } from '../shared/automatic-executors.ts';
 import { randomUUID } from 'node:crypto';
 import type {
@@ -164,6 +165,7 @@ export class ConversationActions {
     }
     if (mode) value.workMode = mode;
     else delete value.workMode;
+    if (mode !== 'navigator') delete value.pack;
     // What a Hybrid chat says must not come back through memory into another chat's cloud prompt. Memory goes off
     // with the mode and stays off until the user turns it on again in Normal mode.
     const forget = mode === 'hybrid' && value.memory !== 'off';
@@ -179,6 +181,29 @@ export class ConversationActions {
     if (value.sideChat || value.lane) throw new Error('侧边对话和工作线不能设置群聊成员。');
     if (group) value.groupChat = structuredClone(group);
     else delete value.groupChat;
+    this.workspace.store.save('conversation', id, value.projectId, value);
+    this.workspace.notifyConversationChanged(id);
+    return value;
+  }
+  /** Calling several AIs in one message is asking them to work together: an everyday chat allows that from then on. */
+  openCollaboration(id: string) {
+    const value = this.conversation(id);
+    const project = this.workspace.store.get<Project>('project', value.projectId);
+    if (project?.scope !== 'chat' || value.collaborationEnabled || value.incognito) return;
+    value.collaborationEnabled = true;
+    this.workspace.store.save('conversation', id, value.projectId, value);
+    this.workspace.notifyConversationChanged(id);
+  }
+  /** Hands the chat to a pack from the next message on (its lead plans, its members do the work); null ends that. */
+  setPack(id: string, packId: string | null) {
+    if (!packId) return this.setWorkMode(id, null);
+    const pack = findPack(packId, this.workspace.controller.settings.packs);
+    if (!pack) throw new Error('这支狗群已不存在，请重新选择。');
+    this.setWorkMode(id, 'navigator');
+    const value = this.conversation(id);
+    value.pack = conversationPack(pack);
+    if (pack.lead) value.navigatorRoute = { ...pack.lead };
+    else delete value.navigatorRoute;
     this.workspace.store.save('conversation', id, value.projectId, value);
     this.workspace.notifyConversationChanged(id);
     return value;

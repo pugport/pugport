@@ -59,6 +59,7 @@ import type { ConnectorService } from './connectors.ts';
 import { APP_NAME, APP_VERSION } from '../shared/identity.ts';
 import { providerNames } from '../shared/delegation.ts';
 import { isExternalPermissionOrigin, permissionLine } from '../shared/permission-reason.ts';
+import { packMember } from '../shared/packs.ts';
 import { agentDirectory, normalizeAgentName, resolveAgent, type AgentChoice } from './agent-names.ts';
 import { memberResultText, saveMemberResult, thirdPartyResult } from './member-results.ts';
 import { listAgentPresets, type AgentPreset } from '../shared/agent-presets.ts';
@@ -499,6 +500,10 @@ const subtaskFields = {
     type: 'string',
     description:
       '交给谁：执行器名称（按卡片名称匹配，忽略大小写、空格和符号；写平台名如 Claude 时在它的账号里自动选），或设备名，或角色名（如“代码审查”，由 PugPort 挑执行器担任）。不填时 PugPort 按各账号剩余额度自动选择。',
+  },
+  member: {
+    type: 'string',
+    description: '只在这条对话用了狗群时填：交给哪位成员，写成员的名称。用哪个执行器由用户定好，不再填 agent 和 role。',
   },
   role: {
     type: 'string',
@@ -1969,7 +1974,13 @@ export class AgentBridge {
     if (workflow) {
       const conversation = this.workspace.store.get<Conversation>('conversation', workflow.conversationId);
       const project = conversation && this.workspace.store.get<Project>('project', conversation.projectId);
-      if (!project || project.scope === 'chat' || project.removedAt || conversation?.projectId !== workflow.projectId)
+      // An everyday chat may hand work out once the user opened collaboration in it (a pack, or several AIs called).
+      if (
+        !project ||
+        (project.scope === 'chat' && !conversation?.collaborationEnabled) ||
+        project.removedAt ||
+        conversation?.projectId !== workflow.projectId
+      )
         caller = { ...caller, delegate: false };
     }
     const effectiveSignal = signal ? AbortSignal.any([caller.signal, signal]) : caller.signal;
@@ -3493,21 +3504,26 @@ export class AgentBridge {
     const lead = this.navigatorCaller(caller);
     if (lead && args.write === true && !lead.delegateWrite)
       throw new Error('这条对话只读，子任务不能改文件；去掉 write=true，或请用户打开写入权限。');
-    const names = Array.isArray(args.agents)
-      ? args.agents.map(String)
-      : typeof args.agent === 'string' && args.agent.trim() && !/^(?:auto|自动(?:选择)?)$/i.test(args.agent.trim())
-        ? [args.agent]
-        : [];
+    const pack = lead && this.workspace.store.get<Workflow>('workflow', caller.run.workflowId!)?.input;
+    const seat = this.packSeat(pack || undefined, args);
+    const names = seat
+      ? []
+      : Array.isArray(args.agents)
+        ? args.agents.map(String)
+        : typeof args.agent === 'string' && args.agent.trim() && !/^(?:auto|自动(?:选择)?)$/i.test(args.agent.trim())
+          ? [args.agent]
+          : [];
     if (names.length > maxFanOut) throw new Error(`一次最多同时交给 ${maxFanOut} 个执行器。`);
     if (typeof args.task !== 'string' || !args.task.trim()) throw new Error('请用 task 写清子任务。');
     if (args.tier !== undefined && !['light', 'standard', 'strong'].includes(String(args.tier)))
       throw new Error('tier 只能是 light、standard 或 strong。');
     if (args.role !== undefined && (typeof args.role !== 'string' || !args.role.trim()))
       throw new Error('role 要写角色的名字。');
-    const role = typeof args.role === 'string' ? this.roleNamed(args.role) : undefined;
-    if (typeof args.role === 'string' && !role)
+    const role = typeof args.role === 'string' && !seat ? this.roleNamed(args.role) : undefined;
+    if (typeof args.role === 'string' && !seat && !role)
       throw new Error(`没有叫“${args.role}”的角色。可用：${this.roleNames()}`);
     let agents: AgentChoice[] = [];
+    if (seat) agents.push(seat.agent);
     for (const name of names) agents.push(await this.agentNamed(name));
     if (!agents.length) agents.push(role ? { label: role.name, presetId: role.id } : { label: '自动选择' });
     else if (role)
@@ -3517,7 +3533,7 @@ export class AgentBridge {
         return { ...agent, label: `${agent.label}（${role.name}）`, presetId: role.id };
       });
     const self = agents.find((agent) => agent.runtimeId === caller.target.id);
-    if (self && !this.swarmCaller(caller) && !(caller.target.provider === 'pi' && args.write !== true))
+    if (self && !seat && !this.swarmCaller(caller) && !(caller.target.provider === 'pi' && args.write !== true))
       throw new Error(`“${self.label}”就是你自己，请直接完成。`);
     const options: AgentDelegationOptions = {
       ...(args.workspace_mode !== undefined ? { workspaceMode: args.workspace_mode as 'snapshot' | 'branch' } : {}),
@@ -3529,7 +3545,36 @@ export class AgentBridge {
       ...(args.acceptance !== undefined ? { acceptance: args.acceptance as Delegation['acceptance'] } : {}),
       files: Array.isArray(args.files) ? args.files.map(String).slice(0, 50) : undefined,
     };
-    return { agents, task: args.task, options };
+    return { agents, task: seat ? `${seat.brief}\n\n${args.task.trim()}` : args.task, options };
+  }
+  /** The pack member an item is for: the card the user gave it, or automatic when that card is gone or off. */
+  private packSeat(
+    input: Workflow['input'] | undefined,
+    args: Record<string, unknown>,
+  ): { agent: AgentChoice; brief: string } | undefined {
+    const pack = input?.pack;
+    if (!pack) {
+      if (args.member !== undefined) throw new Error('这条对话没有用狗群，不能填 member；用 agent 或 role。');
+      return undefined;
+    }
+    if (pack.confirmPlan && !input.packConfirmed)
+      throw new Error('用户要先看计划：先用 set_plan 写下分工，再用 ask_user 问用户要不要开始，然后结束这一轮。');
+    const member = typeof args.member === 'string' ? packMember(pack, args.member) : undefined;
+    if (!member)
+      throw new Error(
+        `狗群「${pack.name}」的成员是用户定好的，请用 member 写清交给谁：${pack.members.map((item) => item.name).join('、')}。`,
+      );
+    const wanted = member.executor;
+    const card = wanted && this.controller.targets.find((target) => target.id === wanted.runtimeId && target.enabled);
+    return {
+      agent: {
+        label: member.name,
+        member: true,
+        ...(card ? { runtimeId: card.id, provider: card.provider } : {}),
+        ...(card && wanted.model ? { model: wanted.model } : {}),
+      },
+      brief: `你是狗群「${pack.name}」里的「${member.name}」。${member.job ? `你的分工：${member.job}` : ''}`,
+    };
   }
   /** Devices take files only as a hint and a read-only caller's sub-tasks cannot write, so neither shares files. */
   private declaredWrite(

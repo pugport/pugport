@@ -12,6 +12,10 @@ export type AgentChoice = {
   runtimeId?: string;
   deviceId?: string;
   presetId?: string;
+  /** A member of the chat's pack: the label is its own name, kept even when routing picks the card. */
+  member?: true;
+  /** The model the user chose for that member. */
+  model?: string;
 };
 /** A named card or provider, as the directory lists it. */
 export type NamedAgent = AgentChoice & { provider: Provider };
