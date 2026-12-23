@@ -55,6 +55,10 @@ jobs:
           retention-days: 14
   try:
     needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        from: [update, clean]
     if: ${{ !cancelled() }}
     runs-on: windows-latest
     timeout-minutes: 20
@@ -73,10 +77,11 @@ jobs:
           Set-DisplayResolution -Width 1920 -Height 1080 -Force
           curl.exe -sSfo old.exe https://download.pugport.com/windows/PugPort-Setup.exe
           $new = (Get-ChildItem installer -Recurse -Filter 'PugPort-Setup-*.exe' | Select-Object -First 1).FullName
-          node scripts/try-installer.mjs $new (Resolve-Path old.exe).Path try-output
+          $old = if ('${{ matrix.from }}' -eq 'clean') { '-' } else { (Resolve-Path old.exe).Path }
+          node scripts/try-installer.mjs $new $old try-output
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: try-output
+          name: try-output-${{ matrix.from }}
           path: try-output/
           retention-days: 14

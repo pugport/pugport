@@ -1,13 +1,13 @@
 // Tries the installed app the way a person would: update over the last Windows release, open every screen, and let a
 // scripted loopback model fix a small project. It uses no account and no real model. Meant for a disposable machine.
-//   node scripts/try-installer.mjs <new installer> <old installer> <output folder>
+//   node scripts/try-installer.mjs <new installer> <old installer, or - for a first install> <output folder>
 // With EXE=<program> it skips installing and only drives that program on throwaway data.
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { createServer } from 'node:http';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 
 const [newer, older, outArg = 'try-output'] = process.argv.slice(2);
 const windows = process.platform === 'win32';
@@ -93,11 +93,13 @@ const powershell = (command) =>
   execFileSync('powershell.exe', ['-NoProfile', '-Command', command], { encoding: 'utf8' }).trim();
 const installed = () => {
   const text = powershell(
-    `Get-ItemProperty '${uninstallKey}' | Where-Object DisplayName -like 'PugPort*' | Select-Object DisplayName,DisplayVersion,UninstallString,DisplayIcon | ConvertTo-Json -Compress`,
+    `Get-ItemProperty '${uninstallKey}' | Where-Object DisplayName -like 'PugPort*' | Select-Object DisplayName,DisplayVersion,UninstallString | ConvertTo-Json -Compress`,
   );
   return text ? [JSON.parse(text)].flat() : [];
 };
 const processes = () => Number(powershell("@(Get-Process | Where-Object { $_.ProcessName -like 'PugPort*' }).Count"));
+
+const programOf = (entry) => join(dirname(entry.UninstallString.match(/"([^"]+)"/)[1]), 'PugPort.exe');
 
 async function open(executable, { env = process.env } = {}) {
   const debug = 9300 + Math.floor(Math.random() * 500);
@@ -251,11 +253,18 @@ if (executable) {
     COMBORUNNER_PORT: '4398',
   };
   for (const part of ['profile', 'data']) mkdirSync(join(home, part));
+} else if (older === '-') {
+  await step('the new version installs on a clean computer', async () => {
+    execFileSync(newer, ['/S'], { timeout: 240_000 });
+    const entry = await until(() => installed()[0], 'it is listed under installed apps');
+    executable = programOf(entry);
+    return entry.DisplayVersion;
+  });
 } else {
   await step('the last release installs', async () => {
-    execFileSync(older, ['/S'], { timeout: 180_000 });
+    execFileSync(older, ['/S'], { timeout: 240_000 });
     const entry = await until(() => installed()[0], 'it is listed under installed apps');
-    executable = entry.DisplayIcon.replace(/,\d+$/, '');
+    executable = programOf(entry);
     if (!existsSync(executable)) throw new Error(`No program at ${executable}`);
     return entry.DisplayVersion;
   });
@@ -271,7 +280,7 @@ if (executable) {
     await app.quit();
   });
   await step('the new version installs over it, as an in-app update does', async () => {
-    execFileSync(newer, ['--updated', '/S'], { timeout: 180_000 });
+    execFileSync(newer, ['--updated', '/S'], { timeout: 240_000 });
     const entries = await until(() => {
       const list = installed();
       return list[0]?.DisplayVersion !== undefined && list;
@@ -287,7 +296,7 @@ await step('the interface starts', async () => {
   const state = await app.api('/api/state');
   return `${state.app.version} on ${state.app.platform}`;
 });
-if (process.env.EXE) await step('the scripted model connects', () => connect(app, 'Scripted'));
+if (process.env.EXE || older === '-') await step('the scripted model connects', () => connect(app, 'Scripted'));
 else
   await step('the old chat is still there', async () => {
     const state = await app.api('/api/state');
@@ -392,6 +401,12 @@ await step('the chat and its trace open', async () => {
   assert.match(text, /npm test/);
   await app.js("document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));1");
 });
+if (windows)
+  await step('the words suit Windows', async () => {
+    const text = await app.js('document.body.innerText');
+    assert.match(text, /Ctrl\+K/);
+    assert.doesNotMatch(text, /⌘|Local redaction/);
+  });
 await step('Pug Pack switches on', async () => {
   await app.click('button', 'Pug Pack');
   await app.shot('en-pack');
