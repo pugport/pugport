@@ -1,0 +1,318 @@
+import { useEffect, useState } from 'react';
+import { ShieldHalf } from 'lucide-react';
+import { quotaLines, quotaPlan, type QuotaLine } from '../shared/quota-summary';
+import { workflowAttention } from '../shared/conversation-activity';
+import type { HybridRoute } from '../shared/hybrid';
+import type { AppState, Conversation, RouteDecision, RuntimeTarget, Workflow } from '../shared/types';
+import { PixelMeter, ServicePug, serviceOf, type ServiceId } from './ServicePug';
+import { SideSheet } from './SideSheet';
+import { compactResetLabel } from './UsageQuota';
+import { isExecutingWorkflow } from './queue-utils';
+import { shownName, shownTitle, withNames } from './i18n';
+import type { Api } from './Workspace';
+
+/** Enough for one calm row; the rest stay on the usage page. */
+const rowLimit = 6;
+
+export type HomePug = {
+  target: RuntimeTarget;
+  service: ServiceId;
+  line?: QuotaLine;
+  /** What is left, 0–100; absent when the service reports nothing. */
+  left?: number;
+  resetsAt?: string;
+  busy: boolean;
+};
+
+/** One Pug per account the user turned on: subscriptions first, then models on this computer, then API cards. */
+export function homePugs(state: Pick<AppState, 'targets' | 'runtimes' | 'runs'>): HomePug[] {
+  const lines = new Map(quotaLines(state.runtimes, state.targets).map((line) => [line.id, line]));
+  const running = new Set(state.runs.filter((run) => run.status === 'running').map((run) => run.route.runtimeId));
+  const installed = new Set(state.runtimes.filter((item) => item.status !== 'missing').map((item) => item.id));
+  const rank = (pug: HomePug) => (pug.line ? 0 : pug.service === 'local' ? 1 : 2);
+  return state.targets
+    .filter((target) => target.enabled && installed.has(target.id))
+    .map((target) => {
+      const line = lines.get(target.id);
+      const left = line?.bars?.find((value) => value !== undefined) ?? line?.tightest;
+      return {
+        target,
+        service: serviceOf(target),
+        ...(line ? { line } : {}),
+        ...(left !== undefined ? { left } : {}),
+        resetsAt: line?.windows.find((window) => window.remaining === left)?.resetsAt,
+        busy: running.has(target.id),
+      };
+    })
+    .sort((a, b) => rank(a) - rank(b));
+}
+
+/** Which account would take this text right now. The real choice is made when the message is sent. */
+export function useRoutePreview(
+  api: Api,
+  input: { prompt: string; projectPath: string } | undefined,
+  delay = 450,
+): RouteDecision | undefined {
+  const [decision, setDecision] = useState<RouteDecision>();
+  const prompt = input?.prompt.trim();
+  const projectPath = input?.projectPath;
+  useEffect(() => {
+    if (!prompt || !projectPath) {
+      setDecision(undefined);
+      return;
+    }
+    let current = true;
+    const timer = setTimeout(() => {
+      // No account free, or none signed in: the send itself explains that, so the row just stays quiet.
+      api<RouteDecision>('/api/route', { prompt: prompt.slice(0, 100_000), projectPath })
+        .then((value) => current && setDecision(value))
+        .catch(() => current && setDecision(undefined));
+    }, delay);
+    return () => {
+      current = false;
+      clearTimeout(timer);
+    };
+  }, [api, prompt, projectPath, delay]);
+  return decision;
+}
+
+export function PugHome({
+  state,
+  projectName,
+  picked,
+  expected,
+  hybrid,
+  now,
+  onPick,
+  onAllAccounts,
+}: {
+  state: AppState;
+  projectName?: string;
+  /** The account the user chose for the next message. */
+  picked?: string;
+  /** The account automatic dispatch would choose for what is typed. */
+  expected?: string;
+  /** Set while this chat keeps files on this computer: the two cards that share the turn. */
+  hybrid?: HybridRoute;
+  now: number;
+  onPick: (runtimeId: string) => void;
+  onAllAccounts?: () => void;
+}) {
+  const [openId, setOpenId] = useState<string>();
+  const all = homePugs(state);
+  const chosen = hybrid ? [hybrid.cloud.runtimeId, hybrid.local.runtimeId] : [picked || expected || ''].filter(Boolean);
+  const first = all.slice(0, rowLimit);
+  // The account taking the message is always in the row, even when it is not one of the first few.
+  const missing = all.filter((pug) => chosen.includes(pug.target.id) && !first.includes(pug));
+  const shown = [...first.slice(0, rowLimit - missing.length), ...missing];
+  const lit = shown.some((pug) => chosen.includes(pug.target.id));
+  const open = all.find((pug) => pug.target.id === openId);
+  const name = (id: string | undefined) =>
+    shownName(state.targets.find((target) => target.id === id)?.label ?? id ?? '');
+  return (
+    <div className="pug-home">
+      <h1 className={projectName ? 'pug-home-project' : 'sr-only'} data-names={projectName ? true : undefined}>
+        {projectName ? withNames('在 {0} 里开始', [projectName]) : '新任务'}
+      </h1>
+      {shown.length > 0 && (
+        <div className={`pug-row ${lit ? 'lit' : ''}`} role="list">
+          {shown.map((pug) => {
+            const on = chosen.includes(pug.target.id);
+            const low = pug.left !== undefined && pug.left < 10;
+            return (
+              <div role="listitem" key={pug.target.id}>
+                <button
+                  type="button"
+                  className={`pug-seat ${on ? 'on' : ''}`}
+                  aria-expanded={openId === pug.target.id}
+                  onClick={() => setOpenId(openId === pug.target.id ? undefined : pug.target.id)}
+                >
+                  {pug.busy ? (
+                    <span className="pug-busy" role="img" aria-label="正在干活" data-service={pug.service}>
+                      <i />
+                      <i />
+                      <i />
+                    </span>
+                  ) : (
+                    low && (
+                      <span className="pug-asleep" aria-hidden="true" translate="no">
+                        zz
+                      </span>
+                    )
+                  )}
+                  <ServicePug service={pug.service} size={80} />
+                  <span className="pug-name" translate="no">
+                    {shownName(pug.target.label)}
+                  </span>
+                  {pug.left !== undefined ? (
+                    <span className="pug-left" translate="no">
+                      {pug.left}
+                      <small>%</small>
+                    </span>
+                  ) : (
+                    <span className="pug-left words">{pug.service === 'local' ? '不限量' : '按量'}</span>
+                  )}
+                  <PixelMeter value={pug.left ?? (pug.service === 'local' ? 100 : undefined)} service={pug.service} />
+                  <span className="pug-reset">
+                    {pug.resetsAt
+                      ? compactResetLabel(pug.resetsAt, now)
+                      : pug.service === 'local'
+                        ? '留在这台电脑'
+                        : (pug.line && pug.left === undefined && '还没读到额度') || ' '}
+                  </span>
+                </button>
+              </div>
+            );
+          })}
+        </div>
+      )}
+      {all.length > shown.length && onAllAccounts && (
+        <button type="button" className="button quiet tiny pug-more" onClick={onAllAccounts}>
+          {withNames('还有 {0} 个账号', [String(all.length - shown.length)])}
+        </button>
+      )}
+      {open && (
+        <SideSheet
+          title={<span translate="no">{shownName(open.target.label)}</span>}
+          label={shownName(open.target.label)}
+          names
+          onClose={() => setOpenId(undefined)}
+        >
+          <AccountDetail state={state} pug={open} now={now} />
+          {!hybrid && (
+            <button
+              type="button"
+              className="button primary pug-take"
+              onClick={() => {
+                onPick(picked === open.target.id ? '' : open.target.id);
+                setOpenId(undefined);
+              }}
+            >
+              {picked === open.target.id ? '改回自动派发' : '下一件交给它'}
+            </button>
+          )}
+        </SideSheet>
+      )}
+      <p className="sr-only" role="status">
+        {lit && !hybrid ? withNames(picked ? '下一件交给 {0}' : '预计交给 {0}', [name(chosen[0])]) : ''}
+      </p>
+    </div>
+  );
+}
+
+function AccountDetail({ state, pug, now }: { state: AppState; pug: HomePug; now: number }) {
+  const plan = quotaPlan(state.runtimes.find((item) => item.id === pug.target.id))?.label;
+  return (
+    <div className="account-detail">
+      <ServicePug service={pug.service} size={64} />
+      {pug.left !== undefined && <PixelMeter value={pug.left} cells={20} service={pug.service} />}
+      <dl>
+        {(pug.line?.windows ?? []).map((window) => (
+          <div key={window.name}>
+            <dt>{window.name}</dt>
+            <dd>
+              {window.remaining === undefined ? '没有读数' : `剩余 ${window.remaining}%`}
+              {window.resetsAt && <small>{compactResetLabel(window.resetsAt, now)}</small>}
+            </dd>
+          </div>
+        ))}
+        {plan && (
+          <div>
+            <dt>套餐</dt>
+            <dd translate="no">{plan}</dd>
+          </div>
+        )}
+        <div>
+          <dt>现在</dt>
+          <dd>{pug.busy ? '正在干活' : '空闲'}</dd>
+        </div>
+      </dl>
+      {pug.line?.reference && <p>这是上一次成功读到的额度。</p>}
+    </div>
+  );
+}
+
+/** One line under the composer: who will do it, and what "this computer checks first" means when it is on. */
+export function DispatchNote({
+  state,
+  picked,
+  expected,
+  hybrid,
+}: {
+  state: AppState;
+  picked?: string;
+  expected?: string;
+  hybrid?: HybridRoute;
+}) {
+  const name = (id: string | undefined) =>
+    shownName(state.targets.find((target) => target.id === id)?.label ?? id ?? '');
+  const id = picked || expected;
+  const left = id ? homePugs(state).find((pug) => pug.target.id === id)?.left : undefined;
+  if (hybrid)
+    return (
+      <p className="dispatch-note" data-names>
+        <ShieldHalf size={14} aria-hidden="true" />
+        {withNames('{0} 在这台电脑上读写文件，{1} 只收到检查过的文字。', [
+          name(hybrid.local.runtimeId),
+          name(hybrid.cloud.runtimeId),
+        ])}
+      </p>
+    );
+  return (
+    <p className="dispatch-note" data-names>
+      {id &&
+        (left === undefined
+          ? withNames(picked ? '下一件交给 {0}' : '预计交给 {0}', [name(id)])
+          : withNames(picked ? '下一件交给 {0}，还剩 {1}%' : '预计交给 {0}，还剩 {1}%', [name(id), String(left)]))}
+    </p>
+  );
+}
+
+/** Chats that are working or waiting for the user, newest first. */
+export function HomeTasks({
+  state,
+  conversations,
+  now,
+  onOpen,
+}: {
+  state: AppState;
+  conversations: Conversation[];
+  now: number;
+  onOpen: (conversation: Conversation) => void;
+}) {
+  const runs = new Map(state.runs.map((run) => [run.id, run]));
+  const chats = new Map(
+    conversations
+      .filter((item) => !item.archivedAt && !item.deletedAt && !item.sideChat && !item.incognito)
+      .map((item) => [item.id, item]),
+  );
+  const seen = new Set<string>();
+  const rows = [...(state.workflows ?? [])]
+    .filter((workflow) => !workflow.deletedAt && !workflow.delegation)
+    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+    .flatMap((workflow: Workflow) => {
+      const chat = chats.get(workflow.conversationId);
+      const run = runs.get(workflow.runIds?.at(-1) ?? '');
+      const waiting = !!workflowAttention(workflow, run, now);
+      if (!chat || seen.has(chat.id) || (!waiting && !isExecutingWorkflow(workflow))) return [];
+      seen.add(chat.id);
+      const target = state.targets.find((item) => item.id === run?.route.runtimeId);
+      return [{ chat, waiting, target }];
+    })
+    .slice(0, 4);
+  if (!rows.length) return null;
+  return (
+    <div className="home-tasks">
+      {rows.map(({ chat, waiting, target }) => (
+        <button type="button" key={chat.id} onClick={() => onOpen(chat)}>
+          <ServicePug service={target ? serviceOf(target) : 'other'} />
+          <span className="home-task-title">
+            <b>{shownTitle(chat.title)}</b>
+            <span className={waiting ? 'waiting' : ''}>{waiting ? '等你处理' : '正在做'}</span>
+          </span>
+          {target && <span translate="no">{shownName(target.label)}</span>}
+        </button>
+      ))}
+    </div>
+  );
+}

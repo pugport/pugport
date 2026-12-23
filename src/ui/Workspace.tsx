@@ -111,7 +111,7 @@ import { deviceMentionPrefix } from '../shared/devices';
 import { calledFields, participantKey, stillNamed, withParticipant, withoutCalledName } from '../shared/participants';
 import { AgentPresetDialog } from './AgentPresets';
 import { SwarmPlanPanel, SwarmWorkspace, conversationPlan, type SwarmChatLine } from './SwarmWorkspace';
-import { WorkspaceWelcome, WorkspaceWelcomeBadge, prefillDraft } from './WorkspaceWelcome';
+import { DispatchNote, HomeTasks, PugHome, useRoutePreview } from './PugHome';
 import {
   PugPackDashboard,
   PugPackOpenButton,
@@ -147,6 +147,7 @@ import {
   PinOff,
   Plus,
   RefreshCw,
+  ShieldHalf,
   Square,
   SquareTerminal,
   X,
@@ -2328,6 +2329,7 @@ export function ConversationWorkspace({
   packOpen,
   onPackOpen,
   packTemplatesRequest,
+  onAllAccounts,
   onPackTemplatesHandled,
 }: {
   /** The pack dashboard replaces this pane's chat; the window keeps it in step with the sidebar pill. */
@@ -2335,6 +2337,8 @@ export function ConversationWorkspace({
   onPackOpen?: (open: boolean) => void;
   /** The sidebar's 狗群模式 entry asked for the Pug Pack templates; the pane reports it handled the request. */
   packTemplatesRequest?: boolean;
+  /** Opens the usage page, where every account is listed. */
+  onAllAccounts?: () => void;
   onPackTemplatesHandled?: () => void;
   searchTarget?: { messageId: string; requestId: number };
   /** Extra toolbar buttons when shown in a split pane (close pane). */
@@ -4195,6 +4199,16 @@ export function ConversationWorkspace({
   );
   const hasModSurface = modLayout.hasSurface;
   const modWorkspace = modLayout.main === 'mod' || (modsAllowed && !!modBinding && !modHidden && !experience.view);
+  // A chat with nothing in it yet: the Pugs sit above the composer, in the middle of the page.
+  const atHome = !messages.length && !pendingItems.length && !modWorkspace && !packShown && !packPickerShown;
+  const homeHybrid = conversation?.workMode === 'hybrid';
+  const previewPath = project?.path || state.settings.defaultProjectPath;
+  const routePreview = useRoutePreview(
+    api,
+    atHome && !runtimeId && !conversation?.workMode && !called.length && content.trim() && previewPath
+      ? { prompt: content, projectPath: previewPath }
+      : undefined,
+  );
   const traceCovers = !modWorkspace && traceOpen;
   const pinLayout = pinRailLayout(modWorkspace ? 0 : pinGutter, pins.length);
   const modMetadata =
@@ -4478,7 +4492,7 @@ export function ConversationWorkspace({
           id={modChatId}
           hidden={modWorkspace && !modChatOpen}
           role={modWorkspace ? 'region' : undefined}
-          className={`conversation-workspace ${modWorkspace ? 'mod-chat-drawer' : ''} ${dragging ? 'attachment-dragging' : ''}`}
+          className={`conversation-workspace ${atHome ? 'at-home' : ''} ${modWorkspace ? 'mod-chat-drawer' : ''} ${dragging ? 'attachment-dragging' : ''}`}
           aria-label={modWorkspace ? '聊天' : inProject ? '项目对话' : '日常对话'}
           onDragEnter={(event) => {
             if (event.dataTransfer.types.includes('Files')) {
@@ -5039,26 +5053,15 @@ export function ConversationWorkspace({
                   ) : (
                     // The template picker above replaces the welcome while it is open, so the hero is never cut off.
                     <div className="conversation-empty" hidden={packPickerShown}>
-                      <WorkspaceWelcomeBadge />
-                      <h1>{inProject ? `在 ${project.name} 中开始` : '今天想完成什么？'}</h1>
-                      <WorkspaceWelcome
-                        onPrefill={(text) => {
-                          changeDraft(scope, (previous) => prefillDraft(previous, text));
-                          setTimeout(() => {
-                            const input = inputRef.current;
-                            if (!input) return;
-                            input.focus();
-                            input.setSelectionRange(input.value.length, input.value.length);
-                          });
-                        }}
-                        onOpenPack={
-                          packTemplatesAllowed
-                            ? () => {
-                                setPackOpen(false);
-                                setPackTemplatesOpen(true);
-                              }
-                            : undefined
-                        }
+                      <PugHome
+                        state={state}
+                        projectName={inProject ? project.name : undefined}
+                        picked={runtimeId || undefined}
+                        expected={routePreview?.runtimeId}
+                        hybrid={conversation?.workMode === 'hybrid' ? conversation.hybridRoute : undefined}
+                        now={Date.now()}
+                        onPick={(value) => void selectExecutionChoice(value)}
+                        onAllAccounts={onAllAccounts}
                       />
                       <StartChecklist
                         visible={modLayout.main !== 'mod'}
@@ -6145,7 +6148,36 @@ export function ConversationWorkspace({
                     >
                       <Plus size={17} />
                     </button>
-                    {modeChip && conversation?.workMode && (
+                    {atHome && modeChip && !boundAgentId && (!conversation?.workMode || homeHybrid) && (
+                      <div className="home-ways" role="group" aria-label="怎么做">
+                        <button type="button" aria-pressed={!homeHybrid} onClick={() => homeHybrid && pickMode(null)}>
+                          一只
+                        </button>
+                        {packTemplatesAllowed && (
+                          <button
+                            type="button"
+                            aria-pressed={false}
+                            title="几只分工，一起完成一件大事"
+                            onClick={() => setPackTemplatesOpen(true)}
+                          >
+                            狗群
+                          </button>
+                        )}
+                        {state.app?.hybridMode && !conversation?.incognito && (
+                          <button
+                            type="button"
+                            aria-pressed={homeHybrid}
+                            disabled={modeBusy}
+                            title="本机模型读写文件，云端模型只收到检查过的文字"
+                            onClick={() => !homeHybrid && pickMode('hybrid')}
+                          >
+                            <ShieldHalf size={14} aria-hidden="true" />
+                            本机把关
+                          </button>
+                        )}
+                      </div>
+                    )}
+                    {modeChip && conversation?.workMode && !(atHome && homeHybrid) && (
                       <ModeChip
                         mode={conversation?.workMode}
                         open={modeOpen}
@@ -6393,6 +6425,22 @@ export function ConversationWorkspace({
                 </div>
               </form>
             </div>
+            {atHome && (
+              <>
+                <DispatchNote
+                  state={state}
+                  picked={runtimeId || undefined}
+                  expected={routePreview?.runtimeId}
+                  hybrid={homeHybrid ? conversation?.hybridRoute : undefined}
+                />
+                <HomeTasks
+                  state={state}
+                  conversations={state.conversations ?? []}
+                  now={Date.now()}
+                  onOpen={(value) => onConversation(value)}
+                />
+              </>
+            )}
             <ConversationTaskDock workflows={workflows} state={displayState} stats />
             {/* Persistent hints only describe confirmation and read-only mode. */}
             {hint && (

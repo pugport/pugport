@@ -31,10 +31,7 @@
     box-shadow var(--dur-2) var(--ease);
 }
 .conversation-composer:focus-within {
-  border-color: var(--accent);
-  box-shadow:
-    0 0 0 4px var(--accent-soft),
-    var(--composer-lift);
+  border-color: var(--faint);
 }
 :root[data-theme='dark'] .conversation-composer {
   --composer-lift: 0 12px 32px -16px rgba(0, 0, 0, 0.7);
