@@ -91,6 +91,19 @@ Hover over any message in a conversation and click **Pin** to pin it to the **Pi
 - Pinned items linked to a task show live **Task status** (`Queued`, `Planning`, `Running`, `Waiting for confirmation`, `Completed`, `Paused`, `Interrupted`, `Failed` or `Stopped`).
 - You can also track a manual follow-up state on any pinned message: **To follow up**, **Waiting for confirmation** or **Completed**.
 
+### Trace
+
+Click **Trace** in the chat header to follow the whole chat from start to finish. It opens on **Whole chat**: every turn, oldest first, with
+
+- what you asked, and anything you added while the task ran;
+- which AI took it, and who chose that AI: you, a rule, the lead of a Pug Pack, or automatic routing;
+- the plan and the members the work was handed to, each with its own AI, status and time;
+- the steps, permission questions and changed files, with failures shown;
+- every change of AI and its recorded reason, such as a usage limit;
+- the reply, with its duration and usage.
+
+Steps of a finished turn are folded into one line; click it to open them. A running or failed turn is already open. Click a step or **Details** to see the full record, or pick one turn in the list. Opening the trace from a reply shows the same view, scrolled to that turn. Records load as you scroll; if one can't be loaded, only that turn offers **Try again**. An old record with missing steps says that it is incomplete.
+
 ### Branches (fork, edit and resend)
 
 Every message has branch actions so you can explore alternatives without losing your earlier thread:

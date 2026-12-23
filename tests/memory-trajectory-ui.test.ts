@@ -309,7 +309,7 @@ test('StorySummaryStrip and StoryTrajectoryView show Undo ONLY when checkpointId
   h.unmount();
 });
 
-test('ConversationTrace defaults to Story View and "Locate in Audit View" anchors straight into TrajectoryPanel', async () => {
+test('one task of ConversationTrace opens on Story View and "Locate in Audit View" anchors straight into TrajectoryPanel', async () => {
   const { run, workflow } = sampleRunWithEdit(true);
   const code = await uiBundle('src/ui/ConversationTrace.tsx');
   const h = uiHarness(code);
@@ -322,11 +322,11 @@ test('ConversationTrace defaults to Story View and "Locate in Audit View" anchor
     notify() {},
     onClose() {},
     onInspect() {},
+    initialTab: 'story',
   };
   h.render('ConversationTrace', props);
   await nextTurn();
   let tree = h.render('ConversationTrace', props);
-  // Default tab is Story
   const storyTab = findNode(tree, (node) => node.props.role === 'tab' && text(node) === '故事')!;
   assert.equal(storyTab.props['aria-selected'], true);
 

@@ -1,8 +1,7 @@
 import assert from 'node:assert/strict';
 import { before, test } from 'node:test';
-import { conversationTrajectoryRunId } from '../src/ui/conversation-trajectory.ts';
 import type { ConversationMessage, RunRecord, Workflow } from '../src/shared/types.ts';
-import { findNode, nextTurn, uiBundle, uiHarness } from './helpers/ui-harness.ts';
+import { findNode, nextTurn, text, uiBundle, uiHarness } from './helpers/ui-harness.ts';
 
 const stamp = '2026-10-08T12:00:00Z';
 function workflow(id: string, overrides: Partial<Workflow> = {}): Workflow {
@@ -36,47 +35,6 @@ function run(id: string, startedAt = stamp): RunRecord {
     events: [],
   };
 }
-
-test('conversation entry excludes newer foreign, deleted and child tasks, and queued tasks without a run', () => {
-  const workflows = [
-    workflow('primary'),
-    workflow('foreign', { conversationId: 'other-chat' }),
-    workflow('deleted', { deletedAt: stamp }),
-    workflow('child', { parentWorkflowId: 'primary' }),
-    workflow('delegated', { delegation: { parentId: 'primary', role: 'worker', requestId: 'fixture' } }),
-    workflow('queued', { status: 'queued', runIds: [] }),
-  ];
-  const runs = workflows.map((item) => run(item.id + '-run', item.id === 'primary' ? stamp : '2026-10-08T13:00:00Z'));
-  assert.equal(conversationTrajectoryRunId('own-chat', workflows, runs), 'primary-run');
-  assert.equal(conversationTrajectoryRunId('missing-chat', workflows, runs), undefined);
-  assert.equal(conversationTrajectoryRunId(undefined, workflows, runs), undefined);
-});
-
-test('entry follows actual latest run time and retains historical IDs absent from bounded state', () => {
-  const first = workflow('first', { updatedAt: '2026-10-08T16:00:00Z', runIds: ['old', 'continued'] });
-  const second = workflow('second');
-  assert.equal(
-    conversationTrajectoryRunId(
-      'own-chat',
-      [first, second],
-      [run('old'), run('continued', '2026-10-08T13:00:00Z'), run('second-run')],
-    ),
-    'continued',
-  );
-  assert.equal(conversationTrajectoryRunId('own-chat', [first], []), 'continued');
-  assert.equal(
-    conversationTrajectoryRunId(
-      'own-chat',
-      [first, second],
-      [run('continued', '2026-10-08T13:00:00Z'), run('second-run')],
-    ),
-    'continued',
-  );
-  assert.equal(
-    conversationTrajectoryRunId('own-chat', [workflow('only-child', { parentWorkflowId: 'primary' })], []),
-    'only-child-run',
-  );
-});
 
 let code: string;
 before(async () => {
@@ -127,14 +85,15 @@ test('trajectory sits in the toolbar actions outside scrolling history and opens
   assert.equal(entry(titleLine), undefined);
   const toolbar = findNode(tree, (node) => node.props.className === 'toolbar-actions');
   assert.ok(entry(toolbar));
-  assert.equal(String(entry(toolbar)?.props.children?.props?.['aria-hidden']), 'true');
+  assert.equal(text(entry(toolbar)), '轨迹', 'the entry carries its name, not only an icon');
   const scroll = findNode(tree, (node) => node.props.className === 'conversation-scroll');
   assert.equal(entry(scroll), undefined);
   assert.ok(!scroll?.props.inert);
   assert.equal(trace(tree), undefined);
   entry(toolbar)!.props.onClick();
   tree = harness.render('ConversationWorkspace', props);
-  assert.equal(trace(tree)?.props.initialRunId, 'primary-run');
+  assert.equal(trace(tree)?.props.initialRunId, undefined, 'the header opens the whole chat, not one run');
+  assert.equal(trace(tree)?.props.initialTab, undefined);
   assert.equal(entry(tree)?.props['aria-pressed'], true);
   // The trace opens beside the chat, so the messages stay readable and reachable; the header button closes it again.
   assert.ok(!findNode(tree, (node) => node.props.className === 'conversation-scroll')!.props.inert);
@@ -230,7 +189,12 @@ test('empty conversation hides the trace entry, and loaded older history reveals
   assert.ok(entry(tree));
   entry(tree)!.props.onClick();
   tree = harness.render('ConversationWorkspace', props);
-  assert.equal(trace(tree)?.props.initialRunId, 'historical-run');
+  assert.equal(trace(tree)?.props.initialRunId, undefined);
+  assert.deepEqual(
+    [...trace(tree)!.props.workflows].map((item: Workflow) => item.id),
+    ['historical'],
+    'the older history is what the trace shows',
+  );
   assert.deepEqual(inspected, []);
   harness.unmount();
 });
@@ -272,7 +236,7 @@ test('a card opens its own workflow and latest run even when another task is new
   entry(tree)!.props.onClick();
   tree = harness.render('ConversationWorkspace', props);
   assert.equal(trace(tree)?.props.initialWorkflowId, undefined);
-  assert.equal(trace(tree)?.props.initialRunId, 'newer-run');
+  assert.equal(trace(tree)?.props.initialRunId, undefined);
   harness.unmount();
 });
 

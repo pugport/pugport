@@ -5,6 +5,7 @@ import type { AppState, ConversationMessage, RunRecord, Workflow } from '../shar
 import { InOverlayLayer } from './SideSheet';
 import { sentParts, traceRecords } from '../shared/conversation-trace';
 import { imagePipeline } from '../shared/image-generation';
+import { activeRun, mergeLiveRuns } from '../shared/conversation-flow';
 import { mergeRunEventSnapshots } from '../shared/run-events';
 import { trajectoryUsage } from '../shared/trajectory';
 import { safeToolEventText } from '../shared/tool-event-data';
@@ -17,6 +18,7 @@ import { WorkflowElapsed } from './WorkflowElapsed';
 import { isExecutingWorkflow, workflowDisplayStatus } from './queue-utils';
 import { TrajectoryDetailDialog, TrajectoryPanel } from './Trajectory';
 import { StoryTrajectoryView, type StoryExportPayload } from './trajectory/StoryTrajectoryView';
+import { ConversationFlow, type FlowTarget, type LoadedRecord } from './trajectory/ConversationFlow';
 import { deriveStoryTrajectory } from '../shared/story-trajectory';
 import { TraceContext } from './TraceContext';
 import { generatedImageCaption, MessageAttachments } from './MessageAttachments';
@@ -41,7 +43,7 @@ export type ConversationTraceProps = {
   notify: Notify;
   initialWorkflowId?: string;
   initialRunId?: string;
-  /** Sub-page to open first; defaults to Story View ('story'). Usage › Spend opens Context. */
+  /** Opens one task on this sub-page. Without it the trace opens on the whole conversation. */
   initialTab?: TraceTab;
   onClose: () => void;
   onInspect: (runId: string) => void;
@@ -50,7 +52,6 @@ export type ConversationTraceProps = {
   onExportStory?: (payload: StoryExportPayload) => void | Promise<void>;
 };
 
-const activeRun = (run: RunRecord) => ['queued', 'running', 'waiting-approval'].includes(run.status);
 const runLabels: Record<RunRecord['status'], string> = {
   queued: '排队中',
   running: '正在执行',
@@ -84,21 +85,32 @@ export function ConversationTrace({
   notify,
   initialWorkflowId,
   initialRunId,
-  initialTab = 'story',
+  initialTab,
   onClose,
   onInspect,
   onBranchAndReplay,
   onUndoCheckpoint,
   onExportStory,
 }: ConversationTraceProps) {
-  const [tab, setTab] = useState<TraceTab>(initialTab);
+  const [view, setView] = useState<'flow' | 'task'>(initialTab ? 'task' : 'flow');
+  const [tab, setTab] = useState<TraceTab>(initialTab ?? 'story');
   const [callsFilter, setCallsFilter] = useState<{ filter: 'tools'; id: number }>();
   const [auditAnchor, setAuditAnchor] = useState<{ key: string; nonce: number }>();
+  /** A step picked in the whole-conversation view, shown once its run is the current one. */
+  const pickedStep = useRef<{ runId?: string; key: string } | undefined>(undefined);
   const tabId = useId();
   const [loadedFamily, setLoadedFamily] = useState<{ workflows: Workflow[]; messages: ConversationMessage[] }>({
     workflows: [],
     messages: [],
   });
+  const keepFamily = (record: LoadedRecord) => {
+    const { relatedWorkflows = [], messages: related = [] } = record;
+    if (!relatedWorkflows.length && !related.length) return;
+    setLoadedFamily((previous) => ({
+      workflows: [...new Map([...previous.workflows, ...relatedWorkflows].map((item) => [item.id, item])).values()],
+      messages: [...new Map([...previous.messages, ...related].map((item) => [item.id, item])).values()],
+    }));
+  };
   const allWorkflows = useMemo(
     () => [...new Map([...loadedFamily.workflows, ...workflows].map((item) => [item.id, item])).values()],
     [loadedFamily.workflows, workflows],
@@ -111,12 +123,10 @@ export function ConversationTrace({
     () => traceRecords(conversation.id, allWorkflows, allMessages),
     [conversation.id, allWorkflows, allMessages],
   );
-  const [selectedId, setSelectedId] = useState(
-    () =>
-      records.find((record) => record.id === initialWorkflowId)?.id ??
-      records.find((record) => initialRunId && record.runIds.includes(initialRunId))?.id ??
-      records.at(-1)?.id,
-  );
+  const openedFrom =
+    records.find((record) => record.id === initialWorkflowId)?.id ??
+    records.find((record) => initialRunId && record.runIds.includes(initialRunId))?.id;
+  const [selectedId, setSelectedId] = useState(() => openedFrom ?? records.at(-1)?.id);
   const selected = records.find((record) => record.id === selectedId) ?? records.at(-1);
   const [runId, setRunId] = useState(initialRunId);
   const [request, setRequest] = useState<ExecutionRecordRequestState>();
@@ -142,6 +152,8 @@ export function ConversationTrace({
   const hasRuns = Boolean(selected?.runIds.length);
   const removed = selected?.removed ?? false;
   useEffect(() => {
+    // The whole-conversation view reads its own records, a few turns at a time.
+    if (view === 'flow') return;
     if (!selected?.runIds.length) {
       setRequest(undefined);
       return;
@@ -154,19 +166,7 @@ export function ConversationTrace({
           ...next,
           record: next.record ?? (previous?.workflowId === next.workflowId ? previous.record : undefined),
         }));
-        if (next.status === 'ready' && next.record) {
-          const record = next.record;
-          setLoadedFamily((previous) => ({
-            workflows: [
-              ...new Map(
-                [...previous.workflows, ...(record.relatedWorkflows ?? [])].map((item) => [item.id, item]),
-              ).values(),
-            ],
-            messages: [
-              ...new Map([...previous.messages, ...(record.messages ?? [])].map((item) => [item.id, item])).values(),
-            ],
-          }));
-        }
+        if (next.status === 'ready' && next.record) keepFamily(next.record);
       });
       return pending.cancel;
     }
@@ -208,7 +208,7 @@ export function ConversationTrace({
       cancelled = true;
     };
     // Changing an attempt within the selected workflow reuses its complete record. Streaming is merged below.
-  }, [api, workflowId, terminalSignature, hasRuns, removed, attempt]);
+  }, [api, workflowId, terminalSignature, hasRuns, removed, attempt, view]);
 
   const snapshot = request && request.workflowId === workflowId ? request.record : undefined;
   const workflow = useMemo(() => {
@@ -228,26 +228,13 @@ export function ConversationTrace({
     };
   }, [selected?.workflow, snapshot]);
   const liveById = new Map(state.runs.map((run) => [run.id, run]));
-  const storedById = new Map([...(snapshot?.relatedRuns ?? []), ...(snapshot?.runs ?? [])].map((run) => [run.id, run]));
-  const runs = [...new Set([...(selected?.runIds ?? []), ...(snapshot?.runs.map((item) => item.id) ?? [])])]
-    .flatMap((id) => {
-      const stored = storedById.get(id),
-        live = liveById.get(id);
-      if (!stored) return live ? [live] : [];
-      if (!live) return [stored];
-      return [
-        {
-          ...stored,
-          ...live,
-          prompt: live.prompt || stored.prompt,
-          output: live.summary ? stored.output : live.output,
-          reasoning: live.reasoning ?? stored.reasoning,
-          summary: stored.summary,
-          events: mergeRunEventSnapshots(stored.events, live.events),
-        },
-      ];
-    })
-    .sort((a, b) => a.startedAt.localeCompare(b.startedAt));
+  const stored = [...(snapshot?.relatedRuns ?? []), ...(snapshot?.runs ?? [])];
+  const storedById = new Map(stored.map((run) => [run.id, run]));
+  const runs = mergeLiveRuns(
+    [...(selected?.runIds ?? []), ...(snapshot?.runs.map((item) => item.id) ?? [])],
+    stored,
+    liveById,
+  );
   const current = runs.find((run) => run.id === runId) ?? runs.at(-1);
   const run =
     current && audit?.id === current.id
@@ -269,7 +256,11 @@ export function ConversationTrace({
     auditGeneration.current++;
     setAudit(undefined);
     setAuditLoading(false);
-    setAuditAnchor(undefined);
+    const picked = pickedStep.current;
+    setAuditAnchor((previous) =>
+      picked && picked.runId === current?.id ? { key: picked.key, nonce: (previous?.nonce ?? 0) + 1 } : undefined,
+    );
+    if (picked && picked.runId === current?.id) pickedStep.current = undefined;
     return () => {
       auditGeneration.current++;
     };
@@ -366,9 +357,26 @@ export function ConversationTrace({
     );
   };
   const select = (id: string) => {
+    pickedStep.current = undefined;
+    setView('task');
     setSelectedId(id);
     setRunId(undefined);
     setDialog(undefined);
+  };
+  const openFromFlow = (target: FlowTarget) => {
+    select(target.workflowId);
+    setRunId(target.runId);
+    setTab(target.tab ?? 'story');
+    if (target.auditRowKey) pickedStep.current = { runId: target.runId, key: target.auditRowKey };
+    if (target.auditRowKey && target.workflowId === workflowId && target.runId === current?.id)
+      setAuditAnchor((previous) => ({ key: target.auditRowKey!, nonce: (previous?.nonce ?? 0) + 1 }));
+    const record = target.record;
+    if (record)
+      setRequest((previous) =>
+        previous?.workflowId === target.workflowId && previous.record
+          ? previous
+          : { workflowId: target.workflowId, selectedRunId: target.runId ?? '', status: 'loading', record },
+      );
   };
   const show = (title: ReactNode, text: string) => setDialog({ title, text });
   const payload = (key: string, title: ReactNode, text: string, limit = 300) => (
@@ -451,9 +459,18 @@ export function ConversationTrace({
     ],
   );
   const inspectId = run?.id ?? (selected?.runIds.includes(runId ?? '') ? runId : selected?.runIds.at(-1));
+  const conversationMessages = useMemo(
+    () => allMessages.filter((message) => message.conversationId === conversation.id),
+    [allMessages, conversation.id],
+  );
   const busy = request && request.workflowId === workflowId && request.status === 'loading';
   const failure =
     request && request.workflowId === workflowId && request.status === 'failed' ? request.error : undefined;
+
+  // Asked for another reply's trace while this one is open.
+  useEffect(() => {
+    if (openedFrom && !initialTab) setView('flow');
+  }, [openedFrom]);
 
   // Like SideSheet: Escape closes it from the composer too; the first press closes the full-text dialog on top.
   const closing = useRef({ onClose, dialog });
@@ -488,7 +505,7 @@ export function ConversationTrace({
                 : ''}
             </span>
           </div>
-          {inspectId && (
+          {inspectId && view === 'task' && (
             <button
               type="button"
               className="button subtle conversation-trace-inspect"
@@ -509,23 +526,35 @@ export function ConversationTrace({
                 role="listbox"
                 aria-label="任务记录"
                 onKeyDown={(event) => {
-                  const index = records.findIndex((record) => record.id === selected.id);
+                  // The whole conversation is the first entry, then every record.
+                  const index = view === 'flow' ? 0 : records.findIndex((record) => record.id === selected.id) + 1;
                   const next =
                     event.key === 'ArrowDown'
-                      ? Math.min(index + 1, records.length - 1)
+                      ? Math.min(index + 1, records.length)
                       : event.key === 'ArrowUp'
                         ? Math.max(index - 1, 0)
                         : event.key === 'Home'
                           ? 0
                           : event.key === 'End'
-                            ? records.length - 1
+                            ? records.length
                             : undefined;
                   if (next === undefined) return;
                   event.preventDefault();
-                  select(records[next]!.id);
+                  if (next) select(records[next - 1]!.id);
+                  else setView('flow');
                   event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="option"]')[next]?.focus();
                 }}
               >
+                <button
+                  type="button"
+                  role="option"
+                  className="conversation-trace-record conversation-trace-whole"
+                  aria-selected={view === 'flow'}
+                  tabIndex={view === 'flow' ? 0 : -1}
+                  onClick={() => setView('flow')}
+                >
+                  整条对话
+                </button>
                 {records.map((record) => (
                   <button
                     type="button"
@@ -535,8 +564,8 @@ export function ConversationTrace({
                     data-depth={record.depth}
                     data-removed={record.removed || undefined}
                     data-workflow-id={record.id}
-                    aria-selected={record.id === selected.id}
-                    tabIndex={record.id === selected.id ? 0 : -1}
+                    aria-selected={view === 'task' && record.id === selected.id}
+                    tabIndex={view === 'task' && record.id === selected.id ? 0 : -1}
                     onClick={() => select(record.id)}
                   >
                     <span className="conversation-trace-record-text" translate="no">
@@ -551,400 +580,423 @@ export function ConversationTrace({
                 ))}
               </div>
             </nav>
-            <div className="conversation-trace-detail" aria-busy={busy}>
-              {removed && <p className="conversation-trace-note">这条任务已移除；消息保留</p>}
-              {removed && selected.runIds.length > 20 && (
-                <p className="conversation-trace-note">仅加载最近 20 次运行；更早记录可在执行记录中查看。</p>
-              )}
-              {busy && (
-                <p className="conversation-trace-note" role="status">
-                  正在加载记录…
-                </p>
-              )}
-              {failure && (
-                <div className="conversation-trace-failure" role="alert">
-                  <strong>记录加载失败</strong>
-                  <p translate="no">{safe(failure)}</p>
-                  <button type="button" className="button secondary" onClick={() => setAttempt((value) => value + 1)}>
-                    重试
-                  </button>
-                </div>
-              )}
-              <div
-                className="conversation-trace-tabs"
-                role="tablist"
-                aria-label="轨迹视图"
-                onKeyDown={(event) => {
-                  const index = traceTabs.findIndex(([id]) => id === tab);
-                  const next =
-                    event.key === 'ArrowRight'
-                      ? (index + 1) % traceTabs.length
-                      : event.key === 'ArrowLeft'
-                        ? (index + traceTabs.length - 1) % traceTabs.length
-                        : undefined;
-                  if (next === undefined) return;
-                  event.preventDefault();
-                  setTab(traceTabs[next]![0]);
-                  event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]')[next]?.focus();
-                }}
-              >
-                {traceTabs.map(([id, label], index) => (
-                  <Fragment key={id}>
-                    {index === 1 && <span className="conversation-trace-tabs-divider" aria-hidden="true" />}
-                    <button
-                      type="button"
-                      role="tab"
-                      id={`${tabId}-${id}`}
-                      aria-selected={tab === id}
-                      aria-controls={`${tabId}-${id}-panel`}
-                      tabIndex={tab === id ? 0 : -1}
-                      onClick={() => setTab(id)}
-                    >
-                      {label}
-                    </button>
-                  </Fragment>
-                ))}
-              </div>
-              <section
-                className="conversation-trace-panel"
-                role="tabpanel"
-                id={`${tabId}-story-panel`}
-                aria-labelledby={`${tabId}-story`}
-                hidden={tab !== 'story'}
-              >
-                {selected.runIds.length > 0 && story ? (
-                  <StoryTrajectoryView
-                    story={story}
-                    conversationTitle={shownTitle(conversation.title)}
-                    onLocateInAudit={({ auditRowKey }) => {
-                      if (auditRowKey) {
-                        setAuditAnchor((previous) => ({ key: auditRowKey, nonce: (previous?.nonce ?? 0) + 1 }));
-                      }
-                      setTab('calls');
-                    }}
-                    onBranchAndReplay={
-                      onBranchAndReplay
-                        ? ({ runId: targetRunId, workflowId: targetWorkflowId, stepId }) =>
-                            onBranchAndReplay({
-                              conversationId: conversation.id,
-                              workflowId: targetWorkflowId,
-                              runId: targetRunId,
-                              stepId,
-                            })
-                        : undefined
-                    }
-                    onUndoCheckpoint={
-                      onUndoCheckpoint
-                        ? (checkpointId, change) => onUndoCheckpoint(checkpointId, change.path)
-                        : undefined
-                    }
-                    onRevealPath={reveal}
-                    onExport={onExportStory}
-                  />
-                ) : (
-                  !busy && (
-                    <p className="conversation-trace-note">
-                      这条任务还没有运行记录；开始执行后这里会展示逐步故事视图。
-                    </p>
-                  )
+            <div className="conversation-trace-whole-pane" hidden={view !== 'flow'}>
+              <ConversationFlow
+                records={records}
+                messages={conversationMessages}
+                state={state}
+                api={api}
+                focusId={openedFrom}
+                onOpen={openFromFlow}
+                onRecord={keepFamily}
+              />
+            </div>
+            {view === 'task' && (
+              <div className="conversation-trace-detail" aria-busy={busy}>
+                {removed && <p className="conversation-trace-note">这条任务已移除；消息保留</p>}
+                {removed && selected.runIds.length > 20 && (
+                  <p className="conversation-trace-note">仅加载最近 20 次运行；更早记录可在执行记录中查看。</p>
                 )}
-              </section>
-              <section
-                className="conversation-trace-panel"
-                role="tabpanel"
-                id={`${tabId}-overview-panel`}
-                aria-labelledby={`${tabId}-overview`}
-                hidden={tab !== 'overview'}
-              >
-                <div className="conversation-trace-overview">
-                  <span>{workflowDisplayStatus(workflow, runs).label}</span>
-                  <WorkflowElapsed workflow={workflow} runs={runs} />
-                  <span translate="no">
-                    {date(workflow.startedAt ?? run?.startedAt)} → {date(run?.endedAt)}
-                  </span>
-                  {run && (
-                    <span translate="no">
-                      {executor(run)} · {/* The chat model only called the image tool; name what drew the image. */}
-                      <code className="conversation-trace-selection">
-                        {pipeline
-                          ? safe(pipeline.imageModel ?? translateInterfaceText('内置生图工具'))
-                          : safe(executionSelectionLabel(run))}
-                      </code>
-                    </span>
-                  )}
-                  <span>{policyLabels[workflow.input.executionPolicy]}</span>
-                  {workflow.memoryRevision !== undefined && (
-                    <span>{withNames('项目记忆版本 {0}', [String(workflow.memoryRevision)])}</span>
-                  )}
-                </div>
-                {pipeline && (
-                  <p className="conversation-trace-pipeline" aria-label="图片管线">
-                    <span translate="no">{safe(shownName(pipeline.executor) || executor(run!))}</span>
-                    <span aria-hidden="true">→</span>
-                    {pipeline.tool === 'api-images' ? (
-                      <span translate="no">
-                        {pipeline.imageModel
-                          ? withNames(
-                              pipeline.edit ? 'OpenAI Images API（{0} · 修改）' : 'OpenAI Images API（{0} · 生成）',
-                              [safe(pipeline.imageModel)],
-                            )
-                          : 'OpenAI Images API'}
-                      </span>
-                    ) : (
-                      <span>内置生图工具</span>
-                    )}
-                    {pipeline.paths.length > 0 && (
-                      <>
-                        <span aria-hidden="true">→</span>
-                        <span>保存到</span>
-                        {pipeline.paths.map((path) => (
-                          <button
-                            type="button"
-                            className="conversation-trace-path"
-                            key={path}
-                            title={safe(path)}
-                            translate="no"
-                            onClick={() => reveal(path)}
-                          >
-                            {safe(fileName(path))}
-                          </button>
-                        ))}
-                      </>
-                    )}
-                    {imageReply && (
-                      <>
-                        <span aria-hidden="true">→</span>
-                        <span>放进回复</span>
-                      </>
-                    )}
+                {busy && (
+                  <p className="conversation-trace-note" role="status">
+                    正在加载记录…
                   </p>
                 )}
-                {run?.permissionOrigin ? (
-                  <p>{permissionLine(run.permissionOrigin)}</p>
-                ) : (
-                  <p>{workflow.input.permissionMode === 'workspace-write' ? '可写入' : '只读'}</p>
+                {failure && (
+                  <div className="conversation-trace-failure" role="alert">
+                    <strong>记录加载失败</strong>
+                    <p translate="no">{safe(failure)}</p>
+                    <button type="button" className="button secondary" onClick={() => setAttempt((value) => value + 1)}>
+                      重试
+                    </button>
+                  </div>
                 )}
-                {run?.relay && payload('relay', '接力', json(run.relay))}
-                {run?.account && payload('account', '执行账号', safe(run.account.label))}
-                {workflow.review && payload('review', '审查', json(workflow.review))}
-                {workflow.plan.length > 0 && (
-                  <ol className="conversation-trace-plan">
-                    {workflow.plan.map((step) => (
-                      <li key={step.id}>
-                        <span translate="no">{safe(step.title)}</span>
-                        <span translate="no">{step.status}</span>
-                        {payload(step.id, '步骤详情', json(step))}
-                        <div className="conversation-trace-run-chips">
-                          {runs.map((item, index) =>
-                            step.runIds.includes(item.id) ? (
-                              <button
-                                type="button"
-                                className="button subtle"
-                                key={item.id}
-                                aria-pressed={item.id === run?.id}
-                                onClick={() => setRunId(item.id)}
-                              >
-                                {attemptLabel(item, index)}
-                              </button>
-                            ) : null,
-                          )}
-                        </div>
-                      </li>
-                    ))}
-                  </ol>
-                )}
-                {runs.length > 0 && (
-                  <div className="conversation-trace-runs" aria-label="运行尝试">
-                    {runs.map((item, index) => (
+                <div
+                  className="conversation-trace-tabs"
+                  role="tablist"
+                  aria-label="轨迹视图"
+                  onKeyDown={(event) => {
+                    const index = traceTabs.findIndex(([id]) => id === tab);
+                    const next =
+                      event.key === 'ArrowRight'
+                        ? (index + 1) % traceTabs.length
+                        : event.key === 'ArrowLeft'
+                          ? (index + traceTabs.length - 1) % traceTabs.length
+                          : undefined;
+                    if (next === undefined) return;
+                    event.preventDefault();
+                    setTab(traceTabs[next]![0]);
+                    event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]')[next]?.focus();
+                  }}
+                >
+                  {traceTabs.map(([id, label], index) => (
+                    <Fragment key={id}>
+                      {index === 1 && <span className="conversation-trace-tabs-divider" aria-hidden="true" />}
                       <button
                         type="button"
-                        className="conversation-trace-run"
-                        key={item.id}
-                        aria-pressed={item.id === run?.id}
-                        onClick={() => setRunId(item.id)}
+                        role="tab"
+                        id={`${tabId}-${id}`}
+                        aria-selected={tab === id}
+                        aria-controls={`${tabId}-${id}-panel`}
+                        tabIndex={tab === id ? 0 : -1}
+                        onClick={() => setTab(id)}
                       >
-                        {attemptLabel(item, index)}
-                        <span> · {runLabels[item.status]}</span>
-                        {workflow.plan.length > 0 && !item.stepId && <span> · 规划调用</span>}
-                        {item.visualAssistant && <span> · 读图辅助</span>}
+                        {label}
                       </button>
-                    ))}
-                  </div>
-                )}
-                {selected.runIds.length > 0 && (
-                  <div className="conversation-trace-subtasks">
-                    <h4>子任务</h4>
-                    {children.map((child) => (
-                      <div className="conversation-trace-child" key={child.id}>
-                        <span translate="no">{safe(child.workflow.delegation?.agent?.label ?? child.text)}</span>
-                        <span>{workflowDisplayStatus(child.workflow, state.runs).label}</span>
-                        <WorkflowElapsed workflow={child.workflow} runs={state.runs} />
-                        <button type="button" className="button subtle" onClick={() => select(child.id)}>
-                          查看记录 →
-                        </button>
-                        {child.workflow.delegation?.checkpoints?.length
-                          ? payload(`${child.id}:checkpoints`, '进度记录', json(child.workflow.delegation.checkpoints))
-                          : null}
-                      </div>
-                    ))}
-                    {bridgeRows.map((event, index) =>
-                      payload(
-                        `bridge:${event.seq ?? index}`,
-                        event.data?.kind === 'communication' ? '内部沟通' : '分配子任务',
-                        json(event.data?.detail),
-                      ),
-                    )}
-                    {!children.length && !bridgeRows.length && <p className="conversation-trace-note">没有子任务</p>}
-                  </div>
-                )}
-              </section>
-              <section
-                className="conversation-trace-panel"
-                role="tabpanel"
-                id={`${tabId}-context-panel`}
-                aria-labelledby={`${tabId}-context`}
-                hidden={tab !== 'context'}
-              >
-                {tab === 'context' &&
-                  (selected.runIds.length ? (
-                    <TraceContext
-                      api={api}
-                      workflow={workflow}
-                      workflows={allWorkflows}
-                      runs={runs}
-                      state={state}
-                      selectedRunId={run?.id}
-                      refresh={terminalSignature}
-                      live={runs.some(activeRun)}
-                      onSelectAttempt={setRunId}
-                      onOpenCalls={(id) => {
-                        setRunId(id);
-                        setCallsFilter((previous) => ({ filter: 'tools', id: (previous?.id ?? 0) + 1 }));
+                    </Fragment>
+                  ))}
+                </div>
+                <section
+                  className="conversation-trace-panel"
+                  role="tabpanel"
+                  id={`${tabId}-story-panel`}
+                  aria-labelledby={`${tabId}-story`}
+                  hidden={tab !== 'story'}
+                >
+                  {selected.runIds.length > 0 && story ? (
+                    <StoryTrajectoryView
+                      story={story}
+                      conversationTitle={shownTitle(conversation.title)}
+                      onLocateInAudit={({ auditRowKey }) => {
+                        if (auditRowKey) {
+                          setAuditAnchor((previous) => ({ key: auditRowKey, nonce: (previous?.nonce ?? 0) + 1 }));
+                        }
                         setTab('calls');
                       }}
-                      onOpenRecord={select}
-                      onShow={show}
+                      onBranchAndReplay={
+                        onBranchAndReplay
+                          ? ({ runId: targetRunId, workflowId: targetWorkflowId, stepId }) =>
+                              onBranchAndReplay({
+                                conversationId: conversation.id,
+                                workflowId: targetWorkflowId,
+                                runId: targetRunId,
+                                stepId,
+                              })
+                          : undefined
+                      }
+                      onUndoCheckpoint={
+                        onUndoCheckpoint
+                          ? (checkpointId, change) => onUndoCheckpoint(checkpointId, change.path)
+                          : undefined
+                      }
+                      onRevealPath={reveal}
+                      onExport={onExportStory}
                     />
                   ) : (
-                    <p className="trace-context-empty">还没有发送任何内容。第一次尝试开始后，这里会显示提示词。</p>
-                  ))}
-                {parts.some((part) => part.kind === 'steering') && (
-                  <p className="conversation-trace-note">PugPort 还会附加回复语言要求。</p>
-                )}
-                {run?.toolless && (
-                  <p className="conversation-trace-note">
-                    <strong>纯聊天（不读文件）</strong>
-                    ：任务里有别人写的消息，执行器没有任何文件、搜索、命令、网页或扩展工具，只根据收到的文字回答。
-                  </p>
-                )}
-                {run?.textOnly && <p className="conversation-trace-note">本次运行仅接收文字。</p>}
-                {run && <HybridRunNote run={run} />}
-              </section>
-              <section
-                className="conversation-trace-panel"
-                role="tabpanel"
-                id={`${tabId}-calls-panel`}
-                aria-labelledby={`${tabId}-calls`}
-                hidden={tab !== 'calls'}
-              >
-                {selected.runIds.length > 0 && run ? (
-                  <TrajectoryPanel
-                    key={run.id}
-                    run={run}
-                    userInput={snapshot?.userInput ?? selected.text}
-                    relatedRuns={[...runs, ...(snapshot?.relatedRuns ?? [])]}
-                    onInspectRun={(id) => (runs.some((item) => item.id === id) ? setRunId(id) : onInspect(id))}
-                    hideContextRows
-                    filterRequest={callsFilter}
-                    focusRowRequest={auditAnchor}
-                    onBackToStory={() => setTab('story')}
-                    onLoadFullAudit={() => void loadFullAudit()}
-                    auditLoading={auditLoading}
-                  />
-                ) : (
-                  !busy && <p className="conversation-trace-note">尚无运行记录</p>
-                )}
-              </section>
-              <section
-                className="conversation-trace-panel"
-                role="tabpanel"
-                id={`${tabId}-result-panel`}
-                aria-labelledby={`${tabId}-result`}
-                hidden={tab !== 'result'}
-              >
-                {(replyImages.length > 0 || imageCaption) && (
-                  <div className="conversation-trace-images">
-                    {imageReply && replyImages.length > 0 && (
-                      <MessageAttachments conversationId={imageReply.conversationId} attachments={replyImages} />
+                    !busy && (
+                      <p className="conversation-trace-note">
+                        这条任务还没有运行记录；开始执行后这里会展示逐步故事视图。
+                      </p>
+                    )
+                  )}
+                </section>
+                <section
+                  className="conversation-trace-panel"
+                  role="tabpanel"
+                  id={`${tabId}-overview-panel`}
+                  aria-labelledby={`${tabId}-overview`}
+                  hidden={tab !== 'overview'}
+                >
+                  <div className="conversation-trace-overview">
+                    <span>{workflowDisplayStatus(workflow, runs).label}</span>
+                    <WorkflowElapsed workflow={workflow} runs={runs} />
+                    <span translate="no">
+                      {date(workflow.startedAt ?? run?.startedAt)} → {date(run?.endedAt)}
+                    </span>
+                    {run && (
+                      <span translate="no">
+                        {executor(run)} · {/* The chat model only called the image tool; name what drew the image. */}
+                        <code className="conversation-trace-selection">
+                          {pipeline
+                            ? safe(pipeline.imageModel ?? translateInterfaceText('内置生图工具'))
+                            : safe(executionSelectionLabel(run))}
+                        </code>
+                      </span>
                     )}
-                    <div className="conversation-trace-image-caption">
-                      {imageCaption && (
-                        <small className="generated-image-source" translate="no">
-                          {imageCaption}
-                        </small>
+                    <span>{policyLabels[workflow.input.executionPolicy]}</span>
+                    {workflow.memoryRevision !== undefined && (
+                      <span>{withNames('项目记忆版本 {0}', [String(workflow.memoryRevision)])}</span>
+                    )}
+                  </div>
+                  {pipeline && (
+                    <p className="conversation-trace-pipeline" aria-label="图片管线">
+                      <span translate="no">{safe(shownName(pipeline.executor) || executor(run!))}</span>
+                      <span aria-hidden="true">→</span>
+                      {pipeline.tool === 'api-images' ? (
+                        <span translate="no">
+                          {pipeline.imageModel
+                            ? withNames(
+                                pipeline.edit ? 'OpenAI Images API（{0} · 修改）' : 'OpenAI Images API（{0} · 生成）',
+                                [safe(pipeline.imageModel)],
+                              )
+                            : 'OpenAI Images API'}
+                        </span>
+                      ) : (
+                        <span>内置生图工具</span>
                       )}
-                      {pipeline?.paths[0] && (
-                        <button type="button" className="button subtle tiny" onClick={() => reveal(pipeline.paths[0]!)}>
-                          <FolderOpen size={13} />
-                          打开所在文件夹
+                      {pipeline.paths.length > 0 && (
+                        <>
+                          <span aria-hidden="true">→</span>
+                          <span>保存到</span>
+                          {pipeline.paths.map((path) => (
+                            <button
+                              type="button"
+                              className="conversation-trace-path"
+                              key={path}
+                              title={safe(path)}
+                              translate="no"
+                              onClick={() => reveal(path)}
+                            >
+                              {safe(fileName(path))}
+                            </button>
+                          ))}
+                        </>
+                      )}
+                      {imageReply && (
+                        <>
+                          <span aria-hidden="true">→</span>
+                          <span>放进回复</span>
+                        </>
+                      )}
+                    </p>
+                  )}
+                  {run?.permissionOrigin ? (
+                    <p>{permissionLine(run.permissionOrigin)}</p>
+                  ) : (
+                    <p>{workflow.input.permissionMode === 'workspace-write' ? '可写入' : '只读'}</p>
+                  )}
+                  {run?.relay && payload('relay', '接力', json(run.relay))}
+                  {run?.account && payload('account', '执行账号', safe(run.account.label))}
+                  {workflow.review && payload('review', '审查', json(workflow.review))}
+                  {workflow.plan.length > 0 && (
+                    <ol className="conversation-trace-plan">
+                      {workflow.plan.map((step) => (
+                        <li key={step.id}>
+                          <span translate="no">{safe(step.title)}</span>
+                          <span translate="no">{step.status}</span>
+                          {payload(step.id, '步骤详情', json(step))}
+                          <div className="conversation-trace-run-chips">
+                            {runs.map((item, index) =>
+                              step.runIds.includes(item.id) ? (
+                                <button
+                                  type="button"
+                                  className="button subtle"
+                                  key={item.id}
+                                  aria-pressed={item.id === run?.id}
+                                  onClick={() => setRunId(item.id)}
+                                >
+                                  {attemptLabel(item, index)}
+                                </button>
+                              ) : null,
+                            )}
+                          </div>
+                        </li>
+                      ))}
+                    </ol>
+                  )}
+                  {runs.length > 0 && (
+                    <div className="conversation-trace-runs" aria-label="运行尝试">
+                      {runs.map((item, index) => (
+                        <button
+                          type="button"
+                          className="conversation-trace-run"
+                          key={item.id}
+                          aria-pressed={item.id === run?.id}
+                          onClick={() => setRunId(item.id)}
+                        >
+                          {attemptLabel(item, index)}
+                          <span> · {runLabels[item.status]}</span>
+                          {workflow.plan.length > 0 && !item.stepId && <span> · 规划调用</span>}
+                          {item.visualAssistant && <span> · 读图辅助</span>}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                  {selected.runIds.length > 0 && (
+                    <div className="conversation-trace-subtasks">
+                      <h4>子任务</h4>
+                      {children.map((child) => (
+                        <div className="conversation-trace-child" key={child.id}>
+                          <span translate="no">{safe(child.workflow.delegation?.agent?.label ?? child.text)}</span>
+                          <span>{workflowDisplayStatus(child.workflow, state.runs).label}</span>
+                          <WorkflowElapsed workflow={child.workflow} runs={state.runs} />
+                          <button type="button" className="button subtle" onClick={() => select(child.id)}>
+                            查看记录 →
+                          </button>
+                          {child.workflow.delegation?.checkpoints?.length
+                            ? payload(
+                                `${child.id}:checkpoints`,
+                                '进度记录',
+                                json(child.workflow.delegation.checkpoints),
+                              )
+                            : null}
+                        </div>
+                      ))}
+                      {bridgeRows.map((event, index) =>
+                        payload(
+                          `bridge:${event.seq ?? index}`,
+                          event.data?.kind === 'communication' ? '内部沟通' : '分配子任务',
+                          json(event.data?.detail),
+                        ),
+                      )}
+                      {!children.length && !bridgeRows.length && <p className="conversation-trace-note">没有子任务</p>}
+                    </div>
+                  )}
+                </section>
+                <section
+                  className="conversation-trace-panel"
+                  role="tabpanel"
+                  id={`${tabId}-context-panel`}
+                  aria-labelledby={`${tabId}-context`}
+                  hidden={tab !== 'context'}
+                >
+                  {tab === 'context' &&
+                    (selected.runIds.length ? (
+                      <TraceContext
+                        api={api}
+                        workflow={workflow}
+                        workflows={allWorkflows}
+                        runs={runs}
+                        state={state}
+                        selectedRunId={run?.id}
+                        refresh={terminalSignature}
+                        live={runs.some(activeRun)}
+                        onSelectAttempt={setRunId}
+                        onOpenCalls={(id) => {
+                          setRunId(id);
+                          setCallsFilter((previous) => ({ filter: 'tools', id: (previous?.id ?? 0) + 1 }));
+                          setTab('calls');
+                        }}
+                        onOpenRecord={select}
+                        onShow={show}
+                      />
+                    ) : (
+                      <p className="trace-context-empty">还没有发送任何内容。第一次尝试开始后，这里会显示提示词。</p>
+                    ))}
+                  {parts.some((part) => part.kind === 'steering') && (
+                    <p className="conversation-trace-note">PugPort 还会附加回复语言要求。</p>
+                  )}
+                  {run?.toolless && (
+                    <p className="conversation-trace-note">
+                      <strong>纯聊天（不读文件）</strong>
+                      ：任务里有别人写的消息，执行器没有任何文件、搜索、命令、网页或扩展工具，只根据收到的文字回答。
+                    </p>
+                  )}
+                  {run?.textOnly && <p className="conversation-trace-note">本次运行仅接收文字。</p>}
+                  {run && <HybridRunNote run={run} />}
+                </section>
+                <section
+                  className="conversation-trace-panel"
+                  role="tabpanel"
+                  id={`${tabId}-calls-panel`}
+                  aria-labelledby={`${tabId}-calls`}
+                  hidden={tab !== 'calls'}
+                >
+                  {selected.runIds.length > 0 && run ? (
+                    <TrajectoryPanel
+                      key={run.id}
+                      run={run}
+                      userInput={snapshot?.userInput ?? selected.text}
+                      relatedRuns={[...runs, ...(snapshot?.relatedRuns ?? [])]}
+                      onInspectRun={(id) => (runs.some((item) => item.id === id) ? setRunId(id) : onInspect(id))}
+                      hideContextRows
+                      filterRequest={callsFilter}
+                      focusRowRequest={auditAnchor}
+                      onBackToStory={() => setTab('story')}
+                      onLoadFullAudit={() => void loadFullAudit()}
+                      auditLoading={auditLoading}
+                    />
+                  ) : (
+                    !busy && <p className="conversation-trace-note">尚无运行记录</p>
+                  )}
+                </section>
+                <section
+                  className="conversation-trace-panel"
+                  role="tabpanel"
+                  id={`${tabId}-result-panel`}
+                  aria-labelledby={`${tabId}-result`}
+                  hidden={tab !== 'result'}
+                >
+                  {(replyImages.length > 0 || imageCaption) && (
+                    <div className="conversation-trace-images">
+                      {imageReply && replyImages.length > 0 && (
+                        <MessageAttachments conversationId={imageReply.conversationId} attachments={replyImages} />
+                      )}
+                      <div className="conversation-trace-image-caption">
+                        {imageCaption && (
+                          <small className="generated-image-source" translate="no">
+                            {imageCaption}
+                          </small>
+                        )}
+                        {pipeline?.paths[0] && (
+                          <button
+                            type="button"
+                            className="button subtle tiny"
+                            onClick={() => reveal(pipeline.paths[0]!)}
+                          >
+                            <FolderOpen size={13} />
+                            打开所在文件夹
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                  {finalOutput && (
+                    <div className="conversation-trace-result">
+                      <h4>最终回复</h4>
+                      <pre className="conversation-trace-preview" translate="no">
+                        {finalOutput.slice(0, 500)}
+                        {finalOutput.length > 500 ? '…' : ''}
+                      </pre>
+                      {finalOutput.length > 500 && (
+                        <button type="button" className="button subtle" onClick={() => show('最终回复', finalOutput)}>
+                          查看完整输出
                         </button>
                       )}
                     </div>
-                  </div>
-                )}
-                {finalOutput && (
-                  <div className="conversation-trace-result">
-                    <h4>最终回复</h4>
-                    <pre className="conversation-trace-preview" translate="no">
-                      {finalOutput.slice(0, 500)}
-                      {finalOutput.length > 500 ? '…' : ''}
-                    </pre>
-                    {finalOutput.length > 500 && (
-                      <button type="button" className="button subtle" onClick={() => show('最终回复', finalOutput)}>
-                        查看完整输出
-                      </button>
-                    )}
-                  </div>
-                )}
-                {run?.taskOutcome && payload('outcome', '执行器报告', json(run.taskOutcome))}
-                {run?.measuredFileChanges && payload('files', '改动文件', json(run.measuredFileChanges))}
-                {run?.verification && payload('verification', '验证', json(run.verification))}
-                {(workflow.error || run?.error || run?.errorDetail || run?.startupFailure) &&
-                  payload(
-                    'errors',
-                    '错误',
-                    json({
-                      workflow: workflow.error,
-                      error: run?.error,
-                      code: run?.errorCode,
-                      detail: run?.errorDetail,
-                      startup: run?.startupFailure,
-                    }),
                   )}
-                {(workflow.stopped || workflow.userCancelled) && <p className="conversation-trace-note">任务已停止</p>}
-                {Object.values(usage).some((value) => value !== null) && (
-                  <div className="conversation-trace-usage">
-                    <h4>用量</h4>
-                    <dl>
-                      {usageMetricKeys.map(
-                        (key) =>
-                          usage[key] !== null && (
-                            <div key={key}>
-                              <dt>{usageLabels[key]}</dt>
-                              <dd translate="no">
-                                {usage[key]!.toLocaleString(currentLocale(), { maximumFractionDigits: 6 })}
-                              </dd>
-                            </div>
-                          ),
-                      )}
-                    </dl>
-                  </div>
-                )}
-                {!finalOutput && !run?.taskOutcome && !workflow.error && !imageCaption && (
-                  <p className="conversation-trace-note">尚无结果</p>
-                )}
-              </section>
-            </div>
+                  {run?.taskOutcome && payload('outcome', '执行器报告', json(run.taskOutcome))}
+                  {run?.measuredFileChanges && payload('files', '改动文件', json(run.measuredFileChanges))}
+                  {run?.verification && payload('verification', '验证', json(run.verification))}
+                  {(workflow.error || run?.error || run?.errorDetail || run?.startupFailure) &&
+                    payload(
+                      'errors',
+                      '错误',
+                      json({
+                        workflow: workflow.error,
+                        error: run?.error,
+                        code: run?.errorCode,
+                        detail: run?.errorDetail,
+                        startup: run?.startupFailure,
+                      }),
+                    )}
+                  {(workflow.stopped || workflow.userCancelled) && (
+                    <p className="conversation-trace-note">任务已停止</p>
+                  )}
+                  {Object.values(usage).some((value) => value !== null) && (
+                    <div className="conversation-trace-usage">
+                      <h4>用量</h4>
+                      <dl>
+                        {usageMetricKeys.map(
+                          (key) =>
+                            usage[key] !== null && (
+                              <div key={key}>
+                                <dt>{usageLabels[key]}</dt>
+                                <dd translate="no">
+                                  {usage[key]!.toLocaleString(currentLocale(), { maximumFractionDigits: 6 })}
+                                </dd>
+                              </div>
+                            ),
+                        )}
+                      </dl>
+                    </div>
+                  )}
+                  {!finalOutput && !run?.taskOutcome && !workflow.error && !imageCaption && (
+                    <p className="conversation-trace-note">尚无结果</p>
+                  )}
+                </section>
+              </div>
+            )}
           </div>
         )}
         {dialog && (

@@ -325,6 +325,7 @@ test('the running card links to confirmed model effort in the Trace overview', a
       notify() {},
       initialWorkflowId: task.id,
       initialRunId: run.id,
+      initialTab: 'story',
       onClose() {},
       onInspect() {},
     },

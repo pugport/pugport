@@ -306,7 +306,7 @@ void startInterfaceLanguage().then(()=>{
   const root=createRoot(host);window.closeTraceOverview=()=>{root.unmount();host.remove();};
   root.render(<ConversationTrace conversation={conversation} workflows={[child]} messages={[]} state={state}
    api={async path=>path.includes('/context?')?contextPage:path.endsWith('/context')?Promise.reject(Error('Not recorded')):({workflow:child,runs:[runs[0]],relatedRuns:[]})} notify={()=>{}} initialWorkflowId={child.id}
-   initialRunId={runs[0].id} onClose={window.closeTraceOverview} onInspect={()=>{}}/>);
+   initialRunId={runs[0].id} initialTab="story" onClose={window.closeTraceOverview} onInspect={()=>{}}/>);
  };
  // A side chat of a main conversation named 设置, and one the user renamed to 设置 (the interface string "Settings").
  mount('side-chat',<SideChatHistory conversations={[{...conversation,id:'side',title:'设置 · 侧聊'},{...conversation,id:'side-renamed',title:'设置'}]} onOpen={()=>{}} onNew={()=>{}} onDelete={async()=>{}}/>);
