@@ -1,10 +1,14 @@
 .conversation-trace {
   position: absolute;
-  inset: 0;
-  z-index: 5;
+  inset: 0 0 0 auto;
+  z-index: 60;
   display: flex;
   flex-direction: column;
+  width: min(680px, 100%);
   min-width: 0;
+  border-left: 1px solid var(--border);
+  box-shadow: -24px 0 48px -32px rgba(0, 0, 0, 0.16);
+  animation: side-sheet-in 0.18s ease-out;
   min-height: 0;
   overflow: hidden;
   background: var(--surface-1);
@@ -16,8 +20,7 @@
   gap: 12px;
   flex: none;
   min-width: 0;
-  padding: 14px 18px;
-  border-bottom: 1px solid var(--border);
+  padding: 16px 16px 8px 24px;
 }
 .conversation-trace-heading {
   flex: 1;
@@ -46,22 +49,18 @@
 .conversation-trace-body {
   flex: 1;
   display: grid;
-  grid-template-columns: 300px minmax(0, 1fr);
+  grid-template-rows: fit-content(28%) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
   min-height: 0;
   overflow: hidden;
 }
 .conversation-trace-records {
   min-width: 0;
   overflow: auto;
-  border-right: 1px solid var(--border);
-  padding: 14px 10px;
-  background: var(--surface-2);
+  padding: 0 14px 8px;
 }
 .conversation-trace-records h3 {
-  margin: 0 10px 12px;
-  font-size: 11px;
-  font-weight: 500;
-  color: var(--muted);
+  display: none;
 }
 .conversation-trace-record {
   display: block;
@@ -399,49 +398,21 @@
 .conversation-trace .trajectory-panel {
   min-width: 0;
 }
-@media (max-width: 1100px) {
-  .conversation-trace-body {
-    grid-template-columns: 240px minmax(0, 1fr);
-  }
-  .conversation-trace-detail {
-    padding-right: 16px;
-    padding-left: 16px;
-  }
-  .conversation-trace-tabs {
-    margin-right: -16px;
-    margin-left: -16px;
-    padding: 0 16px;
-  }
-  .conversation-trace-header {
-    gap: 8px;
-    padding: 12px;
-  }
-}
 @media (max-width: 760px) {
-  .conversation-trace-body {
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: minmax(90px, 28%) minmax(0, 1fr);
-  }
-  .conversation-trace-records {
-    border-right: 0;
-    border-bottom: 1px solid var(--border);
-    padding: 8px;
-  }
-  .conversation-trace-records h3 {
-    display: none;
-  }
   .conversation-trace-record {
     padding: 7px 10px;
   }
   .conversation-trace-record-text {
     -webkit-line-clamp: 1;
   }
-  .conversation-trace-record-meta {
-    margin-top: 3px;
-  }
   .conversation-trace-inspect {
     max-width: 135px;
     white-space: normal;
     font-size: 11px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .conversation-trace {
+    animation: none;
   }
 }

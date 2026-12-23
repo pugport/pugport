@@ -133,7 +133,11 @@ createRoot(document.getElementById('root')).render(<><Studio/><ConfirmDialogHost
       });
       await window.loadFile(path.join(directory, 'index.html'));
       await frame();
-      await click('[aria-label="新建隐身对话"]');
+      await click('.sidebar-tools .nav-item:first-child');
+      await evaluate(
+        "[...document.querySelectorAll('button')].find(item=>item.textContent.trim().startsWith('新建隐身对话')).click()",
+      );
+      await frame();
       await check("document.querySelector('.conversation-title-line strong').textContent", '隐身对话');
       await check("document.querySelectorAll('.incognito-label').length", 2);
       await check("Boolean(document.querySelector('[aria-label=新侧聊]'))", false);

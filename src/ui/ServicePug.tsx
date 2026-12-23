@@ -1,22 +1,5 @@
-import type { Provider, RuntimeTarget } from '../shared/types';
-import { isLoopbackUrl } from '../shared/api-providers';
+import type { ServiceId } from '../shared/service';
 import { PUG_BASE_GRID, PUG_BASE_PALETTE, compileSpriteRects } from './pug-pack/PugPixelAvatars';
-
-export type ServiceId = 'claude' | 'codex' | 'grok' | 'cursor' | 'gemini' | 'local' | 'other';
-
-const byProvider: Partial<Record<Provider, ServiceId>> = {
-  claude: 'claude',
-  codex: 'codex',
-  grok: 'grok',
-  cursor: 'cursor',
-  gemini: 'gemini',
-  antigravity: 'gemini',
-};
-
-/** Which service a card belongs to; a model server on this computer counts as its own. */
-export function serviceOf(target: Pick<RuntimeTarget, 'provider'> & Partial<RuntimeTarget>): ServiceId {
-  return isLoopbackUrl(target.apiBaseUrl) ? 'local' : (byProvider[target.provider] ?? 'other');
-}
 
 export const serviceColor = (service: ServiceId) => `var(--svc-${service})`;
 

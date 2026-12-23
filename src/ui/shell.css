@@ -108,3 +108,27 @@
   align-items: center;
   justify-content: space-between;
 }
+/* Each reply starts with the Pug that wrote it; two Pugs in a row are a hand-over. */
+.reply-identity {
+  align-items: center;
+  font-size: var(--text-xs);
+}
+.reply-identity > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.reply-identity > span + span::before {
+  width: 12px;
+  height: 4px;
+  background: repeating-linear-gradient(90deg, var(--faint) 0 4px, transparent 4px 8px);
+  content: '';
+}
+.reply-identity b {
+  color: var(--text);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+}
+.message-heading:has(.reply-identity .service-pug) > span:first-child {
+  display: none;
+}

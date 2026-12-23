@@ -4209,7 +4209,6 @@ export function ConversationWorkspace({
       ? { prompt: content, projectPath: previewPath }
       : undefined,
   );
-  const traceCovers = !modWorkspace && traceOpen;
   const pinLayout = pinRailLayout(modWorkspace ? 0 : pinGutter, pins.length);
   const modMetadata =
     experience.view?.manifest ??
@@ -4658,15 +4657,6 @@ export function ConversationWorkspace({
                       }}
                     />
                   )}
-                  <div className="toolbar-item">
-                    <button type="button" className="toolbar-button" aria-label="新侧聊" onClick={() => openSideChat()}>
-                      <MessageSquarePlus size={15} />
-                    </button>
-                    <div className="toolbar-tip">
-                      <strong>新侧聊</strong>
-                      <small>在旁边单独提问，不打断这条对话</small>
-                    </div>
-                  </div>
                 </>
               )}
               <GrokHistorySync
@@ -4722,35 +4712,6 @@ export function ConversationWorkspace({
                   </div>
                 </div>
               )}
-              <div className="toolbar-item">
-                <button
-                  type="button"
-                  className="toolbar-button conversation-tools-button"
-                  aria-label="协作与后台工作"
-                  aria-pressed={toolsPane === 'work'}
-                  onClick={() => {
-                    if (toolsPane === 'work') {
-                      setToolsWorkOpened(false);
-                      setToolsPane(toolsDesktopOpened ? 'desktop' : undefined);
-                      return;
-                    }
-                    void ensureDraftConversation()
-                      .then((target) => {
-                        if (toolsConversation?.id !== target.id) setToolsDesktopOpened(false);
-                        setToolsConversation(target);
-                        setToolsWorkOpened(true);
-                        setToolsPane('work');
-                      })
-                      .catch((error) => notify({ tone: 'error', message: errorText(error) }));
-                  }}
-                >
-                  <Users size={15} aria-hidden="true" />
-                </button>
-                <div className="toolbar-tip">
-                  <strong>协作</strong>
-                  <small>工作线、对话消息、定时和 PR 监控</small>
-                </div>
-              </div>
               <div className="toolbar-item toolbar-more" ref={moreRef}>
                 <button
                   type="button"
@@ -4764,6 +4725,54 @@ export function ConversationWorkspace({
                 </button>
                 {moreOpen && (
                   <div className="context-menu toolbar-more-menu" role="menu" aria-label="更多对话工具">
+                    {conversation && !conversation.incognito && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        tabIndex={-1}
+                        aria-label="新侧聊"
+                        title="在旁边单独提问，不打断这条对话"
+                        onClick={() => {
+                          setMoreOpen(false);
+                          openSideChat();
+                        }}
+                      >
+                        <span className="context-icon">
+                          <MessageSquarePlus size={14} aria-hidden="true" />
+                        </span>
+                        <span>新侧聊</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      role="menuitemcheckbox"
+                      tabIndex={-1}
+                      aria-label="协作与后台工作"
+                      aria-checked={toolsPane === 'work'}
+                      title="工作线、对话消息、定时和 PR 监控"
+                      onClick={() => {
+                        setMoreOpen(false);
+                        if (toolsPane === 'work') {
+                          setToolsWorkOpened(false);
+                          setToolsPane(toolsDesktopOpened ? 'desktop' : undefined);
+                          return;
+                        }
+                        void ensureDraftConversation()
+                          .then((target) => {
+                            if (toolsConversation?.id !== target.id) setToolsDesktopOpened(false);
+                            setToolsConversation(target);
+                            setToolsWorkOpened(true);
+                            setToolsPane('work');
+                          })
+                          .catch((error) => notify({ tone: 'error', message: errorText(error) }));
+                      }}
+                    >
+                      <span className="context-icon">
+                        <Clock size={14} aria-hidden="true" />
+                      </span>
+                      <span>协作和定时</span>
+                      {toolsPane === 'work' && <Check size={14} className="toolbar-more-check" aria-hidden="true" />}
+                    </button>
                     <button
                       type="button"
                       role="menuitemcheckbox"
@@ -4955,7 +4964,6 @@ export function ConversationWorkspace({
             <ReplyPaths ref={replyPathsRef} scope={scope} projectPath={project?.path} api={api} notify={notify}>
               <div
                 className="conversation-scroll"
-                inert={!modWorkspace && traceOpen}
                 ref={scrollRef}
                 onContextMenu={(event) => {
                   const pathTarget = (event.target as Element).closest('[data-local-path], [data-relative-path]');
@@ -5213,11 +5221,7 @@ export function ConversationWorkspace({
             }
             onSideChat={conversation?.incognito ? undefined : (text, messageId) => openSideChat(text, messageId)}
           />
-          <div
-            className="conversation-composer-wrap"
-            data-trace-covers={traceCovers ? 'true' : undefined}
-            hidden={traceCovers && ownApprovals.length === 0}
-          >
+          <div className="conversation-composer-wrap">
             {!following && messages.length > 0 && (
               <button
                 className="scroll-latest icon-button"
@@ -5297,7 +5301,7 @@ export function ConversationWorkspace({
             )}
             {onOpenSettings && !conversation?.incognito && <LayaFirstUseNotice onOpenSettings={onOpenSettings} />}
             <ConversationTaskDock workflows={workflows} state={displayState} />
-            <div className="composer-anchor" hidden={traceCovers}>
+            <div className="composer-anchor">
               {slashOpen && (
                 <SlashCommands
                   incognito={conversation?.incognito}

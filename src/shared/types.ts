@@ -1367,6 +1367,8 @@ export type ReplyExecutionIdentity = {
     runId: string;
     runtimeId: string;
     accountLabel?: string;
+    /** Filled in for display only (namedIdentity): which service's Pug stands beside the reply. */
+    service?: import('./service.ts').ServiceId;
     model: string;
     effort?: string;
     /** True only when the runtime reported its effective settings, otherwise these are launch settings. */

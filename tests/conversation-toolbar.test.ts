@@ -57,9 +57,17 @@ test('chat toolbar stays compact and hides dormant connector selection, includin
   tree = harness.render('ConversationWorkspace', props);
   const toolbar = findNode(tree, (node) => node.props.className === 'conversation-toolbar')!;
   // Routing rules, skills and memory share one settings button.
-  for (const label of ['新侧聊', '对话设置']) {
+  assert.ok(findNode(toolbar, (node) => node.props['aria-label'] === '对话设置'));
+  // The rest waits in one menu, so the bar keeps two or three buttons.
+  assert.equal(
+    findNode(toolbar, (node) => node.props['aria-label'] === '新侧聊'),
+    undefined,
+  );
+  findNode(toolbar, (node) => node.props['aria-label'] === '更多对话工具')!.props.onClick();
+  tree = harness.render('ConversationWorkspace', props);
+  for (const label of ['新侧聊', '协作与后台工作', '终端和浏览器']) {
     assert.ok(
-      findNode(toolbar, (node) => node.props['aria-label'] === label),
+      findNode(tree, (node) => node.props['aria-label'] === label),
       label,
     );
   }
