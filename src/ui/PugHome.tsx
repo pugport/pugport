@@ -25,6 +25,14 @@ export type HomePug = {
   busy: boolean;
 };
 
+/** "Claude · 本机" reads as plain "Claude" here, unless another account would then have the same name. */
+export function pugName(state: Pick<AppState, 'targets'>, label: string) {
+  const short = (value: string) => value.replace(/\s*·\s*本机$/, '');
+  return shownName(
+    state.targets.filter((target) => short(target.label) === short(label)).length > 1 ? label : short(label),
+  );
+}
+
 /** One Pug per account the user turned on: subscriptions first, then models on this computer, then API cards. */
 export function homePugs(state: Pick<AppState, 'targets' | 'runtimes' | 'runs'>): HomePug[] {
   const lines = new Map(quotaLines(state.runtimes, state.targets).map((line) => [line.id, line]));
@@ -109,7 +117,7 @@ export function PugHome({
   const lit = shown.some((pug) => chosen.includes(pug.target.id));
   const open = all.find((pug) => pug.target.id === openId);
   const name = (id: string | undefined) =>
-    shownName(state.targets.find((target) => target.id === id)?.label ?? id ?? '');
+    pugName(state, state.targets.find((target) => target.id === id)?.label ?? id ?? '');
   return (
     <div className="pug-home">
       <h1 className={projectName ? 'pug-home-project' : 'sr-only'} data-names={projectName ? true : undefined}>
@@ -143,7 +151,7 @@ export function PugHome({
                   )}
                   <ServicePug service={pug.service} size={80} />
                   <span className="pug-name" translate="no">
-                    {shownName(pug.target.label)}
+                    {pugName(state, pug.target.label)}
                   </span>
                   {pug.left !== undefined ? (
                     <span className="pug-left" translate="no">
@@ -174,8 +182,8 @@ export function PugHome({
       )}
       {open && (
         <SideSheet
-          title={<span translate="no">{shownName(open.target.label)}</span>}
-          label={shownName(open.target.label)}
+          title={<span translate="no">{pugName(state, open.target.label)}</span>}
+          label={pugName(state, open.target.label)}
           names
           onClose={() => setOpenId(undefined)}
         >
@@ -246,7 +254,7 @@ export function DispatchNote({
   hybrid?: HybridRoute;
 }) {
   const name = (id: string | undefined) =>
-    shownName(state.targets.find((target) => target.id === id)?.label ?? id ?? '');
+    pugName(state, state.targets.find((target) => target.id === id)?.label ?? id ?? '');
   const id = picked || expected;
   const left = id ? homePugs(state).find((pug) => pug.target.id === id)?.left : undefined;
   if (hybrid)
@@ -311,7 +319,7 @@ export function HomeTasks({
             <b>{shownTitle(chat.title)}</b>
             <span className={waiting ? 'waiting' : ''}>{waiting ? '等你处理' : '正在做'}</span>
           </span>
-          {target && <span translate="no">{shownName(target.label)}</span>}
+          {target && <span translate="no">{pugName(state, target.label)}</span>}
         </button>
       ))}
     </div>
