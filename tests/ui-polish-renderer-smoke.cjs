@@ -48,7 +48,7 @@ localStorage.setItem('agent-studio-project','project');
 localStorage.setItem('pugport-locale','zh-CN');
 window.fixture={calls:[],state:{app:{name:'PugPort',version:'fixture',platform:'win32',dataDir:'fixture'},
 settings:{toolApprovalMode:'auto',refreshSeconds:60,reservePercent:10,maxQuotaAgeSeconds:120,preferCli:true,defaultProjectPath:'C:/Synthetic',maxConcurrentRuns:1},
-targets:[{id:'claude',provider:'claude',label:'Anthropic',enabled:true,command:'fixture',environment:'native'}],runtimes:[{id:'claude',provider:'claude',label:'Anthropic',status:'ready',models:[{id:'opus',label:'Opus 5.5',efforts:['high','max']},{id:'sonnet',label:'Sonnet 5.5',efforts:['high']},...Array.from({length:16},(_,i)=>({id:'synthetic-'+i,label:'Synthetic model '+i,efforts:[]}))]}],runs:[],approvals:[],plugins:[],refreshing:false,projects:[project],removedProjects:[],conversations:[chat],workflows:[],conversationMessages:[],backgroundTasks:[],tasteTests:[],conversationFolders:[]}};
+targets:[{id:'claude',provider:'claude',label:'Anthropic',enabled:true,command:'fixture',environment:'native'}],runtimes:[{id:'claude',provider:'claude',label:'Anthropic',status:'ready',quota:{status:'unknown',source:'fixture',observedAt:null,windows:[]},models:[{id:'opus',label:'Opus 5.5',efforts:['high','max']},{id:'sonnet',label:'Sonnet 5.5',efforts:['high']},...Array.from({length:16},(_,i)=>({id:'synthetic-'+i,label:'Synthetic model '+i,efforts:[]}))]}],runs:[],approvals:[],plugins:[],refreshing:false,projects:[project],removedProjects:[],conversations:[chat],workflows:[],conversationMessages:[],backgroundTasks:[],tasteTests:[],conversationFolders:[]}};
 const f=window.fixture;
 f.state.conversations.push(unreadChat);
 f.deletedChats=[];
@@ -284,7 +284,7 @@ createRoot(document.getElementById('root')).render(<><Studio/><ConfirmDialogHost
       };
       assert.deepEqual(
         await evaluate("[...document.querySelectorAll('.sidebar-tools button')].map(b=>b.textContent)"),
-        ['扩展', '任务列表', '用量与连接', '设置'],
+        ['搜索和命令Ctrl+K', '设置'],
       );
       // Archived and Recently Deleted live in the sidebar 对话 ⋯ menu, not in Settings.
       const openHistory = async (label) => {
@@ -377,7 +377,12 @@ createRoot(document.getElementById('root')).render(<><Studio/><ConfirmDialogHost
         win.setSize(1440, 1000);
         await frame();
         await screenshot(`sidebar-${theme}.png`);
-        await nav('任务列表');
+        await nav('设置');
+        assert.deepEqual(
+          await evaluate("[...document.querySelectorAll('.settings-pages button')].map(b=>b.textContent)"),
+          ['用量与连接', '任务列表'],
+        );
+        await click('[data-settings-page=routines]');
         assert.equal(
           await evaluate("document.querySelector('[role=tab][aria-selected=true]').textContent"),
           '定时任务',

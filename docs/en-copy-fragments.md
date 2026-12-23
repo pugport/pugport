@@ -69,7 +69,7 @@ These 10 inspected joins are not counted above. They can already form natural En
 ### Audit batch C, 2026-10-29
 
 The navigation headings below still share keys with actions or individual items. Batch C limits
-`Studio.tsx` edits to Run history rows and explicitly excludes `navGroups`; the heading-only scope
+`Studio.tsx` edits to Run history rows and explicitly excludes `navGroups` (now `settingsPages`); the heading-only scope
 exception has been requested but has not been confirmed. These splits are recorded for the navigation
 batch, not applied to the source or the shared English values:
 
@@ -77,7 +77,7 @@ batch, not applied to the source or the shared English values:
 | ----------- | ------------------------------ | -------------------- | --------------- | ------------------------------------------ |
 | 置顶        | Studio pinned chats heading    | 已置顶               | Pinned          | 置顶 / Pin remains the row action.         |
 | 项目        | Studio projects heading        | 项目列表             | Projects        | 项目 / Project remains singular elsewhere. |
-| 任务        | Studio `navGroups` Tasks label | 任务列表             | Tasks           | 任务 / Task remains singular elsewhere.    |
+| 任务        | Settings `settingsPages` label | 任务列表             | Tasks           | 任务 / Task remains singular elsewhere.    |
 
 The active batch C quota label is one complete shared template, `剩余 {0}%` → `{0}% left`, used by
 `UsageBar` and executor account cards. The composer placeholder uses `想做什么？` → `Ask anything`;

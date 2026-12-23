@@ -169,17 +169,6 @@ window.fixture.unmount=()=>flushSync(()=>appRoot.unmount());
       win.setSize(800, 800);
       await frame();
       assert.equal(await evaluate('getComputedStyle(document.querySelector(".studio-topbar")).display'), 'none');
-      win.setSize(900, 800);
-      await frame();
-      assert.equal(
-        await evaluate(`(()=>{
-        const tabs=[...document.querySelectorAll('.sidebar-filters button')];
-        const top=tabs[0].getBoundingClientRect().top;
-        return tabs.every(tab=>tab.getBoundingClientRect().top===top&&getComputedStyle(tab).whiteSpace==='nowrap');
-      })()`),
-        true,
-        'activity filters stay on one row at 900 px',
-      );
       await evaluate(`(()=>{
         const state=window.fixture.state;
         const flow={id:'activity-running',projectId:'p',conversationId:'main',status:'running',createdAt:'2026-10-01T12:00:00Z',updatedAt:'2026-10-01T12:00:00Z',input:{text:'Synthetic task',mode:'chat'},plan:[],runIds:[]};
@@ -198,7 +187,10 @@ window.fixture.unmount=()=>flushSync(()=>appRoot.unmount());
       );
       win.setSize(1000, 800);
       await frame();
-      await evaluate('document.querySelector(".new-conversation-row [aria-label=搜索对话]").click()');
+      await evaluate('document.querySelector(".sidebar-search").click()');
+      await waitFor('!!document.querySelector(".palette-backdrop")');
+      await input('.palette-backdrop input', '搜索对话内容');
+      await key('Enter');
       await waitFor('!!document.querySelector("dialog[open]")');
       assert.equal(
         await evaluate('document.querySelector("dialog[open]").textContent.includes("最多显示 50 条结果")'),

@@ -138,7 +138,7 @@ void app.whenReady().then(async()=>{
   assert.equal(await textOf('.run-record-item.selected > span'),'把发布计划整理成表格');
   assert.equal(await evaluate('[...document.querySelectorAll(".management-heading button")].some(button=>button.textContent.includes("Back to chat"))'),false);
   await click('.conversation-link','Spring launch');
-  await click('.nav-item','Task');await click('[role=tab]','Run history');
+  await click('.nav-item','Settings');await click('.settings-pages button','Task');await click('[role=tab]','Run history');
   await wait('document.querySelectorAll(".run-record-item").length===3');
   await click('.run-record-item','把发布计划整理成表格');
   await wait('!!document.querySelector(".run-prompt")');

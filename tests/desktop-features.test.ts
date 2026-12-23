@@ -1,7 +1,5 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createTranslator } from '../src/shared/i18n/index.ts';
-import english from '../src/shared/i18n/en.json' with { type: 'json' };
 import { findNode, nextTurn, text, uiBundle, uiHarness } from './helpers/ui-harness.ts';
 
 const stamp = '2026-10-14T12:00:00Z';
@@ -274,12 +272,19 @@ test('chat rename uses shared button styles and saves the trimmed title', async 
   ui.harness.unmount();
 });
 
-test('sidebar search opens history search and narrow header has no refresh', async () => {
+test('sidebar search opens the palette, which reaches history search, and narrow header has no refresh', async () => {
   const ui = await studio();
   let tree = ui.render();
-  const row = findNode(tree, (node) => node.props.className === 'new-conversation-row')!;
-  findNode(row, (node) => node.props['aria-label'] === '搜索对话')!.props.onClick();
+  const tools = findNode(tree, (node) => node.props.className === 'sidebar-tools')!;
+  findNode(tools, (node) => node.type === 'button' && text(node).startsWith('搜索和命令'))!.props.onClick();
+  const palette = findNode(ui.render(), (node) => node.type?.name === 'CommandPalette')!;
+  palette.props.entries.find((entry: { label: string }) => entry.label === '搜索对话内容').run();
+  palette.props.onClose();
   tree = ui.render();
+  assert.equal(
+    findNode(tree, (node) => node.type?.name === 'CommandPalette'),
+    undefined,
+  );
   assert.ok(findNode(tree, (node) => node.type?.name === 'SearchDialog'));
   const header = findNode(tree, (node) => node.props.className === 'studio-topbar')!;
   assert.equal(
@@ -355,7 +360,7 @@ test('Needs you includes lane roots and selects their conversation with the fina
   ui.harness.unmount();
 });
 
-test('activity filters show only positive counts and chat rows choose one priority dot', async () => {
+test('chat rows choose one priority dot, and marking all as read clears the unread ones', async () => {
   const active = { ...conversation, id: 'active' };
   const unread = { ...conversation, id: 'unread' };
   const workflow = {
@@ -377,37 +382,6 @@ test('activity filters show only positive counts and chat rows choose one priori
   const ui = await studio(fixture);
   ui.storage.set('comborunner.seen', JSON.stringify({ [active.id]: '', [unread.id]: '' }));
   ui.harness.remount();
-  const filter = (key: string) => findNode(ui.render(), (node) => node.type === 'button' && node.key === key)!;
-  const translate = createTranslator(english);
-  const filters = [
-    ['all', '全部', 'All', 3],
-    ['running', '运行中', 'Running', 1],
-    ['unread', '未读', 'Unread', 2],
-  ] as const;
-  for (const [key, label, englishLabel, count] of filters) {
-    const button = filter(key);
-    assert.equal(button.props['aria-label'], `${label} · ${count}`);
-    assert.equal(translate(button.props['aria-label']), `${englishLabel} · ${count}`);
-    assert.equal(translate(button.props.title), englishLabel);
-    assert.equal(button.props.type, 'button');
-    assert.notEqual(button.props.tabIndex, -1);
-    assert.ok(!button.props.disabled);
-    assert.equal(text(findNode(button, (node) => node.props.className === 'filter-label')), label);
-    assert.equal(findNode(button, (node) => node.props.className === 'filter-icon')!.props['aria-hidden'], true);
-    const badge = findNode(button, (node) => node.props.className === 'filter-count');
-    if (key !== 'all') {
-      assert.equal(text(badge), String(count));
-      assert.equal(badge!.props['aria-hidden'], true);
-    }
-    button.props.onClick();
-    for (const [otherKey] of filters) assert.equal(filter(otherKey).props['aria-pressed'], otherKey === key);
-  }
-  filter('all').props.onClick();
-  assert.equal(
-    findNode(filter('all'), (node) => node.props.className === 'filter-count'),
-    undefined,
-  );
-  assert.equal(text(findNode(filter('running'), (node) => node.props.className === 'filter-count')), '1');
   const row = (id: string) =>
     findNode(ui.render(), (node) => node.props.className === 'conversation-with-mode' && node.key === id)!;
   assert.equal(findNode(row(active.id), (node) => node.type?.name === 'ActivityDot')!.props.activity, 'attention');
@@ -416,7 +390,6 @@ test('activity filters show only positive counts and chat rows choose one priori
     undefined,
   );
   fixture.workflows.pop();
-  assert.equal(filter('waiting'), undefined);
   assert.equal(findNode(row(active.id), (node) => node.type?.name === 'ActivityDot')!.props.activity, 'running');
   assert.equal(
     findNode(row(active.id), (node) => node.props.className === 'unread-dot'),
@@ -428,13 +401,8 @@ test('activity filters show only positive counts and chat rows choose one priori
   const menu = findNode(ui.render(), (node) => node.type?.name === 'ContextMenu')!;
   assert.equal(menu.props.items[0].label, '全部标为已读');
   menu.props.items[0].onSelect();
-  assert.equal(translate(filter('unread').props['aria-label']), 'Unread · 0');
   assert.equal(
     findNode(row(unread.id), (node) => node.props.className === 'unread-dot'),
-    undefined,
-  );
-  assert.equal(
-    findNode(filter('unread'), (node) => node.props.className === 'filter-count'),
     undefined,
   );
   ui.harness.unmount();

@@ -31,11 +31,11 @@ import React from 'react';
 import {createRoot} from 'react-dom/client';
 import {flushSync} from 'react-dom';
 import {NeedsYou} from './src/ui/NeedsYou';
-import {activityFilters} from './src/ui/sidebar-activity';
 import {startInterfaceLanguage} from './src/ui/i18n';
 import '@fontsource-variable/geist';
 import '@fontsource-variable/noto-sans-sc';
 import './src/ui/studio.css';
+import './src/ui/shell.css';
 const query=new URLSearchParams(location.search);
 localStorage.setItem('comborunner.locale',query.get('locale')||'zh-CN');
 document.documentElement.dataset.theme=query.get('theme')||'dark';
@@ -55,7 +55,6 @@ const root=createRoot(document.getElementById('root'));
 const api=async(path,body,method)=>{f.calls.push({path,body,method});if(f.fail)throw Error('Synthetic action failure');if(path.endsWith('/dismiss-attention')){visible=visible.map(item=>path.includes(item.id)?{...item,attentionDismissedAt:stamp}:item);window.renderFixture();}};
 window.renderFixture=()=>flushSync(()=>root.render(<aside className="studio-sidebar">
 <div className="sidebar-brand-row"><div className="studio-brand">PugPort</div></div>
-<div className="sidebar-activity-bar"><div className="sidebar-activity-filter sidebar-filters" role="group" aria-label="对话活动筛选">{activityFilters.map(([key,label])=><button key={key} aria-pressed={key==='all'}>{label}</button>)}</div></div>
 <div className="sidebar-conversations"><NeedsYou now={Date.parse(stamp)} conversations={conversations} workflows={visible} runs={runs} api={api} notify={notice=>f.notices.push(notice)} onSelect={(chat,flow)=>f.selected.push([chat.id,flow.id])}/><div className="general-conversations pinned-conversations"><div className="project-heading"><span>已置顶</span></div><button className="conversation-link"><span>Project notes</span></button></div><div className="project-heading"><span>项目列表</span></div><button className="conversation-link"><span>Release workspace</span></button></div>
 </aside>));
 window.showFixture=mode=>{visible=mode==='empty'?[]:mode==='many'?workflows:workflows.slice(0,4);window.renderFixture();};
@@ -93,7 +92,6 @@ await win.loadFile(path.join(__dirname,'index.html'),{query:{locale,theme}});awa
 assert.equal(win.isVisible(),false);
 assert.equal(await evaluate('document.querySelectorAll(".needs-you-row").length'),4);
 assert.equal(await evaluate('document.querySelector(".sidebar-conversations").firstElementChild.className'),'needs-you');
-assert.equal(await evaluate('document.querySelectorAll(".sidebar-activity-filter button").length'),3);
 assert.equal(await evaluate('document.documentElement.scrollWidth<=innerWidth'),true);
 assert.equal(await evaluate('document.querySelector(".needs-you-warning").getBoundingClientRect().width'),14);
 await evaluate('('+(() => {

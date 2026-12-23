@@ -110,15 +110,23 @@ function fixture() {
   const session = () => workspace()!.props.composerSession;
   const button = (kind = 'ordinary') => {
     const tree = render();
-    if (kind === 'ordinary') return findNode(tree, (node) => node.props.className === 'new-conversation-button')!;
-    if (kind === 'private') return findNode(tree, (node) => node.props['aria-label'] === '新建隐身对话')!;
+    if (kind === 'ordinary')
+      return findNode(tree, (node) => node.props.className?.includes('new-conversation-button'))!;
     return findNode(
       findNode(tree, (node) => node.props.className?.includes('sidebar-project') && node.key === kind),
       (node) => node.props.className?.includes('project-new'),
     )!;
   };
+  /** The command palette, opened from the sidebar, holds the private entry. */
+  const runFromPalette = (label: string) => {
+    findNode(render(), (node) => node.props.className === 'nav-item sidebar-search')!.props.onClick();
+    const palette = findNode(render(), (node) => node.type?.name === 'CommandPalette')!;
+    palette.props.onClose();
+    palette.props.entries.find((entry: { label: string }) => entry.label === label).run();
+  };
   const click = async (kind = 'ordinary') => {
-    button(kind).props.onClick();
+    if (kind === 'private') runFromPalette('新建隐身对话');
+    else button(kind).props.onClick();
     await nextTurn();
   };
   const key = async (key: string) => {

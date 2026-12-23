@@ -229,3 +229,10 @@ export const text = (node: unknown): string => {
     );
   return typeof node === 'string' || typeof node === 'number' ? String(node) : '';
 };
+
+/** Opens a whole page the way Settings lists it: 设置 in the sidebar, then the page's entry in its navigation. */
+export function openSettingsPage(render: () => UiNode, label: string) {
+  findNode(render(), (node) => node.type === 'button' && text(node) === '设置')!.props.onClick();
+  const { pages, onPage } = findNode(render(), (node) => node.type?.name === 'SettingsShell')!.props;
+  onPage(pages.find((page: { label: string }) => page.label === label).id);
+}

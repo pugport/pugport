@@ -695,7 +695,8 @@ void app.whenReady().then(async()=>{
   // Who answered: a device named 设置 on PugPort's default account, an outside agent, a role named 设置 on Qwen 2, and
   // the account that reply ran on (named 设置) in its reply identity.
   assert.deepEqual(await texts('#chat-history .conversation-message .participant-heading > strong'),['设置 · Codex · Local','Muse','设置 · Qwen 2']);
-  assert.deepEqual(await texts('#chat-history .reply-identity > span'),['设置 · gpt-5.5 · High']);
+  assert.deepEqual(await texts('#chat-history .reply-identity b'),['设置']);
+  assert.deepEqual(await texts('#chat-history .reply-identity-model'),['gpt-5.5 High']);
   // Reset-card hints and expiry countdowns read as whole sentences, with one card, hour and day said in the singular
   // (was "There are 1 reset cards（20 小时后到期）" and "Expires in 1 days").
   assert.deepEqual(await texts('#reset-hints p'),[
