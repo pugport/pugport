@@ -34,8 +34,11 @@ Round 2 decisions approved by the owner on 2026-10-15. These replace the round 1
 | 侧聊 | side chat: 36; side chats: 6 | Side chat | A separate short chat that uses main-chat context. | sidebar chat, side talk | KEEP |
 | 蜂群 | swarm: 60; swarms: 0 | Swarm | Legacy label for a group of agents working on delegated parts of one task; superseded by 狗群模式 / Pug Pack in v0.2+ Pack UI while code identifiers stay `swarm`. | hive, colony | KEEP (legacy) |
 | 狗群模式 | — | Pug Pack | User-facing multi-agent teamwork mode with pixel-art pug members, shared board, and everyday templates. | dog pack, pug swarm, hive | Approved 2026-12-09 |
-| 打开狗群看板 | — | Open Pack | Primary button that opens the 4-tab Pug Pack dashboard (`Overview` / `Board` / `Members` / `Graph`) for the active chat. | open swarm panel, open dashboard | Approved 2026-12-09 |
-| 狗群看板页签（总览 / 留言板 / 成员 / 关系图） | — | Overview / Board / Members / Graph | The four top-level tabs inside the Pug Pack dashboard. | summary, feed, roster, tree | Approved 2026-12-09 |
+| 打开狗群看板 | — | Open Pack | Primary button that opens the Pug Pack page for the active chat: a timeline with a lane per member, what they said to each other, and the team templates. | open swarm panel, open dashboard | Approved 2026-12-09 |
+| 正在做 / 等前面做完 / 等 {成员} 做完 | — | Working / Waiting on others / Waiting on {member} | A Pug Pack member's status on the timeline: at work, or not started because the members it depends on are not done. Other states use the existing words (Queued, Done, Failed, Stopped, Interrupted, Needs attention). | running, blocked, pending | PROPOSED |
+| 它们在说什么 | — | What they're saying | The Pug Pack message list: your messages to members and members' messages to each other. | board, feed, activity | PROPOSED |
+| 整群 | — | Whole pack | The choice that sends one message to every member that can receive it. | everyone, all agents | PROPOSED |
+| 组一支新的 | — | Start a new pack | Heading above the ready-made team templates. | create team, new swarm | PROPOSED |
 | 模式芯片 | — | Mode chip | The icon next to + in the composer that picks a chat's work mode; Normal shows only the icon. | mode toggle, mode switcher | Approved 2026-11-04 |
 | Mod 作者 | — | Mods author | The work mode that builds and debugs a Mod in a chat, in its own folder. | Mod builder, creator mode | Approved 2026-11-04 |
 | 群聊 | — | Group chat | The work mode where two to six members each answer your message, see each other's replies and hand off with @. | bot group, roundtable, team chat | PROPOSED |
