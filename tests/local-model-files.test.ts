@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import * as fs from 'node:fs';
-import { mkdirSync, mkdtempSync, rmSync, truncateSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test, type TestContext } from 'node:test';
@@ -29,12 +29,13 @@ function macHome(t: TestContext, memoryGb = 96) {
     rmSync(home, removeTreeOptions);
   });
   const ran: string[] = [];
+  // Reported, never written: NTFS gives a file its full size on disk, and a CI machine has no room for a model.
+  const sizes = new Map<string, number>();
   const write = (path: string, value: unknown = {}, bytes?: number) => {
     const file = join(home, path);
     mkdirSync(dirname(file), { recursive: true });
     writeFileSync(file, typeof value === 'string' ? value : JSON.stringify(value), { mode: 0o755 });
-    // A sparse file: the size of a real model without its bytes.
-    if (bytes) truncateSync(file, bytes);
+    if (bytes) sizes.set(file, bytes);
   };
   write('.omlx/bin/omlx', '#!/bin/sh\n');
   const model = (id: string, size: number, config: object = {}, extra: Record<string, string> = {}) => {
@@ -55,7 +56,15 @@ function macHome(t: TestContext, memoryGb = 96) {
   // Homebrew's own folders on the test machine must not decide what is installed.
   const own = {
     ...host,
-    fs: { ...fs, existsSync: (path: fs.PathLike) => String(path).startsWith(home) && fs.existsSync(path) },
+    fs: {
+      ...fs,
+      existsSync: (path: fs.PathLike) => String(path).startsWith(home) && fs.existsSync(path),
+      statSync: ((path: fs.PathLike, options?: fs.StatSyncOptions) => {
+        const stat = fs.statSync(path, options);
+        const size = sizes.get(String(path));
+        return stat && size ? Object.assign(stat, { size }) : stat;
+      }) as typeof fs.statSync,
+    },
   };
   return { home, closing, host: own as typeof host, ran, write, model };
 }
