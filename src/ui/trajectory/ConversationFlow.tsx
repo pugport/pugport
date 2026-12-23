@@ -10,7 +10,7 @@ import {
   Users,
 } from 'lucide-react';
 import type { AppState, ConversationMessage, RunRecord, Workflow } from '../../shared/types';
-import type { TraceRecord } from '../../shared/conversation-trace';
+import { recordTitle, type TraceRecord } from '../../shared/conversation-trace';
 import {
   activeRun,
   conversationFlow,
@@ -28,6 +28,7 @@ import {
 } from '../../shared/conversation-flow';
 import { delegationRoleLabels } from '../../shared/delegation';
 import { serviceOf, type ServiceId } from '../../shared/service';
+import { plainLine } from '../../shared/pinned-messages';
 import { taskListProgress, taskListStateLabels } from '../../shared/swarm';
 import {
   formatStoryCost,
@@ -130,6 +131,13 @@ const clock = (value: string) => {
 /** Singular sentences have a key of their own, so English and French read correctly. */
 const counted = (count: number, one: string, many: string) =>
   count === 1 ? translateInterfaceText(one) : withNames(many, [count.toLocaleString(currentLocale())]);
+
+/** An answer's words without its Markdown marks; list numbers and line breaks stay. */
+const plainText = (value: string) =>
+  value
+    .split('\n')
+    .map((line) => (/^\s*(?:[-*+]|\d+[.)])\s/.exec(line)?.[0] ?? '') + plainLine(line))
+    .join('\n');
 
 /** Text as written, cut to a few lines with a way to read all of it. */
 function Passage({ value, limit, className }: { value: string; limit: number; className: string }) {
@@ -238,6 +246,7 @@ function StretchNodes({
   const [chosen, setChosen] = useState<boolean>();
   const [limit, setLimit] = useState(stepPage);
   const open = chosen ?? (working || failed || focused);
+  const [why, setWhy] = useState(false);
   const service = context.service(run, workflow);
   const name = context.name(run.route.runtimeId, run);
   const previous = change && change.kind !== 'again' ? context.name(change.fromRuntimeId, change.fromRun) : '';
@@ -279,7 +288,12 @@ function StretchNodes({
             {withNames('计划里的「{0}」', [safe(stretch.planStep)])}
           </p>
         )}
-        {[...stretch.reasons, ...stretch.warnings].map((reason, index) => (
+        {stretch.reasons.length > 0 && stretch.chooser !== 'you' && (
+          <button type="button" className="flow-more" aria-expanded={why} onClick={() => setWhy(!why)}>
+            为什么是它
+          </button>
+        )}
+        {[...(why ? stretch.reasons : []), ...stretch.warnings].map((reason, index) => (
           <p className="flow-reason" translate="no" key={index}>
             {context.reason(reason)}
           </p>
@@ -372,8 +386,12 @@ function TaskFlow({ task, inherited, context }: { task: FlowTask; inherited?: Lo
   const usage = useMemo(() => flowUsage(runs), [signature]);
   const missing = own?.status === 'ready' ? ids.length - runs.length : 0;
   const working = isExecutingWorkflow(workflow);
-  const reply = safe(
-    task.reply?.content || loaded?.finalOutput || (working || needsAttention(workflow) ? '' : stretches.at(-1)?.answer),
+  const reply = plainText(
+    safe(
+      task.reply?.content ||
+        loaded?.finalOutput ||
+        (working || needsAttention(workflow) ? '' : stretches.at(-1)?.answer),
+    ),
   );
   const images = task.reply?.generatedImages?.length ?? 0;
   const cost = formatStoryCost(usage.costUsd);
@@ -385,7 +403,8 @@ function TaskFlow({ task, inherited, context }: { task: FlowTask; inherited?: Lo
       ).map((item) => ({
         id: item.id,
         title: item.title,
-        label: taskListStateLabels[item.state],
+        // A plan the turn ended on without starting it is not waiting in any queue.
+        label: item.state === 'queued' && !working ? '还没开始' : taskListStateLabels[item.state],
         bad: item.state === 'failed',
       }))
     : workflow.plan.length > 1
@@ -582,7 +601,7 @@ function Member({ task, inherited, context }: { task: FlowTask; inherited?: Load
         <span className="flow-member-name">
           {agent ? <strong translate="no">{safe(agent)}</strong> : <strong>{delegationRoleLabels[role]}</strong>}
           <span className="flow-member-task" translate="no">
-            {safe(task.record.text)}
+            {safe(recordTitle(task.record))}
           </span>
         </span>
         <span className="flow-member-meta">

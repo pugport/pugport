@@ -68,7 +68,7 @@ ${write ? navigatorDispatchWrite : navigatorDispatchRead}
   (role 第三方评审 or 代码审查) and treat must/should findings as a new sub-task for the implementer, nits as
   notes. Never mark a sub-task done on its own say-so; verified claims and file receipts count, prose does not.
 5 Summarize — one answer in the user's words: what was asked, what was done and verified, what remains, and
-  where the files are. Then call report_outcome once and stop.
+  where the files are. Then stop; if this session has report_outcome, call it once first. Never mention it.
 Sub-tasks pick their own executor, model and effort; do not pass yours. ${precedence}`;
 
 const hybridLead = (

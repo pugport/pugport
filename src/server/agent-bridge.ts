@@ -3535,6 +3535,15 @@ export class AgentBridge {
     const self = agents.find((agent) => agent.runtimeId === caller.target.id);
     if (self && !seat && !this.swarmCaller(caller) && !(caller.target.provider === 'pi' && args.write !== true))
       throw new Error(`“${self.label}”就是你自己，请直接完成。`);
+    let acceptance = args.acceptance as Delegation['acceptance'];
+    let brief = seat?.brief;
+    // Only an approved command can give the host evidence. A pack's written criteria would leave the member after
+    // this one waiting for evidence that never comes, so they go to the member as part of its work.
+    if (seat && acceptance && typeof acceptance === 'object' && !Array.isArray(acceptance) && !acceptance.command) {
+      if (typeof acceptance.criteria === 'string' && acceptance.criteria.trim())
+        brief += `\n验收标准：${acceptance.criteria.trim().slice(0, 4000)}`;
+      acceptance = undefined;
+    }
     const options: AgentDelegationOptions = {
       ...(args.workspace_mode !== undefined ? { workspaceMode: args.workspace_mode as 'snapshot' | 'branch' } : {}),
       write: args.write === true,
@@ -3542,10 +3551,11 @@ export class AgentBridge {
       ...(args.effort !== undefined ? { effort: args.effort as string } : {}),
       ...(args.tier !== undefined ? { tier: args.tier as Delegation['suggestedTier'] } : {}),
       ...(typeof args.plan_id === 'string' && args.plan_id.trim() ? { planItem: args.plan_id.trim() } : {}),
-      ...(args.acceptance !== undefined ? { acceptance: args.acceptance as Delegation['acceptance'] } : {}),
+      ...(acceptance !== undefined ? { acceptance } : {}),
+      ...(brief ? { brief } : {}),
       files: Array.isArray(args.files) ? args.files.map(String).slice(0, 50) : undefined,
     };
-    return { agents, task: seat ? `${seat.brief}\n\n${args.task.trim()}` : args.task, options };
+    return { agents, task: args.task, options };
   }
   /** The pack member an item is for: the card the user gave it, or automatic when that card is gone or off. */
   private packSeat(

@@ -3,7 +3,7 @@ import { Fragment, useEffect, useId, useMemo, useRef, useState, type ReactNode }
 import { X, ExternalLink, FolderOpen } from 'lucide-react';
 import type { AppState, ConversationMessage, RunRecord, Workflow } from '../shared/types';
 import { InOverlayLayer } from './SideSheet';
-import { sentParts, traceRecords } from '../shared/conversation-trace';
+import { recordTitle, sentParts, traceRecords } from '../shared/conversation-trace';
 import { imagePipeline } from '../shared/image-generation';
 import { activeRun, mergeLiveRuns } from '../shared/conversation-flow';
 import { mergeRunEventSnapshots } from '../shared/run-events';
@@ -569,7 +569,7 @@ export function ConversationTrace({
                     onClick={() => select(record.id)}
                   >
                     <span className="conversation-trace-record-text" translate="no">
-                      {record.text}
+                      {recordTitle(record)}
                     </span>
                     <span className="conversation-trace-record-meta">
                       <i className="conversation-trace-status" data-status={record.workflow.status} />
@@ -817,7 +817,9 @@ export function ConversationTrace({
                       <h4>子任务</h4>
                       {children.map((child) => (
                         <div className="conversation-trace-child" key={child.id}>
-                          <span translate="no">{safe(child.workflow.delegation?.agent?.label ?? child.text)}</span>
+                          <span translate="no">
+                            {safe(child.workflow.delegation?.agent?.label ?? recordTitle(child))}
+                          </span>
                           <span>{workflowDisplayStatus(child.workflow, state.runs).label}</span>
                           <WorkflowElapsed workflow={child.workflow} runs={state.runs} />
                           <button type="button" className="button subtle" onClick={() => select(child.id)}>

@@ -75,6 +75,17 @@ In Navigator mode, the chat's main task is a lead. It understands the request, w
 
 If a project rule contradicts the mode, for example “always edit files yourself”, the project rule wins. The lead still can't write, so it delegates.
 
+### Packs
+
+A **pack** is a team you keep: a lead, one to six named members, and what each of them does. It runs on Navigator. Open **Pug Pack** in the sidebar to start, make or change one; the message box has no separate switch for it.
+
+- **Ready-made packs** cover research, comparing options, long-form writing, trips and code review. **Make it mine** copies one so you can change it.
+- **Your own packs.** Give each seat an account, model and effort, or leave it on **Auto**. Auto picks by quota and by what each AI is good at. If a chosen account can't take the work, another one does, and the route note says so. You can keep up to 30 packs.
+- **Show me the plan first.** With this on, the lead writes its plan, asks you, and hands out nothing until you answer.
+- **Where it works.** Pick everyday chats or a project at the top of the page. Code review needs a project.
+- **Starting.** Choosing a pack opens a new chat with the team shown above the message box. The chat keeps its own copy, so editing or deleting the pack later doesn't change it.
+- **Calling someone else.** A message that calls two or more participants with `@` goes to them, not to the pack.
+
 ## Local check
 
 Local check is offered on macOS only. The mode chip shows it when PugPort runs on a Mac; on other systems the row is absent and the other modes work as before.
@@ -88,7 +99,7 @@ The full description, the guarantees and the limits are in [Local check](HYBRID.
 
 ## Group chat
 
-In Group chat, a chat has a standing list of **members**: two to six roles or executors. Pick them under **Choose members…** in the mode menu. The same picker sets who answers a message that mentions no member:
+In Group chat, a chat has a standing list of **members**: two to six roles or executors. The mode menu shows Group chat only in chats that already use it; for a new team, use a [pack](#packs). Pick members under **Choose members…** in the mode menu. The same picker sets who answers a message that mentions no member:
 
 - **Everyone answers** (the default),
 - **Only members you mention**, or

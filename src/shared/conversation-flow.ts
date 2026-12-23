@@ -214,8 +214,11 @@ export function flowChooser(
   if (delegation) {
     if (delegation.review) return 'review';
     if (delegation.groupTurn) return 'you';
-    return delegation.agent?.runtimeId || delegation.agent?.provider ? 'lead' : 'auto';
+    // The user set up who a pack member runs on; only a seat on automatic is routed.
+    if (delegation.agent?.runtimeId || delegation.agent?.provider) return delegation.agent.member ? 'you' : 'lead';
+    return 'auto';
   }
+  if (workflow.input.runtimeIdFromMode && run.route.runtimeId === workflow.input.runtimeId) return 'you';
   if (workflow.replyRouting) return workflow.replyRouting === 'manual' ? 'you' : 'auto';
   return source === 'pinned' ? 'you' : 'auto';
 }

@@ -10374,7 +10374,6 @@
   "问过你": "Vous a demandé",
   "领队选的": "Choisi par le chef de meute",
   "轮对话": "Tours",
-  "- The user wants to see the plan first. After set_plan, summarize it in a few lines (who does what, in which order), call ask_user with the options \"开始\" and \"改一下\", and end the turn. delegate is refused until the user answers.": "- The user wants to see the plan first. After set_plan, summarize it in a few lines (who does what, in which order), call ask_user with the options \"开始\" and \"改一下\", and end the turn. delegate is refused until the user answers.",
   "{0} 只在干活": "{0} au travail",
   "一支狗群最多": "Une meute peut compter au plus",
   "一支狗群最多 {0} 位成员。": "Une meute peut compter au plus {0} membres.",
@@ -10454,5 +10453,6 @@
   "领航员": "Pilote",
   "领航员先写计划给你看，你同意了再分给成员。": "Le pilote vous montre d’abord un plan, puis répartit le travail quand vous êtes d’accord.",
   "领航员先写计划，再分给成员": "Le pilote planifie, puis répartit le travail entre les membres",
-  "领航员先写计划，再分给成员，最后汇总给你。": "Le pilote planifie, répartit le travail entre les membres et vous fait la synthèse."
+  "领航员先写计划，再分给成员，最后汇总给你。": "Le pilote planifie, répartit le travail entre les membres et vous fait la synthèse.",
+  "为什么是它": "Pourquoi celle-ci"
 }

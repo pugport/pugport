@@ -44,6 +44,7 @@ export function createElement(type, props, ...children) { return { type, props: 
 export function createContext(value) { return { Provider: 'context-provider', value }; }
 export function useContext(context) { h.index++; return context.value; }
 export const memo = fn => fn;
+export class Component { constructor(props) { this.props = props; } setState() {} }
 export const forwardRef = fn => fn;
 export const lazy = _load => function LazyFixture() { return null; };
 export const Suspense = 'suspense';

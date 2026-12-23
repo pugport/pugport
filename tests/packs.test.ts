@@ -111,8 +111,14 @@ for (const everyday of [false, true])
       assert.match(text(await bridge.call('delegate', { task: 'Look it up', member: 'Nobody' })), /Finder、Checker/);
       const many = await bridge.call('delegate_many', {
         tasks: [
-          { task: 'Collect two sources', member: 'finder', agent: 'Synthetic' },
-          { task: 'Check the sources', member: 'Checker' },
+          {
+            id: 'find',
+            task: 'Collect two sources',
+            member: 'finder',
+            agent: 'Synthetic',
+            acceptance: { criteria: 'Two sources are named.' },
+          },
+          { id: 'check', task: 'Check the sources', member: 'Checker', depends_on: ['find'] },
         ],
       });
       assert.ok(!many.isError, text(many));
@@ -134,6 +140,12 @@ for (const everyday of [false, true])
       ],
     );
     assert.match(children[0]!.input.content, /你的分工：Collect sources\./);
+    // Written criteria are part of the work, not evidence the next member waits for in vain.
+    assert.match(children[0]!.input.content, /验收标准：Two sources are named\./);
+    assert.deepEqual(
+      children.map((item) => item.status),
+      ['completed', 'completed'],
+    );
     assert.equal(children[0]!.input.pack, undefined);
     assert.equal(children[0]!.input.allowExecutorFallback, true, 'an account that ran out is relayed, not a dead end');
     // Editing or deleting the saved pack leaves this chat's copy alone; leaving it restores an ordinary chat.

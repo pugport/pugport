@@ -33,14 +33,15 @@ Round 2 decisions approved by the owner on 2026-10-15. These replace the round 1
 | 项目 | project: 168; projects: 10 | Project | A named workspace associated with a local folder and chats. | workspace as an interchangeable navigation label | KEEP |
 | 侧聊 | side chat: 36; side chats: 6 | Side chat | A separate short chat that uses main-chat context. | sidebar chat, side talk | KEEP |
 | 蜂群 | swarm: 60; swarms: 0 | Swarm | Legacy label for a group of agents working on delegated parts of one task; superseded by 狗群模式 / Pug Pack in v0.2+ Pack UI while code identifiers stay `swarm`. | hive, colony | KEEP (legacy) |
-| 狗群模式 | — | Pug Pack | User-facing multi-agent teamwork mode with pixel-art pug members, shared board, and everyday templates. | dog pack, pug swarm, hive | Approved 2026-12-09 |
-| 打开狗群看板 | — | Open Pack | Primary button that opens the Pug Pack page for the active chat: a timeline with a lane per member, what they said to each other, and the team templates. | open swarm panel, open dashboard | Approved 2026-12-09 |
+| 狗群模式 | — | Pug Pack | User-facing multi-agent teamwork mode with pixel-art pug members, and a timeline. Its page lists ready-made packs and the user's own. | dog pack, pug swarm, hive | Approved 2026-12-09 |
+| 打开狗群看板 | — | Open Pack | Primary button that opens the Pug Pack page for the active chat: a timeline with a lane per member, and what they said to each other. | open swarm panel, open dashboard | Approved 2026-12-09 |
 | 本机把关 | 混合模式 / Hybrid until 0.2 | Local check | The work mode `hybrid` (macOS only) as the user sees it: a local model handles files and a rule-based and local check goes over the text before the cloud model gets it. Checks can miss things. | safe mode, private mode, Hybrid Compute | PROPOSED |
 | 新任务 | — | New task | The empty chat with one Pug per account above the composer. | home, dashboard | PROPOSED |
 | 正在做 / 等前面做完 / 等 {成员} 做完 | — | Working / Waiting on others / Waiting on {member} | A Pug Pack member's status on the timeline: at work, or not started because the members it depends on are not done. Other states use the existing words (Queued, Done, Failed, Stopped, Interrupted, Needs attention). | running, blocked, pending | PROPOSED |
 | 它们在说什么 | — | What they're saying | The Pug Pack message list: your messages to members and members' messages to each other. | board, feed, activity | PROPOSED |
 | 整群 | — | Whole pack | The choice that sends one message to every member that can receive it. | everyone, all agents | PROPOSED |
-| 组一支新的 | — | Start a new pack | Heading above the ready-made team templates. | create team, new swarm | PROPOSED |
+| 新建狗群 / 我的狗群 / 现成的 | — | New pack / My packs / Ready-made | The Pug Pack page: the button that makes a pack, the user's saved packs, and the packs that come with PugPort. | create team, new swarm, templates | PROPOSED |
+| 领航员 | — | Navigator | The member of a pack that plans, hands out the work, reviews and sums up. | captain, leader | PROPOSED |
 | 模式芯片 | — | Mode chip | The icon next to + in the composer that picks a chat's work mode; Normal shows only the icon. | mode toggle, mode switcher | Approved 2026-11-04 |
 | Mod 作者 | — | Mods author | The work mode that builds and debugs a Mod in a chat, in its own folder. | Mod builder, creator mode | Approved 2026-11-04 |
 | 群聊 | — | Group chat | The work mode where two to six members each answer your message, see each other's replies and hand off with @. | bot group, roundtable, team chat | PROPOSED |

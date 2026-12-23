@@ -6864,7 +6864,8 @@ export const ConversationHistory = memo(function ConversationHistory({
                 owner?.agentPreset && owner.agentPreset.id !== 'standard'
                   ? shownMentionName({ kind: 'role', ...owner.agentPreset })
                   : undefined,
-                owner?.input.runtimeId
+                // The account a mode or pack keeps for its lead is not someone the user called.
+                owner?.input.runtimeId && !owner.input.runtimeIdFromMode
                   ? (() => {
                       const target = state.targets.find((item) => item.id === owner.input.runtimeId);
                       return target && shownName(executorMentionName(target));

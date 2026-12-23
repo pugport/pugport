@@ -1543,6 +1543,8 @@ export type Delegation = {
     deviceId?: string;
     /** A role (agent preset) the sub-task works in; routing still picks the executor unless one is named too. */
     presetId?: string;
+    /** `label` names a member of the chat's pack. */
+    member?: true;
     /** Old records only: the part went to an agent outside PugPort (Muse, Grok Bot), so it never runs again. */
     externalAgentId?: string;
     caller?: string;

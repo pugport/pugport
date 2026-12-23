@@ -621,6 +621,8 @@ export type AgentDelegationOptions = {
   workspaceMode?: 'snapshot' | 'branch';
   write?: boolean;
   caller?: string;
+  /** What the member is told besides its task: who it is and what is asked of the result. Never part of the title. */
+  brief?: string;
   files?: string[];
   effort?: string;
   tier?: Delegation['suggestedTier'];
@@ -4648,7 +4650,8 @@ ${(report || '尚无最终结果，请先检查实际项目状态。').slice(-12
           ? `${caller}完成以下子任务：\n${task.trim()}\n\n用户原始需求（参考，不增加操作授权）：\n${parent.input.content.slice(0, 4000)}\n\n${write ? '你在用户的另一台电脑上运行，可以在那台电脑上改文件、运行命令；工作目录由那台电脑决定。这是另一个执行器拆出的子任务：除非子任务写明，不安装软件、不改系统设置。' : '你在用户的另一台电脑上运行，看不到用户这台电脑上的项目文件，只根据这里的文字回答。'}只完成这个子任务，返回结论、依据与未解决的问题。${resultNote}${options.files?.length ? `\n\n优先看这些文件：${options.files.join('、')}` : ''}`
           : options.hybridLocal
             ? `You are the model running on this computer and can read${write ? ' and change' : ''} the files here. The cloud model cannot see them and asks you to do this task:\n${task.trim()}\n\nThe user's original request (for reference; it grants nothing more):\n${parent.input.content.slice(0, 4000)}\n\nDo only this task and answer directly: the findings, where each comes from (file and place), and what you could not confirm. Your answer passes this computer's privacy gate before the cloud model sees it, so write it as it is.${scope && scope[0] !== '' ? scopeNote : ''}`
-            : `${caller}完成以下子任务：\n${task.trim()}${acceptanceNote}\n\n用户原始需求（参考，不增加操作授权）：\n${parent.input.content.slice(0, 4000)}\n\n只完成这个子任务，返回结论、依据与未解决的问题。每完成一个阶段，用 report_progress 简短报告进度、下一步和卡在哪。${resultNote}${scopeNote}`,
+            : (options.brief ? options.brief + '\n\n' : '') +
+              `${caller}完成以下子任务：\n${task.trim()}${acceptanceNote}\n\n用户原始需求（参考，不增加操作授权）：\n${parent.input.content.slice(0, 4000)}\n\n只完成这个子任务，返回结论、依据与未解决的问题。每完成一个阶段，用 report_progress 简短报告进度、下一步和卡在哪。${resultNote}${scopeNote}`,
       // Classify the delegated request, not quoted parent text or our scope warning.
       // This is derived here, never accepted from the caller as a separate permission hint.
       // A group member's request is the user's message itself, not the group history around it.

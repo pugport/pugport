@@ -6,9 +6,9 @@ Local check is available on **macOS only**. On Windows and Linux the mode isn't 
 
 ## Turn it on
 
-1. Add a local model on the **Executors** page and turn its card on: oMLX, Ollama, LM Studio, or a custom address on `127.0.0.1` or `localhost`.
-2. In the composer, open the mode chip next to **+** and choose **Local check**, or pick it above the message box in a new task.
-3. Pick the two models and choose **Use these two**.
+Choose **Local check** under the message box in a new task, or in the mode chip next to **+**. The first time, PugPort finds a model server on this Mac (oMLX, Ollama, LM Studio, or a custom address on `127.0.0.1` or `localhost`), starts it if it can, turns its card on and pairs it with Claude or a paid API. Loading a model can take a while; wait for it, or click **Local check** again to stop. If there is no local model or no cloud card that fits, PugPort says which one is missing.
+
+To choose the two models yourself, open the mode menu, choose **Models: … · Choose…**, pick them and choose **Use these two**.
 
 The chip then shows the pair, for example _Local check · Claude · Local + oMLX_. The pair is saved on the chat and stays on this Mac. To change it, open the mode menu and choose **Models: … · Choose…**.
 
@@ -18,7 +18,7 @@ The chip then shows the pair, for example _Local check · Claude · Local + oMLX
 - **Not offered as the cloud model:** Codex, Cursor, Grok, Antigravity and other CLIs, because they read local files themselves; free sources that may log what they receive; local models. The picker lists each with the reason.
 - **Local model:** a card for a model server on this Mac that is turned on.
 
-Local check never picks a card for you and never replaces one. If the cloud card can't take a turn, the turn stops and says so. The local model checks what goes to the cloud, so if its server can't be started, the turn stops before anything is sent. If the local card stops answering during a turn, the cloud model is told the local model is unavailable and reports that; the work isn't sent anywhere else.
+PugPort picks the pair once, when you turn Local check on, and never replaces a card after that. If the cloud card can't take a turn, the turn stops and says so. The local model checks what goes to the cloud, so if its server can't be started, the turn stops before anything is sent. If the local card stops answering during a turn, the cloud model is told the local model is unavailable and reports that; the work isn't sent anywhere else.
 
 ## What happens in a turn
 

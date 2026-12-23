@@ -565,6 +565,7 @@ test('recovery timeout or rejected identity immediately stops only the current g
 test('the actual main state callback preserves the loaded renderer during recovery and final failure', async () => {
   const records: unknown[][] = [];
   const crashStarts: unknown[] = [];
+  let reloads = 0;
   const urls: string[] = [];
   const titles: string[] = [];
   const sent: unknown[][] = [];
@@ -602,6 +603,7 @@ test('the actual main state callback preserves the loaded renderer during recove
       setTitle: (title: string) => titles.push(title),
       loadURL: async (url: string) => urls.push(url),
       webContents: Object.assign(new EventEmitter(), {
+        reload: () => reloads++,
         executeJavaScript: async () => {},
         mainFrame: frame,
         send: (...args: unknown[]) => sent.push(args),
@@ -762,6 +764,7 @@ test('the actual main state callback preserves the loaded renderer during recove
     ['renderer', 'crashed', false],
     ['renderer', 'killed', true],
   ]);
+  assert.equal(reloads, 1, 'a crashed page loads again; one that ends while quitting does not');
 });
 
 test('owned backend reports actual abnormal exits, but not clean stops or fatal cleanup', async () => {

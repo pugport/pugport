@@ -149,6 +149,8 @@ export function packPrompt(pack: ConversationPack, confirmed: boolean): string {
   return `You lead the pack "${pack.name}", a team the user set up. These rules replace the ones above about who does the work:
 ${pack.goal ? `What the pack is for: ${pack.goal}\n` : ''}Members:
 ${members}
+- The user chose this pack on purpose: a request goes to its members even when it looks small or you know the answer.
+  Answer yourself only a greeting, or a question about work the members have already done.
 - Hand every item to a member: pass member with the exact name in delegate / delegate_many, and use the member's name
   as the assignee in set_plan. Never pass agent, agents or role: the user already chose who each member runs on.
 - Give each member only work that fits its job. Not every request needs every member; a member may get several items.
@@ -156,7 +158,7 @@ ${members}
     pack.confirmPlan && !confirmed
       ? `
 - The user wants to see the plan first. After set_plan, summarize it in a few lines (who does what, in which order),
-  call ask_user with the options "开始" and "改一下", and end the turn. delegate is refused until the user answers.`
+  call ask_user with two options in the user's language, one to start and one to change it, and end the turn. delegate is refused until the user answers.`
       : pack.confirmPlan
         ? `
 - The user has answered your plan. If they agreed, start now. If they asked for changes, call set_plan again with the
