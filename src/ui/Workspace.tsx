@@ -163,7 +163,7 @@ import {
   type PendingComposerSend,
 } from './composer-session';
 import { composerEfforts, EffortSlider, ModeChip, ModeMenu, SchedulePanel } from './ComposerControls';
-import { HybridLine, hybridPairLabel, hybridPairReady, HybridRoutePopover } from './HybridMode';
+import { HybridLine, hybridPairLabel, HybridRoutePopover, LocalCheckToggle } from './HybridMode';
 import { GroupMembersPopover, groupDraftAudience, groupMembersLabel, groupTurnMember, shownMember } from './GroupChat';
 import { groupMemberKey } from '../shared/group-chat';
 import type { WorkMode } from '../shared/work-modes';
@@ -2672,17 +2672,42 @@ export function ConversationWorkspace({
         })();
       }
     : undefined;
+  // Local check turning on: the server picks the pair and starts the local model. Nothing is sent meanwhile, so a
+  // message written for Local check never goes out unchecked; clicking again gives up waiting.
+  const [checkPreparing, setCheckPreparing] = useState<string>();
+  const checkAttempt = useRef(0);
+  const stopPreparing = () => {
+    checkAttempt.current++;
+    setCheckPreparing(undefined);
+    setModeBusy(false);
+  };
+  const prepareLocalCheck = async (id: string) => {
+    const attempt = ++checkAttempt.current;
+    setCheckPreparing(id);
+    try {
+      const saved = conversation?.hybridRoute;
+      const route = await api<NonNullable<Conversation['hybridRoute']>>('/api/local-check/pair', {
+        ...(saved ? { saved } : {}),
+      });
+      if (attempt !== checkAttempt.current) return;
+      await api(`/api/conversations/${id}`, { hybridRoute: route, workMode: 'hybrid' }, 'PATCH');
+      await reload();
+    } catch (error) {
+      if (attempt === checkAttempt.current) throw error;
+    } finally {
+      if (attempt === checkAttempt.current) setCheckPreparing(undefined);
+    }
+  };
+  const preparingCheck = !!checkPreparing && checkPreparing === conversation?.id;
   const pickMode = (next: WorkMode | null) => {
     setModeOpen(false);
+    if (preparingCheck) stopPreparing();
     if ((conversation?.workMode ?? null) === next) return;
     setModeBusy(true);
     void (async () => {
       try {
         const id = conversation?.id ?? (await ensureMediaConversation());
-        if (next === 'hybrid' && !hybridPairReady(state.hybridCards, conversation?.hybridRoute)) {
-          setHybridOpen(id);
-          return;
-        }
+        if (next === 'hybrid') return await prepareLocalCheck(id);
         await api(`/api/conversations/${id}`, { workMode: next }, 'PATCH');
         await reload();
         // A new group has nobody in it yet: pick the members right away.
@@ -3709,6 +3734,10 @@ export function ConversationWorkspace({
       return;
     }
     if (changingProfileRequest.current) return;
+    if (preparingCheck) {
+      notify({ tone: 'info', message: '本机模型还在准备，好了再发；不想等就再点一次「本机把关」。' });
+      return;
+    }
     if ((!typed.trim() && !attachments.length && !quotes.length) || emptySteerRequests.current.has(scope)) return;
     // Enter pressed while the previous message is still going out is kept and sent right after it, not lost.
     if (sendingRef.current) {
@@ -6014,35 +6043,20 @@ export function ConversationWorkspace({
                     >
                       <Plus size={17} />
                     </button>
-                    {atHome && modeChip && (!conversation?.workMode || homeHybrid) && (
-                      <div className="home-ways" role="group" aria-label="怎么做">
-                        <button type="button" aria-pressed={!homeHybrid} onClick={() => homeHybrid && pickMode(null)}>
-                          一只
-                        </button>
-                        {packTemplatesAllowed && (
-                          <button
-                            type="button"
-                            aria-pressed={false}
-                            title="几只分工，一起完成一件大事"
-                            onClick={() => setPackTemplatesOpen(true)}
-                          >
-                            狗群
-                          </button>
-                        )}
-                        {state.app?.hybridMode && !conversation?.incognito && (
-                          <button
-                            type="button"
-                            aria-pressed={homeHybrid}
-                            disabled={modeBusy}
-                            title="本机模型读写文件，云端模型只收到检查过的文字"
-                            onClick={() => !homeHybrid && pickMode('hybrid')}
-                          >
-                            <ShieldHalf size={14} aria-hidden="true" />
-                            本机把关
-                          </button>
-                        )}
-                      </div>
-                    )}
+                    {atHome &&
+                      modeChip &&
+                      state.app?.hybridMode &&
+                      !conversation?.incognito &&
+                      (!conversation?.workMode || homeHybrid) && (
+                        <LocalCheckToggle
+                          on={homeHybrid}
+                          preparing={preparingCheck}
+                          busy={modeBusy}
+                          pair={hybridPairLabel(state, conversation?.hybridRoute)}
+                          onToggle={() => (preparingCheck ? stopPreparing() : pickMode(homeHybrid ? null : 'hybrid'))}
+                          onChoose={() => conversation && setHybridOpen(conversation.id)}
+                        />
+                      )}
                     {modeChip && conversation?.workMode && !(atHome && homeHybrid) && (
                       <ModeChip
                         mode={conversation?.workMode}

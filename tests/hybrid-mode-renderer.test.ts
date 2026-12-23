@@ -34,7 +34,7 @@ import{ArrowUp,Plus}from'lucide-react';
 import '@fontsource-variable/geist';import '@fontsource-variable/noto-sans-sc';import '@fontsource-variable/jetbrains-mono';
 import './src/ui/studio.css';import './src/ui/composer.css';
 import{ModeChip,ModeMenu}from'./src/ui/ComposerControls';
-import{HybridLine,HybridRoutePopover,HybridRunNote,PrivacyGateSettings,hybridPairLabel,hybridPairReady}from'./src/ui/HybridMode';
+import{HybridLine,HybridRoutePopover,HybridRunNote,PrivacyGateSettings,LocalCheckToggle,hybridPairLabel}from'./src/ui/HybridMode';
 import{startInterfaceLanguage}from'./src/ui/i18n';
 window.fixture={saved:[],policies:[]};
 const target=(id,provider,label,extra={})=>({id,provider,label,command:'unused',environment:'native',enabled:true,...extra});
@@ -71,8 +71,8 @@ function Fixture(){const[scene,setScene]=useState('menu');window.fixture.scene=s
  if(scene==='chip')return <Composer mode="hybrid" open={false} route={pair}/>;
  if(scene==='hybrid-menu')return <Composer mode="hybrid" open={true} route={pair}/>;
  if(scene==='settings')return <Settings/>;
+ if(scene.startsWith('toggle'))return <div style={{padding:24}}><LocalCheckToggle on={scene==='toggle-on'} preparing={scene==='toggle-preparing'} busy={scene==='toggle-preparing'} pair={hybridPairLabel(state,pair)} onToggle={()=>window.fixture.saved.push('toggle')} onChoose={()=>window.fixture.saved.push('choose')}/></div>;
  return <Transcript/>;}
-window.fixture.ready=[hybridPairReady(state.hybridCards,pair),hybridPairReady(state.hybridCards,{...pair,cloud:{runtimeId:'codex-native'}}),hybridPairReady(state.hybridCards,undefined),hybridPairReady(undefined,pair)];
 localStorage.setItem('comborunner.locale','en');
 startInterfaceLanguage().then(()=>createRoot(document.getElementById('root')).render(<Fixture/>));
 `,
@@ -105,7 +105,6 @@ app.whenReady().then(async()=>{let win;try{
  await ready('!!document.querySelector(".composer-mode-menu")');await evaluate('document.fonts.ready');
  assert.deepEqual(await evaluate(rows),['Normal','Mods author','Navigator','Local check','Group chat']);
  assert.match(await evaluate('document.querySelector(".composer-mode-menu").textContent'),/A cloud model reasons and searches; a local model handles your files and private details\./);
- assert.deepEqual(await evaluate('window.fixture.ready'),[true,false,false,false]);
  await both('mode-menu','.composer-mode-menu, .conversation-composer');
  // Where the server does not offer it, the row is absent; a chat that arrived already in Hybrid can still leave it.
  await evaluate('window.fixture.scene("not-offered")');await ready(rows+'.length===4');
@@ -127,6 +126,16 @@ app.whenReady().then(async()=>{let win;try{
  assert.deepEqual(await evaluate('[...document.querySelectorAll(".hybrid-model select")].map(e=>e.value)'),['haiku','pugport-omlx/synthetic-local-35b']);
  assert.equal(await evaluate('document.querySelector(".hybrid-actions button").textContent'),'Use these two');
  await both('picker','.hybrid-popover, .conversation-composer');
+ // One click on the home composer: off, preparing (clicking again gives up) and on with the pair it found.
+ const toggle='[...document.querySelectorAll(".home-ways button")].map(e=>[e.textContent,e.getAttribute("aria-pressed"),e.disabled])';
+ await evaluate('window.fixture.scene("toggle-off")');await ready('!!document.querySelector(".home-ways")');
+ assert.deepEqual(await evaluate(toggle),[['Local check','false',false]]);
+ await evaluate('window.fixture.scene("toggle-preparing")');await ready('!!document.querySelector(".home-ways [role=status]")');
+ assert.deepEqual(await evaluate(toggle),[['Local check','true',false]]);
+ await evaluate('window.fixture.scene("toggle-on")');await ready('!!document.querySelector(".home-ways-pair")');
+ assert.equal(await evaluate('document.querySelector(".home-ways-pair").textContent'),'Claude · Local + synthetic-local-35b');
+ await evaluate('document.querySelector(".home-ways-pair").click()');
+ assert.equal(await evaluate('window.fixture.saved.at(-1)'),'choose');
  await evaluate('window.fixture.scene("chip")');await ready('!!document.querySelector(".composer-mode-tag")&&!document.querySelector(".hybrid-popover")');
  assert.equal(await evaluate('document.querySelector(".composer-mode-tag .composer-mode-open").textContent'),'Local check· Claude · Local + oMLX');
  await both('chip','.conversation-composer');

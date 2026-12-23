@@ -97,6 +97,11 @@ export function localServerLauncher(
   return bundled ? openApp('LM Studio.app', bundled) : undefined;
 }
 
+/** The local model server installed on this Mac that PugPort can start, oMLX first. */
+export function installedLocalServer(host: Host = currentHost()): LocalServerName | undefined {
+  return (['omlx', 'ollama', 'lmstudio'] as const).find((name) => localServerLauncher(name, host));
+}
+
 /**
  * Whether the server is still loading the model it loads at startup. oMLX opens its port and lists its models first,
  * then loads a pinned model in the background (tens of GB, 10–60 s); its /health answers 503 "loading" until then.

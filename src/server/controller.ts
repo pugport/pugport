@@ -312,7 +312,7 @@ import { localDocument, localFileContext, withLocalFiles } from './local-files.t
 import { commandKey } from './platform/command-key.ts';
 import { hybridModeAvailable } from './platform/hybrid.ts';
 import { LocalServers, localServerAddress, type LocalServerStart, type SavedLocalServer } from './local-servers.ts';
-import { localServerLoading } from './platform/local-servers.ts';
+import { installedLocalServer, localServerLoading } from './platform/local-servers.ts';
 import {
   checkHybridRoute,
   hybridCardUnavailable,
@@ -1987,16 +1987,17 @@ export class Controller extends EventEmitter {
    * `pugport --local`: this Mac's local model card and the model to pin to it. The flag is the user's opt-in, so a
    * missing oMLX card is added and a card that is off is turned on; no other card is ever chosen instead.
    */
-  async useLocalModel(model?: string): Promise<LocalModelPick> {
+  async useLocalModel(model?: string, saved?: { runtimeId: string; model?: string }): Promise<LocalModelPick> {
     if (!localModelSources(this.host)) throw new Error('--local 只在 macOS 上可用。');
     const preferred = this.settings.defaultLocalModel;
+    const named = (id: string | undefined) =>
+      this.targets.find((target) => target.id === id && localModelCard(target, this.host));
     const existing =
-      this.targets.find((target) => target.id === preferred?.runtimeId && localModelCard(target, this.host)) ??
-      preferredLocalCard(this.targets, this.host);
+      named(saved?.runtimeId) ?? named(preferred?.runtimeId) ?? preferredLocalCard(this.targets, this.host);
     const wasEnabled = existing?.enabled === true;
-    const preset = apiPreset(existing?.apiProvider ?? 'omlx')!;
+    const preset = apiPreset(existing?.apiProvider ?? installedLocalServer(this.host) ?? 'omlx')!;
     const card = existing ?? {
-      ...apiTarget(this.root, this.dataDir, preset, 'api-omlx', preset.label),
+      ...apiTarget(this.root, this.dataDir, preset, `api-${preset.id}`, preset.label),
       enabled: false,
     };
     const address = card.apiBaseUrl ?? preset.endpoint!.baseUrl;
@@ -2012,16 +2013,17 @@ export class Controller extends EventEmitter {
     const served = probe.models.map((item) => item.id);
     if (!served.length) throw new Error(`本机模型服务 ${address} 上还没有模型。`);
     const prefix = `${preset.runtimeProvider}/`;
-    const fallback =
-      existing && preferred?.runtimeId === existing.id && preferred.model.startsWith(prefix)
-        ? preferred.model.slice(prefix.length)
-        : undefined;
-    const wanted = model?.startsWith(prefix)
-      ? model.slice(prefix.length)
-      : (model ?? (fallback && served.includes(fallback) ? fallback : undefined));
+    const fallback = [saved, preferred]
+      .filter((item) => existing && item?.runtimeId === existing.id && item.model?.startsWith(prefix))
+      .map((item) => item!.model!.slice(prefix.length))
+      .find((id) => served.includes(id));
+    const wanted = model?.startsWith(prefix) ? model.slice(prefix.length) : (model ?? fallback);
     if (wanted && !served.includes(wanted))
       throw new Error(`本机模型服务上没有模型 ${wanted}。可用：${served.join('、')}`);
-    const chosen = `${prefix}${wanted ?? served[0]}`;
+    // A model Ollama sends to ollama.com is never picked for the user as a local one.
+    const own = served.find((id) => preset.id !== 'ollama' || !ollamaCloudModel(id));
+    if (!wanted && !own) throw new Error(`本机模型服务 ${address} 上还没有模型。`);
+    const chosen = `${prefix}${wanted ?? own}`;
     if (!existing) await this.addFreeSource(preset.id);
     else if (!wasEnabled) this.updateTarget(existing.id, { enabled: true });
     const target = existing ?? this.targets.filter((item) => item.apiProvider === preset.id).at(-1)!;
@@ -4299,6 +4301,31 @@ export class Controller extends EventEmitter {
     run.hybridGate = mergeGateSummary(run.hybridGate, summary);
     if (record) record(event);
     else this.recordRunEvent(run.id, event);
+  }
+  /**
+   * Local check in one click: the saved pair where it still works, else the Claude or paid API card with the most
+   * left and the local model this Mac has, with its server started and its card turned on. Nothing is installed.
+   */
+  async readyHybridRoute(saved?: HybridRoute): Promise<HybridRoute> {
+    if (!hybridModeAvailable(this.host)) throw new Error('本机把关只在 macOS 上可用。');
+    const cards = this.hybridCards();
+    const usable = cards.cloud.filter((card) => !card.reason).map((card) => card.id);
+    const target = (id: string) => this.targets.find((item) => item.id === id);
+    const left = new Map(quotaLines(this.snapshots, this.targets).map((line) => [line.id, line.tightest]));
+    // A subscription the user already pays for comes before a metered key; an unread quota before a used-up one.
+    const rank = (id: string) => (target(id)?.provider === 'claude' ? 1000 : 0) + (left.get(id) ?? 1);
+    const spent = (id: string) => left.get(id) === 0;
+    const cloud = [...usable].sort((a, b) => Number(spent(a)) - Number(spent(b)) || rank(b) - rank(a))[0];
+    const keepCloud = saved && !checkHybridRoute(saved, this.targets, this.host).cloud;
+    if (!keepCloud && !cloud)
+      throw new Error('本机把关的云端一方需要 Claude 或付费 API，现在一个都不能用。请先在设置里登录 Claude。');
+    const keepLocal = saved && this.localCard(saved.local.runtimeId, saved.local.model) ? saved.local : undefined;
+    if (!this.targets.some((item) => localModelCard(item, this.host))) await this.detectLocalFreeSources();
+    const local = await this.useLocalModel(undefined, keepLocal);
+    return {
+      cloud: keepCloud ? { ...saved.cloud } : { runtimeId: cloud! },
+      local: { runtimeId: local.runtimeId, model: local.model },
+    };
   }
   /** Every card with the side it may take, for the Hybrid pickers. */
   private hybridCards(): HybridCards {

@@ -25,22 +25,67 @@ const cardName = (state: Pick<AppState, 'targets'>, id: string | undefined) => {
   return target ? shownName(target.label) : (id ?? '');
 };
 
-/** Whether the saved pair can be used as it is; anything else opens the picker first. */
-export function hybridPairReady(cards: HybridCards | undefined, route: HybridRoute | undefined): boolean {
-  const usable = (side: HybridCards['cloud'], id: string) =>
-    side.some((card) => card.id === id && (!card.reason || card.reason === 'unavailable'));
-  return !!cards && !!route && usable(cards.cloud, route.cloud.runtimeId) && usable(cards.local, route.local.runtimeId);
-}
-
-/** "Claude · 本机 + oMLX": the pair as the chip and the menu show it. */
+/** "Claude + Qwen4-35B": the pair as the chip and the menu show it. */
 export function hybridPairLabel(state: Pick<AppState, 'targets'>, route: HybridRoute | undefined) {
   if (!route) return undefined;
   return (
     <>
       <span translate="no">{cardName(state, route.cloud.runtimeId)}</span>
       {' + '}
-      <span translate="no">{cardName(state, route.local.runtimeId)}</span>
+      <span translate="no">
+        {route.local.model ? modelName(route.local.model) : cardName(state, route.local.runtimeId)}
+      </span>
     </>
+  );
+}
+
+/** A local model's own name: `pugport-omlx/org/Qwen4-35B-A3B-oQ8e-mtp` reads "Qwen4-35B-A3B-oQ8e-mtp". */
+const modelName = (id: string) => id.split('/').at(-1)!;
+
+/**
+ * Local check on the home composer: one click turns it on with the models found on this computer, and says which.
+ * `preparing`: the local model is starting; clicking again gives up.
+ */
+export function LocalCheckToggle({
+  on,
+  preparing,
+  busy,
+  pair,
+  onToggle,
+  onChoose,
+}: {
+  on: boolean;
+  preparing: boolean;
+  busy: boolean;
+  pair: React.ReactNode;
+  onToggle: () => void;
+  onChoose: () => void;
+}) {
+  return (
+    <div className="home-ways">
+      <button
+        type="button"
+        aria-pressed={on || preparing}
+        disabled={busy && !preparing}
+        title="本机模型读写文件，云端模型只收到检查过的文字"
+        onClick={onToggle}
+      >
+        <ShieldHalf size={14} aria-hidden="true" />
+        本机把关
+      </button>
+      {preparing ? (
+        <span className="home-ways-note" role="status">
+          正在准备本机模型…
+        </span>
+      ) : (
+        on &&
+        pair && (
+          <button type="button" className="home-ways-pair" title="更换这两个模型" onClick={onChoose}>
+            {pair}
+          </button>
+        )
+      )}
+    </div>
   );
 }
 

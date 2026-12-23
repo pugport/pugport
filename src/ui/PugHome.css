@@ -181,6 +181,18 @@
   color: var(--text);
   font-weight: var(--weight-medium);
 }
+.home-ways-note {
+  align-self: center;
+  padding: 0 6px;
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+.home-ways .home-ways-pair {
+  min-width: 0;
+  max-width: 34ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .dispatch-note {
   display: flex;
   align-items: center;

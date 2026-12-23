@@ -1945,6 +1945,11 @@ app.patch('/api/conversations/:id', (req, res) => {
       : workspace.conversation(req.params.id).conversation,
   );
 });
+// Local check in one click: the pair to use, once the local model answers. The chat is changed by the PATCH after it.
+app.post('/api/local-check/pair', refuseExecutors, async (req, res) => {
+  const { saved } = z.object({ saved: hybridRouteSchema.optional() }).strict().parse(req.body);
+  res.json(await controller.readyHybridRoute(saved));
+});
 app.patch('/api/conversations/:id/group-chat', (req, res) => {
   const { group } = z
     .object({
