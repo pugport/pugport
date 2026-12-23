@@ -14,7 +14,6 @@ import { formatElapsedDuration } from '../WorkflowElapsed';
 import { withNames } from '../i18n';
 import { PugPackClusterSprite } from './PugPixelAvatars';
 import { assignPugRoster, type PugAssignment } from './pug-roster';
-import { activatePugPackTemplate, type PugPackTemplate } from './pug-pack-templates';
 import {
   pugMemberTone,
   type PugMemberPanel,
@@ -32,7 +31,6 @@ import {
 } from './PackTimeline';
 import { packLocalTargets } from './pack-timeline';
 import { PugPackBoard, buildPugBoardTimeline, type PugPackFailedRetry } from './PugPackBoard';
-import { PugPackTemplatePicker } from './PugPackTemplates';
 import { PugMemberDetail } from './PugMemberDetail';
 
 const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));
@@ -143,8 +141,6 @@ export type PugPackDashboardViewProps = {
     subset?: readonly SwarmMemberView[],
   ) => Promise<PugPackFanOutResult | undefined>;
   onInspect: (runId: string) => void;
-  onPickTemplate?: (template: PugPackTemplate) => void;
-  templateDisabled?: boolean;
   onRefresh: () => void;
   onBackToChat?: () => void;
   onCreateChild?: (member: SwarmMemberView) => void;
@@ -232,13 +228,6 @@ export function PugPackDashboardView(props: PugPackDashboardViewProps) {
         />
       ),
     };
-  const templates = props.onPickTemplate && (
-    <PugPackTemplatePicker
-      projectScope={project?.scope}
-      disabled={props.templateDisabled}
-      onPickTemplate={props.onPickTemplate}
-    />
-  );
 
   return (
     <section className="pug-pack-dashboard" aria-label="狗群看板">
@@ -305,37 +294,34 @@ export function PugPackDashboardView(props: PugPackDashboardViewProps) {
             loading ? (
               <p className="pack-empty">正在读取狗群成员…</p>
             ) : (
-              (templates ?? <p className="pack-empty">狗群里还没有成员</p>)
+              <p className="pack-empty">狗群里还没有成员</p>
             )
           ) : (
             <>
               <PackTimeline data={data} roster={roster} selectedId={selected?.id} onSelectMember={choose} />
-              <div className={templates ? 'pack-below' : undefined}>
-                <PugPackBoard
-                  members={members}
-                  roster={roster}
-                  services={services}
-                  timeline={messages}
-                  memberMessages={props.memberMessages}
-                  communications={props.communications}
-                  loading={loading}
-                  sending={props.sending}
-                  draft={props.boardDraft}
-                  target={props.boardTarget}
-                  onTargetChange={props.onBoardTargetChange}
-                  failedRetry={props.boardFailedRetry}
-                  onFailedRetryChange={props.onBoardFailedRetryChange}
-                  onDraft={props.onBoardDraft}
-                  onSelectMember={onSelectMember}
-                  onSendMember={(member, text, submittedDraft) =>
-                    props.onSendBoardMember
-                      ? props.onSendBoardMember(member, text, submittedDraft)
-                      : props.onSendMember(member, text, submittedDraft)
-                  }
-                  onSendAll={(text, submittedDraft, subset) => props.onSendAll(text, submittedDraft, subset)}
-                />
-                {templates}
-              </div>
+              <PugPackBoard
+                members={members}
+                roster={roster}
+                services={services}
+                timeline={messages}
+                memberMessages={props.memberMessages}
+                communications={props.communications}
+                loading={loading}
+                sending={props.sending}
+                draft={props.boardDraft}
+                target={props.boardTarget}
+                onTargetChange={props.onBoardTargetChange}
+                failedRetry={props.boardFailedRetry}
+                onFailedRetryChange={props.onBoardFailedRetryChange}
+                onDraft={props.onBoardDraft}
+                onSelectMember={onSelectMember}
+                onSendMember={(member, text, submittedDraft) =>
+                  props.onSendBoardMember
+                    ? props.onSendBoardMember(member, text, submittedDraft)
+                    : props.onSendMember(member, text, submittedDraft)
+                }
+                onSendAll={(text, submittedDraft, subset) => props.onSendAll(text, submittedDraft, subset)}
+              />
             </>
           )}
         </div>
@@ -372,34 +358,16 @@ export function PugPackDashboard({
   notify,
   onInspect,
   onBackToChat,
-  onPrefillComposer,
-  onPickTemplate,
   initialMemberId,
   renderMemberPanel,
 }: PugPackDashboardProps) {
   const [boardTarget, setBoardTarget] = useState<'all' | string>();
   const [boardFailedRetry, setBoardFailedRetry] = useState<PugPackFailedRetry>();
-  const [templatePending, setTemplatePending] = useState(false);
-  const templateLockRef = useRef(false);
-  const mountedRef = useRef(true);
-  const conversationRef = useRef(conversation.id);
-  conversationRef.current = conversation.id;
-
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-      templateLockRef.current = false;
-    };
-  }, []);
-
   const swarm = useSwarmWorkspaceState({ state, conversation, api, reload, notify });
 
   useEffect(() => {
     setBoardTarget(undefined);
     setBoardFailedRetry(undefined);
-    templateLockRef.current = false;
-    setTemplatePending(false);
   }, [conversation.id]);
 
   // Scope the dashboard strictly to the current root pack family; retain archived family members for Board history.
@@ -466,69 +434,7 @@ export function PugPackDashboard({
   const roster = useMemo(() => assignPugRoster(fullFamilyMembers), [fullFamilyMembers]);
   const selected = activeMembers.find((member) => member.id === swarm.selectionKey);
 
-  const hasTemplateHandler = Boolean((onPickTemplate || onPrefillComposer) && !conversation.incognito);
-  const pickTemplate = hasTemplateHandler
-    ? (template: PugPackTemplate) => {
-        if (templateLockRef.current) return;
-        const ownerId = conversation.id;
-        templateLockRef.current = true;
-        setTemplatePending(true);
-        if (onPickTemplate) {
-          void Promise.resolve(onPickTemplate(template))
-            .catch((cause) => {
-              if (mountedRef.current && conversationRef.current === ownerId)
-                notify({ tone: 'error', message: errorText(cause) });
-            })
-            .finally(() => {
-              if (mountedRef.current && conversationRef.current === ownerId) {
-                templateLockRef.current = false;
-                setTemplatePending(false);
-              }
-            });
-          return;
-        }
-        if (!onPrefillComposer) {
-          templateLockRef.current = false;
-          setTemplatePending(false);
-          return;
-        }
-        void activatePugPackTemplate({
-          api,
-          conversationId: ownerId,
-          projectScope: swarm.project?.scope,
-          childWorkspaceMode: conversation.childWorkspaceMode,
-          template,
-          onPrefill: onPrefillComposer,
-          reload,
-          isCurrent: () => mountedRef.current && conversationRef.current === ownerId,
-        })
-          .then((stillCurrent) => {
-            if (stillCurrent && mountedRef.current && conversationRef.current === ownerId) onBackToChat?.();
-          })
-          .catch((cause) => {
-            if (mountedRef.current && conversationRef.current === ownerId)
-              notify({ tone: 'error', message: errorText(cause) });
-          })
-          .finally(() => {
-            if (mountedRef.current && conversationRef.current === ownerId) {
-              templateLockRef.current = false;
-              setTemplatePending(false);
-            }
-          });
-      }
-    : undefined;
-
-  const projectUsable = Boolean(
-    swarm.project &&
-    swarm.project.id === conversation.projectId &&
-    !swarm.project.removedAt &&
-    !conversation.deletedAt &&
-    !conversation.closedAt,
-  );
-  const canShowOnboarding =
-    projectUsable && swarm.project?.scope === 'chat' && !conversation.collaborationEnabled && !conversation.incognito;
-
-  if (!swarm.projectAllowed && !canShowOnboarding) return null;
+  if (!swarm.projectAllowed) return null;
   return (
     <PugPackDashboardView
       conversation={conversation}
@@ -578,8 +484,6 @@ export function PugPackDashboard({
         })
       }
       onInspect={onInspect}
-      onPickTemplate={pickTemplate}
-      templateDisabled={templatePending || !hasTemplateHandler}
       onRefresh={swarm.refresh}
       onBackToChat={onBackToChat}
       renderMemberPanel={renderMemberPanel}

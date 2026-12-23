@@ -20,12 +20,10 @@ import {
   PugPackDashboardView,
   PugPackOpenButton,
   PugPackSidebarPill,
-  activatePugPackTemplate,
   assignPugRoster,
   buildPackTimeline,
   buildPugBoardTimeline,
   countActiveDescendants,
-  getPugPackTemplates,
   parseBoardTarget,
   type PugMemberPanel,
 } from '../src/ui/pug-pack/index.ts';
@@ -98,80 +96,6 @@ function makeRun(id: string, extra: Partial<RunRecord> = {}): RunRecord {
     ...extra,
   };
 }
-
-test('everyday templates hide Code Review in ordinary chats and prefill without auto-sending', async () => {
-  const chatTemplates = getPugPackTemplates('chat');
-  assert.equal(chatTemplates.length, 4);
-  assert.ok(!chatTemplates.some((item) => item.id === 'code-review'));
-  assert.deepEqual(
-    chatTemplates.map((item) => item.id),
-    ['deep-research', 'compare-options', 'long-doc-fact-check', 'travel-event-planner'],
-  );
-
-  const projectTemplates = getPugPackTemplates('project');
-  assert.equal(projectTemplates.length, 5);
-  assert.ok(projectTemplates.some((item) => item.id === 'code-review'));
-
-  const calls: Array<{ path: string; body: unknown; method?: string }> = [];
-  let prefilled = '';
-  let reloaded = false;
-  const api: Api = async <T>(path: string, body?: unknown, method?: string) => {
-    calls.push({ path, body, method });
-    return {} as T;
-  };
-  const activatedChat = await activatePugPackTemplate({
-    api,
-    conversationId: 'chat-42',
-    projectScope: 'chat',
-    template: chatTemplates[0]!,
-    onPrefill: (prompt) => {
-      prefilled = prompt;
-    },
-    reload: async () => {
-      reloaded = true;
-    },
-  });
-  assert.equal(activatedChat, true);
-  assert.deepEqual(calls, [
-    {
-      path: '/api/conversations/chat-42/work/settings',
-      body: { collaborationEnabled: true, childWorkspaceMode: 'snapshot' },
-      method: 'PATCH',
-    },
-  ]);
-  assert.equal(prefilled, chatTemplates[0]!.prompt);
-  assert.equal(reloaded, true);
-
-  // Project scope activates swarm via PATCH /api/conversations/:id, and stale conversation switches abort before prefill.
-  calls.length = 0;
-  prefilled = '';
-  const activatedProject = await activatePugPackTemplate({
-    api,
-    conversationId: 'proj-chat-7',
-    projectScope: 'project',
-    template: projectTemplates[4]!,
-    onPrefill: (prompt) => {
-      prefilled = prompt;
-    },
-  });
-  assert.equal(activatedProject, true);
-  assert.deepEqual(calls, [{ path: '/api/conversations/proj-chat-7', body: { swarm: true }, method: 'PATCH' }]);
-  assert.equal(prefilled, projectTemplates[4]!.prompt);
-
-  prefilled = '';
-  const stale = await activatePugPackTemplate({
-    api,
-    conversationId: 'chat-stale',
-    projectScope: 'chat',
-    template: chatTemplates[0]!,
-    onPrefill: (prompt) => {
-      prefilled = prompt;
-    },
-    isCurrent: () => false,
-  });
-  assert.equal(stale, false);
-  assert.equal(prefilled, '', 'switching chats mid-PATCH never prefills into another chat');
-});
 
 test('canShowSwarmMemberPanel unlocks ordinary chats only when collaborationEnabled is true', async () => {
   assert.equal(canShowSwarmMemberPanel(chatProject, { ...conversation, collaborationEnabled: undefined }), false);
@@ -397,13 +321,12 @@ test('dashboard shows the whole pack on one page, blocks fake pause buttons, dis
     onSendMember: async () => true,
     onSendAll: async () => undefined,
     onInspect() {},
-    onPickTemplate() {},
     onRefresh() {},
     onCancel() {},
     onBackToChat() {},
   };
 
-  // The page: goal, checklist, a lane per member, what they said, and the templates. No tabs, nothing opened by itself.
+  // The page: goal, checklist, a lane per member, and what they said. No tabs, nothing opened by itself.
   const plan = swarmPlan([root, researcher, external], members)!;
   const page = renderToStaticMarkup(createElement(PugPackDashboardView, { ...baseProps, plan }));
   assert.match(page, /Task for root/);
@@ -413,7 +336,6 @@ test('dashboard shows the whole pack on one page, blocks fake pause buttons, dis
   assert.match(page, /它们在说什么/);
   assert.match(page, /Start with trains\./);
   assert.match(page, /<option value="all">整群<\/option>/);
-  assert.match(page, /组一支新的/);
   assert.match(page, /aria-label="刷新狗群"/);
   assert.match(page, /返回对话/);
   assert.doesNotMatch(page, /role="tab"|side-sheet/);
@@ -461,12 +383,11 @@ test('dashboard shows the whole pack on one page, blocks fake pause buttons, dis
   assert.match(renderToStaticMarkup(createElement('div', null, panel?.content)), /Found 3 routes\./);
   assert.equal(typeof hosted, 'string');
 
-  // Empty state renders everyday template picker (no Code Review for scope='chat')
+  // Packs are made on their own page, so an empty board only says so.
   const emptyHtml = renderToStaticMarkup(
     createElement(PugPackDashboardView, { ...baseProps, members: [], workflows: [], runs: [] }),
   );
-  assert.match(emptyHtml, /深度调研团/);
-  assert.doesNotMatch(emptyHtml, /项目代码审查团/);
+  assert.match(emptyHtml, /狗群里还没有成员/);
 
   // Wave 2B Sidebar Pill & Open Pack Button
   assert.equal(
@@ -488,61 +409,24 @@ test('dashboard shows the whole pack on one page, blocks fake pause buttons, dis
   assert.match(openBtnHtml, /pug-pack-open-dot/);
 });
 
-test('interactive dashboard opens a member from its lane and opts ordinary chat in via template', async () => {
+test('interactive dashboard opens a member from its lane and shows nothing before a chat opens collaboration', async () => {
   const code = await uiBundle('src/ui/pug-pack/PugPackDashboard.tsx');
   const h = uiHarness(code);
-  const calls: Array<{ path: string; body: unknown; method?: string }> = [];
-  let prefilled = '';
-  let returnedToChat = false;
-
-  // Ordinary chat NOT yet opted into collaboration shows everyday template picker without fetching /swarm.
-  const freshChat: Conversation = { ...conversation, collaborationEnabled: undefined, swarm: false };
-  const api: Api = async <T>(path: string, body?: unknown, method?: string) => {
-    calls.push({ path, body, method });
-    return { workflows: [] } as T;
-  };
-  let tree = h.render('PugPackDashboard', {
+  const calls: string[] = [];
+  const closed = h.render('PugPackDashboard', {
     state: { projects: [chatProject], targets: [], runs: [], workflows: [] } as unknown as AppState,
-    conversation: freshChat,
-    api,
+    conversation: { ...conversation, collaborationEnabled: undefined, swarm: false },
+    api: async (path: string) => {
+      calls.push(path);
+      return { workflows: [] };
+    },
     reload: async () => {},
     notify() {},
     onInspect() {},
-    onBackToChat: () => {
-      returnedToChat = true;
-    },
-    onPrefillComposer: (prompt: string) => {
-      prefilled = prompt;
-    },
   });
   await nextTurn();
+  assert.equal(closed, null);
   assert.equal(calls.length, 0, 'does not fetch /swarm before ordinary chat opts in');
-  assert.equal(tree.type?.name, 'PugPackDashboardView');
-  assert.equal(tree.props.loading, false, 'onboarding view is immediately ready without waiting on /swarm');
-  assert.equal(tree.props.members.length, 0);
-  const chatTemplate = getPugPackTemplates('chat')[0]!;
-  tree.props.onPickTemplate(chatTemplate);
-  await nextTurn();
-  assert.equal(calls.length, 1);
-  assert.equal(calls[0]!.method, 'PATCH');
-  assert.equal(calls[0]!.path, '/api/conversations/conv-pack/work/settings');
-  assert.deepEqual(JSON.parse(JSON.stringify(calls[0]!.body)), {
-    collaborationEnabled: true,
-    childWorkspaceMode: 'snapshot',
-  });
-  assert.equal(prefilled, chatTemplate.prompt, 'prefills composer without auto-sending');
-  assert.equal(returnedToChat, true);
-
-  // Incognito ordinary chats are excluded from onboarding (server rejects collaboration settings on incognito chats).
-  const incognitoTree = h.render('PugPackDashboard', {
-    state: { projects: [chatProject], targets: [], runs: [], workflows: [] } as unknown as AppState,
-    conversation: { ...freshChat, incognito: true },
-    api,
-    reload: async () => {},
-    notify() {},
-    onInspect() {},
-  });
-  assert.equal(incognitoTree, null);
   h.unmount();
 
   // Choosing a lane reports that member; the page has no other place to go.
@@ -576,7 +460,6 @@ test('interactive dashboard opens a member from its lane and opts ordinary chat 
     onSendMember: async () => true,
     onSendAll: async () => undefined,
     onInspect() {},
-    onPickTemplate() {},
     onRefresh() {},
   });
   const timeline = findNode(packView, (node) => node.type?.name === 'PackTimeline');
@@ -661,8 +544,8 @@ test('two-root conversation scopes dashboard & @all strictly to the active root 
     ...props,
     conversation: { ...conversation, collaborationEnabled: false },
   });
-  assert.equal(disabledView.props.members.length, 0);
-  assert.equal(afterDisable.props.members.length, 0);
+  assert.equal(disabledView, null);
+  assert.equal(afterDisable, null);
   h.unmount();
 });
 
@@ -841,7 +724,7 @@ test('eligibility rules, editable board textarea, stopped roots, waiting blocked
   assert.match(stopBranchHtml, /停止此成员及 3 位下级/);
 });
 
-test('partial @all failure preserves draft and retries only failed members; template activation matches server contract', async () => {
+test('partial @all failure preserves draft and retries only failed members', async () => {
   const root = makeWorkflow('root');
   const a = makeWorkflow('a', {
     delegation: { parentId: 'root', requestId: 'a', role: 'scout', agent: { label: '研究员' } },
@@ -903,75 +786,10 @@ test('partial @all failure preserves draft and retries only failed members; temp
   assert.deepEqual(sentSubsets, [undefined, ['b']], 'second send retries ONLY the failed member');
   assert.equal(draftValue, '');
   h.unmount();
-
-  // Verify real ConversationActions.setSwarm rejects scope='chat' while ordinary-chat template uses /work/settings instead.
-  const { ConversationActions } = await import('../src/server/conversation-actions.ts');
-  const saved: Record<string, unknown> = {};
-  const fakeWorkspace = {
-    store: {
-      get: (kind: string, id: string) =>
-        kind === 'conversation'
-          ? { ...conversation, id, collaborationEnabled: false, swarm: false }
-          : kind === 'project'
-            ? chatProject
-            : undefined,
-      save: (_kind: string, _id: string, _owner: string, value: unknown) => {
-        saved.value = value;
-      },
-    },
-    notifyConversationChanged() {},
-  };
-  const actions = new ConversationActions(fakeWorkspace as never);
-  assert.throws(() => actions.setSwarm(conversation.id, true), /只有项目对话可以开启蜂群模式/);
-  const routesHit: string[] = [];
-  await activatePugPackTemplate({
-    api: async <T>(path: string, body?: unknown) => {
-      routesHit.push(path);
-      if (path.endsWith(`/api/conversations/${conversation.id}`)) {
-        actions.setSwarm(conversation.id, Boolean((body as { swarm?: boolean })?.swarm));
-      }
-      return {} as T;
-    },
-    conversationId: conversation.id,
-    projectScope: chatProject.scope,
-    template: getPugPackTemplates('chat')[0]!,
-    onPrefill() {},
-  });
-  assert.deepEqual(routesHit, [`/api/conversations/${conversation.id}/work/settings`]);
 });
 
-test('unmount stops pending template/fan-out, leading-space mentions, Enter retries failed-only, waiting root priority, archived history, and exact cancel scope', async () => {
-  // 1. Unmount mid-template PATCH prevents prefill/onBackToChat; unmount mid-fanOutAll stops remaining sends.
+test('unmount stops pending fan-out, leading-space mentions, Enter retries failed-only, waiting root priority, archived history, and exact cancel scope', async () => {
   const dashCode = await uiBundle('src/ui/pug-pack/PugPackDashboard.tsx');
-  let resolvePatch!: () => void;
-  let prefilledAfterUnmount = false;
-  let backedAfterUnmount = false;
-  const hUnmount = uiHarness(dashCode);
-  const freshChat: Conversation = { ...conversation, collaborationEnabled: undefined, swarm: false };
-  const unmountTree = hUnmount.render('PugPackDashboard', {
-    state: { projects: [chatProject], targets: [], runs: [], workflows: [] } as unknown as AppState,
-    conversation: freshChat,
-    api: async () =>
-      new Promise<unknown>((resolve) => {
-        resolvePatch = () => resolve({});
-      }),
-    reload: async () => {},
-    notify() {},
-    onInspect() {},
-    onPrefillComposer: () => {
-      prefilledAfterUnmount = true;
-    },
-    onBackToChat: () => {
-      backedAfterUnmount = true;
-    },
-  });
-  unmountTree.props.onPickTemplate(getPugPackTemplates('chat')[0]!);
-  hUnmount.unmount();
-  resolvePatch();
-  await nextTurn();
-  assert.equal(prefilledAfterUnmount, false, 'unmounted dashboard does not prefill after late PATCH');
-  assert.equal(backedAfterUnmount, false, 'unmounted dashboard does not navigate back after late PATCH');
-
   // Unmount mid-fanOutAll stops posting to subsequent members.
   const r1 = makeWorkflow('r1');
   const w1 = makeWorkflow('w1', { delegation: { parentId: 'r1', requestId: '1', role: 'worker' } });

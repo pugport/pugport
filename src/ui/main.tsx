@@ -60,3 +60,4 @@ import './StartChecklist.css';
 import './ProblemReport.css';
 import './shell.css';
 import './PugHome.css';
+import './PacksPage.css';

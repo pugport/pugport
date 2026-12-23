@@ -3,15 +3,18 @@ import { ShieldHalf } from 'lucide-react';
 import { quotaLines, quotaPlan, type QuotaLine } from '../shared/quota-summary';
 import { workflowAttention } from '../shared/conversation-activity';
 import type { HybridRoute } from '../shared/hybrid';
+import type { ConversationPack, PackExecutor } from '../shared/packs';
 import type { AppState, Conversation, RouteDecision, RuntimeTarget, Workflow } from '../shared/types';
 import { serviceOf, type ServiceId } from '../shared/service';
 import { PixelMeter, ServicePug } from './ServicePug';
 import { SideSheet } from './SideSheet';
 import { compactResetLabel } from './UsageQuota';
 import { isExecutingWorkflow } from './queue-utils';
-import { shownName, shownTitle, withNames } from './i18n';
+import { shownName, shownTitle, translateInterfaceText, withNames } from './i18n';
+import { PackPug, assignPugRoster, packServices, type PackService } from './pug-pack';
 import type { Api } from './Workspace';
 
+const leadPug = assignPugRoster([{ id: 'lead', depth: 0 }]).get('lead');
 /** Enough for one calm row; the rest stay on the usage page. */
 const rowLimit = 6;
 
@@ -209,6 +212,59 @@ export function PugHome({
   );
 }
 
+/** The collar colours a pack knows; another service's pug keeps its own collar. */
+const packService = (service: ServiceId) =>
+  (packServices as readonly string[]).includes(service) ? (service as PackService) : undefined;
+
+/** A new task a pack will do: its lead and members, and who does each part. */
+export function PackHome({
+  state,
+  pack,
+  lead,
+}: {
+  state: Pick<AppState, 'targets'>;
+  pack: ConversationPack;
+  lead?: PackExecutor;
+}) {
+  const roster = assignPugRoster(pack.members.map((member) => ({ id: member.name, depth: 1, role: member.name })));
+  const seats = [
+    { key: '\u0000lead', name: translateInterfaceText('领航员'), executor: lead, assignment: undefined },
+    ...pack.members.map((member) => ({
+      key: member.name,
+      name: translateInterfaceText(member.name),
+      executor: member.executor,
+      assignment: roster.get(member.name),
+    })),
+  ];
+  return (
+    <div className="pug-home">
+      <h1 className="pug-home-project" translate="no">
+        {translateInterfaceText(pack.name)}
+      </h1>
+      <div className="pug-row pack-home-row" role="list">
+        {seats.map(({ key, name, executor, assignment }) => {
+          const target = state.targets.find((item) => item.id === executor?.runtimeId && item.enabled);
+          return (
+            <div role="listitem" key={key} className="pack-home-seat">
+              <PackPug
+                assignment={assignment ?? leadPug}
+                service={target && packService(serviceOf(target))}
+                scale={4}
+              />
+              <span className="pug-name" translate="no">
+                {name}
+              </span>
+              <span className="pug-reset" translate="no">
+                {target ? pugName(state, target.label) : translateInterfaceText('自动')}
+              </span>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
 function AccountDetail({ state, pug, now }: { state: AppState; pug: HomePug; now: number }) {
   const plan = quotaPlan(state.runtimes.find((item) => item.id === pug.target.id))?.label;
   return (
@@ -247,11 +303,13 @@ export function DispatchNote({
   picked,
   expected,
   hybrid,
+  pack,
 }: {
   state: AppState;
   picked?: string;
   expected?: string;
   hybrid?: HybridRoute;
+  pack?: ConversationPack;
 }) {
   const name = (id: string | undefined) =>
     pugName(state, state.targets.find((target) => target.id === id)?.label ?? id ?? '');
@@ -265,6 +323,12 @@ export function DispatchNote({
           name(hybrid.local.runtimeId),
           name(hybrid.cloud.runtimeId),
         ])}
+      </p>
+    );
+  if (pack)
+    return (
+      <p className="dispatch-note">
+        {pack.confirmPlan ? '领航员先写计划给你看，你同意了再分给成员。' : '领航员先写计划，再分给成员，最后汇总给你。'}
       </p>
     );
   return (

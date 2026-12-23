@@ -2,7 +2,6 @@ import type { ReactNode } from 'react';
 import type { AppState, Conversation, Workflow } from '../../shared/types';
 import type { Api, Notice } from '../Workspace';
 import { memberState, type SwarmFanOutResult, type SwarmMemberView } from '../SwarmWorkspace';
-import type { PugPackTemplate } from './pug-pack-templates';
 
 export const PUG_ACTIVE_STATUSES: ReadonlyArray<Workflow['status']> = [
   'queued',
@@ -37,8 +36,6 @@ export type PugPackDashboardProps = {
   notify: (notice: Notice) => void;
   onInspect: (runId: string) => void;
   onBackToChat?: () => void;
-  onPrefillComposer?: (prompt: string) => void;
-  onPickTemplate?: (template: PugPackTemplate) => void;
   /** Opens this member's details once it has loaded. */
   initialMemberId?: string;
   /**

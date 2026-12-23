@@ -1,5 +1,5 @@
 import { currentLocale, translateInterfaceText, withNames } from './i18n';
-import { Check, CircleDashed, Compass, Puzzle, ShieldHalf, Sparkles, UsersRound, X } from 'lucide-react';
+import { Check, CircleDashed, Compass, Puzzle, ShieldHalf, Sparkles, UsersRound, Waypoints, X } from 'lucide-react';
 import { Fragment, useEffect, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react';
 import { effortName, orderedEfforts } from '../shared/effort';
 import type { RouteDecision, RuntimeSnapshot } from '../shared/types';
@@ -22,8 +22,11 @@ export function ModeChip({
   onToggle,
   onClear,
   detail,
+  pack,
 }: {
   mode?: WorkMode;
+  /** The pack this chat works with: its name stands for the mode. */
+  pack?: string;
   open: boolean;
   disabled?: boolean;
   onToggle: () => void;
@@ -31,8 +34,8 @@ export function ModeChip({
   /** Navigator: the saved route, e.g. "Opus 5.5 · High"; Group chat: how many members. */
   detail?: ReactNode;
 }) {
-  const Icon = modeIcons[mode ?? 'normal'];
-  const label = workModeCopy[mode ?? 'normal'].label;
+  const Icon = pack ? Waypoints : modeIcons[mode ?? 'normal'];
+  const label = pack ?? workModeCopy[mode ?? 'normal'].label;
   const title = disabled ? translateInterfaceText(modeLocked) : withNames('模式：{0}', [translateInterfaceText(label)]);
   const trigger = {
     type: 'button' as const,
@@ -67,6 +70,7 @@ export function ModeChip({
 /** One row per mode, one line each; the choice is saved on this chat and applies from the next message. */
 export function ModeMenu({
   mode,
+  pack,
   menuRef,
   onPick,
   route,
@@ -80,6 +84,7 @@ export function ModeMenu({
   onChooseMembers,
 }: {
   mode?: WorkMode;
+  pack?: string;
   menuRef?: RefObject<HTMLDivElement | null>;
   onPick: (mode: WorkMode | null) => void;
   /** Navigator's one setting: what the saved route is called ("自动" when none). */
@@ -102,7 +107,10 @@ export function ModeMenu({
       <p className="composer-menu-hint">只对这个对话生效，从下一条消息开始</p>
       {(['normal', ...workModeIds] as const).map((id) => {
         if (id === 'hybrid' && !hybridOffered && mode !== 'hybrid') return null;
-        const Icon = modeIcons[id];
+        // Working with several AIs starts from 狗群 in the sidebar; these rows only show a chat already in them.
+        if ((id === 'navigator' || id === 'group') && mode !== id) return null;
+        const packRow = id === 'navigator' && !!pack;
+        const Icon = packRow ? Waypoints : modeIcons[id];
         const checked = (mode ?? 'normal') === id;
         // The chosen mode's one setting sits directly under its own row.
         const setting =
@@ -136,7 +144,7 @@ export function ModeMenu({
                 <span className="composer-mode-choose">选择成员…</span>
               )}
             </button>
-          ) : checked && id === 'navigator' && onChooseRoute ? (
+          ) : checked && id === 'navigator' && !pack && onChooseRoute ? (
             <button
               type="button"
               role="menuitem"
@@ -173,8 +181,8 @@ export function ModeMenu({
               onClick={() => onPick(id === 'normal' ? null : id)}
             >
               <Icon size={15} />
-              <span>{workModeCopy[id].label}</span>
-              <small>{workModeCopy[id].description}</small>
+              <span>{packRow ? pack : workModeCopy[id].label}</span>
+              <small>{packRow ? '领航员先写计划，再分给成员' : workModeCopy[id].description}</small>
               {checked && <Check size={14} className="composer-menu-check" />}
             </button>
             {setting}

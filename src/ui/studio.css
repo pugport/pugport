@@ -10499,17 +10499,6 @@ button.message-attachment-link:hover {
   min-height: 0;
   flex-direction: column;
 }
-.pug-pack-template-panel {
-  position: relative;
-  margin: 12px auto 0;
-  width: min(760px, calc(100% - 32px));
-}
-.pug-pack-template-panel .pug-pack-template-close {
-  position: absolute;
-  top: 10px;
-  right: 10px;
-  z-index: 1;
-}
 .reply-story-footer {
   display: flex;
   flex-direction: column;

@@ -99,13 +99,21 @@ test('mode chip is a quiet icon in Normal, a tag with × otherwise, and locks wh
   assert.match(chip({ disabled: true }), /disabled=""/);
 });
 
-test('mode menu lists Normal, Mods author, Navigator and Group chat with the current one checked', () => {
+test('mode menu lists Normal and Mods author; Navigator and Group chat only in a chat already in them', () => {
   const html = renderToStaticMarkup(createElement(ModeMenu, { mode: 'mods-author', onPick() {} }));
   assert.deepEqual(
     [...html.matchAll(/role="menuitemradio" aria-checked="(true|false)"/g)].map((match) => match[1]),
-    ['false', 'true', 'false', 'false'],
+    ['false', 'true'],
   );
-  for (const label of ['普通', 'Mod 作者', '领航', '群聊']) assert.match(html, new RegExp(`<span>${label}</span>`));
+  for (const label of ['普通', 'Mod 作者']) assert.match(html, new RegExp(`<span>${label}</span>`));
+  assert.doesNotMatch(html, /<span>(领航|群聊)<\/span>/, 'working with several AIs starts from the Pack page');
+  const inside = (mode: 'navigator' | 'group', pack?: string) =>
+    renderToStaticMarkup(createElement(ModeMenu, { mode, pack, onPick() {}, onChooseRoute() {} }));
+  assert.match(inside('group'), /<span>群聊<\/span>/);
+  assert.match(inside('navigator'), /<span>领航<\/span>.*领航员使用/s);
+  const pack = inside('navigator', 'Mine');
+  assert.match(pack, /<span>Mine<\/span>/);
+  assert.doesNotMatch(pack, /领航员使用/, 'the lead is set in the pack itself');
   assert.match(renderToStaticMarkup(createElement(ModeMenu, { onPick() {} })), /aria-checked="true"[^>]*><svg/);
 });
 

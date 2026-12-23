@@ -99,15 +99,8 @@ import { deviceMentionPrefix } from '../shared/devices';
 import { calledFields, participantKey, stillNamed, withParticipant, withoutCalledName } from '../shared/participants';
 import { AgentPresetDialog } from './AgentPresets';
 import { SwarmPlanPanel, SwarmWorkspace, conversationPlan, type SwarmChatLine } from './SwarmWorkspace';
-import { DispatchNote, HomeTasks, PugHome, useRoutePreview } from './PugHome';
-import {
-  PugPackDashboard,
-  PugPackOpenButton,
-  PugPackTemplatePicker,
-  activatePugPackTemplate,
-  pugPackPresence,
-  type PugPackTemplate,
-} from './pug-pack';
+import { DispatchNote, HomeTasks, PackHome, PugHome, useRoutePreview } from './PugHome';
+import { PugPackDashboard, PugPackOpenButton, pugPackPresence } from './pug-pack';
 import { StorySummaryStrip } from './trajectory/StorySummaryStrip';
 import { MemoryWriteToast } from './memory/MemoryWriteToast';
 import { runMemoryNotices } from '../shared/memory';
@@ -470,6 +463,49 @@ export function navigatorRouteLabel(state: Pick<AppState, 'runtimes'>, route: Na
   );
 }
 
+/** Executor, model and effort of one seat (a chat's Navigator, a pack's lead or member); null is automatic. */
+export function SeatFields({
+  state,
+  policy = 'cli-first',
+  route,
+  onChange,
+}: {
+  state: Pick<AppState, 'targets' | 'runtimes'>;
+  policy?: MessageInput['executionPolicy'];
+  route: NavigatorRoute | undefined;
+  onChange: (route: NavigatorRoute | null) => void;
+}) {
+  const runtime = state.runtimes.find((item) => item.id === route?.runtimeId);
+  const efforts = composerEfforts(runtime, route?.model ?? '');
+  return (
+    <WorkspaceExecutionFields
+      state={state}
+      policy={policy}
+      selection={route?.runtimeId ?? ''}
+      model={route?.model ?? ''}
+      onSelection={(value, picked) =>
+        onChange(value ? { runtimeId: value, ...(picked ? { model: picked } : {}) } : null)
+      }
+      onModel={(value) => route && onChange({ runtimeId: route.runtimeId, ...(value ? { model: value } : {}) })}
+    >
+      {route && efforts.levels.length > 0 && (
+        <EffortSlider
+          levels={efforts.levels}
+          title={efforts.title}
+          value={route.effort ?? ''}
+          onChange={(value) =>
+            onChange({
+              runtimeId: route.runtimeId,
+              ...(route.model ? { model: route.model } : {}),
+              ...(value ? { effort: value } : {}),
+            })
+          }
+        />
+      )}
+    </WorkspaceExecutionFields>
+  );
+}
+
 /**
  * Navigator › Runs on: the same executor, model and effort controls as a message's route, saved on the chat. A
  * card that cannot take a turn is re-routed with a note, so nothing here ever blocks.
@@ -487,8 +523,6 @@ export function NavigatorRoutePopover({
   onChange: (route: NavigatorRoute | null) => void;
   popoverRef?: RefObject<HTMLDivElement | null>;
 }) {
-  const runtime = state.runtimes.find((item) => item.id === route?.runtimeId);
-  const efforts = composerEfforts(runtime, route?.model ?? '');
   return (
     <div
       className="composer-popover route-popover navigator-route-popover"
@@ -498,31 +532,7 @@ export function NavigatorRoutePopover({
     >
       <p className="composer-menu-hint">领航员使用的执行器；不可用时自动改派，并在记录里说明</p>
       <div className="composer-chips">
-        <WorkspaceExecutionFields
-          state={state}
-          policy={policy}
-          selection={route?.runtimeId ?? ''}
-          model={route?.model ?? ''}
-          onSelection={(value, picked) =>
-            onChange(value ? { runtimeId: value, ...(picked ? { model: picked } : {}) } : null)
-          }
-          onModel={(value) => route && onChange({ runtimeId: route.runtimeId, ...(value ? { model: value } : {}) })}
-        >
-          {route && efforts.levels.length > 0 && (
-            <EffortSlider
-              levels={efforts.levels}
-              title={efforts.title}
-              value={route.effort ?? ''}
-              onChange={(value) =>
-                onChange({
-                  runtimeId: route.runtimeId,
-                  ...(route.model ? { model: route.model } : {}),
-                  ...(value ? { effort: value } : {}),
-                })
-              }
-            />
-          )}
-        </WorkspaceExecutionFields>
+        <SeatFields state={state} policy={policy} route={route} onChange={onChange} />
       </div>
     </div>
   );
@@ -2313,21 +2323,15 @@ export function ConversationWorkspace({
   searchTarget,
   packOpen,
   onPackOpen,
-  packTemplatesRequest,
   onAllAccounts,
-  onPackTemplatesShown,
-  onPackTemplatesHandled,
 }: {
   /** The pack dashboard replaces this pane's chat; the window keeps it in step with the sidebar pill. */
   packOpen?: boolean;
   onPackOpen?: (open: boolean) => void;
   /** The sidebar's 狗群模式 entry asked for the Pug Pack templates; the pane reports it handled the request. */
-  packTemplatesRequest?: boolean;
   /** Opens the usage page, where every account is listed. */
   onAllAccounts?: () => void;
   /** So the sidebar can mark 狗群 while the user picks who to put together. */
-  onPackTemplatesShown?: (shown: boolean) => void;
-  onPackTemplatesHandled?: () => void;
   searchTarget?: { messageId: string; requestId: number };
   /** Extra toolbar buttons when shown in a split pane (close pane). */
   paneActions?: ReactNode;
@@ -2710,8 +2714,6 @@ export function ConversationWorkspace({
         if (next === 'hybrid') return await prepareLocalCheck(id);
         await api(`/api/conversations/${id}`, { workMode: next }, 'PATCH');
         await reload();
-        // A new group has nobody in it yet: pick the members right away.
-        if (next === 'group' && !conversation?.groupChat) setGroupMembersOpen(true);
       } catch (error) {
         notify({ tone: 'error', message: errorText(error) });
       } finally {
@@ -3192,6 +3194,8 @@ export function ConversationWorkspace({
   const groupView =
     !!conversation &&
     canUseConversationCollaboration(project, conversation) &&
+    // A pack has its own board, the same in a project and in an everyday chat.
+    !conversation.pack &&
     (conversation.swarm === true ||
       workflows.some(
         (workflow) => !workflow.delegation && !workflow.deletedAt && (workflow.input.participants?.length ?? 0) > 1,
@@ -3246,17 +3250,14 @@ export function ConversationWorkspace({
       notify({ tone: 'error', message: errorText(error) });
     }
   };
-  // Pug Pack: the dashboard swaps in for the chat; templates prefill the composer and never send on their own.
+  // Pug Pack: the dashboard swaps in for the chat.
   const [ownPackOpen, setOwnPackOpen] = useState(false);
-  const [packTemplatesOpen, setPackTemplatesOpen] = useState(false);
-  const [packTemplatePending, setPackTemplatePending] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
   const moreRef = useRef<HTMLDivElement>(null);
   useMenuKeys(moreOpen, moreRef, () => setMoreOpen(false));
   useDismiss(moreOpen, moreRef, () => setMoreOpen(false));
   useEffect(() => {
     setOwnPackOpen(false);
-    setPackTemplatesOpen(false);
     setMoreOpen(false);
   }, [scope]);
   const setPackOpen = onPackOpen ?? setOwnPackOpen;
@@ -3264,52 +3265,6 @@ export function ConversationWorkspace({
     !!conversation && !conversation.incognito && canUseConversationCollaboration(project, conversation);
   const pack = useMemo(() => pugPackPresence(packAllowed ? workflows : []), [packAllowed, workflows]);
   const packShown = packAllowed && (packOpen ?? ownPackOpen);
-  // A draft chat with no conversation or project yet (fresh install, or after deleting the open chat) may start a
-  // pack too: picking a template creates the ordinary chat first, then turns collaboration on for it.
-  const draftChat = !conversation && !project;
-  const packTemplatesAllowed =
-    draftChat ||
-    (!conversation?.incognito && !conversation?.sideChat && !conversation?.lane && !!project && !project.removedAt);
-  const packTemplateScope: Project['scope'] | undefined = project?.scope ?? (draftChat ? 'chat' : undefined);
-  const packPickerShown = packTemplatesOpen && packTemplatesAllowed && !packShown;
-  useEffect(() => onPackTemplatesShown?.(packPickerShown), [packPickerShown]);
-  useEffect(() => {
-    if (!packTemplatesRequest) return;
-    onPackTemplatesHandled?.();
-    if (!packTemplatesAllowed) {
-      notify({ tone: 'info', message: '这个对话不能使用狗群模式，请先新建一个普通对话。' });
-      return;
-    }
-    setPackOpen(false);
-    setPackTemplatesOpen(true);
-  }, [packTemplatesRequest]);
-  const pickPackTemplate = async (template: PugPackTemplate) => {
-    if (packTemplatePending) return;
-    const capturedScope = scope;
-    const isCurrent = () => mounted.current && scopeRef.current === capturedScope;
-    setPackTemplatePending(true);
-    try {
-      const target = await ensureDraftConversation();
-      const prefilled = await activatePugPackTemplate({
-        api,
-        conversationId: target.id,
-        projectScope: packTemplateScope,
-        childWorkspaceMode: target.childWorkspaceMode,
-        template,
-        onPrefill: (prompt) => changeDraft(capturedScope, (previous) => ({ ...previous, content: prompt })),
-        reload,
-        isCurrent,
-      });
-      if (!prefilled || !isCurrent()) return;
-      setPackTemplatesOpen(false);
-      setPackOpen(false);
-      setTimeout(() => inputRef.current?.focus());
-    } catch (error) {
-      if (isCurrent()) notify({ tone: 'error', message: errorText(error) });
-    } finally {
-      if (mounted.current) setPackTemplatePending(false);
-    }
-  };
   // Lane tasks live in other conversations, so the broadcast window adds them to this chat's full history.
   const plan = useMemo(
     () =>
@@ -4145,7 +4100,7 @@ export function ConversationWorkspace({
   const hasModSurface = modLayout.hasSurface;
   const modWorkspace = modLayout.main === 'mod' || (modsAllowed && !!modBinding && !modHidden && !experience.view);
   // A chat with nothing in it yet: the Pugs sit above the composer, in the middle of the page.
-  const atHome = !messages.length && !pendingItems.length && !modWorkspace && !packShown && !packPickerShown;
+  const atHome = !messages.length && !pendingItems.length && !modWorkspace && !packShown;
   const homeHybrid = conversation?.workMode === 'hybrid';
   const previewPath = project?.path || state.settings.defaultProjectPath;
   const routePreview = useRoutePreview(
@@ -4506,39 +4461,25 @@ export function ConversationWorkspace({
                     ''
                   }
                 />
-                {conversation?.swarm && (
+                {conversation?.swarm && conversation.workMode !== 'navigator' && (
                   <button
                     type="button"
-                    className={`conversation-trajectory-button ${conversation?.swarm ? 'open' : ''}`}
-                    aria-label={conversation?.swarm ? '切回普通对话' : '打开蜂群模式'}
-                    title={
-                      conversation?.swarm
-                        ? '回到普通对话；正在工作的成员会继续做完'
-                        : '蜂群模式：主 agent 可以招募多个成员分工协作，你能看到并直接指挥每个成员'
-                    }
-                    aria-pressed={conversation?.swarm ?? false}
+                    className="conversation-trajectory-button open"
+                    title="回到普通对话；正在工作的成员会继续做完"
                     disabled={swarmBusy}
                     onClick={() => {
-                      const enabled = !conversation?.swarm;
                       setSwarmBusy(true);
-                      void (async () => {
-                        try {
-                          const id = conversation?.id ?? (await ensureMediaConversation());
-                          let message = '已进入蜂群模式：左边是成员，右边是协作图，在下方给主 agent 布置任务。';
-                          if (enabled) await api(`/api/conversations/${id}`, { swarm: true }, 'PATCH');
-                          else message = await leaveSwarm(api, id, state.workflows);
+                      void leaveSwarm(api, conversation.id, state.workflows)
+                        .then(async (message) => {
                           await reload();
                           notify({ tone: 'success', message });
-                        } catch (error) {
-                          notify({ tone: 'error', message: errorText(error) });
-                        } finally {
-                          setSwarmBusy(false);
-                        }
-                      })();
+                        })
+                        .catch((error) => notify({ tone: 'error', message: errorText(error) }))
+                        .finally(() => setSwarmBusy(false));
                     }}
                   >
                     <GitBranch size={14} aria-hidden="true" />
-                    {conversation?.swarm ? '退出蜂群' : '蜂群'}
+                    退出蜂群
                   </button>
                 )}
               </div>
@@ -4747,23 +4688,6 @@ export function ConversationWorkspace({
                       <span>终端 / 网页</span>
                       {toolsPane === 'desktop' && <Check size={14} className="toolbar-more-check" aria-hidden="true" />}
                     </button>
-                    {packTemplatesAllowed && (
-                      <button
-                        type="button"
-                        role="menuitem"
-                        tabIndex={-1}
-                        onClick={() => {
-                          setMoreOpen(false);
-                          setPackOpen(false);
-                          setPackTemplatesOpen(true);
-                        }}
-                      >
-                        <span className="context-icon">
-                          <Users size={14} aria-hidden="true" />
-                        </span>
-                        <span>狗群模式模板</span>
-                      </button>
-                    )}
                   </div>
                 )}
               </div>
@@ -4871,24 +4795,6 @@ export function ConversationWorkspace({
                 notify={notify}
                 onInspect={onInspect}
                 onBackToChat={() => setPackOpen(false)}
-                onPickTemplate={(template) => void pickPackTemplate(template)}
-              />
-            </div>
-          )}
-          {packPickerShown && (
-            <div className="pug-pack-template-panel">
-              <button
-                type="button"
-                className="icon-button pug-pack-template-close"
-                aria-label="关闭狗群模式模板"
-                onClick={() => setPackTemplatesOpen(false)}
-              >
-                <X size={14} aria-hidden="true" />
-              </button>
-              <PugPackTemplatePicker
-                projectScope={packTemplateScope}
-                disabled={packTemplatePending}
-                onPickTemplate={(template) => void pickPackTemplate(template)}
               />
             </div>
           )}
@@ -5004,18 +4910,21 @@ export function ConversationWorkspace({
                   modWorkspace ? (
                     <div className="mod-chat-empty">有问题，在这里问。</div>
                   ) : (
-                    // The template picker above replaces the welcome while it is open, so the hero is never cut off.
-                    <div className="conversation-empty" hidden={packPickerShown}>
-                      <PugHome
-                        state={state}
-                        projectName={inProject ? project.name : undefined}
-                        picked={runtimeId || undefined}
-                        expected={routePreview?.runtimeId}
-                        hybrid={conversation?.workMode === 'hybrid' ? conversation.hybridRoute : undefined}
-                        now={Date.now()}
-                        onPick={(value) => void selectExecutionChoice(value)}
-                        onAllAccounts={onAllAccounts}
-                      />
+                    <div className="conversation-empty">
+                      {conversation?.pack ? (
+                        <PackHome state={state} pack={conversation.pack} lead={conversation.navigatorRoute} />
+                      ) : (
+                        <PugHome
+                          state={state}
+                          projectName={inProject ? project.name : undefined}
+                          picked={runtimeId || undefined}
+                          expected={routePreview?.runtimeId}
+                          hybrid={conversation?.workMode === 'hybrid' ? conversation.hybridRoute : undefined}
+                          now={Date.now()}
+                          onPick={(value) => void selectExecutionChoice(value)}
+                          onAllAccounts={onAllAccounts}
+                        />
+                      )}
                       <StartChecklist
                         visible={modLayout.main !== 'mod'}
                         state={state}
@@ -5315,6 +5224,7 @@ export function ConversationWorkspace({
               {modeOpen && modeChip && (
                 <ModeMenu
                   mode={conversation?.workMode}
+                  pack={conversation?.pack?.name}
                   menuRef={modeRef}
                   onPick={pickMode}
                   route={navigatorRouteLabel(state, conversation?.navigatorRoute)}
@@ -5893,7 +5803,11 @@ export function ConversationWorkspace({
                       void pastedAttachmentFiles(files).then((recovered) => addFiles(recovered, pasteScope));
                     }
                   }}
-                  placeholder="想做什么？"
+                  placeholder={
+                    atHome && conversation?.pack
+                      ? withNames('要「{0}」做什么？', [translateInterfaceText(conversation.pack.name)])
+                      : '想做什么？'
+                  }
                   rows={3}
                   onCompositionStart={() => {
                     composition.current = { active: true, endedAt: -Infinity };
@@ -6060,6 +5974,7 @@ export function ConversationWorkspace({
                     {modeChip && conversation?.workMode && !(atHome && homeHybrid) && (
                       <ModeChip
                         mode={conversation?.workMode}
+                        pack={conversation?.pack?.name}
                         open={modeOpen}
                         disabled={running || modeBusy}
                         onToggle={() => {
@@ -6070,13 +5985,15 @@ export function ConversationWorkspace({
                         }}
                         onClear={() => pickMode(null)}
                         detail={
-                          conversation?.workMode === 'navigator'
-                            ? navigatorRouteLabel(state, conversation.navigatorRoute)
-                            : conversation?.workMode === 'hybrid'
-                              ? hybridPairLabel(state, conversation.hybridRoute)
-                              : groupMode && conversation?.groupChat
-                                ? withNames('{0} 位成员', [String(conversation.groupChat.members.length)])
-                                : undefined
+                          conversation?.pack
+                            ? undefined
+                            : conversation?.workMode === 'navigator'
+                              ? navigatorRouteLabel(state, conversation.navigatorRoute)
+                              : conversation?.workMode === 'hybrid'
+                                ? hybridPairLabel(state, conversation.hybridRoute)
+                                : groupMode && conversation?.groupChat
+                                  ? withNames('{0} 位成员', [String(conversation.groupChat.members.length)])
+                                  : undefined
                         }
                       />
                     )}
@@ -6312,6 +6229,7 @@ export function ConversationWorkspace({
                   picked={runtimeId || undefined}
                   expected={routePreview?.runtimeId}
                   hybrid={homeHybrid ? conversation?.hybridRoute : undefined}
+                  pack={conversation?.pack}
                 />
                 <HomeTasks
                   state={state}

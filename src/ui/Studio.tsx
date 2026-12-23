@@ -1,3 +1,4 @@
+import { PacksPage, runningPacks } from './PacksPage';
 import { ProblemReporter } from './ProblemReport';
 import { shownKeys } from './shortcut-keys';
 import { saveSettings } from './settings-permissions';
@@ -166,10 +167,20 @@ import {
 } from './ProjectManagement';
 
 type Page =
-  'workspace' | 'queue' | 'runs' | 'routines' | 'resources' | 'spend' | 'integrations' | 'settings' | 'extensions';
+  | 'workspace'
+  | 'packs'
+  | 'queue'
+  | 'runs'
+  | 'routines'
+  | 'resources'
+  | 'spend'
+  | 'integrations'
+  | 'settings'
+  | 'extensions';
 const updatePageKey = 'pugport-ui-page';
 const pages: Record<Page, string> = {
   workspace: '工作区',
+  packs: '狗群',
   queue: '任务队列',
   runs: '执行记录',
   routines: '定时任务',
@@ -750,36 +761,22 @@ export default function Studio() {
   const project = allProjects.find((item) => item.id === (conversation?.projectId ?? projectId));
   // The pack of the open chat, as one sidebar pill; its workers are never listed as chats of their own.
   const [packOpenFor, setPackOpenFor] = useState<string>();
-  // The sidebar's always-visible 狗群模式 entry asks the first pane to show its Pug Pack templates.
-  const [packTemplatesRequest, setPackTemplatesRequest] = useState(false);
   // Same gate as the workspace's Pug Pack dashboard, so the pill only shows when clicking it can open the pack.
   const packChatId =
     conversation && !conversation.incognito && canUseConversationCollaboration(project, conversation)
       ? conversation.id
       : '';
-  const packPresence = useMemo(
-    () =>
-      pugPackPresence(
-        packChatId ? (state?.workflows ?? []).filter((workflow) => workflow.conversationId === packChatId) : [],
-        now,
-      ),
-    [packChatId, state?.workflows, now],
+  const packsRunning = useMemo(
+    () => (state ? runningPacks(state, now) : []),
+    [state?.conversations, state?.workflows, now],
   );
   /** Every side sheet opens here, so they all take the same full-height place on the right. */
   const [sheetLayer, setSheetLayer] = useState<HTMLElement | null>(null);
-  const [packPicking, setPackPicking] = useState(false);
-  const packShown = page === 'workspace' && (packPicking || (!!packChatId && packOpenFor === packChatId));
+  const packShown = page === 'workspace' && !!packChatId && packOpenFor === packChatId;
   const onNewTask =
     page === 'workspace' &&
     !packShown &&
     (!conversation || !(state?.workflows ?? []).some((workflow) => workflow.conversationId === conversation.id));
-  /** 狗群: the open chat's pack when it has one, otherwise the templates that start one. */
-  const openPack = () => {
-    const live = !!packChatId && packPresence.memberCount > 0;
-    setPackOpenFor(live && !packShown ? packChatId : undefined);
-    if (!live) setPackTemplatesRequest(true);
-    if (page !== 'workspace') void openPage('workspace');
-  };
   useEffect(() => {
     const remember = () => {
       if (state)
@@ -1051,20 +1048,14 @@ export default function Studio() {
           setEditTitle(item.title);
         },
       },
-      // Swarm is an occasional mode, so it lives here rather than as a button on every screen.
-      ...(item.swarm || canUseConversationCollaboration(owner, item)
+      // Older swarm chats keep a way out; working with several AIs now starts from 狗群.
+      ...(item.swarm && item.workMode !== 'navigator'
         ? [
             {
-              label: item.swarm ? '关闭蜂群模式' : '开启蜂群模式',
+              label: '关闭蜂群模式',
               icon: <GitBranch size={14} />,
               onSelect: () =>
-                void (
-                  item.swarm
-                    ? leaveSwarm(api, item.id, state?.workflows)
-                    : api(`/api/conversations/${item.id}`, { swarm: true }, 'PATCH').then(
-                        () => '已开启蜂群模式：主 agent 会按需要招募成员，标题旁的「退出蜂群」可以随时关掉。',
-                      )
-                )
+                void leaveSwarm(api, item.id, state?.workflows)
                   .then(async (message) => {
                     await reload();
                     notify({ tone: 'success', message });
@@ -1761,6 +1752,26 @@ export default function Studio() {
       newChatRequest.current = false;
     }
   }
+  /** A new task that this pack works on; the user still says what to do. */
+  async function startPack(packId: string, inProjectId?: string) {
+    if (!(await leaveIncognito())) return;
+    const gate = creationGate.current;
+    const ticket = gate.begin();
+    if (!ticket) return;
+    try {
+      const created = await api<Conversation>('/api/conversations', inProjectId ? { projectId: inProjectId } : {});
+      const target = await api<Conversation>(`/api/conversations/${created.id}`, { packId }, 'PATCH');
+      await reload();
+      if (!gate.maySelect(ticket)) return;
+      setCreatedSelection(target);
+      await selectConversation(target);
+      setTimeout(() => mainRef.current?.querySelector<HTMLElement>('#conversation-input')?.focus(), 0);
+    } catch (failure) {
+      if (gate.isMounted()) notify({ tone: 'error', message: readableError(failure) });
+    } finally {
+      gate.finish(ticket);
+    }
+  }
   function conversationRow(item: Conversation, icon = false, ancestors = new Set<string>()): ReactNode {
     if (ancestors.has(item.id)) return null;
     const visited = new Set(ancestors).add(item.id);
@@ -1804,7 +1815,7 @@ export default function Studio() {
               <ModBadge mode={metadata} />
             ) : item.pinnedAt ? (
               <Pin size={12} />
-            ) : item.swarm && projectChildrenAllowed ? (
+            ) : item.swarm && !item.pack && projectChildrenAllowed ? (
               <GitBranch size={13} aria-label="蜂群" />
             ) : (
               icon && <MessageSquare size={13} />
@@ -2355,13 +2366,14 @@ export default function Studio() {
           </button>
           <button
             type="button"
-            className={`nav-item sidebar-pack ${packShown ? 'active' : ''}`}
+            className={`nav-item sidebar-pack ${page === 'packs' || packShown ? 'active' : ''}`}
             disabled={!state}
-            onClick={openPack}
+            aria-current={page === 'packs' ? 'page' : undefined}
+            onClick={() => void openPage('packs')}
           >
             <Waypoints size={17} strokeWidth={1.6} />
             <span>狗群</span>
-            {packPresence.activeCount > 0 && <span className="nav-count">{packPresence.activeCount}</span>}
+            {packsRunning.length > 0 && <span className="nav-count">{packsRunning.length}</span>}
           </button>
           <button
             type="button"
@@ -2531,8 +2543,8 @@ export default function Studio() {
           </button>
           <button
             type="button"
-            className={`nav-item ${page !== 'workspace' && page !== 'extensions' ? 'active' : ''}`}
-            aria-current={page !== 'workspace' && page !== 'extensions' ? 'page' : undefined}
+            className={`nav-item ${page !== 'workspace' && page !== 'packs' && page !== 'extensions' ? 'active' : ''}`}
+            aria-current={page !== 'workspace' && page !== 'packs' && page !== 'extensions' ? 'page' : undefined}
             onClick={() => openSettings(settingsCategory)}
           >
             <SlidersHorizontal size={17} strokeWidth={1.6} />
@@ -2732,9 +2744,6 @@ export default function Studio() {
                               packOpen={!!item && packOpenFor === item.id}
                               onPackOpen={(open) => setPackOpenFor(open && item ? item.id : undefined)}
                               onAllAccounts={() => void openPage('resources')}
-                              onPackTemplatesShown={index === 0 ? setPackPicking : undefined}
-                              packTemplatesRequest={index === 0 && packTemplatesRequest}
-                              onPackTemplatesHandled={() => setPackTemplatesRequest(false)}
                               onInspect={(id) => inspectRun(id, item?.id)}
                               paneActions={
                                 item && (
@@ -2758,6 +2767,22 @@ export default function Studio() {
                       </SplitView>
                     )}
                     {page === 'extensions' && renderExtensions()}
+                    {page === 'packs' && (
+                      <PacksPage
+                        state={state}
+                        api={api}
+                        reload={reload}
+                        notify={notify}
+                        projects={projects}
+                        projectId={project?.scope === 'chat' ? undefined : project?.id}
+                        running={packsRunning}
+                        onStart={startPack}
+                        onOpenRunning={(item) => {
+                          setPackOpenFor(item.id);
+                          void selectConversation(item);
+                        }}
+                      />
+                    )}
                     {pageTabs[page] && (
                       <div
                         className="page-tabs"

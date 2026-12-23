@@ -1,0 +1,170 @@
+/* 狗群: the Mod page's measure; white space instead of dividers, colour only on the pugs. */
+.management-main:has(.packs-page) {
+  padding: 32px 40px 64px;
+}
+@media (max-width: 900px) {
+  .management-main:has(.packs-page) {
+    padding: 24px 24px 48px;
+  }
+}
+.packs-page {
+  width: 100%;
+  max-width: 760px;
+  margin: 0 auto;
+  font-size: 14px;
+  line-height: 1.6;
+}
+:is(.packs-page, .pack-editor) :is(h1, h2, h3, p, ul) {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.packs-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 24px;
+}
+.packs-head h1 {
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 32px;
+}
+.packs-head p,
+.packs-empty {
+  color: var(--muted);
+}
+.packs-head .button {
+  flex: none;
+}
+.packs-place.composer-chips {
+  margin-top: 16px;
+  padding: 0;
+  border: 0;
+}
+.packs-page > section {
+  margin-top: 36px;
+}
+.packs-page > section > h2 {
+  margin-bottom: 4px;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 500;
+}
+.pack-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-inline: -12px;
+  padding-inline-end: 8px;
+  border-radius: 10px;
+}
+.pack-row:hover {
+  background: var(--surface-2);
+}
+.pack-row-main {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 18px;
+  min-width: 0;
+  min-height: 72px;
+  padding: 10px 12px;
+  border: 0;
+  border-radius: 10px;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  text-align: start;
+}
+.pack-row-pugs {
+  display: flex;
+  flex: none;
+  width: 104px;
+}
+.pack-row-pugs > * {
+  flex: none;
+}
+/* Four or more overlap, so every row's text starts on one line. */
+.pack-row-pugs:has(> :nth-child(4)) > * + * {
+  margin-inline-start: -18px;
+}
+.pack-row-text {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+}
+.pack-row-text strong {
+  font-weight: 500;
+}
+.pack-row-text > span {
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 13px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pack-row-main:disabled .pack-row-pugs {
+  opacity: 0.45;
+}
+
+/* The editor, in the side panel every detail opens in. */
+.pack-editor,
+.pack-editor > section,
+.pack-editor ul {
+  display: grid;
+  gap: 12px;
+}
+.pack-editor {
+  gap: 24px;
+  font-size: 14px;
+}
+.pack-editor ul {
+  gap: 20px;
+}
+.pack-editor h3 {
+  font-size: 14px;
+  font-weight: 600;
+}
+.pack-editor :is(input:not([type='checkbox']), textarea) {
+  width: 100%;
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-1);
+  color: var(--text);
+  font: inherit;
+  font-size: 14px;
+  line-height: 1.5;
+  resize: vertical;
+}
+.pack-member {
+  display: grid;
+  grid-template-columns: 32px minmax(0, 1fr);
+  gap: 14px;
+}
+.pack-member > div {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+.pack-member-name,
+.pack-confirm,
+.pack-editor > footer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.pack-member p,
+.pack-editor-note {
+  color: var(--muted);
+  font-size: 13px;
+}
+.pack-editor > section > .button {
+  justify-self: start;
+}
+.pack-seat.composer-chips {
+  padding: 0;
+  border: 0;
+}

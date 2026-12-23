@@ -31,13 +31,6 @@ export {
   type SpriteRect,
 } from './PugPixelAvatars';
 export {
-  PUG_PACK_TEMPLATES,
-  activatePugPackTemplate,
-  getPugPackTemplates,
-  type PugPackTemplate,
-  type PugPackTemplateScope,
-} from './pug-pack-templates';
-export {
   PUG_ACTIVE_STATUSES,
   pugMemberTone,
   type PugPackBoardMessage,
@@ -45,7 +38,6 @@ export {
   type PugPackFanOutResult,
   type PugMemberPanel,
 } from './pug-pack-types';
-export { PugPackTemplatePicker } from './PugPackTemplates';
 export {
   BOARD_PAGE_SIZE,
   PugPackBoard,

@@ -1795,9 +1795,6 @@ export {
   PugPackDashboardView,
   PugPackOpenButton,
   PugPackSidebarPill,
-  PugPackTemplatePicker,
-  activatePugPackTemplate,
-  getPugPackTemplates,
   pugPackActiveCount,
 } from './pug-pack';
-export type { PugPackDashboardProps, PugPackTemplate } from './pug-pack';
+export type { PugPackDashboardProps } from './pug-pack';

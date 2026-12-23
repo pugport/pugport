@@ -47,14 +47,13 @@
   font-size: 14px;
   line-height: 1.6;
 }
-:where(.pack-page, .pack-templates) :where(h2, h3, p, ul) {
+:where(.pack-page) :where(h2, h3, p, ul) {
   margin: 0;
   padding: 0;
   list-style: none;
 }
 .pack-page :is(button, select, textarea):focus-visible,
 .pack-notes:focus-visible,
-.pack-template:focus-visible,
 .pack-detail button:focus-visible {
   outline: 2px solid var(--focus);
   outline-offset: 2px;
@@ -135,8 +134,7 @@
 .pack-empty {
   color: var(--muted);
 }
-.pack-head ~ .pack-empty,
-.pack-head ~ .pack-templates {
+.pack-head ~ .pack-empty {
   margin-top: 36px;
 }
 .pack-error {
@@ -348,18 +346,10 @@
   content: '';
 }
 
-.pack-below {
-  display: grid;
-  grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
-  gap: 40px 56px;
-  align-items: start;
-}
-.pack-board,
-.pack-below > .pack-templates {
+.pack-board {
   margin-top: 44px;
 }
-.pack-board h3,
-.pack-templates h3 {
+.pack-board h3 {
   font-size: 15px;
   font-weight: 600;
   line-height: 1.6;
@@ -486,56 +476,6 @@ button.pack-note-name:hover {
   color: var(--danger);
 }
 
-/* Ready-made teams. */
-.pack-templates > p {
-  color: var(--muted);
-}
-.pack-templates ul {
-  margin-top: 8px;
-}
-.pack-template {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  width: calc(100% + 24px);
-  min-height: 60px;
-  margin-inline: -12px;
-  padding: 8px 12px;
-  border: 0;
-  border-radius: 10px;
-  background: none;
-  color: var(--text);
-  text-align: left;
-}
-.pack-template:hover:not(:disabled) {
-  background: var(--surface-2);
-}
-.pack-template-text {
-  display: grid;
-  flex: 1;
-  min-width: 0;
-  font-size: 13.5px;
-  line-height: 1.45;
-}
-.pack-template-text strong {
-  font-size: 14px;
-  font-weight: 500;
-}
-.pack-template-text span,
-.pack-template > svg {
-  color: var(--muted);
-}
-.pack-template > svg {
-  flex: none;
-}
-.pack-template-pugs {
-  display: flex;
-  flex: none;
-}
-.pack-template-pugs > * + * {
-  margin-inline-start: -6px;
-}
-
 /* One member's details, for whichever side panel shows them. */
 .pack-sheet {
   box-shadow: none;
@@ -651,11 +591,6 @@ button.pack-note-name:hover {
   border: 0;
 }
 
-/* The same templates opened over an empty conversation. */
-.pug-pack-template-panel .pack-templates {
-  padding: 12px;
-}
-
 @container pack-page (max-width: 760px) {
   .pack-page {
     padding: 24px 20px 40px;
@@ -666,10 +601,6 @@ button.pack-note-name:hover {
     font-size: 20px;
     -webkit-box-orient: vertical;
     -webkit-line-clamp: 3;
-  }
-  .pack-below {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 0;
   }
   .pack-chart {
     --pack-who: 160px;
@@ -682,8 +613,5 @@ button.pack-note-name:hover {
   .pack-head {
     flex-direction: column;
     gap: 12px;
-  }
-  .pack-template-pugs {
-    display: none;
   }
 }
