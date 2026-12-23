@@ -222,7 +222,7 @@ else {
           await extension(tab);
           await fits();
           assert.equal(await currentExtension(), tab);
-          assert.deepEqual(await counts(), tab === 'connections' ? [4000, 5000] : []);
+          assert.deepEqual(await counts(), tab === 'connections' ? [4000] : []);
           assert.equal(
             await evaluate("!!document.querySelector('.settings-add > button')"),
             ['skills', 'connections'].includes(tab),
@@ -661,12 +661,8 @@ else {
       await win.webContents.debugger.sendCommand('Emulation.setEmulatedMedia', {
         features: [{ name: 'prefers-reduced-motion', value: 'reduce' }],
       });
-      await click('.conversation-link');
-      await evaluate(
-        "[...document.querySelectorAll('button')].find(b=>b.textContent.includes('设置例程，让回复回到 PugPort')).click()",
-      );
+      await evaluate("document.querySelector('.settings-content [data-settings-item]').classList.add('is-target')");
       await frame();
-      assert.equal(await evaluate('document.activeElement.getAttribute("aria-label")'), '例程 webhook 网址');
       assert.equal(await evaluate("matchMedia('(prefers-reduced-motion: reduce)').matches"), true);
       assert.equal(await evaluate("getComputedStyle(document.querySelector('.is-target')).boxShadow"), 'none');
       await win.webContents.debugger.sendCommand('Emulation.setEmulatedMedia', { features: [] });

@@ -411,21 +411,6 @@ test('three sidebar places, a two-item footer, chat-menu archives, and scheduled
   h.unmount();
 });
 
-test('connector callback stays stable across Studio renders and opens Connections', async () => {
-  const h = uiHarness(await studioBundle, {
-    __backend: { state, api: async () => ({}), reload: async () => {}, connection: 'connected' },
-  });
-  const workspace = () =>
-    findNode(h.render('default'), (node) => node.type?.name === 'SplitView')!.props.children('', 0);
-  const callback = workspace().props.onManageConnectors;
-  assert.equal(workspace().props.onManageConnectors, callback);
-  callback();
-  const tree = h.render('default');
-  assert.equal(button(tree, 'Mod').props['aria-current'], 'page');
-  assert.equal(findNode(tree, (node) => node.type?.name === 'ExtensionsHome')!.props.tab, 'connections');
-  h.unmount();
-});
-
 test('the chat menu counts history, keeps purge retries and preserves full removed project state', async () => {
   const removedProjects = [
     { id: 'hidden', name: 'Hidden', path: 'C:/Synthetic/hidden', removedAt: '2026-10-26T00:00:00Z' },

@@ -4941,7 +4941,7 @@
   "搜索关键词最多": "Les mots-clés de recherche peuvent compter au plus",
   "搜索关键词最多 {0} 个字符：只写关键词，不要写整段内容。": "Les mots-clés de recherche peuvent compter au plus {0} caractères : saisissez seulement des mots-clés, pas des passages entiers.",
   "搜索名称、作者或关键词": "Rechercher par nom, auteur ou mot-clé",
-  "搜索和命令": "Recherche et commandes",
+  "搜索和命令": "Rechercher",
   "搜索和查看联系人资料。": "Rechercher et consulter les coordonnées des contacts.",
   "搜索和阅读 Gmail 或 Outlook 邮件。": "Rechercher et lire les courriels Gmail ou Outlook.",
   "搜索失败，请稍后重试。": "La recherche a échoué. Réessayez.",
@@ -10291,14 +10291,11 @@
   "允许后，任何 AI 都能用下面的工具；读到的内容会发给正在使用的模型。随时可以在 Mod 页关闭。": "Une fois autorisé, toute IA peut utiliser les outils ci-dessous, et ce qu'ils lisent est envoyé au modèle utilisé. Vous pouvez désactiver cela à tout moment sur la page Mod.",
   "几只分工，一起完成一件大事": "Plusieurs Pugs se partagent une grande tâche",
   "协作和定时": "Collaboration et planification",
-  "去哪里": "Aller à",
   "商店": "Boutique",
   "在 {0} 里开始": "Commencer dans {0}",
   "怎么做": "Comment procéder",
   "按量": "À l'usage",
-  "搜索和命令": "Rechercher",
   "改回自动派发": "Revenir au choix automatique",
-  "新任务": "Nouvelle tâche",
   "本机把关": "Contrôle local",
   "本机模型读写文件，云端模型只收到检查过的文字": "Un modèle local gère les fichiers ; le modèle cloud ne reçoit que du texte vérifié",
   "正在干活": "Au travail",
@@ -10309,5 +10306,6 @@
   "这是上一次成功读到的额度。": "Il s'agit du dernier relevé réussi.",
   "预计交给 {0}": "Ira probablement à {0}",
   "预计交给 {0}，还剩 {1}%": "Ira probablement à {0}, {1} % restants",
-  "黑白": "Noir et blanc"
+  "1 次调用": "1 appel",
+  "{0} 次调用": "{0} appels"
 }

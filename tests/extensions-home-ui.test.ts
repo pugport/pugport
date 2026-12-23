@@ -24,7 +24,7 @@ test('tabs remember the last selection, explicit selection wins, and arrow keys 
   render();
   assert.equal(saved.get('pugport-extensions-tab'), 'connections');
   assert.equal(findNode(render(), (node) => node.type?.name === 'ExtensionsPage')!.props.section, 'connections');
-  const buttons = ['Mods', '技能', '连接与服务'].map((label) => button(render(), label));
+  const buttons = ['商店', '技能', '连接与服务'].map((label) => button(render(), label));
   let focused = -1;
   buttons.forEach(
     (node, index) =>
@@ -39,7 +39,7 @@ test('tabs remember the last selection, explicit selection wins, and arrow keys 
     preventDefault() {},
   });
   assert.equal(focused, 0);
-  assert.equal(text(selected()), 'Mods');
+  assert.equal(text(selected()), '商店');
   h.unmount();
   h.remount();
   assert.equal(
