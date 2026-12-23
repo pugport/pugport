@@ -847,7 +847,7 @@ function ModeDetail({
                 permissions={mode.permissions}
               />
             )}
-          {installed && <ModAgentSwitch key={mode.id} api={api} notify={notify} modId={mode.id} />}
+          {installed && <ModAgentSwitch key={`agents:${mode.id}`} api={api} notify={notify} modId={mode.id} />}
           {updateFrom && (
             <p className="store-detail-note">{withNames('有可用更新：{0} → {1}', [updateFrom, mode.version])}</p>
           )}

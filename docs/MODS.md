@@ -372,7 +372,7 @@ The author directory contains `manifest.json` (without `ui`), optional `README.m
 
 For each edit: **pack `--dev` → import → Load**. `--dev` increases the source manifest's patch version only after a valid package is ready. Loading moves chats on the older version to the new one, and matching saved keys carry over. A newer import removes older stored versions of the same ID only when they are neither loaded nor referenced by a saved instance or a current or queued chat binding. Removing a Mod keeps its saved instance and manifest, so Undo can restore the exact version even after a newer import.
 
-For a remote catalog, put the output under `mods/` and copy the printed SHA-256 of the exact written bytes into its entry. Include only catalog metadata, `path`, and `sha256`; never inline UI, state, readme or contributions. `schemaVersion: 2` and `permissions` must match the package exactly. An example entry (replace the hash with the actual 64-character lowercase hex digest):
+For a remote catalog, put the output under `mods/` and copy the printed SHA-256 of the exact written bytes into its entry. Include only catalog metadata, `path`, and `sha256`; never inline UI, state, readme, contributions or tools. `schemaVersion: 2` and `permissions` must match the package exactly. An example entry (replace the hash with the actual 64-character lowercase hex digest):
 
 ```json
 {

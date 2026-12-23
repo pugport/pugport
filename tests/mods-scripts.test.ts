@@ -221,6 +221,7 @@ async function notesRuntime(failFirstLoad = false) {
     ]),
   ) as Record<string, NotesElement>;
   const events: Record<string, (data: unknown) => void> = {};
+  const tools: Record<string, (args: Record<string, unknown>) => Promise<unknown>> = {};
   const documentEvents: Record<string, (event: { key: string; ctrlKey: boolean; preventDefault(): void }) => void> = {};
   const timers = new Map<number, () => void>();
   let nextTimer = 0;
@@ -280,6 +281,11 @@ async function notesRuntime(failFirstLoad = false) {
         return {};
       },
     },
+    tools: {
+      handle: (name: string, handler: (typeof tools)[string]) => {
+        tools[name] = handler;
+      },
+    },
     on: (name: string, handler: (data: unknown) => void) => {
       events[name] = handler;
       return () => delete events[name];
@@ -301,6 +307,8 @@ async function notesRuntime(failFirstLoad = false) {
       },
     },
     setTimeout: (callback: () => void, delay: number) => {
+      // A tool call polls while the page's own save is still running; everything else is the autosave.
+      if (delay === 50) return void setImmediate(callback);
       assert.equal(delay, 800);
       timers.set(++nextTimer, callback);
       return nextTimer;
@@ -315,6 +323,7 @@ async function notesRuntime(failFirstLoad = false) {
     fixture,
     elements,
     events,
+    tools,
     settle,
     style,
     timers,
@@ -355,6 +364,34 @@ test('reading-notes saves title and notes before preparing a draft, and disables
   f.events.detached({});
   for (const id of ['title', 'notes', 'quote', 'discuss']) assert.equal(f.elements[id].disabled, true);
   assert.equal(f.elements.status.textContent, 'This Mod was removed from the chat.');
+});
+
+test('reading-notes tools share the page: they wait for its save, keep typed text and never overwrite a conflict', async () => {
+  const f = await notesRuntime();
+  let finish!: () => void;
+  f.fixture.waitForWrite = new Promise((resolve) => (finish = resolve));
+  f.edit('typed by hand');
+  f.saveNow();
+  await f.settle();
+  const added = f.tools.save_note!({ text: '  from an AI ' });
+  finish();
+  assert.deepEqual({ ...((await added) as object) }, { saved: true });
+  assert.equal(f.fixture.state.values.notes, 'typed by hand\n\nfrom an AI\n');
+  const search = async (args: Record<string, unknown>) => JSON.parse(JSON.stringify(await f.tools.search_notes!(args)));
+  assert.deepEqual(await search({ query: 'AI from' }), { title: '', total: 1, matches: ['from an AI'] });
+  assert.equal((await search({ query: 'b', limit: 1 })).matches.length, 1);
+  assert.equal((await search({ query: 'absent' })).total, 0);
+
+  f.fixture.failWrite = true;
+  await assert.rejects(f.tools.save_note!({ text: 'lost' }), /not saved/);
+  assert.doesNotMatch(f.elements.notes.value, /lost/, 'a failed note is not left behind as an unsaved edit');
+  f.fixture.failWrite = false;
+  f.fixture.state = { revision: 9, values: { title: '', notes: 'other window' } };
+  f.edit('mine');
+  f.saveNow();
+  await f.settle();
+  await assert.rejects(f.tools.save_note!({ text: 'x' }), /changed in another window/);
+  assert.equal(f.fixture.state.values.notes, 'other window');
 });
 
 test('reading-notes debounces autosave at 800 ms and clears feedback while typing', async () => {

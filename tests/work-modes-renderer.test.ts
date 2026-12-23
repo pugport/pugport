@@ -152,7 +152,7 @@ app.whenReady().then(async()=>{let win;try{
  await evaluate('document.querySelectorAll(".store-tabs [role=tab]")[1].click()');await ready('!!document.querySelector(".store-local-build")');
  assert.equal(await evaluate('document.querySelector(".store-local-tag").textContent'),'Local build');
  assert.deepEqual(await evaluate('[...document.querySelectorAll(".store-local-actions button")].map(b=>b.textContent.trim())'),['Edit in chat','Open folder','Export JSON']);
- assert.match(await evaluate('document.querySelector(".store-local-build small").textContent'),/example\\.reading-notes · 3\\.0\\.0 · built in chat .Reading notes Mod./);
+ assert.match(await evaluate('document.querySelector(".store-local-build small").textContent'),/example\\.reading-notes · 3\\.1\\.0 · built in chat .Reading notes Mod./);
  await ready('[...document.querySelectorAll(".store-cover-button img")].every(i=>i.complete&&i.naturalWidth>0)');
  await both('store-local-build','.store-toolbar, .store-mode-card');
  await evaluate('document.querySelector(".store-local-actions button").click()');await ready('window.fixture.opened.length===1');
