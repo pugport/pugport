@@ -4,7 +4,7 @@
   "projectVersion": "0.2.1",
   "scope": "package-lock.json metadata and installed package-root license files; excludes full bundled-binary dependency analysis",
   "source": "package-lock.json",
-  "packagePathCount": 692,
+  "packagePathCount": 693,
   "developmentOnlyCount": 390,
   "declaredLicenseCounts": {
     "MIT": 452,
@@ -13,7 +13,7 @@
     "ISC": 47,
     "BlueOak-1.0.0": 15,
     "BSD-2-Clause": 9,
-    "OFL-1.1": 3,
+    "OFL-1.1": 4,
     "LGPL-3.0-or-later": 10,
     "Apache-2.0 AND LGPL-3.0-or-later AND MIT": 1,
     "Apache-2.0 AND LGPL-3.0-or-later": 3,
@@ -1634,16 +1634,31 @@
       "review": "not-installed-on-audit-host"
     },
     {
-      "name": "@fontsource-variable/inter",
-      "version": "5.3.0",
-      "path": "node_modules/@fontsource-variable/inter",
+      "name": "@fontsource-variable/doto",
+      "version": "5.3.1",
+      "path": "node_modules/@fontsource-variable/doto",
       "declaredLicense": "OFL-1.1",
       "developmentOnly": false,
       "optional": false,
-      "packagePage": "https://www.npmjs.com/package/@fontsource-variable/inter/v/5.3.0",
+      "packagePage": "https://www.npmjs.com/package/@fontsource-variable/doto/v/5.3.1",
       "installedAtAudit": true,
       "licenseFiles": [
-        "node_modules/@fontsource-variable/inter/LICENSE"
+        "node_modules/@fontsource-variable/doto/LICENSE"
+      ],
+      "supplementalLicenseFiles": [],
+      "review": "text-located-not-full-compliance-certification"
+    },
+    {
+      "name": "@fontsource-variable/geist",
+      "version": "5.3.1",
+      "path": "node_modules/@fontsource-variable/geist",
+      "declaredLicense": "OFL-1.1",
+      "developmentOnly": false,
+      "optional": false,
+      "packagePage": "https://www.npmjs.com/package/@fontsource-variable/geist/v/5.3.1",
+      "installedAtAudit": true,
+      "licenseFiles": [
+        "node_modules/@fontsource-variable/geist/LICENSE"
       ],
       "supplementalLicenseFiles": [],
       "review": "text-located-not-full-compliance-certification"
