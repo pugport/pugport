@@ -6908,17 +6908,11 @@ kbd {
   flex-direction: column;
   gap: 3px;
   padding: 12px 14px;
+  border: 0;
   border-radius: var(--radius);
   background: var(--surface-l2);
   color: var(--text);
   text-align: left;
-}
-.goal-picker button:hover {
-  border-color: var(--border-strong);
-}
-.goal-picker button.on {
-  border-color: var(--text);
-  box-shadow: inset 0 0 0 1px var(--text);
 }
 .goal-picker strong {
   font-size: 14px;

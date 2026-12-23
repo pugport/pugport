@@ -6060,7 +6060,7 @@ export class Controller extends EventEmitter {
     selection: Pick<RunInput, 'runtimeId' | 'provider' | 'model' | 'effort'>,
   ): RunInput | undefined {
     if (input.hybrid || !['cancelled', 'completed', 'failed'].includes(previous.status)) return;
-    const saved = this.safeRelayRecord(input, previous);
+    const saved = this.safeRelayRecord(input, previous, true);
     if (!saved) return;
     return {
       ...withContinuationSuffix(input),
@@ -6080,9 +6080,10 @@ export class Controller extends EventEmitter {
       allowExecutorFallback: !(selection.runtimeId || selection.provider || selection.model),
     };
   }
-  private safeRelayRecord(input: RunInput, previous: RunRecord): RunRecord | undefined {
+  private safeRelayRecord(input: RunInput, previous: RunRecord, pickedByUser = false): RunRecord | undefined {
     const saved = this.store.run(previous.id);
     const checkpoint = saved?.handoffCheckpoint;
+    const settledApprovals = pickedByUser && checkpoint?.onlyApprovals === true;
     if (
       !saved ||
       !input.workflowId ||
@@ -6096,16 +6097,17 @@ export class Controller extends EventEmitter {
       saved.toolApprovalMode !== (input.toolApprovalMode ?? this.settings.toolApprovalMode ?? 'auto') ||
       saved.connectorRevision !== input.connectorRevision ||
       saved.projectPath.toLowerCase() !== input.projectPath.toLowerCase() ||
-      checkpoint?.safe !== true ||
+      !checkpoint ||
+      (!checkpoint.safe && !settledApprovals) ||
       checkpoint.version !== 1 ||
       checkpoint.source !== 'native-tool-results' ||
       checkpoint.unconfirmedTools.length > 0 ||
-      checkpoint.blockedReason ||
+      (checkpoint.blockedReason && !settledApprovals) ||
       /permission|sandbox|policy|refus|content-filter/i.test(saved.errorCode ?? '') ||
       refusedForContent(saved) ||
       saved.events.some(
         (event) =>
-          event.type === 'approval' ||
+          (event.type === 'approval' && !settledApprovals) ||
           event.data?.executionBlocked === true ||
           event.data?.relayBlocked === true ||
           ['deny', 'decline', 'reject'].includes(String(event.data?.decision)),
@@ -7411,7 +7413,8 @@ export class Controller extends EventEmitter {
             }
           : {}),
         emit: fromAdapter,
-        approve: (tool, description, key) => this.approve(run, tool, description, abort.signal, { key }),
+        approve: (tool, description, key, toolCallId) =>
+          this.approve(run, tool, description, abort.signal, { key, toolCallId }),
         endTools: () => this.revokeBridgeTokens(run.id),
         commandDenied: () => {
           const relay = this.commandDeniedRelay(
@@ -7773,7 +7776,9 @@ export class Controller extends EventEmitter {
         source: 'native-tool-results',
         observedAt: run.endedAt,
         ...proof,
-        ...(entry?.bridgeMutations ? { safe: false, blockedReason: 'host-mutation' as const } : {}),
+        ...(entry?.bridgeMutations
+          ? { safe: false, blockedReason: 'host-mutation' as const, onlyApprovals: undefined }
+          : {}),
       };
       if (
         run.errorCode === 'quota-or-rate-limit' &&
@@ -8039,7 +8044,14 @@ export class Controller extends EventEmitter {
     tool: string,
     description: string,
     signal: AbortSignal,
-    options?: { requireUser?: boolean; key?: ApprovalKey; timeoutMs?: number; onExpired?: () => void },
+    options?: {
+      requireUser?: boolean;
+      key?: ApprovalKey;
+      timeoutMs?: number;
+      onExpired?: () => void;
+      /** The native call that waits for this answer and has not run. */
+      toolCallId?: string;
+    },
   ): Promise<boolean> {
     if (signal.aborted) return Promise.resolve(false);
     run.hadToolActivity = true;
@@ -8088,7 +8100,12 @@ export class Controller extends EventEmitter {
           at: now(),
           type: 'approval',
           text: status === 'requested' ? '正在等待工具权限决定。' : '工具权限决定已记录。',
-          data: { approvalId: id, tool: redactToolDiagnostic(tool).slice(0, 256), status },
+          data: {
+            approvalId: id,
+            tool: redactToolDiagnostic(tool).slice(0, 256),
+            status,
+            ...(options?.toolCallId ? { approvalForTool: options.toolCallId } : {}),
+          },
         });
       let finished = false;
       const finish = (allow: boolean, status = allow ? 'approved' : 'denied') => {

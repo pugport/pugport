@@ -4886,7 +4886,14 @@ ${(report || '尚无最终结果，请先检查实际项目状态。').slice(-12
   ) {
     const workflow = this.active.get(workflowId)?.workflow ?? this.store.get<Workflow>('workflow', workflowId);
     if (!workflow) throw Error('任务不存在，不能提问。');
-    workflow.userQuestion = question;
+    // The user can answer while the turn that asked is still running; that answer waits as a task of its own. Asking
+    // again before the turn ends is the same open question, so it must not wait for a second answer.
+    const answeredBy = question.relay ? undefined : workflow.userQuestion?.answeredMessageId;
+    const answer = answeredBy ? this.store.get<ConversationMessage>('message', answeredBy) : undefined;
+    workflow.userQuestion = {
+      ...question,
+      ...(answer?.workflowId && answer.workflowId !== workflow.id ? { answeredMessageId: answer.id } : {}),
+    };
     this.publish(workflow);
   }
   /** The latest pack turn showed a plan and asked about it: the next message is the user's answer to that plan. */

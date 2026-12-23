@@ -2873,3 +2873,72 @@ test('Claude protects sensitive paths in its memory settings and omits settings 
       /Invalid memory directory/,
     );
 });
+
+test('Claude writing its whole answer again after a tool call is shown once; different text is kept', async () => {
+  const answer = 'Alice moved the review to Friday.';
+  for (const [second, expected] of [
+    [answer, answer],
+    [`${answer} Bob agreed.`, `${answer}${answer} Bob agreed.`],
+    ['Alice was asked first.', `${answer}Alice was asked first.`],
+  ] as const)
+    for (const streamed of [true, false]) {
+      const texts: string[] = [];
+      const child = fakeChild((packet, send) => {
+        if (packet.type === 'control_request')
+          send({
+            type: 'control_response',
+            response: { request_id: packet.request_id, subtype: 'success', response: {} },
+          });
+        if (packet.type !== 'user') return;
+        for (const [index, text] of [answer, second].entries()) {
+          if (streamed) {
+            send({ type: 'stream_event', event: { type: 'message_start' } });
+            send({ type: 'stream_event', event: { type: 'content_block_start', index: 0 } });
+            for (const piece of text.match(/.{1,5}/g)!)
+              send({
+                type: 'stream_event',
+                event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: piece } },
+              });
+            send({ type: 'stream_event', event: { type: 'content_block_stop', index: 0 } });
+          }
+          send({
+            type: 'assistant',
+            message: {
+              id: `message-${index}`,
+              content: [
+                { type: 'text', text },
+                ...(index ? [] : [{ type: 'tool_use', id: 'tool', name: 'mcp__pugport__report_outcome', input: {} }]),
+              ],
+            },
+          });
+          if (!index)
+            send({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'tool', content: 'ok' }] } });
+        }
+        send({ type: 'result', subtype: 'success', result: second });
+      });
+      const adapter = createClaudeAdapter({ spawn: async () => child, terminate: async () => undefined });
+      const { output } = await adapter.execute(
+        context({
+          emit: (event) => {
+            if (event.type === 'text') texts.push(event.text!);
+          },
+        }),
+      );
+      assert.equal(output, expected);
+      assert.equal(texts.join(''), expected);
+    }
+});
+
+test('Claude may record its outcome without asking, whatever the approval mode', () => {
+  for (const approvalMode of ['auto', 'ask'] as const) {
+    const ctx = context({
+      approvalMode,
+      agentBridge: { url: 'http://127.0.0.1:1/mcp', token: 'fixture', extraTools: ['report_outcome'] },
+    } as Partial<ExecuteContext>);
+    const args = claudeExecutionArgs(ctx, '/tmp/mcp.json');
+    assert.ok(
+      args[args.indexOf('--allowedTools') + 1]!.split(',').includes('mcp__pugport__report_outcome'),
+      approvalMode,
+    );
+  }
+});

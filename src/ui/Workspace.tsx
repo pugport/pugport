@@ -112,6 +112,7 @@ import {
   Activity,
   AlertCircle,
   ArrowDown,
+  ArrowRightLeft,
   ArrowUp,
   AtSign,
   Check,
@@ -3481,6 +3482,13 @@ export function ConversationWorkspace({
       if (mounted.current) setPinBusy(false);
     }
   }
+  /** A member's steps open in this conversation's Trace; only a run it does not know goes to the run history. */
+  function openRunTrace(runId: string) {
+    const workflow = workflows.find((item) => item.runIds.includes(runId));
+    if (!conversation || !workflow) return onInspect(runId);
+    setTraceSelection({ workflowId: workflow.id, runId });
+    setTraceFor(conversation.id);
+  }
   function jumpToMessage(id: string) {
     const timeline = conversationTimeline(messages, workflows, state.runs);
     const index = timeline.findIndex((row) =>
@@ -3529,7 +3537,12 @@ export function ConversationWorkspace({
     if (runId) onInspect(runId);
     else if (workflow) jumpToMessage(workflow.userMessageId);
   }
-  const { active, steeringRun, caption: steeringCaption } = resolveComposerSteering(state, conversation?.id);
+  const {
+    active,
+    currentRun,
+    steeringRun,
+    caption: steeringCaption,
+  } = resolveComposerSteering(state, conversation?.id);
   const stopTarget =
     workflows
       .filter((workflow) => !workflow.delegation && isExecutingWorkflow(workflow))
@@ -3576,6 +3589,39 @@ export function ConversationWorkspace({
       (draft.agentPresetId && !['standard', 'auto'].includes(draft.agentPresetId))
     );
   const chosenRuntime = execution.chosenRuntime;
+  // Picking an executor only sets the next message. While a task runs on another one, moving that task over is a
+  // choice of its own; packs, the Navigator and local redaction pick their own executors.
+  const liveRuntimeId = currentRun?.route?.runtimeId ?? active?.input?.runtimeId;
+  const switchNow =
+    running &&
+    active &&
+    !active.delegation &&
+    !active.input.pack &&
+    !active.input.hybridRoute &&
+    active.input.workMode !== 'navigator' &&
+    active.selectionSwitch?.state !== 'switching' &&
+    chosenRuntime?.status === 'ready' &&
+    liveRuntimeId &&
+    liveRuntimeId !== runtimeId
+      ? chosenRuntime
+      : undefined;
+  const [switching, setSwitching] = useState(false);
+  async function switchRunningTask() {
+    if (!conversation || !switchNow || switching) return;
+    setSwitching(true);
+    try {
+      await api(`/api/conversations/${conversation.id}/executor-selection`, {
+        runtimeId,
+        ...(model ? { model } : {}),
+        ...(effort ? { effort } : {}),
+      });
+      await reload?.();
+    } catch (error) {
+      notify({ tone: 'error', message: errorText(error) });
+    } finally {
+      if (mounted.current) setSwitching(false);
+    }
+  }
   const selectedModel = cursorModelForPin(execution.models, model);
   const mediaModelChosen = execution.mediaModels.some((item) => item.id === model);
   useEffect(() => setModelFallback(''), [scope]);
@@ -4876,7 +4922,7 @@ export function ConversationWorkspace({
               api={api}
               reload={reload}
               notify={notify}
-              onInspect={onInspect}
+              onInspect={openRunTrace}
               onLines={(lines) => setSwarmLines({ conversationId: conversation.id, lines })}
               onExample={conversation.swarm ? setContent : undefined}
             />
@@ -4902,7 +4948,7 @@ export function ConversationWorkspace({
                 api={api}
                 reload={reload}
                 notify={notify}
-                onInspect={onInspect}
+                onInspect={openRunTrace}
                 onBackToChat={() => setPackOpen(false)}
               />
             </div>
@@ -6250,6 +6296,18 @@ export function ConversationWorkspace({
                           <X size={11} />
                         </button>
                       </span>
+                    )}
+                    {switchNow && (
+                      <button
+                        type="button"
+                        className="composer-tag composer-switch-now"
+                        disabled={switching}
+                        onClick={() => void switchRunningTask()}
+                        title="停下正在做的这一步，由它接着做；做完的步骤都留着。不点的话，从下一条消息开始用它。"
+                      >
+                        <ArrowRightLeft size={11} aria-hidden="true" />
+                        <span translate="no">{withNames('现在就换 {0}', [switchNow.label])}</span>
+                      </button>
                     )}
                     {hasSchedule && (
                       <button

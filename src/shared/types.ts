@@ -550,6 +550,8 @@ export type RunRecord = {
     unconfirmedTools: Array<{ id: string; status: string }>;
     blockedReason?:
       'untrusted-progress' | 'unverified-error' | 'unconfirmed-tool' | 'missing-checkpoint' | 'host-mutation';
+    /** Approvals alone make it unsafe: each was granted or withdrawn unanswered. Enough for an executor a person picks. */
+    onlyApprovals?: true;
   };
   account?: { id: string; label: string; provider: Provider; fingerprint?: string };
   relay?: {
@@ -941,7 +943,8 @@ export type ExecuteContext = {
   nativeSessionConfiguration?: string;
   signal: AbortSignal;
   emit: (event: RunEvent) => void;
-  approve: (tool: string, description: string, key?: ApprovalKey) => Promise<boolean>;
+  /** toolCallId: the native call that waits for this answer, when nothing of it has run yet. */
+  approve: (tool: string, description: string, key?: ApprovalKey, toolCallId?: string) => Promise<boolean>;
   /** Local MCP endpoint and this run's bearer token, valid only while the run is active. */
   agentBridge?: {
     url: string;

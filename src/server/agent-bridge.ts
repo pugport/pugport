@@ -562,7 +562,7 @@ const delegateTools = [
     name: 'delegate',
     description:
       '把子任务交给另一个执行器，例如“Codex B”或“Grok · 本机”；不填 agent 时 PugPort 按额度自动选择；用 agents 可同时交给多个执行器（如并行审查后比较）。' +
-      '默认只读；需要它修改项目文件时传 write=true（只有你自己可写时才生效）。' +
+      '默认只读，只能看文件，不能运行测试或其他命令；需要它修改项目文件或运行命令时传 write=true（只有你自己可写时才生效）。' +
       '默认会等待一段时间并直接返回结果；wait_seconds=0 时立即返回 task_id，你可以继续工作，子任务完成后结果会自动发给你。' +
       'files 不重叠的可写子任务可以同时写，重叠的依次执行；它们写的期间不要改它们 files 里的文件。完成后会检查 files 以外的改动。' +
       '一次派出多个子任务时用 delegate_many。',

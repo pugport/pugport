@@ -1577,6 +1577,12 @@ function routeOnce(
   // Adult content goes where the category policy says (Grok by default), whatever its domain.
   const mature = accepted?.content === 'adult' || (accepted?.content !== 'standard' && matureContent(routingPrompt));
   const category: RouteCategory = mature ? 'mature' : kind === 'auto' ? 'general' : kind;
+  // "General" only means no platform order applies. The reason still names the content the task was judged to be.
+  const content =
+    category === 'general'
+      ? (input.category ?? taskCategory({ ...input, categories: input.routingRules?.categories })).id
+      : 'other';
+  const taskLabel = content === 'other' ? undefined : categoryLabel(content, input.routingRules?.categories);
   const allowed = settings.routePreferencesEnabled === true ? routePolicy(settings)[category] : [];
   // Only a category that sends work to Grok alone binds an unpinned Cursor to its Grok models.
   const grokBound = !input.runtimeId && allowed.length > 0 && allowed.every((key) => key === 'grok');
@@ -2869,8 +2875,8 @@ function routeOnce(
       ...(chosen.model.quotaPool ? [`模型额度归属：${cursorModelPoolLabel(chosen.model.quotaPool)}`] : []),
       ...(chosen.poolReason ? [chosen.poolReason] : []),
       allowed.length > 1
-        ? `任务分类：${routeCategoryLabels[category]} → ${allowed.map(routeKeyLabel).join(' / ')}（按剩余额度）`
-        : `任务分类：${routeCategoryLabels[category]} → ${allowed.length ? allowed.map(routeKeyLabel).join(' / ') : '任意平台'}`,
+        ? `任务分类：${taskLabel ?? routeCategoryLabels[category]} → ${allowed.map(routeKeyLabel).join(' / ')}（按剩余额度）`
+        : `任务分类：${taskLabel ?? routeCategoryLabels[category]} → ${allowed.length ? allowed.map(routeKeyLabel).join(' / ') : '任意平台'}`,
       ...(standIn(chosen)
         ? [
             mature
@@ -2881,7 +2887,9 @@ function routeOnce(
       accepted
         ? `历史任务判断：${accepted.kind ?? '类型用本地规则'} / ${accepted.complexity ?? '难度未判断'}；作为路由依据，仍通过能力与额度检查`
         : input.kind === 'auto'
-          ? inferred.reason
+          ? taskLabel && inferred.kind === 'general'
+            ? `按内容判断为${taskLabel}任务，按难度和剩余额度选模型`
+            : inferred.reason
           : `任务类型：${kind}`,
       // Preserve the meaning of captured legacy advice when resuming an old task.
       ...(judgment?.status === 'fallback' && judgment.requestAttempted

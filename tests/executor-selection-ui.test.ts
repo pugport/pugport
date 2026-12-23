@@ -485,3 +485,22 @@ test('legacy cloud settings keep the manual executor pin without restoring the r
     view.close();
   }
 });
+
+test('a running task moves to the picked executor only when the user says so', async () => {
+  const calls: unknown[] = [];
+  const view = mount(async (path: string, body: unknown) => {
+    if (path.endsWith('/executor-selection')) calls.push([path, body]);
+    return { messages: [] };
+  });
+  const button = () => findNode(view.render(), (node) => /composer-switch-now/.test(node.props.className ?? ''));
+  assert.equal(button(), undefined, 'the task already runs there');
+  view.fields().props.onSelection('new');
+  assert.match(text(button()), /现在就换 Grok/);
+  assert.deepEqual(calls, []);
+  button()!.props.onClick();
+  await nextTurn();
+  assert.equal(JSON.stringify(calls), '[["/api/conversations/chat/executor-selection",{"runtimeId":"new"}]]');
+  view.props.state.workflows[0].status = 'completed';
+  assert.equal(button(), undefined, 'nothing is running');
+  view.close();
+});

@@ -18,7 +18,7 @@ import { WorkflowElapsed } from './WorkflowElapsed';
 import { isExecutingWorkflow, workflowDisplayStatus } from './queue-utils';
 import { TrajectoryDetailDialog, TrajectoryPanel } from './Trajectory';
 import { StoryTrajectoryView, type StoryExportPayload } from './trajectory/StoryTrajectoryView';
-import { ConversationFlow, type FlowTarget, type LoadedRecord } from './trajectory/ConversationFlow';
+import { ConversationFlow, planLabels, type FlowTarget, type LoadedRecord } from './trajectory/ConversationFlow';
 import { deriveStoryTrajectory } from '../shared/story-trajectory';
 import { TraceContext } from './TraceContext';
 import { generatedImageCaption, MessageAttachments } from './MessageAttachments';
@@ -569,7 +569,8 @@ export function ConversationTrace({
                     onClick={() => select(record.id)}
                   >
                     <span className="conversation-trace-record-text" translate="no">
-                      {recordTitle(record)}
+                      {recordTitle(record) ||
+                        (record.relation === 'continuation' ? translateInterfaceText('接着上一轮做') : '')}
                     </span>
                     <span className="conversation-trace-record-meta">
                       <i className="conversation-trace-status" data-status={record.workflow.status} />
@@ -773,7 +774,7 @@ export function ConversationTrace({
                       {workflow.plan.map((step) => (
                         <li key={step.id}>
                           <span translate="no">{safe(step.title)}</span>
-                          <span translate="no">{step.status}</span>
+                          <span>{planLabels[step.status]}</span>
                           {payload(step.id, '步骤详情', json(step))}
                           <div className="conversation-trace-run-chips">
                             {runs.map((item, index) =>

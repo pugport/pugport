@@ -44,7 +44,7 @@ import { pugName } from '../PugHome';
 import { ServicePug } from '../ServicePug';
 import { WorkflowElapsed, workflowElapsed } from '../WorkflowElapsed';
 import { isExecutingWorkflow, workflowDisplayStatus } from '../queue-utils';
-import { currentLocale, routeTranslator, translateInterfaceText, withNames } from '../i18n';
+import { currentLocale, routeTranslator, shownName, translateInterfaceText, withNames } from '../i18n';
 import type { Api } from '../Workspace';
 import { flowRecordLoader, type FlowRecordLoader, type FlowRecordState } from './flow-records';
 
@@ -100,7 +100,7 @@ const approvalLabels: Record<FlowApproval['status'], string> = {
   denied: '没有允许',
   unanswered: '没等到决定',
 };
-const planLabels: Record<Workflow['plan'][number]['status'], string> = {
+export const planLabels: Record<Workflow['plan'][number]['status'], string> = {
   pending: '还没开始',
   running: '进行中',
   completed: '完成',
@@ -853,7 +853,12 @@ export function ConversationFlow({
     // Only where it was opened: later turns arriving must not move what is being read.
   }, [focusId]);
   const translateRoute = routeTranslator(
-    new Set([...(state.targets ?? []).map((item) => item.label), ...(state.runtimes ?? []).map((item) => item.label)]),
+    // Names people chose stay as written; the ones PugPort gave (Codex · 本机) are interface text.
+    new Set(
+      [...(state.targets ?? []), ...(state.runtimes ?? [])]
+        .map((item) => item.label)
+        .filter((label) => shownName(label) === label),
+    ),
   );
   const context: FlowContext = {
     state,

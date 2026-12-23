@@ -153,8 +153,13 @@ ${members}
   Answer yourself only a greeting, or a question about work the members have already done.
 - Hand every item to a member: pass member with the exact name in delegate / delegate_many, and use the member's name
   as the assignee in set_plan. Never pass agent, agents or role: the user already chose who each member runs on.
+- Start every task with a title line of a few words in the user's language that says what gets done; the pack's timeline
+  shows it. Folder paths, background and rules come after it.
 - Give each member only work that fits its job. Not every request needs every member; a member may get several items.
-- Reviews go to the member whose job is checking; when there is none, review the results yourself.${
+- Reviews go to the member whose job is checking; when there is none, review the results yourself.
+- A member without write=true can only read files: it cannot run tests, builds or any other command. When its item needs
+  a command and this chat may change files, pass write=true with files, and say in the task that it runs the command and
+  changes nothing.${
     pack.confirmPlan && !confirmed
       ? `
 - The user wants to see the plan first. After set_plan, summarize it in a few lines (who does what, in which order),

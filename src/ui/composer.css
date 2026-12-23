@@ -367,9 +367,10 @@
 }
 button.composer-tag {
   padding: 0 9px;
+  border: 0;
 }
 button.composer-tag:hover {
-  border-color: var(--border-strong);
+  background: var(--border);
 }
 .composer-tag.live {
   color: var(--live);

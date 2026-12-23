@@ -259,6 +259,26 @@ export function trajectoryUsage(run: RunRecord): UsageMeasures {
   return result;
 }
 
+/** Codex reports an item as "fileChange: started"; its type is the name, the rest is its state. */
+const itemName = (text: string | undefined, kind: string) =>
+  kind && text?.startsWith(`${kind}: `) ? kind : text || kind;
+
+const failureLine =
+  /\b(?:error|exception|fail(?:ed|ure)?|fatal|panic|denied|refused|expected|cannot|can't|not found|not permitted|undefined)\b|^not ok\b|[✖✗×]|错误|失败|找不到|拒绝/iu;
+/** Totals and headings repeat that something failed without saying what. */
+const failureCount =
+  /^\W*(?:(?:fail(?:ed|ures?)?|errors?|tests?)\W*\d+\b|\d+ (?:fail|error)|fail(?:ing|ed) tests?\W*$)/i;
+/** The lines of a failed command that say what went wrong, else the last ones it printed. */
+export function failureExcerpt(output: string): string {
+  const lines = output
+    .replace(/\u001b\[[0-9;?]*[A-Za-z]/g, '')
+    .split(/\r?\n/)
+    .map((line) => line.replace(/\s+/g, ' ').trim())
+    .filter((line) => /[\p{L}\p{N}]/u.test(line));
+  const telling = lines.filter((line) => failureLine.test(line) && !failureCount.test(line));
+  return [...new Set(telling.length ? telling.slice(0, 3) : lines.slice(-2))].join(' · ');
+}
+
 /** Pure view of observed events; hierarchy requires explicit bridge parent IDs. */
 export function deriveTrajectory(run: RunRecord, userInput?: string, compact = false): ExecutionTrajectory {
   const projection: ExecutionTrajectory = {
@@ -485,7 +505,7 @@ export function deriveTrajectory(run: RunRecord, userInput?: string, compact = f
         row = {
           key: `${run.id}:tool:${identity}`,
           lane: 'tools',
-          label: clean(string(data.tool) || event.text || string(data.kind) || 'Tool call', 200),
+          label: clean(string(data.tool) || itemName(event.text, string(data.kind)) || 'Tool call', 200),
           status: observedStatus,
           source: application ? (linked ? 'linked' : 'pugport') : 'native',
           executor,
@@ -626,7 +646,8 @@ export function deriveTrajectory(run: RunRecord, userInput?: string, compact = f
         result[key] !== undefined ? [`${key}: ${String(result[key])}`] : [],
       );
       if (sourceDetails.exitCode !== undefined) outcome.push(`exitCode: ${String(sourceDetails.exitCode)}`);
-      if (!outcome.length) {
+      const failed = row.status === 'failed';
+      if (!outcome.length || (failed && result.error === undefined && result.message === undefined)) {
         const content = Array.isArray(rawResult) ? rawResult : Array.isArray(result.content) ? result.content : [];
         const reportedText =
           string(rawResult) ||
@@ -636,9 +657,10 @@ export function deriveTrajectory(run: RunRecord, userInput?: string, compact = f
             .join(' ') ||
           string(object(result.output).OkayOutput) ||
           string(object(result.output).ErrorOutput);
-        if (reportedText) outcome.push(reportedText.replace(/\s+/g, ' '));
+        const shown = failed ? failureExcerpt(reportedText) : reportedText.replace(/\s+/g, ' ');
+        if (shown) outcome.unshift(shown);
       }
-      row.outcome = outcome.length ? displayPreview(outcome.join(' · '), 160) : undefined;
+      row.outcome = outcome.length ? displayPreview(outcome.join(' · '), failed ? 240 : 160) : undefined;
       row.detailMissing = !Object.values(display).some((value) => Object.keys(object(value)).length > 0);
       duration(row);
     } else if (['status', 'error', 'approval'].includes(event.type)) {

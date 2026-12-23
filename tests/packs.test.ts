@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { claudeAdapter } from '../src/server/adapters/claude.ts';
 import { codexAdapter } from '../src/server/adapters/codex.ts';
 import { ConversationActions } from '../src/server/conversation-actions.ts';
+import { workflowAttention } from '../src/shared/conversation-activity.ts';
 import { builtinPacks, packPrompt, validatePack, type Pack } from '../src/shared/packs.ts';
 import type { ExecuteContext, Workflow } from '../src/shared/types.ts';
 import { idleMachineReading } from './helpers/machine-reading.ts';
@@ -214,4 +215,42 @@ test('a member whose account is off runs on automatic; member is refused outside
   await f.send('Research one more synthetic claim properly.', async (bridge) => {
     assert.match(text(await bridge.call('delegate', { task: 'Collect', member: 'Solo' })), /没有用狗群/);
   });
+});
+
+test('a plan the user already answered is not asked again by the turn that is still ending', async (t) => {
+  const f = await packChat(t, { ...pack, confirmPlan: true });
+  f.actions.setPack(f.conversation.id, pack.id);
+  const ask = (workflowId: string) =>
+    f.workspace.setUserQuestion(workflowId, {
+      text: 'Start?',
+      options: ['开始', '改一下'],
+      askedAt: new Date().toISOString(),
+    });
+  let answer = '';
+  let next = '';
+  const first = await f.send('Research the synthetic claim properly.', async (bridge) => {
+    const id = bridge.caller.run.workflowId!;
+    ask(id);
+    const sent = await f.workspace.send(
+      f.conversation.id,
+      { ...input, mode: 'auto', content: '开始' },
+      undefined,
+      undefined,
+      { incomingUserMessage: true },
+    );
+    answer = sent.message.id;
+    next = sent.workflow.id;
+    ask(id);
+  });
+  assert.equal(first.userQuestion?.answeredMessageId, answer);
+  assert.equal(workflowAttention(first), undefined);
+  await settled(f.workspace, next);
+  // A question nobody has answered still waits.
+  const open = await f.send('Research one more synthetic claim.', async (bridge) => ask(bridge.caller.run.workflowId!));
+  assert.equal(workflowAttention(open)?.kind, 'question');
+});
+
+test('the lead is told that a read-only member cannot run commands', () => {
+  assert.match(packPrompt(pack, false), /without write=true can only read files: it cannot run tests/);
+  assert.match(packPrompt(pack, false), /Start every task with a title line/);
 });

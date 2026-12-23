@@ -71,6 +71,8 @@ const transportErrors = new Set([
 export class TaskContinuationProgress {
   private tools = new Map<string, Tool>();
   private unsafe = false;
+  /** Automatic handoffs stop at any approval; an executor a person picks may continue past ones that settled. */
+  private approvals = false;
   private sequence = 0;
   private errors = new Set<string>();
 
@@ -79,8 +81,20 @@ export class TaskContinuationProgress {
   observe(event: RunEvent) {
     if (this.unsafe) return;
     const data = event.data ?? {};
+    const approval = event.type === 'approval' && typeof data.approvalId === 'string' ? String(data.status) : undefined;
+    if (approval) this.approvals = true;
+    // The CLI waits for this answer before running the tool, so one withdrawn unanswered never ran.
+    if (approval === 'cancelled' && typeof data.approvalForTool === 'string')
+      this.tools.set(data.approvalForTool, {
+        status: 'cancelled',
+        readOnly: true,
+        failed: true,
+        successful: false,
+        sequence: ++this.sequence,
+        metadata: { tool: data.tool },
+      });
     if (
-      event.type === 'approval' ||
+      (event.type === 'approval' && !['requested', 'approved', 'cancelled'].includes(approval ?? '')) ||
       data.executionBlocked === true ||
       data.relayBlocked === true ||
       ['deny', 'decline', 'reject'].includes(String(data.decision)) ||
@@ -205,7 +219,7 @@ export class TaskContinuationProgress {
   }
 
   completed(run: RunRecord): string[] {
-    if (this.unsafe || [...this.errors].some((text) => text !== run.error)) return [];
+    if (this.unsafe || this.approvals || [...this.errors].some((text) => text !== run.error)) return [];
     const completed: string[] = [];
     const settled = this.settledCommands();
     const recovered = this.recoveredFileWrites();
@@ -222,7 +236,7 @@ export class TaskContinuationProgress {
 
   /** Same-session continuation: every tool ended, and any failure was a read-only check or was later redone. */
   terminal(run: RunRecord): boolean {
-    if (this.unsafe || [...this.errors].some((text) => text !== run.error)) return false;
+    if (this.unsafe || this.approvals || [...this.errors].some((text) => text !== run.error)) return false;
     // Tool activity this adapter did not report as tools cannot be shown to have ended.
     if (!this.tools.size && run.hadToolActivity) return false;
     const recovered = this.recoveredFileWrites();
@@ -261,7 +275,7 @@ export class TaskContinuationProgress {
     run: RunRecord,
   ): Pick<
     NonNullable<RunRecord['handoffCheckpoint']>,
-    'safe' | 'completedToolIds' | 'unconfirmedTools' | 'blockedReason'
+    'safe' | 'completedToolIds' | 'unconfirmedTools' | 'blockedReason' | 'onlyApprovals'
   > {
     const settled = this.settledCommands();
     const recovered = this.recoveredFileWrites();
@@ -282,7 +296,7 @@ export class TaskContinuationProgress {
     const unexplained = [...this.errors].some(
       (text) => text !== run.error && text !== run.errorCode && !transportErrors.has(text),
     );
-    const blockedReason =
+    const otherReason =
       this.unsafe || [...this.tools.values()].some((tool) => tool.status === 'declined')
         ? 'untrusted-progress'
         : unexplained
@@ -292,11 +306,13 @@ export class TaskContinuationProgress {
             : !this.tools.size && (run.hadToolActivity || (run.permissionMode !== 'read-only' && run.output.trim()))
               ? 'missing-checkpoint'
               : undefined;
+    const blockedReason = otherReason ?? (this.approvals ? 'untrusted-progress' : undefined);
     return {
       safe: blockedReason === undefined,
       completedToolIds,
       unconfirmedTools,
       ...(blockedReason ? { blockedReason } : {}),
+      ...(blockedReason && !otherReason ? { onlyApprovals: true as const } : {}),
     };
   }
 }
