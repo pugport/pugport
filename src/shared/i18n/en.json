@@ -11416,5 +11416,11 @@
   "这台 Mac 有 {0} GB 内存，适合 {1} GB 以内的模型。": "This Mac has {0} GB of memory, which suits models up to {1} GB.",
   "隐私内容先由本机模型遮住，再发给云端": "A local model masks private details before anything goes to the cloud",
   "领航员先写计划，再分给几个成员一起做": "A lead writes the plan, then shares the work among several members",
-  "领航员先写计划，再把活分给成员，最后汇总给你。": "A lead writes the plan, hands parts to the members, then sums up for you."
+  "领航员先写计划，再把活分给成员，最后汇总给你。": "A lead writes the plan, hands parts to the members, then sums up for you.",
+  "打开技能说明": "Opened a skill",
+  "查看成员的执行记录": "Read a member's run",
+  "收成员的结果": "Collected a member's result",
+  "查找可用工具": "Looked for tools",
+  "在终端运行命令": "Ran a command in the terminal",
+  "写入文件改动": "Wrote the file change"
 }

@@ -165,7 +165,7 @@ Before continuing on another computer, fetch the latest `main` and integrate its
 
 `npm test`, `npm run test:ci` and `npm run typecheck` cover the tracked application and its tests.
 
-Keep reusable application source in `src/`, development commands in `scripts/`, automated tests in `tests/`, and generated evidence in ignored `reports/` or `artifacts/`. Describe user-facing changes in the PR description; release notes are published on the [dev log](https://pugport.dev). A platform change should include its supported behavior and verification alongside the existing code, without copying the entire application into OS-specific folders.
+Keep reusable application source in `src/`, development commands in `scripts/`, automated tests in `tests/`, and generated evidence in ignored `reports/` or `artifacts/`. Describe user-facing changes in the PR description; release notes are published on the [dev log](https://pugport.com/log/). A platform change should include its supported behavior and verification alongside the existing code, without copying the entire application into OS-specific folders.
 
 <a id="pr-size-and-waivers"></a>
 

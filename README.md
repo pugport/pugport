@@ -6,7 +6,8 @@
 
 <p align="center">
   <a href="https://pugport.com">Website</a> ·
-  <a href="https://pugport.dev">Dev log</a> ·
+  <a href="https://pugport.dev">Course: build an agent</a> ·
+  <a href="https://pugport.com/log/">Dev log</a> ·
   <a href="docs/GETTING-STARTED.md">Getting started</a> ·
   <a href="docs/guides/README.md">User guides</a> ·
   <a href="docs/README.md">Docs</a>
@@ -133,7 +134,8 @@ Early development. PugPort runs on Apple silicon Macs (0.3.0) and Windows x64 (0
 | Site | What it's for |
 | --- | --- |
 | [pugport.com](https://pugport.com) | The product site: what PugPort does, the live routing demo, and downloads for Windows and Mac. |
-| [pugport.dev](https://pugport.dev) | The dev log: build notes, release write-ups and the reasons behind design decisions. |
+| [pugport.dev](https://pugport.dev) | A free course, “Build an agent, from zero”, in English and Chinese, with real requests and code from PugPort. |
+| [pugport.com/log](https://pugport.com/log/) | The dev log: build notes, release write-ups and the reasons behind design decisions. |
 | [pugport.org](https://pugport.org) | Community and learning: step-by-step explainers of how agents and PugPort work, how to contribute, and a map of everyone who has helped. |
 
 ## Documentation
@@ -144,7 +146,8 @@ Early development. PugPort runs on Apple silicon Macs (0.3.0) and Windows x64 (0
 - [All features](docs/FEATURES.md)
 - [Hindsight memory pilot](docs/HINDSIGHT.md): optional setup and limits
 - [Contributing](.github/CONTRIBUTING.md)
-- [Dev log](https://pugport.dev): release notes and build notes
+- [Dev log](https://pugport.com/log/): release notes and build notes
+- [Course](https://pugport.dev): how to build an agent, from the loop to training the router
 - [All documents](docs/README.md)
 
 ## Development
