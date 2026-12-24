@@ -101,6 +101,10 @@ const processes = () => Number(powershell("@(Get-Process | Where-Object { $_.Pro
 
 const programOf = (entry) => join(dirname(entry.UninstallString.match(/"([^"]+)"/)[1]), 'PugPort.exe');
 
+// A value written into code for the page, with the characters that could end a script or a line escaped.
+const literal = (value) =>
+  JSON.stringify(value).replace(/[<>\u2028\u2029]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
+
 async function open(executable, { env = process.env } = {}) {
   const debug = 9300 + Math.floor(Math.random() * 500);
   const child = spawn(executable, [`--remote-debugging-port=${debug}`], { env, stdio: 'ignore' });
@@ -123,7 +127,8 @@ async function open(executable, { env = process.env } = {}) {
       errors.push(message.params.exceptionDetails.exception?.description ?? message.params.exceptionDetails.text);
     if (message.method === 'Runtime.consoleAPICalled' && message.params.type === 'error')
       errors.push(message.params.args.map((arg) => arg.value ?? arg.description).join(' '));
-    waiting.get(message.id)?.(message);
+    const answer = waiting.get(message.id);
+    if (typeof answer === 'function') answer(message);
     waiting.delete(message.id);
   });
   // A page that reloads never answers, so every call has a limit.
@@ -148,7 +153,7 @@ async function open(executable, { env = process.env } = {}) {
   };
   const api = (path, body, method = body === undefined ? 'GET' : 'POST') =>
     js(
-      `(async()=>{const t=(await (await fetch('/api/session')).json()).token;const r=await fetch(${JSON.stringify(path)},{method:'${method}',headers:{'content-type':'application/json','x-agent-token':t},${body === undefined ? '' : `body:${JSON.stringify(JSON.stringify(body))}`}});const v=await r.json();if(!r.ok)throw Error(r.status+' '+JSON.stringify(v).slice(0,600));return v})()`,
+      `(async()=>{const t=(await (await fetch('/api/session')).json()).token;const r=await fetch(${literal(path)},{method:'${method}',headers:{'content-type':'application/json','x-agent-token':t},${body === undefined ? '' : `body:${literal(JSON.stringify(body))}`}});const v=await r.json();if(!r.ok)throw Error(r.status+' '+JSON.stringify(v).slice(0,600));return v})()`,
     );
   await until(() => js('!!document.querySelector(".studio-shell")'), 'the interface draws', 60_000);
   const size = (width, height) =>
@@ -164,7 +169,7 @@ async function open(executable, { env = process.env } = {}) {
     until(
       () =>
         js(
-          `(()=>{const e=[...document.querySelectorAll(${JSON.stringify(selector)})].find(e=>e.getClientRects().length&&new RegExp(${JSON.stringify(text)}).test((e.textContent+' '+(e.getAttribute('aria-label')??'')).trim()));e?.click();return !!e})()`,
+          `(()=>{const e=[...document.querySelectorAll(${literal(selector)})].find(e=>e.getClientRects().length&&new RegExp(${literal(text)}).test((e.textContent+' '+(e.getAttribute('aria-label')??'')).trim()));e?.click();return !!e})()`,
         ),
       `click ${selector} ${text}`,
       10_000,
