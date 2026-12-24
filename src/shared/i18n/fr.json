@@ -10511,5 +10511,11 @@
   "这台 Mac 有 {0} GB 内存，适合 {1} GB 以内的模型。": "Ce Mac a {0} Go de mémoire, ce qui convient aux modèles jusqu’à {1} Go.",
   "隐私内容先由本机模型遮住，再发给云端": "Un modèle local masque les données privées avant tout envoi au cloud",
   "领航员先写计划，再分给几个成员一起做": "Un pilote rédige le plan, puis répartit le travail entre plusieurs membres",
-  "领航员先写计划，再把活分给成员，最后汇总给你。": "Un pilote rédige le plan, confie des parties aux membres, puis fait la synthèse."
+  "领航员先写计划，再把活分给成员，最后汇总给你。": "Un pilote rédige le plan, confie des parties aux membres, puis fait la synthèse.",
+  "打开技能说明": "Compétence ouverte",
+  "查看成员的执行记录": "Exécution d’un membre consultée",
+  "收成员的结果": "Résultat d’un membre récupéré",
+  "查找可用工具": "Recherche d’outils",
+  "在终端运行命令": "Commande exécutée dans le terminal",
+  "写入文件改动": "Modification du fichier enregistrée"
 }

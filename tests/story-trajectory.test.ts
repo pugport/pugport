@@ -555,6 +555,9 @@ test('a story names Codex file changes and PugPort bookkeeping in words, and an 
         step('a', { kind: 'fileChange', arguments: { changes: [{ path: '/Users/alice/work/src/date.ts' }] } }),
         step('b', { tool: 'mcp__pugport__report_outcome', arguments: { status: 'completed' } }),
         step('c', { kind: 'commandExecution', command: 'npm test', exitCode: 1 }),
+        step('d', { kind: 'commandExecution', command: 'npm test', output: 'not ok 1 leap year', exitCode: 1 }),
+        step('e', { kind: 'commandExecution', command: 'npm test', exitCode: 0 }),
+        step('f', { tool: 'use_skill', arguments: { name: 'demo' } }),
       ],
     },
     workflow,
@@ -569,6 +572,13 @@ test('a story names Codex file changes and PugPort bookkeeping in words, and an 
   );
   assert.equal(steps[2]!.outputSummary, '命令失败，没有输出（退出码 1）');
   assert.equal(steps[2]!.outputIsRaw, false);
+  assert.match(steps[3]!.outputSummary, /not ok 1 leap year/);
+  assert.equal(steps[4]!.outputSummary, '执行完成');
+  assert.equal(steps[5]!.title, '打开技能说明');
+  assert.doesNotMatch(
+    JSON.stringify(steps.map((item) => [item.title, item.actionSummary, item.outputSummary])),
+    /exitCode|commandExecution|fileChange|use_skill/,
+  );
   const english = createTranslator(en);
   const shown = english(routeDecision!.headline!);
   assert.ok(shown);

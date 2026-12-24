@@ -29,7 +29,8 @@ Find setup instructions, development guides and release records here. Start with
 
 ## Releases
 
-- [Dev log](https://pugport.dev) — release notes and build notes.
+- [Dev log](https://pugport.com/log/) — release notes and build notes.
+- [Course](https://pugport.dev) — how to build an agent, from the loop to training the router.
 - [Windows releases](RELEASING-WINDOWS.md) — the shipped Windows per-user installer and portable review builds.
 - [Mac releases](RELEASING-MAC.md) — the Apple Silicon release build and signed update feed.
 - [Optional runtimes](OPTIONAL-RUNTIMES.md) — ONNX Runtime, sherpa-onnx and OpenCV: left out of release packages, downloaded on first use from PugPort's own host and checked against pins the app ships.
