@@ -44,6 +44,16 @@ sherpa-onnx and OpenCV are downloaded on first use ([optional runtimes](OPTIONAL
 
 Building never uploads. Do not launch an installer or packaged app against a development profile for validation.
 
+## Build and try it without a Windows computer
+
+The manual [Windows installer](../.github/workflows/windows-installer.yml) workflow takes a tag, runs the same
+`npm run release:win` on a GitHub Windows machine and starts the package on empty data. Two more clean machines then run
+`scripts/try-installer.mjs`: one installs the published release, keeps a chat and updates it to the new installer; the
+other installs the new one alone. Both open every screen in Chinese and English, let a scripted loopback model fix a
+small project with approvals, quit, and check that uninstalling keeps the chats. No account and no real model is used.
+Look at the screenshots in the `try-output-*` artifacts before publishing, and publish the `windows-installer` artifact
+of that same run, since a second build has another hash. The workflow never publishes.
+
 ## Publish only when authorized
 
 Once, have the infrastructure owner configure the `pugport-downloads` R2 bucket and the custom download domain.

@@ -1,0 +1,86 @@
+name: Windows installer
+# Builds the unsigned Windows installer of a tag, updates the published release to it, installs it on a clean machine and
+# uses the app. The installer and screenshots stay for 14 days. It never publishes.
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: 'Tag to build, for example v0.3.0'
+        required: true
+permissions:
+  contents: read
+concurrency:
+  group: windows-installer-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+      - run: npm ci
+      - name: Install Electron runtime before packaging
+        run: node node_modules/electron/install.js
+      - run: npm run verify:licenses
+      - run: npm run release:win
+      - run: node scripts/verify-lite-package.mjs release/PugPort-win32-x64
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-installer
+          path: |
+            release/installer/
+            !release/installer/**/win-unpacked/
+            release/runtimes/win32-x64/
+          if-no-files-found: error
+          retention-days: 14
+      - name: Start the package on empty data
+        shell: pwsh
+        run: |
+          Set-DisplayResolution -Width 1920 -Height 1080 -Force
+          # A tag keeps its own app; the list of executors to switch off comes from this branch.
+          git fetch -q --depth 1 origin $env:GITHUB_SHA
+          git checkout -q FETCH_HEAD -- scripts/smoke-package-isolation.mjs
+          node scripts/smoke-package.mjs
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: smoke-report
+          path: reports/desktop-*/
+          retention-days: 14
+  try:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        from: [update, clean]
+    if: ${{ !cancelled() }}
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: windows-installer
+          path: installer
+      - name: Update the published release and use the app
+        shell: pwsh
+        run: |
+          Set-DisplayResolution -Width 1920 -Height 1080 -Force
+          curl.exe -sSfo old.exe https://download.pugport.com/windows/PugPort-Setup.exe
+          $new = (Get-ChildItem installer -Recurse -Filter 'PugPort-Setup-*.exe' | Select-Object -First 1).FullName
+          $old = if ('${{ matrix.from }}' -eq 'clean') { '-' } else { (Resolve-Path old.exe).Path }
+          node scripts/try-installer.mjs $new $old try-output
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: try-output-${{ matrix.from }}
+          path: try-output/
+          retention-days: 14

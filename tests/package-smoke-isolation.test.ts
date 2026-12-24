@@ -63,7 +63,7 @@ test('package smoke drops inherited credentials and redirects every persistent d
 
 test('package smoke seeds every native executor, including Cursor, disabled with fixed commands', () => {
   const targets = smokeTargets();
-  for (const id of ['codex-native', 'claude-native', 'grok-native', 'cursor-native', 'pi-local'])
+  for (const id of ['codex-native', 'claude-native', 'grok-native', 'cursor-native', 'antigravity-native', 'pi-local'])
     assert.equal(targets.filter((target: { id: string }) => target.id === id).length, 1);
   assert.ok(
     targets.every(
