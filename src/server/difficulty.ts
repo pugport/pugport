@@ -190,7 +190,7 @@ function read(message: TaskInput): Reading {
 
 let line: Promise<void> = Promise.resolve();
 /**
- * Resolves when it is this message's turn to be judged. A page of text takes some 60 ms; when five messages start at
+ * Resolves when it is this message's turn to be judged. A page of text takes some 70 ms; when five messages start at
  * once, streams and requests get in between two of them.
  */
 export const judgingTurn = () => (line = line.then(() => nextTurn()));

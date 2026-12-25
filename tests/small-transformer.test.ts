@@ -8,16 +8,15 @@ const size = 32,
   heads = 2;
 let seed = 7;
 const random = () => ((seed = Math.imul(seed ^ (seed >>> 15), 0x2c1b3c6d) + 0x9e3779b9) >>> 0) / 2 ** 32 - 0.5;
-const table = (rows: number, cols: number): Table => ({
-  rows,
-  cols,
-  bytes: Int8Array.from({ length: rows * cols }, () => Math.round(random() * 254)),
-  scales: Float32Array.from({ length: rows }, () => 0.002 + Math.abs(random()) / 400),
-});
+const table = (rows: number, cols: number): Table & { bytes: Int8Array } => {
+  const bytes = Int8Array.from({ length: rows * cols }, () => Math.round(random() * 254));
+  const scales = Float32Array.from({ length: rows }, () => 0.002 + Math.abs(random()) / 400);
+  return { rows, cols, bytes, scales, read: (into) => into.set(bytes) };
+};
 const floats = (length: number, middle = 0) => Float32Array.from({ length }, () => middle + random() / 2);
 const dense = (rows: number, cols: number) => ({ weight: table(rows, cols), bias: floats(rows) });
 const norm = () => Float32Array.from([...floats(size, 1), ...floats(size)]);
-const file: EncoderFile = {
+const file = {
   heads,
   words: table(50, size),
   places: table(64, size),
@@ -32,12 +31,12 @@ const file: EncoderFile = {
     norm1: norm(),
     norm2: norm(),
   })),
-};
+} satisfies EncoderFile;
 
-const row = ({ cols, bytes, scales }: Table, index: number) =>
+const row = ({ cols, bytes, scales }: ReturnType<typeof table>, index: number) =>
   Array.from({ length: cols }, (_, col) => bytes[index * cols + col]! * scales[index]!);
 const dot = (one: number[], other: number[]) => one.reduce((sum, value, index) => sum + value * other[index]!, 0);
-const times = (x: number[], { weight, bias }: { weight: Table; bias: Float32Array }) =>
+const times = (x: number[], { weight, bias }: ReturnType<typeof dense>) =>
   Array.from(bias, (start, index) => start + dot(x, row(weight, index)));
 const normal = (x: number[], gains: Float32Array) => {
   const mean = x.reduce((a, b) => a + b, 0) / size;
@@ -93,31 +92,43 @@ function expected(pieces: number[]) {
 
 test('the small transformer computes what the formulas say, for lengths around its block sizes', () => {
   const encoder = new SmallTransformer(file, 40);
+  // It takes each number in 127 steps, so it only comes close.
   // Long before short: nothing of an earlier message may leak into the next one.
   for (const length of [37, 8, 5, 1]) {
     const pieces = Array.from({ length }, (_, index) => (index * 17 + length) % 50);
     const [got, want] = [encoder.run(pieces), expected(pieces)];
-    want.forEach((value, index) =>
-      assert.ok(Math.abs(value - got[index]!) < 2e-3, `${length} pieces, number ${index}: ${got[index]} for ${value}`),
+    const off = want.map((value, index) => value - got[index]!);
+    assert.ok(
+      Math.sqrt(dot(off, off) / dot(want, want)) < 0.03,
+      `${length} pieces: ${got.slice(0, 4)} for ${want.slice(0, 4)}`,
     );
   }
 });
 
-test('the product is the same for either number of rows at a time', () => {
-  const [n, m, k] = [8, 12, 24],
-    w = n * k,
-    y = w + m * k;
+test('both products are right for either number of rows at a time', () => {
+  const [n, m, k] = [8, 12, 64],
+    w = n * k * 4,
+    y = w + m * k * 4;
   for (const across of [2, 4] as const) {
-    const { memory, mul } = new WebAssembly.Instance(new WebAssembly.Module(productModule(1, across)))
-      .exports as unknown as { memory: WebAssembly.Memory; mul: (...numbers: number[]) => void };
-    const numbers = new Float32Array(memory.buffer);
-    for (let at = 0; at < y; at++) numbers[at] = random();
-    mul(0, w * 4, y * 4, n, m, k);
-    for (let one = 0; one < n; one++)
-      for (let other = 0; other < m; other++) {
+    const { memory, ...product } = new WebAssembly.Instance(new WebAssembly.Module(productModule(1, across)))
+      .exports as unknown as { memory: WebAssembly.Memory } & Record<'mul' | 'dot', (...numbers: number[]) => void>;
+    const out = new Float32Array(memory.buffer, y, n * m);
+    for (const [name, Numbers, x, weight] of [
+      ['mul', Float32Array, random, random],
+      // The highest numbers too: some processors add them up in pairs of 16 bits.
+      ['dot', Int8Array, (at: number) => (at < k ? 127 : 63.5 + random() * 127), (at: number) => (at < k ? 127 : -127)],
+      ['dot', Int8Array, () => 63.5 + random() * 127, () => random() * 254],
+    ] as const) {
+      const [xs, ws] = [new Numbers(memory.buffer, 0, n * k), new Numbers(memory.buffer, w, m * k)];
+      xs.forEach((_, at) => (xs[at] = x(at)));
+      ws.forEach((_, at) => (ws[at] = weight(at)));
+      product[name](0, w, y, n, m, k);
+      out.forEach((value, at) => {
+        const [one, other] = [Math.floor(at / m), at % m];
         let sum = 0;
-        for (let at = 0; at < k; at++) sum += numbers[one * k + at]! * numbers[w + other * k + at]!;
-        assert.ok(Math.abs(sum - numbers[y + one * m + other]!) < 1e-5, `${across} at a time: ${one}, ${other}`);
-      }
+        for (let col = 0; col < k; col++) sum += xs[one * k + col]! * ws[other * k + col]!;
+        assert.ok(Math.abs(sum - value) < 1e-5, `${name}, ${across} at a time: ${one}, ${other}`);
+      });
+    }
   }
 });

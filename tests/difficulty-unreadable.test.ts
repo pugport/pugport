@@ -5,11 +5,11 @@ import { test } from 'node:test';
 import { chooseTier } from '../src/server/tier-choice.ts';
 
 test('a message is still answered when the difficulty model cannot be read, and judged again once it can', (t) => {
-  const read = fs.readFileSync;
+  const open = fs.openSync;
   const logged = t.mock.method(console, 'error', () => {});
-  const unreadable = t.mock.method(fs, 'readFileSync', (...args: Parameters<typeof read>) => {
+  const unreadable = t.mock.method(fs, 'openSync', (...args: Parameters<typeof open>) => {
     if (String(args[0]).endsWith('difficulty-model.bin')) throw new Error('gone');
-    return read(...args);
+    return open(...args);
   });
   syncBuiltinESMExports();
   t.after(syncBuiltinESMExports);

@@ -1,10 +1,10 @@
-import { readFileSync } from 'node:fs';
+import { closeSync, openSync, readSync } from 'node:fs';
 import { begin, end, readPieces, splitPieces, type Pieces } from './sentence-pieces.ts';
 import { SmallTransformer, type EncoderFile, type Table } from './small-transformer.ts';
 
 /**
- * The language model behind difficulty.ts: six layers of multilingual-e5-small (MIT), taught by a larger one which
- * messages need how strong a model. docs/LAYA-ROUTING.md says from what and how well. It ships with the app.
+ * The language model behind difficulty.ts: multilingual-e5-small (MIT), taught by a larger one which messages need how
+ * strong a model. docs/LAYA-ROUTING.md says from what and how well. It ships with the app.
  */
 type Header = {
   heads: number;
@@ -38,22 +38,36 @@ function load(): Model {
   clearTimeout(unused);
   unused = setTimeout(release, 10 * 60_000).unref();
   if (model) return model;
-  const file = readFileSync(new URL('./difficulty-model.bin', import.meta.url));
-  const start = 4 + file.readUInt32LE(0);
-  const header = JSON.parse(file.toString('utf8', 4, start)) as Header;
-  // Copied, because the numbers in the file need not start where a Float32Array may.
-  const bytes = new Uint8Array(file.subarray(start)).buffer;
+  const file = openSync(new URL('./difficulty-model.bin', import.meta.url), 'r');
+  try {
+    return (model = readModel(file));
+  } finally {
+    closeSync(file);
+  }
+}
+
+function readModel(file: number): Model {
+  // Piece by piece: the whole file at once would double the memory this takes.
+  const read = (at: number, length: number) => {
+    const bytes = Buffer.from(new ArrayBuffer(length));
+    readSync(file, bytes, 0, length, at);
+    return bytes;
+  };
+  const start = 4 + read(0, 4).readUInt32LE();
+  const header = JSON.parse(read(4, start - 4).toString()) as Header;
   const floats = (name: string) => {
     const [at, ...shape] = header.tensors[name]!;
-    return new Float32Array(
-      bytes,
-      at,
-      shape.reduce((a, b) => a * b, 1),
-    );
+    const length = shape.reduce((a, b) => a * b, 1);
+    return new Float32Array(read(start + at, length * 4).buffer);
   };
   const table = (name: string): Table => {
     const [at, rows, cols] = header.tensors[name]! as [number, number, number];
-    return { rows, cols, bytes: new Int8Array(bytes, at, rows * cols), scales: floats(`${name}.scales`) };
+    return {
+      rows,
+      cols,
+      scales: floats(`${name}.scales`),
+      read: (into) => readSync(file, into, 0, into.length, start + at),
+    };
   };
   const dense = (name: string) => ({ weight: table(name), bias: floats(`${name}.bias`) });
   const encoder: EncoderFile = {
@@ -73,18 +87,17 @@ function load(): Model {
     })),
   };
   const scores = floats('pieces.scores');
-  return (model = {
+  return {
     header,
     pieces: readPieces(
       header.pieces.map((piece, index) => [piece, scores[index]!]),
       4,
     ),
     encoder: new SmallTransformer(encoder, longest),
-    // Copies: a reading that is kept must not keep the whole file with it.
-    weights: floats('head').slice(),
-    bias: floats('head.bias').slice(),
-    signals: floats('signals').slice(),
-  });
+    weights: floats('head'),
+    bias: floats('head.bias'),
+    signals: floats('signals'),
+  };
 }
 
 /** The start and the end of a long message say what it is about; what lies between is mostly pasted material. */
