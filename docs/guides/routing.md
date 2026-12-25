@@ -77,7 +77,7 @@ Provider prompt caches stay warm for a limited time after the last request: **1 
 
 - PugPort prefers to stay on the account card that ran the conversation's last turn so the provider can reuse its warm prompt cache instead of re-reading the whole conversation on a different account. Cards with an older native session of the conversation come next, before cards it never used. A turn you stop before any reply and a picture drawn along the way don't count as the last turn.
 - While the cache is warm, the account counts more than an exact tier match: a light message doesn't move the chat to a cheaper model on another account. An account without a strong enough model for the message still loses the chat.
-- Caches belong to one model, so a warm chat with at least **50,000 tokens** also keeps its model and reasoning effort for a lighter message. It moves up as usual when a message needs more, and it moves down when you ask for a lighter model yourself or that model's own limit is below the reserve line.
+- Caches belong to one model, so a warm chat with at least **50,000 tokens** also keeps its model and reasoning effort for a lighter message. It moves up as usual when a message needs more, and it moves down when you ask for a lighter model yourself, or when that model's own limit is below the reserve line or far ahead of pace. What automatic routing leaves to you isn't kept either: an effort above its own highest, such as `max`, and Fable unless the routing goal is **Quality**.
 - A message that can't go on in the native session, for example because you changed the permission mode, starts a new one. Nothing is cached for it, so PugPort routes it as if the cache were cold.
 - If that account just finished a run within the last **5 seconds** and its post-run usage reading is still settling, PugPort waits briefly (~5 seconds) for that card rather than jumping to another account.
 
@@ -86,7 +86,7 @@ Provider prompt caches stay warm for a limited time after the last request: **1 
 A continued conversation moves off its current account when:
 
 1. **The current account hits its usage limit, reserve line or technical cooldown**, or can't satisfy a new requirement (such as image input, a stronger model than it has or a newly pinned model).
-2. **The current account yields because it is ahead of pace** (`pace.value < yieldBelow`) while another account of the same model tier is on pace (`pace.value >= 1.0`). The threshold `yieldBelow` depends on cache warmth and context size:
+2. **The current account yields because it is ahead of pace** (`pace.value < yieldBelow`) while another account with a model of the same tier, or for a warm chat one closer to the tier the message needs, is on pace (`pace.value >= 1.0`). The threshold `yieldBelow` depends on cache warmth and context size:
    - **Cold cache (past that time since the last run) or a new task under 50,000 tokens:** `yieldBelow = 1.0` (yields as soon as it falls ahead of the straight line).
    - **Warm cache on the same task, or with ≥ 50,000 tokens:** `yieldBelow = 0.7` (stays on the warm account until its pace ratio drops below `0.7`).
    - **Warm cache with a large context (≥ 200,000 tokens):** `yieldBelow = 0.5` (stays on the warm account even longer to avoid re-sending 200k+ tokens).

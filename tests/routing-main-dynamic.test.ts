@@ -383,7 +383,7 @@ const away = () => ({
 });
 type Turn = { tokens?: number; minutesAgo?: number; model?: string; effort?: string; cold?: true };
 /** Routes the chat's next message, `minutesAgo` after a turn on `model` left `tokens` of context on `claude-home`. */
-const follow = (sources: RuntimeSnapshot[], patch: Partial<RunInput>, turn: Turn = {}) =>
+const follow = (sources: RuntimeSnapshot[], patch: Partial<RunInput>, turn: Turn = {}, config = settings) =>
   choose(
     sources,
     capacity({
@@ -403,6 +403,7 @@ const follow = (sources: RuntimeSnapshot[], patch: Partial<RunInput>, turn: Turn
       continuationContext: { tokens: turn.tokens ?? 400_000, endedAt: iso(-(turn.minutesAgo ?? 20) * 60_000) },
       ...patch,
     },
+    config,
   );
 const light: Partial<RunInput> = { suggestedTier: 'light', suggestedEffort: 'low' };
 
@@ -419,6 +420,9 @@ test('a warm big chat judged light keeps its account, model and effort, and says
     assert.deepEqual(picked.why, { tier: 'strong', cause: 'kept', from: 'light' });
     const reasons = picked.reasons.join('\n');
     assert.match(reasons, /上下文还在 claude-opus-4-6 的缓存里，继续用它；换模型要全部重读/);
+    // The effort came with the model; whoever judged the message suggested a low one.
+    assert.match(reasons, /自动思考强度：high/);
+    assert.doesNotMatch(reasons, /调用方建议/);
     // The trace reads these words as the user's own pick.
     assert.doesNotMatch(reasons, /指定|固定|pinned/);
   }
@@ -501,6 +505,72 @@ test('a model whose own quota is below the reserve is not kept', () => {
   const picked = follow([claude, away()], light);
   assert.equal(picked.runtimeId, 'claude-home');
   assert.equal(picked.model, 'claude-haiku-4-5');
+});
+
+test('a warm big chat stays when only its last model or effort asks too much of the account', () => {
+  const claude = (window: Partial<RuntimeSnapshot['quota']['windows'][number]>) => {
+    const source = home();
+    source.quota.windows.push({ id: 'extra', label: 'Extra', usedPercent: 0, resetsAt: null, ...window });
+    return source;
+  };
+  // 4% left for five hours is enough for a light message, though not for a new long task at high effort.
+  const short = claude({ usedPercent: 96, resetsAt: iso(3 * hour), durationMinutes: 300 });
+  const nearlySpent = follow([short, away()], light);
+  assert.deepEqual([nearlySpent.runtimeId, nearlySpent.model], ['claude-home', 'claude-opus-4-6']);
+  // Opus alone is far ahead of its weekly plan: the account keeps the chat, on the model the message needs.
+  const opusWeek = claude({
+    usedPercent: 72,
+    resetsAt: iso(4 * 24 * hour),
+    durationMinutes: 10080,
+    modelFamily: 'opus',
+  });
+  const ahead = follow([opusWeek, away()], light);
+  assert.deepEqual([ahead.runtimeId, ahead.model, ahead.effort], ['claude-home', 'claude-haiku-4-5', 'low']);
+  assert.deepEqual(ahead.why, { tier: 'light', cause: 'judged' });
+});
+
+test('a model or effort that only the user picks is not kept for the messages after it', () => {
+  const claude = home();
+  claude.models = ['claude-haiku-4-5', 'claude-opus-4-6', 'claude-fable-5-1'].map((id) => ({
+    ...model(id),
+    efforts: ['low', 'medium', 'high', 'max'],
+  }));
+  const next = (turn: Turn, config = settings) => {
+    const picked = follow([claude, away()], light, turn, config);
+    assert.equal(picked.runtimeId, 'claude-home');
+    return [picked.model, picked.effort];
+  };
+  const fable = { model: 'claude-fable-5-1' };
+  assert.deepEqual(next(fable), ['claude-haiku-4-5', 'low']);
+  assert.deepEqual(next({ effort: 'max' }), ['claude-opus-4-6', 'low']);
+  // Quality mode picks Fable by itself, so there it is worth its cache.
+  assert.deepEqual(next(fable, { ...settings, routeGoal: 'quality' }), ['claude-fable-5-1', 'high']);
+});
+
+test('a warm chat leaves an account far ahead of plan for one on plan with a model that fits', () => {
+  const week = (source: RuntimeSnapshot, usedPercent: number, days: number) => {
+    Object.assign(source.quota.windows[0]!, { usedPercent, resetsAt: iso(days * 24 * hour), durationMinutes: 10080 });
+    return source;
+  };
+  // 12% left for six days, against 95% for five.
+  const claude = week({ ...home(), models: ['claude-sonnet-4-6', 'claude-opus-4-6'].map(model) }, 88, 6);
+  const codex = week(away(), 5, 5);
+  const moved = follow([claude, codex], light);
+  assert.deepEqual([moved.runtimeId, moved.model], ['codex-away', 'gpt-5.6-luna']);
+  assert.equal(moved.why?.moved, 'quota');
+  // An account that has only a bigger model than this one is no better place.
+  const bigger = { ...codex, models: [model('gpt-6-astra')] };
+  assert.equal(follow([claude, bigger], light).runtimeId, 'claude-home');
+});
+
+test('in save mode too a chat leaves an account without a model for the message', () => {
+  const weak = { ...home(), models: [model('claude-sonnet-4-6')] };
+  const save: Settings = { ...settings, routeGoal: 'save' };
+  const last = { model: 'claude-sonnet-4-6' };
+  const moved = follow([weak, away()], {}, last, save);
+  assert.deepEqual([moved.runtimeId, moved.model], ['codex-away', 'gpt-6-astra']);
+  assert.equal(moved.why?.moved, 'tier');
+  assert.equal(follow([weak, away()], { suggestedTier: 'standard' }, last, save).runtimeId, 'claude-home');
 });
 
 test('only the latest session holds the chat; an older one comes next, before accounts it never used', () => {

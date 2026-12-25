@@ -29,11 +29,13 @@ import { checkedSubscriptionCli } from '../shared/runtime-readiness.ts';
 import {
   automaticEffort,
   isEffortLevel,
+  leftToUser,
   modelDemand,
   modelSelectionReasons,
   modelTier,
   strongCostFamilies,
   tierLabels,
+  topAutomaticEffort,
   selectAutomaticModel,
   type ModelDemand,
 } from './model-selection.ts';
@@ -366,8 +368,6 @@ export const noToollessExecutor =
 type Candidate = {
   snapshot: RuntimeSnapshot;
   model: ModelInfo;
-  /** The chat's last model was kept for its cache; accounts still compare on this tier, the automatic pick's. */
-  kept?: RouteTier;
   effort?: string;
   warnings: string[];
   fit: number;
@@ -377,6 +377,8 @@ type Candidate = {
   allowance?: MemberAllowance & { inFlight: number };
   fill: number;
   headroom?: number;
+  /** The chat's last model, to run on if this account is chosen; accounts still compare on the automatic pick. */
+  keep?: Pick<Candidate, 'model' | 'effort' | 'headroom'>;
   shortQuotaLeft?: number;
   shortQuotaWindow?: string;
   resetOpportunity?: number;
@@ -490,6 +492,35 @@ function modelQuotaUsable(
       );
     })
   );
+}
+
+/** The window furthest ahead of its straight line, with `buffer` percent set aside for the tasks in flight. */
+function windowPace(s: RuntimeSnapshot, windows: QuotaWindow[], buffer: number, now: number): Candidate['pace'] {
+  // Session windows keep their own reserve rule. Each available reset card adds one more window of capacity,
+  // to be spent by the time the first card expires when that comes before the window's reset.
+  const resetCards = availableResetCards(s, now);
+  const cards = resetCards.length;
+  const cardsExpireAt = cards ? Date.parse(resetCards[0]!.expiresAt!) : Infinity;
+  let pace: Candidate['pace'];
+  for (const w of windows) {
+    const length = windowMs(w, s.provider);
+    const reset = Date.parse(w.resetsAt || '');
+    if (isShortQuotaWindow(w) || !(length > 0) || !(reset > now)) continue;
+    const deadline = Math.min(reset, cardsExpireAt);
+    const ideal = Math.min(100, (100 * (deadline - now)) / length) * (1 + cards);
+    const left = 100 * (1 + cards) - w.usedPercent! - buffer;
+    const value = left / Math.max(ideal, 1);
+    if (!pace || value < pace.value)
+      pace = {
+        value,
+        left,
+        ideal,
+        what: quotaName(w),
+        cards,
+        ...(deadline < reset ? { cardsExpireAt: deadline } : {}),
+      };
+  }
+  return pace;
 }
 
 /** The Cursor window with the least spendable quota, paired with its own reserve; undefined if unknown. */
@@ -1988,19 +2019,6 @@ function routeOnce(
         demand,
       );
     }
-    const automaticTier = model && modelTier(model, s.provider);
-    const last =
-      keepable && sessionCard(s) && !cursorPick
-        ? availableModels.find((candidate) => candidate.id === keepable.model)
-        : undefined;
-    // Never a step down, neither from what the message needs nor from the automatic pick.
-    const kept =
-      last &&
-      automaticTier &&
-      tierRank[modelTier(last, s.provider)] >= Math.max(tierRank[demand.tier], tierRank[automaticTier])
-        ? automaticTier
-        : undefined;
-    if (kept) model = last;
     if (!model) {
       reject(
         s.apiBudgetState && compatibleModels.length && !pricedModels.length
@@ -2082,16 +2100,11 @@ function routeOnce(
         continue;
       }
     }
-    // The chat's effort stays with its model, unless this message needs more.
-    const lastEffort =
-      kept &&
-      model.efforts.includes(keepable!.effort ?? '') &&
-      effortLevels.indexOf(keepable!.effort!) >= effortLevels.indexOf(demand.effort)
-        ? keepable!.effort
-        : undefined;
-    const effort = mapEffort
-      ? nearestEffort(model.efforts, input.effort!)
-      : input.effort || lastEffort || automaticEffort(model, demand.effort);
+    const effortOn = (candidate: ModelInfo) =>
+      mapEffort
+        ? nearestEffort(candidate.efforts, input.effort!)
+        : input.effort || automaticEffort(candidate, demand.effort);
+    const effort = effortOn(model);
     const quotaInFlight = modelReservations(model);
     const warnings: string[] = [];
     let headroom: number | undefined;
@@ -2209,32 +2222,7 @@ function routeOnce(
           left: 100 - last.usedPercent! - (quotaInFlight ? Math.max(5, settings.reservePercent) * quotaInFlight : 0),
           resetAt: Date.parse(last.resetsAt!),
         };
-      // Session windows keep their own reserve rule. Each available reset card adds one more window of capacity,
-      // to be spent by the time the first card expires when that comes before the window's reset.
-      const resetCards = availableResetCards(s, now);
-      const cards = resetCards.length;
-      const cardsExpireAt = cards ? Date.parse(resetCards[0]!.expiresAt!) : Infinity;
-      for (const w of windows) {
-        const length = windowMs(w, s.provider);
-        const reset = Date.parse(w.resetsAt || '');
-        if (isShortQuotaWindow(w) || !(length > 0) || !(reset > now)) continue;
-        const deadline = Math.min(reset, cardsExpireAt);
-        const ideal = Math.min(100, (100 * (deadline - now)) / length) * (1 + cards);
-        const left =
-          100 * (1 + cards) -
-          w.usedPercent! -
-          (quotaInFlight ? Math.max(5, settings.reservePercent) * quotaInFlight : 0);
-        const value = left / Math.max(ideal, 1);
-        if (!pace || value < pace.value)
-          pace = {
-            value,
-            left,
-            ideal,
-            what: quotaName(w),
-            cards,
-            ...(deadline < reset ? { cardsExpireAt: deadline } : {}),
-          };
-      }
+      pace = windowPace(s, windows, Math.max(5, settings.reservePercent) * quotaInFlight, now);
       if (preferExpiring) {
         const window = windowWaste(
           s,
@@ -2306,13 +2294,44 @@ function routeOnce(
       }
     }
     const load = routingLoad(capacity, s, model);
+    const last =
+      keepable && sessionCard(s) && !cursorPick
+        ? availableModels.find((candidate) => candidate.id === keepable.model)
+        : undefined;
+    let keep: Candidate['keep'];
+    // Never a step down, neither from what the message needs nor from the automatic pick, and never a choice that
+    // automatic selection leaves to the user.
+    if (
+      last &&
+      !leftToUser(last, s.provider, demand.goal) &&
+      tierRank[modelTier(last, s.provider)] >= Math.max(tierRank[demand.tier], tierRank[modelTier(model, s.provider)])
+    ) {
+      const windows = s.quota.status === 'known' ? quotaWindowsForModel(s.quota, last, s.provider) : [];
+      const buffer = Math.max(5, settings.reservePercent) * modelReservations(last);
+      const lastPace = windowPace(s, windows, buffer, now);
+      const level = (value: string) => effortLevels.indexOf(value);
+      // A limit of its own that is far ahead of plan outweighs the cache.
+      if (!lastPace || lastPace.value >= Math.min(yieldBelow, pace?.value ?? Infinity))
+        keep = {
+          model: last,
+          effort:
+            !input.effort &&
+            keepable!.effort &&
+            last.efforts.includes(keepable!.effort) &&
+            level(keepable!.effort) >= level(demand.effort) &&
+            level(keepable!.effort) <= level(topAutomaticEffort(demand.goal))
+              ? keepable!.effort
+              : effortOn(last),
+          headroom: windows.length ? Math.min(...windows.map((w) => 100 - w.usedPercent!)) - buffer : undefined,
+        };
+    }
     candidates.push({
       snapshot: s,
       model,
-      ...(kept ? { kept } : {}),
       effort,
       warnings,
       headroom,
+      ...(keep ? { keep } : {}),
       shortQuotaLeft,
       ...(shortQuotaWindow ? { shortQuotaWindow } : {}),
       resetOpportunity,
@@ -2473,11 +2492,17 @@ function routeOnce(
         tierRank[modelTier(c.model, c.snapshot.provider)] >= tierRank[demand.tier],
     );
   const spareOrder = (a: Candidate, b: Candidate) => spare(b) - spare(a);
-  const tierOf = (c: Candidate) => c.kept ?? modelTier(c.model, c.snapshot.provider);
-  // An on-pace account of the same tier: an account ahead of plan yields to it.
+  const tierOf = (c: Candidate) => modelTier(c.model, c.snapshot.provider);
+  // An on-pace account of the same tier: an account ahead of plan yields to it. A warm chat, which passes over a better
+  // tier match (holds), yields to an on-pace one of those too.
   const onPaceAlternative = (c: Candidate) =>
     candidates.find(
-      (other) => other !== c && tierOf(other) === tierOf(c) && !struggle(other) && (other.pace?.value ?? 0) >= 1,
+      (other) =>
+        other !== c &&
+        (tierOf(other) === tierOf(c) ||
+          (cacheWarm && targetTierOrder.indexOf(tierOf(other)) < targetTierOrder.indexOf(tierOf(c)))) &&
+        !struggle(other) &&
+        (other.pace?.value ?? 0) >= 1,
     );
   // A continued conversation keeps the account of its last turn, so waste cannot break the session; an account with an
   // older session of the chat comes next, before one it never used. Only an account clearly ahead of plan hands the
@@ -2659,7 +2684,12 @@ function routeOnce(
             ? 3
             : 2;
       const savingOrder =
-        costRank(a) - costRank(b) || b.fit - a.fit || struggle(a) - struggle(b) || stayOrder(a, b) || wasteOrder(a, b);
+        costRank(a) - costRank(b) ||
+        b.fit - a.fit ||
+        struggle(a) - struggle(b) ||
+        missesTier(a) - missesTier(b) ||
+        stayOrder(a, b) ||
+        wasteOrder(a, b);
       if (savingOrder) return savingOrder;
     }
     // Fixed per-candidate keys keep three-way comparisons transitive. CLI-first retains its established
@@ -2960,13 +2990,12 @@ function routeOnce(
     return rejected?.moved ?? (rejected?.kind === 'quota' ? 'quota' : 'unavailable');
   };
   const moved = automaticRoute && continuing?.length && !sessionCard(s) ? movedFrom() : undefined;
-  const chosenTier = modelTier(chosen.model, s.provider);
+  const used = chosen.keep ?? chosen;
+  const usedTier = modelTier(used.model, s.provider);
   const why: RouteWhy = {
     // The router's own floors can move the tier after it was judged; the codes then no longer describe it.
     ...(input.tierWhy?.tier === demand.tier ? input.tierWhy : { tier: demand.tier, cause: 'judged' as const }),
-    ...(chosen.kept && chosenTier !== demand.tier
-      ? { tier: chosenTier, cause: 'kept' as const, from: demand.tier }
-      : {}),
+    ...(chosen.keep && usedTier !== demand.tier ? { tier: usedTier, cause: 'kept' as const, from: demand.tier } : {}),
     ...(moved ? { moved } : {}),
   };
   return {
@@ -2974,8 +3003,8 @@ function routeOnce(
     accountFingerprint: s.accountFingerprint,
     ...(input.routeRule ? { routeRule: input.routeRule } : {}),
     runtimeId: s.id,
-    model: chosen.model.id,
-    effort: chosen.effort,
+    model: used.model.id,
+    effort: used.effort,
     shortQuotaLeft: chosen.shortQuotaLeft,
     ...(chosen.shortQuotaWindow ? { shortQuotaWindow: chosen.shortQuotaWindow } : {}),
     modelFit: chosen.fit,
@@ -2991,7 +3020,7 @@ function routeOnce(
       ...(freeReason ? [freeReason] : []),
       ...(paidApiReason ? [paidApiReason] : []),
       ...(distributeChildren
-        ? [`自动分散子任务：按模型能力、账号与独立额度池的当前负载选择 ${s.label} / ${chosen.model.id}`]
+        ? [`自动分散子任务：按模型能力、账号与独立额度池的当前负载选择 ${s.label} / ${used.model.id}`]
         : []),
       ...(distributeMain
         ? [
@@ -3004,7 +3033,7 @@ function routeOnce(
           ]
         : []),
       ...(coordinator && !input.model ? ['蜂群协调者：拆分、派活和最后合并用最强的一档模型和较高思考强度'] : []),
-      ...(chosen.model.quotaPool ? [`模型额度归属：${cursorModelPoolLabel(chosen.model.quotaPool)}`] : []),
+      ...(used.model.quotaPool ? [`模型额度归属：${cursorModelPoolLabel(used.model.quotaPool)}`] : []),
       ...(chosen.poolReason ? [chosen.poolReason] : []),
       allowed.length > 1
         ? `任务分类：${taskLabel ?? routeCategoryLabels[category]} → ${allowed.map(routeKeyLabel).join(' / ')}（按剩余额度）`
@@ -3038,24 +3067,24 @@ function routeOnce(
               : `根据当前执行策略与能力要求选择 ${s.provider}`,
       ...(settings.preferNative !== false ? ['同一平台使用已连接且通过资源检查的本机执行器'] : []),
       ...modelSelectionReasons(
-        chosen.model,
+        used.model,
         s.provider,
         demand,
         !!input.model,
-        chosen.effort,
+        used.effort,
         !!input.effort,
         callerEffort,
-        !!chosen.kept,
+        !!chosen.keep,
       ),
-      ...(input.effort && chosen.effort !== input.effort
-        ? [`所选模型不支持 ${input.effort}，改用 ${chosen.effort ?? '模型默认'}`]
+      ...(input.effort && used.effort !== input.effort
+        ? [`所选模型不支持 ${input.effort}，改用 ${used.effort ?? '模型默认'}`]
         : []),
       s.quota.status === 'known'
         ? chosen.billingConflict
           ? '额度按未知处理：上次请求返回余额已用完（HTTP 402），账单比例只是推算'
-          : chosen.headroom === undefined
+          : used.headroom === undefined
             ? '供应商报告本账期不限量'
-            : `适用于所选模型的额度窗口均通过检查；最紧窗口剩余 ${chosen.headroom}%，该比例不用于跨平台比较或推算可完成任务量`
+            : `适用于所选模型的额度窗口均通过检查；最紧窗口剩余 ${used.headroom}%，该比例不用于跨平台比较或推算可完成任务量`
         : s.accounting?.mode === 'usage'
           ? '记录 token 与参考费用，不把用量当作余额'
           : '根据显式的未知额度策略执行',
