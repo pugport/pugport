@@ -210,6 +210,10 @@ test('route reasons and planning strategy reasons translate to English with numb
     ],
     ['Codex A：连续 3 次技术失败，冷却到 14:30', 'Codex A: 3 technical failures in a row; cooling down until 14:30'],
     [
+      '上下文还在 claude-opus-4-6 的缓存里，继续用它；换模型要全部重读',
+      'The context is still cached on claude-opus-4-6 and the chat stays there; switching models would re-read all of it',
+    ],
+    [
       '按次计费的 API 卡默认不参与自动选择，钉选后可用（这次未参与：通义千问 2、DeepSeek）',
       'Pay-per-use API cards are excluded from automatic selection; pin one to use it. (left out this time: Qwen 2, DeepSeek)',
     ],

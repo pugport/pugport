@@ -22,7 +22,7 @@ With several accounts, **Settings** → **Models and usage limits** offers three
 | **Take turns** | Gives the chat to the account that has waited longest for one. |
 | **One at a time** | Follows your account order and moves on at the reserve line. |
 
-All three keep a chat in progress on its account, because its prompt cache lives there; it moves only when that account runs out or can't do the job. **Automatic** also moves it when its account is used far too fast while another one is on pace. All three work across CLIs and API cards that automatic routing may use, and never past a pin, a rule, a budget or a tier the task needs.
+All three keep a chat in progress on the account of its last turn, because its prompt cache lives there; it moves only when that account runs out or can't do the job. **Automatic** also moves it when its account is used far too fast while another one is on pace. All three work across CLIs and API cards that automatic routing may use, and never past a pin, a rule, a budget or a tier the task needs.
 
 ## How PugPort paces subscription windows
 
@@ -73,16 +73,18 @@ Pay-as-you-go API cards are skipped during normal automatic routing so PugPort d
 
 ### Staying on the same account for prompt cache warmth
 
-Provider prompt caches stay warm for a limited time after the last request: **1 hour** for Claude Code on a subscription, and at least **5 minutes** elsewhere, which is what PugPort assumes (`cacheTtlMs()`). When you send a follow-up in an existing conversation:
+Provider prompt caches stay warm for a limited time after the last request: **1 hour** for Claude Code on a subscription, **30 minutes** for Codex on a ChatGPT subscription, and at least **5 minutes** elsewhere, which is what PugPort assumes (`cacheTtlMs()`). When you send a follow-up in an existing conversation:
 
-- PugPort prefers to stay on the account card that holds the conversation's native session so the provider can reuse its warm prompt cache instead of re-reading the whole conversation on a different account.
+- PugPort prefers to stay on the account card that ran the conversation's last turn so the provider can reuse its warm prompt cache instead of re-reading the whole conversation on a different account. Cards with an older native session of the conversation come next, before cards it never used.
+- While the cache is warm, the account counts more than an exact tier match: a light message doesn't move the chat to a cheaper model on another account. An account without a strong enough model for the message still loses the chat.
+- Caches belong to one model, so a warm chat with at least **50,000 tokens** also keeps its model and reasoning effort for a lighter message. It moves up as usual when a message needs more, and it moves down when you ask for a lighter model yourself or that model's own limit is below the reserve line.
 - If that account just finished a run within the last **5 seconds** and its post-run usage reading is still settling, PugPort waits briefly (~5 seconds) for that card rather than jumping to another account.
 
 ### When a continued chat moves to another account
 
 A continued conversation moves off its current account when:
 
-1. **The current account hits its usage limit, reserve line or technical cooldown**, or can't satisfy a new requirement (such as image input or a newly pinned model).
+1. **The current account hits its usage limit, reserve line or technical cooldown**, or can't satisfy a new requirement (such as image input, a stronger model than it has or a newly pinned model).
 2. **The current account yields because it is ahead of pace** (`pace.value < yieldBelow`) while another account of the same model tier is on pace (`pace.value >= 1.0`). The threshold `yieldBelow` depends on cache warmth and context size:
    - **Cold cache (past that time since the last run) or a new task under 50,000 tokens:** `yieldBelow = 1.0` (yields as soon as it falls ahead of the straight line).
    - **Warm cache on the same task, or with ≥ 50,000 tokens:** `yieldBelow = 0.7` (stays on the warm account until its pace ratio drops below `0.7`).
@@ -201,5 +203,5 @@ Open any run in **Run history** (or click the run badge on a reply) to see why P
 - **Route reasons (`reasons`)** — lists each step of the decision in order:
   - **Task classification & tier** — the detected category (`code`, `writing`, `research`, etc.), and the target model tier (`light`, `standard` or `strong`) with the signals the built-in rules found, or a note that Task Router was asked.
   - **Rule or pin match** — whether the choice came from a manual pin, a routing profile rule, or automatic selection.
-  - **Cache & pacing** — whether PugPort stayed on the current account to keep the prompt cache warm, yielded to another account that was on pace, prioritized predicted waste before reset, used a reset-card pace calculation, or prioritized expiring API credit.
+  - **Cache & pacing** — whether PugPort stayed on the current account, or kept the chat's model, to keep the prompt cache warm, yielded to another account that was on pace, prioritized predicted waste before reset, used a reset-card pace calculation, or prioritized expiring API credit.
   - **Skipped candidates & warnings** — why other cards were passed over (for example, below the reserve percentage, 5-hour window under 5%, in technical cooldown until `HH:MM`, or skipped as a pay-as-you-go API card while subscriptions had usage left).

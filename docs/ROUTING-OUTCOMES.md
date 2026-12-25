@@ -66,7 +66,7 @@ Percentiles use the same continuous interpolation as the Usage page.
 
 - **none:** the Task Router gave no tier or effort suggestion.
 - **followed:** the routed run's target tier equals the suggested tier, and its effort equals the suggested effort. Only the parts that were suggested are compared.
-- **overridden:** the tier or effort differs. Causes include a pinned executor, model or effort, a strict rule, a confirmed route, the router's own rules (research needs a strong model, for example) and no available model at that tier or effort. A nearest available effort also counts as overridden.
+- **overridden:** the tier or effort differs. Causes include a pinned executor, model or effort, a strict rule, a confirmed route, the router's own rules (research needs a strong model, for example), a warm chat that keeps its effort and no available model at that tier or effort. A nearest available effort also counts as overridden.
 - **unrecorded:** advice exists, but the run was saved before routes recorded their target tier.
 
 When the Task Router gave no judgment (fallback or skipped), difficulty and task type show as `unjudged`. Unavailable and compacted judgments can still carry provisional strong/high advice, which counts like any other advice.

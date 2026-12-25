@@ -1606,6 +1606,54 @@ test('cooldown raises one executor-failing notice on the third counted failure',
   assert.deepEqual(notices[0].source, { runtimeId: codex.id, label: codex.label, runId: 'cooldown-2' });
 });
 
+test('a follow-up is routed with the model and effort the chat last ran on', (t) => {
+  const f = fixture(t);
+  const efforts = ['low', 'medium', 'high'];
+  const snapshot = observed(codex, f.now());
+  snapshot.models = ['gpt-5.6-luna', 'gpt-5.6-terra', 'gpt-6-astra'].map((id) => ({ id, label: id, efforts }));
+  snapshot.quota.windows = [
+    { id: 'week', label: 'Week', usedPercent: 10, resetsAt: new Date(f.now() + 86_400_000).toISOString() },
+  ];
+  f.controller.snapshots = [snapshot];
+  const endedAt = new Date(f.now() - 60_000).toISOString();
+  const last: RunRecord = {
+    id: 'last',
+    prompt: 'synthetic',
+    projectPath: f.directory,
+    kind: 'general',
+    status: 'completed',
+    route: {
+      runtimeId: codex.id,
+      model: 'gpt-6-astra',
+      effort: 'high',
+      targetTier: 'strong',
+      kind: 'general',
+      reasons: [],
+      warnings: [],
+    },
+    nativeSessionId: 'synthetic-session',
+    startedAt: endedAt,
+    endedAt,
+    output: 'done',
+    events: [],
+  };
+  f.controller.store.saveRun(last);
+  const next = (tokens: number) => {
+    const route = f.controller.preview({
+      prompt: 'Thanks',
+      projectPath: f.directory,
+      kind: 'general',
+      suggestedTier: 'light',
+      suggestedEffort: 'low',
+      continuationRunId: last.id,
+      continuationContext: { tokens, endedAt },
+    });
+    return [route.model, route.effort, route.why?.cause];
+  };
+  assert.deepEqual(next(120_000), ['gpt-6-astra', 'high', 'kept']);
+  assert.deepEqual(next(10_000), ['gpt-5.6-luna', 'low', 'judged']);
+});
+
 test('three startup protocol incompatibilities do not raise executor-failing', async (t) => {
   const f = fixture(t);
   f.controller.snapshots = [observed(codex, f.now())];

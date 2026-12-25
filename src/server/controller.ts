@@ -4893,6 +4893,9 @@ export class Controller extends EventEmitter {
             {
               runtimeId: run.route.runtimeId,
               accountFingerprint: run.account?.fingerprint ?? run.route.accountFingerprint,
+              model: run.effectiveModel?.model ?? run.route.model,
+              effort: run.route.effort,
+              tier: run.route.targetTier,
             },
           ]
         : [];

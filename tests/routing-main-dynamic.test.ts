@@ -56,6 +56,8 @@ function runtime(
     ...(provider === 'pi' ? { gateway: 'api', apiProvider: id } : {}),
   };
 }
+const model = (id: string) => ({ id, label: id, efforts: ['low', 'medium', 'high'] });
+const codexLight = () => ({ ...runtime('codex-light', 'codex', 90), models: [model('gpt-5.6-luna')] });
 const capacity = (patch: Partial<RouteCapacity> = {}): RouteCapacity => ({
   reservations: new Map(),
   settlingPools: new Set(),
@@ -268,14 +270,20 @@ test('tier, continuation and expiry ordering stays consistent across all three-c
     );
   const cap = capacity({ continuing: [{ runtimeId: current.id, accountFingerprint: current.accountFingerprint }] });
   const all = [current, sameTier, otherTier];
-  for (const a of all)
-    for (const b of all.filter((item) => item !== a)) {
-      const c = all.find((item) => item !== a && item !== b)!;
-      assert.equal(
-        choose([a, b, c], cap, { suggestedTier: 'standard', continuationRunId: 'prior' }).runtimeId,
-        current.id,
-      );
-    }
+  const light = runtime('claude-light', 'claude', 90);
+  light.models = [{ id: 'claude-haiku-4-5', label: 'Haiku', efforts: ['low'] }];
+  const warm = { continuationContext: { tokens: 400_000, endedAt: iso(-60_000) } };
+  for (const [sources, patch] of [
+    [all, { suggestedTier: 'standard' }],
+    [all, { suggestedTier: 'standard', ...warm }],
+    // Holding a warm chat is one more fixed key: two accounts with the exact tier do not beat it in any order.
+    [[current, light, codexLight()], { suggestedTier: 'light', ...warm }],
+  ] as Array<[RuntimeSnapshot[], Partial<RunInput>]>)
+    for (const a of sources)
+      for (const b of sources.filter((item) => item !== a)) {
+        const c = sources.find((item) => item !== a && item !== b)!;
+        assert.equal(choose([a, b, c], cap, { ...patch, continuationRunId: 'prior' }).runtimeId, current.id);
+      }
 });
 
 test('existing measured first-response evidence precedes quota only for eligible short chats', () => {
@@ -362,4 +370,216 @@ test('a chat with a session stays on its account in every mode, so its cache kee
     continuationContext: { tokens: 50_000, endedAt: iso(-60_000) },
   } as Partial<RunInput>;
   for (const config of [settings, rotate, fill]) assert.equal(choose([a, b], cap, patch, config).runtimeId, b.id);
+});
+
+/** A Claude subscription and an idle Codex account with whole catalogs, and a chat whose last turn ran on Claude. */
+const home = () => ({
+  ...runtime('claude-home', 'claude', 60),
+  models: ['claude-haiku-4-5', 'claude-sonnet-4-6', 'claude-opus-4-6'].map(model),
+});
+const away = () => ({
+  ...runtime('codex-away', 'codex', 90),
+  models: ['gpt-5.6-luna', 'gpt-5.6-terra', 'gpt-6-astra'].map(model),
+});
+type Turn = { tokens?: number; minutesAgo?: number; model?: string; effort?: string };
+/** Routes the chat's next message, `minutesAgo` after a turn on `model` left `tokens` of context on `claude-home`. */
+const follow = (sources: RuntimeSnapshot[], patch: Partial<RunInput>, turn: Turn = {}) =>
+  choose(
+    sources,
+    capacity({
+      continuing: [
+        {
+          runtimeId: 'claude-home',
+          accountFingerprint: 'claude-home',
+          model: turn.model ?? 'claude-opus-4-6',
+          effort: turn.effort ?? 'high',
+          tier: 'strong',
+        },
+      ],
+    }),
+    {
+      continuationRunId: 'prior',
+      continuationContext: { tokens: turn.tokens ?? 400_000, endedAt: iso(-(turn.minutesAgo ?? 20) * 60_000) },
+      ...patch,
+    },
+  );
+const light: Partial<RunInput> = { suggestedTier: 'light', suggestedEffort: 'low' };
+
+test('a warm big chat judged light keeps its account, model and effort, and says why', () => {
+  for (const sources of [
+    [home(), away()],
+    [away(), home()],
+  ]) {
+    const picked = follow(sources, light);
+    assert.equal(picked.runtimeId, 'claude-home');
+    assert.equal(picked.model, 'claude-opus-4-6');
+    assert.equal(picked.effort, 'high');
+    assert.equal(picked.targetTier, 'light');
+    assert.deepEqual(picked.why, { tier: 'strong', cause: 'kept', from: 'light' });
+    const reasons = picked.reasons.join('\n');
+    assert.match(reasons, /上下文还在 claude-opus-4-6 的缓存里，继续用它；换模型要全部重读/);
+    // The trace reads these words as the user's own pick.
+    assert.doesNotMatch(reasons, /指定|固定|pinned/);
+  }
+  // Once the cache is cold, or for a small context, nothing is saved by keeping the bigger model.
+  for (const turn of [{ minutesAgo: 61 }, { tokens: 49_000 }]) {
+    const picked = follow([home(), away()], light, turn);
+    assert.equal(picked.runtimeId, 'claude-home');
+    assert.equal(picked.model, 'claude-haiku-4-5');
+    assert.equal(picked.effort, 'low');
+    assert.deepEqual(picked.why, { tier: 'light', cause: 'judged' });
+  }
+});
+
+test('a warm chat keeps its account even when only another one has a model of the exact tier', () => {
+  const claude = { ...home(), models: ['claude-sonnet-4-6', 'claude-opus-4-6'].map(model) };
+  const small = { tokens: 20_000 };
+  assert.equal(follow([away(), claude], light, small).runtimeId, 'claude-home');
+  assert.equal(follow([away(), claude], light, { ...small, minutesAgo: 61 }).runtimeId, 'codex-away');
+  // Within one platform too.
+  const other = { ...home(), id: 'claude-other', accountFingerprint: 'claude-other' };
+  assert.equal(follow([other, claude], light, small).runtimeId, 'claude-home');
+  assert.equal(follow([other, claude], light, { ...small, minutesAgo: 61 }).runtimeId, 'claude-other');
+});
+
+test('a warm chat still moves up when the message needs more', () => {
+  const picked = follow([home(), away()], {}, { model: 'claude-sonnet-4-6', effort: 'low' });
+  assert.equal(picked.runtimeId, 'claude-home');
+  assert.equal(picked.model, 'claude-opus-4-6');
+  assert.equal(picked.effort, 'high');
+  assert.deepEqual(picked.why, { tier: 'strong', cause: 'judged' });
+  // The model it has is enough, its effort is not: only the effort goes up.
+  const effort = follow([home(), away()], {}, { effort: 'low' });
+  assert.equal(effort.model, 'claude-opus-4-6');
+  assert.equal(effort.effort, 'high');
+  // An account without that tier loses the chat, however warm.
+  const weak = { ...home(), models: [model('claude-sonnet-4-6')] };
+  const moved = follow([weak, away()], {}, { model: 'claude-sonnet-4-6' });
+  assert.equal(moved.runtimeId, 'codex-away');
+  assert.deepEqual(moved.why, { tier: 'strong', cause: 'judged', moved: 'tier' });
+});
+
+test('a small file change on a warm Codex chat still gets the model that finishes it', () => {
+  const codex = { ...away(), authMode: 'chatgpt' as const };
+  const turn = (last: string) =>
+    choose(
+      [codex],
+      capacity({ continuing: [{ runtimeId: codex.id, accountFingerprint: codex.id, model: last, effort: 'low' }] }),
+      {
+        ...light,
+        prompt: 'Rename one label',
+        permissionMode: 'workspace-write',
+        requiresFileChanges: true,
+        continuationRunId: 'prior',
+        continuationContext: { tokens: 80_000, endedAt: iso(-60_000) },
+      },
+    ).model;
+  assert.equal(turn('gpt-5.6-luna'), 'gpt-5.6-terra', 'the automatic pick is a step up, so nothing is kept');
+  assert.equal(turn('gpt-6-astra'), 'gpt-6-astra');
+});
+
+test('the user asking for light work gets the light model, on the account the chat has', () => {
+  const tierWhy = { tier: 'light' as const, cause: 'asked' as const };
+  const picked = follow([home(), away()], { ...light, tierWhy });
+  assert.equal(picked.runtimeId, 'claude-home');
+  assert.equal(picked.model, 'claude-haiku-4-5');
+  assert.equal(picked.effort, 'low');
+  assert.deepEqual(picked.why, tierWhy);
+});
+
+test('a model whose own quota is below the reserve is not kept', () => {
+  const claude = home();
+  claude.quota.windows.push({
+    id: 'opus-week',
+    label: 'Opus week',
+    usedPercent: 95,
+    resetsAt: iso(3 * 24 * hour),
+    durationMinutes: 10080,
+    modelFamily: 'opus',
+  });
+  const picked = follow([claude, away()], light);
+  assert.equal(picked.runtimeId, 'claude-home');
+  assert.equal(picked.model, 'claude-haiku-4-5');
+});
+
+test('only the latest session holds the chat; an older one comes next, before accounts it never used', () => {
+  const [latest, older, never] = ['codex-latest', 'codex-older', 'codex-never'].map((id, index) =>
+    runtime(id, 'codex', 40 + index * 25),
+  ) as [RuntimeSnapshot, RuntimeSnapshot, RuntimeSnapshot];
+  const cap = capacity({
+    continuing: [latest, older].map((s) => ({ runtimeId: s.id, accountFingerprint: s.accountFingerprint })),
+  });
+  const patch = {
+    continuationRunId: 'prior',
+    continuationContext: { tokens: 100_000, endedAt: iso(-60_000) },
+  } as Partial<RunInput>;
+  const pick = (sources: RuntimeSnapshot[]) => choose(sources, cap, patch).runtimeId;
+  assert.equal(pick([never, older, latest]), latest.id);
+  assert.equal(pick([latest, older, never]), latest.id);
+  latest.quota.windows[0]!.usedPercent = 95;
+  assert.equal(pick([never, older, latest]), older.id);
+  assert.equal(pick([latest, older, never]), older.id);
+  assert.equal(choose([latest, older, never], cap, patch).why?.moved, 'quota');
+});
+
+test('a chat that leaves its account carries the reason as data', () => {
+  const moved = (change: (source: RuntimeSnapshot) => void, patch: Partial<RunInput> = {}) => {
+    const source = home();
+    change(source);
+    const picked = follow([source, away()], patch);
+    assert.equal(picked.runtimeId, 'codex-away');
+    return picked.why?.moved;
+  };
+  assert.equal(
+    moved((source) => (source.quota.windows[0]!.usedPercent = 100)),
+    'quota',
+  );
+  assert.equal(
+    moved((source) => (source.status = 'auth-required')),
+    'unavailable',
+  );
+  // A cooldown waits like a used-up quota, but it is not one.
+  assert.equal(
+    moved(
+      (source) =>
+        (source.executorCooldown = {
+          reason: 'failures',
+          streak: 2,
+          errorCode: 'runtime-process-closed',
+          observedAt: iso(),
+          retryAt: iso(60_000),
+        }),
+    ),
+    'unavailable',
+  );
+  assert.equal(
+    moved(() => undefined, { struggling: { general: ['claude-home'] } }),
+    'balance',
+  );
+  assert.equal(follow([home(), away()], {}).why?.moved, undefined);
+  // Without a chat to continue there is nothing to leave.
+  assert.deepEqual(choose([home(), away()]).why, { tier: 'strong', cause: 'judged' });
+});
+
+test('the reason for the tier is passed on as given, and left out when the user chose the model', () => {
+  const tierWhy = {
+    tier: 'strong' as const,
+    cause: 'again' as const,
+    from: 'standard' as const,
+    signals: ['sent again'],
+  };
+  assert.deepEqual(choose([home()], capacity(), { tierWhy }).why, tierWhy);
+  // The router's own floor moved the tier: the given reason no longer describes it.
+  assert.deepEqual(choose([home()], capacity(), { tierWhy: { tier: 'light', cause: 'asked' } }).why, {
+    tier: 'strong',
+    cause: 'judged',
+  });
+  assert.equal(choose([home()], capacity(), { model: 'claude-opus-4-6' }).why, undefined);
+  assert.equal(
+    choose([home()], capacity(), {
+      runtimeId: 'claude-home',
+      confirmedRoute: { runtimeId: 'claude-home', model: 'claude-opus-4-6', effort: 'high' },
+    }).why,
+    undefined,
+  );
 });

@@ -192,15 +192,18 @@ export function modelSelectionReasons(
   pinnedEffort = false,
   /** A calling executor suggested this effort for its sub-task: a target, not the user's pin. */
   callerEffort = false,
+  /** The chat's last model (and effort), kept for its cache instead of the automatic pick. */
+  kept = false,
 ): string[] {
   const selected = profile(model, provider);
-  const forSmallEdit = !pinned && selected.family === 'terra' && smallEdit(provider, demand);
+  const forSmallEdit = !pinned && !kept && selected.family === 'terra' && smallEdit(provider, demand);
   return [
     pinned
       ? `用户指定模型：${model.id}`
       : `自动模型选择：目标${tierLabels[demand.tier]}档，选择 ${model.id}（${tierLabels[selected.tier]}档）`,
+    ...(kept ? [`上下文还在 ${model.id} 的缓存里，继续用它；换模型要全部重读`] : []),
     ...(forSmallEdit ? [`要改文件的小活用 ${model.id} 的低强度，比最小的模型更能做完`] : []),
-    ...(!pinned && !forSmallEdit && selected.tier !== demand.tier
+    ...(!pinned && !kept && !forSmallEdit && selected.tier !== demand.tier
       ? ['目标档位在当前策略与可用目录中不可用，已从通过能力与额度筛选的模型中回退选择']
       : []),
     ...(!pinned && !selected.family ? ['未识别的模型家族按常规档保守处理，不推断其性能或费用'] : []),
@@ -215,7 +218,7 @@ export function modelSelectionReasons(
               ? effort !== demand.effort
                 ? `调用方建议思考强度：${effort}（目标 ${demand.effort}，使用模型支持的最近级别）`
                 : `调用方建议思考强度：${effort}`
-              : effort !== demand.effort
+              : effort !== demand.effort && !kept
                 ? `自动思考强度：${effort}（目标 ${demand.effort}，使用模型支持的最近级别）`
                 : `自动思考强度：${effort}`,
         ]

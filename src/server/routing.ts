@@ -68,6 +68,8 @@ import type {
   Provider,
   QuotaWindow,
   RouteDecision,
+  RouteTier,
+  RouteWhy,
   RunInput,
   RuntimeSnapshot,
   Settings,
@@ -346,6 +348,9 @@ type Rejection = {
   technical?: boolean;
   /** Rejected only because it cannot run tool-less. */
   toolless?: boolean;
+  runtimeId?: string;
+  /** What RouteWhy.moved says of a chat that lived there, where `kind` would say it wrongly. */
+  moved?: RouteWhy['moved'];
 };
 
 /** The adapter can answer from the given text alone, with no file, search, shell, web or tool access. */
@@ -358,6 +363,8 @@ export const noToollessExecutor =
 type Candidate = {
   snapshot: RuntimeSnapshot;
   model: ModelInfo;
+  /** The chat's last model was kept for its cache; accounts still compare on this tier, the automatic pick's. */
+  kept?: RouteTier;
   effort?: string;
   warnings: string[];
   fit: number;
@@ -393,8 +400,17 @@ export type RouteCapacity = {
   maxRunsPerPool?: number;
   /** Quota history's pace per account window, for the predicted-waste preference. */
   burn?: BurnRates;
-  /** Where a continued conversation's native session lives; waste never moves the conversation off it. */
-  continuing?: Array<{ runtimeId: string; accountFingerprint?: string }>;
+  /**
+   * Where a continued conversation's native sessions live and what they last ran with, latest first; waste never moves
+   * the conversation off the latest.
+   */
+  continuing?: Array<{
+    runtimeId: string;
+    accountFingerprint?: string;
+    model?: string;
+    effort?: string;
+    tier?: RouteTier;
+  }>;
   /** When each account last started a run, for `rotate`. */
   lastUsed?: ReadonlyMap<string, number>;
   /** Whether the task's project is trusted (same value the run gets), for Pi's automatic commands. */
@@ -677,10 +693,11 @@ export function resetTieBands(resets: readonly (number | undefined)[]): (number 
 const newTaskSwitchUsd = 50;
 /**
  * How long a vendor keeps a chat's prompt cache after its last request; leaving a warm session re-reads its whole
- * context. Claude Code asks for the one-hour cache on a subscription; everything else is counted at five minutes.
+ * context. On a subscription Claude Code asks for the one-hour cache, and Codex still hit it after 20 to 30 idle minutes
+ * in 14 of 14 turns measured here (OpenAI documents 30 for its newest models). Everything else is counted at five.
  */
 const cacheTtlMs = (provider: Provider | undefined, subscription: boolean) =>
-  (provider === 'claude' && subscription ? 60 : 5) * 60_000;
+  (!subscription ? 5 : provider === 'claude' ? 60 : provider === 'codex' ? 30 : 5) * 60_000;
 const largeContextTokens = 200_000;
 const mediumContextTokens = 50_000;
 const tokenText = (tokens: number) => `${Math.max(1, Math.round(tokens / 10_000))} 万 token`;
@@ -1630,10 +1647,18 @@ function routeOnce(
           : sessionTokens >= mediumContextTokens || !input.continuationNewTask
             ? yieldPace
             : 1;
-  const sessionCard = (s: RuntimeSnapshot) =>
-    continuing?.some(
+  // 0 for the account of the chat's last turn, more for one with an older session, -1 for one the chat never used.
+  const sessionAge = (s: RuntimeSnapshot) =>
+    continuing?.findIndex(
       (item) => item.runtimeId === s.id && (item.accountFingerprint ?? '') === (s.accountFingerprint ?? ''),
-    ) ?? false;
+    ) ?? -1;
+  const sessionCard = (s: RuntimeSnapshot) => sessionAge(s) === 0;
+  // Caches are per model: another one re-reads the whole history uncached, which costs more than a cheaper model
+  // saves. A tier the user asked for is obeyed all the same.
+  const keepable =
+    !input.model && sessionTokens >= mediumContextTokens && input.tierWhy?.cause !== 'asked'
+      ? continuing?.[0]
+      : undefined;
   const settlingSession = new Set<string>();
   const preferCli = input.executionPolicy === 'cli-first' || settings.preferCli;
   const strongFit = (c: Pick<Candidate, 'snapshot' | 'model'>) =>
@@ -1737,8 +1762,16 @@ function routeOnce(
       failureKind: RouteUnavailableKind = 'unavailable',
       retryAt?: number,
       technical = false,
+      moved?: RouteWhy['moved'],
     ) => {
-      rejections.push({ kind: failureKind, reasons: [`${s.label}：${why}`], retryAt, technical });
+      rejections.push({
+        kind: failureKind,
+        reasons: [`${s.label}：${why}`],
+        retryAt,
+        technical,
+        runtimeId: s.id,
+        moved,
+      });
     };
     if (s.gateway === 'magpie' || s.id === 'pi-magpie') {
       reject('Magpie 网关已移除，请选择原生 CLI 或已配置的 API 执行器');
@@ -1822,6 +1855,8 @@ function routeOnce(
         `连续 ${s.executorCooldown!.streak} 次技术失败，冷却到 ${new Date(cooldownUntil).toTimeString().slice(0, 5)}`,
         'quota',
         cooldownUntil,
+        false,
+        'unavailable',
       );
       continue;
     }
@@ -1936,6 +1971,19 @@ function routeOnce(
         demand,
       );
     }
+    const automaticTier = model && modelTier(model, s.provider);
+    const last =
+      keepable && sessionCard(s) && !cursorPick
+        ? availableModels.find((candidate) => candidate.id === keepable.model)
+        : undefined;
+    // Never a step down, neither from what the message needs nor from the automatic pick.
+    const kept =
+      last &&
+      automaticTier &&
+      tierRank[modelTier(last, s.provider)] >= Math.max(tierRank[demand.tier], tierRank[automaticTier])
+        ? automaticTier
+        : undefined;
+    if (kept) model = last;
     if (!model) {
       reject(
         s.apiBudgetState && compatibleModels.length && !pricedModels.length
@@ -1959,7 +2007,7 @@ function routeOnce(
       continue;
     }
     if (automaticRoute && s.gateway === 'api' && demand.goal === 'quality' && !strongFit({ snapshot: s, model })) {
-      reject('API 模型不满足质量档要求，不能为消耗到期额度降档');
+      reject('API 模型不满足质量档要求，不能为消耗到期额度降档', 'unavailable', undefined, false, 'tier');
       continue;
     }
     // Same rule as pay-per-use API cards: paid Cursor models run only when the user names the executor and model.
@@ -1978,7 +2026,7 @@ function routeOnce(
       continue;
     }
     if (!input.model && complex && modelTier(model, s.provider) === 'light') {
-      reject('仅有轻量模型，不满足当前架构任务或复杂任务的默认能力要求');
+      reject('仅有轻量模型，不满足当前架构任务或复杂任务的默认能力要求', 'unavailable', undefined, false, 'tier');
       continue;
     }
     if (distributeChildren && demand.tier !== 'light' && modelTier(model, s.provider) === 'light') {
@@ -2017,9 +2065,16 @@ function routeOnce(
         continue;
       }
     }
+    // The chat's effort stays with its model, unless this message needs more.
+    const lastEffort =
+      kept &&
+      model.efforts.includes(keepable!.effort ?? '') &&
+      effortLevels.indexOf(keepable!.effort!) >= effortLevels.indexOf(demand.effort)
+        ? keepable!.effort
+        : undefined;
     const effort = mapEffort
       ? nearestEffort(model.efforts, input.effort!)
-      : input.effort || automaticEffort(model, demand.effort);
+      : input.effort || lastEffort || automaticEffort(model, demand.effort);
     const quotaInFlight = modelReservations(model);
     const warnings: string[] = [];
     let headroom: number | undefined;
@@ -2108,6 +2163,7 @@ function routeOnce(
         rejections.push({
           kind: needsRefresh ? 'refresh' : 'quota',
           technical: !needsRefresh,
+          runtimeId: s.id,
           reasons: windowReasons,
           // Every blocking window on this candidate must reset before a fresh check could admit it.
           retryAt: blockingResets.length ? Math.max(...blockingResets) : undefined,
@@ -2236,6 +2292,7 @@ function routeOnce(
     candidates.push({
       snapshot: s,
       model,
+      ...(kept ? { kept } : {}),
       effort,
       warnings,
       headroom,
@@ -2275,6 +2332,7 @@ function routeOnce(
       for (const candidate of redirected)
         rejections.push({
           kind: 'quota',
+          runtimeId: candidate.snapshot.id,
           reasons: [
             `${candidate.snapshot.label}：${candidate.shortQuotaWindow ?? '5 小时额度'}只剩 ${candidate.shortQuotaLeft}%，长任务改派`,
           ],
@@ -2378,7 +2436,7 @@ function routeOnce(
         targetTierOrder.indexOf(modelTier(b.model, b.snapshot.provider))
       : 0;
   const strongCostOrder = (a: Candidate, b: Candidate) => {
-    if (!openMain || demand.tier !== 'strong' || stays(a) || stays(b)) return 0;
+    if (!openMain || demand.tier !== 'strong' || sessionRank(a) || sessionRank(b)) return 0;
     const rank = (c: Candidate) => {
       const index = strongCostFamilies.indexOf(c.snapshot.provider as (typeof strongCostFamilies)[number]);
       return index < 0 ? strongCostFamilies.length : index;
@@ -2395,23 +2453,27 @@ function routeOnce(
         tierRank[modelTier(c.model, c.snapshot.provider)] >= tierRank[demand.tier],
     );
   const spareOrder = (a: Candidate, b: Candidate) => spare(b) - spare(a);
-  const tierOf = (c: Candidate) => modelTier(c.model, c.snapshot.provider);
+  const tierOf = (c: Candidate) => c.kept ?? modelTier(c.model, c.snapshot.provider);
   // An on-pace account of the same tier: an account ahead of plan yields to it.
   const onPaceAlternative = (c: Candidate) =>
     candidates.find(
       (other) => other !== c && tierOf(other) === tierOf(c) && !struggle(other) && (other.pace?.value ?? 0) >= 1,
     );
-  // A continued conversation keeps the account its native session lives on, so waste cannot break the session.
-  // Only an account clearly ahead of plan hands the next turn to an on-pace account of the same tier.
-  const continued = (c: Candidate) =>
-    continuing?.some(
-      (session) =>
-        c.snapshot.id === session.runtimeId &&
-        (c.snapshot.accountFingerprint ?? '') === (session.accountFingerprint ?? ''),
-    ) ?? false;
-  const stays = (c: Candidate) =>
-    continued(c) && !(preferExpiring && c.pace && c.pace.value < yieldBelow && onPaceAlternative(c));
-  const stayOrder = (a: Candidate, b: Candidate) => Number(stays(b)) - Number(stays(a));
+  // A continued conversation keeps the account of its last turn, so waste cannot break the session; an account with an
+  // older session of the chat comes next, before one it never used. Only an account clearly ahead of plan hands the
+  // next turn to an on-pace account of the same tier.
+  const continued = (c: Candidate) => sessionAge(c.snapshot) >= 0;
+  const sessionRank = (c: Candidate) =>
+    !continued(c) || (preferExpiring && c.pace && c.pace.value < yieldBelow && onPaceAlternative(c))
+      ? 0
+      : sessionCard(c.snapshot)
+        ? 2
+        : 1;
+  const stays = (c: Candidate) => sessionRank(c) === 2;
+  const stayOrder = (a: Candidate, b: Candidate) => sessionRank(b) - sessionRank(a);
+  // While the cache is warm the account comes before a better tier match: a cheaper model elsewhere re-reads it all.
+  const holds = (c: Candidate) => Number(cacheWarm && stays(c) && !missesTier(c));
+  const holdOrder = (a: Candidate, b: Candidate) => holds(b) - holds(a);
   const lastUsed = capacity instanceof Set ? undefined : capacity.lastUsed;
   const cardOrder = new Map(snapshots.map((s, index) => [s.id, index]));
   const turnOrder = (a: Candidate, b: Candidate) =>
@@ -2424,7 +2486,7 @@ function routeOnce(
   const paceRanks = new Map<Candidate, number>();
   for (const tier of new Set(candidates.map(tierOf))) {
     const paced = candidates
-      .filter((c) => tierOf(c) === tier && c.pace && !stays(c))
+      .filter((c) => tierOf(c) === tier && c.pace && !sessionRank(c))
       .sort((a, b) => b.pace!.value - a.pace!.value);
     let anchor = Infinity,
       rank = -1;
@@ -2457,8 +2519,8 @@ function routeOnce(
     tierOf(a) !== tierOf(b) ||
     !a.pace ||
     !b.pace ||
-    stays(a) ||
-    stays(b)
+    sessionRank(a) ||
+    sessionRank(b)
       ? 0
       : planCapacity(b) - planCapacity(a);
   // Accounts of one platform are banded among themselves; each sort below compares members of one group only.
@@ -2476,6 +2538,7 @@ function routeOnce(
           return a.snapshot.environment === 'native' ? -1 : 1;
         return (
           b.fit - a.fit ||
+          holdOrder(a, b) ||
           // Within one platform, prefer an account offering the requested model tier before comparing its quota.
           Number(modelTier(b.model, b.snapshot.provider) === demand.tier) -
             Number(modelTier(a.model, a.snapshot.provider) === demand.tier) ||
@@ -2597,7 +2660,7 @@ function routeOnce(
       b.fit - a.fit ||
       missesTier(a) - missesTier(b) ||
       struggle(a) - struggle(b) ||
-      (openMain ? transportRank(a) - transportRank(b) : 0) ||
+      (openMain ? transportRank(a) - transportRank(b) || holdOrder(a, b) : 0) ||
       mainTierOrder(a, b) ||
       (openMain ? turnOrder(a, b) : 0) ||
       (openMain ? paceOrder(a, b) || capacityOrder(a, b) : 0) ||
@@ -2645,6 +2708,7 @@ function routeOnce(
       // Native Grok comes first for adult material; otherwise Cursor's Grok competes with it on pace.
       (!mature && standIn(a) !== standIn(b) ? paceOrder(a, b) : 0) ||
       Number(standIn(a)) - Number(standIn(b)) ||
+      holdOrder(a, b) ||
       mainTierOrder(a, b) ||
       strongCostOrder(a, b) ||
       knownOrder ||
@@ -2814,7 +2878,7 @@ function routeOnce(
       ? `${c.snapshot.label} ${c.pace!.what}超前（剩 ${Math.round(c.pace!.left)}%，含 ${c.pace!.cards} 张重置卡，按进度应剩 ${Math.round(c.pace!.ideal)}%）`
       : `${c.snapshot.label} ${c.pace!.what}超前（剩 ${Math.round(c.pace!.left)}%，按进度应剩 ${Math.round(c.pace!.ideal)}%）`;
   const sameTier = candidates.filter((other) => other !== chosen && other.pace && tierOf(other) === tierOf(chosen));
-  const yielded = sameTier.find((other) => continued(other) && !stays(other));
+  const yielded = sameTier.find((other) => sessionCard(other.snapshot) && !stays(other));
   const ahead = sameTier.filter((other) => other.pace!.value < 1).sort((a, b) => b.pace!.left - a.pace!.left)[0];
   if (preferExpiring && chosen.pace && !wasteFirst) {
     if (chosen.pace.cardsExpireAt && sameTier.length) {
@@ -2866,7 +2930,27 @@ function routeOnce(
     );
     warnings.push('临近重置排序是启发式；平台能力没有实测等价保证，重置只代表刷新观察点，不承诺额度恢复或足够完成任务');
   }
+  // Why the account of the chat's last turn did not get this one; unsaid when a rule sent the turn elsewhere.
+  const movedFrom = (): RouteWhy['moved'] => {
+    const own = candidates.find((c) => sessionCard(c.snapshot) && !fullApiCards.has(c.snapshot.id));
+    if (own) return missesTier(own) > missesTier(chosen) ? 'tier' : stays(own) ? 'balance' : 'quota';
+    const home = snapshots.find(sessionCard);
+    const rejected = home && rejections.find((rejection) => rejection.runtimeId === home.id);
+    if (!rejected && (input.runtimeId || input.provider)) return undefined;
+    return rejected?.moved ?? (rejected?.kind === 'quota' ? 'quota' : 'unavailable');
+  };
+  const moved = automaticRoute && continuing?.length && !sessionCard(s) ? movedFrom() : undefined;
+  const chosenTier = modelTier(chosen.model, s.provider);
+  const why: RouteWhy = {
+    // The router's own floors can move the tier after it was judged; the codes then no longer describe it.
+    ...(input.tierWhy?.tier === demand.tier ? input.tierWhy : { tier: demand.tier, cause: 'judged' as const }),
+    ...(chosen.kept && chosenTier !== demand.tier
+      ? { tier: chosenTier, cause: 'kept' as const, from: demand.tier }
+      : {}),
+    ...(moved ? { moved } : {}),
+  };
   return {
+    ...(input.model || input.confirmedRoute ? {} : { why }),
     accountFingerprint: s.accountFingerprint,
     ...(input.routeRule ? { routeRule: input.routeRule } : {}),
     runtimeId: s.id,
@@ -2941,6 +3025,7 @@ function routeOnce(
         chosen.effort,
         !!input.effort,
         callerEffort,
+        !!chosen.kept,
       ),
       ...(input.effort && chosen.effort !== input.effort
         ? [`所选模型不支持 ${input.effort}，改用 ${chosen.effort ?? '模型默认'}`]

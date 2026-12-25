@@ -277,7 +277,7 @@ test('plan multipliers only compare plans of one platform', () => {
 
 test('a warm large context keeps its session; a cold or small one can move to an on-pace account', () => {
   const alternative = account('codex-c', 'codex', 1.2);
-  const current = account('codex-current', 'codex', 0.6);
+  const current = account('codex-current', 'codex', 0.6, 80, { authMode: 'chatgpt' });
   const cap = capacity({ continuing: [{ runtimeId: current.id, accountFingerprint: current.accountFingerprint }] });
   const minute = 60_000;
   const follow = (tokens: number, endedAgo: number, continuationNewTask = false) =>
@@ -289,9 +289,15 @@ test('a warm large context keeps its session; a cold or small one can move to an
   const warmLarge = follow(380_000, minute);
   assert.equal(warmLarge.runtimeId, current.id);
   assert.match(warmLarge.reasons.join('\n'), /为缓存留在原卡.*上下文约 38 万 token/);
+  // Codex on a ChatGPT subscription keeps the cache for 30 minutes; other sign-ins are counted at five.
+  assert.equal(follow(380_000, 29 * minute).runtimeId, current.id);
+  current.authMode = undefined;
+  assert.equal(follow(380_000, 6 * minute).runtimeId, alternative.id);
+  current.authMode = 'chatgpt';
   // Cache expired: a switch costs the same everywhere, so pace decides.
-  const cold = follow(380_000, 10 * minute);
+  const cold = follow(380_000, 31 * minute);
   assert.equal(cold.runtimeId, alternative.id);
+  assert.equal(cold.why?.moved, 'quota');
   // A small context in a new task moves even when only slightly ahead.
   const slight = account('codex-current', 'codex', 0.9);
   assert.equal(
