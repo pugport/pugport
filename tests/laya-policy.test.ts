@@ -536,6 +536,10 @@ test('a card named as the topic of a question is not assigned when Laya sees no 
     '用 DeepSeek 修一下登录',
     '让 DeepSeek 实现设置页',
     '把登录的问题交给 DeepSeek 处理',
+    'Let DeepSeek answer this: what is a cache?',
+    'Please have DeepSeek fix the login bug',
+    'Utilise DeepSeek pour corriger ce bug',
+    'Demande à DeepSeek de relire ce texte',
   ])
     assert.equal(alone(message).runtimeId, 'api-deepseek', message);
   for (const message of [
@@ -551,11 +555,15 @@ test('a card named as the topic of a question is not assigned when Laya sees no 
     '用 DeepSeek 生成的图片有点糊',
     '我用 DeepSeek 修过这个问题',
     '为什么不用 DeepSeek？',
+    'Let DeepSeek know that I will be late',
+    'You have DeepSeek and Claude available',
+    'Comment utiliser DeepSeek pour corriger un bug ?',
   ]) {
     assert.equal(alone(message).runtimeId, undefined, message);
     assert.deepEqual(alone(message).excludeRuntimeIds, [], message);
   }
   for (const message of [
+    "N'utilise pas DeepSeek pour ça",
     '这次不要用 DeepSeek',
     '修一下登录，不要用 DeepSeek 了',
     '别再用 DeepSeek 了，太慢',
