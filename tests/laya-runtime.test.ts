@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { LayaRuntime } from '../src/server/laya-runtime.ts';
+import { Workspace } from '../src/server/workspace.ts';
 import type { LayaSettings, LayaState } from '../src/shared/laya.ts';
 import { sanitizeLayaCloudValue } from '../src/server/laya-cloud-privacy.ts';
 import { fixtureExitClient, startFixtureExitWatcher, type WatchedProcess } from './helpers/fixture-exit.ts';
@@ -313,6 +314,37 @@ test('cloud deadlines include a stalled body and abort the request at three seco
   assert.equal((await prediction).reason, 'timeout');
   assert.equal(signal?.aborted, true);
   assert.equal((await runtime.predict(state)).reason, 'cooldown');
+});
+
+test('a cloud request that hangs until the judgment gives up starts the pause; a user cancel does not', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let calls = 0;
+  const runtime = new LayaRuntime({
+    root: '',
+    settings: () => undefined,
+    fetch: () => {
+      calls++;
+      return new Promise(() => {});
+    },
+  });
+  t.after(() => runtime.close());
+  const workspace = Object.assign(Object.create(Workspace.prototype), {
+    judgeTaskImpl: (_flow: unknown, _project: unknown, _signal: AbortSignal, inferenceSignal: AbortSignal) => {
+      // Asked late: the judgment's five seconds end before the request's own limit.
+      t.mock.timers.tick(2500);
+      return runtime.predict(state, { signal: inferenceSignal });
+    },
+  });
+  const user = new AbortController();
+  const stopped = workspace.judgeTask({}, {}, user.signal);
+  user.abort();
+  assert.equal((await stopped).reason, 'cancelled');
+  assert.equal(runtime.status().state, 'ready');
+  const hung = workspace.judgeTask({}, {}, new AbortController().signal);
+  t.mock.timers.tick(2500);
+  assert.equal((await hung).reason, 'timeout');
+  assert.equal((await runtime.predict(state)).reason, 'cooldown');
+  assert.equal(calls, 2);
 });
 
 test('cloud cancellation, mode changes and close stop requests even if fetch ignores abort', async (t) => {

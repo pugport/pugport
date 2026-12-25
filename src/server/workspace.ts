@@ -10593,7 +10593,11 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
   }
   private async judgeTask(workflow: Workflow, project: Project, signal: AbortSignal) {
     const deadline = new AbortController();
-    const timer = setTimeout(() => deadline.abort(), 5_000);
+    // Named, so the Task Router can tell its own slowness from the user's cancel.
+    const timer = setTimeout(
+      () => deadline.abort(new DOMException('Judgment deadline exceeded', 'TimeoutError')),
+      5_000,
+    );
     const inferenceSignal = AbortSignal.any([signal, deadline.signal]);
     try {
       return await busyAsyncStep('task-intent', () => this.judgeTaskImpl(workflow, project, signal, inferenceSignal));

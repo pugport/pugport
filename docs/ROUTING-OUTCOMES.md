@@ -23,7 +23,7 @@ One row is one **task**: a top-level request together with everything it caused.
 
 - **Routed choice:** the first answering run of the request's own workflow. That is the earliest run with a plan step. Image-helper runs and the parallel route assessment are skipped. Planner runs have no step, so they are skipped too. A workflow with no step run uses its earliest run.
 - **Outcome:** the latest workflow in the chain that is not a subtask, because a fix supersedes what it fixed. The Usage page's success rate uses the same rule.
-- **Counted tasks:** only finished tasks, where that final workflow is `completed`, `failed`, `cancelled` or `interrupted`. Open tasks and tasks that never started a run appear only in the coverage counts.
+- **Counted tasks:** only finished tasks, where that final workflow is `completed`, `blocked` (its last step failed), `failed`, `cancelled` or `interrupted`. Open tasks and tasks that never started a run appear only in the coverage counts.
 
 ## Recorded fields used
 
@@ -52,7 +52,7 @@ The report doesn't use these sources:
 Each group, and the whole set, reports these metrics:
 
 - **n:** finished tasks in the group.
-- **success:** the final workflow ended `completed`. Cancelled and interrupted tasks count as unsuccessful.
+- **success:** the final workflow ended `completed`. Blocked, cancelled and interrupted tasks count as unsuccessful.
 - **verified:** independent evidence on the final workflow. Its last verification command passed, or its automatic review passed, and no failed check remains.
 - **check failed:** the last verification command failed, a failed check remains, or the review stopped with `redo` or `stronger`. Tasks with neither result are unchecked, which includes most chat tasks.
 - **handed off** (`relayRate` in JSON): a run in the task took over from a different executor because of quota, authentication, content or technical reasons. A user's own selection switch doesn't count. This matches the fallback rate on the Usage page.
