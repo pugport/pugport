@@ -138,7 +138,7 @@ const equal = (actual: Value, expected: Value, provider = false) =>
   (!provider || (actual.provider === expected.provider && actual.model === expected.model));
 const expectedFor = (record: LayaReviewRecord): Value | undefined => {
   if (layaInputCompacted(record.inference))
-    return { tier: 'strong', effort: 'high', provider: 'codex', model: 'gpt-6.1-terra' };
+    return { tier: 'strong', effort: 'high', provider: 'codex', model: 'gpt-6-astra' };
   // No answer from the model: the built-in rules decide.
   if (record.inference.status !== 'ok') {
     const tier = settledTier(judgeByRules(record.state.message));

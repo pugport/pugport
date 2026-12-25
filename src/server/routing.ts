@@ -294,14 +294,13 @@ function taskPolicy(input: RunInput, settings: Settings, task?: TaskFloor) {
     complex ||= whole.complex;
     estimate = Math.max(estimate, whole.estimate);
   }
-  // A build step that must change files gets a model that finishes long writes (see model selection). The minute
-  // estimate cannot tell: it defaults to 20 for ordinary work, which would also catch planning and review.
+  // Known from the request itself: the minute estimate defaults to 20 for ordinary work, planning and review included.
   if (
     input.permissionMode === 'workspace-write' &&
     input.untrustedContent !== true &&
     (input.requiresFileChanges === true || input.checkFileChanges === true)
   )
-    effectiveDemand = { ...effectiveDemand, longWrite: true };
+    effectiveDemand = { ...effectiveDemand, writes: true };
   return {
     inferred,
     accepted,
@@ -2942,7 +2941,6 @@ function routeOnce(
         chosen.effort,
         !!input.effort,
         callerEffort,
-        s.models,
       ),
       ...(input.effort && chosen.effort !== input.effort
         ? [`所选模型不支持 ${input.effort}，改用 ${chosen.effort ?? '模型默认'}`]

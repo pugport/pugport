@@ -2,11 +2,10 @@ import { parseCursorModel } from '../shared/model-family.ts';
 import type { ModelInfo, Provider, Settings } from '../shared/types.ts';
 
 export type ModelTier = 'light' | 'standard' | 'strong';
-export const terraPolicy = 'strong-first' as 'standard' | 'strong' | 'strong-first';
 export const strongCostFamilies = ['codex', 'claude', 'cursor'] as const;
 type Goal = NonNullable<Settings['routeGoal']>;
-/** longWrite: a writable step expected to run long or required to change files. */
-export type ModelDemand = { tier: ModelTier; effort: string; goal: Goal; longWrite?: boolean };
+/** writes: a step that must change files. */
+export type ModelDemand = { tier: ModelTier; effort: string; goal: Goal; writes?: boolean };
 type Profile = { tier: ModelTier; family?: string; version: number[]; implicit: boolean };
 
 const levels = ['off', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
@@ -59,14 +58,7 @@ function profile(model: ModelInfo, provider: Provider): Profile {
   const version = (
     (id.match(/\d+(?:[.-]\d+)*/) ?? label.match(/\d+(?:[.-]\d+)*/))?.[0].split(/[.-]/).map(Number) ?? []
   ).filter((n) => n < 1000);
-  const modernTerra = family === 'terra' && ((version[0] ?? 0) > 6 || (version[0] === 6 && (version[1] ?? 0) >= 1));
-  const tier: ModelTier = model.lightweight
-    ? 'light'
-    : strong || (modernTerra && terraPolicy !== 'standard')
-      ? 'strong'
-      : light
-        ? 'light'
-        : 'standard';
+  const tier: ModelTier = model.lightweight ? 'light' : strong ? 'strong' : light ? 'light' : 'standard';
   if (provider === 'pi') {
     const parts: number[] = [];
     const generation = id.match(/\d+(?:[.-]\d+)*/);
@@ -90,6 +82,13 @@ function profile(model: ModelInfo, provider: Provider): Profile {
 }
 
 export const modelTier = (model: ModelInfo, provider: Provider): ModelTier => profile(model, provider).tier;
+
+/**
+ * Small edits on Codex go to Terra at low effort: Luna at low effort rarely finishes a change that takes several steps
+ * (independent coding scores 2 against 25, docs/LAYA-ROUTING.md). Claude does the same through Haiku's missing auto mode.
+ */
+const smallEdit = (provider: Provider, demand: ModelDemand) =>
+  provider === 'codex' && demand.tier === 'light' && demand.writes === true && demand.goal !== 'save';
 export const isEffortLevel = (value: string): boolean => levels.includes(value);
 
 function effortDistance(actual: string | undefined, desired: string): number {
@@ -146,24 +145,12 @@ export function selectAutomaticModel(
       const fable = Number(a.profile.family === 'fable') - Number(b.profile.family === 'fable');
       if (fable) return fable;
     }
+    if (smallEdit(provider, demand)) {
+      const terra = Number(b.profile.family === 'terra') - Number(a.profile.family === 'terra');
+      if (terra) return terra;
+    }
     const tier = order[demand.tier].indexOf(a.profile.tier) - order[demand.tier].indexOf(b.profile.tier);
     if (tier) return tier;
-    if (provider === 'codex' && demand.tier === 'strong' && terraPolicy !== 'standard') {
-      // Terra is fast but often stops halfway through a long implementation: long writes go to Astra.
-      const terraFirst = terraPolicy === 'strong-first' && !demand.longWrite;
-      const rank = (info: Profile) =>
-        info.family === 'astra'
-          ? terraFirst
-            ? 1
-            : 0
-          : info.family === 'terra' && info.tier === 'strong'
-            ? terraFirst
-              ? 0
-              : 1
-            : 2;
-      const preferred = rank(a.profile) - rank(b.profile);
-      if (preferred) return preferred;
-    }
     if (provider === 'pi') {
       const preferred = Number(defaults.has(b.profile.family)) - Number(defaults.has(a.profile.family));
       if (preferred) return preferred;
@@ -205,31 +192,18 @@ export function modelSelectionReasons(
   pinnedEffort = false,
   /** A calling executor suggested this effort for its sub-task: a target, not the user's pin. */
   callerEffort = false,
-  /** The account's catalog, so the Astra/Terra line names a real alternative. */
-  catalog: ModelInfo[] = [],
 ): string[] {
   const selected = profile(model, provider);
-  const offers = (family: string) =>
-    catalog.some((item) => {
-      const info = profile(item, provider);
-      return info.family === family && info.tier === 'strong';
-    });
-  const codexStrong = !pinned && provider === 'codex' && demand.tier === 'strong' && selected.tier === 'strong';
+  const forSmallEdit = !pinned && selected.family === 'terra' && smallEdit(provider, demand);
   return [
     pinned
       ? `用户指定模型：${model.id}`
       : `自动模型选择：目标${tierLabels[demand.tier]}档，选择 ${model.id}（${tierLabels[selected.tier]}档）`,
-    ...(!pinned && selected.tier !== demand.tier
+    ...(forSmallEdit ? [`要改文件的小活用 ${model.id} 的低强度，比最小的模型更能做完`] : []),
+    ...(!pinned && !forSmallEdit && selected.tier !== demand.tier
       ? ['目标档位在当前策略与可用目录中不可用，已从通过能力与额度筛选的模型中回退选择']
       : []),
     ...(!pinned && !selected.family ? ['未识别的模型家族按常规档保守处理，不推断其性能或费用'] : []),
-    ...(codexStrong && demand.longWrite && selected.family === 'astra' && offers('terra')
-      ? [`要改文件的实现步骤用 ${model.id}：terra 快，但长实现常做到一半就停，留给短任务、只读、评审和规划`]
-      : codexStrong && demand.longWrite && selected.family === 'terra'
-        ? [`要改文件的实现步骤本应用 astra，但它现在不可用，改用 ${model.id}`]
-        : codexStrong && !demand.longWrite && selected.family === 'terra' && offers('astra')
-          ? [`短任务、只读、评审或规划用更快的 ${model.id}；要改文件的实现步骤用 astra`]
-          : []),
     ...(!pinned && provider === 'pi'
       ? [`模型组：${selected.family || model.id}；版本：${selected.version.join('.') || '未标注'}`]
       : []),

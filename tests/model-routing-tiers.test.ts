@@ -557,12 +557,12 @@ test('web research with judgment requires strong reasoning, while plain lookups 
   }
 });
 
-test('modern terra is strong and wins over astra; older terra remains standard', () => {
+test('terra is standard: hard work goes to astra, ordinary work to sol', () => {
   const codex = runtime();
   codex.models = [model('gpt-6-astra'), model('gpt-6.1-terra'), model('gpt-5.6-terra'), model('gpt-6.1-sol')];
-  assert.equal(modelTier(codex.models[1], 'codex'), 'strong');
+  assert.equal(modelTier(codex.models[1], 'codex'), 'standard');
   assert.equal(modelTier(codex.models[2], 'codex'), 'standard');
-  assert.equal(choose(codex, 'complex').model, 'gpt-6.1-terra');
+  assert.equal(choose(codex, 'complex').model, 'gpt-6-astra');
   assert.equal(choose(codex, 'standard').model, 'gpt-6.1-sol');
 });
 
@@ -695,14 +695,14 @@ test('explicit member tiers and main-task advice (outside quality mode) override
   }
 });
 
-test('strong routes prefer terra over richer Opus and fall back when Codex is below reserve', () => {
+test('strong routes prefer astra over richer Opus and fall back when Codex is below reserve', () => {
   const codex = runtime();
   codex.models = [model('gpt-6.1-terra'), model('gpt-6-astra')];
   codex.quota.windows![0].usedPercent = 40;
   const claude = runtime(catalogs[1]);
   claude.quota.windows![0].usedPercent = 10;
   const request: RunInput = { prompt: 'Complex task', projectPath: 'synthetic', kind: 'auto', suggestedTier: 'strong' };
-  assert.equal(route(request, [claude, codex], settings, new Set(), now).model, 'gpt-6.1-terra');
+  assert.equal(route(request, [claude, codex], settings, new Set(), now).model, 'gpt-6-astra');
   codex.quota.windows![0].usedPercent = 95;
   codex.quota.windows![0].resetsAt = iso(72 * 3_600_000);
   assert.equal(route(request, [claude, codex], settings, new Set(), now).model, 'opus');
