@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { chooseTier, tierAbove, type LastTurn, type TierOptions } from '../src/server/tier-choice.ts';
-import { tierBasis, whyLines } from '../src/shared/route-why.ts';
+import { chooseTier, type LastTurn, type TierOptions } from '../src/server/tier-choice.ts';
+import { tierBasis } from '../src/shared/route-why.ts';
 
 const small = '把“谢谢你”翻译成英文。';
 const pick = (text: string, options: TierOptions = {}) => {
@@ -29,7 +29,6 @@ test('quality takes difficulty as thinking time, one step up; a tier the user na
 });
 
 test('a stronger answer is one tier up, and longer thinking at the top', () => {
-  assert.deepEqual([tierAbove('light'), tierAbove('standard'), tierAbove('strong')], ['standard', 'strong', 'strong']);
   const up = (from: 'light' | 'standard' | 'strong') => {
     const { tier, effort, cause } = pick(small, { strongerThan: from, asked: 'light' });
     return [tier, effort, cause];
@@ -62,6 +61,15 @@ test('work that failed moves up; an account, a network or a stop that failed doe
   assert.notEqual(after({ user: small, tier: 'standard', fault: 'other' }, '继续').tier, 'strong');
   // The user picked that model, so its result says nothing about the tiers.
   assert.equal(after({ user: small, fault: 'work' }, small).cause, 'judged');
+});
+
+test('a complaint moves up only when the last model was probably too weak, and always the second time', () => {
+  const easy = { user: small, tier: 'light' } as const;
+  assert.equal(after(easy, '不对，语气再正式一点').tier, 'light');
+  const hard = 'Our service deadlocks about once a week in production. Find out why and fix it.';
+  const moved = after({ user: hard, tier: 'standard' }, 'Still broken.');
+  assert.deepEqual([moved.tier, moved.cause, moved.from], ['strong', 'again', 'standard']);
+  assert.equal(after({ user: '还是不对', follow: true, tier: 'standard' }, '还是不行').tier, 'strong');
 });
 
 test('the trace says why in one line', () => {

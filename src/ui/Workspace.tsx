@@ -168,7 +168,7 @@ import { ModApprovalCard } from './ModApprovalCard';
 import { modDebugDraft, type ModDebugInfo } from './mods/ModDebugMenu';
 import { MOD_APPROVAL_PERMISSIONS } from '../shared/mods-manifest';
 import { effortName } from '../shared/effort';
-import { tierNames, whyLines } from '../shared/route-why';
+import { steppedTier, tierNames, whyLines } from '../shared/route-why';
 import { requestModReload, useModDebug } from './mods/mod-debug-store';
 import { useLocalModBuild, useModDiagnosticsUpload, useModWorkspaceFolder } from './mods/use-mod-debug';
 import { PlanReview } from './PlanReview';
@@ -181,16 +181,7 @@ import {
 import { conversationQueuedMessages, representedQueueHeadId } from './message-queue';
 import { ConversationQueue, setConversationQueueing } from './ConversationQueue';
 import { MessageBranchActions, SentMessageEditor } from './MessageBranchActions';
-import {
-  AskStronger,
-  canAskStronger,
-  RouteWhyLine,
-  steppedTier,
-  TierNote,
-  TierPicker,
-  tierStep,
-  useTierPreview,
-} from './RouteTier';
+import { AskStronger, canAskStronger, RouteWhyLine, TierNote, TierPicker, tierStep, useTierPreview } from './RouteTier';
 import { BackgroundTasks, remainingLabel } from './BackgroundTasks';
 import { MediaWorkflowDialog } from './MediaWorkflows';
 import { ImageViewer, type ViewerMarkup } from './ImageViewer';
@@ -4287,7 +4278,12 @@ export function ConversationWorkspace({
       ? { prompt: content, projectPath: previewPath }
       : undefined,
   );
-  const tierPreview = useTierPreview(api, tiered && !directSearch ? content : '', conversation?.id);
+  const tierPreview = useTierPreview(api, tiered && !directSearch ? content : '', {
+    conversationId: conversation?.id,
+    projectId: project?.id,
+    files: attachments.length > 0,
+    writes: !composerReadOnly,
+  });
   const shownTier = pickedTier ?? tierPreview?.tier;
   const altStep = useRef(false);
   /** Up or down from what the message would get now; back at the judgment, it is automatic again. */

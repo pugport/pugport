@@ -100,7 +100,7 @@ test('the preview answers on this computer and stores nothing', async (t) => {
   const { id } = await workspace.createGeneralConversation();
   const ask = t.mock.method(controller.laya, 'predict', async () => assert.fail('the preview must not ask a model'));
   controller.settings.laya = { mode: 'cloud' };
-  assert.equal(workspace.tierPreview('Hello', id).tier, 'light');
+  assert.equal(workspace.tierPreview('Hello', { conversationId: id }).tier, 'light');
   assert.equal(workspace.tierPreview('Hello').tier, 'light');
   assert.equal(ask.mock.callCount(), 0);
   assert.equal(workspace.store.messages(id).length, 0);

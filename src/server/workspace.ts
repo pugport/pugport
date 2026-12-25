@@ -223,11 +223,10 @@ import { laneSlots } from './member-allocation.ts';
 import { appendLaneEvent } from './lane-events.ts';
 import { carriesOn } from './task-rules.ts';
 import { modelTier } from './model-selection.ts';
-import { tierEffort, type LastTurn } from './tier-choice.ts';
+import { isCloseCall, tierEffort, type LastTurn } from './tier-choice.ts';
 import { tierNames } from '../shared/route-why.ts';
 import { runFault } from './run-fault.ts';
 import {
-  actionText,
   applyTaskJudgment,
   resolveOneForAllInput,
   hasExplicitWrite,
@@ -842,10 +841,7 @@ export class Workspace {
     return !!(own.runtimeId || own.provider || own.model);
   }
 
-  /**
-   * The tier for this turn. This computer answers; a model the user chose for close calls is asked only when the
-   * answer could go either way.
-   */
+  /** The tier for this turn, judged on this computer. */
   private turnTier(workflow: Workflow, project: Project, message: ConversationMessage) {
     const brief = this.referencedBrief(workflow, project);
     const last = this.lastTurn(
@@ -861,11 +857,7 @@ export class Workspace {
       },
       { last, asked: workflow.input.tier, strongerThan: workflow.input.strongerThan },
     );
-    return { brief, choice, close: choice.why.cause === 'judged' && choice.judged.close };
-  }
-  private closeCall(workflow: Workflow, project: Project) {
-    const message = this.store.get<ConversationMessage>('message', workflow.userMessageId);
-    return message?.role === 'user' && this.turnTier(workflow, project, message).close;
+    return { brief, choice };
   }
   private async judgeLaya(workflow: Workflow, project: Project, signal: AbortSignal, inferenceSignal = signal) {
     if (workflow.laya || workflow.delegation || workflow.input.backgroundTrigger) return;
@@ -879,7 +871,7 @@ export class Workspace {
       this.controller.settings.laya?.mode !== 'local' && this.controller.settings.laya?.mode !== 'rules',
     );
     const mode = this.controller.settings.laya?.mode ?? 'rules';
-    const { brief, choice, close } = this.turnTier(workflow, project, message);
+    const { brief, choice } = this.turnTier(workflow, project, message);
     const inference =
       (mode === 'cloud' || mode === 'jev') && this.notRecorded(conversation, project)
         ? skippedLaya('not_recorded')
@@ -893,7 +885,7 @@ export class Workspace {
                 ? skippedLaya('confirmation-mode')
                 : this.fixedRoute(workflow)
                   ? skippedLaya('manual-selection')
-                  : mode === 'rules' || !close
+                  : mode === 'rules' || !isCloseCall(choice)
                     ? skippedLaya('rules')
                     : withLayaSourceBudget(
                         (await optionalInference(inferenceSignal, () =>
@@ -7055,7 +7047,10 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
                 : this.fixedRoute(workflow) ||
                     (!selected.runtimeIdFromMode && !!(selected.runtimeId || selected.provider || selected.model))
                   ? Promise.resolve(skippedLaya('manual-selection'))
-                  : this.controller.laya.predict(state, { signal: this.scopeAbort.signal });
+                  : mode === 'rules' ||
+                      !isCloseCall(this.controller.chooseTier({ text: message.content, follow: true }))
+                    ? Promise.resolve(skippedLaya('rules'))
+                    : this.controller.laya.predict(state, { signal: this.scopeAbort.signal });
         this.trackLaya(
           prediction.then((rawInference) => {
             const inference = withLayaSourceBudget(rawInference, message);
@@ -10029,10 +10024,17 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
     );
   }
   /** What the built-in judgment says of this text as the chat's next message. Nothing is stored or leaves this computer. */
-  tierPreview(content: string, conversationId?: string): RouteWhy {
-    const messages = conversationId ? this.store.messages(conversationId).reverse() : [];
+  tierPreview(
+    content: string,
+    about: { conversationId?: string; projectId?: string; files?: boolean; writes?: boolean } = {},
+  ): RouteWhy {
+    const messages = about.conversationId ? this.store.messages(about.conversationId).reverse() : [];
     const last = this.lastTurn(messages.filter((message) => message.replyIdentity?.kind !== 'system'));
-    return this.controller.chooseTier({ text: content, follow: !!last, before: last }, { last }).why;
+    const project = about.projectId ? this.store.get<Project>('project', about.projectId) : undefined;
+    const brief =
+      project && about.writes && requestsFileChanges(content) ? referencedBrief(content, project.path) : undefined;
+    const text = [content, brief].filter(Boolean).join('\n\n');
+    return this.controller.chooseTier({ text, follow: !!last, before: last, files: about.files }, { last }).why;
   }
   /** What the chat's turn before this message says about how hard the work is, and whether that turn did it. */
   private lastTurn(newestFirst: ConversationMessage[], workflowId?: string): LastTurn | undefined {
@@ -10698,6 +10700,7 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
   private async judgeTaskImpl(workflow: Workflow, project: Project, signal: AbortSignal, inferenceSignal = signal) {
     const prior = workflow.taskJudgment ?? this.controller.judgments.get(workflow.id);
     const text = workflow.input.intentText ?? workflow.input.content;
+    const asked = this.store.get<ConversationMessage>('message', workflow.userMessageId);
     let judgment;
     // A persisted attempt is never sent again merely because the process stopped.
     if (prior) judgment = prior.reason === 'in-progress' ? { ...prior, reason: 'cancelled' as const } : prior;
@@ -10723,7 +10726,8 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
       !workflow.delegation &&
       !workflow.input.backgroundTrigger &&
       !this.notRecorded(this.store.get<Conversation>('conversation', workflow.conversationId), project) &&
-      this.closeCall(workflow, project)
+      asked?.role === 'user' &&
+      isCloseCall(this.turnTier(workflow, project, asked).choice)
     )
       judgment =
         (await optionalInference(inferenceSignal, () =>

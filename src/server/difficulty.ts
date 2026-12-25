@@ -44,9 +44,11 @@ export type Difficulty = {
 
 const saysWrong =
   /还是(?:不|没|报|有|一样|错|老)|仍然|依然|依旧|又(?:报错|坏|不行|出现)|没(?:有)?(?:变化|效果|反应|生效|解决|修好|改|用)|不对(?!比)|不行|不是(?:这|我|让)|错了|有(?:问题|错误|bug)|报错|失败|\b(?:still|again|didn'?t|did not|doesn'?t|does not|isn'?t|not working|wrong|incorrect|broken|error|fail(?:s|ed|ing)?|no change|not what)\b|\b(?:toujours|encore|erreur|faux|marche pas|fonctionne pas|n'est pas|pas ce que|incorrect)\b|(?:опять|снова|все еще|всё ещё|не работает|ошибка|неправильно)|\b(?:todav[ií]a|sigue|error|no funciona|incorrecto|ainda|errado|n[aã]o funciona|immer noch|falsch|geht nicht|fehler)\b/iu;
-const greeting = /^(?:hi|hello|hey|你好|您好|嗨|bonjour|salut|hola|olá|привет|thanks?|thank you|谢谢|merci)\b/iu;
-const errorOutput = /\b(?:traceback|exception|error:|warn(?:ing)?:|at \S+\(|exit code|stack trace)\b/i;
-const maths = /\\(?:frac|int|sum|sqrt|mathbb|begin)|∫|∑|√|≤|≥|\bproof?\b|\btheorem\b|证明|定理|积分|求导/iu;
+const greeting =
+  /^(?:(?:hi|hello|hey|bonjour|salut|hola|thanks?|thank you|merci)\b|你好|您好|嗨|谢谢|(?:olá|привет)(?!\p{L}))/iu;
+const errorOutput = /\b(?:traceback|exception|exit code|stack trace)\b|(?:error|warn(?:ing)?):|^\s*at \S+ ?\(/im;
+const maths =
+  /\\(?:frac|int|sum|sqrt|mathbb|begin)|∫|∑|√|≤|≥|\b(?:prov(?:e|es|ing)|proofs?|theorem)\b|证明|定理|积分|求导/iu;
 const asksBack = /[?？]\s*$/;
 
 type Known = { input: TaskInput; own: Facts; before?: Facts; lines: number };

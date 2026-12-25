@@ -8,7 +8,23 @@ import { shownKeys } from './shortcut-keys';
 import type { Api, Notify } from './Workspace';
 
 /** The tier this text would get as the chat's next message. This computer works it out; nothing is stored. */
-export function useTierPreview(api: Api, content: string, conversationId?: string): RouteWhy | undefined {
+export function useTierPreview(
+  api: Api,
+  content: string,
+  {
+    conversationId,
+    projectId,
+    files,
+    writes,
+  }: {
+    conversationId?: string;
+    projectId?: string;
+    /** Something is attached. */
+    files: boolean;
+    /** The message may change files, so a brief it names counts too. */
+    writes: boolean;
+  },
+): RouteWhy | undefined {
   const [why, setWhy] = useState<RouteWhy>();
   const text = content.trim().slice(0, 50_000);
   useEffect(() => {
@@ -16,7 +32,7 @@ export function useTierPreview(api: Api, content: string, conversationId?: strin
     let current = true;
     const timer = setTimeout(() => {
       // Without an answer the button simply goes on saying 自动.
-      api<RouteWhy>('/api/route/tier', { content: text, conversationId }).then(
+      api<RouteWhy>('/api/route/tier', { content: text, conversationId, projectId, files, writes }).then(
         (value) => current && setWhy(value),
         () => current && setWhy(undefined),
       );
@@ -25,7 +41,7 @@ export function useTierPreview(api: Api, content: string, conversationId?: strin
       current = false;
       clearTimeout(timer);
     };
-  }, [api, text, conversationId]);
+  }, [api, text, conversationId, projectId, files, writes]);
   return why;
 }
 
@@ -37,9 +53,6 @@ export function tierStep(
   if (!event.altKey || event.ctrlKey || event.shiftKey || event.metaKey !== !!commandKey) return 0;
   return event.key === 'ArrowUp' ? 1 : event.key === 'ArrowDown' ? -1 : 0;
 }
-/** One step from the tier the message would get now, stopping at both ends. */
-export const steppedTier = (from: RouteTier, step: 1 | -1): RouteTier =>
-  tierOrder[Math.min(Math.max(tierOrder.indexOf(from) + step, 0), tierOrder.length - 1)]!;
 
 /** In the options of a chat that picks its model automatically: how strong a model the next message gets. */
 export function TierPicker({

@@ -1407,12 +1407,19 @@ app.post('/api/route', (req, res) => {
 const routeTier = z.enum(['light', 'standard', 'strong']);
 /** The tier the composer shows before a message is sent; judged on this computer, nothing is stored. */
 app.post('/api/route/tier', (req, res) => {
-  const { content, conversationId } = z
-    .object({ content: z.string().max(50_000), conversationId: z.string().min(1).max(200).optional() })
+  const id = z.string().min(1).max(200).optional();
+  const { content, ...about } = z
+    .object({
+      content: z.string().max(50_000),
+      conversationId: id,
+      projectId: id,
+      files: z.boolean().optional(),
+      writes: z.boolean().optional(),
+    })
     .strict()
     .parse(req.body);
-  if (conversationId) workspace.requireConversation(conversationId);
-  res.json(workspace.tierPreview(content, conversationId));
+  if (about.conversationId) workspace.requireConversation(about.conversationId);
+  res.json(workspace.tierPreview(content, about));
 });
 app.post('/api/runs', async (req, res) => {
   if (Object.hasOwn(req.body, 'verificationCommand')) throw new DesktopPermissionRequired();

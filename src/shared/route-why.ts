@@ -1,6 +1,9 @@
 import type { RouteTier, RouteWhy } from './types.ts';
 
 export const tierOrder: readonly RouteTier[] = ['light', 'standard', 'strong'];
+/** One step from a tier, stopping at both ends. */
+export const steppedTier = (from: RouteTier, step: 1 | -1): RouteTier =>
+  tierOrder[Math.min(Math.max(tierOrder.indexOf(from) + step, 0), tierOrder.length - 1)]!;
 export const tierNames = { light: '轻量', standard: '常规', strong: '高能力' } as const;
 
 /** Why a message got its tier, as the line the trace keeps. */

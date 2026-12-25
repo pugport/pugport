@@ -1,7 +1,7 @@
 import type { RouteTier, RouteWhy, Settings } from '../shared/types.ts';
 import { judgeDifficulty, type Difficulty, type TaskInput, type TurnBefore } from './difficulty.ts';
 import { carriesOn } from './task-rules.ts';
-import { tierOrder as order } from '../shared/route-why.ts';
+import { steppedTier, tierOrder as order } from '../shared/route-why.ts';
 
 /** The turn before a message in the same chat, as far as it says how hard the work is. */
 export type LastTurn = TurnBefore & {
@@ -18,7 +18,6 @@ export type TierChoice = {
   judged: Difficulty;
 };
 
-export const tierAbove = (tier: RouteTier): RouteTier => order[Math.min(order.indexOf(tier) + 1, order.length - 1)]!;
 const higher = (one: RouteTier, other: RouteTier) => (order.indexOf(other) > order.indexOf(one) ? other : one);
 const efforts = { light: 'low', standard: 'medium', strong: 'high' } as const;
 /** "Quality" in Settings always takes the strongest model, so there the difficulty only says how long it thinks. */
@@ -28,6 +27,9 @@ export const tierEffort = ({ tier, from, cause }: RouteWhy, goal?: Settings['rou
   tier === 'strong' && from === 'strong'
     ? 'xhigh'
     : (goal === 'quality' && cause !== 'asked' ? qualityEfforts : efforts)[tier];
+
+/** The only case in which a model the user chose for close calls is asked. */
+export const isCloseCall = ({ why, judged }: TierChoice) => why.cause === 'judged' && judged.close;
 
 const plain = (text: string) => text.replace(/[\s\p{P}]+/gu, '').toLowerCase();
 
@@ -49,7 +51,7 @@ export function chooseTier(input: TaskInput, options: TierOptions = {}): TierCho
     effort: tierEffort(why, judged.notLight ? goal : undefined),
     judged,
   });
-  if (strongerThan) return choice({ tier: tierAbove(strongerThan), cause: 'again', from: strongerThan });
+  if (strongerThan) return choice({ tier: steppedTier(strongerThan, 1), cause: 'again', from: strongerThan });
   if (asked) return choice({ tier: asked, cause: 'asked' });
   const goesOn = carriesOn.test(input.text.trim());
   const sentAgain = !!last?.user && plain(input.text) === plain(last.user);
@@ -58,7 +60,7 @@ export function chooseTier(input: TaskInput, options: TierOptions = {}): TierCho
     return choice({ tier: judged.tier, cause: 'judged', signals: judged.signals });
   if (last.fault === 'work' ? goesOn || complaint : complaint && !last.fault && (sentAgain || tooWeak(last)))
     return choice({
-      tier: higher(judged.tier, tierAbove(last.tier)),
+      tier: higher(judged.tier, steppedTier(last.tier, 1)),
       cause: last.fault === 'work' ? 'struggled' : 'again',
       from: last.tier,
     });
