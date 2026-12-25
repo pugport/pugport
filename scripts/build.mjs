@@ -205,6 +205,8 @@ await build({
 });
 await copyFile('scripts/hindsight-service.py', 'dist/server/hindsight-service.py');
 await copyFile('scripts/laya-worker.py', 'dist/server/laya-worker.py');
+// Read next to the server bundle (src/server/difficulty-model.ts).
+await copyFile('src/server/difficulty-model.bin', 'dist/server/difficulty-model.bin');
 await saveUiBaseline(process.cwd(), uiRelease, uiStaging);
 console.log(`Built UI ${uiRelease.buildId}, local server and Electron desktop.`);
 // Optional and last: branding the development Electron must never stop the UI release above from publishing.

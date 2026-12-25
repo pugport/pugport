@@ -2,3 +2,5 @@
 # Preserve exact upstream bytes used by provenance SHA-256 checks.
 licenses/** -text
 docs/references/** -text
+# Weights: every byte counts.
+*.bin -text

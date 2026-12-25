@@ -3,87 +3,32 @@ import { readFileSync } from 'node:fs';
 import { requireRuntime } from './optional-runtimes.ts';
 import { availableParallelism } from 'node:os';
 import { join } from 'node:path';
+import { begin, end, padding, readPieces, splitPieces, type Pieces } from './sentence-pieces.ts';
 
 /*
  * Text embeddings for finding earlier conversation by meaning: BAAI's bge-m3 (MIT), in the int8 ONNX build
- * published by Xenova. Runs in the model worker thread. Its tokenizer is a SentencePiece unigram model
- * (XLM-RoBERTa); it is reproduced here from tokenizer.json, with NFKC standing in for SentencePiece's
- * precompiled normalization table, which only matters for rare characters.
+ * published by Xenova. Runs in the model worker thread.
  */
 
 export const embeddingSize = 1024;
 
-type Tokenizer = { pieces: Map<string, { id: number; score: number }>; longest: number; unknownScore: number };
-let tokenizer: { dir: string; value: Tokenizer } | undefined;
-function loadTokenizer(dir: string): Tokenizer {
+let tokenizer: { dir: string; value: Pieces } | undefined;
+function loadTokenizer(dir: string): Pieces {
   if (tokenizer?.dir !== dir) {
     const json = JSON.parse(readFileSync(join(dir, 'tokenizer.json'), 'utf8')) as {
       model: { vocab: Array<[string, number]> };
     };
-    const pieces = new Map<string, { id: number; score: number }>();
-    let longest = 1,
-      lowest = 0;
-    json.model.vocab.forEach(([piece, score], id) => {
-      // The four control tokens are never produced from text.
-      if (id < 4) return;
-      pieces.set(piece, { id, score });
-      longest = Math.max(longest, [...piece].length);
-      lowest = Math.min(lowest, score);
-    });
-    tokenizer = { dir, value: { pieces, longest, unknownScore: lowest - 10 } };
+    tokenizer = { dir, value: readPieces(json.model.vocab) };
   }
   return tokenizer.value;
 }
 
-const begin = 0,
-  end = 2,
-  unknown = 3,
-  padding = 1;
-
 /** Token ids for one text: <s> pieces… </s>, at most `maxLength` in all. */
-export function encode(dir: string, text: string, maxLength = 256): number[] {
-  const { pieces, longest, unknownScore } = loadTokenizer(dir);
-  const normalized = text.normalize('NFKC').replace(/\s+/g, ' ').trim();
-  const ids: number[] = [begin];
-  // Metaspace: every word starts with "▁"; the unigram model then splits each word by best total score.
-  for (const word of normalized.split(' ').filter(Boolean)) {
-    const chars = [...`▁${word}`];
-    const best = new Array<number>(chars.length + 1).fill(-Infinity);
-    const from = new Array<number>(chars.length + 1).fill(-1);
-    const token = new Array<number>(chars.length + 1).fill(unknown);
-    best[0] = 0;
-    for (let i = 0; i < chars.length; i++) {
-      if (best[i] === -Infinity) continue;
-      let matched = false;
-      for (let length = 1; length <= longest && i + length <= chars.length; length++) {
-        const piece = pieces.get(chars.slice(i, i + length).join(''));
-        if (!piece) continue;
-        matched ||= length === 1;
-        const score = best[i]! + piece.score;
-        if (score > best[i + length]!) {
-          best[i + length] = score;
-          from[i + length] = i;
-          token[i + length] = piece.id;
-        }
-      }
-      // A character the vocabulary lacks becomes <unk>.
-      if (!matched && best[i]! + unknownScore > best[i + 1]!) {
-        best[i + 1] = best[i]! + unknownScore;
-        from[i + 1] = i;
-        token[i + 1] = unknown;
-      }
-    }
-    const word_: number[] = [];
-    for (let at = chars.length; at > 0; at = from[at]!) word_.push(token[at]!);
-    for (const id of word_.reverse()) {
-      // Consecutive unknown characters count as one <unk>, as in SentencePiece.
-      if (id === unknown && ids.at(-1) === unknown) continue;
-      ids.push(id);
-    }
-    if (ids.length >= maxLength - 1) break;
-  }
-  return [...ids.slice(0, maxLength - 1), end];
-}
+export const encode = (dir: string, text: string, maxLength = 256): number[] => [
+  begin,
+  ...splitPieces(text, loadTokenizer(dir), maxLength - 2),
+  end,
+];
 
 type Tensor = { data: Float32Array; dims: readonly number[] };
 type Session = { release(): Promise<void>; run(feeds: Record<string, unknown>): Promise<Record<string, Tensor>> };

@@ -1,0 +1,123 @@
+import { readFileSync } from 'node:fs';
+import { begin, end, readPieces, splitPieces, type Pieces } from './sentence-pieces.ts';
+import { SmallTransformer, type EncoderFile, type Table } from './small-transformer.ts';
+
+/**
+ * The language model behind difficulty.ts: six layers of multilingual-e5-small (MIT), taught by a larger one which
+ * messages need how strong a model. docs/LAYA-ROUTING.md says from what and how well. It ships with the app.
+ */
+type Header = {
+  heads: number;
+  layers: number;
+  /** What the numbers it returns stand for, in order. */
+  answers: string[];
+  /** The signs of task-rules.ts and difficulty.ts it was taught with, in the order of their weights. */
+  signals: string[];
+  pieces: string[];
+  /** Where each tensor starts after the header, and its shape. */
+  tensors: Record<string, [start: number, ...shape: number[]]>;
+};
+type Model = {
+  header: Header;
+  pieces: Pieces;
+  encoder: SmallTransformer;
+  /** One row per answer. */
+  weights: Float32Array;
+  bias: Float32Array;
+  signals: Float32Array;
+};
+
+const longest = 224;
+let model: Model | undefined;
+let unused: NodeJS.Timeout | undefined;
+function load(): Model {
+  // Some 60 MB in use: worth keeping while the user writes, not overnight.
+  clearTimeout(unused);
+  unused = setTimeout(() => (model = undefined), 10 * 60_000).unref();
+  if (model) return model;
+  const file = readFileSync(new URL('./difficulty-model.bin', import.meta.url));
+  const start = 4 + file.readUInt32LE(0);
+  const header = JSON.parse(file.toString('utf8', 4, start)) as Header;
+  // Copied, because the numbers in the file need not start where a Float32Array may.
+  const bytes = new Uint8Array(file.subarray(start)).buffer;
+  const floats = (name: string) => {
+    const [at, ...shape] = header.tensors[name]!;
+    return new Float32Array(
+      bytes,
+      at,
+      shape.reduce((a, b) => a * b, 1),
+    );
+  };
+  const table = (name: string): Table => {
+    const [at, rows, cols] = header.tensors[name]! as [number, number, number];
+    return { rows, cols, bytes: new Int8Array(bytes, at, rows * cols), scales: floats(`${name}.scales`) };
+  };
+  const dense = (name: string) => ({ weight: table(name), bias: floats(`${name}.bias`) });
+  const encoder: EncoderFile = {
+    heads: header.heads,
+    words: table('words'),
+    places: table('places'),
+    norm: floats('norm'),
+    layers: Array.from({ length: header.layers }, (_, index) => ({
+      query: dense(`${index}.query`),
+      key: dense(`${index}.key`),
+      value: dense(`${index}.value`),
+      out: dense(`${index}.out`),
+      up: dense(`${index}.up`),
+      down: dense(`${index}.down`),
+      norm1: floats(`${index}.norm1`),
+      norm2: floats(`${index}.norm2`),
+    })),
+  };
+  const scores = floats('pieces.scores');
+  return (model = {
+    header,
+    pieces: readPieces(
+      header.pieces.map((piece, index) => [piece, scores[index]!]),
+      4,
+    ),
+    encoder: new SmallTransformer(encoder, longest),
+    weights: floats('head'),
+    bias: floats('head.bias'),
+    signals: floats('signals'),
+  });
+}
+
+/** The start and the end of a long message say what it is about; what lies between is mostly pasted material. */
+function ends(text: string, pieces: Pieces, head: number, tail: number): number[] {
+  const all = splitPieces(text.length > 2000 ? `${text.slice(0, 1400)} ${text.slice(-600)}` : text, pieces);
+  return all.length > head + tail ? [...all.slice(0, head), ...all.slice(-tail)] : all;
+}
+export function messagePieces(text: string, before: { user?: string; end?: string } | undefined, pieces: Pieces) {
+  const all = [begin, ...ends(text, pieces, 128, 32), end];
+  if (before)
+    all.push(
+      ...splitPieces((before.user ?? '').slice(0, 240), pieces, 32),
+      end,
+      ...splitPieces((before.end ?? '').slice(-200), pieces).slice(-24),
+      end,
+    );
+  return all;
+}
+
+export type Reading = {
+  /** A score per answer; above 0 is likelier than not. */
+  scores: number[];
+  /** What each signal added to each answer's score. */
+  pulls: (answer: number) => number[];
+};
+/** Reads one message, with the turn before it when there is one. `signals` are signalValues() of the same input. */
+export function readMessage(text: string, before: { user?: string; end?: string } | undefined, signals: number[]) {
+  const { header, pieces, encoder, weights, bias, signals: signalWeights } = load();
+  const state = encoder.run(messagePieces(text, before, pieces));
+  const pulls = (answer: number) =>
+    signals.map((value, index) => value * signalWeights[answer * signals.length + index]!);
+  const scores = header.answers.map((_, answer) => {
+    let score = bias[answer]!;
+    for (let col = 0; col < state.length; col++) score += state[col]! * weights[answer * state.length + col]!;
+    return pulls(answer).reduce((sum, pull) => sum + pull, score);
+  });
+  return { scores, pulls } satisfies Reading;
+}
+/** What the model file was taught with; a test compares it with the code. */
+export const taughtSignals = () => load().header.signals;
