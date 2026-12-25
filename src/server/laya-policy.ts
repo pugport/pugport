@@ -84,12 +84,13 @@ export function layaPolicy(
   const conflict = (reason: string) => {
     if (!policy.conflicts.includes(reason)) policy.conflicts.push(reason);
   };
-  const applyChoice = ({ why, effort }: TierChoice) => {
+  const applyChoice = ({ why, effort, judged }: TierChoice) => {
     if (!input.model) policy.suggestedTier = why.tier;
     if (!input.effort) policy.suggestedEffort = effort;
     policy.why = why;
     policy.tierBasis = tierBasis(why);
     policy.reasons.push(`Built-in judgment: ${why.tier}.`);
+    if (judged.category) policy.category = { id: judged.category, confidence: 'low', reason: '内置判断' };
   };
   const compacted = layaInputCompacted(inference);
   const choices = inference.status === 'ok' && !compacted ? inference.choices : undefined;

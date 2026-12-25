@@ -10659,5 +10659,6 @@
   "下一条用{0}档": "Le prochain message utilisera le niveau {0}",
   "下一条消息用强一档 / 弱一档的模型": "Un modèle plus fort / plus léger pour le prochain message",
   "下一条用": "Le prochain message utilisera ",
-  "档：": " : "
+  "档：": " : ",
+  "内置判断": "Évaluation intégrée"
 }

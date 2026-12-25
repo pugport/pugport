@@ -11563,5 +11563,6 @@
   "下一条用{0}档": "The next message uses the {0} tier",
   "下一条消息用强一档 / 弱一档的模型": "A stronger / lighter model for the next message",
   "下一条用": "The next message uses ",
-  "档：": " tier: "
+  "档：": " tier: ",
+  "内置判断": "Built-in judgment"
 }

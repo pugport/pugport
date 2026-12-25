@@ -9,7 +9,7 @@ import { SmallTransformer, type EncoderFile, type Table } from './small-transfor
 type Header = {
   heads: number;
   layers: number;
-  /** What the numbers it returns stand for, in order. */
+  /** What the numbers it returns stand for: not-light, strong, again, then the kinds of work. */
   answers: string[];
   /** The signs of task-rules.ts and difficulty.ts it was taught with, in the order of their weights. */
   signals: string[];
@@ -101,8 +101,9 @@ export function messagePieces(text: string, before: { user?: string; end?: strin
 }
 
 export type Reading = {
-  /** A score per answer; above 0 is likelier than not. */
+  /** A score per answer; above 0 is likelier than not. The kinds of work exclude each other: a softmax over them. */
   scores: number[];
+  answers: string[];
   /** What each signal added to each answer's score. */
   pulls: (answer: number) => number[];
 };
@@ -117,7 +118,7 @@ export function readMessage(text: string, before: { user?: string; end?: string 
     for (let col = 0; col < state.length; col++) score += state[col]! * weights[answer * state.length + col]!;
     return pulls(answer).reduce((sum, pull) => sum + pull, score);
   });
-  return { scores, pulls } satisfies Reading;
+  return { scores, answers: header.answers, pulls } satisfies Reading;
 }
 /** What the model file was taught with; a test compares it with the code. */
 export const taughtSignals = () => load().header.signals;

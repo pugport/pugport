@@ -38,6 +38,8 @@ export type Difficulty = {
   signals: string[];
   /** The next tier was nearly as likely: the only case in which a model the user chose for that is asked. */
   close: boolean;
+  /** What it is about, if one category is likely: what a rule such as "writing goes to Claude" asks for. */
+  category?: 'code' | 'writing' | 'research';
 };
 
 const saysWrong =
@@ -128,6 +130,26 @@ export function signalValues(input: TaskInput): number[] {
 
 const chance = (score: number) => 1 / (1 + Math.exp(-score));
 
+const categories: Record<string, NonNullable<Difficulty['category']>> = {
+  code: 'code',
+  debug: 'code',
+  ops: 'code',
+  data: 'code',
+  design: 'code',
+  write: 'writing',
+  research: 'research',
+};
+function likelyCategory({ scores, answers }: Reading): Difficulty['category'] {
+  const kinds = scores.slice(3).map(Math.exp);
+  const total = kinds.reduce((sum, kind) => sum + kind, 0);
+  const share = { code: 0, writing: 0, research: 0 };
+  kinds.forEach((kind, index) => {
+    const category = categories[answers[index + 3]!];
+    if (category) share[category] += kind / total;
+  });
+  return (['code', 'writing', 'research'] as const).find((category) => share[category] >= 0.6);
+}
+
 /**
  * From the first chance on, a try on the small model is likelier to cost a second round than to save anything; from
  * the second on, the strongest model pays for itself. docs/LAYA-ROUTING.md shows the sums behind them.
@@ -153,12 +175,13 @@ function read(input: TaskInput): Reading {
 export function judgeDifficulty(input: TaskInput, goal: Settings['routeGoal'] = 'balanced'): Difficulty {
   const quick = quickRequest(input.text);
   if (quick) return { tier: 'light', notLight: 0, strong: 0, again: 0, signals: [quick], close: false };
-  const { scores, pulls } = read(input);
-  const [notLight, strongest, again] = scores.map(chance) as [number, number, number];
+  const reading = read(input);
+  const [notLight, strongest, again] = reading.scores.map(chance) as [number, number, number];
   const strong = Math.min(notLight, strongest);
   const [needsMore, needsMost] = cuts[goal];
   const tier: RouteTier = strong >= needsMost ? 'strong' : notLight >= needsMore ? 'standard' : 'light';
-  const signals = pulls(tier === 'strong' ? 1 : 0)
+  const signals = reading
+    .pulls(tier === 'strong' ? 1 : 0)
     .map((pull, index) => ({ label: labels[index], pull: tier === 'light' ? -pull : pull }))
     .filter((item) => item.label && item.pull > 0.1)
     .sort((a, b) => b.pull - a.pull)
@@ -170,5 +193,6 @@ export function judgeDifficulty(input: TaskInput, goal: Settings['routeGoal'] = 
     again: input.follow ? again : 0,
     signals: [...new Set(signals)].slice(0, 3),
     close: Math.abs(notLight - needsMore) < 0.1 || Math.abs(strong - needsMost) < 0.08,
+    category: likelyCategory(reading),
   };
 }
