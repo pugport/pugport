@@ -36,11 +36,12 @@ export function splitPieces(text: string, { ids, longest, unknownScore }: Pieces
     const from = new Array<number>(chars.length + 1).fill(-1);
     const token = new Array<number>(chars.length + 1).fill(unknown);
     best[0] = 0;
-    for (let i = 0; i < chars.length; i++) {
+    const size = best.length - 1;
+    for (let i = 0; i < size; i++) {
       if (best[i] === -Infinity) continue;
       let matched = false,
         text = '';
-      for (let length = 1; length <= longest && i + length <= chars.length; length++) {
+      for (let length = 1; length <= longest && i + length <= size; length++) {
         text += chars[i + length - 1];
         const piece = ids.get(text);
         if (!piece) continue;

@@ -41,8 +41,8 @@ function profile(model: ModelInfo, provider: Provider): Profile {
   const id = (provider === 'cursor' ? parseCursorModel(model.id).family : model.id.toLowerCase())
     .split('/')
     .at(-1)!
-    .replace(/\[[^\]]*\]/g, '');
-  const label = model.label.toLowerCase().replace(/\[[^\]]*\]/g, '');
+    .replace(/\[[^[\]]*\]/g, '');
+  const label = model.label.toLowerCase().replace(/\[[^[\]]*\]/g, '');
   const identify = (text: string) => {
     const word = (pattern: string) => new RegExp(`(?:^|[^a-z0-9])(${pattern})(?=$|[^a-z0-9])`, 'i').exec(text)?.[1];
     // Gemini 4 names its models after elements; only the ones Google lists as flagship reasoning count as strong (#53).

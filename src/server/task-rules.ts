@@ -269,6 +269,13 @@ export const signs: Sign[] = [
   },
 ];
 
+/** A text without these characters at its end. A loop: a pattern anchored there reads a long run of them again and again. */
+export function withoutEnd(text: string, characters: string): string {
+  let end = text.length;
+  while (end > 0 && characters.includes(text[end - 1]!)) end--;
+  return text.slice(0, end);
+}
+
 export function facts(content: string): Facts {
   const text = content.trim();
   const paths = [...new Set((text.match(pathToken) ?? []).map((path) => path.toLowerCase()))];
@@ -345,13 +352,13 @@ const namesFile = new RegExp(
 const writesIt =
   /[改加删刪补補写寫译譯换換添]|优化|優化|整理|更新|调整|調整|去掉|排版|\b(?:add|append|bump|capitali[sz]e|change|clean|convert|correct|create|delete|drop|edit|fix|format|improve|insert|move|put|remove|rename|replace|reword|rewrite|set|shorten|sort|split|sync|translate|tweak|update|write|ajoute|corrige|modifie|mets|traduis|remplace|supprime|renomme|écris)\b/iu;
 const politeQuestion =
-  /(?:^|[.!?,;。！？，；]\s*)(?:(?:hey|hi|hello|ok(?:ay)?|and|also|so|now|then|please|thanks|great|perfect|last thing)[\s,.!]+)*(?:(?:can|could|would|will) (?:you|we|u)\b|please\b|mind \w+ing\b|(?:est-ce que )?(?:tu (?:peux|pourrais)|vous (?:pouvez|pourriez)|on peut)\b|(?:peux|pourrais)-tu|(?:pouvez|pourriez)-vous)|请|請|帮我|幫我|麻烦|能不能|能否|(?:可以|能)(?:[帮幫把给給再]|[改加删刪换換调調修补補写寫去])[^\n]{0,40}[吗嗎么麼]|[，,]?\s*(?:好|行|可以)[吗嗎么麼]\s*[?？]$/iu;
+  /(?:^|[.!?,;。！？，；] ?)(?:(?:hey|hi|hello|ok(?:ay)?|and|also|so|now|then|please|thanks|great|perfect|last thing)[ ,.!]{1,3}){0,4}(?:(?:can|could|would|will) (?:you|we|u)\b|please\b|mind \w+ing\b|(?:est-ce que )?(?:tu (?:peux|pourrais)|vous (?:pouvez|pourriez)|on peut)\b|(?:peux|pourrais)-tu|(?:pouvez|pourriez)-vous)|请|請|帮我|幫我|麻烦|能不能|能否|(?:可以|能)(?:[帮幫把给給再]|[改加删刪换換调調修补補写寫去])[^\n]{0,40}[吗嗎么麼]|(?:好|行|可以)[吗嗎么麼] ?[?？]$/iu;
 /**
  * In a project that a message may change: whether it asks for more than an answer. The small language model's word for
  * the subject tells that best (170 of 181 easy coding requests in public agent logs, the word lists alone 74).
  */
 export function worksOnFiles(content: string, category?: string): boolean {
-  const text = content.trim();
+  const text = content.trim().replace(/\s+/gu, ' ');
   if (quickRequest(text) || carriesOn.test(text) || (/[?？]$/.test(text) && !politeQuestion.test(text))) return false;
   return category === 'code' || handlingByRules(text) === 'task' || (namesFile.test(text) && writesIt.test(text));
 }

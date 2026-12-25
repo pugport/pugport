@@ -43,7 +43,7 @@ import { automaticApiTarget, automaticExecutorAllowed, paidApiAutoSkipReason } f
 import { candidateInputs, checklistCandidateReason, matchRule } from './routing-rules.ts';
 import { taskCategory } from './task-category.ts';
 import { meansModel, namedCards } from './said-model.ts';
-import { listItems } from './task-rules.ts';
+import { listItems, withoutEnd } from './task-rules.ts';
 import { tierNames } from '../shared/route-why.ts';
 import { providerNames } from '../shared/delegation.ts';
 import { requestsFileChanges } from './task-file-outcome.ts';
@@ -174,7 +174,7 @@ const requestPaths = (request: string) => [
 const requestFileCount = (request: string) =>
   Math.max(
     requestPaths(request).length,
-    ...[...request.matchAll(/(?<!\d)(\d+)\s*个?\s*(?:files?\b|文件)/giu)].map((match) => Number(match[1])),
+    ...[...request.matchAll(/(?<!\d)(\d{1,9})\s{0,5}个?\s{0,5}(?:files?\b|文件)/giu)].map((match) => Number(match[1])),
   );
 const codePath = /\.(?:[cm]?[jt]sx?|py|go|rs|java|kts?|cs|cpp|cc|c|h|hpp|rb|php|swift|scala|sh|ps1|sql|vue|svelte)$/i;
 
@@ -1050,7 +1050,7 @@ function routeByStep(
     const selected = snapshots.find((snapshot) => snapshot.id === decision.runtimeId);
     const preferred = input.stepTransport === 'api' ? 'API 卡' : 'CLI 执行器';
     const causes = [
-      ...new Set(error.reasons.map((reason) => reason.slice(reason.indexOf('：') + 1).replace(/[。.\s]+$/, ''))),
+      ...new Set(error.reasons.map((reason) => withoutEnd(reason.slice(reason.indexOf('：') + 1), '。. \n'))),
     ]
       .slice(0, 3)
       .join('；');

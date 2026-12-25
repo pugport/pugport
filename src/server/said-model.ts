@@ -2,6 +2,7 @@ import { nativeFamily } from '../shared/model-family.ts';
 import { readModelAge } from '../shared/model-groups.ts';
 import { isApiHarness } from '../shared/provider-registry.ts';
 import type { ModelInfo, Provider, RouteTier, RuntimeSnapshot } from '../shared/types.ts';
+import { withoutEnd } from './task-rules.ts';
 
 /** What a message orders about the model: a tier, one step from the last one, or a model by its name. */
 export type SaidModel = ({ tier: RouteTier; model?: string } | { step: 1 | -1 }) & {
@@ -119,7 +120,10 @@ export function saidModel(text: string): SaidModel | undefined {
   const live = heard.filter(({ now }) => now);
   const found = live.find((order) => name(order).length) ?? live[0];
   if (!found || byProgram(text.slice(0, text.indexOf(found.clause)), found.work)) return;
-  const rest = text.replace(found.clause, () => found.work).replace(/^[\s\p{P}]+$|^[\s，,。.：:]+|[\s，,。.]+$/gu, '');
+  const rest = withoutEnd(
+    text.replace(found.clause, () => found.work),
+    '，,。. \n\t',
+  ).replace(/^[\s\p{P}]+$|^[\s，,。.：:]+/u, '');
   return { ...found.said, ...(rest ? { rest } : {}) };
 }
 function order(clause: string): { said: SaidModel; work: string } | undefined {
@@ -152,7 +156,10 @@ export function meansModel(words: string, provider: Provider, model: Pick<ModelI
   const id = nativeFamily(provider, model) ?? model.id;
   const age = readModelAge(id);
   return (
-    new RegExp(`(?<![a-z])${family}(?![a-z])`, 'i').test(id) &&
+    id
+      .toLowerCase()
+      .split(/[^a-z]+/)
+      .includes(family) &&
     (major === undefined || (age.major === major && (minor === undefined || age.minor === minor)))
   );
 }

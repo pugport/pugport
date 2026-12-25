@@ -109,7 +109,9 @@ test('the line under the Pugs names only accounts the automatic mode would use',
         state: { targets: items.map(([one]) => one), runtimes: items.map(([, one]) => one), runs: [], settings },
         ...props,
       } as never),
-    ).replace(/<[^>]+>/g, '');
+    )
+      .split(/<[^>]*>/)
+      .join('');
   assert.equal(note([codex]), '已连上 Codex。再连一个账户，额度用完时能自动接着做。');
   // A card billed by use is never started on its own, so it is not a second account.
   assert.equal(note([codex, card]), '已连上 Codex。再连一个账户，额度用完时能自动接着做。');

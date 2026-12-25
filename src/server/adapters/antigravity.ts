@@ -198,15 +198,19 @@ export function antigravityFailure(detail: string, ctx?: Pick<ExecuteContext, 'd
 
 /**
  * Windows caps a command line near 32,767 characters after quoting (a `.cmd` launcher near 8,191), so a longer task
- * travels in a file agy may read. So does a task starting with `-`, which no flag parser can mistake for an option.
+ * travels in a file agy may read. So does a task starting with `-`, which no flag parser can mistake for an option,
+ * and a read-only one that names a slash command: agy would run it (see antigravityExecutionArgs).
  */
-export function antigravityPromptInFile(prompt: string, command: string): boolean {
+export function antigravityPromptInFile(prompt: string, command: string, readOnly = false): boolean {
+  if (readOnly && /(?<![\w/.:~-])\/[a-z][\w:-]*(?![\w/.])/i.test(prompt)) return true;
   const quoted = prompt.length + (prompt.match(/["\\]/g)?.length ?? 0);
   return /^\s*-/.test(prompt) || quoted > (/\.(?:cmd|bat)$/i.test(command) ? 6_000 : 24_000);
 }
 
 export function antigravityExecutionArgs(ctx: ExecuteContext, prompt: string, extraDir?: string): string[] {
-  const args = ['--output-format', 'stream-json', '--disable-slash-commands'];
+  const readOnly = ctx.input.permissionMode === 'read-only';
+  // Since agy 1.6 plan mode is a slash command itself and has no effect with this flag.
+  const args = ['--output-format', 'stream-json', ...(readOnly ? [] : ['--disable-slash-commands'])];
   if (ctx.route.model) args.push('--model', ctx.route.model);
   if (
     ctx.route.effort &&
@@ -217,7 +221,7 @@ export function antigravityExecutionArgs(ctx: ExecuteContext, prompt: string, ex
   if (ctx.nativeSessionId) args.push('--conversation', ctx.nativeSessionId);
   // Headless agy denies (and reports) any tool its mode does not allow; it never waits for a person. PugPort never
   // skips agy's permission checks: the only task that would (a paired device's) never reaches Antigravity.
-  if (ctx.input.permissionMode === 'read-only') args.push('--mode', 'plan');
+  if (readOnly) args.push('--mode', 'plan');
   else if (ctx.approvalMode === 'auto' && ctx.input.prohibitCommands !== true) args.push('--mode', 'auto');
   else args.push('--mode', 'accept-edits');
   if (extraDir) args.push('--add-dir', extraDir);
@@ -238,7 +242,7 @@ export function antigravityEnvironment(source: NodeJS.ProcessEnv = process.env):
 
 /** agy's tool states, in the words PugPort's hand-off checks know. */
 function toolStatus(raw: string): string {
-  if (/declin|denied|reject|blocked/i.test(raw)) return 'declined';
+  if (/declin|denied|reject|blocked|permission/i.test(raw)) return 'declined';
   if (/cancel|interrupt|abort/i.test(raw)) return 'cancelled';
   if (/fail|error/i.test(raw)) return 'failed';
   if (/done|complete|success|finish/i.test(raw)) return 'completed';
@@ -386,7 +390,7 @@ export function createAntigravityAdapter(overrides: Partial<Dependencies> = {}):
         throw new Error('runtime-image-input-unavailable');
       let directory: string | undefined;
       let prompt = ctx.input.prompt;
-      if (antigravityPromptInFile(prompt, ctx.target.command)) {
+      if (antigravityPromptInFile(prompt, ctx.target.command, ctx.input.permissionMode === 'read-only')) {
         directory = await mkdtemp(join(ctx.runTemp ?? tmpdir(), 'pugport-agy-'));
         const file = join(directory, 'task.md');
         await writeFile(file, prompt, { encoding: 'utf8', mode: 0o600 });
@@ -446,8 +450,11 @@ export function createAntigravityAdapter(overrides: Partial<Dependencies> = {}):
             } catch {
               return;
             }
-            remember(text(packet.conversation_id) || text(packet.conversationId));
             const type = text(packet.type) || text(packet.event);
+            // agy 1.6 puts what an event says in a field of the event's own name.
+            const nested = object(packet[type]);
+            if (Object.keys(nested).length) packet = { conversation_id: packet.conversation_id, ...nested };
+            remember(text(packet.conversation_id) || text(packet.conversationId));
             if (type === 'step_update' || type === 'step') {
               const step = object(packet.step ?? packet.data ?? packet);
               const id =
@@ -455,10 +462,12 @@ export function createAntigravityAdapter(overrides: Partial<Dependencies> = {}):
                 text(step.step_id) ||
                 (typeof step.index === 'number' ? String(step.index) : '') ||
                 (typeof packet.index === 'number' ? String(packet.index) : '') ||
+                (typeof packet.step_index === 'number' ? String(packet.step_index) : '') ||
                 `step-${stepTexts.size}`;
               const name = toolName(step);
               if (name) {
-                const status = toolStatus(text(step.status));
+                const failed = text(object(object(step.tool_info).error).message);
+                const status = toolStatus(failed ? `error ${failed}` : text(step.status) || text(step.state));
                 const key = `${id}:${name}`;
                 if (toolStatuses.get(key) === status) return;
                 if (toolStatuses.size < 4096) toolStatuses.set(key, status);
@@ -475,17 +484,19 @@ export function createAntigravityAdapter(overrides: Partial<Dependencies> = {}):
                 });
                 return;
               }
-              const value = stepText(step);
+              const value = text(step.text_delta) || stepText(step);
               if (!value) return;
               const before = stepTexts.get(id) ?? '';
               // A `delta` adds to the step; any other field resends the step's whole text so far, so only the new
               // part is streamed.
-              const appended = typeof step.delta === 'string' && typeof step.text !== 'string';
+              const appended = !!step.text_delta || (typeof step.delta === 'string' && typeof step.text !== 'string');
               const whole = appended ? before + value : value;
               const delta = appended ? value : whole.startsWith(before) ? whole.slice(before.length) : '';
               if (stepTexts.size < 4096 || stepTexts.has(id)) stepTexts.set(id, whole);
               if (!delta) return;
-              const reasoning = /thought|thinking|reasoning/i.test(text(step.type) || text(step.kind));
+              const reasoning = /thought|thinking|reasoning/i.test(
+                text(step.type) || text(step.kind) || text(step.step_type),
+              );
               if (!reasoning) streamed += delta;
               ctx.emit({ at: now(), type: reasoning ? 'reasoning' : 'text', text: delta });
               return;

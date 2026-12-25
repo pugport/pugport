@@ -14,6 +14,7 @@ import type {
 } from '../src/shared/types.ts';
 import {
   antigravityExecutionArgs,
+  antigravityPromptInFile,
   antigravityFailure,
   antigravityLaunchProblem,
   antigravityModels,
@@ -385,6 +386,18 @@ if (mode === 'quota') {
   process.exit(3);
 }
 out({ type: 'init', conversation_id: 'conv-1' });
+if (process.env.FAKE_AGY_MODE === '1.6') {
+  const step = (step_index, more) => out({ event: 'step_update', step_update: { conversation_id: 'conv-6', step_index, ...more } });
+  out({ event: 'init', conversation_id: 'conv-6', init: { model: 'gemini-helium-low' } });
+  step(0, { state: 'DONE', step_type: 'user_input' });
+  const edit = { step_type: 'tool', tool_name: 'write_file' };
+  step(1, { ...edit, state: 'ACTIVE', tool_info: { name: 'write_file' } });
+  step(1, { ...edit, state: 'ERROR', tool_info: { name: 'write_file', error: { message: 'user denied permission' } } });
+  step(2, { state: 'ACTIVE', step_type: 'agent_response', text_delta: 'Hi ' });
+  step(2, { state: 'DONE', step_type: 'agent_response', text_delta: 'there' });
+  out({ event: 'result', result: { conversation_id: 'conv-6', status: 'SUCCESS', response: 'Hi there', usage: { input_tokens: 3 } } });
+  process.exit(0);
+}
 out({ type: 'step_update', step: { id: 's1', type: 'PLANNER_RESPONSE', text: 'Hel' } });
 out({ type: 'step_update', step: { id: 's1', type: 'PLANNER_RESPONSE', text: 'Hello' } });
 out({ type: 'step_update', step: { id: 's2', tool_name: 'run_command', status: 'running' } });
@@ -531,6 +544,31 @@ test('fake agy: discovered, runs a whole task headless with streaming, and keeps
   const signedOut = await adapter.discover(agy.target);
   assert.equal(signedOut.status, 'auth-required');
   assert.doesNotMatch(signedOut.quota.note!, /更新 agy/);
+});
+
+test('fake agy 1.6: its answer is read, and a read-only task runs in plan mode', async (t) => {
+  const agy = fakeAgy(t);
+  process.env.FAKE_AGY_MODE = '1.6';
+  const events: RunEvent[] = [];
+  const ctx = context(agy.target, events);
+  ctx.input.permissionMode = 'read-only';
+  const result = await createAntigravityAdapter().execute(ctx);
+  assert.deepEqual([result.output, result.nativeSessionId], ['Hi there', 'conv-6']);
+  const of = (type: string) => events.filter((event) => event.type === type);
+  assert.deepEqual(
+    of('text').map((event) => event.text),
+    ['Hi ', 'there'],
+  );
+  assert.deepEqual(
+    of('tool').map((event) => event.data?.status),
+    ['inProgress', 'declined'],
+  );
+  assert.equal(of('usage').length, 1);
+  // Plan mode does nothing beside that flag; without it, a task that names a slash command travels in a file.
+  assert.ok(!agy.read().args.includes('--disable-slash-commands'));
+  assert.ok(antigravityPromptInFile('Explain this: /logout', 'agy', true));
+  assert.ok(!antigravityPromptInFile('Read /Users/me/a.ts and src/b.ts', 'agy', true));
+  assert.ok(!antigravityPromptInFile('Explain this: /logout', 'agy'));
 });
 
 test('fake agy: discovery reads agy usage --json into Gemini and Claude/GPT windows', async (t) => {
