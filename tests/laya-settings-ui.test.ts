@@ -153,7 +153,7 @@ test('local Laya recording defaults on, and stopping records saves only that set
   await nextTurn();
   assert.equal(f.field('问哪个模型').props.value, 'local');
   assert.equal(f.field('保存本机路由记录，供后续复审和模型训练').props.checked, true);
-  assert.match(text(f.render()), /按日期保存在本机，不会自动上传或启动训练/);
+  assert.match(text(f.render()), /按日期保存在这台电脑上；只有打开“帮助改进路由”时才会上传/);
   f.field('保存本机路由记录，供后续复审和模型训练').props.onChange({ target: { checked: false } });
   await nextTurn();
   assert.deepEqual(

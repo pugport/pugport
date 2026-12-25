@@ -213,8 +213,11 @@ test('fixed provider and fixed model bypass both Laya and Jev while automatic ro
     permissionMode: 'read-only',
     executionPolicy: 'cli-first',
   });
-  assert.equal((await finished(f.workspace, auto.workflow.id)).status, 'completed');
-  assert.equal(predict.mock.callCount(), 1);
+  const asked = await finished(f.workspace, auto.workflow.id);
+  assert.equal(asked.status, 'completed');
+  // Jev is the one chosen for this, so Task Router is not tried as well.
+  assert.equal(asked.laya?.inference.reason, 'jev');
+  assert.equal(predict.mock.callCount(), 0);
   assert.equal(jevCalls, 1);
 });
 

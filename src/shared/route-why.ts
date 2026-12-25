@@ -30,12 +30,13 @@ const movedTo = {
   quota: '换了账户：原来那个额度紧张',
   unavailable: '换了账户：原来那个暂时不能用',
   tier: '换了账户：原来那个没有这一档的模型',
+  failing: '换了账户：原来那个最近总做不成这类任务',
   balance: '换了账户：让各账户的额度用得均匀',
 } as const satisfies Record<NonNullable<RouteWhy['moved']>, string>;
 
-/** The same under an answer, in as few words as possible: the tier with its main reason, then what changed. */
+/** The same under an answer, in as few words as possible: the tier with its main reason, then what came out different. */
 export function whyLines(why: RouteWhy): string[] {
-  const { tier, cause, signals, moved } = why;
+  const { tier, cause, signals, ran, moved } = why;
   const first =
     cause === 'kept'
       ? '留在原来的模型：换一个要重读整段对话'
@@ -44,5 +45,9 @@ export function whyLines(why: RouteWhy): string[] {
         : signals?.[0]
           ? `${tierNames[tier]}档：${signals[0]}`
           : `${tierNames[tier]}档`;
-  return moved ? [first, movedTo[moved]] : [first];
+  return [
+    first,
+    ...(ran ? [`这个账户没有可用的${tierNames[tier]}档模型，由${tierNames[ran]}档回答`] : []),
+    ...(moved ? [movedTo[moved]] : []),
+  ];
 }

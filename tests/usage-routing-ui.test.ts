@@ -28,9 +28,7 @@ test('routing section renders three honest tiles, outcomes, classification chart
   assert.match(html, /成功 · 云端/);
   assert.match(html, /已跳过 · 隐私/);
   assert.match(html, /隐私跳过不算失败/);
-  assert.match(html, /执行方式与执行器筛选不适用/);
-  assert.equal((html.match(/<button[^>]+disabled=""/g) ?? []).length, 3);
-  assert.match(html, /aria-disabled="true"/);
+  assert.match(html, /计费类型与执行器筛选不适用/);
   assert.match(html, /tabindex="0"/);
   assert.match(html, /class="sr-only"/);
   assert.match(html, /64 条已判断消息中有 4 条未报告处理来源/);

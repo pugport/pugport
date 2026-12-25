@@ -297,7 +297,8 @@ test('a warm large context keeps its session; a cold or small one can move to an
   // Cache expired: a switch costs the same everywhere, so pace decides.
   const cold = follow(380_000, 31 * minute);
   assert.equal(cold.runtimeId, alternative.id);
-  assert.equal(cold.why?.moved, 'quota');
+  // Four fifths are left, so usage is not tight there: this one is only further behind its plan.
+  assert.equal(cold.why?.moved, 'balance');
   // A small context in a new task moves even when only slightly ahead.
   const slight = account('codex-current', 'codex', 0.9);
   assert.equal(

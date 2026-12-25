@@ -1862,14 +1862,14 @@ function SettingsPage({
               </div>
               <SettingsRow
                 title="有多个账户时，新对话给谁"
-                description="进行中的对话留在原来的账户，缓存才能一直命中；额度用完时自动换下一个。"
+                description="进行中的对话会尽量留在原来的账户，缓存还在时不用重读；那个账户额度用完、用得太快或不适合这条消息时才换。"
               />
               <div className="settings-row-body">
                 <div className="goal-picker" role="radiogroup" aria-label="新对话给谁" onKeyDown={radioKeys}>
                   {(
                     [
                       ['auto', '自动', '先用快重置、快过期的额度，不浪费。'],
-                      ['rotate', '轮流使用', '给最久没接新对话的账户。'],
+                      ['rotate', '轮流使用', '给最久没用过的账户。'],
                       ['fill', '用完一个再换', '按账户顺序，用到保留线再换。'],
                     ] as const
                   ).map(([value, label, detail]) => (

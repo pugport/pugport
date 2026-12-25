@@ -33,8 +33,9 @@ export function matchRule(rules: RoutingRule[], category: RunInput['category']):
 }
 
 export function candidateInputs(rule: RoutingRule, input: RunInput): RunInput[] {
-  // A tier the user picked for this message counts before a preferred model; the rule still picks the account.
-  const picked = !rule.strict && input.tierWhy?.cause === 'asked';
+  // A tier the user picked, or one raised because the last answer did not do it, counts before a preferred model; the
+  // rule still picks the account.
+  const picked = !rule.strict && (input.tierWhy?.cause === 'asked' || !!input.tierWhy?.from);
   return rule.candidates.map((candidate, index) => ({
     ...input,
     runtimeId: candidate.runtimeId,

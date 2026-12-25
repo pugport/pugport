@@ -25,7 +25,7 @@ export type TierChoice = {
   model?: string;
 };
 
-const higher = (one: RouteTier, other: RouteTier) => (order.indexOf(other) > order.indexOf(one) ? other : one);
+export const higher = (one: RouteTier, other: RouteTier) => (order.indexOf(other) > order.indexOf(one) ? other : one);
 const efforts = { light: 'low', standard: 'medium', strong: 'high' } as const;
 /** "Quality" in Settings always takes the strongest model, so there the difficulty only says how long it thinks. */
 const qualityEfforts = { light: 'medium', standard: 'high', strong: 'xhigh' } as const;

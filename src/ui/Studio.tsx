@@ -2651,7 +2651,7 @@ export default function Studio() {
                 >
                   <StartChecklistVisibilityContext.Provider value={checklistVisibility}>
                     <StartChecklistAccountsContext.Provider value={() => setConnecting(true)}>
-                      <StartChecklistApiContext.Provider value={() => void openPage('resources')}>
+                      <StartChecklistApiContext.Provider value={() => void openPage('integrations')}>
                         {page === 'workspace' && !hasUsableAccount(state) && shownChecklists.size === 0 && (
                           <div className="connection-error" role="status">
                             <span>

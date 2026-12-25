@@ -8,6 +8,7 @@ import { Controller } from '../src/server/controller.ts';
 import { readJevKey, saveJevKey, jevConfigured } from '../src/server/jev-config.ts';
 import { secretsDirectory } from '../src/server/api-providers.ts';
 import { removeTreeOptions } from './helpers/temp-dir.ts';
+import type { LayaSettings } from '../src/shared/laya.ts';
 
 test('stored legacy CUDA settings adopt the built-in judgment and local remains available after restart', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'pugport-laya-migrate-'));
@@ -73,6 +74,36 @@ test('the cloud judge that 0.3.0 stored as its default gives way once; choosing 
     controller = open();
     assert.equal(controller.settings.laya?.mode, 'cloud');
     await controller.close();
+  } finally {
+    const path = resolve(directory);
+    assert.ok(path.startsWith(resolve(tmpdir()) + sep) && basename(path).startsWith('pugport-laya-migrate-'));
+    await rm(path, removeTreeOptions);
+  }
+});
+
+test('a sharing switch left on beside another judge, where it sent nothing, does not start sending after the update', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'pugport-laya-migrate-'));
+  try {
+    for (const [mode, shared] of [
+      ['rules', false],
+      ['local', false],
+      ['jev', false],
+      ['cloud', true],
+      [undefined, true],
+    ] as const) {
+      const data = join(directory, `data-${mode}`);
+      const seed = new Store(data);
+      seed.setConfig('settings', { laya: { ...(mode ? { mode } : {}), shareTraining: true, recordTraining: true } });
+      seed.close();
+      let controller = new Controller(directory, data);
+      assert.equal(controller.settings.laya?.shareTraining, shared, String(mode));
+      assert.equal(controller.store.config<{ laya?: LayaSettings }>('settings', {}).laya?.shareTraining, shared);
+      controller.updateSettings({ laya: { mode: 'rules', shareTraining: true } });
+      await controller.close();
+      controller = new Controller(directory, data);
+      assert.equal(controller.settings.laya?.shareTraining, true, 'switched on since, it stays on');
+      await controller.close();
+    }
   } finally {
     const path = resolve(directory);
     assert.ok(path.startsWith(resolve(tmpdir()) + sep) && basename(path).startsWith('pugport-laya-migrate-'));

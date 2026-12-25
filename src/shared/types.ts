@@ -403,11 +403,16 @@ export type RouteWhy = {
   from?: RouteTier;
   /** The next tier up was not far off: one notch more thinking, or a model above the smallest. */
   near?: true;
+  /** The tier of the model that answered, where the account had none of the wanted tier available. */
+  ran?: RouteTier;
   /** What in the message spoke for the tier, strongest first, at most three, in the interface's words. */
   signals?: string[];
   /** The account that had this chat's last turn did not get this one, and why. */
-  moved?: 'quota' | 'unavailable' | 'tier' | 'balance';
+  moved?: 'quota' | 'unavailable' | 'tier' | 'failing' | 'balance';
 };
+/** Before sending: the tier a text would get, or the enforced rule that names its model, so that no tier counts. */
+export type TierPreview =
+  (RouteWhy & { rule?: undefined }) | ({ rule: string } & { [key in keyof RouteWhy]?: undefined });
 export type RouteDecision = {
   /** Absent on older runs and on routes the user fixed. */
   why?: RouteWhy;

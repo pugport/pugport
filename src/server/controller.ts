@@ -1056,11 +1056,14 @@ export class Controller extends EventEmitter {
       Reflect.deleteProperty(this.settings.externalCallers, 'gemini');
     }
     this.settings.laya = loadLayaSettings(storedSettings.laya);
-    // Until 0.3.0 every settings save stored the cloud judge, which was the default. Move to the built-in one once.
-    const cloudJudgeRetired =
-      this.settings.laya.mode === 'cloud' &&
-      !this.store.config<{ completed?: boolean }>('builtInJudgeMigration', {}).completed;
-    if (cloudJudgeRetired) this.settings.laya.mode = 'rules';
+    const judgeMigrated =
+      !!storedSettings.laya?.mode && !this.store.config<{ completed?: boolean }>('builtInJudgeMigration', {}).completed;
+    if (judgeMigrated) {
+      // Until 0.3.0 every settings save stored the cloud judge, which was the default. Move to the built-in one once.
+      if (this.settings.laya.mode === 'cloud') this.settings.laya.mode = 'rules';
+      // Beside any other judge a sharing switch left on sent nothing then, so it must not start to now.
+      else if (this.settings.laya.shareTraining) this.settings.laya.shareTraining = false;
+    }
     this.store.setConfig('builtInJudgeMigration', { completed: true });
     this.settings.taskJudgment = this.settings.laya.mode === 'jev' ? 'jev' : 'local';
     let layaRegion = this.store.config<{ region?: 'eu' | 'other' }>('layaRegion', {}).region;
@@ -1106,7 +1109,7 @@ export class Controller extends EventEmitter {
     const relocatedDefault = relocatedProjectPath(this.settings.defaultProjectPath, root);
     let settingsMigrated =
       !storedSettings.laya?.mode ||
-      cloudJudgeRetired ||
+      judgeMigrated ||
       retiredCaller ||
       relocatedDefault !== this.settings.defaultProjectPath ||
       legacyMagpiePreference !== undefined ||

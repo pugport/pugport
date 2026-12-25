@@ -22,8 +22,10 @@
   height: auto;
   padding: 4px 0;
 }
+.tier-picker > small,
 .tier-picker .chip-check small {
   display: block;
+  color: var(--muted);
 }
 
 .composer-route .tier-note {

@@ -54,7 +54,7 @@ const state={app:{name:'Fixture',version:'test',platform:'win32',dataDir:'fixtur
 const session=new ComposerSession();
 const f=window.fixture={sent:[],resent:[],previews:[],notices:[],session,state};
 const api=async(path,body,method='POST')=>{
- if(path==='/api/route/tier'){f.previews.push(body);if(body.content.includes('拿不准'))return null;return body.content.includes('死锁')?{tier:'strong',cause:'judged',signals:['先查原因']}:body.content.includes('没解决')?{tier:'strong',cause:'again',from:'standard'}:{tier:'standard',cause:'judged',signals:['要动手做，不只是回答']};}
+ if(path==='/api/route/tier'){f.previews.push(body);if(body.content.includes('拿不准'))return null;if(body.content.includes('翻译'))return{rule:'翻译'};if(body.content.includes('没回音'))return new Promise(()=>{});return body.content.includes('死锁')?{tier:'strong',cause:'judged',signals:['先查原因']}:body.content.includes('没解决')?{tier:'strong',cause:'again',from:'standard'}:{tier:'standard',cause:'judged',signals:['要动手做，不只是回答']};}
  if(path.endsWith('/resend')){f.resent.push({path,body});return{};}
  if(path==='/api/conversations/chat/messages'&&method!=='GET'){f.sent.push(structuredClone(body));return{message:{id:'sent-'+f.sent.length,clientMessageId:body.clientMessageId,conversationId:'chat',role:'user',content:body.content,createdAt:later}};}
  if(method==='GET')return{conversation,messages:state.conversationMessages,workflows:state.workflows};
@@ -105,8 +105,18 @@ app.whenReady().then(async()=>{let win;try{
  await type('给登录页加一个链接');await key('ArrowUp',{altKey:true});await up();assert.doesNotMatch(await label(),/常规|高能力/);await type('');
  await read('window.fixture.set((state,conversation)=>{delete conversation.workMode;delete conversation.hybridRoute})');await wait('!!document.querySelector(".ask-stronger")');
 
+ // The strongest model can only think longer; after that, in a team's chat or under a rule that names the model, nothing is left.
+ const again=()=>read('document.querySelector(".ask-stronger")?.textContent');
+ const ran=async(route,input='{}')=>{await read('window.fixture.set(state=>{state.runs=[{...state.runs[0],route:{...state.runs[0].route,effort:"medium",...'+JSON.stringify(route)+'}}];state.workflows=[{...state.workflows[0],input:{content:state.workflows[0].input.content,...'+input+'}}]})');await frame();return again();};
+ const own={tier:'standard',cause:'judged',signals:['要动手做，不只是回答','一次列出多件事']},top={tier:'strong',cause:'judged'};
+ assert.equal(await ran({why:top,effort:'high'}),'多想一会儿再做');assert.equal(await ran({why:{...top,ran:'standard'},effort:'xhigh'}),'换更强的重做');
+ assert.equal(await ran({why:top,effort:'xhigh'}),undefined);assert.equal(await ran({why:{...top,from:'strong'}}),undefined);
+ assert.equal(await ran({why:null,routeRule:{id:'r',label:'翻译',index:0,strict:true,derived:true}}),undefined);
+ assert.equal(await ran({why:null,routeRule:{id:'r',label:'翻译',index:0,strict:false,derived:true}}),'换更强的重做');
+ assert.equal(await ran({why:own,routeRule:null},'{swarm:true}'),undefined);assert.equal(await ran({why:own}),'换更强的重做');
+
  // What the reasons look like, in both languages, both themes and a narrow window.
- const whys={raised:{tier:'strong',cause:'again',from:'standard'},moved:{tier:'standard',cause:'judged',signals:['描述很长'],moved:'quota'},kept:{tier:'strong',cause:'kept',from:'standard'}};
+ const whys={raised:{tier:'strong',cause:'again',from:'standard'},moved:{tier:'standard',cause:'judged',signals:['描述很长'],moved:'quota'},short:{tier:'strong',cause:'judged',signals:['描述很长'],ran:'standard',moved:'failing'},kept:{tier:'strong',cause:'kept',from:'standard'}};
  for(const [name,why] of Object.entries(whys)){await read('window.fixture.set(state=>{state.runs=[{...state.runs[0],route:{...state.runs[0].route,why:'+JSON.stringify(why)+'}}]})');
   await type('还是没解决，表格还在抖。');await wait('document.querySelector(".tier-note")?.textContent.includes("高能力")');
   for(const [locale,theme,width] of [['zh-CN','light',1120],['zh-CN','dark',560],['en','light',560],['en','dark',1120],['fr','light',560]]){
@@ -182,6 +192,17 @@ app.whenReady().then(async()=>{let win;try{
  await read('window.fixture.set(state=>{state.workflows=[...state.workflows,'+busy+'];state.runs=[...state.runs,{...state.runs[0],id:"busy-run",workflowId:"busy",status:"running",stepId:"step",endedAt:undefined,toolApprovalMode:"auto"}]})');
  await type('继续');await wait('window.fixture.previews.at(-1).content==="继续"');const asked=await read('window.fixture.previews.length');
  await read('window.fixture.set(state=>{state.workflows=state.workflows.slice(0,1);state.runs=state.runs.slice(0,1)})');await wait('window.fixture.previews.length>'+asked);
+
+ // An enforced rule names the model: no tier is shown, picked or announced, and the options say why.
+ await type('翻译成英文：明天开会。');await wait('document.querySelector(".composer-route").title.includes("强制规则")');assert.equal(await label(),'自动');
+ await key('ArrowUp',{altKey:true});await up();assert.equal(await label(),'自动');assert.equal(await spoken(),'自动');
+ assert.equal(await read('window.fixture.notices.at(-1).message'),'强制规则“翻译”指定了模型，这条消息不分档位。');
+ await options(true);assert.equal(await read('[...document.querySelectorAll(".tier-picker [role=radio]")].every(e=>e.disabled)'),true);
+ assert.match(await read('document.querySelector(".tier-picker").textContent'),/强制规则“翻译”指定了模型/);await shot('options-rule');await options(false);
+
+ // The tier of the text before does not stand for as long as an answer hangs.
+ await type('服务每周会死锁一次，帮我查。');await wait('document.querySelector(".composer-route").innerText.includes("高能力")');
+ await type('没回音');await wait('!document.querySelector(".composer-route .tier-note")');
 
  // A search asks no model, so there is no tier to show or to use up.
  await type('/search weather in Paris');await frame();assert.equal(await label(),'自动');

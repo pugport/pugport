@@ -119,7 +119,7 @@ import type {
   RunInput,
   TaskKind,
   RouteTier,
-  RouteWhy,
+  TierPreview,
   RunRecord,
   RunEvent,
   TaskSchedule,
@@ -148,7 +148,7 @@ import {
   routingInstructions,
   strictRoute,
 } from './conversation-routing.ts';
-import { ruleFor, upgradeRouting } from '../shared/conversation-routing.ts';
+import { categoryLabel, ruleFor, upgradeRouting } from '../shared/conversation-routing.ts';
 import { taskCategory } from './task-category.ts';
 import { layaPolicy, sizeUnknown } from './laya-policy.ts';
 import {
@@ -223,7 +223,7 @@ import { laneSlots } from './member-allocation.ts';
 import { appendLaneEvent } from './lane-events.ts';
 import { carriesOn } from './task-rules.ts';
 import { modelTier } from './model-selection.ts';
-import { sentAgain, tierEffort, type LastTurn } from './tier-choice.ts';
+import { higher, sentAgain, tierEffort, type LastTurn } from './tier-choice.ts';
 import { judgingTurn, type Difficulty } from './difficulty.ts';
 import { tierNames } from '../shared/route-why.ts';
 import {
@@ -892,12 +892,14 @@ export class Workspace {
                   ? skippedLaya('manual-selection')
                   : mode === 'rules' || !choice.close
                     ? skippedLaya('rules')
-                    : withLayaSourceBudget(
-                        (await optionalInference(inferenceSignal, () =>
-                          this.controller.laya.predict(state, { signal: inferenceSignal }),
-                        )) ?? skippedLaya(inferenceSignal.aborted ? 'timeout' : 'unavailable'),
-                        message,
-                      );
+                    : mode === 'jev'
+                      ? skippedLaya('jev')
+                      : withLayaSourceBudget(
+                          (await optionalInference(inferenceSignal, () =>
+                            this.controller.laya.predict(state, { signal: inferenceSignal }),
+                          )) ?? skippedLaya(inferenceSignal.aborted ? 'timeout' : 'unavailable'),
+                          message,
+                        );
     this.assertRunning(signal);
     const own = workflow.ownSelection ?? workflow.input;
     const policy = layaPolicy(
@@ -942,6 +944,8 @@ export class Workspace {
       (!workflow.plan.length ||
         workflow.plan.some((step) => step.id !== workflow.activeStepId && step.status === 'pending'));
     if (
+      // By default no model is asked how hard a message is, not even one of the user's own.
+      (this.controller.settings.laya?.mode ?? 'rules') === 'rules' ||
       !workflow.laya?.policy.needsAssessment ||
       workflow.laya.assessment ||
       !hasLaterSteps() ||
@@ -3649,7 +3653,7 @@ ${report.text}`,
     if (stronger) {
       const ran = workflow && this.storedRuns(workflow).find((run) => !run.visualAssistant);
       if (!ran) throw new Error('这条消息还没有回答，不能换更强的模型再答。');
-      input.strongerThan = this.tierOf(ran);
+      input.strongerThan = higher(this.tierOf(ran), ran.route.why?.ran ?? 'light');
     }
     return this.send(conversationId, input, undefined, undefined, { existingUserMessageId: message.id, rerun: true });
   }
@@ -10070,7 +10074,7 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
       writes?: boolean;
       pinned?: boolean;
     } = {},
-  ): RouteWhy | undefined {
+  ): TierPreview | undefined {
     const { settings } = this.controller;
     const conversation = about.conversationId
       ? this.store.get<Conversation>('conversation', about.conversationId)
@@ -10092,8 +10096,11 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
       { text: [content, brief].filter(Boolean).join('\n\n'), follow: !!last, before: last, files: about.files },
       { last },
     );
-    if (!about.pinned && this.ruleNamesModel(content, judged.judged.category, about.writes, conversation, project))
-      return;
+    const rule = about.pinned
+      ? undefined
+      : this.modelRule(content, judged.judged.category, about.writes, conversation, project);
+    if (rule?.strict) return { rule: rule.label };
+    if (rule && !judged.why.from) return;
     const unseen =
       brief === null || (project && about.writes && this.taskBefore(content, true, messages, project)?.briefUnreadable);
     const { why, close } = unseen ? sizeUnknown(judged, settings.routeGoal) : judged;
@@ -10108,16 +10115,16 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
       (mode === 'local' || !this.notRecorded(conversation, project));
     return close && asks ? undefined : why;
   }
-  /** Whether a routing rule for this kind of work picks the model itself, so that no tier decides it. */
-  private ruleNamesModel(
+  /** The routing rule that names the model for this kind of work, so that no tier decides it. */
+  private modelRule(
     content: string,
     likely: Difficulty['category'],
     writes: boolean | undefined,
     conversation: Conversation | undefined,
     project: Project | undefined,
-  ): boolean {
+  ): { label: string; strict: boolean } | undefined {
     const rules = conversationRuleSet(this.controller.settings, conversation ?? {}, project);
-    if (!rules?.rules.length) return false;
+    if (!rules?.rules.length) return;
     const category = taskCategory({
       prompt: content,
       permissionMode: writes ? 'workspace-write' : 'read-only',
@@ -10128,7 +10135,8 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
       rules.rules,
       category.confidence === 'low' && likely ? { id: likely, confidence: 'low', reason: '' } : category,
     );
-    return !!rule?.candidates.every((candidate) => candidate.model);
+    if (rule?.candidates.every((candidate) => candidate.model))
+      return { label: categoryLabel(rule.category, rules.categories), strict: rule.strict };
   }
   /** What the chat's turn before this message says about how hard the work is, and whether that turn did it. */
   private lastTurn(

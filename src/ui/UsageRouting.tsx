@@ -188,17 +188,7 @@ export function UsageRouting({ data, onConversation }: { data: Routing; onConver
         <div>
           <h2 id="routing-title">路由</h2>
           <p>消息如何被判断，以及 Task Router 是否可用。</p>
-          <p>沿用时间与项目筛选；执行方式与执行器筛选不适用。</p>
-        </div>
-        <div className="insight-filter">
-          <span>执行方式 · 不适用</span>
-          <div className="insight-segmented" role="group" aria-label="路由执行方式筛选" aria-disabled="true">
-            {['全部', 'CLI', 'API'].map((label, index) => (
-              <button key={label} disabled aria-pressed={index === 0}>
-                {label}
-              </button>
-            ))}
-          </div>
+          <p>沿用时间与项目筛选；计费类型与执行器筛选不适用。</p>
         </div>
       </header>
       <div className="insight-routing-tiles">

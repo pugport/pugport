@@ -358,9 +358,9 @@ export function DispatchNote({
         {ready.length === 1
           ? withNames('已连上 {0}。再连一个账户，额度用完时能自动接着做。', [pugName(state, ready[0]!.target.label)])
           : state.settings?.accountStrategy === 'rotate'
-            ? '新对话轮流交给各个账户，进行中的对话不换。'
+            ? '新对话轮流交给各个账户，进行中的对话尽量不换。'
             : state.settings?.accountStrategy === 'fill'
-              ? '按顺序用完一个账户再换下一个，进行中的对话不换。'
+              ? '按顺序用完一个账户再换下一个，进行中的对话尽量不换。'
               : '自动选账户：快重置的额度先用，进行中的对话尽量不换。'}
       </p>
     );

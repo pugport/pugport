@@ -1,7 +1,7 @@
 import { useEffect, useId, useState } from 'react';
 import { ArrowUp, Loader2 } from 'lucide-react';
 import { tierNames, tierOrder, whyLines } from '../shared/route-why';
-import type { RouteTier, RouteWhy, RunRecord, Workflow } from '../shared/types';
+import type { RouteTier, RouteWhy, RunRecord, TierPreview, Workflow } from '../shared/types';
 import { SegmentedControl } from './controls/SegmentedControl';
 import { resendBody } from './MessageBranchActions';
 import { shownKeys } from './shortcut-keys';
@@ -33,15 +33,22 @@ export function useTierPreview(
     /** A turn is still working: how it ends can change the tier of the next message. */
     running: boolean;
   },
-): RouteWhy | undefined {
-  const [why, setWhy] = useState<RouteWhy>();
+): TierPreview | undefined {
+  const [preview, setPreview] = useState<TierPreview>();
   const text = content.trim().slice(0, 50_000);
   useEffect(() => {
-    if (!text) return setWhy(undefined);
+    if (!text) return setPreview(undefined);
     let current = true;
+    let late: ReturnType<typeof setTimeout> | undefined;
+    // Without an answer the button simply goes on saying 自动.
+    const show = (value?: TierPreview | null) => {
+      clearTimeout(late);
+      if (current) setPreview(value ?? undefined);
+    };
     const timer = setTimeout(() => {
-      // Without an answer the button simply goes on saying 自动.
-      api<RouteWhy | null>('/api/route/tier', {
+      // The tier of the text before may stand for a moment, not for as long as an answer hangs.
+      late = setTimeout(show, 1000);
+      api<TierPreview | null>('/api/route/tier', {
         content: text,
         conversationId,
         projectId,
@@ -49,17 +56,15 @@ export function useTierPreview(
         quotes,
         writes,
         pinned,
-      }).then(
-        (value) => current && setWhy(value ?? undefined),
-        () => current && setWhy(undefined),
-      );
+      }).then(show, () => show());
     }, 300);
     return () => {
       current = false;
       clearTimeout(timer);
+      clearTimeout(late);
     };
   }, [api, text, conversationId, projectId, files, quotes, writes, pinned, running]);
-  return why;
+  return preview;
 }
 
 /** ⌥⌘↑/↓ on a Mac, Alt+↑/↓ elsewhere: one tier up or down for the next message; 0 for any other key. */
@@ -71,16 +76,22 @@ export function tierStep(
   return event.key === 'ArrowUp' ? 1 : event.key === 'ArrowDown' ? -1 : 0;
 }
 
+/** Why no tier counts for this text. */
+export const ruledText = (rule: string) => `强制规则“${rule}”指定了模型，这条消息不分档位。`;
+
 /** In the options of a chat that picks its model automatically: how strong a model the next message gets. */
 export function TierPicker({
   value,
   lasting,
+  rule,
   commandKey,
   onChange,
 }: {
   value: RouteTier | '';
   /** The choice holds for the whole chat, not only for the next message. */
   lasting: boolean;
+  /** The enforced rule that names the model for the text in the box. */
+  rule?: string;
   commandKey?: boolean;
   onChange: (tier: RouteTier | '', lasting: boolean) => void;
 }) {
@@ -97,9 +108,12 @@ export function TierPicker({
         ariaLabelledBy={label}
         value={value}
         options={[{ value: '', label: '自动' }, ...tierOrder.map((tier) => ({ value: tier, label: tierNames[tier] }))]}
+        disabled={!!rule}
+        ariaDescribedBy={rule ? `${label}-rule` : undefined}
         onChange={(tier) => onChange(tier, lasting && !!tier)}
       />
-      {value && (
+      {rule && <small id={`${label}-rule`}>{ruledText(rule)}</small>}
+      {value && !rule && (
         <label className="chip-check">
           <input type="checkbox" checked={lasting} onChange={(event) => onChange(value, event.target.checked)} />
           <span>
@@ -134,19 +148,36 @@ export function RouteWhyLine({ why }: { why: RouteWhy }) {
   );
 }
 
+/** The strongest model answered already: all that is left is to let it think longer. */
+const strongest = ({ route: { why } }: RunRecord) => (why?.ran ?? why?.tier) === 'strong';
+
 /** One model answered, and there is something above it: not what this computer keeps to itself, nor a team's work. */
 export const canAskStronger = ({ input, localTurn, delegation }: Workflow, run: RunRecord | undefined) =>
   !!run &&
   run.route.why?.from !== 'strong' &&
+  !(strongest(run) && ['xhigh', 'max', 'ultra'].includes(run.route.effort ?? '')) &&
+  // An enforced rule that names the model leaves the route without a reason of its own.
+  !(run.route.routeRule?.strict && !run.route.why) &&
   !input.hybridRoute?.cloud.model &&
   !localTurn &&
   !delegation &&
+  !input.swarm &&
   (!input.workMode || input.workMode === 'hybrid') &&
   !input.deviceId &&
   !input.participants?.length;
 
 /** Answers the same message again, one tier up. The answer it replaces stays, as an earlier version. */
-export function AskStronger({ workflow, api, notify }: { workflow: Workflow; api: Api; notify: Notify }) {
+export function AskStronger({
+  workflow,
+  run,
+  api,
+  notify,
+}: {
+  workflow: Workflow;
+  run: RunRecord;
+  api: Api;
+  notify: Notify;
+}) {
   const [busy, setBusy] = useState(false);
   async function redo() {
     setBusy(true);
@@ -165,12 +196,12 @@ export function AskStronger({ workflow, api, notify }: { workflow: Workflow; api
     <button
       type="button"
       className="ask-stronger"
-      title="同一条消息，换高一档的模型再做一次。这次的回答留作上一个版本，已经改过的文件不会退回。"
+      title="同一条消息再做一次，换高一档的模型；已经是最高档时，让它想得更久。这次的回答留作上一个版本，已经改过的文件不会退回。"
       disabled={busy}
       onClick={() => void redo()}
     >
       {busy ? <Loader2 size={13} className="spinning" /> : <ArrowUp size={13} aria-hidden="true" />}
-      换更强的重做
+      {strongest(run) ? '多想一会儿再做' : '换更强的重做'}
     </button>
   );
 }

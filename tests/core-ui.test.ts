@@ -375,7 +375,11 @@ test('advanced routing offers Jev without restoring retired credentials or their
     const props = {
       api: async (path: string, body?: unknown, method?: string) => {
         if (method === 'GET' && path === '/api/laya/status')
-          return { settings: { mode: 'cloud', shareTraining: false }, status: { state: 'ready' } };
+          return {
+            settings: { mode: 'cloud', shareTraining: false },
+            status: { state: 'ready' },
+            training: { directory: '/synthetic/records', recording: true },
+          };
         if (method === 'GET') return { configured: false };
         writes.push({ path, body, method });
         return {};

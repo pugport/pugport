@@ -244,6 +244,13 @@ export function LayaSettings({
       ) : (
         <SettingsRow
           title="问哪个模型"
+          description={
+            mode !== 'cloud' || !view
+              ? undefined
+              : view.settings.recordTraining !== false && layaSharesTraining(view.settings, view.status.region)
+                ? '判断不准的消息会发给 PugPort。“帮助改进路由”现在也开着，所以其他提问也会发去，用于训练；可以在“权限与隐私”里关掉。'
+                : '只有判断不准的消息会发给 PugPort，不会保留用于训练。'
+          }
           control={
             <Select<NonNullable<LayaConfiguration['mode']>>
               ariaLabel="问哪个模型"
@@ -324,11 +331,47 @@ export function LayaSettings({
       {section === 'advanced' && mode === 'local' && (
         <>
           <p className="quiet-text">本机 Task Router 需要 Python 和模型文件；不会向 PugPort 或 Jev 发送消息。</p>
+          <SettingsRow title="模型路径设置" description="填写本机 Python 可执行文件和模型文件夹；保存后在后台加载。">
+            <div className="fields-grid two">
+              <label className="field">
+                <span>Python 可执行文件</span>
+                <input
+                  aria-label="Python 可执行文件"
+                  value={pythonPath}
+                  spellCheck={false}
+                  disabled={!view || saving}
+                  onChange={(event) => setPythonPath(event.target.value)}
+                />
+              </label>
+              <label className="field">
+                <span>Task Router v4 模型文件夹</span>
+                <input
+                  aria-label="Task Router v4 模型文件夹"
+                  value={checkpointPath}
+                  spellCheck={false}
+                  disabled={!view || saving}
+                  onChange={(event) => setCheckpointPath(event.target.value)}
+                />
+              </label>
+            </div>
+            <button
+              type="button"
+              className="button secondary"
+              disabled={!view || saving || !pathsChanged}
+              onClick={() => void save({ pythonPath: pythonPath.trim(), checkpointPath: checkpointPath.trim() })}
+            >
+              保存模型配置
+            </button>
+          </SettingsRow>
+        </>
+      )}
+      {section === 'advanced' && (
+        <>
           <SettingsRow
             title="保存本机路由记录，供后续复审和模型训练"
             description={
               <>
-                问题、上下文和路由结果按日期保存在本机，不会自动上传或启动训练。关闭后只停止新增记录，已有记录会保留。
+                问题、上下文和路由结果按日期保存在这台电脑上；只有打开“帮助改进路由”时才会上传。关闭后不再新增，已有的记录会保留。
                 {view?.training.error && (
                   <div className="inline-error" role="alert" translate="no">
                     {view.training.error}
@@ -382,38 +425,6 @@ export function LayaSettings({
               </button>
             }
           />
-          <SettingsRow title="模型路径设置" description="填写本机 Python 可执行文件和模型文件夹；保存后在后台加载。">
-            <div className="fields-grid two">
-              <label className="field">
-                <span>Python 可执行文件</span>
-                <input
-                  aria-label="Python 可执行文件"
-                  value={pythonPath}
-                  spellCheck={false}
-                  disabled={!view || saving}
-                  onChange={(event) => setPythonPath(event.target.value)}
-                />
-              </label>
-              <label className="field">
-                <span>Task Router v4 模型文件夹</span>
-                <input
-                  aria-label="Task Router v4 模型文件夹"
-                  value={checkpointPath}
-                  spellCheck={false}
-                  disabled={!view || saving}
-                  onChange={(event) => setCheckpointPath(event.target.value)}
-                />
-              </label>
-            </div>
-            <button
-              type="button"
-              className="button secondary"
-              disabled={!view || saving || !pathsChanged}
-              onClick={() => void save({ pythonPath: pythonPath.trim(), checkpointPath: checkpointPath.trim() })}
-            >
-              保存模型配置
-            </button>
-          </SettingsRow>
         </>
       )}
     </SettingsGroup>

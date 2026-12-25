@@ -183,7 +183,16 @@ import {
 import { conversationQueuedMessages, representedQueueHeadId } from './message-queue';
 import { ConversationQueue, setConversationQueueing } from './ConversationQueue';
 import { MessageBranchActions, SentMessageEditor } from './MessageBranchActions';
-import { AskStronger, canAskStronger, RouteWhyLine, TierNote, TierPicker, tierStep, useTierPreview } from './RouteTier';
+import {
+  AskStronger,
+  canAskStronger,
+  RouteWhyLine,
+  ruledText,
+  TierNote,
+  TierPicker,
+  tierStep,
+  useTierPreview,
+} from './RouteTier';
 import { BackgroundTasks, remainingLabel } from './BackgroundTasks';
 import { MediaWorkflowDialog } from './MediaWorkflows';
 import { ImageViewer, type ViewerMarkup } from './ImageViewer';
@@ -3590,9 +3599,18 @@ export function ConversationWorkspace({
   const execution = workspaceExecutionSelection(state, policy, runtimeId);
   // Only where PugPort picks the model is there a tier to show or change: not once the user named one, not on an
   // account with a single model, nor where a lead or the members of a group answer.
-  // An account with one model, or Local redaction with its cloud model named, has no other tier to offer.
+  // An account with one model, all accounts with one between them, or Local redaction with its cloud model named, has
+  // no other tier to offer.
   const oneModel =
-    (!!runtimeId && execution.models.length < 2) ||
+    (runtimeId
+      ? execution.models.length < 2
+      : state.runtimes.reduce(
+          (count, { id, status, models }) =>
+            status === 'ready' && execution.targets.some((target) => target.id === id)
+              ? count + models.filter((item) => !item.discovered).length
+              : count,
+          0,
+        ) === 1) ||
     (conversation?.workMode === 'hybrid' && !!conversation.hybridRoute?.cloud.model);
   // With a local model picked, /search stays a local turn: the server refuses it, or with 本机搜索 on the local model
   // searches by keywords. It never goes to PugPort's cloud search.
@@ -4300,8 +4318,10 @@ export function ConversationWorkspace({
     running,
   });
   const routeId = useId();
-  const tierReason = !pickedTier && tierPreview ? whyLines(tierPreview)[0] : undefined;
-  const shownTier = pickedTier ?? tierPreview?.tier;
+  const ruledBy = tierPreview?.rule;
+  const previewWhy = tierPreview?.rule === undefined ? tierPreview : undefined;
+  const tierReason = ruledBy ? ruledText(ruledBy) : !pickedTier && previewWhy ? whyLines(previewWhy)[0] : undefined;
+  const shownTier = ruledBy ? undefined : (pickedTier ?? previewWhy?.tier);
   const altStep = useRef(false);
   /** On Windows a lone Alt release opens the window's menu; after a tier step it was not alone. */
   const releaseAlt = (event: ReactKeyboardEvent) => {
@@ -4312,9 +4332,12 @@ export function ConversationWorkspace({
   const [tierStepped, setTierStepped] = useState(false);
   /** Up or down from what the message would get now; back at the judgment, it is automatic again. */
   const stepTier = (step: 1 | -1) => {
-    if (!tiered)
-      return notify({ tone: 'info', message: teamChat ? '这种对话不分档位。' : '档位只在自动选模型时有用。' });
-    const automatic = remembered.tier || tierPreview?.tier || 'standard';
+    if (!tiered || ruledBy)
+      return notify({
+        tone: 'info',
+        message: ruledBy ? ruledText(ruledBy) : teamChat ? '这种对话不分档位。' : '档位只在自动选模型时有用。',
+      });
+    const automatic = remembered.tier || previewWhy?.tier || 'standard';
     const next = steppedTier(pickedTier ?? automatic, step);
     setTierStepped(true);
     changeDraft(scope, ({ tier: _tier, ...previous }) => (next === automatic ? previous : { ...previous, tier: next }));
@@ -5737,6 +5760,7 @@ export function ConversationWorkspace({
                       <TierPicker
                         value={pickedTier ?? ''}
                         lasting={!draft.tier && !!remembered.tier}
+                        rule={ruledBy}
                         commandKey={state.app.commandKey}
                         onChange={chooseTier}
                       />
@@ -6474,7 +6498,7 @@ export function ConversationWorkspace({
                           id={`${routeId}-tier`}
                           tier={shownTier}
                           once={!!draft.tier}
-                          why={pickedTier ? undefined : tierPreview}
+                          why={pickedTier ? undefined : previewWhy}
                         />
                       )}
                       <ChevronDown size={13} aria-hidden="true" />
@@ -6483,7 +6507,7 @@ export function ConversationWorkspace({
                       {tierReason}
                     </span>
                     <span className="sr-only" role="status">
-                      {draft.tier && pickedTier
+                      {draft.tier && pickedTier && !ruledBy
                         ? `下一条用${tierNames[pickedTier]}档`
                         : tierStepped && tiered
                           ? remembered.tier
@@ -7266,7 +7290,7 @@ export const ConversationHistory = memo(function ConversationHistory({
                   !running &&
                   !oneModel &&
                   canAskStronger(owner, latestReplyRun(owner, runsById)) ? (
-                    <AskStronger workflow={owner} api={api} notify={notify} />
+                    <AskStronger workflow={owner} run={latestReplyRun(owner, runsById)!} api={api} notify={notify} />
                   ) : undefined
                 }
               />

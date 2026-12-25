@@ -111,8 +111,10 @@ function verificationOf(final: OutcomeWorkflow, runs: OutcomeRun[]): OutcomeTask
 }
 
 function adviceOf(root: OutcomeWorkflow, routed: OutcomeRun): OutcomeTask['advice'] {
-  const tier = root.laya?.policy.suggestedTier;
-  const effort = root.laya?.policy.suggestedEffort;
+  // Without an answer of its own, the policy holds the built-in judgment.
+  const policy = root.laya?.inference.status === 'ok' ? root.laya.policy : undefined;
+  const tier = policy?.suggestedTier;
+  const effort = policy?.suggestedEffort;
   if (!tier && !effort) return 'none';
   if (tier && !routed.route.targetTier) return 'unrecorded';
   return (tier && routed.route.targetTier !== tier) || (effort && routed.route.effort !== effort)

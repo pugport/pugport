@@ -3,6 +3,8 @@ import { test, type TestContext } from 'node:test';
 import { codexAdapter } from '../src/server/adapters/codex.ts';
 import type { ExecuteContext, MessageInput, RouteTier, RoutingRuleSet, Workflow } from '../src/shared/types.ts';
 import { closeCalls, finished, fixture, result } from './helpers/session-workspace.ts';
+import { whyLines } from '../src/shared/route-why.ts';
+import { canAskStronger } from '../src/ui/RouteTier.tsx';
 
 const tierOf: Record<string, RouteTier> = {
   'gpt-6-luna': 'light',
@@ -366,7 +368,7 @@ test('an account with one model has no tiers, so a resend there forgets the one 
   assert.deepEqual([resent.tier, resent.effort], [tier, effort]);
 });
 
-test('a rule that names the model leaves no tier to show, and a tier picked for one message counts before it', async (t) => {
+test('a rule that names the model leaves no tier to show; one that is not enforced gives way to a tier the user asks for', async (t) => {
   const { workspace, controller, done } = chat(t);
   const { id } = await workspace.createGeneralConversation();
   const content = '把这句话翻译成英文：明天上午十点开会。';
@@ -390,8 +392,44 @@ test('a rule that names the model leaves no tier to show, and a tier picked for 
   assert.equal(workspace.tierPreview(content, { conversationId: id }), undefined);
   assert.equal((await done(await workspace.send(id, { ...plain, content }))).tier, 'standard');
   assert.equal((await done(await workspace.send(id, { ...plain, content, tier: 'strong' }))).tier, 'strong');
+  const other = await workspace.createGeneralConversation();
+  const sent = await workspace.send(other.id, { ...plain, content });
+  const first = await done(sent);
+  assert.equal(first.tier, 'standard');
+  assert.equal((await done(await workspace.resendMessage(other.id, sent.message.id, undefined, true))).tier, 'strong');
   controller.settings.routingRules = rules(true);
-  assert.equal((await done(await workspace.send(id, { ...plain, content, tier: 'strong' }))).tier, 'standard');
+  assert.deepEqual(workspace.tierPreview(content, { conversationId: id }), { rule: '翻译' });
+  const enforced = await done(await workspace.send(id, { ...plain, content, tier: 'strong' }));
+  assert.equal(enforced.tier, 'standard');
+  // Nothing above it can be asked for there, so no button offers that.
+  const run = (flow: Workflow) => workspace.controller.store.storedRunSummary(flow.runIds.at(-1)!);
+  assert.deepEqual(
+    [canAskStronger(first.flow, run(first.flow)), canAskStronger(enforced.flow, run(enforced.flow))],
+    [true, false],
+  );
+});
+
+test('an answer from another tier than the wanted one says so, and a redo starts from the model that ran', async (t) => {
+  const { workspace, controller, done } = chat(t);
+  const { models } = controller.snapshots[0]!;
+  const { id } = await workspace.createGeneralConversation();
+  const ask = async (use: number[], tier: RouteTier) => {
+    controller.snapshots[0]!.models = use.map((index) => models[index]!);
+    const sent = await workspace.send(id, { ...plain, tier });
+    const first = await done(sent);
+    const redo = await done(await workspace.resendMessage(id, sent.message.id, undefined, true));
+    return [first, redo].map(({ tier: ran, effort, why }) => [ran, effort, whyLines(why!)]);
+  };
+  // No Advanced model: the General one answers, and a redo can only let it think longer.
+  assert.deepEqual(await ask([0, 1], 'strong'), [
+    ['standard', 'high', ['你选了高能力档', '这个账户没有可用的高能力档模型，由常规档回答']],
+    ['standard', 'xhigh', ['再做一次：已是高能力档，这次多想一会儿', '这个账户没有可用的高能力档模型，由常规档回答']],
+  ]);
+  // Only an Advanced one: it answered already, so the redo is no step from Lightweight to General.
+  assert.deepEqual(await ask([2], 'light'), [
+    ['strong', 'low', ['你选了轻量档', '这个账户没有可用的轻量档模型，由高能力档回答']],
+    ['strong', 'xhigh', ['再做一次：已是高能力档，这次多想一会儿']],
+  ]);
 });
 
 test('a long key or path in a message holds nothing up', async (t) => {

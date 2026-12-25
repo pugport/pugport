@@ -2929,9 +2929,7 @@ function routeOnce(
   if (wasteFirst) scheduleReasons.push(wasteReason(s.label, chosen.waste!, now));
   else if (strategy !== 'auto' && !continued(chosen) && candidates.length > 1)
     scheduleReasons.push(
-      strategy === 'rotate'
-        ? `轮流使用：这次轮到 ${s.label}，它最久没接新对话`
-        : `用完一个再换：按账户顺序先用 ${s.label}`,
+      strategy === 'rotate' ? `轮流使用：这次轮到 ${s.label}，它最久没用过` : `用完一个再换：按账户顺序先用 ${s.label}`,
     );
   else if (stays(chosen) && candidates.some((other) => !stays(other)))
     scheduleReasons.push(
@@ -3010,7 +3008,15 @@ function routeOnce(
   // Why the account of the chat's last turn did not get this one; unsaid when a rule sent the turn elsewhere.
   const movedFrom = (): RouteWhy['moved'] => {
     const own = candidates.find((c) => sessionCard(c.snapshot) && !fullApiCards.has(c.snapshot.id));
-    if (own) return missesTier(own) > missesTier(chosen) ? 'tier' : stays(own) ? 'balance' : 'quota';
+    if (own) {
+      if (missesTier(own) > missesTier(chosen)) return 'tier';
+      if (struggle(own) > struggle(chosen)) return 'failing';
+      // A warm chat leaves only an account far ahead of its plan; a cold one leaves for any that is behind its own.
+      if (cacheWarm && !stays(own)) return 'quota';
+      if (own.headroom !== undefined && own.headroom < scarceHeadroom) return 'quota';
+      if (tierOf(own) !== demand.tier && tierOf(chosen) === demand.tier) return 'tier';
+      return stays(own) ? undefined : 'balance';
+    }
     const home = snapshots.find(sessionCard);
     const rejected = home && rejections.find((rejection) => rejection.runtimeId === home.id);
     if (!rejected && (input.runtimeId || input.provider)) return undefined;
@@ -3022,7 +3028,14 @@ function routeOnce(
   const why: RouteWhy = {
     // The router's own floors can move the tier after it was judged; the codes then no longer describe it.
     ...(input.tierWhy?.tier === demand.tier ? input.tierWhy : { tier: demand.tier, cause: 'judged' as const }),
-    ...(chosen.keep && usedTier !== demand.tier ? { tier: usedTier, cause: 'kept' as const, from: demand.tier } : {}),
+    ...(usedTier === demand.tier
+      ? {}
+      : chosen.keep
+        ? { tier: usedTier, cause: 'kept' as const, from: demand.tier }
+        : // Light work that needs a sturdier model than the smallest got what it was meant to.
+          demand.sturdy && usedTier === 'standard'
+          ? {}
+          : { ran: usedTier }),
     ...(moved ? { moved } : {}),
   };
   return {
@@ -3059,7 +3072,9 @@ function routeOnce(
             `成员分配：${s.label} ${chosen.allowance.reason}，同时最多 ${chosen.allowance.members} 个成员（加上这个共 ${chosen.allowance.inFlight + 1} 个）`,
           ]
         : []),
-      ...(coordinator && !input.model ? ['蜂群协调者：拆分、派活和最后合并用最强的一档模型和较高思考强度'] : []),
+      ...(coordinator && !input.model && demand.tier === 'strong'
+        ? ['蜂群协调者：拆分、派活和最后合并用最强的一档模型和较高思考强度']
+        : []),
       ...(used.model.quotaPool ? [`模型额度归属：${cursorModelPoolLabel(used.model.quotaPool)}`] : []),
       ...(chosen.poolReason ? [chosen.poolReason] : []),
       allowed.length > 1

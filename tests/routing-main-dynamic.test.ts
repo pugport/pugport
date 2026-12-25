@@ -444,7 +444,8 @@ test('a warm chat keeps its account even when only another one has a model of th
   // Within one platform too.
   const other = { ...home(), id: 'claude-other', accountFingerprint: 'claude-other' };
   assert.equal(follow([other, claude], light, small).runtimeId, 'claude-home');
-  assert.equal(follow([other, claude], light, { ...small, minutesAgo: 61 }).runtimeId, 'claude-other');
+  const cold = follow([other, claude], light, { ...small, minutesAgo: 61 });
+  assert.deepEqual([cold.runtimeId, cold.why?.moved], ['claude-other', 'tier']);
 });
 
 test('a warm chat still moves up when the message needs more', () => {
@@ -625,7 +626,7 @@ test('a chat that leaves its account carries the reason as data', () => {
   );
   assert.equal(
     moved(() => undefined, { struggling: { general: ['claude-home'] } }),
-    'balance',
+    'failing',
   );
   assert.equal(follow([home(), away()], {}).why?.moved, undefined);
   // Without a chat to continue there is nothing to leave.
