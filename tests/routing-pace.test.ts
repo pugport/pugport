@@ -380,6 +380,29 @@ test('a struggling card with the demanded tier still beats a healthy card withou
     assert.equal(choose(sources, capacity(), struggling).runtimeId, 'codex-native');
 });
 
+test('quota about to expire does not put a struggling account first', () => {
+  const soon = account('codex-soon', 'codex', 10, 6);
+  const credit = account('api-credit', 'codex', 1.1, 80, { provider: 'pi', gateway: 'api', apiProvider: 'openai' });
+  credit.models[0]!.price = { input: 1, output: 4 };
+  credit.apiBudgetState = apiBudgetView(
+    apiBudgetPolicy({ limitUsd: 200, expiresAt: iso(week) }, undefined, iso(-week)),
+    0,
+    0,
+    0,
+    now,
+  );
+  const healthy = account('codex-healthy', 'codex', 1);
+  for (const expiring of [soon, credit])
+    for (const sources of orders([expiring, healthy])) {
+      assert.equal(choose(sources).runtimeId, expiring.id);
+      assert.equal(
+        choose(sources, capacity(), { struggling: { general: [expiring.id] } }).runtimeId,
+        healthy.id,
+        expiring.id,
+      );
+    }
+});
+
 test('reset cards and API credit compare predicted waste per remaining hour', () => {
   const day = 24 * hour;
   const local = account('codex-native', 'codex', 1, 80, { label: 'Codex · 本机' });

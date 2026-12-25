@@ -278,6 +278,7 @@ import { collectWorkflowToolEvidence, withWorkflowToolEvidence } from './workflo
 import { HandoffTracker } from './handoff-tracker.ts';
 import { dataInputsBlock } from './handoff-note.ts';
 import { handoffNoteBlock, handoffNoteIn } from '../shared/handoff-note.ts';
+import { runFault } from './run-fault.ts';
 import { prewarmMemory, semanticCandidates, pruneMemoryVectors } from './memory-vectors.ts';
 import { optionalContextBudgetMs, withinContextBudget } from './optional-context.ts';
 import type { GrokHistoryArchive } from './grok-history-sync.ts';
@@ -304,11 +305,6 @@ import {
 } from './memory-retrieval.ts';
 import { assessLocalMemoryEvidence } from './memory-evidence.ts';
 const key = (path: string) => (process.platform === 'win32' ? path.toLowerCase() : path);
-/** A run that stopped on its environment (sandbox, permissions) or could not be verified, not on its own work. */
-export const environmentFailure = (run: Pick<RunRecord, 'taskOutcome' | 'error' | 'errorCode'>) =>
-  run.taskOutcome?.status === 'unverified' ||
-  run.taskOutcome?.source === 'native-permission' ||
-  run.errorCode === 'runtime-permission-or-sandbox-error';
 /** A follow-up that carries on the previous work ("继续", "接着做", "上一条"…) rather than starting a new task. */
 const continuesPrevious =
   /继续|接着|上一条|从头完成|\b(?:continue|resume|carry on|keep going|previous (?:task|request))\b/iu;
@@ -9873,15 +9869,21 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
       if (failed) entry.failed++;
       tally.set(key, entry);
     };
+    const workflows = this.store.list<Workflow>('workflow', undefined, 2000);
     const rejected = new Set(
-      this.store
-        .list<Workflow>('workflow', undefined, 2000)
+      workflows
         .filter((workflow) => workflow.review?.verdict === 'redo' || workflow.review?.verdict === 'stronger')
         .map((workflow) => workflow.runIds.at(-1)),
     );
+    // Checking another executor's result or reading an image for it is not a task of that kind.
+    const reviews = new Set(
+      workflows.filter((workflow) => workflow.delegation?.role === 'reviewer').map((workflow) => workflow.id),
+    );
     // Cursor's early failures (before its --mode fix) must not outlive it: only the last day, and only runs after
     // its newest success at the same kind of task, count against it.
-    const summaries = this.controller.store.runSummaries();
+    const summaries = this.controller.store
+      .runSummaries()
+      .filter((run) => !run.visualAssistant && !reviews.has(run.workflowId ?? ''));
     const cursorSince = new Date(Date.now() - 86_400_000).toISOString();
     const cursorWin = new Map<string, string>();
     for (const run of summaries) {
@@ -9896,16 +9898,16 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
     }
     for (const run of summaries) {
       if (run.startedAt < since || !run.route?.runtimeId || !run.route.kind) continue;
-      if (!['completed', 'failed', 'blocked'].includes(run.status)) continue;
+      // Only bad work counts: an account, network, sandbox or policy fault says nothing about the executor.
+      const failed = runFault(run) === 'work';
+      if (run.status !== 'completed' && !failed) continue;
       if (
         run.route.runtimeId.startsWith('cursor') &&
         (run.startedAt < cursorSince ||
           run.startedAt < (cursorWin.get(`${run.route.kind}|${run.route.runtimeId}`) ?? ''))
       )
         continue;
-      // A sandbox or permission refusal, or a result PugPort could not verify, says nothing about the executor.
-      if (run.status !== 'completed' && environmentFailure(run)) continue;
-      count(run.route.kind, run.route.runtimeId, run.status !== 'completed' || rejected.has(run.id));
+      count(run.route.kind, run.route.runtimeId, failed || rejected.has(run.id));
     }
     const value: NonNullable<RunInput['struggling']> = {};
     for (const [key, entry] of tally) {

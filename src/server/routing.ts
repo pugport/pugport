@@ -2391,8 +2391,10 @@ function routeOnce(
     creditPriority(b) - creditPriority(a);
   const firstCredit = candidates.filter((candidate) => creditPriority(candidate) > 0).sort(creditOrder)[0];
   // Give eligible credits one cross-resource score so their expiry order stays transitive with CLI candidates.
+  // An executor that keeps failing this kind of task is no use for quota that is about to expire.
   const urgency = (candidate: Candidate) =>
     preferExpiring &&
+    !struggle(candidate) &&
     (!input.continuationRunId || creditPriority(candidate) > 0) &&
     (!allowed.length || allowed.includes(routeKey(candidate.snapshot))) &&
     tierRank[modelTier(candidate.model, candidate.snapshot.provider)] >= tierRank[demand.tier]
@@ -2400,10 +2402,11 @@ function routeOnce(
       : 0;
   // Behind-pace expiring credit goes first: a nearly spent credit forecasts little waste in percent of its limit,
   // so window waste of another card must not outrank it. Other resources then compete on waste per hour.
+  const creditFirst = (c: Candidate) => creditPriority(c) > 0 && !struggle(c);
   const expiryOrder = (a: Candidate, b: Candidate) =>
-    Number(creditPriority(b) > 0) - Number(creditPriority(a) > 0) ||
+    Number(creditFirst(b)) - Number(creditFirst(a)) ||
     urgency(b) - urgency(a) ||
-    (creditPriority(a) > 0 && creditPriority(b) > 0 ? creditOrder(a, b) : 0);
+    (creditFirst(a) && creditFirst(b) ? creditOrder(a, b) : 0);
   // The cheapest executor is not the cheapest finished task: one that keeps failing this kind of task goes last.
   const strugglingIds = new Set(input.runtimeId ? [] : (input.struggling?.[kind] ?? []));
   const struggle = (c: Candidate) => Number(strugglingIds.has(c.snapshot.id));

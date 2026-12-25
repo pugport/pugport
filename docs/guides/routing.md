@@ -41,7 +41,7 @@ For each non-short usage window (longer than 6 hours) with a known reset time, P
 
 ### Predicted waste before reset
 
-Using local usage history, PugPort also estimates whether an account will still have unused capacity left when its window resets. If one account is projected to waste usage at reset (in steps of 10% or more) while another won't, routing prioritizes the account whose usage would otherwise expire unused.
+Using local usage history, PugPort also estimates whether an account will still have unused capacity left when its window resets. If one account is projected to waste usage at reset (in steps of 10% or more) while another won't, routing prioritizes the account whose usage would otherwise expire unused. An account that failed most of its recent tasks of this kind isn't put first for that.
 
 ### Reserve percentage and 5-hour windows
 
