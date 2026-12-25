@@ -30,10 +30,13 @@ type Model = {
 const longest = 224;
 let model: Model | undefined;
 let unused: NodeJS.Timeout | undefined;
+const release = () => {
+  model = undefined;
+};
 function load(): Model {
   // Some 60 MB in use: worth keeping while the user writes, not overnight.
   clearTimeout(unused);
-  unused = setTimeout(() => (model = undefined), 10 * 60_000).unref();
+  unused = setTimeout(release, 10 * 60_000).unref();
   if (model) return model;
   const file = readFileSync(new URL('./difficulty-model.bin', import.meta.url));
   const start = 4 + file.readUInt32LE(0);
@@ -77,9 +80,10 @@ function load(): Model {
       4,
     ),
     encoder: new SmallTransformer(encoder, longest),
-    weights: floats('head'),
-    bias: floats('head.bias'),
-    signals: floats('signals'),
+    // Copies: a reading that is kept must not keep the whole file with it.
+    weights: floats('head').slice(),
+    bias: floats('head.bias').slice(),
+    signals: floats('signals').slice(),
   });
 }
 

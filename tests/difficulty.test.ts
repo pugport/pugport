@@ -79,9 +79,17 @@ test('every sign is seen in a message that has it', () => {
   for (const id of signalNames) assert.ok(see(shown[id] ?? 'Go')(id), id);
   for (const text of ['谢谢你', 'Привет, как дела', 'Olá']) assert.ok(see(text)('greeting'), text);
   for (const text of ['History of Rome', 'hidden files']) assert.ok(!see(text)('greeting'), text);
-  for (const text of ['TypeError: x is not a function\n    at run (a.js:1:2)', 'warning: unused variable'])
+  for (const text of [
+    'TypeError: x is not a function\n    at run (a.js:1:2)',
+    'warning: unused variable',
+    'src/a.ts(3,1): error TS2322: Type',
+    'error[E0308]: mismatched types',
+    'npm error code ERESOLVE',
+  ])
     assert.ok(see(text)('error-output'), text);
-  assert.ok(!see('Look at this (please) and proofread it')('error-output'));
+  for (const text of ['Look at this (please)', 'Add error handling: retry twice'])
+    assert.ok(!see(text)('error-output'), text);
+  assert.ok(see('It still doesn’t work')('says-wrong'));
   assert.ok(!see('Look at this (please) and proofread it')('maths'));
 });
 
@@ -125,4 +133,7 @@ test('a very long message takes no longer than a page of text', () => {
   };
   const short = time(page);
   assert.ok(time(page.repeat(200)) < short * 5 + 200);
+  // Nor does one without spaces or punctuation: a speech transcript, a key.
+  for (const run of ['会议记录没有标点', 'c0ffee42', '01234567'])
+    assert.ok(time(run.repeat(6000)) < short * 5 + 200, run);
 });

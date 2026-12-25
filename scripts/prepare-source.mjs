@@ -100,7 +100,7 @@ function ensureOutputParent(root) {
 }
 
 export function prepareSource(
-  { root = defaultRoot, maxFileBytes = 20 * 1024 * 1024, maxTotalBytes = 150 * 1024 * 1024 } = {},
+  { root = defaultRoot, maxFileBytes = 32 * 1024 * 1024, maxTotalBytes = 150 * 1024 * 1024 } = {},
   { listFiles = gitFiles } = {},
 ) {
   root = realpathSync(root);

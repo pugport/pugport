@@ -13,7 +13,9 @@ const cjk = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hang
 /** A Chinese character carries about as much as 0.6 of a Latin word, so one scale serves both. */
 const sizeOf = (text: string) =>
   Math.round((text.match(cjk)?.length ?? 0) * 0.6 + (text.replace(cjk, ' ').match(latinWord)?.length ?? 0));
-const pathToken = /(?:[\p{L}\p{N}_.@-]+\/)+[\p{L}\p{N}_.@-]*|\b[\p{L}\p{N}_-]+\.[a-z][a-z0-9]{1,5}\b/giu;
+// Each of these starts only where a run begins: from every character of an unbroken 50,000, it would take a minute.
+const pathToken =
+  /(?<![\p{L}\p{N}_.@-])(?:[\p{L}\p{N}_.@-]+\/)+[\p{L}\p{N}_.@-]*|\b[\p{L}\p{N}_-]+\.[a-z][a-z0-9]{1,5}\b/giu;
 
 /** Each verb family counts once: "check, then check again" is one kind of step. */
 const stepFamilies = [
@@ -40,7 +42,10 @@ const stepFamilies = [
 export const quickRequest = (text: string): string | undefined =>
   isSelfContainedChat(text) ? '问候或照着复述' : isSimpleFileLookup(text) ? '只找或只读一个文件' : undefined;
 const statedFiles = (text: string) =>
-  Math.max(0, ...[...text.matchAll(/(\d+)\s*个?\s*(?:files?\b|文件|fichiers\b)/giu)].map((match) => Number(match[1])));
+  Math.max(
+    0,
+    ...[...text.matchAll(/(?<!\d)(\d+)\s*(?:个\s*)?(?:files?\b|文件|fichiers\b)/giu)].map((match) => Number(match[1])),
+  );
 export const manyFiles = ({ paths, text }: Facts) => Math.max(paths, statedFiles(text)) >= 5;
 
 export const listItems = (text: string) => (text.match(/^[ \t]*(?:\d+[.)、][ \t]*|[-*+][ \t]+)\S/gm) ?? []).length;
@@ -92,7 +97,7 @@ export const signs: Sign[] = [
     label: '有预算和日程的安排',
     points: 3,
     test: ({ text }) =>
-      /预算|\bbudget\b|[$€¥]\s?\d|\d+\s?(?:万|k\b|€)/iu.test(text) &&
+      /预算|\bbudget\b|[$€¥]\s?\d|(?<!\d)\d+\s?(?:万|k\b|€)/iu.test(text) &&
       /行程|流程|场地|酒店|住宿|报价|\b(?:venue|hotel|lodges?|flights?|quotes?|itinerary|offsite|schedule|agenda)\b|\b(?:hôtel|lieux?|hébergement|horaires|devis)\b/iu.test(
         text,
       ),

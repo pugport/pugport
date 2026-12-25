@@ -43,10 +43,11 @@ export type Difficulty = {
 };
 
 const saysWrong =
-  /还是(?:不|没|报|有|一样|错|老)|仍然|依然|依旧|又(?:报错|坏|不行|出现)|没(?:有)?(?:变化|效果|反应|生效|解决|修好|改|用)|不对(?!比)|不行|不是(?:这|我|让)|错了|有(?:问题|错误|bug)|报错|失败|\b(?:still|again|didn'?t|did not|doesn'?t|does not|isn'?t|not working|wrong|incorrect|broken|error|fail(?:s|ed|ing)?|no change|not what)\b|\b(?:toujours|encore|erreur|faux|marche pas|fonctionne pas|n'est pas|pas ce que|incorrect)\b|(?:опять|снова|все еще|всё ещё|не работает|ошибка|неправильно)|\b(?:todav[ií]a|sigue|error|no funciona|incorrecto|ainda|errado|n[aã]o funciona|immer noch|falsch|geht nicht|fehler)\b/iu;
+  /还是(?:不|没|报|有|一样|错|老)|仍然|依然|依旧|又(?:报错|坏|不行|出现)|没(?:有)?(?:变化|效果|反应|生效|解决|修好|改|用)|不对(?!比)|不行|不是(?:这|我|让)|错了|有(?:问题|错误|bug)|报错|失败|\b(?:still|again|didn['’]?t|did not|doesn['’]?t|does not|isn['’]?t|not working|wrong|incorrect|broken|error|fail(?:s|ed|ing)?|no change|not what)\b|\b(?:toujours|encore|erreur|faux|marche pas|fonctionne pas|n['’]est pas|pas ce que|incorrect)\b|(?:опять|снова|все еще|всё ещё|не работает|ошибка|неправильно)|\b(?:todav[ií]a|sigue|error|no funciona|incorrecto|ainda|errado|n[aã]o funciona|immer noch|falsch|geht nicht|fehler)\b/iu;
 const greeting =
   /^(?:(?:hi|hello|hey|bonjour|salut|hola|thanks?|thank you|merci)\b|你好|您好|嗨|谢谢|(?:olá|привет)(?!\p{L}))/iu;
-const errorOutput = /\b(?:traceback|exception|exit code|stack trace)\b|(?:error|warn(?:ing)?):|^\s*at \S+ ?\(/im;
+const errorOutput =
+  /\b(?:traceback|exception|exit code|stack trace)\b|\bnpm err|(?:error|warn(?:ing)?)(?:\[\w+\]| [a-z]+\d+)?:|^[ \t]*at \S+ ?\(/im;
 const maths =
   /\\(?:frac|int|sum|sqrt|mathbb|begin)|∫|∑|√|≤|≥|\b(?:prov(?:e|es|ing)|proofs?|theorem)\b|证明|定理|积分|求导/iu;
 const asksBack = /[?？]\s*$/;
@@ -174,10 +175,19 @@ function read(input: TaskInput): Reading {
   return reading;
 }
 
+let reported = false;
 export function judgeDifficulty(input: TaskInput, goal: Settings['routeGoal'] = 'balanced'): Difficulty {
   const quick = quickRequest(input.text);
   if (quick) return { tier: 'light', notLight: 0, strong: 0, again: 0, signals: [quick], close: false };
-  const reading = read(input);
+  let reading: Reading;
+  try {
+    reading = read(input);
+  } catch (error) {
+    // Its file is gone or damaged, or the processor can't run it. The message must be answered all the same.
+    if (!reported) console.error('[difficulty] The built-in judgment is not available', error);
+    reported = true;
+    return { tier: 'standard', notLight: 0.5, strong: 0, again: 0, signals: [], close: true };
+  }
   const [notLight, strongest, again] = reading.scores.map(chance) as [number, number, number];
   const strong = Math.min(notLight, strongest);
   const [needsMore, needsMost] = cuts[goal];
