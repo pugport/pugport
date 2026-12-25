@@ -89,7 +89,7 @@ test('only eligible failures count; clear and forget remove entries', () => {
   f.db.close();
 });
 
-test('apply replaces stale state, skips free cards and expires at retryAt', () => {
+test('apply replaces stale state, skips free cards and lifts the cooldown at retryAt', () => {
   const f = fixture();
   f.health.failure(target(), run('a', 1));
   const old = {
@@ -107,6 +107,57 @@ test('apply replaces stale state, skips free cards and expires at retryAt', () =
   assert.equal(f.health.apply({ ...old, apiProvider: 'openrouter-free' }).executorCooldown, undefined);
   f.set(60000);
   assert.equal(f.health.apply(old).executorCooldown, undefined);
+  // Rested and idle: the next task may start, and it is the one on trial.
+  assert.equal(f.health.apply({ ...old, executorProbing: true }).executorProbing, undefined);
+  assert.equal(f.health.apply({ ...old, costTier: 'free', executorProbing: true }).executorProbing, undefined);
+  f.db.close();
+});
+
+test('after a rest the first run is on trial until it answers; one going since before the failure is not', () => {
+  const f = fixture();
+  const minute = 60_000;
+  const active = (id: string, at: number, patch: Partial<RunRecord> = {}): RunRecord => ({
+    ...run(id, at),
+    status: 'running',
+    errorCode: undefined,
+    ...patch,
+  });
+  const probing = (...running: RunRecord[]) => f.health.apply(snapshot(), running).executorProbing;
+  const long = active('long', -5 * minute);
+  const trial = active('trial', 3 * minute);
+  f.health.failure(target(), run('a', 0));
+  // The rest itself needs no trial.
+  assert.equal(probing(trial), undefined);
+  f.set(3 * minute);
+  assert.equal(probing(), undefined);
+  assert.equal(probing(long), undefined, 'a run that was already going says nothing about the executor now');
+  assert.equal(probing(long, { ...trial, route: { ...trial.route, runtimeId: 'two' } }), undefined);
+  assert.equal(probing(long, trial), true);
+  // The first words, thoughts or tool call show that the executor works again.
+  for (const sign of [{ output: 'Hi' }, { reasoning: 'Looking' }, { hadToolActivity: true }])
+    assert.equal(probing({ ...trial, ...sign }), undefined, JSON.stringify(sign));
+  assert.equal(probing({ ...trial, output: '\n' }), true);
+  // A run beside one that answers is no trial either, and the controller clears the entry when a run completes.
+  assert.equal(probing({ ...trial, output: 'Hi' }, active('next', 4 * minute)), undefined);
+  // A trial that fails carries the streak on: a longer rest, then a new trial.
+  f.health.failure(target(), run('trial', 3 * minute));
+  assert.equal(f.health.apply(snapshot(), [trial]).executorCooldown?.streak, 2);
+  f.set(9 * minute);
+  assert.equal(probing(trial), undefined);
+  assert.equal(probing(active('again', 9 * minute)), true);
+  f.db.close();
+});
+
+test('a failure streak is forgotten after six hours without a new failure', () => {
+  const f = fixture();
+  const hour = 3_600_000;
+  const trial = { ...run('trial', hour), status: 'running' as const };
+  f.health.failure(target(), run('a', 0));
+  f.set(6 * hour - 1);
+  assert.equal(f.health.apply(snapshot(), [trial]).executorProbing, true);
+  f.set(6 * hour);
+  assert.deepEqual(f.health.apply(snapshot(), [trial]), snapshot());
+  assert.equal(f.health.failure(target(), run('b', 6 * hour))?.streak, 1);
   f.db.close();
 });
 

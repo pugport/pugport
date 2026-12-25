@@ -176,6 +176,7 @@ const pathKey = (value: string) =>
 export class UsageLedger {
   private reportEntries?: Entry[];
   private defaultReport?: UsageReport;
+  private readonly firstRequests = new Map<string, NonNullable<UsageRun['coldStart']> | null>();
   constructor(readonly db: DatabaseSync) {
     db.exec(`CREATE TABLE IF NOT EXISTS usage_runs (id TEXT PRIMARY KEY, started_at TEXT NOT NULL, value TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS usage_runs_runtime_started ON usage_runs(json_extract(value,'$.runtimeId'),started_at);
@@ -669,6 +670,37 @@ export class UsageLedger {
     this.stateReportCache = { source, key, value };
     return value;
   }
+  /** The first run of each native session, with its first model request where the executor reported one. */
+  private coldStarts(entries: Entry[]): Map<string, UsageRun['coldStart']> {
+    const first = new Map<string, Entry>();
+    for (const entry of entries) {
+      const key = entry.nativeSessionId ? JSON.stringify([entry.runtimeId, entry.nativeSessionId]) : entry.runId;
+      const known = first.get(key);
+      if (!known || Date.parse(entry.startedAt) < Date.parse(known.startedAt)) first.set(key, entry);
+    }
+    const table = this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='usage_requests'").get();
+    const read = table
+      ? this.db.prepare("SELECT value FROM usage_requests WHERE run_id=? AND scope='request' ORDER BY ordinal LIMIT 1")
+      : undefined;
+    const result = new Map<string, UsageRun['coldStart']>();
+    for (const { runId, status } of first.values()) {
+      let request = this.firstRequests.get(runId);
+      if (request === undefined) {
+        const row = read?.get(runId) as { value: string } | undefined;
+        const usage = row ? (JSON.parse(row.value) as { usage?: UsageMeasures | null }).usage : undefined;
+        request = usage
+          ? {
+              inputTokens: usage.inputTokens,
+              cacheReadTokens: usage.cacheReadTokens,
+              cacheWriteTokens: usage.cacheWriteTokens,
+            }
+          : null;
+        if (request || !['queued', 'running'].includes(status)) this.firstRequests.set(runId, request);
+      }
+      result.set(runId, request);
+    }
+    return result;
+  }
   report(filters: UsageFilters = {}): UsageReport {
     const date = (value?: string) => (value === undefined ? undefined : Date.parse(value));
     const from = date(filters.from),
@@ -691,6 +723,7 @@ export class UsageLedger {
         (from === undefined || Date.parse(row.startedAt) >= from) &&
         (to === undefined || Date.parse(row.startedAt) <= to),
     );
+    const cold = this.coldStarts(this.reportEntries);
     const perRun: UsageRun[] = entries.map(
       ({
         baselines,
@@ -701,7 +734,7 @@ export class UsageLedger {
         normalizationVersion,
         account,
         ...run
-      }) => run,
+      }) => (cold.has(run.runId) ? { ...run, coldStart: cold.get(run.runId)! } : run),
     );
     const group = (key: (run: UsageRun) => string) => {
       const groups = new Map<string, UsageRun[]>();

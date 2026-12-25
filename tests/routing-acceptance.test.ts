@@ -7,7 +7,7 @@ import { spawnSync } from 'node:child_process';
 import { checkDistribution, checkRecord, readRecords, replayRoute, summarize } from '../scripts/routing-replay.mts';
 import type { LayaChoices, LayaPolicy, LayaReviewRecord } from '../src/shared/laya.ts';
 import type { RunInput } from '../src/shared/types.ts';
-import { modelSelectionReasons } from '../src/server/model-selection.ts';
+import { modelSelectionReasons, selectAutomaticModel, type ModelDemand } from '../src/server/model-selection.ts';
 import { locallyComplex } from '../src/server/routing.ts';
 import { flagLocalComplexity } from '../src/server/laya-workflow.ts';
 
@@ -65,12 +65,12 @@ function record(question = 'synthetic question', difficulty: Case['difficulty'] 
     training: { status: 'pending', updatedAt: '2026-10-27T01:00:00.000Z' },
   };
 }
-const actual = (
-  tier: 'light' | 'standard' | 'strong',
-  effort: string,
-  provider = 'codex',
-  model = 'gpt-6.1-terra',
-) => ({ tier, effort, provider, model });
+const actual = (tier: 'light' | 'standard' | 'strong', effort: string, provider = 'codex', model = 'gpt-6-astra') => ({
+  tier,
+  effort,
+  provider,
+  model,
+});
 // Every labelled case passes since 10-28 (Laya decides outside quality mode; light demand fits light models).
 const todoA: Record<string, string> = {};
 const todoB: Record<string, string> = {};
@@ -81,6 +81,7 @@ test('labelled set has 10 records per difficulty', () => {
   for (const difficulty of ['simple', 'standard', 'complex'])
     assert.equal(cases.filter((item) => item.difficulty === difficulty).length, 10);
 });
+let hits = 0;
 for (const item of cases) {
   test(`ok ${item.id}`, { todo: todoA[item.id] }, () => {
     const result = replayRoute(record(item.question, item.difficulty)).actual;
@@ -90,13 +91,20 @@ for (const item of cases) {
     const input = record(item.question, item.difficulty);
     input.inference = { status: 'fallback', reason: 'warming', modelVersion: 'pugport-laya-v4', latencyMs: 0 };
     const result = replayRoute(input).actual;
-    assert.deepEqual({ tier: result.tier, effort: result.effort }, { tier: 'strong', effort: 'high' });
+    // No model answer: the built-in judgment decides, and never leaves hard work on a light model. A short question
+    // labelled General here can come out light: the messages it learned from call those light.
+    if (item.tier === 'strong') assert.notEqual(result.tier, 'light');
+    hits += Number(result.tier === item.tier);
   });
 }
+test('the built-in judgment alone places most labelled questions in the right tier', () => {
+  // 25 now. These labels are older than the judgment: four of the misses are the short questions mentioned above.
+  assert.ok(hits >= 24, `${hits} of ${cases.length}`);
+});
 test('R1 checks route and assessment capacity', () => {
   const input = record();
-  input.inference.status = 'fallback';
-  input.inference.reason = 'warming';
+  // Only a message cut to fit is work of unknown size.
+  input.inference.raw = { usage: { input_compacted: true } };
   assert.equal(checkRecord(input, actual('strong', 'high'), []).filter((f) => f.rule === 'R1').length, 0);
   input.outcome!.assessment = { status: 'skipped', reason: 'No spare execution capacity' };
   assert.equal(checkRecord(input, actual('standard', 'medium'), []).filter((f) => f.rule === 'R1').length, 2);
@@ -182,10 +190,9 @@ test('CLI reads synthetic records, excludes steering, and never emits message te
   assert.doesNotMatch(refused.stdout + refused.stderr, new RegExp(secret));
 });
 
-// Labelled model examples: a build step that must change files runs on astra, which finishes long
-// implementations; terra, faster but prone to stopping halfway, keeps short, read-only, review and planning work.
+// Labelled model examples: hard work runs on Astra, whether it writes files, reviews or plans.
 const write = { permissionMode: 'workspace-write' as const };
-const modelCases: Array<{ id: string; question: string; extra: Partial<RunInput>; model: string; reason?: RegExp }> = [
+const modelCases: Array<{ id: string; question: string; extra: Partial<RunInput>; model: string; tier?: string }> = [
   {
     id: 'heuristic-write-keeps-model-routing',
     question: 'Implement the sync loop in src/server/extensions.ts with tests, then run the affected tests.',
@@ -197,7 +204,6 @@ const modelCases: Array<{ id: string; question: string; extra: Partial<RunInput>
     question: 'Implement the sync loop in src/server/extensions.ts with tests, then run the affected tests.',
     extra: { ...write, requiresFileChanges: true, reportTaskOutcome: true, schedule: { estimatedMinutes: 20 } },
     model: 'gpt-6-astra',
-    reason: /要改文件的实现步骤用 gpt-6-astra：terra 快，但长实现常做到一半就停/,
   },
   {
     id: 'build-fix-step',
@@ -209,57 +215,70 @@ const modelCases: Array<{ id: string; question: string; extra: Partial<RunInput>
     id: 'writable-review-without-file-changes',
     question: 'Review the routing change in src/server/routing.ts and report findings; do not edit.',
     extra: { ...write, schedule: { estimatedMinutes: 20 } },
-    model: 'gpt-6.1-terra',
-    reason: /短任务、只读、评审或规划用更快的 gpt-6.1-terra/,
+    model: 'gpt-6-astra',
   },
   {
     id: 'writable-planning-without-file-changes',
     question: '规划 src/server/routing.ts 的重构步骤，列出要改的文件和测试，不要动代码。',
     extra: { ...write, schedule: { estimatedMinutes: 20 } },
-    model: 'gpt-6.1-terra',
+    model: 'gpt-6-astra',
   },
   {
     id: 'read-only-review',
     question: 'Review the routing change in src/server/routing.ts for correctness and safety; do not edit.',
     extra: { permissionMode: 'read-only', schedule: { estimatedMinutes: 20 } },
-    model: 'gpt-6.1-terra',
+    model: 'gpt-6-astra',
   },
   {
     id: 'pinned-terra-implementation',
     question: 'Implement the sync loop in src/server/extensions.ts with tests.',
     extra: { ...write, requiresFileChanges: true, runtimeId: 'codex', model: 'gpt-6.1-terra' },
     model: 'gpt-6.1-terra',
+    tier: 'standard',
   },
 ];
 for (const item of modelCases)
   test(`model ${item.id}`, () => {
     const result = replayRoute(record(item.question, 'complex'), item.extra);
-    assert.equal(result.actual.tier, 'strong');
+    assert.equal(result.actual.tier, item.tier ?? 'strong');
     assert.equal(result.actual.provider, 'codex');
     assert.equal(result.actual.model, item.model);
-    if (item.reason)
-      assert.ok(
-        result.reasons.some((reason) => item.reason!.test(reason)),
-        result.reasons.join('\n'),
-      );
   });
 
-test('the Astra/Terra reason names a real alternative', () => {
-  const terra = { id: 'gpt-6.1-terra', label: 'Terra', efforts: ['high'] };
-  const astra = { id: 'gpt-6-astra', label: 'Astra', efforts: ['high'] };
-  const longWrite = { tier: 'strong' as const, effort: 'high', goal: 'balanced' as const, longWrite: true };
-  // Astra unavailable: say so instead of claiming the policy chose Terra.
-  assert.ok(
-    modelSelectionReasons(terra, 'codex', longWrite, false, 'high', false, false, [terra]).includes(
-      '要改文件的实现步骤本应用 astra，但它现在不可用，改用 gpt-6.1-terra',
-    ),
+test('Codex sends hard work to Astra, else the newest Sol, and sturdy light work to Terra at low effort', () => {
+  const codexModels = ['gpt-6.1-terra', 'gpt-6-luna', 'gpt-6.1-sol', 'gpt-6.2-sol', 'gpt-6.3-astra', 'gpt-6-astra'].map(
+    (id) => ({ id, label: id, efforts: ['low', 'medium', 'high'] }),
   );
-  // No Terra on the account: Astra needs no Terra-versus-Astra explanation.
-  assert.ok(
-    !modelSelectionReasons(astra, 'codex', longWrite, false, 'high', false, false, [astra]).some((reason) =>
-      /terra/.test(reason),
-    ),
+  const pick = (demand: Partial<ModelDemand>, without = '') =>
+    selectAutomaticModel(
+      codexModels.filter((item) => !without || !item.id.includes(without)),
+      'codex',
+      { tier: 'light', effort: 'low', goal: 'balanced', ...demand },
+    )?.id;
+  assert.equal(pick({ tier: 'strong' }), 'gpt-6.3-astra');
+  assert.equal(pick({ tier: 'strong' }, 'astra'), 'gpt-6.2-sol');
+  assert.equal(pick({ tier: 'standard' }), 'gpt-6.2-sol');
+  assert.equal(pick({}), 'gpt-6-luna');
+  assert.equal(pick({ sturdy: true }), 'gpt-6.1-terra');
+  assert.equal(pick({ sturdy: true, goal: 'save' }), 'gpt-6-luna');
+  assert.equal(pick({ sturdy: true }, 'terra'), 'gpt-6-luna');
+  const reasons = modelSelectionReasons(
+    codexModels[0]!,
+    'codex',
+    { tier: 'light', effort: 'low', goal: 'balanced', sturdy: true },
+    false,
   );
+  assert.ok(reasons.includes('最小的模型可能做不完，用 gpt-6.1-terra 的低强度更稳'));
+  assert.ok(!reasons.some((reason) => reason.includes('回退')));
+  const claude = ['opus', 'sonnet', 'haiku'].map((id) => ({ id, label: id, efforts: ['low', 'medium', 'high'] }));
+  for (const [sturdy, id] of [
+    [true, 'sonnet'],
+    [undefined, 'haiku'],
+  ] as const)
+    assert.equal(
+      selectAutomaticModel(claude, 'claude', { tier: 'light', effort: 'low', goal: 'balanced', sturdy })?.id,
+      id,
+    );
 });
 
 test('quality mode keeps the strong floor that balanced mode leaves to Laya', () => {

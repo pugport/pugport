@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { LayaRuntime } from '../src/server/laya-runtime.ts';
+import { Workspace } from '../src/server/workspace.ts';
 import type { LayaSettings, LayaState } from '../src/shared/laya.ts';
 import { sanitizeLayaCloudValue } from '../src/server/laya-cloud-privacy.ts';
 import { fixtureExitClient, startFixtureExitWatcher, type WatchedProcess } from './helpers/fixture-exit.ts';
@@ -63,7 +64,7 @@ const privateState: LayaState = {
 test('cloud transport removes credentials and absolute paths from every text field', async (t) => {
   const runtime = new LayaRuntime({
     root: '',
-    settings: () => undefined,
+    settings: () => ({ mode: 'cloud' }),
     fetch: async (_url, init) => {
       const body = String(init?.body);
       for (const marker of ['PRIVATE_', 'syntheticCredential', 'syntheticBearer', 'Synthetic Person', 'synthetic-host'])
@@ -80,7 +81,7 @@ test('cloud transport removes credentials and absolute paths from every text fie
 
 test('cloud privacy handles path variants before truncating and preserves public URLs', () => {
   const value = sanitizeLayaCloudValue({
-    text: "'C:/Program Files/PRIVATE_QUOTED/file.txt' //host/share/PRIVATE_FORWARD /var/PRIVATE_UNIX ./relative.txt https://example.com/docs/api",
+    text: "'C:/Program Files/PRIVATE_QUOTED/file.txt' //host/share/PRIVATE_FORWARD /var/PRIVATE_UNIX ./relative.txt ~/PRIVATE_HOME/notes.md '~/PRIVATE HOME/notes.md' https://example.com/docs/api",
     long: '/home/' + 'x'.repeat(14000) + '/PRIVATE_TAIL.txt',
   });
   assert.ok(!JSON.stringify(value).includes('PRIVATE_'));
@@ -110,10 +111,10 @@ function cloudResult() {
   };
 }
 
-test('cloud is the default, preserves the raw result, and remembers only validated regions', async (t) => {
+test('the chosen cloud judge preserves the raw result and remembers only validated regions', async (t) => {
   const regions: string[] = [];
   const calls: Array<{ url: string; init: RequestInit }> = [];
-  let settings: LayaSettings | undefined;
+  let settings: LayaSettings | undefined = { mode: 'cloud' };
   const runtime = new LayaRuntime({
     root: '',
     settings: () => settings,
@@ -138,8 +139,8 @@ test('cloud is the default, preserves the raw result, and remembers only validat
   assert.equal(calls[0].init.method, 'POST');
   assert.equal(calls[0].init.redirect, 'error');
   assert.deepEqual(JSON.parse(String(calls[0].init.body)), { state });
-  for (const mode of ['rules', 'jev', 'local'] as const) {
-    settings = { mode };
+  for (const mode of [undefined, 'rules', 'jev', 'local'] as const) {
+    settings = mode && { mode };
     assert.equal((await runtime.predict(state)).status, 'fallback');
   }
   assert.equal(calls.length, 1);
@@ -152,7 +153,7 @@ test('cloud reports regions only when they change, including the persisted initi
     let region = 'eu';
     const runtime = new LayaRuntime({
       root: '',
-      settings: () => undefined,
+      settings: () => ({ mode: 'cloud' }),
       initialRegion,
       onRegion: (value) => regions.push(value),
       fetch: async () => Response.json({ ...cloudResult(), region }),
@@ -178,7 +179,7 @@ test('cloud base URL override and legacy disabled flag still select cloud', asyn
   });
   const runtime = new LayaRuntime({
     root: '',
-    settings: () => ({ enabled: false }),
+    settings: () => ({ mode: 'cloud', enabled: false }),
     fetch: async (url) => {
       assert.equal(url, 'http://127.0.0.1:19876/v1/judge');
       return Response.json(cloudResult());
@@ -199,7 +200,7 @@ test('cloud tests require an explicit transport without changing the default or 
     assert.equal(url, 'http://127.0.0.1:19876/v1/judge');
     return Response.json(cloudResult());
   });
-  const runtime = new LayaRuntime({ root: '', settings: () => undefined });
+  const runtime = new LayaRuntime({ root: '', settings: () => ({ mode: 'cloud' }) });
   t.after(() => runtime.close());
   for (let attempt = 0; attempt < 2; attempt++) {
     const result = await runtime.predict(state);
@@ -218,7 +219,7 @@ test('cloud rejects invalid inputs before fetch without opening its breaker', as
   let calls = 0;
   const runtime = new LayaRuntime({
     root: '',
-    settings: () => undefined,
+    settings: () => ({ mode: 'cloud' }),
     fetch: async () => {
       calls++;
       return Response.json(cloudResult());
@@ -268,7 +269,7 @@ test('cloud failures fall back with a short breaker and preserve the last region
     let calls = 0;
     const runtime = new LayaRuntime({
       root: '',
-      settings: () => undefined,
+      settings: () => ({ mode: 'cloud' }),
       initialRegion: 'eu',
       fetch: async () => (++calls === 1 ? response() : Response.json(cloudResult())),
     });
@@ -294,7 +295,7 @@ test('cloud deadlines include a stalled body and abort the request at three seco
   let signal: AbortSignal | undefined;
   const runtime = new LayaRuntime({
     root: '',
-    settings: () => undefined,
+    settings: () => ({ mode: 'cloud' }),
     fetch: async (_url, init) => {
       signal = init!.signal!;
       return new Response(
@@ -313,6 +314,42 @@ test('cloud deadlines include a stalled body and abort the request at three seco
   assert.equal((await prediction).reason, 'timeout');
   assert.equal(signal?.aborted, true);
   assert.equal((await runtime.predict(state)).reason, 'cooldown');
+});
+
+test('a cloud request that hangs until the judgment gives up starts the pause; a user cancel does not', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let calls = 0;
+  const runtime = new LayaRuntime({
+    root: '',
+    settings: () => ({ mode: 'cloud' }),
+    fetch: () => {
+      calls++;
+      return new Promise(() => {});
+    },
+  });
+  t.after(() => runtime.close());
+  const workspace = Object.assign(Object.create(Workspace.prototype), {
+    judgeTaskImpl: (_flow: unknown, _project: unknown, _signal: AbortSignal, inferenceSignal: AbortSignal) => {
+      // Asked late: the judgment's five seconds end before the request's own limit.
+      t.mock.timers.tick(2500);
+      return runtime.predict(state, { signal: inferenceSignal });
+    },
+  });
+  const requests = async (count: number) => {
+    while (calls < count) await new Promise(setImmediate);
+  };
+  const user = new AbortController();
+  const stopped = workspace.judgeTask({}, {}, user.signal);
+  await requests(1);
+  user.abort();
+  assert.equal((await stopped).reason, 'cancelled');
+  assert.equal(runtime.status().state, 'ready');
+  const hung = workspace.judgeTask({}, {}, new AbortController().signal);
+  await requests(2);
+  t.mock.timers.tick(2500);
+  assert.equal((await hung).reason, 'timeout');
+  assert.equal((await runtime.predict(state)).reason, 'cooldown');
+  assert.equal(calls, 2);
 });
 
 test('cloud cancellation, mode changes and close stop requests even if fetch ignores abort', async (t) => {

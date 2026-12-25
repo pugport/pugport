@@ -520,7 +520,7 @@ test('ordinary lookups use the same task-based effort as children without overri
   assert.deepEqual([analysis.kind, analysis.model, analysis.effort], ['architecture', catalogs[0].strong, 'high']);
 });
 
-test('web research with judgment requires strong reasoning, while plain lookups keep their tier', () => {
+test('weighing web sources takes the strongest model only while nothing judged it, and plain lookups keep their tier', () => {
   for (const catalog of catalogs) {
     const value = runtime(catalog);
     for (const prompt of [
@@ -528,18 +528,17 @@ test('web research with judgment requires strong reasoning, while plain lookups 
       '请联网查找资料，分析这个方案并评估是否可靠。',
       'Search the web for this proposal and assess whether its claims are credible.',
     ]) {
-      for (const suggestedTier of [undefined, 'light', 'standard'] as const) {
-        const decision = choose(value, 'standard', 'balanced', { prompt, suggestedTier });
-        assert.deepEqual([decision.model, decision.effort], [catalog.strong, 'high']);
+      const unjudged = choose(value, 'standard', 'balanced', { prompt });
+      assert.deepEqual([unjudged.model, unjudged.effort], [catalog.strong, 'high']);
+      for (const [suggestedTier, effort] of [
+        ['light', 'low'],
+        ['standard', 'medium'],
+      ] as const) {
+        const decision = choose(value, 'standard', 'balanced', { prompt, suggestedTier, suggestedEffort: effort });
+        assert.deepEqual([decision.model, decision.effort], [catalog[suggestedTier], effort]);
       }
       const fallback = choose(value, 'standard', 'balanced', { prompt, taskJudgment: undefined });
       assert.deepEqual([fallback.model, fallback.effort], [catalog.strong, 'high']);
-      const lowAdvice = choose(value, 'standard', 'balanced', {
-        prompt,
-        suggestedTier: 'light',
-        suggestedEffort: 'low',
-      });
-      assert.deepEqual([lowAdvice.model, lowAdvice.effort], [catalog.strong, 'high']);
       const pinned = choose(value, 'standard', 'balanced', { prompt, model: catalog.standard, effort: 'low' });
       assert.deepEqual([pinned.model, pinned.effort], [catalog.standard, 'low']);
     }
@@ -557,12 +556,12 @@ test('web research with judgment requires strong reasoning, while plain lookups 
   }
 });
 
-test('modern terra is strong and wins over astra; older terra remains standard', () => {
+test('terra is standard: hard work goes to astra, ordinary work to sol', () => {
   const codex = runtime();
   codex.models = [model('gpt-6-astra'), model('gpt-6.1-terra'), model('gpt-5.6-terra'), model('gpt-6.1-sol')];
-  assert.equal(modelTier(codex.models[1], 'codex'), 'strong');
+  assert.equal(modelTier(codex.models[1], 'codex'), 'standard');
   assert.equal(modelTier(codex.models[2], 'codex'), 'standard');
-  assert.equal(choose(codex, 'complex').model, 'gpt-6.1-terra');
+  assert.equal(choose(codex, 'complex').model, 'gpt-6-astra');
   assert.equal(choose(codex, 'standard').model, 'gpt-6.1-sol');
 });
 
@@ -695,14 +694,14 @@ test('explicit member tiers and main-task advice (outside quality mode) override
   }
 });
 
-test('strong routes prefer terra over richer Opus and fall back when Codex is below reserve', () => {
+test('strong routes prefer astra over richer Opus and fall back when Codex is below reserve', () => {
   const codex = runtime();
   codex.models = [model('gpt-6.1-terra'), model('gpt-6-astra')];
   codex.quota.windows![0].usedPercent = 40;
   const claude = runtime(catalogs[1]);
   claude.quota.windows![0].usedPercent = 10;
   const request: RunInput = { prompt: 'Complex task', projectPath: 'synthetic', kind: 'auto', suggestedTier: 'strong' };
-  assert.equal(route(request, [claude, codex], settings, new Set(), now).model, 'gpt-6.1-terra');
+  assert.equal(route(request, [claude, codex], settings, new Set(), now).model, 'gpt-6-astra');
   codex.quota.windows![0].usedPercent = 95;
   codex.quota.windows![0].resetsAt = iso(72 * 3_600_000);
   assert.equal(route(request, [claude, codex], settings, new Set(), now).model, 'opus');

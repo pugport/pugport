@@ -210,6 +210,18 @@ test('route reasons and planning strategy reasons translate to English with numb
     ],
     ['Codex A：连续 3 次技术失败，冷却到 14:30', 'Codex A: 3 technical failures in a row; cooling down until 14:30'],
     [
+      'Codex A：技术失败后的冷却刚结束，先试跑一个任务，它有回应后再接新任务',
+      'Codex A: The cooldown after technical failures just ended; this account tries one task first and takes new ones once it replies',
+    ],
+    [
+      'Grok A 技术失败后正在试跑，这次改由 Cursor · 本机 的 grok-4.7 运行（同款模型 grok-4.7，计入 Cursor Models 额度）',
+      'Grok A is trying one task first after technical failures, so this run uses grok-4.7 on Cursor · Local (same model family grok-4.7, counted against Cursor Models)',
+    ],
+    [
+      '上下文还在 claude-opus-4-6 的缓存里，继续用它；换模型要全部重读',
+      'The context is still cached on claude-opus-4-6 and the chat stays there; switching models would re-read all of it',
+    ],
+    [
       '按次计费的 API 卡默认不参与自动选择，钉选后可用（这次未参与：通义千问 2、DeepSeek）',
       'Pay-per-use API cards are excluded from automatic selection; pin one to use it. (left out this time: Qwen 2, DeepSeek)',
     ],
@@ -254,6 +266,16 @@ test('route reasons and planning strategy reasons translate to English with numb
     assert.ok(translated, `missing translation for planning reason: ${decision.reason}`);
     assert.doesNotMatch(translated, /[㐀-鿿]/, `Chinese left in planning reason: ${decision.reason} -> ${translated}`);
   }
+});
+
+test('a sentence the Traditional Chinese table has whole is used whole', () => {
+  // Pieces of it are in the table too; how many Chinese characters are left says nothing about this language.
+  const translate = createTranslator({
+    判断: '判斷',
+    '内置判断：{0}档（{1}）': '內建判斷：{0}檔（{1}）',
+    内置: '內建的',
+  });
+  assert.equal(translate('内置判断：常规档（描述很长）'), '內建判斷：常规檔（描述很长）');
 });
 
 test('quoted pattern values remain as written even when they match a catalog key', () => {

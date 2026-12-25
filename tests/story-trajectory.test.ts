@@ -201,6 +201,7 @@ test('deriveStoryTrajectory deterministically builds steps, sources, file change
   assert.match(story.routeDecision.headline, /智能路由/);
   assert.ok(story.routeDecision.layaSignals.includes('涉及文件写入'));
   assert.ok(story.routeDecision.layaSignals.includes('需要联网查资料'));
+  assert.ok(story.routeDecision.layaSignals.includes('常规档'));
 
   // Without checkpointId, checkpointId stays undefined (never fabricated)
   const noCpRun: RunRecord = {

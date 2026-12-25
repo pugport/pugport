@@ -1,3 +1,6 @@
+import { chooseTier, type TierChoice, type TierOptions } from './tier-choice.ts';
+import { tierBasis } from '../shared/route-why.ts';
+import type { TaskInput } from './difficulty.ts';
 import { antigravityAdapter } from './adapters/antigravity.ts';
 import { memoryNoticeFromEvent, runMemoryNotices, withMemoryNotice } from '../shared/memory.ts';
 import { baselineCheckCommand, failingCheckFiles, preexistingCheckFailure } from './check-baseline.ts';
@@ -64,7 +67,7 @@ import { runOutputLimit, runOutputTail } from '../shared/run-output.ts';
 import { missedCheckReferenceMs } from '../shared/runtime-health.ts';
 import { defaultMemoryDistillation } from './memory-distillation.ts';
 import { hindsightSettingsSchema, loadHindsightSettings } from './hindsight-settings.ts';
-import { withContinuationSuffix } from './continuation-input.ts';
+import { answered, withContinuationSuffix } from './continuation-input.ts';
 import { deferredBridgeToolNames } from '../shared/bridge-catalog.ts';
 import { IdleNativeSessionSlot } from './idle-native-session.ts';
 import { VerificationReceipts, type ExecutedVerification, type VerificationRequest } from './verification-receipts.ts';
@@ -703,13 +706,9 @@ export class Controller extends EventEmitter {
     try {
       const decision = route(
         candidate,
-        this.snapshots
-          .filter((snapshot) =>
-            this.targets.some(
-              (target) => target.id === snapshot.id && target.enabled && !target.executionDisabledByUser,
-            ),
-          )
-          .map((snapshot) => this.health(snapshot)),
+        this.relayCatalogs().filter((snapshot) =>
+          this.targets.some((target) => target.id === snapshot.id && target.enabled && !target.executionDisabledByUser),
+        ),
         this.settings,
         this.routeCapacity(candidate),
       );
@@ -1053,6 +1052,15 @@ export class Controller extends EventEmitter {
       Reflect.deleteProperty(this.settings.externalCallers, 'gemini');
     }
     this.settings.laya = loadLayaSettings(storedSettings.laya);
+    const judgeMigrated =
+      !!storedSettings.laya?.mode && !this.store.config<{ completed?: boolean }>('builtInJudgeMigration', {}).completed;
+    if (judgeMigrated) {
+      // Until 0.3.0 every settings save stored the cloud judge, which was the default. Move to the built-in one once.
+      if (this.settings.laya.mode === 'cloud') this.settings.laya.mode = 'rules';
+      // Beside any other judge a sharing switch left on sent nothing then, so it must not start to now.
+      else if (this.settings.laya.shareTraining) this.settings.laya.shareTraining = false;
+    }
+    this.store.setConfig('builtInJudgeMigration', { completed: true });
     this.settings.taskJudgment = this.settings.laya.mode === 'jev' ? 'jev' : 'local';
     let layaRegion = this.store.config<{ region?: 'eu' | 'other' }>('layaRegion', {}).region;
     this.laya = new LayaRuntime({
@@ -1097,6 +1105,7 @@ export class Controller extends EventEmitter {
     const relocatedDefault = relocatedProjectPath(this.settings.defaultProjectPath, root);
     let settingsMigrated =
       !storedSettings.laya?.mode ||
+      judgeMigrated ||
       retiredCaller ||
       relocatedDefault !== this.settings.defaultProjectPath ||
       legacyMagpiePreference !== undefined ||
@@ -2676,7 +2685,18 @@ export class Controller extends EventEmitter {
   private health(snapshot: RuntimeSnapshot): RuntimeSnapshot {
     if (this.localApiStatus?.get(snapshot.id) === false)
       return { ...snapshot, status: 'error', note: localApiUnavailable };
-    return this.cooldown.apply(this.freeHealth.apply(this.accountHealth.apply(snapshot)));
+    return this.cooldown.apply(
+      this.freeHealth.apply(this.accountHealth.apply(snapshot)),
+      [...this.active.values()].map((entry) => entry.run).filter((run) => this.executing(run)),
+    );
+  }
+  /** What may take over a run. Without its budget an API card with credit about to expire looks like plain pay-per-use. */
+  private relayCatalogs(): RuntimeSnapshot[] {
+    return this.snapshots.map((snapshot) => {
+      const target = this.targets.find((item) => item.id === snapshot.id);
+      const seen = this.health(snapshot);
+      return target?.apiBudget ? { ...seen, apiBudgetState: this.apiBudgetFor(target) } : seen;
+    });
   }
   /** `paths`: a state build's shared folder resolutions, passed only together with its display identity reader. */
   private identityGuard(
@@ -4843,7 +4863,28 @@ export class Controller extends EventEmitter {
       )
     );
   }
-  preview(input: RunInput) {
+  /** The size of model a message needs, judged on this computer. */
+  chooseTier(input: TaskInput, options: Omit<TierOptions, 'goal'> = {}) {
+    return chooseTier(input, { ...options, goal: this.settings.routeGoal });
+  }
+  /**
+   * What a message would get if sent now, by the same built-in judgment; nothing is asked or sent. Only the user's
+   * own words are judged: an assembled prompt carries history and file names that say nothing about the task's size.
+   */
+  preview(input: RunInput, choice?: TierChoice) {
+    if (!input.suggestedTier && !input.model && !input.agentChild && !input.resumeRunId && input.routingPrompt) {
+      const { why, effort, model } = choice ?? this.chooseTier({ text: input.routingPrompt });
+      input = {
+        ...input,
+        ...(model && !input.runtimeId && !input.provider && !input.effort && !input.coordinator
+          ? { modelFromMessage: model }
+          : {}),
+        suggestedTier: why.tier,
+        tierWhy: why,
+        tierBasis: tierBasis(why),
+        ...(input.effort || input.suggestedEffort ? {} : { suggestedEffort: effort }),
+      };
+    }
     return this.previewAfterReset(input);
   }
   private previewAfterReset(input: RunInput, resetIdentity?: string, resetQuota?: RuntimeSnapshot['quota']) {
@@ -4879,6 +4920,10 @@ export class Controller extends EventEmitter {
             {
               runtimeId: run.route.runtimeId,
               accountFingerprint: run.account?.fingerprint ?? run.route.accountFingerprint,
+              model: run.effectiveModel?.model ?? run.route.model,
+              effort: run.route.effort,
+              tier: run.route.targetTier,
+              ...(id === input.continuationRunId && !this.resumable(run, input) ? { cold: true as const } : {}),
             },
           ]
         : [];
@@ -5314,6 +5359,7 @@ export class Controller extends EventEmitter {
       settlingQuotaPools,
       maxRunsPerPool: this.settings.maxRunsPerAccount || undefined,
       burn: this.quotaHistory?.burnRates(),
+      ...(this.settings.accountStrategy === 'rotate' ? { lastUsed: this.store.lastStartByRuntime() } : {}),
       trustedProject: !!input && this.projectTrusted(input),
       ...(input?.latencySensitiveChat
         ? {
@@ -5361,6 +5407,17 @@ export class Controller extends EventEmitter {
          LIMIT 1`,
       )
       .get(nativeSessionId);
+  }
+  /** Whether this message can go on in the native session the run left; otherwise a new one starts, with no cache. */
+  private resumable(run: RunRecord, input: RunInput): boolean {
+    const snapshot = this.snapshots.find((s) => s.id === run.route.runtimeId);
+    return (
+      !!run.nativeSessionId &&
+      answered(run) &&
+      !!snapshot?.capabilities.resume &&
+      !isApiHarness(snapshot.provider) &&
+      this.sameNativePermissions(run, input)
+    );
   }
   private sameNativePermissions(run: RunRecord, input: RunInput): boolean {
     // A legacy resumed run may already have inherited the wrong tool scope.
@@ -5455,13 +5512,9 @@ export class Controller extends EventEmitter {
     const triedSteps = new Set(
       [first, ...attempts].map((run) => contentRelayStep(target(run)?.provider, run.route.model)),
     );
-    const catalogs = this.snapshots
-      .map((snapshot) => this.health(snapshot))
-      .filter((snapshot) =>
-        this.targets.some(
-          (t) => t.id === snapshot.id && t.enabled && !t.executionDisabledByUser && !isRemovedMagpie(t),
-        ),
-      );
+    const catalogs = this.relayCatalogs().filter((snapshot) =>
+      this.targets.some((t) => t.id === snapshot.id && t.enabled && !t.executionDisabledByUser && !isRemovedMagpie(t)),
+    );
     const automatic = (input.toolApprovalMode ?? this.settings.toolApprovalMode ?? 'auto') === 'auto';
     const cursorModels = catalogs
       .filter((snapshot) =>
@@ -5484,7 +5537,7 @@ export class Controller extends EventEmitter {
       routeRule: undefined,
       routingRules: input.routingRules ? { ...input.routingRules, rules: [] } : undefined,
       relayProvider: undefined,
-      excludeRuntimeIds: undefined,
+      excludeRuntimeIds: input.excludedInMessage,
       relayFromRunId: previous.id,
       relayReason: 'content',
       automaticExecutorSelection: true,
@@ -5618,13 +5671,9 @@ export class Controller extends EventEmitter {
       details,
     });
     if (chain.length >= maxRefusalVendors) return stop();
-    const catalogs = this.snapshots
-      .map((snapshot) => this.health(snapshot))
-      .filter((snapshot) =>
-        this.targets.some(
-          (t) => t.id === snapshot.id && t.enabled && !t.executionDisabledByUser && !isRemovedMagpie(t),
-        ),
-      );
+    const catalogs = this.relayCatalogs().filter((snapshot) =>
+      this.targets.some((t) => t.id === snapshot.id && t.enabled && !t.executionDisabledByUser && !isRemovedMagpie(t)),
+    );
     // Set aside every choice from a vendor that already refused: the whole executor when it carries only that
     // vendor (Claude Code, a second Anthropic card), otherwise just those models (Cursor, OpenRouter).
     const excludeRuntimeIds = new Set([...(input.excludeRuntimeIds ?? []), ...chain.map((run) => run.route.runtimeId)]);
@@ -5786,6 +5835,7 @@ export class Controller extends EventEmitter {
     const other = this.targets.some(
       (t) =>
         t.id !== source.id &&
+        !input.excludedInMessage?.includes(t.id) &&
         t.provider === source.provider &&
         t.environment === 'native' &&
         t.enabled &&
@@ -5813,7 +5863,13 @@ export class Controller extends EventEmitter {
       relayProvider: source.provider,
       automaticExecutorSelection: true,
       excludeRuntimeIds: this.targets
-        .filter((t) => !relayable(t) || t.id === source.id || (failedIdentity && identityOf(t) === failedIdentity))
+        .filter(
+          (t) =>
+            !relayable(t) ||
+            t.id === source.id ||
+            input.excludedInMessage?.includes(t.id) ||
+            (failedIdentity && identityOf(t) === failedIdentity),
+        )
         .map((t) => t.id),
       relayFromRunId: previous.id,
       resumeRunId: undefined,
@@ -5824,6 +5880,8 @@ export class Controller extends EventEmitter {
     if (input.hybrid) return;
     input = withoutStepTransport(input);
     const technical = new Set([
+      // Refused by the account, but picked by routing: nobody asked for this model or this account.
+      ...(input.runtimeId || input.provider || input.model ? [] : ['runtime-model-unavailable']),
       'runtime-image-input-unavailable',
       'runtime-image-dropped',
       'authentication-required',
@@ -5885,31 +5943,29 @@ export class Controller extends EventEmitter {
       }
       ancestor = ancestor.relay ? this.store.run(ancestor.relay.fromRunId) : undefined;
     }
-    const catalogs = this.snapshots
-      .map((snapshot) => this.health(snapshot))
-      .filter(
-        (snapshot) =>
-          snapshot.environment === 'native' &&
-          !isRetiredProvider(snapshot.provider) &&
-          snapshot.id !== 'codex-wsl' &&
-          snapshot.gateway !== 'magpie' &&
-          snapshot.installed &&
-          snapshot.capabilities.execute &&
-          !(input.executionPolicy === 'cli-only' && isApiHarness(snapshot.provider)) &&
-          !(input.executionPolicy === 'api-only' && !isApiHarness(snapshot.provider)) &&
-          !input.excludeProviders?.includes(snapshot.provider) &&
-          providerTermsAllow(snapshot.provider, input) &&
-          automaticExecutorAllowed({ ...input, automaticExecutorSelection: true }, this.settings, snapshot.id) &&
-          (!input.attachments?.some((file) => file.kind === 'image') || supportsImageInput(snapshot)) &&
-          this.targets.some(
-            (target) =>
-              target.id === snapshot.id &&
-              target.enabled &&
-              !target.executionDisabledByUser &&
-              !isRemovedMagpie(target) &&
-              (!isDirectPi(target) || this.settings.allowDirectPiApi),
-          ),
-      );
+    const catalogs = this.relayCatalogs().filter(
+      (snapshot) =>
+        snapshot.environment === 'native' &&
+        !isRetiredProvider(snapshot.provider) &&
+        snapshot.id !== 'codex-wsl' &&
+        snapshot.gateway !== 'magpie' &&
+        snapshot.installed &&
+        snapshot.capabilities.execute &&
+        !(input.executionPolicy === 'cli-only' && isApiHarness(snapshot.provider)) &&
+        !(input.executionPolicy === 'api-only' && !isApiHarness(snapshot.provider)) &&
+        !input.excludeProviders?.includes(snapshot.provider) &&
+        providerTermsAllow(snapshot.provider, input) &&
+        automaticExecutorAllowed({ ...input, automaticExecutorSelection: true }, this.settings, snapshot.id) &&
+        (!input.attachments?.some((file) => file.kind === 'image') || supportsImageInput(snapshot)) &&
+        this.targets.some(
+          (target) =>
+            target.id === snapshot.id &&
+            target.enabled &&
+            !target.executionDisabledByUser &&
+            !isRemovedMagpie(target) &&
+            (!isDirectPi(target) || this.settings.allowDirectPiApi),
+        ),
+    );
     // Exhausted accounts can return only through the real health latch and ordinary resource waiting.
     if (!catalogs.some((snapshot) => !excluded.has(snapshot.id)) && saved.errorCode === 'quota-or-rate-limit')
       for (const id of quotaOnly) if (!billingExcluded.has(id)) excluded.delete(id);
@@ -6479,12 +6535,7 @@ export class Controller extends EventEmitter {
     if (effective.hybrid?.role === 'cloud') effective.attachments = undefined;
     protectTextOnly(target);
 
-    if (
-      !parent &&
-      (input.continuationRunId || input.continuationAlternates?.length) &&
-      !isApiHarness(target.provider) &&
-      this.snapshots.find((s) => s.id === target.id)?.capabilities.resume
-    ) {
+    if (!parent && (input.continuationRunId || input.continuationAlternates?.length)) {
       const latest = input.continuationRunId ? this.store.run(input.continuationRunId) : undefined;
       const alternate = input.continuationAlternates?.find((item) => item.runtimeId === decision.runtimeId);
       const candidate =
@@ -6494,11 +6545,8 @@ export class Controller extends EventEmitter {
             ? this.store.run(alternate.runId)
             : undefined;
       if (
-        candidate?.nativeSessionId &&
-        // A run that ended before any reply or tool call (a timeout, a failed start) may name a session its CLI
-        // never saved; continuing then starts fresh with PugPort's own handoff instead.
-        (candidate.status === 'completed' || !!candidate.output.trim() || !!candidate.hadToolActivity) &&
-        this.sameNativePermissions(candidate, effective) &&
+        candidate &&
+        this.resumable(candidate, effective) &&
         this.sameConversation(input.workflowId, candidate.workflowId) &&
         !['queued', 'running', 'waiting-approval'].includes(candidate.status) &&
         candidate.projectPath === project &&

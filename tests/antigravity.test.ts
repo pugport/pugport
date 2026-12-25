@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import type {
   ExecuteContext,
   RunEvent,
+  RouteTier,
   RunInput,
   RuntimeSnapshot,
   RuntimeTarget,
@@ -13,6 +14,7 @@ import type {
 } from '../src/shared/types.ts';
 import {
   antigravityExecutionArgs,
+  antigravityPromptInFile,
   antigravityFailure,
   antigravityLaunchProblem,
   antigravityModels,
@@ -29,6 +31,7 @@ import { isRemovedGoogleCliLaunch } from '../src/server/platform/executables.ts'
 import { antigravityTerminalLoginProblem } from '../src/server/adapters/antigravity-policy.ts';
 import { spawnTarget } from '../src/server/adapters/process.ts';
 import { parseMcpInput } from '../src/server/extensions.ts';
+import { selectAutomaticModel } from '../src/server/model-selection.ts';
 import { route } from '../src/server/routing.ts';
 import { lineExecutor } from '../src/server/node/node-runtimes.ts';
 import { Controller } from '../src/server/controller.ts';
@@ -383,6 +386,18 @@ if (mode === 'quota') {
   process.exit(3);
 }
 out({ type: 'init', conversation_id: 'conv-1' });
+if (process.env.FAKE_AGY_MODE === '1.6') {
+  const step = (step_index, more) => out({ event: 'step_update', step_update: { conversation_id: 'conv-6', step_index, ...more } });
+  out({ event: 'init', conversation_id: 'conv-6', init: { model: 'gemini-helium-low' } });
+  step(0, { state: 'DONE', step_type: 'user_input' });
+  const edit = { step_type: 'tool', tool_name: 'write_file' };
+  step(1, { ...edit, state: 'ACTIVE', tool_info: { name: 'write_file' } });
+  step(1, { ...edit, state: 'ERROR', tool_info: { name: 'write_file', error: { message: 'user denied permission' } } });
+  step(2, { state: 'ACTIVE', step_type: 'agent_response', text_delta: 'Hi ' });
+  step(2, { state: 'DONE', step_type: 'agent_response', text_delta: 'there' });
+  out({ event: 'result', result: { conversation_id: 'conv-6', status: 'SUCCESS', response: 'Hi there', usage: { input_tokens: 3 } } });
+  process.exit(0);
+}
 out({ type: 'step_update', step: { id: 's1', type: 'PLANNER_RESPONSE', text: 'Hel' } });
 out({ type: 'step_update', step: { id: 's1', type: 'PLANNER_RESPONSE', text: 'Hello' } });
 out({ type: 'step_update', step: { id: 's2', tool_name: 'run_command', status: 'running' } });
@@ -435,6 +450,51 @@ const context = (agy: RuntimeTarget, events: RunEvent[], extra: Partial<RunInput
   },
 });
 
+/** As agy 1.6.4 prints them: one model per effort. */
+const listed = antigravityModels(
+  [
+    'gemini-4-neon-high\tGemini Neon (High)',
+    'gemini-4-neon-xhigh\tGemini Neon (XHigh)',
+    'gemini-4-neon-medium\tGemini Neon (Medium)',
+    'gemini-4-neon-low\tGemini Neon (Low)',
+    'gemini-helium-high\tGemini Helium (High)',
+    'gemini-helium-low\tGemini Helium (Low)',
+    'gemini-pro-orchestrator\tOrchestrator (Carbon)',
+    'claude-sonnet-5-5-low\tClaude Sonnet 5.5 (Low)',
+    'claude-sonnet-5-5-medium\tClaude Sonnet 5.5 (Medium)',
+    'claude-sonnet-5-5-high\tClaude Sonnet 5.5 (High)',
+  ].join('\n'),
+);
+
+test('agy models named after their effort are picked by it, and get no second effort', () => {
+  assert.deepEqual(listed.find((model) => model.id === 'gemini-4-neon-high')?.efforts, ['high']);
+  assert.ok(listed.find((model) => model.id === 'gemini-pro-orchestrator')!.efforts.length > 1);
+  assert.ok(
+    listed.every((model) => !model.lightweight),
+    '"gemini" is no "mini"',
+  );
+  const pick = (tier: RouteTier, effort: string) =>
+    selectAutomaticModel(listed, 'antigravity', { tier, effort, goal: 'balanced' })?.id;
+  assert.equal(pick('light', 'low'), 'gemini-helium-low');
+  assert.equal(pick('standard', 'medium'), 'claude-sonnet-5-5-medium');
+  assert.equal(pick('standard', 'high'), 'claude-sonnet-5-5-high');
+  assert.equal(pick('strong', 'high'), 'gemini-4-neon-high');
+  assert.equal(pick('strong', 'xhigh'), 'gemini-4-neon-xhigh');
+
+  const runtime = { ...snapshot('agy', 'antigravity', 'gemini-4-neon-high'), models: listed };
+  const routed = route(
+    { prompt: 'Explain the retry policy.', projectPath: 'example', runtimeId: 'agy', effort: 'xhigh', kind: 'general' },
+    [runtime],
+    settings,
+  );
+  assert.equal(routed.effort, listed.find((model) => model.id === routed.model)!.efforts[0]);
+  const plain = context(target(), []);
+  const args = (model: string, effort: string) =>
+    antigravityExecutionArgs({ ...plain, route: { ...plain.route, model, effort } }, 'Hello.');
+  assert.ok(!args('gemini-4-neon-high', 'high').includes('--effort'));
+  assert.ok(args('gemini-3.5-pro', 'high').includes('--effort'));
+});
+
 test('fake agy: discovered, runs a whole task headless with streaming, and keeps PugPort keys away', async (t) => {
   const agy = fakeAgy(t);
   const adapter = createAntigravityAdapter();
@@ -484,6 +544,31 @@ test('fake agy: discovered, runs a whole task headless with streaming, and keeps
   const signedOut = await adapter.discover(agy.target);
   assert.equal(signedOut.status, 'auth-required');
   assert.doesNotMatch(signedOut.quota.note!, /更新 agy/);
+});
+
+test('fake agy 1.6: its answer is read, and a read-only task runs in plan mode', async (t) => {
+  const agy = fakeAgy(t);
+  process.env.FAKE_AGY_MODE = '1.6';
+  const events: RunEvent[] = [];
+  const ctx = context(agy.target, events);
+  ctx.input.permissionMode = 'read-only';
+  const result = await createAntigravityAdapter().execute(ctx);
+  assert.deepEqual([result.output, result.nativeSessionId], ['Hi there', 'conv-6']);
+  const of = (type: string) => events.filter((event) => event.type === type);
+  assert.deepEqual(
+    of('text').map((event) => event.text),
+    ['Hi ', 'there'],
+  );
+  assert.deepEqual(
+    of('tool').map((event) => event.data?.status),
+    ['inProgress', 'declined'],
+  );
+  assert.equal(of('usage').length, 1);
+  // Plan mode does nothing beside that flag; without it, a task that names a slash command travels in a file.
+  assert.ok(!agy.read().args.includes('--disable-slash-commands'));
+  assert.ok(antigravityPromptInFile('Explain this: /logout', 'agy', true));
+  assert.ok(!antigravityPromptInFile('Read /Users/me/a.ts and src/b.ts', 'agy', true));
+  assert.ok(!antigravityPromptInFile('Explain this: /logout', 'agy'));
 });
 
 test('fake agy: discovery reads agy usage --json into Gemini and Claude/GPT windows', async (t) => {

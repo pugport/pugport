@@ -29,11 +29,12 @@ import { checkedSubscriptionCli } from '../shared/runtime-readiness.ts';
 import {
   automaticEffort,
   isEffortLevel,
+  leftToUser,
   modelDemand,
   modelSelectionReasons,
   modelTier,
   strongCostFamilies,
-  tierLabels,
+  topAutomaticEffort,
   selectAutomaticModel,
   type ModelDemand,
 } from './model-selection.ts';
@@ -41,6 +42,10 @@ import { memberAllowance, type MemberAllowance } from './member-allocation.ts';
 import { automaticApiTarget, automaticExecutorAllowed, paidApiAutoSkipReason } from '../shared/automatic-executors.ts';
 import { candidateInputs, checklistCandidateReason, matchRule } from './routing-rules.ts';
 import { taskCategory } from './task-category.ts';
+import { meansModel, namedCards } from './said-model.ts';
+import { listItems, withoutEnd } from './task-rules.ts';
+import { tierNames } from '../shared/route-why.ts';
+import { providerNames } from '../shared/delegation.ts';
 import { requestsFileChanges } from './task-file-outcome.ts';
 import { isSelfContainedChat, isSimpleFileLookup } from './planning-policy.ts';
 import { categoryLabel, targetLabel } from '../shared/conversation-routing.ts';
@@ -68,6 +73,8 @@ import type {
   Provider,
   QuotaWindow,
   RouteDecision,
+  RouteTier,
+  RouteWhy,
   RunInput,
   RuntimeSnapshot,
   Settings,
@@ -87,6 +94,10 @@ export class RouteUnavailableError extends Error {
   sessionWait = false;
   /** A wait while PugPort starts the chosen local model server; not a reason to propose another route. */
   localServerStart = false;
+  /** Only the first run after a cooldown is in the way: Cursor may stand in, as it did during the cooldown. */
+  trial = false;
+  /** An account that could take it is only having its usage read again after a run, a few seconds at most. */
+  settling = false;
 
   constructor(kind: RouteUnavailableKind, reasons: string[], retryAt?: string) {
     super(reasons.join('\n') || '没有已登录且可用的账号。请打开连接页登录或安装 CLI。');
@@ -154,7 +165,7 @@ const scopedComplexText =
 /** Distinct paths named in a request. */
 const requestPaths = (request: string) => [
   ...new Set(
-    (request.match(/(?:[a-z0-9_.-]+[\\/])*[a-z0-9_.-]+\.[a-z0-9]+/gi) ?? [])
+    (request.match(/(?<![a-z0-9_.-])(?:[a-z0-9_.-]+[\\/]){0,40}[a-z0-9_.-]+\.[a-z0-9]+/gi) ?? [])
       .filter((path) => /[\\/]/.test(path) || (/\.[a-z][a-z0-9]*$/i.test(path) && !/^(?:e\.g|i\.e)$/i.test(path)))
       .map((path) => path.toLowerCase()),
   ),
@@ -163,7 +174,7 @@ const requestPaths = (request: string) => [
 const requestFileCount = (request: string) =>
   Math.max(
     requestPaths(request).length,
-    ...[...request.matchAll(/(\d+)\s*个?\s*(?:files?\b|文件)/giu)].map((match) => Number(match[1])),
+    ...[...request.matchAll(/(?<!\d)(\d{1,9})\s{0,5}个?\s{0,5}(?:files?\b|文件)/giu)].map((match) => Number(match[1])),
   );
 const codePath = /\.(?:[cm]?[jt]sx?|py|go|rs|java|kts?|cs|cpp|cc|c|h|hpp|rb|php|swift|scala|sh|ps1|sql|vue|svelte)$/i;
 
@@ -200,7 +211,7 @@ function taskPolicy(input: RunInput, settings: Settings, task?: TaskFloor) {
       ));
   // The same bounded lookup stays routine in the main task and in a delegated part.
   const fileCount = requestFileCount(request);
-  const itemCount = (request.match(/^[ \t]*(?:\d+[.)、][ \t]*|[-*+][ \t]+)\S/gm) ?? []).length;
+  const itemCount = listItems(request);
   const lookup = !scopedComplex && isSimpleFileLookup(request);
   const inferred = classify(request);
   const judgment = input.taskJudgment;
@@ -225,12 +236,14 @@ function taskPolicy(input: RunInput, settings: Settings, task?: TaskFloor) {
       ? input.suggestedTier
       : undefined;
   const goal = settings.routeGoal ?? 'balanced';
-  // Outside quality mode Laya's judgment decides the main task's tier; the local text classifier only
-  // flags a conflict for the assessment (workspace judgeLaya). Quality mode keeps its strong floor.
-  const layaDecides = !!suggestedTier && input.agentChild !== true && goal !== 'quality';
+  // The user chose the tier for this message: it holds in every mode, and no rule moves it.
+  const asked = !!suggestedTier && input.tierWhy?.cause === 'asked';
+  // The judged tier decides for the main task; the local text classifier only flags a conflict for the assessment
+  // (workspace judgeLaya). For Quality only a judgment that has weighed the goal does (tier-choice.ts).
+  const layaDecides = !!suggestedTier && input.agentChild !== true && (goal !== 'quality' || !!input.tierWhy);
   if (suggestedTier) complex = suggestedTier === 'strong' || (input.agentChild !== true && !layaDecides && complex);
-  // Source evaluation keeps a strong floor even when the preliminary judgment calls it a routine lookup.
-  complex ||= research;
+  // Without a judged tier, weighing sources keeps the strongest model.
+  complex ||= research && !layaDecides;
   const callerTier = input.agentChild === true && !!suggestedTier;
   // Named files raise the floor only for a request to change code, not to rename or translate a couple of files.
   const codeChange =
@@ -246,16 +259,19 @@ function taskPolicy(input: RunInput, settings: Settings, task?: TaskFloor) {
   // The swarm coordinator plans, splits and merges: it asks for the strongest tier, without refusing a light-only pin.
   const coordinator = input.coordinator === true && input.agentChild !== true;
   const preferLight =
-    goal === 'quality'
+    goal === 'quality' && !asked
       ? false
       : suggestedTier
         ? !complex && !coordinator && suggestedTier === 'light'
         : goal === 'save'
           ? !complex && !coordinator
           : !complex && !coordinator && (kind === 'routine' || accepted?.complexity === 'simple' || lightMember);
-  const baseDemand = modelDemand(goal, complex || coordinator, preferLight && !routineFloor);
+  const baseDemand = {
+    ...modelDemand(asked ? 'balanced' : goal, complex || coordinator, preferLight && !routineFloor),
+    goal,
+  };
   const demand =
-    research || suggestedTier === 'strong' || (!callerTier && !layaDecides && (scopedComplex || fileCount >= 5))
+    suggestedTier === 'strong' || (!layaDecides && (research || (!callerTier && (scopedComplex || fileCount >= 5))))
       ? {
           ...baseDemand,
           tier: 'strong' as const,
@@ -265,10 +281,15 @@ function taskPolicy(input: RunInput, settings: Settings, task?: TaskFloor) {
   // Child callers may choose their effort; main-task advice cannot weaken an existing complexity requirement.
   let suggested =
     !input.effort && input.suggestedEffort && isEffortLevel(input.suggestedEffort) ? input.suggestedEffort : undefined;
-  if (suggested && routineFloor && effortLevels.indexOf(suggested) < effortLevels.indexOf('medium'))
+  if (
+    suggested &&
+    (routineFloor || (research && !layaDecides)) &&
+    effortLevels.indexOf(suggested) < effortLevels.indexOf('medium')
+  )
     suggested = undefined;
   if (
     suggested &&
+    (!layaDecides || coordinator) &&
     (input.agentChild !== true || research) &&
     (complex || coordinator) &&
     effortLevels.indexOf(suggested) < effortLevels.indexOf(demand.effort)
@@ -294,14 +315,14 @@ function taskPolicy(input: RunInput, settings: Settings, task?: TaskFloor) {
     complex ||= whole.complex;
     estimate = Math.max(estimate, whole.estimate);
   }
-  // A build step that must change files gets a model that finishes long writes (see model selection). The minute
-  // estimate cannot tell: it defaults to 20 for ordinary work, which would also catch planning and review.
+  // Known from the request itself: the minute estimate defaults to 20 for ordinary work, planning and review included.
   if (
-    input.permissionMode === 'workspace-write' &&
-    input.untrustedContent !== true &&
-    (input.requiresFileChanges === true || input.checkFileChanges === true)
+    (suggestedTier && input.tierWhy?.near) ||
+    (input.permissionMode === 'workspace-write' &&
+      input.untrustedContent !== true &&
+      (input.requiresFileChanges === true || input.checkFileChanges === true))
   )
-    effectiveDemand = { ...effectiveDemand, longWrite: true };
+    effectiveDemand = { ...effectiveDemand, sturdy: true };
   return {
     inferred,
     accepted,
@@ -347,6 +368,11 @@ type Rejection = {
   technical?: boolean;
   /** Rejected only because it cannot run tool-less. */
   toolless?: boolean;
+  runtimeId?: string;
+  /** What RouteWhy.moved says of a chat that lived there, where `kind` would say it wrongly. */
+  moved?: RouteWhy['moved'];
+  trial?: boolean;
+  settling?: boolean;
 };
 
 /** The adapter can answer from the given text alone, with no file, search, shell, web or tool access. */
@@ -368,6 +394,8 @@ type Candidate = {
   allowance?: MemberAllowance & { inFlight: number };
   fill: number;
   headroom?: number;
+  /** The chat's last model, to run on if this account is chosen; accounts still compare on the automatic pick. */
+  keep?: Pick<Candidate, 'model' | 'effort' | 'headroom'>;
   shortQuotaLeft?: number;
   shortQuotaWindow?: string;
   resetOpportunity?: number;
@@ -394,8 +422,21 @@ export type RouteCapacity = {
   maxRunsPerPool?: number;
   /** Quota history's pace per account window, for the predicted-waste preference. */
   burn?: BurnRates;
-  /** Where a continued conversation's native session lives; waste never moves the conversation off it. */
-  continuing?: Array<{ runtimeId: string; accountFingerprint?: string }>;
+  /**
+   * Where a continued conversation's native sessions live and what they last ran with, latest first; waste never moves
+   * the conversation off the latest.
+   */
+  continuing?: Array<{
+    runtimeId: string;
+    accountFingerprint?: string;
+    model?: string;
+    effort?: string;
+    tier?: RouteTier;
+    /** This message cannot go on in the session (other permissions, no reply yet), so its cache is of no use. */
+    cold?: true;
+  }>;
+  /** When each account last started a run, for `rotate`. */
+  lastUsed?: ReadonlyMap<string, number>;
   /** Whether the task's project is trusted (same value the run gets), for Pi's automatic commands. */
   trustedProject?: boolean;
   /** Local completed short-chat observations, separate from provider-reported quota. */
@@ -468,6 +509,35 @@ function modelQuotaUsable(
       );
     })
   );
+}
+
+/** The window furthest ahead of its straight line, with `buffer` percent set aside for the tasks in flight. */
+function windowPace(s: RuntimeSnapshot, windows: QuotaWindow[], buffer: number, now: number): Candidate['pace'] {
+  // Session windows keep their own reserve rule. Each available reset card adds one more window of capacity,
+  // to be spent by the time the first card expires when that comes before the window's reset.
+  const resetCards = availableResetCards(s, now);
+  const cards = resetCards.length;
+  const cardsExpireAt = cards ? Date.parse(resetCards[0]!.expiresAt!) : Infinity;
+  let pace: Candidate['pace'];
+  for (const w of windows) {
+    const length = windowMs(w, s.provider);
+    const reset = Date.parse(w.resetsAt || '');
+    if (isShortQuotaWindow(w) || !(length > 0) || !(reset > now)) continue;
+    const deadline = Math.min(reset, cardsExpireAt);
+    const ideal = Math.min(100, (100 * (deadline - now)) / length) * (1 + cards);
+    const left = 100 * (1 + cards) - w.usedPercent! - buffer;
+    const value = left / Math.max(ideal, 1);
+    if (!pace || value < pace.value)
+      pace = {
+        value,
+        left,
+        ideal,
+        what: quotaName(w),
+        cards,
+        ...(deadline < reset ? { cardsExpireAt: deadline } : {}),
+      };
+  }
+  return pace;
 }
 
 /** The Cursor window with the least spendable quota, paired with its own reserve; undefined if unknown. */
@@ -674,8 +744,13 @@ export function resetTieBands(resets: readonly (number | undefined)[]): (number 
 }
 /** Expiring credit at least this far behind its line takes a follow-up that starts new work (dollars). */
 const newTaskSwitchUsd = 50;
-/** Provider prompt caches (per account) last about five minutes; leaving a session re-reads its whole context. */
-const cacheTtlMs = 5 * 60_000;
+/**
+ * How long a vendor keeps a chat's prompt cache after its last request; leaving a warm session re-reads its whole
+ * context. On a subscription Claude Code asks for the one-hour cache, and Codex still hit it after 20 to 30 idle minutes
+ * in 14 of 14 turns measured here (OpenAI documents 30 for its newest models). Everything else is counted at five.
+ */
+const cacheTtlMs = (provider: Provider | undefined, subscription: boolean) =>
+  (!subscription ? 5 : provider === 'claude' ? 60 : provider === 'codex' ? 30 : 5) * 60_000;
 const largeContextTokens = 200_000;
 const mediumContextTokens = 50_000;
 const tokenText = (tokens: number) => `${Math.max(1, Math.round(tokens / 10_000))} 万 token`;
@@ -703,6 +778,8 @@ function unavailable(rejections: Rejection[]): RouteUnavailableError {
     chosen.retryAt === undefined ? undefined : new Date(chosen.retryAt).toISOString(),
   );
   error.technicalFallbackAllowed = eligible;
+  error.trial = immediate.length > 0 && immediate.every((rejection) => rejection.trial);
+  error.settling = temporary.some((rejection) => rejection.settling);
   return error;
 }
 
@@ -836,7 +913,7 @@ export function route(
   return { ...decision, reasons: [note, ...decision.reasons] };
 }
 
-/** An executor read from the message is a preference: when it cannot take the task, routing chooses as usual. */
+/** A model or an executor read from the message is a preference: when it cannot take the task, routing chooses as usual. */
 function routeMessagePreference(
   input: RunInput,
   snapshots: RuntimeSnapshot[],
@@ -844,6 +921,56 @@ function routeMessagePreference(
   capacity: Set<string> | RouteCapacity,
   now: number,
 ): RouteDecision {
+  const { excludedInMessage: ruledOut, ...allowed } = input;
+  if (ruledOut?.length) {
+    try {
+      return routeMessagePreference(allowed, snapshots, settings, capacity, now);
+    } catch (error) {
+      // While somebody else is only busy or out of usage, the message's word holds and the task waits.
+      if (!(error instanceof RouteUnavailableError) || error.kind !== 'unavailable' || input.relayReason) throw error;
+      const excludeRuntimeIds = input.excludeRuntimeIds?.filter((id) => !ruledOut.includes(id));
+      const decision = routeMessagePreference({ ...allowed, excludeRuntimeIds }, snapshots, settings, capacity, now);
+      const chosen = snapshots.find((snapshot) => snapshot.id === decision.runtimeId)?.label ?? decision.runtimeId;
+      const note = `消息里说不用 ${chosen}，但没有别的账户能接，这次还是用了它`;
+      return {
+        ...decision,
+        ...(decision.why ? { why: { ...decision.why, moved: 'only' as const } } : {}),
+        reasons: [note, ...decision.reasons],
+        warnings: [note, ...decision.warnings],
+      };
+    }
+  }
+  const { modelFromMessage: said, ...rest } = allowed;
+  if (said) {
+    for (const cursor of input.model ? [] : [false, true]) {
+      const cards = namedCards(said, snapshots, cursor);
+      if (!cards.some(({ models }) => models.length)) continue;
+      try {
+        const { why, reasons, ...decision } = routeMessagePreference(rest, cards, settings, capacity, now);
+        // The other accounts were left out on purpose: neither their empty lists nor a move away from one says more.
+        return {
+          ...decision,
+          reasons: reasons.map((reason) => reason.replace('尚无可用模型目录', '没有消息里点名的模型')),
+          ...(why ? { why: { ...why, moved: undefined } } : {}),
+        };
+      } catch (error) {
+        // Seconds after it wrote the plan, the named model is still the one to do the work.
+        if (!(error instanceof RouteUnavailableError) || error.sessionWait || error.settling) throw error;
+      }
+    }
+    const decision = routeMessagePreference(rest, snapshots, settings, capacity, now);
+    const card = snapshots.find(({ id }) => id === decision.runtimeId);
+    const model = card?.models.find(({ id }) => id === decision.model);
+    if (!card || !model || meansModel(said, card.provider, model)) return decision;
+    const name = said[0]!.toUpperCase() + said.slice(1);
+    const note = `消息里提到的 ${name} 这次接不了，已自动改用 ${decision.model}`;
+    return {
+      ...decision,
+      ...(decision.why ? { why: { ...decision.why, moved: 'named' as const } } : {}),
+      reasons: [note, ...decision.reasons],
+      warnings: [note, ...decision.warnings],
+    };
+  }
   try {
     return routeByStep(input, snapshots, settings, capacity, now);
   } catch (error) {
@@ -851,8 +978,10 @@ function routeMessagePreference(
     if (
       !(error instanceof RouteUnavailableError) ||
       !(input.runtimeIdFromMessage || input.runtimeIdFromMode) ||
+      error.sessionWait ||
+      error.settling ||
       input.allowExecutorFallback === false ||
-      !input.runtimeId
+      !(input.runtimeId || (input.runtimeIdFromMessage && input.provider))
     )
       throw error;
     // The saved Navigator route names model and effort for its own card; they do not carry to another card.
@@ -860,6 +989,7 @@ function routeMessagePreference(
       {
         ...input,
         runtimeId: undefined,
+        ...(fromMode ? {} : { provider: undefined }),
         runtimeIdFromMessage: undefined,
         runtimeIdFromMode: undefined,
         ...(fromMode ? { model: undefined, effort: undefined } : {}),
@@ -869,12 +999,23 @@ function routeMessagePreference(
       capacity,
       now,
     );
-    const named = snapshots.find((snapshot) => snapshot.id === input.runtimeId)?.label ?? input.runtimeId;
+    const card = snapshots.find((snapshot) => snapshot.id === input.runtimeId);
+    const named = input.runtimeId ? (card?.label ?? input.runtimeId) : providerNames[input.provider!];
     const chosen = snapshots.find((snapshot) => snapshot.id === decision.runtimeId)?.label ?? decision.runtimeId;
+    // Words alone never start paying per use.
+    const paid = !!card && !automaticApiTarget(card, now);
     const note = fromMode
       ? `领航员使用的 ${named} 这次接不了，已自动改用 ${chosen}`
-      : `消息里提到的 ${named} 这次接不了，已自动改用 ${chosen}`;
-    return { ...decision, reasons: [note, ...decision.reasons], warnings: [note, ...decision.warnings] };
+      : paid
+        ? `消息里提到的 ${named} 按用量收费，要你自己选中才会用；这次用了 ${chosen}`
+        : `消息里提到的 ${named} 这次接不了，已自动改用 ${chosen}`;
+    const moved = paid ? ('paid' as const) : ('account' as const);
+    return {
+      ...decision,
+      ...(decision.why && !fromMode ? { why: { ...decision.why, moved } } : {}),
+      reasons: [note, ...decision.reasons],
+      warnings: [note, ...decision.warnings],
+    };
   }
 }
 
@@ -909,7 +1050,7 @@ function routeByStep(
     const selected = snapshots.find((snapshot) => snapshot.id === decision.runtimeId);
     const preferred = input.stepTransport === 'api' ? 'API 卡' : 'CLI 执行器';
     const causes = [
-      ...new Set(error.reasons.map((reason) => reason.slice(reason.indexOf('：') + 1).replace(/[。.\s]+$/, ''))),
+      ...new Set(error.reasons.map((reason) => withoutEnd(reason.slice(reason.indexOf('：') + 1), '。. \n'))),
     ]
       .slice(0, 3)
       .join('；');
@@ -1361,6 +1502,9 @@ function routeAutomatic(
           const note = `首选执行器 ${preferred?.label ?? provider ?? input.model} 的技术能力或资源当前不可用，已自动切换到 ${decision.runtimeId} / ${decision.model}`;
           return {
             ...decision,
+            ...(decision.why && input.runtimeIdFromMessage
+              ? { why: { ...decision.why, moved: 'account' as const } }
+              : {}),
             reasons: [
               note,
               ...error.reasons.map((reason) => reason.replace('不会自动替换已指定的执行器。', '')),
@@ -1376,7 +1520,7 @@ function routeAutomatic(
       }
     }
     const fallback =
-      error instanceof RouteUnavailableError && error.kind === 'quota'
+      error instanceof RouteUnavailableError && (error.kind === 'quota' || error.trial)
         ? cursorFallback(input, snapshots, settings, capacity, now)
         : undefined;
     if (!fallback) throw error;
@@ -1487,14 +1631,18 @@ function cursorFallback(
   const pool = selected.quotaPool;
   const effort = nativeEffort;
   const sourceLabel = pinned?.label ?? source.label;
-  const cooling = Date.parse(pinned?.executorCooldown?.retryAt ?? '') > now;
+  const cooling = Date.parse(source.executorCooldown?.retryAt ?? '') > now;
   const note = cooling
     ? pool
       ? `${sourceLabel} 连续技术失败，正在冷却，这次改由 ${cursor.label} 的 ${model} 运行（同款模型 ${family}，计入 ${cursorModelPoolLabel(pool)} 额度）`
       : `${sourceLabel} 连续技术失败，正在冷却，这次改由 ${cursor.label} 的 ${model} 运行（同款模型 ${family}）`
-    : pool
-      ? `${sourceLabel} 的额度已低于保留线，这次改由 ${cursor.label} 的 ${model} 运行（同款模型 ${family}，计入 ${cursorModelPoolLabel(pool)} 额度）`
-      : `${sourceLabel} 的额度已低于保留线，这次改由 ${cursor.label} 的 ${model} 运行（同款模型 ${family}）`;
+    : source.executorProbing
+      ? pool
+        ? `${sourceLabel} 技术失败后正在试跑，这次改由 ${cursor.label} 的 ${model} 运行（同款模型 ${family}，计入 ${cursorModelPoolLabel(pool)} 额度）`
+        : `${sourceLabel} 技术失败后正在试跑，这次改由 ${cursor.label} 的 ${model} 运行（同款模型 ${family}）`
+      : pool
+        ? `${sourceLabel} 的额度已低于保留线，这次改由 ${cursor.label} 的 ${model} 运行（同款模型 ${family}，计入 ${cursorModelPoolLabel(pool)} 额度）`
+        : `${sourceLabel} 的额度已低于保留线，这次改由 ${cursor.label} 的 ${model} 运行（同款模型 ${family}）`;
   return {
     input: {
       ...input,
@@ -1598,7 +1746,9 @@ function routeOnce(
   // Finishing shortly before a reset is useful too. A deadline constrains completion, not reset time.
   const opportunityMinutes = Math.max(estimate * 2, 60);
   const opportunityHorizon = now + opportunityMinutes * 60_000;
-  const preferExpiring = schedule?.preferExpiringQuota !== false && !input.runtimeId;
+  // Taking turns or finishing one account first is the user's own order: expiry and pace no longer decide.
+  const strategy = input.agentChild === true || input.runtimeId ? 'auto' : (settings.accountStrategy ?? 'auto');
+  const preferExpiring = schedule?.preferExpiringQuota !== false && !input.runtimeId && strategy === 'auto';
   const burn = capacity instanceof Set ? undefined : capacity.burn;
   const continuing =
     capacity instanceof Set || (!input.continuationRunId && !input.continuationAlternates?.length)
@@ -1606,7 +1756,12 @@ function routeOnce(
       : capacity.continuing;
   // A warm cache makes the session sticky in proportion to what a switch would re-read on another account.
   const session = input.continuationContext;
-  const cacheWarm = !!continuing && now - Date.parse(session?.endedAt ?? '') < cacheTtlMs;
+  const sessionSnapshot = snapshots.find((s) => s.id === continuing?.[0]?.runtimeId);
+  const cacheWarm =
+    !!continuing &&
+    !continuing[0]?.cold &&
+    now - Date.parse(session?.endedAt ?? '') <
+      cacheTtlMs(sessionSnapshot?.provider, !!sessionSnapshot && checkedSubscriptionCli(sessionSnapshot));
   const sessionTokens = cacheWarm ? (session?.tokens ?? 0) : 0;
   // Unknown session size keeps the usual threshold; a cache known to be cold costs the same on any account.
   const yieldBelow =
@@ -1619,10 +1774,18 @@ function routeOnce(
           : sessionTokens >= mediumContextTokens || !input.continuationNewTask
             ? yieldPace
             : 1;
-  const sessionCard = (s: RuntimeSnapshot) =>
-    continuing?.some(
+  // 0 for the account of the chat's last turn, more for one with an older session, -1 for one the chat never used.
+  const sessionAge = (s: RuntimeSnapshot) =>
+    continuing?.findIndex(
       (item) => item.runtimeId === s.id && (item.accountFingerprint ?? '') === (s.accountFingerprint ?? ''),
-    ) ?? false;
+    ) ?? -1;
+  const sessionCard = (s: RuntimeSnapshot) => sessionAge(s) === 0;
+  // Caches are per model: another one re-reads the whole history uncached, which costs more than a cheaper model
+  // saves. A tier the user asked for is obeyed all the same.
+  const keepable =
+    !input.model && sessionTokens >= mediumContextTokens && input.tierWhy?.cause !== 'asked'
+      ? continuing?.[0]
+      : undefined;
   const settlingSession = new Set<string>();
   const preferCli = input.executionPolicy === 'cli-first' || settings.preferCli;
   const strongFit = (c: Pick<Candidate, 'snapshot' | 'model'>) =>
@@ -1726,8 +1889,16 @@ function routeOnce(
       failureKind: RouteUnavailableKind = 'unavailable',
       retryAt?: number,
       technical = false,
+      moved?: RouteWhy['moved'],
     ) => {
-      rejections.push({ kind: failureKind, reasons: [`${s.label}：${why}`], retryAt, technical });
+      rejections.push({
+        kind: failureKind,
+        reasons: [`${s.label}：${why}`],
+        retryAt,
+        technical,
+        runtimeId: s.id,
+        moved,
+      });
     };
     if (s.gateway === 'magpie' || s.id === 'pi-magpie') {
       reject('Magpie 网关已移除，请选择原生 CLI 或已配置的 API 执行器');
@@ -1811,6 +1982,8 @@ function routeOnce(
         `连续 ${s.executorCooldown!.streak} 次技术失败，冷却到 ${new Date(cooldownUntil).toTimeString().slice(0, 5)}`,
         'quota',
         cooldownUntil,
+        false,
+        'unavailable',
       );
       continue;
     }
@@ -1862,6 +2035,12 @@ function routeOnce(
     }
     const pool = quotaPoolKey(s);
     const inFlight = capacity instanceof Set ? 0 : (capacity.reservations.get(pool) ?? 0);
+    // One trial, not every waiting task at once: its first reply ends it, a failure starts a longer rest.
+    if (automaticRoute && s.executorProbing) {
+      reject('技术失败后的冷却刚结束，先试跑一个任务，它有回应后再接新任务', 'capacity');
+      rejections.at(-1)!.trial = true;
+      continue;
+    }
     if (s.apiBudgetState) {
       const budget = s.apiBudgetState;
       if (budget.phase === 'expired') {
@@ -1910,9 +2089,11 @@ function routeOnce(
       s.provider === 'cursor' && !input.model && !mature
         ? pickCursorModel(s, eligibleModels, settings, demand, complex, modelReservations, now)
         : undefined;
+    // Where the effort is part of a model's name (agy), the one the user set counts in this choice.
+    const wanted = mapEffort ? { ...demand, effort: input.effort! } : demand;
     let model = input.model
       ? models[0]
-      : (cursorPick?.model ?? selectAutomaticModel(eligibleModels, s.provider, demand));
+      : (cursorPick?.model ?? selectAutomaticModel(eligibleModels, s.provider, wanted));
     if (distributeChildren && model) {
       const tier = modelTier(model, s.provider);
       const sameTier = (cursorPick?.group ?? eligibleModels).filter(
@@ -1922,7 +2103,7 @@ function routeOnce(
       model = selectAutomaticModel(
         sameTier.filter((candidate) => modelReservations(candidate) === leastPressure),
         s.provider,
-        demand,
+        wanted,
       );
     }
     if (!model) {
@@ -1948,7 +2129,7 @@ function routeOnce(
       continue;
     }
     if (automaticRoute && s.gateway === 'api' && demand.goal === 'quality' && !strongFit({ snapshot: s, model })) {
-      reject('API 模型不满足质量档要求，不能为消耗到期额度降档');
+      reject('API 模型不满足质量档要求，不能为消耗到期额度降档', 'unavailable', undefined, false, 'tier');
       continue;
     }
     // Same rule as pay-per-use API cards: paid Cursor models run only when the user names the executor and model.
@@ -1966,8 +2147,11 @@ function routeOnce(
       reject(`${model.label} 不支持自动执行模式；请换模型，或在设置里把工具执行改为逐项确认`);
       continue;
     }
-    if (!input.model && complex && modelTier(model, s.provider) === 'light') {
-      reject('仅有轻量模型，不满足当前架构任务或复杂任务的默认能力要求');
+    // Only work that was judged to need more is refused: asked for "stronger", or in Quality, the best there is answers.
+    const judgedHard =
+      !input.tierWhy || (input.tierWhy.cause === 'judged' && (demand.goal !== 'quality' || demand.effort === 'xhigh'));
+    if (!input.model && complex && judgedHard && modelTier(model, s.provider) === 'light') {
+      reject('仅有轻量模型，不满足当前架构任务或复杂任务的默认能力要求', 'unavailable', undefined, false, 'tier');
       continue;
     }
     if (distributeChildren && demand.tier !== 'light' && modelTier(model, s.provider) === 'light') {
@@ -1995,6 +2179,7 @@ function routeOnce(
       if (sessionCard(s) && now - Date.parse(session?.endedAt ?? '') < 5_000) settlingSession.add(s.id);
       else {
         reject('此账号正在同步任务后的额度结算，其他账号仍可执行', 'capacity');
+        rejections.at(-1)!.settling = true;
         continue;
       }
     }
@@ -2006,9 +2191,11 @@ function routeOnce(
         continue;
       }
     }
-    const effort = mapEffort
-      ? nearestEffort(model.efforts, input.effort!)
-      : input.effort || automaticEffort(model, demand.effort);
+    const effortOn = (candidate: ModelInfo) =>
+      mapEffort
+        ? nearestEffort(candidate.efforts, input.effort!)
+        : input.effort || automaticEffort(candidate, demand.effort);
+    const effort = effortOn(model);
     const quotaInFlight = modelReservations(model);
     const warnings: string[] = [];
     let headroom: number | undefined;
@@ -2097,6 +2284,7 @@ function routeOnce(
         rejections.push({
           kind: needsRefresh ? 'refresh' : 'quota',
           technical: !needsRefresh,
+          runtimeId: s.id,
           reasons: windowReasons,
           // Every blocking window on this candidate must reset before a fresh check could admit it.
           retryAt: blockingResets.length ? Math.max(...blockingResets) : undefined,
@@ -2125,32 +2313,7 @@ function routeOnce(
           left: 100 - last.usedPercent! - (quotaInFlight ? Math.max(5, settings.reservePercent) * quotaInFlight : 0),
           resetAt: Date.parse(last.resetsAt!),
         };
-      // Session windows keep their own reserve rule. Each available reset card adds one more window of capacity,
-      // to be spent by the time the first card expires when that comes before the window's reset.
-      const resetCards = availableResetCards(s, now);
-      const cards = resetCards.length;
-      const cardsExpireAt = cards ? Date.parse(resetCards[0]!.expiresAt!) : Infinity;
-      for (const w of windows) {
-        const length = windowMs(w, s.provider);
-        const reset = Date.parse(w.resetsAt || '');
-        if (isShortQuotaWindow(w) || !(length > 0) || !(reset > now)) continue;
-        const deadline = Math.min(reset, cardsExpireAt);
-        const ideal = Math.min(100, (100 * (deadline - now)) / length) * (1 + cards);
-        const left =
-          100 * (1 + cards) -
-          w.usedPercent! -
-          (quotaInFlight ? Math.max(5, settings.reservePercent) * quotaInFlight : 0);
-        const value = left / Math.max(ideal, 1);
-        if (!pace || value < pace.value)
-          pace = {
-            value,
-            left,
-            ideal,
-            what: quotaName(w),
-            cards,
-            ...(deadline < reset ? { cardsExpireAt: deadline } : {}),
-          };
-      }
+      pace = windowPace(s, windows, Math.max(5, settings.reservePercent) * quotaInFlight, now);
       if (preferExpiring) {
         const window = windowWaste(
           s,
@@ -2222,12 +2385,44 @@ function routeOnce(
       }
     }
     const load = routingLoad(capacity, s, model);
+    const last =
+      keepable && sessionCard(s) && !cursorPick
+        ? availableModels.find((candidate) => candidate.id === keepable.model)
+        : undefined;
+    let keep: Candidate['keep'];
+    // Never a step down, neither from what the message needs nor from the automatic pick, and never a choice that
+    // automatic selection leaves to the user.
+    if (
+      last &&
+      !leftToUser(last, s.provider, demand.goal) &&
+      tierRank[modelTier(last, s.provider)] >= Math.max(tierRank[demand.tier], tierRank[modelTier(model, s.provider)])
+    ) {
+      const windows = s.quota.status === 'known' ? quotaWindowsForModel(s.quota, last, s.provider) : [];
+      const buffer = Math.max(5, settings.reservePercent) * modelReservations(last);
+      const lastPace = windowPace(s, windows, buffer, now);
+      const level = (value: string) => effortLevels.indexOf(value);
+      // A limit of its own that is far ahead of plan outweighs the cache.
+      if (!lastPace || lastPace.value >= Math.min(yieldBelow, pace?.value ?? Infinity))
+        keep = {
+          model: last,
+          effort:
+            !input.effort &&
+            keepable!.effort &&
+            last.efforts.includes(keepable!.effort) &&
+            level(keepable!.effort) >= level(demand.effort) &&
+            level(keepable!.effort) <= level(topAutomaticEffort(demand.goal))
+              ? keepable!.effort
+              : effortOn(last),
+          headroom: windows.length ? Math.min(...windows.map((w) => 100 - w.usedPercent!)) - buffer : undefined,
+        };
+    }
     candidates.push({
       snapshot: s,
       model,
       effort,
       warnings,
       headroom,
+      ...(keep ? { keep } : {}),
       shortQuotaLeft,
       ...(shortQuotaWindow ? { shortQuotaWindow } : {}),
       resetOpportunity,
@@ -2264,6 +2459,7 @@ function routeOnce(
       for (const candidate of redirected)
         rejections.push({
           kind: 'quota',
+          runtimeId: candidate.snapshot.id,
           reasons: [
             `${candidate.snapshot.label}：${candidate.shortQuotaWindow ?? '5 小时额度'}只剩 ${candidate.shortQuotaLeft}%，长任务改派`,
           ],
@@ -2317,8 +2513,10 @@ function routeOnce(
     creditPriority(b) - creditPriority(a);
   const firstCredit = candidates.filter((candidate) => creditPriority(candidate) > 0).sort(creditOrder)[0];
   // Give eligible credits one cross-resource score so their expiry order stays transitive with CLI candidates.
+  // An executor that keeps failing this kind of task is no use for quota that is about to expire.
   const urgency = (candidate: Candidate) =>
     preferExpiring &&
+    !struggle(candidate) &&
     (!input.continuationRunId || creditPriority(candidate) > 0) &&
     (!allowed.length || allowed.includes(routeKey(candidate.snapshot))) &&
     tierRank[modelTier(candidate.model, candidate.snapshot.provider)] >= tierRank[demand.tier]
@@ -2326,10 +2524,11 @@ function routeOnce(
       : 0;
   // Behind-pace expiring credit goes first: a nearly spent credit forecasts little waste in percent of its limit,
   // so window waste of another card must not outrank it. Other resources then compete on waste per hour.
+  const creditFirst = (c: Candidate) => creditPriority(c) > 0 && !struggle(c);
   const expiryOrder = (a: Candidate, b: Candidate) =>
-    Number(creditPriority(b) > 0) - Number(creditPriority(a) > 0) ||
+    Number(creditFirst(b)) - Number(creditFirst(a)) ||
     urgency(b) - urgency(a) ||
-    (creditPriority(a) > 0 && creditPriority(b) > 0 ? creditOrder(a, b) : 0);
+    (creditFirst(a) && creditFirst(b) ? creditOrder(a, b) : 0);
   // The cheapest executor is not the cheapest finished task: one that keeps failing this kind of task goes last.
   const strugglingIds = new Set(input.runtimeId ? [] : (input.struggling?.[kind] ?? []));
   const struggle = (c: Candidate) => Number(strugglingIds.has(c.snapshot.id));
@@ -2367,7 +2566,7 @@ function routeOnce(
         targetTierOrder.indexOf(modelTier(b.model, b.snapshot.provider))
       : 0;
   const strongCostOrder = (a: Candidate, b: Candidate) => {
-    if (!openMain || demand.tier !== 'strong' || stays(a) || stays(b)) return 0;
+    if (!openMain || demand.tier !== 'strong' || sessionRank(a) || sessionRank(b)) return 0;
     const rank = (c: Candidate) => {
       const index = strongCostFamilies.indexOf(c.snapshot.provider as (typeof strongCostFamilies)[number]);
       return index < 0 ? strongCostFamilies.length : index;
@@ -2385,27 +2584,45 @@ function routeOnce(
     );
   const spareOrder = (a: Candidate, b: Candidate) => spare(b) - spare(a);
   const tierOf = (c: Candidate) => modelTier(c.model, c.snapshot.provider);
-  // An on-pace account of the same tier: an account ahead of plan yields to it.
+  // An on-pace account of the same tier: an account ahead of plan yields to it. A warm chat, which passes over a better
+  // tier match (holds), yields to an on-pace one of those too.
   const onPaceAlternative = (c: Candidate) =>
     candidates.find(
-      (other) => other !== c && tierOf(other) === tierOf(c) && !struggle(other) && (other.pace?.value ?? 0) >= 1,
+      (other) =>
+        other !== c &&
+        (tierOf(other) === tierOf(c) ||
+          (cacheWarm && targetTierOrder.indexOf(tierOf(other)) < targetTierOrder.indexOf(tierOf(c)))) &&
+        !struggle(other) &&
+        (other.pace?.value ?? 0) >= 1,
     );
-  // A continued conversation keeps the account its native session lives on, so waste cannot break the session.
-  // Only an account clearly ahead of plan hands the next turn to an on-pace account of the same tier.
-  const continued = (c: Candidate) =>
-    continuing?.some(
-      (session) =>
-        c.snapshot.id === session.runtimeId &&
-        (c.snapshot.accountFingerprint ?? '') === (session.accountFingerprint ?? ''),
-    ) ?? false;
-  const stays = (c: Candidate) =>
-    continued(c) && !(preferExpiring && c.pace && c.pace.value < yieldBelow && onPaceAlternative(c));
-  const stayOrder = (a: Candidate, b: Candidate) => Number(stays(b)) - Number(stays(a));
+  // A continued conversation keeps the account of its last turn, so waste cannot break the session; an account with an
+  // older session of the chat comes next, before one it never used. Only an account clearly ahead of plan hands the
+  // next turn to an on-pace account of the same tier.
+  const continued = (c: Candidate) => sessionAge(c.snapshot) >= 0;
+  const sessionRank = (c: Candidate) =>
+    !continued(c) || (preferExpiring && c.pace && c.pace.value < yieldBelow && onPaceAlternative(c))
+      ? 0
+      : sessionCard(c.snapshot)
+        ? 2
+        : 1;
+  const stays = (c: Candidate) => sessionRank(c) === 2;
+  const stayOrder = (a: Candidate, b: Candidate) => sessionRank(b) - sessionRank(a);
+  // While the cache is warm the account comes before a better tier match: a cheaper model elsewhere re-reads it all.
+  const holds = (c: Candidate) => Number(cacheWarm && stays(c) && !missesTier(c));
+  const holdOrder = (a: Candidate, b: Candidate) => holds(b) - holds(a);
+  const lastUsed = capacity instanceof Set ? undefined : capacity.lastUsed;
+  const cardOrder = new Map(snapshots.map((s, index) => [s.id, index]));
+  const turnOrder = (a: Candidate, b: Candidate) =>
+    strategy === 'auto'
+      ? 0
+      : stayOrder(a, b) ||
+        (strategy === 'rotate' ? (lastUsed?.get(a.snapshot.id) ?? 0) - (lastUsed?.get(b.snapshot.id) ?? 0) : 0) ||
+        cardOrder.get(a.snapshot.id)! - cardOrder.get(b.snapshot.id)!;
   // Anchor tolerance bands to their highest pace; pairwise ties can create sorting cycles.
   const paceRanks = new Map<Candidate, number>();
   for (const tier of new Set(candidates.map(tierOf))) {
     const paced = candidates
-      .filter((c) => tierOf(c) === tier && c.pace && !stays(c))
+      .filter((c) => tierOf(c) === tier && c.pace && !sessionRank(c))
       .sort((a, b) => b.pace!.value - a.pace!.value);
     let anchor = Infinity,
       rank = -1;
@@ -2438,8 +2655,8 @@ function routeOnce(
     tierOf(a) !== tierOf(b) ||
     !a.pace ||
     !b.pace ||
-    stays(a) ||
-    stays(b)
+    sessionRank(a) ||
+    sessionRank(b)
       ? 0
       : planCapacity(b) - planCapacity(a);
   // Accounts of one platform are banded among themselves; each sort below compares members of one group only.
@@ -2457,6 +2674,8 @@ function routeOnce(
           return a.snapshot.environment === 'native' ? -1 : 1;
         return (
           b.fit - a.fit ||
+          holdOrder(a, b) ||
+          turnOrder(a, b) ||
           // Within one platform, prefer an account offering the requested model tier before comparing its quota.
           Number(modelTier(b.model, b.snapshot.provider) === demand.tier) -
             Number(modelTier(a.model, a.snapshot.provider) === demand.tier) ||
@@ -2556,7 +2775,12 @@ function routeOnce(
             ? 3
             : 2;
       const savingOrder =
-        costRank(a) - costRank(b) || b.fit - a.fit || struggle(a) - struggle(b) || stayOrder(a, b) || wasteOrder(a, b);
+        costRank(a) - costRank(b) ||
+        b.fit - a.fit ||
+        struggle(a) - struggle(b) ||
+        missesTier(a) - missesTier(b) ||
+        stayOrder(a, b) ||
+        wasteOrder(a, b);
       if (savingOrder) return savingOrder;
     }
     // Fixed per-candidate keys keep three-way comparisons transitive. CLI-first retains its established
@@ -2577,7 +2801,8 @@ function routeOnce(
       b.fit - a.fit ||
       missesTier(a) - missesTier(b) ||
       struggle(a) - struggle(b) ||
-      (openMain ? transportRank(a) - transportRank(b) : 0) ||
+      (openMain ? transportRank(a) - transportRank(b) || holdOrder(a, b) : 0) ||
+      (openMain ? turnOrder(a, b) : 0) ||
       mainTierOrder(a, b) ||
       (openMain ? paceOrder(a, b) || capacityOrder(a, b) : 0) ||
       strongCostOrder(a, b) ||
@@ -2624,6 +2849,7 @@ function routeOnce(
       // Native Grok comes first for adult material; otherwise Cursor's Grok competes with it on pace.
       (!mature && standIn(a) !== standIn(b) ? paceOrder(a, b) : 0) ||
       Number(standIn(a)) - Number(standIn(b)) ||
+      holdOrder(a, b) ||
       mainTierOrder(a, b) ||
       strongCostOrder(a, b) ||
       knownOrder ||
@@ -2730,7 +2956,7 @@ function routeOnce(
         : `排在 ${s.label} 之后`;
     if (input.continuationRunId) return '这条消息续接原会话，不换卡';
     if (allowed.length && !allowed.includes(routeKey(other))) return '任务类别规则指定了其他平台';
-    return `没有达到任务所需${tierLabels[demand.tier]}档的模型`;
+    return `没有达到任务所需${tierNames[demand.tier]}档的模型`;
   };
   if (preferExpiring)
     for (const other of snapshots)
@@ -2765,6 +2991,10 @@ function routeOnce(
   const wasteFirst =
     wasteRank(chosen) > 0 && candidates.some((other) => other !== chosen && wasteRank(other) < wasteRank(chosen));
   if (wasteFirst) scheduleReasons.push(wasteReason(s.label, chosen.waste!, now));
+  else if (strategy !== 'auto' && !continued(chosen) && candidates.length > 1)
+    scheduleReasons.push(
+      strategy === 'rotate' ? `轮流使用：这次轮到 ${s.label}，它最久没用过` : `用完一个再换：按账户顺序先用 ${s.label}`,
+    );
   else if (stays(chosen) && candidates.some((other) => !stays(other)))
     scheduleReasons.push(
       sessionTokens
@@ -2787,7 +3017,7 @@ function routeOnce(
       ? `${c.snapshot.label} ${c.pace!.what}超前（剩 ${Math.round(c.pace!.left)}%，含 ${c.pace!.cards} 张重置卡，按进度应剩 ${Math.round(c.pace!.ideal)}%）`
       : `${c.snapshot.label} ${c.pace!.what}超前（剩 ${Math.round(c.pace!.left)}%，按进度应剩 ${Math.round(c.pace!.ideal)}%）`;
   const sameTier = candidates.filter((other) => other !== chosen && other.pace && tierOf(other) === tierOf(chosen));
-  const yielded = sameTier.find((other) => continued(other) && !stays(other));
+  const yielded = sameTier.find((other) => sessionCard(other.snapshot) && !stays(other));
   const ahead = sameTier.filter((other) => other.pace!.value < 1).sort((a, b) => b.pace!.left - a.pace!.left)[0];
   if (preferExpiring && chosen.pace && !wasteFirst) {
     if (chosen.pace.cardsExpireAt && sameTier.length) {
@@ -2839,18 +3069,56 @@ function routeOnce(
     );
     warnings.push('临近重置排序是启发式；平台能力没有实测等价保证，重置只代表刷新观察点，不承诺额度恢复或足够完成任务');
   }
+  // Why the account of the chat's last turn did not get this one; unsaid when a rule sent the turn elsewhere.
+  const movedFrom = (): RouteWhy['moved'] => {
+    const own = candidates.find((c) => sessionCard(c.snapshot) && !fullApiCards.has(c.snapshot.id));
+    if (own) {
+      if (missesTier(own) > missesTier(chosen)) return 'tier';
+      if (struggle(own) > struggle(chosen)) return 'failing';
+      // A warm chat leaves only an account far ahead of its plan; a cold one leaves for any that is behind its own.
+      if (cacheWarm && !stays(own)) return 'quota';
+      if (own.headroom !== undefined && own.headroom < scarceHeadroom) return 'quota';
+      if (tierOf(own) !== demand.tier && tierOf(chosen) === demand.tier) return 'tier';
+      return stays(own) ? undefined : 'balance';
+    }
+    const home = snapshots.find(sessionCard);
+    const rejected = home && rejections.find((rejection) => rejection.runtimeId === home.id);
+    if (!rejected && (input.runtimeId || input.provider)) return undefined;
+    return rejected?.moved ?? (rejected?.kind === 'quota' ? 'quota' : 'unavailable');
+  };
+  const moved = automaticRoute && continuing?.length && !sessionCard(s) ? movedFrom() : undefined;
+  const used = chosen.keep ?? chosen;
+  const usedTier = modelTier(used.model, s.provider);
+  const why: RouteWhy = {
+    // The router's own floors can move the tier after it was judged; the codes then no longer describe it.
+    ...(input.tierWhy?.tier === demand.tier ? input.tierWhy : { tier: demand.tier, cause: 'judged' as const }),
+    ...(usedTier === demand.tier
+      ? {}
+      : chosen.keep
+        ? { tier: usedTier, cause: 'kept' as const, from: demand.tier }
+        : // Light work that needs a sturdier model than the smallest got what it was meant to.
+          demand.sturdy && usedTier === 'standard'
+          ? {}
+          : { ran: usedTier }),
+    ...(moved ? { moved } : {}),
+  };
   return {
+    ...(input.model || input.confirmedRoute ? { fixedTier: usedTier } : { why }),
     accountFingerprint: s.accountFingerprint,
     ...(input.routeRule ? { routeRule: input.routeRule } : {}),
     runtimeId: s.id,
-    model: chosen.model.id,
-    effort: chosen.effort,
+    model: used.model.id,
+    effort: used.effort,
     shortQuotaLeft: chosen.shortQuotaLeft,
     ...(chosen.shortQuotaWindow ? { shortQuotaWindow: chosen.shortQuotaWindow } : {}),
     modelFit: chosen.fit,
     targetTier: demand.tier,
     kind,
     reasons: [
+      // A lead takes the strongest tier whatever its message says, so the message's own tier explains nothing there.
+      ...(input.tierBasis && input.suggestedTier && !(coordinator && input.suggestedTier !== demand.tier)
+        ? [input.tierBasis]
+        : []),
       ...(demand.goal === 'save' ? ['轻量模式：优先本地免费、托管免费、订阅、付费 API；临期赠金保留优先机会'] : []),
       ...(demand.goal === 'save' && sourceMayLog(s)
         ? ['此免费来源可能记录内容：仅发送纯文本对话，不发送项目上下文或附件']
@@ -2859,7 +3127,7 @@ function routeOnce(
       ...(freeReason ? [freeReason] : []),
       ...(paidApiReason ? [paidApiReason] : []),
       ...(distributeChildren
-        ? [`自动分散子任务：按模型能力、账号与独立额度池的当前负载选择 ${s.label} / ${chosen.model.id}`]
+        ? [`自动分散子任务：按模型能力、账号与独立额度池的当前负载选择 ${s.label} / ${used.model.id}`]
         : []),
       ...(distributeMain
         ? [
@@ -2871,8 +3139,10 @@ function routeOnce(
             `成员分配：${s.label} ${chosen.allowance.reason}，同时最多 ${chosen.allowance.members} 个成员（加上这个共 ${chosen.allowance.inFlight + 1} 个）`,
           ]
         : []),
-      ...(coordinator && !input.model ? ['蜂群协调者：拆分、派活和最后合并用最强的一档模型和较高思考强度'] : []),
-      ...(chosen.model.quotaPool ? [`模型额度归属：${cursorModelPoolLabel(chosen.model.quotaPool)}`] : []),
+      ...(coordinator && !input.model && demand.tier === 'strong'
+        ? ['蜂群协调者：拆分、派活和最后合并用最强的一档模型和较高思考强度']
+        : []),
+      ...(used.model.quotaPool ? [`模型额度归属：${cursorModelPoolLabel(used.model.quotaPool)}`] : []),
       ...(chosen.poolReason ? [chosen.poolReason] : []),
       allowed.length > 1
         ? `任务分类：${taskLabel ?? routeCategoryLabels[category]} → ${allowed.map(routeKeyLabel).join(' / ')}（按剩余额度）`
@@ -2906,24 +3176,24 @@ function routeOnce(
               : `根据当前执行策略与能力要求选择 ${s.provider}`,
       ...(settings.preferNative !== false ? ['同一平台使用已连接且通过资源检查的本机执行器'] : []),
       ...modelSelectionReasons(
-        chosen.model,
+        used.model,
         s.provider,
         demand,
         !!input.model,
-        chosen.effort,
+        used.effort,
         !!input.effort,
         callerEffort,
-        s.models,
+        !!chosen.keep,
       ),
-      ...(input.effort && chosen.effort !== input.effort
-        ? [`所选模型不支持 ${input.effort}，改用 ${chosen.effort ?? '模型默认'}`]
+      ...(input.effort && used.effort !== input.effort
+        ? [`所选模型不支持 ${input.effort}，改用 ${used.effort ?? '模型默认'}`]
         : []),
       s.quota.status === 'known'
         ? chosen.billingConflict
           ? '额度按未知处理：上次请求返回余额已用完（HTTP 402），账单比例只是推算'
-          : chosen.headroom === undefined
+          : used.headroom === undefined
             ? '供应商报告本账期不限量'
-            : `适用于所选模型的额度窗口均通过检查；最紧窗口剩余 ${chosen.headroom}%，该比例不用于跨平台比较或推算可完成任务量`
+            : `适用于所选模型的额度窗口均通过检查；最紧窗口剩余 ${used.headroom}%，该比例不用于跨平台比较或推算可完成任务量`
         : s.accounting?.mode === 'usage'
           ? '记录 token 与参考费用，不把用量当作余额'
           : '根据显式的未知额度策略执行',

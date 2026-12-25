@@ -86,11 +86,11 @@ A repository maintainer can open **Actions → PugPort checks → Run workflow**
 
 ## Everyday use
 
-In **Settings → Smart routing**, name and save reusable routing rules, then choose a profile from the executor menu below a chat. **Automatic** keeps the existing global and chat settings. Profiles use local rule parsing and do not add a model request to each message. Fixed platform/order preferences are off by default and live under **Advanced**; only connected CLI/API candidates are offered. See [routing profiles and rules](guides/routing.md#routing-profiles-and-rules).
+In **Settings → Advanced → Routing and usage policy**, name and save reusable routing rules, then choose a profile from the executor menu below a chat. **Auto** keeps the existing global and chat settings. One of your connected accounts turns a description into rules when you write it; a profile does not add a model request to each message. Fixed platform/order preferences are off by default and live under **Advanced**; only connected CLI/API candidates are offered. See [routing profiles and rules](guides/routing.md#routing-profiles-and-rules).
 
 New chat reuses the empty chat just created in this window when it is still selected and the project, privacy and collaboration mode match. If it contains a draft, quote, attachment, message, task or Mod workspace, New chat creates a separate chat. Existing empty chats are not deleted or merged.
 
-Select an executor or provider to use it directly; usage limit, model capability and file permission checks still apply. Automatic routing uses local rules. Enter sends, Shift+Enter inserts a newline, and confirming an IME candidate never sends. Ctrl/Cmd+Enter remains available.
+Select an executor or provider to use it directly; usage limit, model capability and file permission checks still apply. Automatic routing judges each message on this computer. Enter sends, Shift+Enter inserts a newline, and confirming an IME candidate never sends. Ctrl/Cmd+Enter remains available.
 
 Project file scope guides task instructions and result checks. It does not provide operating-system isolation; the selected native CLI and its sandbox determine actual file access.
 

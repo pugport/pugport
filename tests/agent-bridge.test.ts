@@ -80,6 +80,8 @@ test('adapters receive the bridge only through per-run configuration', () => {
     '--stdio',
     '-c',
     "mcp_servers.pugport-app={enabled=false,command='pugport-app'}",
+    '-c',
+    'features.reasoning_effort_override=false',
   ]);
 
   const ctx = (permissionMode: 'read-only' | 'workspace-write') =>
@@ -375,6 +377,8 @@ test('a running executor hands a write task to another card by name and gets its
   };
   const input: MessageInput = {
     content: '让 Claude 本机 帮我写测试',
+    // Without this the message itself names the executor, and Claude would get the whole task.
+    runtimeId: 'codex',
     mode: 'build',
     permissionMode: 'workspace-write',
     executionPolicy: 'cli-first',
@@ -591,6 +595,7 @@ test('delegated scope restrictions preserve an explicit write grant and ignore c
   const parent = await f.workspace.send(conversation.id, {
     content: 'Ask Claude to update tests.',
     intentText: 'Update tests.',
+    runtimeId: 'codex',
     mode: 'build',
     permissionMode: 'workspace-write',
     executionPolicy: 'cli-first',

@@ -148,7 +148,11 @@ import {
 import { TaskQueue } from './TaskQueue';
 import { backendStateNotice, crashNotice, desktopBridge } from './desktop';
 import { AppUpdateNotice, AppUpdatePill, useUpdateCheckRequests } from './AppUpdateNotice';
-import { StartChecklistAccountsContext, StartChecklistVisibilityContext } from './StartChecklist';
+import {
+  StartChecklistAccountsContext,
+  StartChecklistApiContext,
+  StartChecklistVisibilityContext,
+} from './StartChecklist';
 import { Logo } from './Logo';
 import { hasSideChatDrafts, mainConversations } from './side-chat';
 import { sidebarActivity, sidebarConversationOrder, sidebarScope, nextNeedingMe } from './sidebar-activity';
@@ -2647,273 +2651,278 @@ export default function Studio() {
                 >
                   <StartChecklistVisibilityContext.Provider value={checklistVisibility}>
                     <StartChecklistAccountsContext.Provider value={() => setConnecting(true)}>
-                      {page === 'workspace' && !hasUsableAccount(state) && shownChecklists.size === 0 && (
-                        <div className="connection-error" role="status">
-                          <span>
-                            {state.refreshing ? '正在检查已有登录…' : '连接一个账号即可开始，已输入的消息会保留。'}
-                          </span>
-                          <button type="button" onClick={() => setConnecting(true)}>
-                            连接账号
-                          </button>
-                        </div>
-                      )}
-                      {connecting && (
-                        <ConnectAccounts
-                          state={state}
-                          api={api}
-                          reload={reload}
-                          notify={notify}
-                          onClose={() => setConnecting(false)}
-                        />
-                      )}
-                      {page === 'workspace' && (
-                        <SplitView
-                          ids={paneIds}
-                          adoptedDraftId={adoptedDraftId}
-                          sizes={paneSizes}
-                          onSizes={setPaneSizes}
-                          onDrop={(id, target) => {
-                            if (!conversation?.incognito && !conversations.find((item) => item.id === id)?.incognito)
-                              setPanes(dropIntoPanes(paneIds, id, target));
-                          }}
-                        >
-                          {(id, index) => {
-                            const item =
-                              createdConversationSelection(conversations, createdSelection, id) ??
-                              (openedArchived?.id === id ? openedArchived : undefined);
-                            return (
-                              <ConversationWorkspace
-                                composerSession={composerSession}
-                                state={state}
-                                api={api}
-                                reload={reload}
-                                project={item ? allProjects.find((value) => value.id === item.projectId) : project}
-                                conversation={item}
-                                modSurfaces={paneIds.indexOf(id) === index}
-                                modSidebarTarget={
-                                  id === conversationId && paneIds.indexOf(id) === index ? modSidebarTarget : null
-                                }
-                                onRemoveMod={() => item && void removeConversationMode(item)}
-                                removingMod={removingMode}
-                                searchTarget={
-                                  index === 0 && searchTarget?.conversationId === item?.id ? searchTarget : undefined
-                                }
-                                notify={notify}
-                                onBeforeSend={async () => leaveIncognito()}
-                                onConversation={(value) => {
-                                  if (!item) {
-                                    setAdoptedDraftId(value.id);
-                                    setCreatedSelection(value);
-                                  }
-                                  return index
-                                    ? setPanes(paneIds.map((pane, at) => (at === index ? value.id : pane)))
-                                    : selectConversation(value);
-                                }}
-                                onAddProject={() => setAddProject(true)}
-                                onMemory={() => setMemoryOpen(true)}
-                                onOpenSettings={openSettings}
-                                onOpenModeStore={openModeStore}
-                                onModDetails={(modId) => openExtensions('mods', modId)}
-                                onConversationMenu={
-                                  item ? (event) => showMenu(event, conversationMenu(item)) : undefined
-                                }
-                                packOpen={!!item && packOpenFor === item.id}
-                                onPackOpen={(open) => setPackOpenFor(open && item ? item.id : undefined)}
-                                onAllAccounts={() => void openPage('resources')}
-                                onInspect={(id) => inspectRun(id, item?.id)}
-                                paneActions={
-                                  item && (
-                                    <>
-                                      {splitConversation && (
-                                        <button
-                                          className="icon-button"
-                                          title={'关闭这一栏（Ctrl+\\ 关闭最右一栏）'}
-                                          aria-label="关闭这一栏"
-                                          onClick={() => closePane(index)}
-                                        >
-                                          <X size={15} />
-                                        </button>
-                                      )}
-                                    </>
-                                  )
-                                }
-                              />
-                            );
-                          }}
-                        </SplitView>
-                      )}
-                      {page === 'extensions' && renderExtensions()}
-                      {pageTabs[page] && (
-                        <div
-                          className="page-tabs"
-                          role="tablist"
-                          aria-label={
-                            settingsPages.find((group) => (group.pages as readonly Page[]).includes(page))?.label
-                          }
-                        >
-                          {pageTabs[page]!.map(([id, label, localized]) => (
-                            <button
-                              key={id}
-                              type="button"
-                              role="tab"
-                              aria-selected={page === id}
-                              className={page === id ? 'active' : ''}
-                              onClick={() => openPage(id)}
-                            >
-                              {localized?.[currentLocale()] ?? label}
-                              {id === 'queue' && taskCount > 0 && <span className="nav-count">{taskCount}</span>}
+                      <StartChecklistApiContext.Provider value={() => void openPage('integrations')}>
+                        {page === 'workspace' && !hasUsableAccount(state) && shownChecklists.size === 0 && (
+                          <div className="connection-error" role="status">
+                            <span>
+                              {state.refreshing ? '正在检查已有登录…' : '连接一个账号即可开始，已输入的消息会保留。'}
+                            </span>
+                            <button type="button" onClick={() => setConnecting(true)}>
+                              连接账号
                             </button>
-                          ))}
-                        </div>
-                      )}
-                      {page === 'routines' && (
-                        <ScheduledTasks api={api} state={state} notify={notify} onConversation={selectConversation} />
-                      )}
-                      {page === 'queue' && (
-                        <TaskQueue
-                          state={state}
-                          api={api}
-                          now={now}
-                          notify={notify}
-                          onConversation={openConversationById}
-                          onInspect={inspectRun}
-                        />
-                      )}
-                      {(page === 'resources' || page === 'spend') && (
-                        <UsagePage
-                          view={page === 'spend' ? 'usage' : 'quota'}
-                          state={state}
-                          api={api}
-                          project={project}
-                          now={now}
-                          refreshing={refreshing}
-                          refresh={refresh}
-                          reload={reload}
-                          notify={notify}
-                          onConversation={openConversationById}
-                          onInspect={inspectRun}
-                        />
-                      )}
-                      {page === 'runs' && (
-                        <>
-                          <div className="management-heading">
-                            <div>
-                              <h1>执行记录</h1>
-                              <p>从用户原文打开任务，查看完整执行过程、工具记录与最终回复。</p>
-                            </div>
                           </div>
-                          <div className="run-record-layout">
-                            <div className="run-record-browser">
-                              {runScope && (
-                                <button
-                                  type="button"
-                                  className="button tiny quiet run-record-back"
-                                  onClick={() => setRunScope(undefined)}
-                                >
-                                  <ChevronLeft size={14} />
-                                  全部记录
-                                </button>
+                        )}
+                        {connecting && (
+                          <ConnectAccounts
+                            state={state}
+                            api={api}
+                            reload={reload}
+                            notify={notify}
+                            onClose={() => setConnecting(false)}
+                          />
+                        )}
+                        {page === 'workspace' && (
+                          <SplitView
+                            ids={paneIds}
+                            adoptedDraftId={adoptedDraftId}
+                            sizes={paneSizes}
+                            onSizes={setPaneSizes}
+                            onDrop={(id, target) => {
+                              if (!conversation?.incognito && !conversations.find((item) => item.id === id)?.incognito)
+                                setPanes(dropIntoPanes(paneIds, id, target));
+                            }}
+                          >
+                            {(id, index) => {
+                              const item =
+                                createdConversationSelection(conversations, createdSelection, id) ??
+                                (openedArchived?.id === id ? openedArchived : undefined);
+                              return (
+                                <ConversationWorkspace
+                                  composerSession={composerSession}
+                                  state={state}
+                                  api={api}
+                                  reload={reload}
+                                  project={item ? allProjects.find((value) => value.id === item.projectId) : project}
+                                  conversation={item}
+                                  modSurfaces={paneIds.indexOf(id) === index}
+                                  modSidebarTarget={
+                                    id === conversationId && paneIds.indexOf(id) === index ? modSidebarTarget : null
+                                  }
+                                  onRemoveMod={() => item && void removeConversationMode(item)}
+                                  removingMod={removingMode}
+                                  searchTarget={
+                                    index === 0 && searchTarget?.conversationId === item?.id ? searchTarget : undefined
+                                  }
+                                  notify={notify}
+                                  onBeforeSend={async () => leaveIncognito()}
+                                  onConversation={(value) => {
+                                    if (!item) {
+                                      setAdoptedDraftId(value.id);
+                                      setCreatedSelection(value);
+                                    }
+                                    return index
+                                      ? setPanes(paneIds.map((pane, at) => (at === index ? value.id : pane)))
+                                      : selectConversation(value);
+                                  }}
+                                  onAddProject={() => setAddProject(true)}
+                                  onMemory={() => setMemoryOpen(true)}
+                                  onOpenSettings={openSettings}
+                                  onOpenModeStore={openModeStore}
+                                  onModDetails={(modId) => openExtensions('mods', modId)}
+                                  onConversationMenu={
+                                    item ? (event) => showMenu(event, conversationMenu(item)) : undefined
+                                  }
+                                  packOpen={!!item && packOpenFor === item.id}
+                                  onPackOpen={(open) => setPackOpenFor(open && item ? item.id : undefined)}
+                                  onAllAccounts={() => void openPage('resources')}
+                                  onInspect={(id) => inspectRun(id, item?.id)}
+                                  paneActions={
+                                    item && (
+                                      <>
+                                        {splitConversation && (
+                                          <button
+                                            className="icon-button"
+                                            title={'关闭这一栏（Ctrl+\\ 关闭最右一栏）'}
+                                            aria-label="关闭这一栏"
+                                            onClick={() => closePane(index)}
+                                          >
+                                            <X size={15} />
+                                          </button>
+                                        )}
+                                      </>
+                                    )
+                                  }
+                                />
+                              );
+                            }}
+                          </SplitView>
+                        )}
+                        {page === 'extensions' && renderExtensions()}
+                        {pageTabs[page] && (
+                          <div
+                            className="page-tabs"
+                            role="tablist"
+                            aria-label={
+                              settingsPages.find((group) => (group.pages as readonly Page[]).includes(page))?.label
+                            }
+                          >
+                            {pageTabs[page]!.map(([id, label, localized]) => (
+                              <button
+                                key={id}
+                                type="button"
+                                role="tab"
+                                aria-selected={page === id}
+                                className={page === id ? 'active' : ''}
+                                onClick={() => openPage(id)}
+                              >
+                                {localized?.[currentLocale()] ?? label}
+                                {id === 'queue' && taskCount > 0 && <span className="nav-count">{taskCount}</span>}
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                        {page === 'routines' && (
+                          <ScheduledTasks api={api} state={state} notify={notify} onConversation={selectConversation} />
+                        )}
+                        {page === 'queue' && (
+                          <TaskQueue
+                            state={state}
+                            api={api}
+                            now={now}
+                            notify={notify}
+                            onConversation={openConversationById}
+                            onInspect={inspectRun}
+                          />
+                        )}
+                        {(page === 'resources' || page === 'spend') && (
+                          <UsagePage
+                            view={page === 'spend' ? 'usage' : 'quota'}
+                            state={state}
+                            api={api}
+                            project={project}
+                            now={now}
+                            refreshing={refreshing}
+                            refresh={refresh}
+                            reload={reload}
+                            notify={notify}
+                            onConversation={openConversationById}
+                            onInspect={inspectRun}
+                          />
+                        )}
+                        {page === 'runs' && (
+                          <>
+                            <div className="management-heading">
+                              <div>
+                                <h1>执行记录</h1>
+                                <p>从用户原文打开任务，查看完整执行过程、工具记录与最终回复。</p>
+                              </div>
+                            </div>
+                            <div className="run-record-layout">
+                              <div className="run-record-browser">
+                                {runScope && (
+                                  <button
+                                    type="button"
+                                    className="button tiny quiet run-record-back"
+                                    onClick={() => setRunScope(undefined)}
+                                  >
+                                    <ChevronLeft size={14} />
+                                    全部记录
+                                  </button>
+                                )}
+                                <label className="search-input">
+                                  <Search size={14} />
+                                  <input
+                                    aria-label="搜索执行记录"
+                                    value={search}
+                                    onChange={(event) => setSearch(event.target.value)}
+                                    placeholder="搜索记录…"
+                                  />
+                                </label>
+                                <section className="run-record-list" aria-label="执行记录列表">
+                                  {runGroups.map((group) => (
+                                    <section key={group.key} className="run-record-group">
+                                      <header>
+                                        <h2 title={group.title} translate={group.named ? 'no' : undefined}>
+                                          {group.title}
+                                        </h2>
+                                        <div>
+                                          <StatusPill status={group.latest.status} />
+                                          <time>{dateLabel(group.latest.startedAt)}</time>
+                                        </div>
+                                      </header>
+                                      {group.runs.map((run) => {
+                                        const selected =
+                                          selectedRunId === run.id ||
+                                          Boolean(run.workflowId && run.workflowId === selectedRun?.workflowId);
+                                        const userText = originalRunInput(run);
+                                        return (
+                                          <button
+                                            key={run.id}
+                                            ref={selected ? selectedRecordRef : undefined}
+                                            className={`run-record-item ${selected ? 'selected' : ''}`}
+                                            onClick={() => {
+                                              setSelectedRunId(run.id);
+                                              setSelectedRunTab('trajectory');
+                                            }}
+                                          >
+                                            <span
+                                              title={userText}
+                                              translate={userText === undefined ? undefined : 'no'}
+                                            >
+                                              {userText ?? '暂无用户原文'}
+                                            </span>
+                                            <StatusPill status={run.status} />
+                                            <time>{dateLabel(run.startedAt)}</time>
+                                          </button>
+                                        );
+                                      })}
+                                    </section>
+                                  ))}
+                                  {!runGroups.length && <p className="quiet-text">暂无匹配记录</p>}
+                                </section>
+                              </div>
+                              {selectedRun ? (
+                                <RunOutput
+                                  run={selectedRun}
+                                  runtimes={state.runtimes}
+                                  targets={state.targets}
+                                  api={api}
+                                  notify={notify}
+                                  onHandoff={() => setHandoff(true)}
+                                  initialTab={selectedRunTab}
+                                  relatedRuns={state.runs}
+                                  workflowRuns={executionWorkflowRuns(selectedRun, state.runs)}
+                                  finalOutput={selectedFinalOutput}
+                                  onInspectRun={(id) => inspectRun(id, runScope)}
+                                  onTrace={
+                                    state.workflows?.some(
+                                      (item) => item.id === selectedRun.workflowId && item.conversationId,
+                                    )
+                                      ? () => void openRunTrace(selectedRun)
+                                      : undefined
+                                  }
+                                  userInput={originalRunInput(selectedRun)}
+                                />
+                              ) : selectedRunId ? (
+                                <RunInspectionFallback
+                                  id={selectedRunId}
+                                  state={runInspection}
+                                  onRetry={() => setInspectionAttempt((value) => value + 1)}
+                                />
+                              ) : (
+                                <section className="panel output-panel">
+                                  <EmptyState
+                                    title="选择一条执行记录"
+                                    detail="从记录列表中选择任务，查看输出、事件与验收结果。"
+                                  />
+                                </section>
                               )}
-                              <label className="search-input">
-                                <Search size={14} />
-                                <input
-                                  aria-label="搜索执行记录"
-                                  value={search}
-                                  onChange={(event) => setSearch(event.target.value)}
-                                  placeholder="搜索记录…"
-                                />
-                              </label>
-                              <section className="run-record-list" aria-label="执行记录列表">
-                                {runGroups.map((group) => (
-                                  <section key={group.key} className="run-record-group">
-                                    <header>
-                                      <h2 title={group.title} translate={group.named ? 'no' : undefined}>
-                                        {group.title}
-                                      </h2>
-                                      <div>
-                                        <StatusPill status={group.latest.status} />
-                                        <time>{dateLabel(group.latest.startedAt)}</time>
-                                      </div>
-                                    </header>
-                                    {group.runs.map((run) => {
-                                      const selected =
-                                        selectedRunId === run.id ||
-                                        Boolean(run.workflowId && run.workflowId === selectedRun?.workflowId);
-                                      const userText = originalRunInput(run);
-                                      return (
-                                        <button
-                                          key={run.id}
-                                          ref={selected ? selectedRecordRef : undefined}
-                                          className={`run-record-item ${selected ? 'selected' : ''}`}
-                                          onClick={() => {
-                                            setSelectedRunId(run.id);
-                                            setSelectedRunTab('trajectory');
-                                          }}
-                                        >
-                                          <span title={userText} translate={userText === undefined ? undefined : 'no'}>
-                                            {userText ?? '暂无用户原文'}
-                                          </span>
-                                          <StatusPill status={run.status} />
-                                          <time>{dateLabel(run.startedAt)}</time>
-                                        </button>
-                                      );
-                                    })}
-                                  </section>
-                                ))}
-                                {!runGroups.length && <p className="quiet-text">暂无匹配记录</p>}
-                              </section>
                             </div>
-                            {selectedRun ? (
-                              <RunOutput
-                                run={selectedRun}
-                                runtimes={state.runtimes}
-                                targets={state.targets}
-                                api={api}
-                                notify={notify}
-                                onHandoff={() => setHandoff(true)}
-                                initialTab={selectedRunTab}
-                                relatedRuns={state.runs}
-                                workflowRuns={executionWorkflowRuns(selectedRun, state.runs)}
-                                finalOutput={selectedFinalOutput}
-                                onInspectRun={(id) => inspectRun(id, runScope)}
-                                onTrace={
-                                  state.workflows?.some(
-                                    (item) => item.id === selectedRun.workflowId && item.conversationId,
-                                  )
-                                    ? () => void openRunTrace(selectedRun)
-                                    : undefined
-                                }
-                                userInput={originalRunInput(selectedRun)}
-                              />
-                            ) : selectedRunId ? (
-                              <RunInspectionFallback
-                                id={selectedRunId}
-                                state={runInspection}
-                                onRetry={() => setInspectionAttempt((value) => value + 1)}
-                              />
-                            ) : (
-                              <section className="panel output-panel">
-                                <EmptyState
-                                  title="选择一条执行记录"
-                                  detail="从记录列表中选择任务，查看输出、事件与验收结果。"
-                                />
-                              </section>
-                            )}
-                          </div>
-                        </>
-                      )}
-                      {page === 'integrations' && (
-                        <ExecutorsPage
-                          state={state}
-                          api={api}
-                          reload={reload}
-                          notify={notify}
-                          refresh={refresh}
-                          refreshing={refreshing || state.refreshing}
-                        />
-                      )}
+                          </>
+                        )}
+                        {page === 'integrations' && (
+                          <ExecutorsPage
+                            state={state}
+                            api={api}
+                            reload={reload}
+                            notify={notify}
+                            refresh={refresh}
+                            refreshing={refreshing || state.refreshing}
+                          />
+                        )}
 
-                      {page === 'settings' && renderSettings()}
+                        {page === 'settings' && renderSettings()}
+                      </StartChecklistApiContext.Provider>
                     </StartChecklistAccountsContext.Provider>
                   </StartChecklistVisibilityContext.Provider>
                 </AccountWelcomeContext.Provider>

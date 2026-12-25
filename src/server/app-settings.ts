@@ -10,13 +10,13 @@ import { runToolInstaller } from './tool-installer.ts';
 import { currentHost, type Host } from './platform/host.ts';
 import type { LayaSettings } from '../shared/laya.ts';
 
-/** Preserve local installation and recording preferences while adopting the cloud default once. */
+/** The built-in judgment is the default; installation, recording and sharing preferences are kept. */
 export function loadLayaSettings(saved?: LayaSettings): LayaSettings {
   return {
     enabled: false,
     recordTraining: true,
     ...saved,
-    mode: saved?.mode ?? 'cloud',
+    mode: saved?.mode ?? 'rules',
     ...(saved?.shareTraining === undefined && saved?.recordTraining === false ? { shareTraining: false } : {}),
   };
 }

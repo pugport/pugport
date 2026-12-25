@@ -540,10 +540,18 @@ export class WorkspaceStore {
         .all(conversationId) as { value: string }[]
     ).map((row) => JSON.parse(row.value) as ConversationMessage);
   }
-  contextMessages(conversationId: string, userMessageId: string, limit = 12): ConversationMessage[] {
-    const anchor = this.db
-      .prepare("SELECT rowid FROM workspace_records WHERE kind='message' AND id=? AND owner=?")
-      .get(userMessageId, conversationId) as { rowid: number } | undefined;
+  /** What was said before a message, or so far; `everyone` adds what the prompt leaves out as other people's words. */
+  contextMessages(
+    conversationId: string,
+    userMessageId: string | undefined,
+    limit = 12,
+    everyone = false,
+  ): ConversationMessage[] {
+    const anchor = userMessageId
+      ? (this.db
+          .prepare("SELECT rowid FROM workspace_records WHERE kind='message' AND id=? AND owner=?")
+          .get(userMessageId, conversationId) as { rowid: number } | undefined)
+      : { rowid: Number.MAX_SAFE_INTEGER };
     if (!anchor) return [];
     // Use durable insertion order: the anchor may have fallen outside the UI's message history page.
     const rows = this.db
@@ -556,7 +564,8 @@ export class WorkspaceStore {
           AND origin.rowid < ? AND json_extract(origin.value,'$.role')='user'
           AND json_extract(origin.value,'$.workflowId')=json_extract(message.value,'$.workflowId')
         ))
-      ) AND ${notThirdParty()} ORDER BY json_extract(message.value,'$.createdAt') DESC,message.rowid DESC LIMIT ?`,
+      ) ${everyone ? '' : `AND ${notThirdParty()}`}
+      ORDER BY json_extract(message.value,'$.createdAt') DESC,message.rowid DESC LIMIT ?`,
       )
       .all(conversationId, anchor.rowid, anchor.rowid, limit) as { value: string }[];
     return rows.reverse().map((row) => {

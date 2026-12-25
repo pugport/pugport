@@ -461,6 +461,26 @@ const named = (text: string, names: string[]) =>
   });
 const busy = () => new Response('loading', { status: 503 });
 
+test('an answer from before the switch, asked again of a stronger model, is read by the local model first', async (t) => {
+  const f = fixture(t);
+  const { conversation } = await f.chat();
+  t.mock.method(codexAdapter, 'execute', async () => ({ output: `The client is ${person}, with ${colleague}.` }));
+  const first = await f.workspace.send(conversation.id, { ...message, content: 'Who is it?', runtimeId: 'other' });
+  await f.settled(first.workflow.id);
+  const actions = new ConversationActions(f.workspace);
+  actions.setHybridRoute(conversation.id, route);
+  actions.setWorkMode(conversation.id, 'hybrid');
+  const sent: string[] = [];
+  t.mock.method(claudeAdapter, 'execute', async (ctx: ExecuteContext) => {
+    sent.push(ctx.input.prompt);
+    return { output: 'ok' };
+  });
+  const redo = await f.workspace.resendMessage(conversation.id, first.message.id, undefined, true);
+  await f.settled(redo.workflow.id);
+  assert.match(sent.at(-1)!, /The client is \[\[PERSON_1\]\], with \[\[PERSON_2\]\]/);
+  noRaw(sent, 'the redo');
+});
+
 test('text the local model cannot read stops the turn instead of going out unread; sending again continues', async (t) => {
   let down = true;
   const f = fixture(t, 'darwin', { classifier: async (text) => (down ? busy() : named(text, [person, colleague])) });

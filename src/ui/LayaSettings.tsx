@@ -79,7 +79,7 @@ export function LayaSettings({
     const timer = setTimeout(() => void refresh(), 2000);
     return () => clearTimeout(timer);
   }, [view, saving, refresh]);
-  const mode = view?.settings.mode ?? 'cloud';
+  const mode = view?.settings.mode ?? 'rules';
   useEffect(() => {
     if (section !== 'advanced' || mode !== 'jev') return;
     let current = true;
@@ -176,9 +176,11 @@ export function LayaSettings({
     : { disabled: '已关闭', starting: '启动中…', ready: '就绪', error: '出错，已回退' }[view.status.state];
   return (
     <SettingsGroup
-      title={section === 'sharing' ? undefined : '路由判断'}
+      title={section === 'sharing' ? undefined : '判断不准时'}
       description={
-        section === 'advanced' ? '选择如何分析问题，为自动路由提供建议；服务不可用时使用本地规则。' : undefined
+        section === 'advanced'
+          ? '每条消息多难，由这台电脑自己判断，不联网。有些消息介于两档之间，默认也照内置判断走；你可以选一个模型，只在这种时候问它。'
+          : undefined
       }
       id={section === 'sharing' ? 'settings-laya-sharing' : 'settings-laya'}
       itemId={section === 'sharing' ? 'settings-laya-sharing' : 'settings-laya'}
@@ -192,7 +194,7 @@ export function LayaSettings({
         <>
           <SettingsRow
             title="帮助改进路由"
-            description="发送已清除密钥的提问、近期上下文、附件名称和类型，以及路由与完成结果，保存 2 年；不发送附件内容、项目文件或文件路径。"
+            description="打开后，会向 PugPort 发送已清除密钥的提问、近期上下文、附件名称和类型，以及路由与完成结果，保存 2 年；不发送附件内容、项目文件或文件路径。"
             control={
               <label className="switch">
                 <input
@@ -203,7 +205,7 @@ export function LayaSettings({
                     view.settings.recordTraining !== false &&
                     layaSharesTraining(view.settings, view.status.region)
                   }
-                  disabled={!view || saving || mode !== 'cloud'}
+                  disabled={!view || saving || (mode !== 'cloud' && mode !== 'rules')}
                   aria-busy={saving}
                   onChange={(event) =>
                     void save(
@@ -218,11 +220,13 @@ export function LayaSettings({
           <SettingsRow
             title="贡献的数据"
             description={
-              mode !== 'cloud'
-                ? '仅在使用 PugPort 云端时共享；当前模式不会向 PugPort 上传消息。'
-                : view?.status.region === 'eu'
-                  ? '欧盟地区默认关闭，只有你开启后才共享数据。'
-                  : '关闭后仍会发送消息以获取路由建议，但不会保留用于训练。'
+              mode === 'rules'
+                ? '默认关闭，只有你打开后才共享；判断难度本身不需要发送任何内容。'
+                : mode !== 'cloud'
+                  ? '当前模式不会向 PugPort 上传消息。'
+                  : view?.status.region === 'eu'
+                    ? '欧盟地区默认关闭，只有你开启后才共享数据。'
+                    : '关闭后，判断不准的消息仍会发给云端取建议，但不会保留用于训练。'
             }
             status={deletedCount === undefined ? undefined : `已删除 ${deletedCount} 条记录。`}
             control={
@@ -239,25 +243,32 @@ export function LayaSettings({
         </>
       ) : (
         <SettingsRow
-          title="路由判断"
+          title="问哪个模型"
+          description={
+            mode !== 'cloud' || !view
+              ? undefined
+              : view.settings.recordTraining !== false && layaSharesTraining(view.settings, view.status.region)
+                ? '判断不准的消息会发给 PugPort。“帮助改进路由”现在也开着，所以其他提问也会发去，用于训练；可以在“权限与隐私”里关掉。'
+                : '只有判断不准的消息会发给 PugPort，不会保留用于训练。'
+          }
           control={
             <Select<NonNullable<LayaConfiguration['mode']>>
-              ariaLabel="路由判断"
+              ariaLabel="问哪个模型"
               value={mode}
               disabled={!view || saving}
               busy={saving}
               options={[
-                { value: 'cloud', label: 'PugPort 云端（默认）' },
+                { value: 'rules', label: '不问，照内置判断走（默认）' },
+                { value: 'cloud', label: 'PugPort 云端' },
                 { value: 'local', label: '本机 Task Router' },
                 { value: 'jev', label: 'Jev' },
-                { value: 'rules', label: '只用本地规则' },
               ]}
               onChange={(next) => void save({ mode: next })}
             />
           }
         />
       )}
-      {(section === 'advanced' || !view) && (
+      {((section === 'advanced' && mode !== 'rules') || !view) && (
         <SettingsRow
           title="模型状态"
           status={status}
@@ -265,7 +276,7 @@ export function LayaSettings({
           description={
             view?.status.state === 'error' ? (
               <>
-                服务暂不可用；任务会继续使用本地规则。
+                服务暂不可用；任务照内置判断继续。
                 {view.status.reason && <div translate="no">{view.status.reason}</div>}
               </>
             ) : undefined
@@ -320,11 +331,47 @@ export function LayaSettings({
       {section === 'advanced' && mode === 'local' && (
         <>
           <p className="quiet-text">本机 Task Router 需要 Python 和模型文件；不会向 PugPort 或 Jev 发送消息。</p>
+          <SettingsRow title="模型路径设置" description="填写本机 Python 可执行文件和模型文件夹；保存后在后台加载。">
+            <div className="fields-grid two">
+              <label className="field">
+                <span>Python 可执行文件</span>
+                <input
+                  aria-label="Python 可执行文件"
+                  value={pythonPath}
+                  spellCheck={false}
+                  disabled={!view || saving}
+                  onChange={(event) => setPythonPath(event.target.value)}
+                />
+              </label>
+              <label className="field">
+                <span>Task Router v4 模型文件夹</span>
+                <input
+                  aria-label="Task Router v4 模型文件夹"
+                  value={checkpointPath}
+                  spellCheck={false}
+                  disabled={!view || saving}
+                  onChange={(event) => setCheckpointPath(event.target.value)}
+                />
+              </label>
+            </div>
+            <button
+              type="button"
+              className="button secondary"
+              disabled={!view || saving || !pathsChanged}
+              onClick={() => void save({ pythonPath: pythonPath.trim(), checkpointPath: checkpointPath.trim() })}
+            >
+              保存模型配置
+            </button>
+          </SettingsRow>
+        </>
+      )}
+      {section === 'advanced' && (
+        <>
           <SettingsRow
             title="保存本机路由记录，供后续复审和模型训练"
             description={
               <>
-                问题、上下文和路由结果按日期保存在本机，不会自动上传或启动训练。关闭后只停止新增记录，已有记录会保留。
+                问题、上下文和路由结果按日期保存在这台电脑上；只有打开“帮助改进路由”时才会上传。关闭后不再新增，已有的记录会保留。
                 {view?.training.error && (
                   <div className="inline-error" role="alert" translate="no">
                     {view.training.error}
@@ -378,38 +425,6 @@ export function LayaSettings({
               </button>
             }
           />
-          <SettingsRow title="模型路径设置" description="填写本机 Python 可执行文件和模型文件夹；保存后在后台加载。">
-            <div className="fields-grid two">
-              <label className="field">
-                <span>Python 可执行文件</span>
-                <input
-                  aria-label="Python 可执行文件"
-                  value={pythonPath}
-                  spellCheck={false}
-                  disabled={!view || saving}
-                  onChange={(event) => setPythonPath(event.target.value)}
-                />
-              </label>
-              <label className="field">
-                <span>Task Router v4 模型文件夹</span>
-                <input
-                  aria-label="Task Router v4 模型文件夹"
-                  value={checkpointPath}
-                  spellCheck={false}
-                  disabled={!view || saving}
-                  onChange={(event) => setCheckpointPath(event.target.value)}
-                />
-              </label>
-            </div>
-            <button
-              type="button"
-              className="button secondary"
-              disabled={!view || saving || !pathsChanged}
-              onClick={() => void save({ pythonPath: pythonPath.trim(), checkpointPath: checkpointPath.trim() })}
-            >
-              保存模型配置
-            </button>
-          </SettingsRow>
         </>
       )}
     </SettingsGroup>

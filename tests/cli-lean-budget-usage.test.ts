@@ -358,6 +358,11 @@ async function finish(workspace: Workspace, id: string) {
 
 test('lean dispatch sends the exact task with no host bridge; a normal dispatch keeps its full prompt', async (t) => {
   const f = fixture(t);
+  // A short follow-up may go to the light API model; what it sends is the same either way.
+  t.mock.method(piAdapter, 'execute', async (ctx: ExecuteContext): Promise<ExecuteResult> => {
+    f.calls.push(ctx);
+    return { output: 'api answer' };
+  });
   const task = 'List the three largest files.';
   const normal = await f.tasks.dispatch({ task, projectPath: f.directory, agent: 'Codex B' });
   await finish(f.workspace, normal.taskId);

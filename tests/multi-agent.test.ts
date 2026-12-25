@@ -148,7 +148,8 @@ const input: MessageInput = {
 async function start(f: ReturnType<typeof fixture>, content = input.content) {
   const project = await f.workspace.createProject(f.directory);
   const conversation = f.workspace.createConversation(project.id);
-  return f.workspace.send(conversation.id, { ...input, content });
+  // A message that names one executor goes to it; these tests need Codex to be the one that delegates.
+  return f.workspace.send(conversation.id, { ...input, content, runtimeId: 'codex' });
 }
 
 test('Claude pre-approves core bridge tools; search and outcome reports use per-run grants', () => {

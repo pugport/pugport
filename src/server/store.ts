@@ -86,9 +86,11 @@ export class Store {
     this.db.exec(
       'CREATE TABLE IF NOT EXISTS run_audit_events (run_id TEXT NOT NULL, seq INTEGER NOT NULL, value TEXT NOT NULL, PRIMARY KEY(run_id,seq));',
     );
+    // Every routing decision in a chat looks up its native session, once a second while a message waits.
     this.db
       .exec(`CREATE TABLE IF NOT EXISTS run_summaries (id TEXT PRIMARY KEY, started_at TEXT NOT NULL, value TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS run_summaries_started ON run_summaries(started_at);
+      CREATE INDEX IF NOT EXISTS run_summaries_session ON run_summaries(json_extract(value,'$.nativeSessionId'));
       DROP TRIGGER IF EXISTS runs_summary_insert;
       DROP TRIGGER IF EXISTS runs_summary_update;
       CREATE TRIGGER IF NOT EXISTS runs_summary_delete AFTER DELETE ON runs BEGIN
@@ -212,6 +214,18 @@ export class Store {
     };
   }
   /** Only bounded scalar observations enter routing, never prompts, output or event archives. */
+  /** When each account last started a run of its own chat turn, from the recent run summaries. */
+  lastStartByRuntime(): Map<string, number> {
+    const rows = this.db
+      .prepare(
+        `SELECT runtimeId, MAX(startedAt) AS at FROM (
+           SELECT json_extract(value,'$.route.runtimeId') AS runtimeId, started_at AS startedAt
+             FROM run_summaries ORDER BY started_at DESC LIMIT ?)
+         WHERE runtimeId IS NOT NULL GROUP BY runtimeId`,
+      )
+      .all(recentRunLimit) as Array<{ runtimeId: string; at: string }>;
+    return new Map(rows.map((row) => [row.runtimeId, Date.parse(row.at)]));
+  }
   responseLatencySamples(): ResponseLatencySample[] {
     if (this.db.isTransaction) this.latencySamples = undefined;
     if (this.latencySamples) return this.latencySamples;

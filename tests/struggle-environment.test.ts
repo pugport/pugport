@@ -1,26 +1,103 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { environmentFailure } from '../src/server/workspace.ts';
+import { runFault } from '../src/server/run-fault.ts';
+import { Workspace } from '../src/server/workspace.ts';
+import type { RunRecord, Workflow } from '../src/shared/types.ts';
 
-// Prose cannot classify an environment failure; only host outcome and adapter error codes can.
-test('sandbox, permission and unverified results do not count as an executor struggling', () => {
-  const partial = (summary: string) => ({
-    taskOutcome: { status: 'partial' as const, source: 'executor-report' as const, summary },
-  });
-  for (const run of [
-    { taskOutcome: { status: 'unverified' as const, source: 'file-receipts' as const } },
-    { taskOutcome: { status: 'blocked' as const, source: 'native-permission' as const } },
-    { errorCode: 'runtime-permission-or-sandbox-error' },
+type Outcome = NonNullable<RunRecord['taskOutcome']>;
+const failed = (patch: Partial<RunRecord> = {}) => ({ status: 'failed' as const, ...patch });
+const reported = (status: Outcome['status'], source: Outcome['source'] = 'executor-report', summary?: string) =>
+  failed({ taskOutcome: { status, source, summary } });
+const check = (refusedWrite?: string) =>
+  ({
+    command: 'npm test',
+    status: 'failed',
+    exitCode: 1,
+    output: '',
+    ...(refusedWrite ? { receipt: { refusedWrite } } : {}),
+  }) as RunRecord['verification'];
+
+// Prose cannot classify a failure; only host outcome and adapter error codes can.
+test('a run says from its record alone whether its work was bad', () => {
+  const kept = [
+    { status: 'cancelled' as const },
+    { status: 'cancelled' as const, errorCode: 'runtime-timeout' },
+    { status: 'interrupted' as const },
+    ...[
+      'operation-cancelled',
+      'quota-or-rate-limit',
+      'authentication-required',
+      'api-key-auth-or-configuration',
+      'api-key-workspace-required',
+      'runtime-model-unavailable',
+      'api-budget-exhausted',
+      'api-budget-expired',
+      'api-budget-usage-unknown',
+      'provider-refused',
+      'runtime-network-error',
+      'runtime-timeout',
+      'runtime-process-closed',
+      'runtime-protocol-incompatible',
+      'runtime-not-found',
+      'runtime-permission-or-sandbox-error',
+      'native-session-not-found',
+      'a-code-nobody-knows',
+    ].map((errorCode) => failed({ errorCode })),
+    // The executor asked a question and waits for the answer.
+    reported('blocked', 'executor-tool'),
+    reported('unverified', 'file-receipts'),
+    reported('blocked', 'native-permission'),
+    failed({ verification: check('C:/Fixture/cache') }),
+  ];
+  const bad = [
+    failed(),
+    reported('partial'),
+    reported('failed'),
+    reported('dropped'),
+    failed({ verification: check() }),
+    failed({ verification: check(), taskOutcome: { status: 'unverified', source: 'file-receipts' } }),
+    reported('partial', 'executor-report', '仅完成技能工具说明；技能测试被临时文件重命名 EPERM 阻碍。'),
+    reported('partial', 'executor-report', '创建依赖 junction 遭系统拒绝，需解决写入权限。'),
+    reported('partial', 'executor-report', '此前 git init 遭权限拒绝，按要求未重试。'),
+    reported('partial', 'executor-report', '完成 Codex 错误详情及一项回归测试；其余指定实现、测试尚未完成。'),
+    failed({ error: 'Error: EACCES: permission denied, open .git/index.lock' }),
+  ];
+  for (const status of ['completed', 'running', 'queued', 'waiting-approval'] as const)
+    assert.equal(runFault({ status }), undefined, status);
+  for (const run of kept) assert.equal(runFault(run), 'other', JSON.stringify(run));
+  for (const run of bad) assert.equal(runFault(run), 'work', JSON.stringify(run));
+});
+
+test('only bad work of its own makes an executor count as struggling', () => {
+  const struggling = (patch: Partial<RunRecord>, workflow: Partial<Workflow> = {}) => {
+    const runs = [1, 2, 3].map((n) => ({
+      id: `run-${n}`,
+      workflowId: 'flow',
+      startedAt: new Date(Date.now() - n * 60_000).toISOString(),
+      route: { runtimeId: 'codex-a', kind: 'general' },
+      ...patch,
+    }));
+    const workspace = Object.assign(Object.create(Workspace.prototype), {
+      store: { list: () => [{ id: 'flow', runIds: [], ...workflow }] },
+      controller: { store: { runSummaries: () => runs } },
+    });
+    return workspace.strugglingImpl();
+  };
+  assert.deepEqual(struggling(reported('partial')), { general: ['codex-a'] });
+  assert.deepEqual(struggling(failed({ verification: check() })), { general: ['codex-a'] });
+  for (const fault of [
+    failed({ errorCode: 'quota-or-rate-limit' }),
+    failed({ errorCode: 'runtime-network-error' }),
+    failed({ errorCode: 'provider-refused' }),
+    { status: 'cancelled' as const },
+    { status: 'completed' as const },
   ])
-    assert.equal(environmentFailure(run), true, JSON.stringify(run));
-  for (const run of [
-    partial('仅完成技能工具说明；技能测试被临时文件重命名 EPERM 阻碍。'),
-    partial('创建依赖 junction 遭系统拒绝，需解决写入权限。'),
-    partial('此前 git init 遭权限拒绝，按要求未重试。'),
-    { error: 'Error: EACCES: permission denied, open .git/index.lock' },
-    partial('完成 Codex 错误详情及一项回归测试；其余指定实现、测试、文档和最终检查尚未完成。'),
-    { error: 'runtime-timeout' },
-    {},
-  ])
-    assert.equal(environmentFailure(run), false, JSON.stringify(run));
+    assert.deepEqual(struggling(fault), {}, JSON.stringify(fault));
+  // Reviewing another executor's result, or reading an image for it, is not a task of that kind.
+  const review = { delegation: { role: 'reviewer' } } as Partial<Workflow>;
+  assert.deepEqual(struggling(reported('failed'), review), {});
+  assert.deepEqual(struggling({ ...reported('failed'), visualAssistant: true }), {});
+  // Work that finished but was sent back by a review still counts.
+  const sentBack = { runIds: ['same'], review: { verdict: 'redo' } } as Partial<Workflow>;
+  assert.deepEqual(struggling({ id: 'same', status: 'completed' }, sentBack), { general: ['codex-a'] });
 });

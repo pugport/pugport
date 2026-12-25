@@ -4,7 +4,7 @@ How PugPort is put together, grouped by responsibility. Each section names the f
 
 PugPort's rule of thumb: **policy decides, a model advises, a ledger records.** Limits, permissions and approvals are checked in code at a boundary. Prompts describe a role; they are not the guarantee.
 
-**Contents:** [Request path](#request-path) · [Routing and policy](#1-routing-and-policy) · [Task Router advice](#2-task-router-advice) · [Permissions and approvals](#3-permissions-approvals-and-the-delegation-ceiling) · [Tools](#4-tools) · [Executors](#5-executors) · [Delegation and swarm limits](#6-delegation-swarm-and-navigator) · [Parallel writers](#7-parallel-writers-and-overlap) · [Review and verification](#8-review-and-verification) · [Handoff](#9-handoff-at-a-usage-limit) · [Run ledger](#10-run-ledger) · [Platform layer](#11-platform-layer) · [Updates and releases](#12-updates-and-releases) · [CI matrix vs release builds](#ci-matrix-vs-release-builds) · [Tests](#tests)
+**Contents:** [Request path](#request-path) · [Routing and policy](#1-routing-and-policy) · [Difficulty and Task Router advice](#2-difficulty-and-task-router-advice) · [Permissions and approvals](#3-permissions-approvals-and-the-delegation-ceiling) · [Tools](#4-tools) · [Executors](#5-executors) · [Delegation and swarm limits](#6-delegation-swarm-and-navigator) · [Parallel writers](#7-parallel-writers-and-overlap) · [Review and verification](#8-review-and-verification) · [Handoff](#9-handoff-at-a-usage-limit) · [Run ledger](#10-run-ledger) · [Platform layer](#11-platform-layer) · [Updates and releases](#12-updates-and-releases) · [CI matrix vs release builds](#ci-matrix-vs-release-builds) · [Tests](#tests)
 
 ## Request path
 
@@ -12,7 +12,8 @@ PugPort's rule of thumb: **policy decides, a model advises, a ledger records.** 
 flowchart LR
   M[Message] --> R[Router: routing.ts]
   P[Policy: pins, rules, quotas, permission ceiling] -->|filters every candidate| R
-  T[Task Router advice: laya-runtime.ts] -.->|advice only, deadline then rules| R
+  J[Built-in judgment: difficulty.ts] -->|how hard| R
+  T[Task Router advice: laya-runtime.ts] -.->|close calls, if you choose it| J
   R --> E[Executor adapters: adapters/]
   E <--> B[Tool bridge: agent-bridge.ts]
   E --> D[Run ledger: run_audit_events]
@@ -38,26 +39,41 @@ flowchart LR
 | --- | --- | --- |
 | Route one task | [`src/server/routing.ts`](../src/server/routing.ts) | `route()` → `routeWithinPolicy()` → `routeOnce()` |
 | Hard filters on every candidate: retired providers, the automatic-executor list, CLI-only or API-only, expired sign-in, quota windows and reserve, models that need approval when approval is automatic | `routing.ts` | `routeOnce()` |
-| Routing rules; strict rules fire only when the category is known with high confidence | [`src/server/routing-rules.ts`](../src/server/routing-rules.ts) | `matchRule()`, `effectiveRules()` |
+| Routing rules; strict rules fire only when the category is known with high confidence, or is adult content | [`src/server/routing-rules.ts`](../src/server/routing-rules.ts) | `matchRule()`, `effectiveRules()` |
 | Saved rule profiles and their schema | [`src/server/routing-profiles.ts`](../src/server/routing-profiles.ts), [`src/shared/routing-schema.ts`](../src/shared/routing-schema.ts) | `RoutingProfiles` |
 | Model and effort after filtering | [`src/server/model-selection.ts`](../src/server/model-selection.ts) | `selectAutomaticModel()` |
+| A chat with a warm prompt cache keeps its account, and a big one its model, except on Cursor cards; the reason goes out as data in `RouteDecision.why` | `routing.ts` | `cacheTtlMs()`, `holds()`, `keepable` in `routeOnce()` |
+| Whether a message can go on in the native session a run left; one test for routing the message and for starting it | [`src/server/controller.ts`](../src/server/controller.ts) | `resumable()` |
+| Rest after technical failures, longer each time, then one trial run until it answers | [`src/server/executor-cooldown.ts`](../src/server/executor-cooldown.ts) | `ExecutorCooldownStore.apply()` |
+| Whose fault a failed run was; only bad work makes an executor count as struggling | [`src/server/run-fault.ts`](../src/server/run-fault.ts) | `runFault()` |
 | Child tasks routed under the conversation's rules | [`src/server/conversation-routing.ts`](../src/server/conversation-routing.ts) | `routedDelegation()` |
 
-Precedence: **user pin → strict rule → Task Router advice (only for choices still open) → quota-aware automatic choice → technical fallback.** The filters in `routeOnce()` apply on every path. User-facing guide: [routing](guides/routing.md); rule design: [ROUTING-RULES-DESIGN.md](ROUTING-RULES-DESIGN.md).
+Precedence: **user pin → strict rule → the tier the user asked for, one tier up after a failed try, or the built-in judgment (a model the user chose is asked only when that one is close) → quota-aware automatic choice, shared out by the account strategy → technical fallback.** The filters in `routeOnce()` apply on every path. User-facing guide: [routing](guides/routing.md); rule design: [ROUTING-RULES-DESIGN.md](ROUTING-RULES-DESIGN.md).
 
-## 2. Task Router advice
+## 2. Difficulty and Task Router advice
+
+[`src/server/difficulty.ts`](../src/server/difficulty.ts) judges every message on this computer: `judgeDifficulty()` returns a tier, the chances behind it, what spoke for it and whether it was `close`. [`src/server/tier-choice.ts`](../src/server/tier-choice.ts) turns that into the tier for this turn: `chooseTier()` puts the user's own choice first, moves up when a message goes on with, repeats or complains about a run that failed at the work, moves up after a complaint when the last model was probably too weak or it is the second in a row, and never moves to a weaker model for "go on" or "still wrong". Only when a model is chosen for close calls does `judgeLaya()` in [`src/server/workspace.ts`](../src/server/workspace.ts) (`judgeTask()` for Jev) ask it, and without an answer the built-in judgment stands.
+
+| What | Where | Start at |
+| --- | --- | --- |
+| Signs read from the text: files named, steps, words such as "root cause", greetings settled at once | [`src/server/task-rules.ts`](../src/server/task-rules.ts) | `facts()`, `signs`, `quickRequest()` |
+| The language model that ships with the app, its weights and what they mean | [`src/server/difficulty-model.ts`](../src/server/difficulty-model.ts), `difficulty-model.bin` | `readMessage()` |
+| Runs it without a library: matrix products in WebAssembly SIMD, the rest in plain JavaScript | [`src/server/small-transformer.ts`](../src/server/small-transformer.ts), [`src/server/sentence-pieces.ts`](../src/server/sentence-pieces.ts) | `SmallTransformer.run()`, `splitPieces()` |
+| The tier while the user types, and the sentence that explains it | `workspace.ts`, [`src/shared/route-why.ts`](../src/shared/route-why.ts) | `tierPreview()`, `whyLines()` |
+
+How often it is right, and what it learned from: [Task Router routing](LAYA-ROUTING.md#how-often-it-is-right).
 
 [Task Router](https://github.com/Waytrine/task-router) is a 322M classifier that answers ten core routing questions (plus two optional advisory v6 heads: `orchestration` and `schedule_intent`, which never auto-enable Pug Pack or create schedules) in one pass. In code it is called Laya. Local inference supports manifest-verified ONNX Runtime bundles (`scripts/laya-worker.py`, `CPUExecutionProvider` default on macOS with `CoreML` opt-in, `DirectML`/`CUDA`/`CPU` on Windows) and PyTorch GPU fallback (`cuda` / Apple Silicon `mps` FP32).
 
 | What | Where | Start at |
 | --- | --- | --- |
-| Call the classifier with a deadline; pins `pugport-laya-v4` / `pugport-laya-v6` digests; any failure (busy, cooldown, timeout, invalid output) returns a rule fallback | [`src/server/laya-runtime.ts`](../src/server/laya-runtime.ts) | `LayaRuntime.predict()`, `fallback()`, `PREDICT_MS`, `COOLDOWN_MS` |
+| Call the classifier with a deadline; pins `pugport-laya-v4` / `pugport-laya-v6` digests; any failure (busy, cooldown, timeout, invalid output) returns a fallback, and the built-in judgment stands | [`src/server/laya-runtime.ts`](../src/server/laya-runtime.ts) | `LayaRuntime.predict()`, `fallback()`, `PREDICT_MS`, `COOLDOWN_MS` |
 | Turn answers into advice (including advisory `suggestedOrchestration` / `suggestedScheduleIntent`); only explicit message text can narrow to read-only; contradictions become recorded conflicts | [`src/server/laya-policy.ts`](../src/server/laya-policy.ts) | `layaPolicy()` |
-| Apply advice only where no pin, rule, confirmed route or coordinator decided | [`src/server/laya-workflow.ts`](../src/server/laya-workflow.ts) | `applyLayaRunHints()` |
+| Apply the judged tier to the model and effort that the user or a rule left open; never to a confirmed route or a coordinator | [`src/server/laya-workflow.ts`](../src/server/laya-workflow.ts) | `applyLayaRunHints()` |
 | Reply-or-task decision; the caller reapplies permission and scope | [`src/shared/laya-route-decision.ts`](../src/shared/laya-route-decision.ts) | `layaRouteDecision()` |
-| Optional read-only assessment for long input, 30 s cap, schema-checked output | [`src/server/laya-route-assessment.ts`](../src/server/laya-route-assessment.ts) | `assessLayaRoute()` |
+| Optional read-only assessment for long input or a brief that can't be read, only when a model is chosen for close calls; 30 s cap, schema-checked output | [`src/server/laya-route-assessment.ts`](../src/server/laya-route-assessment.ts) | `assessLayaRoute()` |
 
-Without Task Router, routing still works on rules and quotas; it loses the finer tier, effort and reply-or-task advice. Details: [LAYA-ROUTING.md](LAYA-ROUTING.md).
+Without Task Router, the default, routing works on the built-in judgment and quotas. Choosing it adds a second opinion on close calls. Details: [LAYA-ROUTING.md](LAYA-ROUTING.md).
 
 ## 3. Permissions, approvals and the delegation ceiling
 

@@ -1834,32 +1834,8 @@ function SettingsPage({
             <SettingsGroup
               id="settings-routing"
               title="自动路由"
-              description="从本机已连接且可用的 CLI 和 API 中，自动选择执行器、模型和强度。"
+              description="不用设置就能用：这台电脑自己判断每条消息多难，再从已连接的 CLI 和 API 里选账户、模型和强度。"
             >
-              <SettingsRow title="允许自动选择的执行器">
-                <ExecutorChecklist
-                  state={state}
-                  value={state.targets
-                    .filter((target) => !(form.excludedExecutors ?? []).includes(target.id))
-                    .map((target) => target.id)}
-                  onChange={(ids) =>
-                    change('excludedExecutors', [
-                      ...(form.excludedExecutors ?? []).filter(
-                        (id) =>
-                          !executorCards(state.targets).some(
-                            (card) => card.id === id && (card.gateway !== 'api' || isFreePreset(card.apiProvider)),
-                          ),
-                      ),
-                      ...executorCards(state.targets)
-                        .filter(
-                          (card) =>
-                            (card.gateway !== 'api' || isFreePreset(card.apiProvider)) && !ids.includes(card.id),
-                        )
-                        .map((card) => card.id),
-                    ])
-                  }
-                />
-              </SettingsRow>
               <div className="settings-row-body">
                 <div className="goal-picker" role="radiogroup" aria-label="路由目标" onKeyDown={radioKeys}>
                   {(
@@ -1885,16 +1861,44 @@ function SettingsPage({
                 </div>
               </div>
               <SettingsRow
-                title="默认调度方式"
-                description="建议后确认：先展示执行器、模型和思考强度，确认后再运行。"
+                title="有多个账户时，新对话给谁"
+                description="进行中的对话会尽量留在原来的账户，缓存还在时不用重读；那个账户额度用完、用得太快或不适合这条消息时才换。"
+              />
+              <div className="settings-row-body">
+                <div className="goal-picker" role="radiogroup" aria-label="新对话给谁" onKeyDown={radioKeys}>
+                  {(
+                    [
+                      ['auto', '自动', '先用快重置、快过期的额度，不浪费。'],
+                      ['rotate', '轮流使用', '给最久没用过的账户。'],
+                      ['fill', '用完一个再换', '按账户顺序，用到保留线再换。'],
+                    ] as const
+                  ).map(([value, label, detail]) => (
+                    <button
+                      type="button"
+                      key={value}
+                      role="radio"
+                      aria-checked={(form.accountStrategy ?? 'auto') === value}
+                      tabIndex={(form.accountStrategy ?? 'auto') === value ? 0 : -1}
+                      className={(form.accountStrategy ?? 'auto') === value ? 'on' : ''}
+                      onClick={() => change('accountStrategy', value)}
+                    >
+                      <strong>{label}</strong>
+                      <small>{detail}</small>
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <SettingsRow
+                title="运行前先确认"
+                description="打开后，先给你看选中的账户、模型和强度，你点了才运行。"
                 control={
                   <SegmentedControl<NonNullable<Settings['decisionMode']>>
-                    ariaLabel="默认调度方式"
+                    ariaLabel="运行前先确认"
                     value={form.decisionMode ?? 'auto'}
                     busy={pendingSwitch === 'decisionMode'}
                     options={[
-                      { value: 'auto', label: '自动运行' },
-                      { value: 'confirm', label: '先给建议' },
+                      { value: 'auto', label: '直接运行' },
+                      { value: 'confirm', label: '先确认' },
                     ]}
                     onChange={(value) => change('decisionMode', value)}
                   />
@@ -1996,6 +2000,30 @@ function SettingsPage({
                   title="账号与额度策略"
                   description="仅适用于订阅额度。API 另行累计调用消耗。"
                 >
+                  <SettingsRow title="允许自动选择的执行器">
+                    <ExecutorChecklist
+                      state={state}
+                      value={state.targets
+                        .filter((target) => !(form.excludedExecutors ?? []).includes(target.id))
+                        .map((target) => target.id)}
+                      onChange={(ids) =>
+                        change('excludedExecutors', [
+                          ...(form.excludedExecutors ?? []).filter(
+                            (id) =>
+                              !executorCards(state.targets).some(
+                                (card) => card.id === id && (card.gateway !== 'api' || isFreePreset(card.apiProvider)),
+                              ),
+                          ),
+                          ...executorCards(state.targets)
+                            .filter(
+                              (card) =>
+                                (card.gateway !== 'api' || isFreePreset(card.apiProvider)) && !ids.includes(card.id),
+                            )
+                            .map((card) => card.id),
+                        ])
+                      }
+                    />
+                  </SettingsRow>
                   <SettingsRow
                     title="账号使用顺序"
                     control={

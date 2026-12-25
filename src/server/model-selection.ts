@@ -1,16 +1,14 @@
 import { parseCursorModel } from '../shared/model-family.ts';
-import type { ModelInfo, Provider, Settings } from '../shared/types.ts';
+import { tierNames } from '../shared/route-why.ts';
+import type { ModelInfo, Provider, RouteTier, Settings } from '../shared/types.ts';
 
-export type ModelTier = 'light' | 'standard' | 'strong';
-export const terraPolicy = 'strong-first' as 'standard' | 'strong' | 'strong-first';
 export const strongCostFamilies = ['codex', 'claude', 'cursor'] as const;
 type Goal = NonNullable<Settings['routeGoal']>;
-/** longWrite: a writable step expected to run long or required to change files. */
-export type ModelDemand = { tier: ModelTier; effort: string; goal: Goal; longWrite?: boolean };
-type Profile = { tier: ModelTier; family?: string; version: number[]; implicit: boolean };
+/** sturdy: light work the smallest model may not finish, because it must change files or was nearly General. */
+export type ModelDemand = { tier: RouteTier; effort: string; goal: Goal; sturdy?: boolean };
+type Profile = { tier: RouteTier; family?: string; version: number[]; implicit: boolean };
 
 const levels = ['off', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
-export const tierLabels: Record<ModelTier, string> = { light: '轻量', standard: '常规', strong: '高能力' };
 
 /** Local scheduling policy, not benchmark scores or an estimate of token prices. */
 export function modelDemand(goal: Goal, complex: boolean, preferLight: boolean): ModelDemand {
@@ -34,20 +32,28 @@ export function modelDemand(goal: Goal, complex: boolean, preferLight: boolean):
   };
 }
 
+/** The most effort automatic selection asks for in this mode; more is the user's or a caller's own choice. */
+export const topAutomaticEffort = (goal: Goal) => (goal === 'quality' ? 'xhigh' : 'high');
+
 /** Use only models actually supplied by discovery. Unknown families stay conservative, not "best". */
 function profile(model: ModelInfo, provider: Provider): Profile {
   // Cursor's -fast is a serving-speed option of the same model, not a smaller model.
   const id = (provider === 'cursor' ? parseCursorModel(model.id).family : model.id.toLowerCase())
     .split('/')
     .at(-1)!
-    .replace(/\[[^\]]*\]/g, '');
-  const label = model.label.toLowerCase().replace(/\[[^\]]*\]/g, '');
+    .replace(/\[[^[\]]*\]/g, '');
+  const label = model.label.toLowerCase().replace(/\[[^[\]]*\]/g, '');
   const identify = (text: string) => {
     const word = (pattern: string) => new RegExp(`(?:^|[^a-z0-9])(${pattern})(?=$|[^a-z0-9])`, 'i').exec(text)?.[1];
     // Gemini 4 names its models after elements; only the ones Google lists as flagship reasoning count as strong (#53).
-    const strong = word('astra|opus|fable|heavy') || (/gemini/i.test(id) ? word('pro|argon|carbon|neon') : undefined);
+    const gemini = /gemini/i.test(id);
+    const strong = word('astra|opus|fable|heavy') || (gemini ? word('pro|argon|carbon|neon') : undefined);
+    // Google's general-purpose ones reach Terra at low effort, but not Sol or Sonnet at medium. Beside those, in a
+    // subscription, they are the light choice; on an API key they stay the middle one, for their price.
     const light =
-      word('luna|haiku|mini|nano|flash|lite|small') || (provider !== 'cursor' && /grok/i.test(id) && word('fast'));
+      word('luna|haiku|mini|nano|flash|lite|small') ||
+      (provider !== 'cursor' && /grok/i.test(id) && word('fast')) ||
+      (gemini && provider !== 'pi' && word('hydrogen|helium'));
     const standard = word('sol|terra|sonnet|composer') || (/grok/i.test(text) ? 'grok' : undefined);
     return { family: strong || light || standard, strong, light };
   };
@@ -59,14 +65,7 @@ function profile(model: ModelInfo, provider: Provider): Profile {
   const version = (
     (id.match(/\d+(?:[.-]\d+)*/) ?? label.match(/\d+(?:[.-]\d+)*/))?.[0].split(/[.-]/).map(Number) ?? []
   ).filter((n) => n < 1000);
-  const modernTerra = family === 'terra' && ((version[0] ?? 0) > 6 || (version[0] === 6 && (version[1] ?? 0) >= 1));
-  const tier: ModelTier = model.lightweight
-    ? 'light'
-    : strong || (modernTerra && terraPolicy !== 'standard')
-      ? 'strong'
-      : light
-        ? 'light'
-        : 'standard';
+  const tier: RouteTier = model.lightweight ? 'light' : strong ? 'strong' : light ? 'light' : 'standard';
   if (provider === 'pi') {
     const parts: number[] = [];
     const generation = id.match(/\d+(?:[.-]\d+)*/);
@@ -89,7 +88,17 @@ function profile(model: ModelInfo, provider: Provider): Profile {
   return { tier, family, version, implicit: /^(auto|default|best|opusplan)$/i.test(id) };
 }
 
-export const modelTier = (model: ModelInfo, provider: Provider): ModelTier => profile(model, provider).tier;
+export const modelTier = (model: ModelInfo, provider: Provider): RouteTier => profile(model, provider).tier;
+/** Fable may use separate usage credits: automatic selection prefers it only in quality-first mode. */
+export const leftToUser = (model: ModelInfo, provider: Provider, goal: Goal): boolean =>
+  goal !== 'quality' && profile(model, provider).family === 'fable';
+
+/**
+ * Sturdy light work goes to the next model up at low effort. In independent tests that is far stronger than the smallest
+ * one, for a few cents more, and beats letting the smallest one think longer (docs/LAYA-ROUTING.md).
+ */
+const sturdyFamily = (provider: Provider, { tier, sturdy, goal }: ModelDemand) =>
+  tier === 'light' && sturdy && goal !== 'save' ? { codex: 'terra', claude: 'sonnet' }[provider as string] : undefined;
 export const isEffortLevel = (value: string): boolean => levels.includes(value);
 
 function effortDistance(actual: string | undefined, desired: string): number {
@@ -117,7 +126,7 @@ export function selectAutomaticModel(
   demand: ModelDemand,
 ): ModelInfo | undefined {
   models = models.filter((model) => !model.discovered);
-  const order: Record<ModelTier, ModelTier[]> = {
+  const order: Record<RouteTier, RouteTier[]> = {
     light: ['light', 'standard', 'strong'],
     standard: ['standard', 'strong', 'light'],
     strong: ['strong', 'standard', 'light'],
@@ -141,29 +150,15 @@ export function selectAutomaticModel(
   ranked.sort((a, b) => {
     const implicit = Number(a.profile.implicit) - Number(b.profile.implicit);
     if (implicit) return implicit;
-    // Fable may use separate usage credits: keep automatic preference in quality-first mode.
-    if (demand.goal !== 'quality') {
-      const fable = Number(a.profile.family === 'fable') - Number(b.profile.family === 'fable');
-      if (fable) return fable;
+    const own = Number(leftToUser(a.model, provider, demand.goal)) - Number(leftToUser(b.model, provider, demand.goal));
+    if (own) return own;
+    const sturdy = sturdyFamily(provider, demand);
+    if (sturdy) {
+      const first = Number(b.profile.family === sturdy) - Number(a.profile.family === sturdy);
+      if (first) return first;
     }
     const tier = order[demand.tier].indexOf(a.profile.tier) - order[demand.tier].indexOf(b.profile.tier);
     if (tier) return tier;
-    if (provider === 'codex' && demand.tier === 'strong' && terraPolicy !== 'standard') {
-      // Terra is fast but often stops halfway through a long implementation: long writes go to Astra.
-      const terraFirst = terraPolicy === 'strong-first' && !demand.longWrite;
-      const rank = (info: Profile) =>
-        info.family === 'astra'
-          ? terraFirst
-            ? 1
-            : 0
-          : info.family === 'terra' && info.tier === 'strong'
-            ? terraFirst
-              ? 0
-              : 1
-            : 2;
-      const preferred = rank(a.profile) - rank(b.profile);
-      if (preferred) return preferred;
-    }
     if (provider === 'pi') {
       const preferred = Number(defaults.has(b.profile.family)) - Number(defaults.has(a.profile.family));
       if (preferred) return preferred;
@@ -179,6 +174,12 @@ export function selectAutomaticModel(
       for (let i = 0; i < Math.max(a.profile.version.length, b.profile.version.length); i++) {
         const newer = (b.profile.version[i] ?? 0) - (a.profile.version[i] ?? 0);
         if (newer) return newer;
+      }
+      // agy lists one model per effort.
+      if (provider === 'antigravity') {
+        const nearer =
+          effortDistance(a.model.efforts[0], demand.effort) - effortDistance(b.model.efforts[0], demand.effort);
+        if (nearer) return nearer;
       }
       if (provider === 'cursor') {
         const av = parseCursorModel(a.model.id);
@@ -205,31 +206,21 @@ export function modelSelectionReasons(
   pinnedEffort = false,
   /** A calling executor suggested this effort for its sub-task: a target, not the user's pin. */
   callerEffort = false,
-  /** The account's catalog, so the Astra/Terra line names a real alternative. */
-  catalog: ModelInfo[] = [],
+  /** The chat's last model (and effort), kept for its cache instead of the automatic pick. */
+  kept = false,
 ): string[] {
   const selected = profile(model, provider);
-  const offers = (family: string) =>
-    catalog.some((item) => {
-      const info = profile(item, provider);
-      return info.family === family && info.tier === 'strong';
-    });
-  const codexStrong = !pinned && provider === 'codex' && demand.tier === 'strong' && selected.tier === 'strong';
+  const sturdy = !pinned && !kept && !!selected.family && selected.family === sturdyFamily(provider, demand);
   return [
     pinned
       ? `用户指定模型：${model.id}`
-      : `自动模型选择：目标${tierLabels[demand.tier]}档，选择 ${model.id}（${tierLabels[selected.tier]}档）`,
-    ...(!pinned && selected.tier !== demand.tier
+      : `自动模型选择：目标${tierNames[demand.tier]}档，选择 ${model.id}（${tierNames[selected.tier]}档）`,
+    ...(kept ? [`上下文还在 ${model.id} 的缓存里，继续用它；换模型要全部重读`] : []),
+    ...(sturdy ? [`最小的模型可能做不完，用 ${model.id} 的低强度更稳`] : []),
+    ...(!pinned && !kept && !sturdy && selected.tier !== demand.tier
       ? ['目标档位在当前策略与可用目录中不可用，已从通过能力与额度筛选的模型中回退选择']
       : []),
     ...(!pinned && !selected.family ? ['未识别的模型家族按常规档保守处理，不推断其性能或费用'] : []),
-    ...(codexStrong && demand.longWrite && selected.family === 'astra' && offers('terra')
-      ? [`要改文件的实现步骤用 ${model.id}：terra 快，但长实现常做到一半就停，留给短任务、只读、评审和规划`]
-      : codexStrong && demand.longWrite && selected.family === 'terra'
-        ? [`要改文件的实现步骤本应用 astra，但它现在不可用，改用 ${model.id}`]
-        : codexStrong && !demand.longWrite && selected.family === 'terra' && offers('astra')
-          ? [`短任务、只读、评审或规划用更快的 ${model.id}；要改文件的实现步骤用 astra`]
-          : []),
     ...(!pinned && provider === 'pi'
       ? [`模型组：${selected.family || model.id}；版本：${selected.version.join('.') || '未标注'}`]
       : []),
@@ -237,11 +228,11 @@ export function modelSelectionReasons(
       ? [
           pinnedEffort
             ? `用户指定思考强度：${effort}`
-            : callerEffort
+            : callerEffort && !kept
               ? effort !== demand.effort
                 ? `调用方建议思考强度：${effort}（目标 ${demand.effort}，使用模型支持的最近级别）`
                 : `调用方建议思考强度：${effort}`
-              : effort !== demand.effort
+              : effort !== demand.effort && !kept
                 ? `自动思考强度：${effort}（目标 ${demand.effort}，使用模型支持的最近级别）`
                 : `自动思考强度：${effort}`,
         ]

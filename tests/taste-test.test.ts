@@ -327,10 +327,11 @@ test('a writing request left to PugPort starts a test on its own, but not when t
   // Not writing at all.
   await f.workspace.send(conversation.id, { ...input, content: '这个测试为什么失败' });
   assert.equal(f.workspace.tastes.list().length, 0);
-  await f.workspace.send(conversation.id, { ...input, content: '续写第三章' });
+  await f.workspace.send(conversation.id, { ...input, content: '续写第三章，不要用 Grok' });
   const [auto] = f.workspace.tastes.list();
   assert.equal(auto?.topic, 'prose');
   await settled(f.workspace, auto!.id);
+  assert.ok(f.calls.length && f.calls.every((call) => call.target.provider !== 'grok'));
   // Skipped with "don't test on your own": no automatic test again, even for another kind of writing.
   f.workspace.tastes.dismiss(auto!.id, true);
   await f.workspace.send(conversation.id, { ...input, content: '续写第五章的对白' });

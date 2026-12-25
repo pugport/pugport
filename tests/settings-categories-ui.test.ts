@@ -352,11 +352,12 @@ test('each settings field belongs to its requested category', async () => {
   const fields: Record<string, string[]> = {
     general: ['AppSection', '发送快捷键', '任务完成通知', '播放提示音'],
     personal: ['MemoryDistillationSwitch', '自动插话'],
-    routing: ['ExecutorChecklist', '路由目标', '默认调度方式'],
+    routing: ['路由目标', '新对话给谁', '运行前先确认'],
     permissions: ['工具确认方式', '删除文件时直接移到', 'SandboxSettings', 'section":"sharing'],
     advanced: [
       'settings-advanced-group',
       'RoutingProfilesSettings',
+      'ExecutorChecklist',
       '启用固定路由偏好',
       '账号使用顺序',
       '允许执行器互相调用',

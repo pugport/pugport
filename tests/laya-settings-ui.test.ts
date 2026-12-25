@@ -114,13 +114,13 @@ test('Laya settings delegate to the shared permission boundary and cancellation 
     saves.push(structuredClone({ current, update }));
     return false;
   });
-  f.choose('路由判断', 'local');
+  f.choose('问哪个模型', 'local');
   await nextTurn();
   assert.deepEqual(saves, [{ current: { laya: {} }, update: { laya: { mode: 'local' } } }]);
   assert.equal(f.calls.filter((call) => call.path === '/api/settings').length, 0);
   assert.equal(f.calls.filter((call) => call.path === '/api/laya/status').length, 1);
-  assert.equal(f.field('路由判断').props.value, 'cloud');
-  assert.equal(f.field('路由判断').props.disabled, false);
+  assert.equal(f.field('问哪个模型').props.value, 'rules');
+  assert.equal(f.field('问哪个模型').props.disabled, false);
   assert.equal(f.reloads, 0);
   assert.deepEqual(f.notices, []);
 });
@@ -151,9 +151,9 @@ test('local Laya recording defaults on, and stopping records saves only that set
   t.after(() => f.h.unmount());
   f.render();
   await nextTurn();
-  assert.equal(f.field('路由判断').props.value, 'local');
+  assert.equal(f.field('问哪个模型').props.value, 'local');
   assert.equal(f.field('保存本机路由记录，供后续复审和模型训练').props.checked, true);
-  assert.match(text(f.render()), /按日期保存在本机，不会自动上传或启动训练/);
+  assert.match(text(f.render()), /按日期保存在这台电脑上；只有打开“帮助改进路由”时才会上传/);
   f.field('保存本机路由记录，供后续复审和模型训练').props.onChange({ target: { checked: false } });
   await nextTurn();
   assert.deepEqual(
@@ -215,7 +215,7 @@ test('a failed initial Laya read ends loading and can recover through the visibl
   f.readFailure(false);
   f.button('刷新状态').props.onClick();
   await nextTurn();
-  assert.equal(f.field('路由判断').props.disabled, false);
+  assert.equal(f.field('问哪个模型').props.disabled, false);
   assert.doesNotMatch(text(f.render()), /状态读取失败|synthetic status offline/);
 });
 
@@ -228,8 +228,8 @@ test('a Laya model error keeps fallback and settings usable; failed saves releas
   f.render();
   await nextTurn();
   assert.match(text(f.render()), /出错，已回退/);
-  assert.match(text(f.render()), /任务会继续使用本地规则/);
-  assert.equal(f.field('路由判断').props.disabled, false);
+  assert.match(text(f.render()), /任务照内置判断继续/);
+  assert.equal(f.field('问哪个模型').props.disabled, false);
   f.field('Python 可执行文件').props.onChange({ target: { value: 'C:/Synthetic/retry.exe' } });
   f.saveFailure(true);
   f.button('保存模型配置').props.onClick();
@@ -283,32 +283,37 @@ test('a Laya record write failure is visible without claiming that recording suc
   assert.match(text(f.render()), /正在记录/);
 });
 
-test('cloud is the default and switching providers preserves the sharing preference', async (t) => {
+test('the built-in judgment is the default and switching providers preserves the sharing preference', async (t) => {
   const f = fixture();
   t.after(() => f.h.unmount());
   f.view.settings.shareTraining = true;
   f.render();
   await nextTurn();
-  assert.equal(f.field('路由判断').props.value, 'cloud');
+  assert.equal(f.field('问哪个模型').props.value, 'rules');
+  assert.doesNotMatch(text(f.render()), /模型状态/);
   assert.equal(
     findNode(f.render(), (node) => node.props.type === 'password'),
     undefined,
   );
   for (const mode of ['local', 'jev', 'rules', 'cloud']) {
-    f.choose('路由判断', mode);
+    f.choose('问哪个模型', mode);
     await nextTurn();
-    assert.equal(f.field('路由判断').props.value, mode);
+    assert.equal(f.field('问哪个模型').props.value, mode);
     assert.equal(!!findNode(f.render(), (node) => node.props.type === 'password'), mode === 'jev');
     assert.deepEqual(f.calls.filter((call) => call.method === 'PATCH').at(-1)?.body, { laya: { mode } });
     f.props.section = 'sharing';
-    assert.equal(f.field('帮助改进路由').props.checked, mode === 'cloud');
-    assert.equal(f.field('帮助改进路由').props.disabled, mode !== 'cloud');
+    const shares = mode === 'cloud' || mode === 'rules';
+    assert.equal(f.field('帮助改进路由').props.checked, shares);
+    assert.equal(f.field('帮助改进路由').props.disabled, !shares);
     assert.equal(
       findNode(f.render(), (node) => node.props.type === 'password'),
       undefined,
     );
     assert.equal(
-      findNode(f.render(), (node) => node.props['aria-label'] === '路由判断' || node.props.ariaLabel === '路由判断'),
+      findNode(
+        f.render(),
+        (node) => node.props['aria-label'] === '问哪个模型' || node.props.ariaLabel === '问哪个模型',
+      ),
       undefined,
     );
     f.props.section = 'advanced';
@@ -316,15 +321,21 @@ test('cloud is the default and switching providers preserves the sharing prefere
   assert.equal(f.view.settings.shareTraining, true);
 });
 
-test('EU and unknown regions require opt-in while other regions default on', async (t) => {
-  for (const region of ['eu', 'other', undefined] as const) {
+test('sharing is on by default only for the cloud judge outside the EU, and always a switch away', async (t) => {
+  for (const [mode, region] of [
+    ['cloud', 'eu'],
+    ['cloud', 'other'],
+    ['cloud', undefined],
+    [undefined, 'other'],
+  ] as const) {
     const f = fixture();
     t.after(() => f.h.unmount());
     f.props.section = 'sharing';
+    f.view.settings.mode = mode;
     f.view.status.region = region;
     f.render();
     await nextTurn();
-    assert.equal(f.field('帮助改进路由').props.checked, region === 'other');
+    assert.equal(f.field('帮助改进路由').props.checked, mode === 'cloud' && region === 'other');
     f.field('帮助改进路由').props.onChange({ target: { checked: true } });
     await nextTurn();
     assert.equal(f.field('帮助改进路由').props.checked, true);
@@ -364,7 +375,7 @@ test('Jev keeps a failed password draft and saves it only through the secret end
     f.calls.some((call) => call.path === '/api/settings'),
     false,
   );
-  f.choose('路由判断', 'rules');
+  f.choose('问哪个模型', 'rules');
   await nextTurn();
   assert.equal(
     findNode(f.render(), (node) => node.props.type === 'password'),
@@ -507,13 +518,13 @@ await win.loadFile(path.join(__dirname,'index.html'));const read=async code=>{tr
 const click=async selector=>{await read('document.querySelector('+JSON.stringify(selector)+').click()');await frame();};
 const button=async label=>{await read('[...document.querySelectorAll("button")].find(b=>b.textContent.trim()==='+JSON.stringify(label)+').click()');await frame();};
 const type=async(selector,value)=>{await read('(()=>{const el=document.querySelector('+JSON.stringify(selector)+');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value").set.call(el,'+JSON.stringify(value)+');el.dispatchEvent(new Event("input",{bubbles:true}));})()');await frame();};
-const modeLabels={cloud:'PugPort 云端（默认）',local:'本机 Task Router',jev:'Jev',rules:'只用本地规则'},mode='[role=combobox][aria-label="路由判断"]';
+const modeLabels={rules:'不问，照内置判断走（默认）',cloud:'PugPort 云端',local:'本机 Task Router',jev:'Jev'},mode='[role=combobox][aria-label="问哪个模型"]';
 const choose=async value=>{await click(mode);assert.equal(await read('document.querySelector('+JSON.stringify(mode)+').getAttribute("aria-expanded")'),'true');assert.deepEqual(await read('[...document.querySelectorAll("[role=listbox] [role=option]")].map(o=>o.textContent.trim())'),Object.values(modeLabels));await read('[...document.querySelectorAll("[role=listbox] [role=option]")].find(o=>o.textContent.trim()==='+JSON.stringify(modeLabels[value])+').click()');await frame();assert.equal(await read('document.querySelector("[role=listbox]")'),null);};
 const shot=async name=>{await frame();await fs.writeFile(path.join(${JSON.stringify(artifacts)},name+'.png'),(await win.webContents.capturePage()).toPNG());};
 for(let i=0;i<30;i++){await frame();if(await read('!!document.querySelector('+JSON.stringify(mode+':not(:disabled)')+')'))break;}
-assert.equal(await read('document.querySelector("select")'),null);assert.equal(await read('document.querySelector('+JSON.stringify(mode)+').dataset.value'),'cloud');assert.equal(await read('document.querySelector('+JSON.stringify(mode)+').textContent.trim()'),modeLabels.cloud);
-assert.equal(await read('document.querySelectorAll("[role=note]").length'),1);await shot('cloud-light-zh');
-await read('window.language("en")');await frame();assert.doesNotMatch(await read('document.body.textContent'),/[\\u3400-\\u9fff]/);await shot('cloud-light-en');await read('window.language("zh-CN")');await frame();
+assert.equal(await read('document.querySelector("select")'),null);assert.equal(await read('document.querySelector('+JSON.stringify(mode)+').dataset.value'),'rules');assert.equal(await read('document.querySelector('+JSON.stringify(mode)+').textContent.trim()'),modeLabels.rules);
+assert.equal(await read('document.querySelectorAll("[role=note]").length'),1);await shot('default-light-zh');
+await read('window.language("en")');await frame();assert.doesNotMatch(await read('document.body.textContent'),/[\\u3400-\\u9fff]/);await shot('default-light-en');await read('window.language("zh-CN")');await frame();
 await choose('local');assert.equal(await read('window.fixture.view.settings.mode'),'local');
 assert.equal(await read('document.querySelector("input[type=checkbox]").checked'),true);
 assert.equal(await read('document.querySelector(".settings-row-expand").getAttribute("aria-expanded")'),'false');

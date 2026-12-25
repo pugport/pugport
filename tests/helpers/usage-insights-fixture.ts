@@ -141,7 +141,7 @@ export function insightFixture(filters: InsightFilters = { range: '7d', kind: 'a
             'busy',
             'service_error',
             'privacy',
-            'disabled',
+            index % 20 === 8 ? 'confirmation-mode' : 'rules',
             'legacy',
           ][outcome],
           device: outcome === 0 ? 'cuda:0' : outcome === 1 || outcome === 2 ? 'cloud' : undefined,

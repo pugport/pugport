@@ -1,3 +1,4 @@
+import type { RouteTier } from './types.ts';
 import type { TaskCost, UsageReport } from './usage.ts';
 
 export type InsightRange = '24h' | '7d' | '30d' | 'all';
@@ -30,7 +31,12 @@ export type InsightSummary = {
   failed: number;
   cancelled: number;
   interrupted: number;
+  /** Of everything sent, the share read from a cache. */
   cacheHitRate: number | null;
+  /** The same without each session's first request, which has no cache to hit. */
+  cacheFollowUpRate: number | null;
+  /** Main-chat runs that moved to another account and what their first request had to read again. */
+  cacheSwitches: { runs: number; tokens: number | null };
   failureRate: number | null;
   fallbackRate: number | null;
   fallbacks: number;
@@ -56,6 +62,7 @@ export type InsightBucket = {
   subscriptionReferenceUsd: number | null;
   tokens: { input: number; cache: number; output: number; reasoning: number };
   cacheHitRate: number | null;
+  cacheFollowUpRate: number | null;
   cacheByKind: { cli: number | null; api: number | null };
   failureRate: number | null;
   failures: Record<FailureType, number>;
@@ -73,6 +80,7 @@ export type InsightBreakdown = InsightSummary & {
   models: InsightBreakdown[];
 };
 export const routingOutcomes = [
+  'rules',
   'okLocal',
   'okCloud',
   'timeout',
@@ -87,6 +95,8 @@ export type RoutingOutcome = (typeof routingOutcomes)[number];
 export type RoutingInsights = {
   interval: { from: string; to: string; bucket: 'hour' | 'day' | 'week'; bucketMs: number };
   judged: number;
+  /** Messages by the tier they got, whoever judged them. */
+  tiers: Record<RouteTier, number>;
   handlingLaya: number;
   handlingRules: number;
   handlingUnknown: number;

@@ -60,10 +60,12 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  type KeyboardEvent as ReactKeyboardEvent,
   type MouseEventHandler,
   type ReactNode,
   type RefObject,
 } from 'react';
+import { flushSync } from 'react-dom';
 import { cursorModelForPin } from '../shared/model-family';
 import { executorSelectionStatus } from './executor-selection';
 import { listAgentPresets } from '../shared/agent-presets';
@@ -145,7 +147,7 @@ import {
   MoreHorizontal,
 } from 'lucide-react';
 import { delegationLabel, delegationRoleLabels, providerNames } from '../shared/delegation';
-import { loadComposerSelection, saveComposerSelection } from './composer-memory';
+import { continueBody, loadComposerSelection, saveComposerSelection } from './composer-memory';
 import {
   ComposerSession,
   pickDraftMention,
@@ -168,6 +170,7 @@ import { ModApprovalCard } from './ModApprovalCard';
 import { modDebugDraft, type ModDebugInfo } from './mods/ModDebugMenu';
 import { MOD_APPROVAL_PERMISSIONS } from '../shared/mods-manifest';
 import { effortName } from '../shared/effort';
+import { steppedTier, tierNames, whyLines } from '../shared/route-why';
 import { requestModReload, useModDebug } from './mods/mod-debug-store';
 import { useLocalModBuild, useModDiagnosticsUpload, useModWorkspaceFolder } from './mods/use-mod-debug';
 import { PlanReview } from './PlanReview';
@@ -180,13 +183,23 @@ import {
 import { conversationQueuedMessages, representedQueueHeadId } from './message-queue';
 import { ConversationQueue, setConversationQueueing } from './ConversationQueue';
 import { MessageBranchActions, SentMessageEditor } from './MessageBranchActions';
+import {
+  AskStronger,
+  canAskStronger,
+  RouteWhyLine,
+  ruledText,
+  TierNote,
+  TierPicker,
+  tierStep,
+  useTierPreview,
+} from './RouteTier';
 import { BackgroundTasks, remainingLabel } from './BackgroundTasks';
 import { MediaWorkflowDialog } from './MediaWorkflows';
 import { ImageViewer, type ViewerMarkup } from './ImageViewer';
 import { generatedImageCaption, MessageAttachments } from './MessageAttachments';
 import type { MarkupResult } from './ImageMarkup';
 import { markupQuoteText } from '../shared/markup-text';
-import { MAX_QUOTES, MAX_QUOTE_LENGTH } from '../shared/quotes';
+import { MAX_QUOTES, MAX_QUOTE_LENGTH, quotedIntent } from '../shared/quotes';
 import { sentQuotes } from './composer-session';
 import { ClaimsCheck, FactCheck, StepReport } from './ClaimsCheck';
 import { continuedPredecessors, conversationTimeline, type SteeringStage } from './conversation-timeline';
@@ -220,6 +233,7 @@ import type {
   LocalMemorySettings,
   Project,
   ProjectMemory,
+  RouteTier,
   RunRecord,
   RuntimeTarget,
   Workflow,
@@ -1846,9 +1860,11 @@ export function WorkflowTrace({
             ? { proposalId: workflow.routingReview?.id }
             : kind === 'rerun-write'
               ? { permissionMode: 'workspace-write', permissionReauthorized: true, uiLocale: currentLocale() }
-              : kind === 'continue' || kind === 'rerun-ask'
-                ? { uiLocale: currentLocale() }
-                : {},
+              : kind === 'continue'
+                ? continueBody(workflow)
+                : kind === 'rerun-ask'
+                  ? { uiLocale: currentLocale() }
+                  : {},
         kind === 'delete' ? 'DELETE' : undefined,
       );
       if (kind === 'delete') notify({ tone: 'info', message: '任务已移除，聊天与执行记录保留。' });
@@ -3020,6 +3036,11 @@ export function ConversationWorkspace({
     changeSelection({ runtimeId, model, effort, ...patch });
     changeDraft(scope, ({ writer: _writer, ...previous }) => previous);
   };
+  const chooseTier = (tier: RouteTier | '', lasting: boolean) => {
+    // Another tier for one message leaves the chat's own alone; 自动 and unticking the box end that one.
+    changeSelection({ tier: lasting ? tier : tier && draft.tier ? remembered.tier : '' });
+    changeDraft(scope, ({ tier: _tier, ...previous }) => (tier && !lasting ? { ...previous, tier } : previous));
+  };
   async function selectExecutionChoice(value: string, picked = '') {
     if (changingProfileRequest.current) return;
     // A model on this Mac whose card is off or not added yet: turn the card on. Its server starts with the message.
@@ -3578,6 +3599,21 @@ export function ConversationWorkspace({
     .map(translateInterfaceText)
     .join(' · ');
   const execution = workspaceExecutionSelection(state, policy, runtimeId);
+  // Only where PugPort picks the model is there a tier to show or change: not once the user named one, not on an
+  // account with a single model, nor where a lead or the members of a group answer.
+  // An account with one model, all accounts with one between them, or Local redaction with its cloud model named, has
+  // no other tier to offer.
+  const oneModel =
+    (runtimeId
+      ? execution.models.length < 2
+      : state.runtimes.reduce(
+          (count, { id, status, models }) =>
+            status === 'ready' && execution.targets.some((target) => target.id === id)
+              ? count + models.filter((item) => !item.discovered).length
+              : count,
+          0,
+        ) === 1) ||
+    (conversation?.workMode === 'hybrid' && !!conversation.hybridRoute?.cloud.model);
   // With a local model picked, /search stays a local turn: the server refuses it, or with 本机搜索 on the local model
   // searches by keywords. It never goes to PugPort's cloud search.
   const directSearch =
@@ -3588,6 +3624,20 @@ export function ConversationWorkspace({
       draft.freeChain ||
       (draft.agentPresetId && !['standard', 'auto'].includes(draft.agentPresetId))
     );
+  const teamChat =
+    !!conversation?.swarm || conversation?.workMode === 'navigator' || conversation?.workMode === 'group';
+  // One account called with @ answers as a picked one does, with a model of the message's own tier.
+  const calledRuntimeId =
+    called.length === 1 && called[0]!.kind === 'executor' && !conversation?.workMode ? called[0]!.id : undefined;
+  const tiered =
+    (calledRuntimeId
+      ? workspaceExecutionSelection(state, policy, calledRuntimeId).models.length > 1
+      : !model && !oneModel && !called.length) &&
+    !draft.freeChain &&
+    !teamChat &&
+    !directSearch &&
+    !draftRole?.preferredModel;
+  const pickedTier = tiered ? draft.tier || remembered.tier || undefined : undefined;
   const chosenRuntime = execution.chosenRuntime;
   // Picking an executor only sets the next message. While a task runs on another one, moving that task over is a
   // choice of its own; packs, the Navigator and local redaction pick their own executors.
@@ -4050,6 +4100,7 @@ export function ConversationWorkspace({
             ...(snapshot.freeChain ? {} : workspaceRouteFields(calledRuntime ?? runtimeId)),
             ...(model && !calledRuntime && !snapshot.freeChain ? { model } : {}),
             ...(effort && !calledRuntime && !snapshot.freeChain ? { effort } : {}),
+            ...(pickedTier ? { tier: pickedTier, ...(draft.tier ? {} : { tierFromChat: true }) } : {}),
             ...(mode !== 'chat' && verification.trim() ? { verificationCommand: verification.trim() } : {}),
             ...(groupCalled?.groupMentions.length ? groupCalled : {}),
           };
@@ -4257,9 +4308,48 @@ export function ConversationWorkspace({
   const routePreview = useRoutePreview(
     api,
     atHome && !runtimeId && !conversation?.workMode && !called.length && content.trim() && previewPath
-      ? { prompt: content, projectPath: previewPath }
+      ? { prompt: content, projectPath: previewPath, tier: pickedTier }
       : undefined,
   );
+  // Words added to the running task stay with its model, so they have no tier of their own.
+  const joinsTask = !!steeringRun && autoSteer && !hasSchedule;
+  const tierPreview = useTierPreview(api, tiered && !joinsTask ? quotedIntent(content, quotes) : '', {
+    conversationId: conversation?.id,
+    projectId: project?.id,
+    files: attachments.length > 0,
+    quotes: quotes.length > 0,
+    writes: !composerReadOnly,
+    runtimeId: calledRuntimeId ?? (runtimeId || undefined),
+    tier: remembered.tier || undefined,
+    running,
+  });
+  const routeId = useId();
+  const ruledBy = tierPreview?.rule;
+  // What the message says about the model goes before the tier kept for the chat, not before one picked for it.
+  const judgedWhy = tierPreview?.rule === undefined ? tierPreview : undefined;
+  const previewWhy = draft.tier || judgedWhy?.tier === remembered.tier ? undefined : judgedWhy;
+  const tierReason = ruledBy ? ruledText(ruledBy) : previewWhy ? whyLines(previewWhy)[0] : undefined;
+  const shownTier = ruledBy ? undefined : (previewWhy?.tier ?? pickedTier);
+  const altStep = useRef(false);
+  /** On Windows a lone Alt release opens the window's menu; after a tier step it was not alone. */
+  const releaseAlt = (event: ReactKeyboardEvent) => {
+    if (event.key !== 'Alt') return;
+    if (altStep.current) event.preventDefault();
+    altStep.current = false;
+  };
+  const [tierStepped, setTierStepped] = useState(false);
+  /** Up or down from what the message would get now; back at the judgment, it is automatic again. */
+  const stepTier = (step: 1 | -1) => {
+    if (!tiered || ruledBy)
+      return notify({
+        tone: 'info',
+        message: ruledBy ? ruledText(ruledBy) : teamChat ? '这种对话不分档位。' : '档位只在自动选模型时有用。',
+      });
+    const automatic = judgedWhy?.tier || remembered.tier || 'standard';
+    const next = steppedTier(shownTier ?? automatic, step);
+    setTierStepped(true);
+    changeDraft(scope, ({ tier: _tier, ...previous }) => (next === automatic ? previous : { ...previous, tier: next }));
+  };
   const pinLayout = pinRailLayout(modWorkspace ? 0 : pinGutter, pins.length);
   const modMetadata =
     experience.view?.manifest ??
@@ -5095,6 +5185,7 @@ export function ConversationWorkspace({
                     onAnswer={
                       emptyComposer ? (answer) => void send(running ? !autoSteer : undefined, answer) : undefined
                     }
+                    oneModel={oneModel}
                     messages={messages}
                     workflows={workflows}
                     state={displayState}
@@ -5307,7 +5398,10 @@ export function ConversationWorkspace({
                 已同步。继续输入任务会携带近期记录；不会接管原 CLI 进程。
               </p>
             )}
-            {onOpenSettings && !conversation?.incognito && <LayaFirstUseNotice onOpenSettings={onOpenSettings} />}
+            {/* Only the cloud judge shares messages without being told to. */}
+            {onOpenSettings && !conversation?.incognito && state.settings.laya?.mode === 'cloud' && (
+              <LayaFirstUseNotice onOpenSettings={onOpenSettings} />
+            )}
             <ConversationTaskDock workflows={workflows} state={displayState} />
             <div className="composer-anchor">
               {slashOpen && (
@@ -5618,6 +5712,19 @@ export function ConversationWorkspace({
                   role="dialog"
                   aria-label="执行器与任务选项"
                   aria-modal="true"
+                  // Before the controls inside, whose own arrows open lists: up is a stronger model, as in the text box.
+                  onKeyDownCapture={(event) => {
+                    const step = tiered ? tierStep(event, state.app.commandKey) : 0;
+                    if (!step) return;
+                    event.preventDefault();
+                    event.stopPropagation();
+                    altStep.current = true;
+                    const picker = (event.target as HTMLElement).closest('.tier-picker');
+                    flushSync(() => stepTier(step));
+                    // What had the focus may be gone, or no longer be the choice.
+                    picker?.querySelector<HTMLElement>('[aria-checked="true"]')?.focus();
+                  }}
+                  onKeyUp={releaseAlt}
                 >
                   <div className="composer-chips">
                     <WorkspaceExecutionFields
@@ -5657,13 +5764,22 @@ export function ConversationWorkspace({
                         />
                       )}
                     </WorkspaceExecutionFields>
+                    {tiered && (
+                      <TierPicker
+                        value={pickedTier ?? ''}
+                        lasting={!draft.tier && !!remembered.tier}
+                        rule={ruledBy}
+                        commandKey={state.app.commandKey}
+                        onChange={chooseTier}
+                      />
+                    )}
                     <button
                       type="button"
                       className={`chip-more ${advanced ? 'active' : ''}`}
                       aria-expanded={advanced}
                       onClick={() => setAdvanced(!advanced)}
                     >
-                      高级
+                      更多选项
                     </button>
                     {advanced && (
                       <div className="composer-advanced">
@@ -6044,6 +6160,13 @@ export function ConversationWorkspace({
                         return;
                       }
                     }
+                    const step = composing || slashOpen || mentionQuery ? 0 : tierStep(event, state.app.commandKey);
+                    if (step) {
+                      event.preventDefault();
+                      altStep.current = true;
+                      stepTier(step);
+                      return;
+                    }
                     if (
                       !composing &&
                       event.key === 'ArrowUp' &&
@@ -6124,6 +6247,7 @@ export function ConversationWorkspace({
                   }}
                   onKeyUp={(event) => {
                     if (event.key === 'Enter' && !composition.current.active) composition.current.endedAt = -Infinity;
+                    releaseAlt(event);
                   }}
                 />
                 <div className="composer-bottom">
@@ -6350,14 +6474,15 @@ export function ConversationWorkspace({
                       onMouseDown={(event) => event.stopPropagation()}
                       aria-expanded={options}
                       aria-label="调度选项"
-                      title="选择执行器、模型和思考强度"
+                      aria-describedby={['now', 'tier', 'why'].map((part) => `${routeId}-${part}`).join(' ')}
+                      title={tierReason || '选择执行器、模型和思考强度'}
                       onClick={() => {
                         setOptions(!options);
                         setScheduleOpen(false);
                         setPlusOpen(false);
                       }}
                     >
-                      <span>
+                      <span id={`${routeId}-now`}>
                         {(inheritProjectRouting && !runtimeId
                           ? withNames('项目默认 · {0}', [projectRoutingLabel ?? translateInterfaceText('自动')])
                           : routingProfile?.name) ??
@@ -6372,12 +6497,27 @@ export function ConversationWorkspace({
                           ? ` · ${observedModel?.model ?? selectedModel?.label ?? model}${(observedModel?.effort ?? effort) ? ` · ${observedModel?.effort ?? effort}` : ''}`
                           : ''}
                         {/* On 自动, a model shows only while a task runs (what it is using now), never as if picked. */}
-                        {observedModel && stopTarget && (!runtimeId || !model) && (
+                        {observedModel && stopTarget && !shownTier && (!runtimeId || !model) && (
                           <span translate="no">{` · ${observedModel.model}${observedModel.effort ? ` · ${observedModel.effort}` : ''}`}</span>
                         )}
                       </span>
+                      {shownTier && (
+                        <TierNote id={`${routeId}-tier`} tier={shownTier} once={!!draft.tier} why={previewWhy} />
+                      )}
                       <ChevronDown size={13} aria-hidden="true" />
                     </button>
+                    <span id={`${routeId}-why`} className="sr-only">
+                      {tierReason}
+                    </span>
+                    <span className="sr-only" role="status">
+                      {draft.tier && pickedTier && !ruledBy
+                        ? `下一条用${tierNames[pickedTier]}档`
+                        : tierStepped && tiered
+                          ? remembered.tier
+                            ? tierNames[shownTier ?? remembered.tier]
+                            : '自动'
+                          : ''}
+                    </span>
                     {sending && (
                       <span className="attachment-upload-status" role="status">
                         {sendingLabel}
@@ -6446,7 +6586,8 @@ export function ConversationWorkspace({
               <>
                 <DispatchNote
                   state={state}
-                  picked={runtimeId || undefined}
+                  picked={calledRuntimeId ?? (runtimeId || undefined)}
+                  named={called.length > 0 || teamChat}
                   expected={routePreview?.runtimeId}
                   hybrid={homeHybrid ? conversation?.hybridRoute : undefined}
                   pack={conversation?.pack}
@@ -6674,6 +6815,7 @@ export const ConversationHistory = memo(function ConversationHistory({
   knownMentionNames = [],
   onConversation,
   onAnswer,
+  oneModel,
 }: {
   messages: ConversationMessage[];
   workflows: Workflow[];
@@ -6700,6 +6842,8 @@ export const ConversationHistory = memo(function ConversationHistory({
   onConversation?: (conversation: Conversation) => void;
   /** A question card's button: sent like a typed message. */
   onAnswer?: (text: string) => void;
+  /** What the composer is set to has no stronger model to redo an answer with. */
+  oneModel?: boolean;
 }) {
   const byId = useMemo(() => new Map(workflows.map((workflow) => [workflow.id, workflow])), [workflows]);
   // One pass over the run list per state change, not one filter-and-sort per reply footer.
@@ -7144,6 +7288,15 @@ export const ConversationHistory = memo(function ConversationHistory({
                 run={latestReplyRun(owner, runsById)}
                 api={api}
                 onOpenStory={onTrace ? () => onTrace(owner) : undefined}
+                showWhy={state.settings?.showAutomaticReplyIdentity !== false}
+                stronger={
+                  owner.userMessageId === lastUserMessageId &&
+                  !running &&
+                  !oneModel &&
+                  canAskStronger(owner, latestReplyRun(owner, runsById)) ? (
+                    <AskStronger workflow={owner} run={latestReplyRun(owner, runsById)!} api={api} notify={notify} />
+                  ) : undefined
+                }
               />
             ),
           showVersions && (
@@ -7205,11 +7358,15 @@ export function ReplyStoryFooter({
   run,
   api,
   onOpenStory,
+  showWhy,
+  stronger,
 }: {
   workflow: Workflow;
   run: RunRecord | undefined;
   api: Api;
   onOpenStory?: () => void;
+  showWhy?: boolean;
+  stronger?: ReactNode;
 }) {
   const notices = useMemo(() => runMemoryNotices(run), [run]);
   // Only bridges the moment between a click and the next state broadcast; the server's undoneAt on the run wins.
@@ -7217,6 +7374,7 @@ export function ReplyStoryFooter({
   if (!run) return null;
   // A summary from before story counts were kept has no events to count: show no strip rather than a wrong "1 步".
   const showStrip = !run.summary || !!run.storySummary;
+  const why = showWhy ? run.route.why : undefined;
   return (
     <div className="reply-story-footer">
       {notices.map((notice) => {
@@ -7248,8 +7406,19 @@ export function ReplyStoryFooter({
           />
         );
       })}
-      {showStrip && (
-        <StorySummaryStrip run={run} workflow={workflow} userInput={workflow.input.content} onOpenStory={onOpenStory} />
+      {(showStrip || why || stronger) && (
+        <div className="reply-route">
+          {showStrip && (
+            <StorySummaryStrip
+              run={run}
+              workflow={workflow}
+              userInput={workflow.input.content}
+              onOpenStory={onOpenStory}
+            />
+          )}
+          {why && <RouteWhyLine why={why} />}
+          {stronger}
+        </div>
       )}
     </div>
   );

@@ -1,10 +1,14 @@
-import type { MessageInput } from '../shared/types';
+import type { MessageInput, RouteTier, Workflow } from '../shared/types';
+import { tierOrder } from '../shared/route-why';
+import { currentLocale } from './i18n';
 
 /** Explicit choices belong to one conversation on this device. */
 export type ComposerSelection = {
   runtimeId: string;
   model: string;
   effort: string;
+  /** While the model is picked automatically: the tier every message of this chat gets; empty judges each one. */
+  tier: RouteTier | '';
   mode: MessageInput['mode'];
   permission: MessageInput['permissionMode'];
   policy: MessageInput['executionPolicy'];
@@ -19,6 +23,7 @@ export const defaultComposerSelection: ComposerSelection = {
   runtimeId: '',
   model: '',
   effort: '',
+  tier: '',
   mode: 'auto',
   permission: 'workspace-write',
   policy: 'cli-first',
@@ -54,6 +59,7 @@ export function loadComposerSelection(
   if (['read-only', 'workspace-write'].includes(saved.permission as string)) value.permission = saved.permission!;
   if (['cli-first', 'cli-only', 'api-only'].includes(saved.policy as string)) value.policy = saved.policy!;
   if (typeof saved.review === 'boolean') value.review = saved.review;
+  if (tierOrder.includes(saved.tier as RouteTier)) value.tier = saved.tier!;
   if (typeof saved.runtimeId === 'string' && saved.runtimeId && knownRuntime(saved.runtimeId)) {
     value.runtimeId = saved.runtimeId;
     if (typeof saved.model === 'string') value.model = saved.model;
@@ -62,19 +68,36 @@ export function loadComposerSelection(
   return value;
 }
 
-/** The executor, model and effort this conversation's composer holds now; undefined when it never chose any. */
+/** The executor, model, effort and tier this conversation's composer holds now; undefined when it never chose any. */
 export function composerRoute(
   conversationId: string,
-): Pick<ComposerSelection, 'runtimeId' | 'model' | 'effort'> | undefined {
+): (Pick<ComposerSelection, 'runtimeId' | 'model' | 'effort'> & { tier?: RouteTier }) | undefined {
   try {
     const raw = localStorage.getItem(conversationKey(conversationId));
     if (!raw) return undefined;
     const saved = JSON.parse(raw) as Partial<ComposerSelection>;
     const text = (value: unknown) => (typeof value === 'string' ? value : '');
-    return { runtimeId: text(saved.runtimeId), model: text(saved.model), effort: text(saved.effort) };
+    return {
+      runtimeId: text(saved.runtimeId),
+      model: text(saved.model),
+      effort: text(saved.effort),
+      ...(saved.tier && !saved.model ? { tier: saved.tier } : {}),
+    };
   } catch {
     return undefined;
   }
+}
+
+/** Continue goes on with the account and model the task had, unless the chat has been given a tier; a team's lead takes none. */
+export function continueBody({
+  conversationId,
+  delegation,
+  input,
+}: Pick<Workflow, 'conversationId' | 'delegation' | 'input'>) {
+  // Tasks saved by early versions have no input.
+  const team = delegation || input?.swarm || input?.workMode === 'navigator' || input?.workMode === 'group';
+  const tier = team ? undefined : composerRoute(conversationId)?.tier;
+  return { uiLocale: currentLocale(), ...(tier ? { tier } : {}) };
 }
 
 export function saveComposerSelection(conversationId: string | undefined, selection: ComposerSelection) {

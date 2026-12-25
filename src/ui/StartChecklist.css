@@ -14,6 +14,26 @@
   font-weight: 600;
 }
 
+.start-checklist > p {
+  margin: 0 0 8px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.start-checklist-name small {
+  display: block;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.start-checklist-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
+
 .start-checklist ul {
   margin: 0;
   padding: 0;

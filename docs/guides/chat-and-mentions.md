@@ -6,7 +6,20 @@ Type your question or task in the chat composer:
 
 - **Send shortcut** — `Enter` sends and `Shift+Enter` adds a newline by default. In **Settings** → **Chats**, you can switch **Send shortcut** to `Ctrl+Enter` (`Cmd+Enter` on macOS); `Shift+Enter` always inserts a newline, and confirming an IME composition never sends early.
 - **Read-only vs Writable** — questions run **Read-only** by default. Switch the permission pill in the composer footer to **Writable** (or ask the agent to edit files) when you want it to modify project files.
-- **Attachments** — drag files into the chat, click `+` → **Attach files or images**, or paste images from the clipboard. You can attach up to 8 files per message (up to 50 MB per file, 200 MB total).
+- **Attachments** — drag files into the chat, click `+` → **Add files or images**, or paste images from the clipboard. You can attach up to 8 files per message (up to 50 MB per file, 200 MB total).
+
+## Choosing how strong a model answers
+
+While the executor is **Auto**, PugPort judges each message and gives it a tier: **Lightweight**, **General** or **Advanced**. The executor button shows the tier your message would get as you type, and pointing at it says why.
+
+- **Step the next message up or down** — press `Alt+↑` or `Alt+↓` (`⌥⌘↑` or `⌥⌘↓` on macOS) in the composer, or click the executor button and pick a tier. It applies to that one message; tick **Use for this whole chat** to keep it, for **Continue** on an unfinished task too. Where an enforced rule names the model, you can't pick a tier, and pointing at the button says that the rule decides.
+- **See why** — a line under each answer names its tier and the reason, or says that a long chat stayed on its model, and says so when PugPort changed the account. If the account had no model of that tier available, the line says which tier answered instead.
+- **Redo with a stronger model** — sends your latest message again one tier up. The stronger model also gets the first answer, so that it can check it instead of starting from nothing; files that the first try changed stay changed. If the answer already came from the strongest tier, the button says **Redo, thinking longer**, and the same model thinks longer. You don't see the button where it couldn't change anything, such as in a swarm or Navigator chat, where an enforced rule names the model, or when the strongest tier already answered at its highest effort.
+- **Say which model** — "use a stronger model", "use a cheaper model", "use the best model" or a name such as "use Opus 5.6 to review this" counts for that message. Said while a task runs, it starts a task of its own. It comes before a tier you keep for the whole chat, but not before one you picked for that message or an enforced rule. A name is a preference: if none of your subscriptions can run that model right now, PugPort picks another of its tier and says so. The names it knows are Opus, Sonnet, Haiku, Fable, Astra, Sol, Terra and Luna, with or without a version; for anything else, name the account. Text in quotes or code, conditions ("if it fails, use Opus") and a different model for each step don't count. In a swarm or Navigator chat, the lead reads such words itself.
+- **Say which account, or which not** — "use Claude for this", "give this to Codex", "don't use Codex or Grok" or "别用 Claude" also counts for that message, among the accounts that are turned on. Said while a task runs on another account, it starts a task of its own. If you have several accounts of a service, naming the service leaves the choice between them to PugPort. Both are wishes that never stop a task: if the account you named can't take it, or the ones you ruled out are the only ones that could, PugPort goes ahead with what there is and says so. If the others are only out of usage for now, the task waits for them. Words alone never start an account that bills for every use; pick that one with the executor button.
+- **Say what's wrong** — "still broken" moves the next try up a tier when the last model was probably too weak for the job; said twice in a row, it always does, and so does typing the same request again, unless it is only a few words. **Resend** uses the tier you keep for the whole chat, or else the one you picked for that message; without either, the message is judged afresh. "Go on" and "still wrong" keep at least the tier of the message before them; thanks in between are passed over.
+
+How the tier is judged, and what each one runs on, is in [Routing](routing.md#how-hard-is-this-task).
 
 ## Steering a running task and queuing
 
@@ -20,7 +33,7 @@ When a task is already running in the current chat, what `Enter` and `Ctrl+Enter
 - **Auto-steer off:** pressing your send key **queues** the message for after the current task finishes, and pressing the alternate shortcut steers the running task.
 - **Quick steer from the queue:** if the composer is empty and a message is waiting in the queue, pressing the steer shortcut sends the first queued message into the running task immediately.
 
-Native in-session steering is supported on Codex, Grok, Pi and modern Claude sessions. If the running task is still planning, waiting for an approval card, running on an executor that doesn't accept mid-run input, or if you changed approval settings for the new message, PugPort queues the message instead of steering.
+Native in-session steering is supported on Codex, Grok, Pi and modern Claude sessions. If the running task is still planning, waiting for an approval card, running on an executor that doesn't accept mid-run input, or if the new message changes the approval settings or asks for another model or account, PugPort queues the message instead of steering.
 
 ### Managing the message queue
 

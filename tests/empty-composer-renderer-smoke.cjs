@@ -235,7 +235,7 @@ window.resetQueue();`,
       assert.equal(await evaluate("document.querySelector('.conversation-queue')"), null);
       await evaluate('document.querySelector(\'[aria-label="调度选项"]\').click()');
       await frame();
-      await click('.composer-chips', '高级');
+      await click('.composer-chips', '更多选项');
       assert.equal(await evaluate('document.querySelector(\'[aria-label="消息排队开关"]\')'), null);
       await evaluate('document.querySelector(\'[aria-label="调度选项"]\').click()');
       await evaluate(
@@ -295,7 +295,7 @@ window.resetQueue();`,
       await evaluate('document.querySelector(\'[aria-label="调度选项"]\').click()');
       await frame();
       await evaluate(
-        `[...document.querySelectorAll('.route-popover button')].find(button=>button.textContent==='高级' && button.getAttribute('aria-expanded')!=='true')?.click()`,
+        `[...document.querySelectorAll('.route-popover button')].find(button=>button.textContent==='更多选项' && button.getAttribute('aria-expanded')!=='true')?.click()`,
       );
       await frame();
       await fill('input[placeholder="完成后运行，如 npm test"]', 'fixture-check');

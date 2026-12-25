@@ -1,4 +1,4 @@
-import type { Conversation, ConversationMessage, TasteCandidate, Workflow } from '../shared/types';
+import type { Conversation, ConversationMessage, RouteTier, TasteCandidate, Workflow } from '../shared/types';
 import type { MessageQuote } from '../shared/quotes';
 import type { DraftAttachment } from './attachments';
 import type { DraftQuote } from './Quotes';
@@ -21,6 +21,8 @@ export type ComposerDraft = {
   createdConversation?: Conversation;
   /** A trial writer applies to this draft only and is consumed when the message is sent. */
   writer?: Pick<TasteCandidate, 'runtimeId' | 'model' | 'effort' | 'label'>;
+  /** The tier for this one message, where the model is picked automatically; consumed when it is sent. */
+  tier?: RouteTier;
   /**
    * Who was called by name, in the order they were picked: roles, executors and devices alike. One answers the
    * message itself (a role on the usual executor, an executor with its own defaults, or a device), as before; two or

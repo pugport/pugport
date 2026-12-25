@@ -209,6 +209,10 @@ export function codexAppServerArgs(
     // A disabled transport is valid even when the user has never connected pugport-app.
     '-c',
     "mcp_servers.pugport-app={enabled=false,command='pugport-app'}",
+    // Codex 0.178+ writes a turn's effort into the chat as a configuration_update item, after which Terra and Luna
+    // often end a long turn early (openai/codex#60133). The effort itself still applies with this off.
+    '-c',
+    'features.reasoning_effort_override=false',
     ...(prohibitCommands
       ? ['-c', 'features.shell_tool=false', '-c', 'features.unified_exec=false', '-c', 'features.hooks=false']
       : []),
@@ -1081,6 +1085,8 @@ async function executeTurn(ctx: ExecuteContext, deps: Dependencies, temporary?: 
       ...(threadId ? { threadId } : {}),
       cwd,
       model: ctx.route.model,
+      // Older versions do the same whenever a turn's effort differs from its thread's.
+      ...(ctx.route.effort ? { config: { model_reasoning_effort: ctx.route.effort } } : {}),
       approvalPolicy,
       approvalsReviewer: 'user',
       sandbox: trustedWrite ? 'danger-full-access' : permission,

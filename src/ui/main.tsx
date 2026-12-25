@@ -24,6 +24,7 @@ import './media-workflows.css';
 import './pinned-messages.css';
 import './SlackGateway.css';
 import './composer.css';
+import './route-tier.css';
 import './ExternalAgents.css';
 import './Devices.css';
 import './StorePage.css';

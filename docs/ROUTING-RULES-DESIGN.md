@@ -11,8 +11,9 @@ without spreading through the router.
 
 ### Automatic executor checklist
 
-Settings' normal routing section lists enabled executor cards with provider marks, plan badges and checkboxes.
-All cards are allowed until a checklist is saved. `Settings.automaticExecutors` stores card IDs; an optional
+Settings → Advanced → Routing and usage policy lists enabled executor cards with provider marks, plan badges
+and checkboxes. A card is allowed until it is unchecked; a pay-per-use API card's checkbox is always off.
+`Settings.excludedExecutors` stores the IDs of unchecked cards; an optional
 `ConversationRouting.automaticExecutors` replaces that global list for every task in the conversation.
 Both settings editors refuse a selection with no enabled card and explain why. Cards remain enabled and can
 still be explicitly selected.
@@ -22,7 +23,7 @@ of exact card names or providers. Names are resolved and validated before creati
 the inherited conversation/global checklist; `exclude` subtracts from that list. Unknown names are errors.
 An empty automatic pool is refused unless the task explicitly pins an executor.
 
-Precedence: explicit executor pin (`@@`, composer selection, dispatch `agent`) > task checklist > conversation
+Precedence: explicit executor pin (`@`, composer selection, dispatch `agent`) > task checklist > conversation
 checklist > global checklist. Internal selections carry `automaticExecutorSelection`, so topic rules,
 planners, waste scoring, quota/technical/content relays, member allocation and cross-review cannot bypass this
 stage-one hard filter by inserting a runtime/provider pin. Automatically named swarm members obey it too;
@@ -46,55 +47,57 @@ Inside `routing.route()` (`src/server/routing.ts`) the decision is made in one p
    explicit `runtimeId` / `provider` / `model` (the @ pin), excluded providers on relay, capabilities (images,
    writes, adult content, tool-less execution for requests carrying other people's words: `untrustedContent`
    needs `capabilities.toolless`), schedule windows, API budgets that are exhausted or expired.
-2. **Category preference**: `routePolicy(settings)[category]` (`src/shared/route-policy.ts`) orders platforms per
-   task category; legacy `designProvider` / `architectureProvider` / `routineProvider` fill gaps.
+2. **Category preference**, only while `routePreferencesEnabled` is on (off by default):
+   `routePolicy(settings)[category]` (`src/shared/route-policy.ts`) orders platforms per task category; legacy
+   `designProvider` / `architectureProvider` / `routineProvider` fill gaps.
 3. **Scoring**: quota headroom (`scarceHeadroom`), reset opportunity (use quota that resets soon; providers report
    resets to the second or as "resets in N minutes" that PugPort re-derives on every read, so resets are grouped
    into one-minute bands, `resetTieMs`, starting at the earliest reset among the candidates being compared. Resets
    in one band tie and the next criteria, finally the configured platform order, decide. Resets more than a minute
    apart always order by time. Two close resets on either side of a band edge can still be ordered, so jitter can
    still flip a choice near an edge, only far less often; anchored bands keep the ordering transitive), expiring API
-   credit priority (`apiBudgetState` phases), account health cooldowns, quota reservations of running tasks,
-   CLI-before-API when CLI headroom is healthy. Right after the reset opportunity comes predicted waste
-   (`src/server/quota-waste.ts`): what an account's longest window, or a time-limited API credit, will still have
-   unused at its reset at that account's usual pace (quota history), damped while history is short; it never counts
-   for a model below the requested tier, and a continued conversation keeps its native session's account.
+   credit priority (`apiCreditPace`), account health cooldowns, quota reservations of running tasks,
+   CLI-before-API when CLI headroom is healthy. Before all of these comes expiring API credit behind its line,
+   then predicted waste per remaining hour (`src/server/quota-waste.ts`): what one of an account's windows, or a
+   time-limited API credit, will still have unused at its reset at that account's usual pace (quota history), damped
+   while history is short; it never counts for a model below the requested tier, and a continued conversation keeps
+   its native session's account.
    Codex reset cards also count toward waste: only cards that are available, give a full reset and have a valid
-   future expiry are considered. Using the same consumption pace and `n/(n+1)` history damping, PugPort predicts, in
-   order of earliest expiry, whether each card can be used when any window has 15% left, taking into account normal
-   window resets and a previous card restoring every window. Each card that cannot be used adds 100 window
-   percentage points times the confidence to the existing waste; with several windows the lowest confidence applies,
-   and if any window lacks enough consumption evidence no card waste is predicted. A next window of unknown length
-   is treated as one where the card can be used. Expired cards, unknown cards and cards that would be used anyway add
-   no waste. When accounts on the same platform tie on tier, native continuation, waste and actual quota, the one
-   with an available card gets a single spare-capacity preference; this does not add to its current quota or
+   future expiry are considered. For each expiry, PugPort adds up what every window longer than 6 hours can still
+   give by then: what is left, 100 percentage points per normal window reset and 100 per card. What the same
+   consumption pace leaves unused of that, at most 100 per card, is the card waste; with several windows the smallest
+   estimate applies, and if any window lacks enough consumption evidence no card waste is predicted. Window waste and
+   card waste are not added up: the more urgent one counts. Expired cards, unknown cards and cards that would be used
+   anyway add no waste. When accounts on the same platform tie on tier, native continuation, waste and actual quota,
+   the one with an available card gets a single spare-capacity preference; this does not add to its current quota or
    concurrency slots. Pinned executors, user rules, reserve lines and API budget checks still run first.
    These predictions and this ordering never read the auto-use switch and never redeem a card. The route reason
    states the number of wasted cards, the earliest expiry and why the account is used more first.
    The auto-use switch `autoUseResetCards` is off by default and controls redemption on its own: either a real
-   pending request would still be routed to that account by normal routing once its quota is restored, and the
-   relevant window is used up; or the earliest valid card expires within 24 hours and less than 50% of the quota is
-   left. Before redeeming, PugPort checks the conditions and the switch again against a fresh server reading.
+   pending request would still be routed to that account by normal routing once its quota is restored, and a
+   window has reached its reserve line; or the earliest valid card expires within ten minutes and any of the quota has
+   been used. Before redeeming, PugPort checks the conditions and the switch again against a fresh server reading.
    Redemptions run one at a time per account and their state is persisted; the next card becomes usable only after
    fresh quota and card readings arrive. Automatic uses are shown on the account card.
-   Before the final expiry phases, a capped API credit with an expiry may precede CLI-first only when its predicted
-   unused amount is at least max($10, 10% of the credit left), it passes every capability, budget, concurrency and
-   tool-less check, and every CLI candidate it would displace has measured zero waste. Unknown CLI waste does not
-   qualify. Pins, chosen
-   platforms, category rules, native continuation and reserve lines still hold for this earlier waste preference.
-   The existing final expiry phases (within seven days, three days and under one day) still precede CLI-first as
-   a last safety net, independently of predicted waste. Sub-tasks also get a per-account member allowance
-   (`memberAllowance` in `src/server/member-allocation.ts`: more members on an account with more quota left or
-   resetting soon, fewer while it recovers from a rate limit) and go to the account with the lightest load against
-   its allowance. The swarm coordinator asks for the strongest tier; read-only members prefer the light tier.
+   A capped API credit with an expiry precedes CLI-first whenever its spending is behind its straight line
+   (`apiCreditPace`: the last 14 days of a one-off credit, the whole period of a monthly one), if its model reaches
+   the requested tier and it passes every capability, budget, concurrency and tool-less check. Pins, chosen platforms,
+   category rules, native continuation and reserve lines still hold for this preference. The final expiry phases
+   (within seven days, three days and under one day) only raise how many runs the card may take at once. Sub-tasks
+   also get a per-account member allowance (`memberAllowance` in `src/server/member-allocation.ts`: more members on an
+   account with more quota left or resetting soon, fewer while it recovers from a rate limit) and, among accounts on a
+   similar pace, go to the one with the lightest load against its allowance. The swarm coordinator asks for the
+   strongest tier (General at medium effort with the Lightweight target); read-only members prefer the light tier.
    When PugPort picks a Cursor model itself (never a pinned one), `chooseCursorPool`
    (`src/shared/cursor-models.ts`) picks the quota pool: light work starts in Cursor's own pool (Composer, Grok),
-   hard work in the frontier pool (Claude, GPT, Gemini…), ordinary work in the pool with more left; a pool near its
-   reserve gives way to a healthier one, and Auto comes last.
+   hard work in the frontier pool (Claude, GPT, Gemini…), ordinary work in the pool further behind its line, or with
+   more left when that is unknown; a pool near its reserve gives way to a healthier one, and Auto comes last.
 4. **Fallback**: technical fallback to the same platform, then Cursor's fallback pool, then any platform; relay
-   after a run fails for quota or content reasons. A pinned executor's quota fallback to Cursor keeps its model
-   family (Grok stays Grok, Claude stays Claude), whatever the task's difficulty. Adult content routed to Grok may use Grok through Cursor when
-   native Grok cannot take it. A Codex or Claude content refusal goes down `Controller.contentRelay`: native Grok →
+   after a run fails for quota or content reasons. For an executor that the message text, a saved Navigator
+   route or a lead names, the quota fallback to Cursor keeps its model family (Grok stays Grok, Claude stays Claude),
+   whatever the task's difficulty; a card the user picked waits instead. Adult content routed to Grok may use Grok
+   through Cursor when native Grok cannot take it.
+   A Codex or Claude content refusal goes down `Controller.contentRelay`: native Grok →
    Grok through Cursor → GLM through Cursor, skipping steps that cannot run, at most two relays per message, never
    for anything involving minors, images or a resumed session. Any other provider policy block (`provider-refused`:
    Anthropic's refusal or Usage Policy block, OpenAI/Azure content filters, xAI, Gemini, DeepSeek, Moonshot, Zhipu

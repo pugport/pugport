@@ -56,6 +56,13 @@ test('the swarm coordinator plans and merges on the strongest tier at high effor
     ['xhigh'],
     'quality-first goes one step higher',
   );
+  const judgedLight = {
+    suggestedTier: 'light',
+    suggestedEffort: 'low',
+    tierWhy: { tier: 'light', cause: 'judged' },
+  } as const;
+  const lead = pick({ coordinator: true, ...judgedLight }, [claude()]);
+  assert.deepEqual([lead.model, lead.effort], ['claude-opus-5', 'high'], 'however easy its message sounds');
   const thrifty = pick({ coordinator: true }, [claude()], { routeGoal: 'save' });
   assert.deepEqual(
     [thrifty.model, thrifty.effort],

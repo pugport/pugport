@@ -73,9 +73,9 @@ test('executor checklist: global settings save the edited IDs', async () => {
     reload: async () => {},
     notify() {},
   };
-  let tree = harness.render('SettingsPage', { ...props, category: 'routing' });
+  let tree = harness.render('SettingsPage', { ...props, category: 'advanced' });
   findNode(tree, (node) => node.type?.name === 'ExecutorChecklist')!.props.onChange(['claude']);
-  tree = harness.render('SettingsPage', { ...props, category: 'routing' });
+  tree = harness.render('SettingsPage', { ...props, category: 'advanced' });
   await nextTurn();
   const saved = writes.find((write) => write.path === '/api/settings')!;
   assert.equal(saved.method, 'PATCH');

@@ -48,6 +48,7 @@ export function SpendLedger({
   const focusRow = Math.min(focus[0], Math.max(0, data.accounts.length - 1));
   const [tooltip, setTooltip] = useState('');
   const { summary } = data.insights;
+  const share = (value: number | null) => percent(value === null ? null : value * 100);
   const ids = data.options.runtimes.map((r) => r.id).sort();
   const color = (row: SpendAccount) => executorColors[Math.min(6, Math.max(0, ids.indexOf(row.runtimes[0]?.id ?? '')))];
   const quota = data.kpis.tightestQuota,
@@ -78,6 +79,7 @@ export function SpendLedger({
       money(summary.costPerSuccessfulTask),
       withNames('仅计实际费用 · {0} 个已完成任务', [String(summary.successfulTasks)]),
     ],
+    ['续聊缓存命中率', share(summary.cacheFollowUpRate), withNames('算上首次请求 {0}', [share(summary.cacheHitRate)])],
   ];
   const maxima = Object.fromEntries(
     Object.keys(groups).map((group) => [

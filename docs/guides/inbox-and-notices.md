@@ -10,7 +10,7 @@ The Inbox tracks eight notice kinds, each with a severity dot (**Needs attention
 | --- | --- | --- | --- |
 | **Incompatible CLI after an update** (`{0}'s CLI no longer works with PugPort`) | `warning` | A native CLI (`Claude`, `Codex`, `Grok` or `Cursor`) fails at startup or during discovery with `runtime-protocol-incompatible` because a CLI update changed its flags or output protocol. | **View run** (when triggered by a task run) |
 | **Several executors unreachable** (`Multiple executors cannot connect; there may be a network problem`) | `warning` | Multiple cloud executors fail with network errors at the same time (`networkWide`), pointing to a local connection or proxy outage rather than a single account. | *(Clears automatically when a cloud run succeeds)* |
-| **Repeated technical failures** (`{0} failed {1} times in a row`) | `warning` | An executor hits **3 consecutive technical failures** (`runtime-network-error`, `runtime-timeout` or `runtime-process-closed`) and enters technical cooldown. | **View run** |
+| **Repeated technical failures** (`{0} failed {1} times in a row`) | `warning` | An executor hits **3 consecutive technical failures** (`runtime-network-error`, `runtime-timeout` or `runtime-process-closed`). Its technical cooldown, which started at the first one, is 15 minutes by then. | **View run** |
 | **Sign-in expired** (`{0} needs you to sign in again`) | `action` | A subscription CLI reports `authentication-required` or transitions from `ready`/`error` to `auth-required`. | **Sign in** |
 | **API key rejected** (`{0}'s API key was rejected`) | `action` | An API provider rejects the configured key (`api-key-auth-or-configuration` or `authentication-required` on a key-based card). | **Replace key** |
 | **CLI executable missing** (`{0}'s CLI can't be found`) | `action` | A previously working native CLI can no longer be found at its launch path (`missing`). | **Usage & connections** |
@@ -19,7 +19,7 @@ The Inbox tracks eight notice kinds, each with a severity dot (**Needs attention
 
 ### Project rules added by a foreground task
 
-When a foreground main task saves a new project rule from your exact words in chat (`add_project_rule`), PugPort records the rule in **Project settings**, shows the quote and rule in the tool reply, and immediately broadcasts a project-rule update notice to other active tasks running in the same project. You can review or delete saved project rules anytime under **Project settings** → **Project rules**.
+When a foreground main task saves a new project rule from your exact words in chat (`add_project_rule`), PugPort records the rule under **Project rules** in the project's **Project memory** window, shows the quote and rule in the tool reply, and immediately broadcasts a project-rule update notice to other active tasks running in the same project. You can review or delete saved project rules there anytime.
 
 ## The three-part notice
 

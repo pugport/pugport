@@ -97,7 +97,7 @@ function mount(api: any) {
   const advanced = () =>
     findNode(
       findNode(render(), (node) => node.props['aria-label'] === '执行器与任务选项'),
-      (node) => node.type === 'button' && text(node) === '高级',
+      (node) => node.type === 'button' && text(node) === '更多选项',
     )!;
   const status = () =>
     text(findNode(render(), (node) => node.props.className === 'queue-note executor-selection-status'));

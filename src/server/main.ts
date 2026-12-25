@@ -1065,7 +1065,7 @@ app.get('/api/app-info', async (_req, res) =>
 );
 app.get('/api/laya/status', (_req, res) => {
   res.json({
-    settings: controller.settings.laya ?? { mode: 'cloud', recordTraining: true },
+    settings: controller.settings.laya ?? { mode: 'rules', recordTraining: true },
     status: controller.laya.status(),
     training: {
       directory: controller.layaReviews.directory,
@@ -1400,8 +1400,30 @@ app.post('/api/refresh', async (_req, res) => {
   workspace.wake();
   res.json(controller.state());
 });
+const routeTier = z.enum(['light', 'standard', 'strong']);
 app.post('/api/route', (req, res) => {
-  res.json(controller.preview(inputSchema.parse(req.body)));
+  const { tier, ...input } = inputSchema.extend({ tier: routeTier.optional() }).parse(req.body);
+  const choice = tier && controller.chooseTier({ text: input.prompt }, { asked: tier });
+  res.json(controller.preview({ ...input, routingPrompt: input.prompt }, choice));
+});
+/** The tier the composer shows before a message is sent; judged on this computer, nothing is stored. */
+app.post('/api/route/tier', (req, res) => {
+  const id = z.string().min(1).max(200).optional();
+  const { content, ...about } = z
+    .object({
+      content: z.string().max(50_000),
+      conversationId: id,
+      projectId: id,
+      files: z.boolean().optional(),
+      quotes: z.boolean().optional(),
+      writes: z.boolean().optional(),
+      runtimeId: z.string().max(200).optional(),
+      tier: routeTier.optional(),
+    })
+    .strict()
+    .parse(req.body);
+  if (about.conversationId) workspace.requireConversation(about.conversationId);
+  res.json(workspace.tierPreview(content, about) ?? null);
 });
 app.post('/api/runs', async (req, res) => {
   if (Object.hasOwn(req.body, 'verificationCommand')) throw new DesktopPermissionRequired();
@@ -1564,6 +1586,7 @@ app.patch('/api/settings', (req, res) => {
       routingRules: routingRuleSetSchema.optional(),
       routingRulesHistory: z.array(routingRuleSetSchema).max(10).optional(),
       routeGoal: z.enum(['save', 'balanced', 'quality']).optional(),
+      accountStrategy: z.enum(['auto', 'rotate', 'fill']).optional(),
       notifyOnFinish: z.enum(['never', 'background', 'always']).optional(),
       notifySound: z.boolean().optional(),
       showAutomaticReplyIdentity: z.boolean().optional(),
@@ -1745,6 +1768,9 @@ const messageSchema = z
     runtimeId: z.string().max(100).optional(),
     model: z.string().max(300).optional(),
     effort: z.string().max(40).optional(),
+    /** How strong a model this message gets, picked by the owner instead of judged; or every message of the chat. */
+    tier: routeTier.optional(),
+    tierFromChat: z.literal(true).optional(),
     autoEscalate: z.boolean().default(true),
     allowExecutorFallback: z.boolean().optional(),
     verificationCommand: z.string().max(4000).optional(),
@@ -2201,7 +2227,7 @@ app.post('/api/conversations/:id/fork', (req, res) => {
 });
 /** The composer's choice when the owner resends: the resend follows it, not the earlier attempt's. */
 const resendSelection = z
-  .object({ runtimeId: z.string().max(200), model: z.string().max(400), effort: z.string().max(40) })
+  .object({ runtimeId: z.string().max(200), model: z.string().max(400), effort: z.string().max(40), tier: routeTier })
   .partial()
   .strict();
 app.post('/api/conversations/:id/messages/:messageId/edit-and-resend', async (req, res) => {
@@ -2212,8 +2238,11 @@ app.post('/api/conversations/:id/messages/:messageId/edit-and-resend', async (re
   res.status(201).json(await workspace.editAndResend(req.params.id, req.params.messageId, content, selection));
 });
 app.post('/api/conversations/:id/messages/:messageId/resend', async (req, res) => {
-  const { selection } = z.object({ selection: resendSelection.optional() }).strict().parse(req.body);
-  res.status(201).json(await workspace.resendMessage(req.params.id, req.params.messageId, selection));
+  const { selection, stronger } = z
+    .object({ selection: resendSelection.optional(), stronger: z.literal(true).optional() })
+    .strict()
+    .parse(req.body);
+  res.status(201).json(await workspace.resendMessage(req.params.id, req.params.messageId, selection, stronger));
 });
 app.post('/api/conversations/:id/messages/:messageId/search-answer', async (req, res) => {
   z.object({}).strict().parse(req.body);
@@ -2431,6 +2460,8 @@ app.post('/api/workflows/:id/continue', async (req, res) => {
       provider: z.enum(activeProviders).optional(),
       model: z.string().max(300).optional(),
       effort: z.string().max(40).optional(),
+      /** The tier kept for the whole chat. */
+      tier: routeTier.optional(),
     })
     .strict()
     .parse(req.body);
@@ -2438,7 +2469,8 @@ app.post('/api/workflows/:id/continue', async (req, res) => {
   res.status(201).json(
     await workspace.continue(req.params.id, content, {
       ...overrides,
-      ...(overrides.runtimeId || overrides.provider || (old && userPicked(old))
+      ...(overrides.tier ? { tierFromChat: true } : {}),
+      ...(overrides.runtimeId || overrides.provider || (!overrides.tier && old && userPicked(old))
         ? { allowExecutorFallback: false }
         : {}),
       ...(overrides.permissionMode === 'workspace-write' ? { permissionReauthorized: true } : {}),

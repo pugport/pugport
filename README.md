@@ -33,14 +33,14 @@ If you pay for more than one AI subscription, you end up as the scheduler: check
 
 1. **Ask.** Describe what you need in one chat. Attach a folder only when the task needs your files.
 2. **Route.** PugPort picks the account, model and reasoning effort from the task, how much usage each account has left and which limit windows reset soonest.
-3. **Hand off.** If an account hits its usage limit mid-task, the work moves to one with usage left, along with a checked handoff note. An account you pick yourself is a preference: PugPort moves the task only if that account fails, for example at a usage limit. Routes you approve with “Suggest, then confirm” stay put.
+3. **Hand off.** If an account hits its usage limit mid-task, the work moves to one with usage left, along with a checked handoff note. If you pick the account yourself, the task stays on it: it waits, or stops and says why. Routes you approve with “Confirm before running” stay put.
 
 PugPort starts the official command-line tools you've already installed and signed in to; it never proxies or imitates them. It never asks for or stores your passwords: CLIs keep their own sign-ins, and API keys you add stay on this computer. Chats, history and usage records stay in a local database on your computer; your tasks still go to the AI services you choose.
 
 ## Highlights
 
 - **Real usage, never guessed.** Usage limit readings come from each service, with their source and time. Unknown stays unknown.
-- **Smart routing you can override.** Let PugPort choose, switch to “Suggest, then confirm”, or pick the executor and model yourself. Routing advice comes from [Task Router](https://github.com/Waytrine/task-router), a 322M classifier fine-tuned for PugPort ([weights on Hugging Face](https://huggingface.co/Waytrine/task-router)).
+- **Smart routing you can override.** A small language model that ships with the app judges on your computer how strong a model each message needs; then PugPort picks the account, model and effort, and says why under the answer. Move the next message up or down with a key, have an answer redone by a stronger model, or pick for yourself. New chats are shared out automatically, in turns, or one account at a time. For close calls you can have [Task Router](https://github.com/Waytrine/task-router) asked, a 322M classifier fine-tuned for PugPort ([weights on Hugging Face](https://huggingface.co/Waytrine/task-router)).
 - **Steer while it works.** Send a follow-up into a running task when the executor supports it, or edit, reorder and cancel queued messages.
 - **A queue that survives restarts.** Deadlines and priorities persist. Separate chats run side by side; messages in one chat stay in order.
 - **Agents ask each other.** Write “ask Codex to review it” and the running agent hands the subtask to that account, read-only by default, and gets the answer back.
@@ -76,7 +76,8 @@ Policy decides, a model advises, a ledger records. Each row is a guarantee enfor
 | Area | Start here | What the code enforces |
 | --- | --- | --- |
 | Routing and policy | [`routing.ts`](src/server/routing.ts) `route()` → `routeOnce()`, [`routing-rules.ts`](src/server/routing-rules.ts) | User pin, then strict rules, then advice, then quota-aware choice; hard filters (sign-in, quota, CLI/API only) on every candidate |
-| Task Router advice | [`laya-runtime.ts`](src/server/laya-runtime.ts), [`laya-policy.ts`](src/server/laya-policy.ts) `layaPolicy()` | Deadline, then rule fallback; advice never widens a permission or overrides a pin or rule |
+| Difficulty | [`difficulty.ts`](src/server/difficulty.ts) `judgeDifficulty()`, [`tier-choice.ts`](src/server/tier-choice.ts) `chooseTier()` | Judged on this computer, nothing sent; what you ask for comes first, and a failed try never leads to a weaker model |
+| Task Router advice | [`laya-runtime.ts`](src/server/laya-runtime.ts), [`laya-policy.ts`](src/server/laya-policy.ts) `layaPolicy()` | Off by default; one that you pick is asked about close calls only, and the built-in judgment stands if it is late; advice never widens a permission or overrides a pin or rule |
 | Permissions and approvals | [`workspace.ts`](src/server/workspace.ts) `prepareDelegation()`, [`controller.ts`](src/server/controller.ts) `approve()`, [`permission-change.ts`](src/server/permission-change.ts) | A child writes only if its parent may; only the desktop can allow, HTTP can only deny or narrow |
 | Tools | [`agent-bridge.ts`](src/server/agent-bridge.ts) `tools/call`, [`bridge-catalog.ts`](src/shared/bridge-catalog.ts), [`pugport-mcp.ts`](src/mcp/pugport-mcp.ts) | One dispatch point: caller check, permission gates, time budget, redacted audit event per call |
 | Executors | [`src/server/adapters/`](src/server/adapters/) | One adapter per CLI or API runtime; one process launcher with permission audit |
@@ -127,14 +128,14 @@ Closing the window keeps PugPort in the tray so queued work keeps running; choos
 
 ## Status
 
-Early development. PugPort 0.3.0 runs on Apple silicon Macs and Windows x64, with in-app updates; download it from [pugport.com](https://pugport.com/#download). The Mac release is an Apple silicon (arm64) build, signed with a Developer ID, notarized by Apple, and updated from the signed feed; Intel Mac acceptance has not been performed. The Windows installer is not code-signed yet, so its first launch needs one extra step ([first launch](#quick-start)); Windows also builds a portable ZIP for review builds. Release instructions are in [Windows releases](docs/RELEASING-WINDOWS.md) and [Mac releases](docs/RELEASING-MAC.md); release notes are on the [dev log](https://pugport.com/log/); see also [platform support](docs/PLATFORMS.md). PugPort was called ComboRunner until October 2026; existing data, settings and chats carry over.
+Early development. PugPort runs on Apple silicon Macs and Windows x64, with in-app updates; download it from [pugport.com](https://pugport.com/#download). The Mac release is an Apple silicon (arm64) build, signed with a Developer ID, notarized by Apple, and updated from the signed feed; Intel Mac acceptance has not been performed. The Windows installer is not code-signed yet, so its first launch needs one extra step ([first launch](#quick-start)); Windows also builds a portable ZIP for review builds. Release instructions are in [Windows releases](docs/RELEASING-WINDOWS.md) and [Mac releases](docs/RELEASING-MAC.md); release notes are on the [dev log](https://pugport.com/log/); see also [platform support](docs/PLATFORMS.md). PugPort was called ComboRunner until October 2026; existing data, settings and chats carry over.
 
 ## Websites
 
 | Site | What it's for |
 | --- | --- |
 | [pugport.com](https://pugport.com) | The product site: what PugPort does, the live routing demo, and downloads for Windows and Mac. |
-| [pugport.dev](https://pugport.dev) | A free course, “Build an agent, from zero”, in English and Chinese, with real requests and code from PugPort. |
+| [pugport.dev](https://pugport.dev) | A free course, “Build an AI Agent from Scratch”, in English and Chinese, with real requests and code from PugPort. |
 | [pugport.com/log](https://pugport.com/log/) | The dev log: build notes, release write-ups and the reasons behind design decisions. |
 | [pugport.org](https://pugport.org) | Community and learning: step-by-step explainers of how agents and PugPort work, how to contribute, and a map of everyone who has helped. |
 

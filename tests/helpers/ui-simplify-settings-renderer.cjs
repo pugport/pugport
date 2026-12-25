@@ -91,7 +91,7 @@ module.exports = async ({ win, evaluate, frame, click, category, fits, screensho
         assert.equal(await evaluate("!!document.querySelector('.routing-profiles-settings')"), false);
         assert.equal(
           await evaluate(
-            `!!document.querySelector('[role=radiogroup][aria-label="${english['默认调度方式']}"]').closest('details')`,
+            `!!document.querySelector('[role=radiogroup][aria-label="${english['运行前先确认']}"]').closest('details')`,
           ),
           false,
         );

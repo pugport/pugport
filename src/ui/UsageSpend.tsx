@@ -451,7 +451,7 @@ export function InsightsDashboard({
         {...props}
         headline={
           props.id === 'tokens'
-            ? rate(data.summary.cacheHitRate)
+            ? rate(data.summary.cacheFollowUpRate)
             : props.id === 'reliability'
               ? rate(data.summary.failureRate)
               : props.id === 'speed'
@@ -535,6 +535,12 @@ export function InsightsDashboard({
       detail: withNames('取消 {0} · 中断 {1}，不计入失败率', [String(summary.cancelled), String(summary.interrupted)]),
     },
     { key: 'duration', title: '运行时间 p50 / p95', format: seconds, detail: '包含工具执行与等待时间' },
+    {
+      key: 'cache',
+      title: '续聊缓存命中率',
+      format: rate,
+      detail: withNames('算上首次请求 {0}', [rate(summary.cacheHitRate)]),
+    },
     { key: 'fallback', title: '回退率', format: rate, detail: '发生执行器切换的任务根占比' },
   ] as const;
   const speedRows = data.executors
@@ -616,13 +622,26 @@ export function InsightsDashboard({
           empty={!summary.runs}
         >
           <TimeChart labels={labels} series={tokenSeries} mode="area" height={175} />
-          <h3>缓存复用率</h3>
-          <p className="insight-chart-note">不含首次写入缓存的部分</p>
+          <h3>续聊缓存命中率</h3>
+          <p className="insight-chart-note">
+            从缓存读的 ÷
+            发出的全部输入（含写入缓存的部分）。每个会话的第一次请求还没有缓存，不计入；算上它的数字在上方。
+          </p>
+          {summary.cacheSwitches.runs > 0 && (
+            <p className="insight-chart-note" translate="no">
+              {summary.cacheSwitches.tokens === null
+                ? withNames('对话中途换账户 {0} 次', [String(summary.cacheSwitches.runs)])
+                : withNames('对话中途换账户 {0} 次，因此重读 {1} 词元', [
+                    String(summary.cacheSwitches.runs),
+                    number(summary.cacheSwitches.tokens),
+                  ])}
+            </p>
+          )}
           <TimeChart
             labels={labels}
             series={(['cli', 'api'] as const).map((kind) => ({
               id: kind,
-              label: `${tr('缓存复用率')} · ${kind.toUpperCase()}`,
+              label: `${tr('续聊缓存命中率')} · ${kind.toUpperCase()}`,
               color: 'var(--accent-text)',
               dashed: kind === 'cli',
               values: buckets.map((b) => b.cacheByKind[kind]),

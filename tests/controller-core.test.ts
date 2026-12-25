@@ -30,7 +30,7 @@ import { grokAdapter } from '../src/server/adapters/grok.ts';
 import { RouteUnavailableError } from '../src/server/routing.ts';
 import { defaultTargets } from '../src/server/discovery.ts';
 import { isNativeCli, nativeCliProviders } from '../src/shared/provider-registry.ts';
-import type { AppState, RuntimeSnapshot, RuntimeTarget, RunRecord, Workflow } from '../src/shared/types.ts';
+import type { AppState, RunInput, RuntimeSnapshot, RuntimeTarget, RunRecord, Workflow } from '../src/shared/types.ts';
 
 const epoch = Date.parse('2026-09-26T12:00:00Z');
 
@@ -1604,6 +1604,128 @@ test('cooldown raises one executor-failing notice on the third counted failure',
   assert.equal(notices[0].count, 1);
   assert.deepEqual(notices[0].action, { kind: 'view-run', runId: 'cooldown-2' });
   assert.deepEqual(notices[0].source, { runtimeId: codex.id, label: codex.label, runId: 'cooldown-2' });
+});
+
+test('one failure beside a healthy run: after the rest one task tries, and its first words let the others in', async (t) => {
+  const f = fixture(t);
+  t.mock.method(f.controller, 'refresh', async () => {});
+  // Runs are stamped with the real time, so a failure must be too.
+  const sync = () => f.advance(Date.now() - f.now());
+  sync();
+  const speak = new Map<string, () => void>();
+  t.mock.method(codexAdapter, 'execute', async (context: ExecuteContext) => {
+    if (context.input.prompt === 'breaks')
+      throw runtimeError(new Error('synthetic'), { code: 'runtime-process-closed' });
+    speak.set(context.input.prompt, () => context.emit({ at: new Date().toISOString(), type: 'text', text: 'Words' }));
+    return new Promise<never>((_resolve, reject) => {
+      context.signal.addEventListener('abort', () => reject(new Error('cancelled')), { once: true });
+    });
+  });
+  const input = (prompt: string) => ({
+    prompt,
+    projectPath: f.directory,
+    kind: 'general' as const,
+    permissionMode: 'read-only' as const,
+  });
+  /** What the next task would get: the account, or why it waits. */
+  const next = () => {
+    const snapshot = observed(codex, f.now());
+    snapshot.quota.windows = [
+      { id: 'week', label: 'Week', usedPercent: 10, resetsAt: new Date(f.now() + 86_400_000).toISOString() },
+    ];
+    f.controller.snapshots = [snapshot];
+    try {
+      return f.controller.preview(input('next')).runtimeId;
+    } catch (error) {
+      if (!(error instanceof RouteUnavailableError)) throw error;
+      return error.kind;
+    }
+  };
+  assert.equal(next(), codex.id);
+  await f.controller.start(input('healthy'));
+  await t.waitFor(() => assert.ok(speak.has('healthy')));
+  sync();
+  const broken = await f.controller.start(input('breaks'));
+  await t.waitFor(() => assert.equal(f.controller.store.run(broken.id)?.status, 'failed'));
+  assert.equal(next(), 'quota', 'the account rests');
+  f.advance(61_000);
+  assert.equal(next(), codex.id, 'the healthy run is not the trial');
+  await f.controller.start(input('trial'));
+  await t.waitFor(() => assert.ok(speak.has('trial')));
+  assert.equal(next(), 'capacity', 'one task tries the account');
+  speak.get('trial')!();
+  await t.waitFor(() => assert.equal(next(), codex.id));
+});
+
+test('a follow-up is routed with the model and effort the chat last ran on', (t) => {
+  const f = fixture(t);
+  const efforts = ['low', 'medium', 'high'];
+  const snapshot = observed(codex, f.now());
+  snapshot.models = ['gpt-5.6-luna', 'gpt-5.6-terra', 'gpt-6-astra'].map((id) => ({ id, label: id, efforts }));
+  snapshot.quota.windows = [
+    { id: 'week', label: 'Week', usedPercent: 10, resetsAt: new Date(f.now() + 86_400_000).toISOString() },
+  ];
+  f.controller.snapshots = [snapshot];
+  const endedAt = new Date(f.now() - 60_000).toISOString();
+  const last: RunRecord = {
+    id: 'last',
+    prompt: 'synthetic',
+    projectPath: f.directory,
+    kind: 'general',
+    status: 'completed',
+    route: {
+      runtimeId: codex.id,
+      model: 'gpt-6-astra',
+      effort: 'high',
+      targetTier: 'strong',
+      kind: 'general',
+      reasons: [],
+      warnings: [],
+    },
+    nativeSessionId: 'synthetic-session',
+    permissionMode: 'workspace-write',
+    toolApprovalMode: 'auto',
+    startedAt: endedAt,
+    endedAt,
+    output: 'done',
+    events: [],
+  };
+  f.controller.store.saveRun(last);
+  const next = (tokens: number, patch: Partial<RunInput> = {}) => {
+    const route = f.controller.preview({
+      prompt: 'Thanks',
+      projectPath: f.directory,
+      kind: 'general',
+      suggestedTier: 'light',
+      suggestedEffort: 'low',
+      continuationRunId: last.id,
+      continuationContext: { tokens, endedAt },
+      ...patch,
+    });
+    return [route.model, route.effort, route.why?.cause];
+  };
+  const automatic = ['gpt-5.6-luna', 'low', 'judged'];
+  assert.deepEqual(next(120_000), ['gpt-6-astra', 'high', 'kept']);
+  assert.deepEqual(next(10_000), automatic);
+  // A session this message cannot go on in has nothing cached for it: other permissions start a new one, so does an
+  // ordinary message after one that read the web, and a run stopped before any reply may have left none.
+  assert.deepEqual(next(120_000, { permissionMode: 'read-only' }), automatic);
+  f.controller.store.saveRun({ ...last, webInformationUsed: true });
+  assert.deepEqual(next(120_000), automatic);
+  f.controller.store.saveRun({ ...last, status: 'cancelled', output: '' });
+  assert.deepEqual(next(120_000), automatic);
+
+  // Every decision in a chat makes the web check, so it must not read all stored runs.
+  f.controller.store.saveRun(last);
+  const checks: string[] = [];
+  const prepare = f.controller.store.db.prepare;
+  t.mock.method(f.controller.store.db, 'prepare', function (sql: string) {
+    if (sql.includes('webInformationUsed')) checks.push(sql);
+    return prepare.call(f.controller.store.db, sql);
+  });
+  assert.deepEqual(next(120_000), ['gpt-6-astra', 'high', 'kept']);
+  const [step] = prepare.call(f.controller.store.db, `EXPLAIN QUERY PLAN ${checks[0]}`).all('synthetic-session');
+  assert.match(String(step!.detail), /USING INDEX run_summaries_session/);
 });
 
 test('three startup protocol incompatibilities do not raise executor-failing', async (t) => {

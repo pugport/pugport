@@ -301,6 +301,28 @@ await step('the interface starts', async () => {
   const state = await app.api('/api/state');
   return `${state.app.version} on ${state.app.platform}`;
 });
+if (!process.env.EXE && older === '-')
+  // Like a new user's computer: PugPort first, then a command-line tool from its own maker.
+  await step('the start guide links to the makers and finds a tool installed afterwards', async () => {
+    const guide = (what) => app.js(`[...document.querySelectorAll('.start-checklist-row')].flatMap(${what})`);
+    const links = await until(async () => {
+      const found = await guide("(row)=>[...row.querySelectorAll('a')].map((a)=>a.href)");
+      return found.length > 0 && found;
+    }, 'the guide offers what to install');
+    for (const link of links) {
+      const { status } = await fetch(link, { headers: { 'user-agent': 'Mozilla/5.0' } });
+      assert.ok(status !== 404 && status !== 410, `${status} at ${link}`);
+    }
+    execFileSync('npm', ['install', '--global', '@openai/codex'], { shell: windows, timeout: 240_000 });
+    await app.click('.start-checklist-actions button.primary');
+    await until(
+      async () =>
+        (await guide("(row)=>row.querySelector('button')?[row.innerText]:[]")).some((row) => /Codex/.test(row)),
+      'Codex can be signed in to',
+    );
+    await app.shot('start-guide');
+    return `${links.length} links open`;
+  });
 if (process.env.EXE || older === '-') await step('the scripted model connects', () => connect(app, 'Scripted'));
 else
   await step('the old chat is still there', async () => {
@@ -391,6 +413,21 @@ await step('a task runs a command, edits a file and runs it again', async () => 
   assert.ok(approvals >= 2, `only ${approvals} approval cards were answered`);
   assert.ok(!flow.fileChangeNotice, 'the app says no file changed');
   return `${approvals} approvals`;
+});
+// Both come out as General when the model file is missing or can't be read.
+await step('it judges messages on this computer', async () => {
+  const judge = async (content) => {
+    const start = performance.now();
+    const tier = (await app.api('/api/route/tier', { content }))?.tier;
+    return [tier, Math.round(performance.now() - start)];
+  };
+  const [light, first] = await judge('What does UTC stand for?');
+  assert.equal(light, 'light');
+  const hard = 'Our service deadlocks about once a week in production. Find out why and fix it.';
+  const [strong, next] = await judge(hard);
+  assert.equal(strong, 'strong');
+  const [, long] = await judge(`${hard} ${'It waits on two locks held by other threads. '.repeat(40)}`);
+  return `first answer after ${first} ms, the next after ${next} ms, the longest text after ${long} ms`;
 });
 await step('the chat and its trace open', async () => {
   await app.shot('en-chat');

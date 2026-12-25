@@ -74,6 +74,54 @@ function withQuota(patch: Partial<RuntimeSnapshot['quota']>): RuntimeSnapshot {
 const choose = (value: RuntimeSnapshot, changes: Partial<RunInput> = {}, config = settings) =>
   route({ ...input, ...changes }, [value], config, new Set(), timestamp);
 
+test('an account the message rules out answers only when no other ever could, and says so', () => {
+  const claude = snapshot({ id: 'claude-a', provider: 'claude', label: 'Claude A' });
+  const codex = snapshot();
+  const out = { ...input, excludeRuntimeIds: ['claude-a'], excludedInMessage: ['claude-a'] };
+  const go = (accounts: RuntimeSnapshot[], request: RunInput = out) =>
+    route(request, accounts, settings, new Set(), timestamp);
+  assert.equal(go([claude, codex]).runtimeId, codex.id);
+  // Signed out or not installed: nobody else to wait for.
+  for (const others of [[], [snapshot({ status: 'auth-required' })]]) {
+    const { runtimeId, warnings, why } = go([claude, ...others]);
+    assert.deepEqual([runtimeId, why?.moved], ['claude-a', 'only']);
+    assert.match(warnings.join(), /消息里说不用 Claude A，但没有别的账户能接/);
+  }
+  // Out of usage for now: the user's word holds and the task waits.
+  const empty = withQuota({ windows: [window('five-hour', 100)] });
+  assert.throws(
+    () => go([claude, empty]),
+    (error) => error instanceof RouteUnavailableError && error.kind === 'quota',
+  );
+  // Only the message's own exclusions give way.
+  assert.throws(() => go([claude], { ...out, excludedInMessage: [] }), RouteUnavailableError);
+  assert.throws(() => go([claude], { ...out, relayReason: 'technical' }), RouteUnavailableError);
+});
+
+test('a service the message names means any of its accounts, and gives way when none can take the task', () => {
+  const codex = snapshot();
+  const usage = (id: string, used: number, status: RuntimeSnapshot['status'] = 'ready') =>
+    snapshot({
+      id,
+      label: id,
+      provider: 'claude',
+      status,
+      quota: { ...codex.quota, windows: [window('five-hour', used), window('weekly', used)] },
+    });
+  const named: RunInput = { ...input, provider: 'claude', runtimeIdFromMessage: true };
+  const go = (...accounts: RuntimeSnapshot[]) => route(named, accounts, settings, new Set(), timestamp);
+  assert.equal(go(codex, usage('claude-a', 90), usage('claude-b', 20)).runtimeId, 'claude-b');
+  const instead = go(codex, usage('claude-a', 90, 'auth-required'));
+  assert.deepEqual([instead.runtimeId, instead.why?.moved], [codex.id, 'account']);
+  assert.match(instead.warnings.join(), /消息里提到的 Claude.* 这次接不了，已自动改用 Codex native/);
+  // Words alone never start paying per use.
+  const paid = snapshot({ id: 'api-a', label: 'My API card', provider: 'pi', gateway: 'api', apiProvider: 'openai' });
+  const asked = { ...input, runtimeId: 'api-a', runtimeIdFromMessage: true, automaticExecutorSelection: true };
+  const free = route(asked, [codex, paid], settings, new Set(), timestamp);
+  assert.deepEqual([free.runtimeId, free.why?.moved], [codex.id, 'paid']);
+  assert.match(free.warnings.join(), /My API card 按用量收费，要你自己选中才会用/);
+});
+
 test('saved Gemini CLI snapshots never route automatically or from a saved selection', () => {
   const legacy = snapshot({ id: 'gemini-native', provider: 'gemini' });
   const available = snapshot();

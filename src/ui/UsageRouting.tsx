@@ -1,10 +1,12 @@
 import { useState } from 'react';
+import { tierNames, tierOrder } from '../shared/route-why';
 import type { UsageInsights } from '../shared/usage-insights';
 import { ChartCard, TimeChart, gapNote, number, percent, seconds, type Series } from './charts/UsageCharts';
 import { currentLocale, translateInterfaceText as tr, withNames } from './i18n';
 
 type Routing = UsageInsights['routing'];
 const outcomeLabels: Record<string, string> = {
+  rules: '内置判断直接定',
   okLocal: '成功 · 本地 GPU',
   okCloud: '成功 · 云端',
   timeout: '已超时',
@@ -130,11 +132,13 @@ export function UsageRouting({ data, onConversation }: { data: Routing; onConver
     ),
   );
   const outcomeGroups = [
+    { label: '规则', keys: ['rules'] },
     { label: '成功', keys: ['okLocal', 'okCloud', 'okUnknown'] },
     { label: '回退到规则', keys: ['timeout', 'warming', 'busy', 'error'] },
     { label: '已跳过', keys: ['skipped', 'skippedOther'] },
   ];
   const outcomeColors: Record<string, string> = {
+    rules: '#2f8f6b',
     okLocal: '#1d5f99',
     okCloud: '#4a90cf',
     okUnknown: '#a3c8e8',
@@ -179,73 +183,78 @@ export function UsageRouting({ data, onConversation }: { data: Routing; onConver
     data.available,
   );
   const outcomeGap = [handlingGap, latencyGap].filter(Boolean).join(' · ') || undefined;
+  /** Nobody but the built-in judgment was asked, so there is nothing to say about Task Router. */
+  const own = data.judged > 0 && !data.attempted;
   return (
     <section className="insight-routing" aria-labelledby="routing-title">
       <header className="insight-routing-heading">
         <div>
           <h2 id="routing-title">路由</h2>
           <p>消息如何被判断，以及 Task Router 是否可用。</p>
-          <p>沿用时间与项目筛选；执行方式与执行器筛选不适用。</p>
-        </div>
-        <div className="insight-filter">
-          <span>执行方式 · 不适用</span>
-          <div className="insight-segmented" role="group" aria-label="路由执行方式筛选" aria-disabled="true">
-            {['全部', 'CLI', 'API'].map((label, index) => (
-              <button key={label} disabled aria-pressed={index === 0}>
-                {label}
-              </button>
-            ))}
-          </div>
+          <p>沿用时间与项目筛选；计费类型与执行器筛选不适用。</p>
         </div>
       </header>
-      <div className="insight-routing-tiles">
-        <article className="insight-routing-tile">
-          <h3>由 Task Router 决定</h3>
-          <div className="insight-kpi-value">{rate(data.decidedShare)}</div>
-          <p>按实际采用的处理来源统计。</p>
-          <small>
-            {withNames('Task Router {0} · 规则 {1} · 未知 {2}', [
-              String(data.handlingLaya),
-              String(data.handlingRules),
-              String(data.handlingUnknown),
-            ])}
-          </small>
-          <small>{withNames('n = {0} 条已判断消息', [String(data.judged)])}</small>
-        </article>
-        <article className="insight-routing-tile">
-          <h3>Task Router 可用率</h3>
-          <div className="insight-kpi-value">{rate(data.availability)}</div>
-          <p>成功判断 / 尝试判断；隐私跳过不算失败。</p>
-          <small>{withNames('成功 {0} / 尝试 {1}', [String(data.available), String(data.attempted)])}</small>
-          <small>{withNames('隐私跳过 {0} · 其他跳过 {1}', [String(data.skipped), String(data.otherSkipped)])}</small>
-        </article>
-        <article className="insight-routing-tile">
-          <h3>Task Router 响应 p50 / p95</h3>
-          <div className="insight-kpi-value">
-            {seconds(data.latency.p50)}
-            <small> / {seconds(data.latency.p95)}</small>
-          </div>
-          <p>仅包含成功判断的已报告延迟。</p>
-          <small>
-            {withNames('n = {0} · 本地 GPU {1} · 云端 {2} · 位置未知 {3}', [
-              String(data.latency.n),
-              String(data.localSamples),
-              String(data.cloudSamples),
-              String(data.unknownSamples),
-            ])}
-          </small>
-          <small>
-            {withNames('本地 p50 / p95 {0} / {1} · 云端 {2} / {3}', [
-              seconds(data.localLatency.p50),
-              seconds(data.localLatency.p95),
-              seconds(data.cloudLatency.p50),
-              seconds(data.cloudLatency.p95),
-            ])}
-          </small>
-        </article>
-      </div>
+      {!own && (
+        <div className="insight-routing-tiles">
+          <article className="insight-routing-tile">
+            <h3>由 Task Router 决定</h3>
+            <div className="insight-kpi-value">{rate(data.decidedShare)}</div>
+            <p>按实际采用的处理来源统计。</p>
+            <small>
+              {withNames('Task Router {0} · 规则 {1} · 未知 {2}', [
+                String(data.handlingLaya),
+                String(data.handlingRules),
+                String(data.handlingUnknown),
+              ])}
+            </small>
+            <small>{withNames('n = {0} 条已判断消息', [String(data.judged)])}</small>
+          </article>
+          <article className="insight-routing-tile">
+            <h3>Task Router 可用率</h3>
+            <div className="insight-kpi-value">{rate(data.availability)}</div>
+            <p>成功判断 / 尝试判断；隐私跳过不算失败。</p>
+            <small>{withNames('成功 {0} / 尝试 {1}', [String(data.available), String(data.attempted)])}</small>
+            <small>{withNames('隐私跳过 {0} · 其他跳过 {1}', [String(data.skipped), String(data.otherSkipped)])}</small>
+          </article>
+          <article className="insight-routing-tile">
+            <h3>Task Router 响应 p50 / p95</h3>
+            <div className="insight-kpi-value">
+              {seconds(data.latency.p50)}
+              <small> / {seconds(data.latency.p95)}</small>
+            </div>
+            <p>仅包含成功判断的已报告延迟。</p>
+            <small>
+              {withNames('n = {0} · 本地 GPU {1} · 云端 {2} · 位置未知 {3}', [
+                String(data.latency.n),
+                String(data.localSamples),
+                String(data.cloudSamples),
+                String(data.unknownSamples),
+              ])}
+            </small>
+            <small>
+              {withNames('本地 p50 / p95 {0} / {1} · 云端 {2} / {3}', [
+                seconds(data.localLatency.p50),
+                seconds(data.localLatency.p95),
+                seconds(data.cloudLatency.p50),
+                seconds(data.cloudLatency.p95),
+              ])}
+            </small>
+          </article>
+        </div>
+      )}
       {!data.judged ? (
         <div className="insight-empty">此时间范围内没有路由判断</div>
+      ) : own ? (
+        <ChartCard
+          id="routing-tiers"
+          title="模型档位"
+          description="每条消息分到哪一档。都在这台电脑上判断，没有问过 Task Router。"
+        >
+          <RoutingBars
+            title="模型档位"
+            rows={tierOrder.map((tier) => ({ key: tier, label: tierNames[tier], count: data.tiers[tier] }))}
+          />
+        </ChartCard>
       ) : (
         <>
           <ChartCard

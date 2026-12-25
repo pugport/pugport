@@ -23,7 +23,7 @@ One row is one **task**: a top-level request together with everything it caused.
 
 - **Routed choice:** the first answering run of the request's own workflow. That is the earliest run with a plan step. Image-helper runs and the parallel route assessment are skipped. Planner runs have no step, so they are skipped too. A workflow with no step run uses its earliest run.
 - **Outcome:** the latest workflow in the chain that is not a subtask, because a fix supersedes what it fixed. The Usage page's success rate uses the same rule.
-- **Counted tasks:** only finished tasks, where that final workflow is `completed`, `failed`, `cancelled` or `interrupted`. Open tasks and tasks that never started a run appear only in the coverage counts.
+- **Counted tasks:** only finished tasks, where that final workflow is `completed`, `blocked` (its last step failed), `failed`, `cancelled` or `interrupted`. Open tasks and tasks that never started a run appear only in the coverage counts.
 
 ## Recorded fields used
 
@@ -44,7 +44,7 @@ The report doesn't use these sources:
 
 - The spend ledger (`spend_ledger`) holds budget, credit and quota periods. It has no per-run cost by design, so it can't add costs the usage ledger lacks.
 - The routing records in `routing-training/` contain raw message text. The workflow's `laya` field carries the same advice without the text.
-- The legacy cloud judgment (`taskJudgment`) is not Task Router advice.
+- Jev's judgment (`taskJudgment`) is not Task Router advice.
 - The executor's own report (`taskOutcome`) is a claim, not evidence.
 
 ## Metrics
@@ -52,7 +52,7 @@ The report doesn't use these sources:
 Each group, and the whole set, reports these metrics:
 
 - **n:** finished tasks in the group.
-- **success:** the final workflow ended `completed`. Cancelled and interrupted tasks count as unsuccessful.
+- **success:** the final workflow ended `completed`. Blocked, cancelled and interrupted tasks count as unsuccessful.
 - **verified:** independent evidence on the final workflow. Its last verification command passed, or its automatic review passed, and no failed check remains.
 - **check failed:** the last verification command failed, a failed check remains, or the review stopped with `redo` or `stronger`. Tasks with neither result are unchecked, which includes most chat tasks.
 - **handed off** (`relayRate` in JSON): a run in the task took over from a different executor because of quota, authentication, content or technical reasons. A user's own selection switch doesn't count. This matches the fallback rate on the Usage page.
@@ -66,10 +66,10 @@ Percentiles use the same continuous interpolation as the Usage page.
 
 - **none:** the Task Router gave no tier or effort suggestion.
 - **followed:** the routed run's target tier equals the suggested tier, and its effort equals the suggested effort. Only the parts that were suggested are compared.
-- **overridden:** the tier or effort differs. Causes include a pinned executor, model or effort, a strict rule, a confirmed route, the router's own rules (research needs a strong model, for example) and no available model at that tier or effort. A nearest available effort also counts as overridden.
+- **overridden:** the tier or effort differs. Causes include a pinned executor, model or effort, a strict rule, a confirmed route, the router's own rules (a plan step is never routed below its whole task, for example), a warm chat that keeps its effort and no available model at that tier or effort. A nearest available effort also counts as overridden.
 - **unrecorded:** advice exists, but the run was saved before routes recorded their target tier.
 
-When the Task Router gave no judgment (fallback or skipped), difficulty and task type show as `unjudged`. Unavailable and compacted judgments can still carry provisional strong/high advice, which counts like any other advice.
+When the Task Router gave no judgment (fallback or skipped), difficulty and task type show as `unjudged`, and advice as `none`. A judgment of compacted input can still carry provisional strong/high advice, which counts like any other advice.
 
 ## Small groups
 
@@ -89,7 +89,7 @@ Read the report as **association, not causation**.
 ## What existing data can't answer
 
 - **Answer quality.** No rating is stored. Success means the task finished, not that the answer was right.
-- **The tier of the model actually used.** Runs store only the tier the router aimed at. The model catalog that mapped each model to a tier at the time is not stored. Use `--by model` to see the concrete models.
+- **The tier of the model actually used.** The report reads only the tier the router aimed at. The model catalog that mapped each model to a tier at the time is not stored. Use `--by model` to see the concrete models.
 - **Why advice was overridden.** No field records it. The reason exists only in free text, which this report doesn't read.
 - **Cost for executors that report no price.** The spend ledger has no per-run cost to fill the gap.
 - **Counterfactuals.** What another route would have done can't be observed.

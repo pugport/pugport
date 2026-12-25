@@ -112,6 +112,8 @@ export type RuntimeSnapshot = {
   /** Internal discovery result consumed by the controller. */
   grokHandshakeAttempt?: { passed: boolean };
   executorCooldown?: ExecutorCooldown;
+  /** The first run after its cooldown is under way and has not answered yet: automatic routing sends no other. */
+  executorProbing?: true;
   costTier?: 'free';
   local?: boolean;
   mayLog?: boolean;
@@ -254,8 +256,12 @@ export type RunInput = {
    * picked executor (a pin is kept end to end) and true without one; absent keeps direct callers strict.
    */
   allowExecutorFallback?: boolean;
-  /** runtimeId was read from the message, not pinned in the UI: a preference that never blocks the task. */
+  /** runtimeId or provider was read from the message, not pinned in the UI: a preference that never blocks the task. */
   runtimeIdFromMessage?: boolean;
+  /** Those of excludeRuntimeIds that the message rules out: they stay out unless nobody else can take the task at all. */
+  excludedInMessage?: string[];
+  /** A model named in the message, as "opus 5.6": a preference too. */
+  modelFromMessage?: string;
   /** runtimeId came from the chat's saved Navigator route: relaxed like a message preference, with a note. */
   runtimeIdFromMode?: boolean;
   /** Trusted hint for the root task of a work-mode turn; children carry none. */
@@ -301,7 +307,11 @@ export type RunInput = {
   /** Automatic task or calling executor advice: a selection target, never a human pin. */
   suggestedEffort?: string;
   /** Automatic model-tier advice, bounded by the user's routing goal and hard constraints. */
-  suggestedTier?: 'light' | 'standard' | 'strong';
+  suggestedTier?: RouteTier;
+  /** Where that tier came from, in the words the trace shows. */
+  tierBasis?: string;
+  /** The same as codes; routing completes it into RouteDecision.why. */
+  tierWhy?: RouteWhy;
   /** Trusted workflow hint: the main task of a swarm, which plans, splits and merges; it gets a strong model. */
   coordinator?: boolean;
   /** Trusted workflow hint: that coordinator shares out a message in which the user called several participants. */
@@ -380,7 +390,39 @@ export type RunEvent = {
   text?: string;
   data?: Record<string, unknown>;
 };
+/** A size of model: what a request needs, and what a route aims at. */
+export type RouteTier = 'light' | 'standard' | 'strong';
+/** Why a run got its tier and account, as codes the interface words itself; `reasons` keeps the full sentences. */
+export type RouteWhy = {
+  tier: RouteTier;
+  /**
+   * judged: read from the message. asked: the user chose the tier. again: the user said the last answer did not do it,
+   * sent it again or asked for a stronger one. struggled: the last run kept failing at the same thing. learned: this
+   * computer's own record. kept: the chat stays on the model it has, because its context is still cached there.
+   */
+  cause: 'judged' | 'asked' | 'again' | 'struggled' | 'learned' | 'kept';
+  /** The tier before it was raised; for `kept`, the tier the message alone would get. */
+  from?: RouteTier;
+  /** The next tier up was not far off: one notch more thinking, or a model above the smallest. */
+  near?: true;
+  /** The tier of the model that answered, where the account had none of the wanted tier available. */
+  ran?: RouteTier;
+  /** What in the message spoke for the tier, strongest first, at most three, in the interface's words. */
+  signals?: string[];
+  /**
+   * Why this run is not where it would have been: on the account of the last turn, or on the model or the account that
+   * the message names. only: the message rules this account out, but no other can take the task.
+   */
+  moved?: 'quota' | 'unavailable' | 'tier' | 'failing' | 'balance' | 'named' | 'account' | 'paid' | 'only';
+};
+/** Before sending: the tier a text would get, or the enforced rule that names its model, so that no tier counts. */
+export type TierPreview =
+  (RouteWhy & { rule?: undefined }) | ({ rule: string } & { [key in keyof RouteWhy]?: undefined });
 export type RouteDecision = {
+  /** Absent on older runs and on routes the user fixed. */
+  why?: RouteWhy;
+  /** The tier of the model the user fixed; an automatic route says it in `why`. */
+  fixedTier?: RouteTier;
   routeRule?: RunInput['routeRule'];
   /** Internal long-task scarcity result for the selected model's quota windows. */
   shortQuotaLeft?: number;
@@ -389,7 +431,7 @@ export type RouteDecision = {
   /** Internal model-fit ranking used when comparing rule redirect alternatives. */
   modelFit?: number;
   /** The tier the task demanded; the chosen model may differ when that tier was unavailable. */
-  targetTier?: 'light' | 'standard' | 'strong';
+  targetTier?: RouteTier;
   accountFingerprint?: string;
   runtimeId: string;
   model: string;
@@ -642,7 +684,7 @@ export type Settings = {
   /** The user's own packs. Seats name cards of this computer, so they are not synced. */
   packs?: import('./packs.ts').Pack[];
   toolApprovalMode?: 'auto' | 'ask';
-  /** Legacy 'jev' values are decoded for migration; all active settings are local. */
+  /** Follows `laya.mode`: 'jev' while Jev is the one asked about close calls. */
   taskJudgment?: 'local' | 'jev';
   /** Voice for Mods: GPT Live on an OpenAI API card (absent = when one exists), or this computer only. */
   modVoiceProvider?: 'gpt-live' | 'local';
@@ -729,6 +771,12 @@ export type Settings = {
   cursorFallback?: boolean;
   /** Automatic routing's goal: lighter and cheaper, balanced (default), or the strongest models. */
   routeGoal?: 'save' | 'balanced' | 'quality';
+  /**
+   * How new chats are shared between accounts that can do the job equally well: `auto` (default) uses up what would
+   * expire first, `rotate` takes turns, `fill` finishes one before starting the next. A chat that already has a
+   * session stays on its account in every mode, so its prompt cache keeps working.
+   */
+  accountStrategy?: AccountStrategy;
   /** Keep the computer from sleeping while tasks run; on unless turned off. */
   keepAwake?: boolean;
   /** Desktop notification when a task finishes: never, only when the conversation is not in view, or always. */
@@ -741,6 +789,7 @@ export type Settings = {
   /** Removed projects removed before this time are hidden from the Settings list; nothing is deleted. */
   removedProjectsClearedAt?: string;
 };
+export type AccountStrategy = 'auto' | 'rotate' | 'fill';
 export type BackgroundTask = {
   id: string;
   kind?: 'image-search' | 'media-analysis';
@@ -1359,6 +1408,8 @@ export type ConversationMessage = {
    * Copies have no task, so the mark the source task carried travels with the message instead.
    */
   localTurn?: string;
+  /** The same for the tier the user's message was answered on, so that "go on" in the branch keeps it. */
+  ranOn?: Pick<RouteWhy, 'tier' | 'near'> & { reaches?: RouteTier; fault?: 'work' | 'other' };
   id: string;
   conversationId: string;
   role: 'user' | 'assistant';
@@ -1502,6 +1553,12 @@ export type MessageInput = {
   runtimeId?: string;
   model?: string;
   effort?: string;
+  /** The size of model the user asked for, for this message only. Never a pin: account and model stay automatic. */
+  tier?: RouteTier;
+  /** `tier` is the one kept for the whole chat: what the message itself says about the model goes first. */
+  tierFromChat?: true;
+  /** Server-set when the user asks for a stronger answer to the same message: the tier the last attempt ran on. */
+  strongerThan?: RouteTier;
   /** Host-only effort target for automatic selection, never a pin; public message schemas drop it. */
   suggestedEffort?: string;
   autoEscalate?: boolean;

@@ -74,6 +74,7 @@ export function applyLayaRunHints(input: RunInput, workflow: Workflow): RunInput
   const result: RunInput = {
     ...input,
     ...(excludes.length ? { excludeRuntimeIds: excludes } : {}),
+    ...(policy.excludeRuntimeIds.length ? { excludedInMessage: policy.excludeRuntimeIds } : {}),
     ...(policy.permissionMode === 'read-only' &&
     !workflow.input?.permissionReauthorized &&
     !workflow.input?.explicitWrite
@@ -90,22 +91,28 @@ export function applyLayaRunHints(input: RunInput, workflow: Workflow): RunInput
     !input.confirmedRoute &&
     !input.coordinator &&
     !workflow.requiresConfirmation;
-  if (automatic && workflow.laya?.inference.status === 'ok' && policy.runtimeId) {
+  if (automatic && (policy.runtimeId || policy.provider)) {
     result.runtimeId = policy.runtimeId;
+    result.provider = policy.provider;
     result.runtimeIdFromMessage = true;
   }
-  const adviceAllowed =
-    !input.runtimeId &&
-    !input.provider &&
-    !input.routeRule &&
-    !input.confirmedRoute &&
-    !input.coordinator &&
-    !workflow.requiresConfirmation;
-  if (adviceAllowed) {
-    if (!input.model && !result.suggestedTier && policy.suggestedTier) result.suggestedTier = policy.suggestedTier;
+  if (automatic && policy.model) result.modelFromMessage = policy.model;
+  // A pinned account or a rule says where the task runs; how hard it is still picks the model and effort there.
+  if (!input.confirmedRoute && !input.coordinator && !workflow.requiresConfirmation) {
+    if (!input.model && !result.suggestedTier && policy.suggestedTier) {
+      result.suggestedTier = policy.suggestedTier;
+      if (policy.tierBasis) result.tierBasis = policy.tierBasis;
+      if (policy.why) result.tierWhy = policy.why;
+    }
     if (!input.effort && !result.suggestedEffort && policy.suggestedEffort)
       result.suggestedEffort = policy.suggestedEffort;
-    if ((!result.category || result.category.confidence === 'low') && policy.category)
+    if (
+      !input.runtimeId &&
+      !input.provider &&
+      !input.routeRule &&
+      (!result.category || result.category.confidence === 'low') &&
+      policy.category
+    )
       result.category = policy.category;
   }
   return result;

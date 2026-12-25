@@ -53,6 +53,9 @@ Round 2 decisions approved by the owner on 2026-10-15. These replace the round 1
 | 交接 | hand off: 6; handoff: 29; handoffs: 0; relay: 4; relays: 1 | Hand off (verb); handoff (noun) | Continuation of unfinished work with another executor and saved context. | handover; handoff for every queued message | Approved 2026-10-15 |
 | 接力 | account relay: 1; relay continuation: 1; relay source: 1; relay: 4; relays: 1 | Handoff; auto handoff (automatic) | Continuing unfinished work on another account or executor after a usage limit. | relay | Approved 2026-10-15 |
 | 智能路由 | smart routing: 1 | Smart routing | Automatic selection of an account, model and reasoning effort. | intelligent dispatch, smart scheduling for the same feature | KEEP |
+| 模型档位（轻量 / 常规 / 高能力） | — | Model tier (Lightweight / General / Advanced) | How capable a model smart routing asks for. Auto leaves it to the built-in judgment. | level, class, difficulty setting | PROPOSED |
+| 换更强的重做 | — | Redo with a stronger model | Under the latest answer: sends the same message again, one model tier up. | upgrade, escalate, retry | PROPOSED |
+| 这个对话都这样 | — | Use for this whole chat | Keeps the chosen model tier for every message of this chat instead of only the next one. | pin, lock | PROPOSED |
 | 额度 | quota: 227; quotas: 1 | Usage limit; usage limits; usage left | A provider limit on model use; usage left is the remaining allowance. | quota; balance for a nonmonetary allowance | Approved 2026-10-15 |
 | 用量 | usage: 156 | Usage | Recorded consumption of tokens, calls or cost. | quota when describing consumption | KEEP |
 | 设备 / 节点 | device: 86; devices: 23; node: 12; nodes: 0 | Device; node (technical only) | Another computer running PugPort; node describes its service role. | node as the settings category; Devices for one participant | KEEP; needs separate keys |

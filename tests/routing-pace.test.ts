@@ -277,7 +277,7 @@ test('plan multipliers only compare plans of one platform', () => {
 
 test('a warm large context keeps its session; a cold or small one can move to an on-pace account', () => {
   const alternative = account('codex-c', 'codex', 1.2);
-  const current = account('codex-current', 'codex', 0.6);
+  const current = account('codex-current', 'codex', 0.6, 80, { authMode: 'chatgpt' });
   const cap = capacity({ continuing: [{ runtimeId: current.id, accountFingerprint: current.accountFingerprint }] });
   const minute = 60_000;
   const follow = (tokens: number, endedAgo: number, continuationNewTask = false) =>
@@ -289,9 +289,16 @@ test('a warm large context keeps its session; a cold or small one can move to an
   const warmLarge = follow(380_000, minute);
   assert.equal(warmLarge.runtimeId, current.id);
   assert.match(warmLarge.reasons.join('\n'), /为缓存留在原卡.*上下文约 38 万 token/);
+  // Codex on a ChatGPT subscription keeps the cache for 30 minutes; other sign-ins are counted at five.
+  assert.equal(follow(380_000, 29 * minute).runtimeId, current.id);
+  current.authMode = undefined;
+  assert.equal(follow(380_000, 6 * minute).runtimeId, alternative.id);
+  current.authMode = 'chatgpt';
   // Cache expired: a switch costs the same everywhere, so pace decides.
-  const cold = follow(380_000, 10 * minute);
+  const cold = follow(380_000, 31 * minute);
   assert.equal(cold.runtimeId, alternative.id);
+  // Four fifths are left, so usage is not tight there: this one is only further behind its plan.
+  assert.equal(cold.why?.moved, 'balance');
   // A small context in a new task moves even when only slightly ahead.
   const slight = account('codex-current', 'codex', 0.9);
   assert.equal(
@@ -372,6 +379,29 @@ test('a struggling card with the demanded tier still beats a healthy card withou
   // Between cards that both offer the tier, the struggling one still goes last.
   for (const sources of orders([strugglingStrong, healthyStrong]))
     assert.equal(choose(sources, capacity(), struggling).runtimeId, 'codex-native');
+});
+
+test('quota about to expire does not put a struggling account first', () => {
+  const soon = account('codex-soon', 'codex', 10, 6);
+  const credit = account('api-credit', 'codex', 1.1, 80, { provider: 'pi', gateway: 'api', apiProvider: 'openai' });
+  credit.models[0]!.price = { input: 1, output: 4 };
+  credit.apiBudgetState = apiBudgetView(
+    apiBudgetPolicy({ limitUsd: 200, expiresAt: iso(week) }, undefined, iso(-week)),
+    0,
+    0,
+    0,
+    now,
+  );
+  const healthy = account('codex-healthy', 'codex', 1);
+  for (const expiring of [soon, credit])
+    for (const sources of orders([expiring, healthy])) {
+      assert.equal(choose(sources).runtimeId, expiring.id);
+      assert.equal(
+        choose(sources, capacity(), { struggling: { general: [expiring.id] } }).runtimeId,
+        healthy.id,
+        expiring.id,
+      );
+    }
 });
 
 test('reset cards and API credit compare predicted waste per remaining hour', () => {

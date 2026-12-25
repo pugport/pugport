@@ -11,7 +11,7 @@ import {
   type TraceContextRun,
 } from '../shared/context-trace';
 import { executionPromptContext, runSentParts } from '../shared/conversation-trace';
-import { cacheReuseRate } from '../shared/usage';
+import { cacheHitRate } from '../shared/usage';
 import { safeToolEventText } from '../shared/tool-event-data';
 import type { Api } from './Workspace';
 import { currentLocale, routeTranslator, shownName, translateInterfaceText, withNames } from './i18n';
@@ -830,7 +830,7 @@ export function Reported({
     const raw = usage?.[key];
     return typeof raw === 'number' ? number(raw) : null;
   };
-  const hit = usage ? cacheReuseRate([usage]) : null;
+  const hit = usage ? cacheHitRate([usage]) : null;
   const billing = !usage
     ? null
     : usage.accountingMode === 'subscription'

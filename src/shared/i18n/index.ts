@@ -205,7 +205,7 @@ export function createTranslator(table: Record<string, string>, keep?: ReadonlyS
         const tRight = translateSingle(right) ?? right;
         if (tLeft !== left || tRight !== right) {
           const colonJoined = `${tLeft}${isEnglish ? ': ' : '：'}${tRight}`;
-          if (keep?.has(left) || whole === undefined || (cjk.test(whole) && leftover(colonJoined) < leftover(whole))) {
+          if (keep?.has(left) || whole === undefined || (isEnglish && leftover(colonJoined) < leftover(whole))) {
             whole = colonJoined;
           }
         }
@@ -230,7 +230,9 @@ export function createTranslator(table: Record<string, string>, keep?: ReadonlyS
     const translated = pieces.map((piece) => (keep?.has(piece.trim()) ? undefined : translateWhole(piece, false)));
     if (!translated.some((piece) => piece !== undefined)) return whole;
     const joined = pieces.map((piece, index) => translated[index] ?? piece).join(' · ');
-    return whole === undefined || leftover(joined) < leftover(whole) || pieces.some((piece) => exact.has(piece))
+    return whole === undefined ||
+      (isEnglish && leftover(joined) < leftover(whole)) ||
+      pieces.some((piece) => exact.has(piece))
       ? joined
       : whole;
   };

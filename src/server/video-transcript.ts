@@ -60,7 +60,8 @@ const hosts: Array<[RegExp, (match: RegExpMatchArray) => string]> = [
 /** Video links in a message (with or without https://), at most `limit`, each once. */
 export function videoLinks(text: string, limit = 2): Array<{ url: string; key: string }> {
   const found: Array<{ url: string; key: string }> = [];
-  for (const raw of text.match(/(?:https?:\/\/)?[\w.-]+\.[a-z]{2,}\/[^\s<>"'`，。！？）)\]】]+/gi) ?? []) {
+  // Only from where a run of these characters starts, or a long key takes seconds.
+  for (const raw of text.match(/(?<![\w.-])(?:https?:\/\/)?[\w.-]+\.[a-z]{2,}\/[^\s<>"'`，。！？）)\]】]+/gi) ?? []) {
     const bare = raw.replace(/^https?:\/\//i, '');
     for (const [pattern, key] of hosts) {
       const match = bare.match(pattern);

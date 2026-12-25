@@ -203,7 +203,7 @@ test('card hides executor and model lines but links to its trace without offerin
   assert.equal(opened, 1);
 });
 
-test('route options add no permission chip and keep task and planning choices inside Advanced', () => {
+test('route options add no permission chip and keep task and planning choices inside More options', () => {
   const harness = uiHarness(code);
   const input = props(view([]));
   const render = () => harness.render('ConversationWorkspace', input);
@@ -216,7 +216,7 @@ test('route options add no permission chip and keep task and planning choices in
     findNode(render(), (node) => node.props['aria-label'] === '先计划'),
     undefined,
   );
-  button(render(), '高级')!.props.onClick();
+  button(render(), '更多选项')!.props.onClick();
   const tree = render();
   assert.ok(findNode(tree, (node) => node.props.ariaLabel === '任务理解方式'));
   assert.ok(findNode(tree, (node) => node.props['aria-label'] === '先计划'));

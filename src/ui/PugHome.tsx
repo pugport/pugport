@@ -1,10 +1,12 @@
 import { useEffect, useState } from 'react';
 import { ShieldHalf } from 'lucide-react';
 import { quotaLines, quotaPlan, type QuotaLine } from '../shared/quota-summary';
+import { automaticApiTarget } from '../shared/automatic-executors';
+import { hasUsableAccount } from '../shared/runtime-readiness';
 import { workflowAttention } from '../shared/conversation-activity';
 import type { HybridRoute } from '../shared/hybrid';
 import type { ConversationPack, PackExecutor } from '../shared/packs';
-import type { AppState, Conversation, RouteDecision, RuntimeTarget, Workflow } from '../shared/types';
+import type { AppState, Conversation, RouteDecision, RouteTier, RuntimeTarget, Workflow } from '../shared/types';
 import { serviceOf, type ServiceId } from '../shared/service';
 import { PixelMeter, ServicePug } from './ServicePug';
 import { SideSheet } from './SideSheet';
@@ -44,7 +46,10 @@ export function homePugs(state: Pick<AppState, 'targets' | 'runtimes' | 'runs'>)
   const running = new Set(state.runs.filter((run) => run.status === 'running').map((run) => run.route.runtimeId));
   // A local model's server is off until it is needed; its card still lists the models on this Mac.
   const installed = new Set(
-    state.runtimes.filter((item) => item.status !== 'missing' || (item.local && item.models.length)).map((i) => i.id),
+    state.runtimes
+      // Not signed in yet: it cannot take work, and "pay as you go" would be a guess. The guide below offers the sign-in.
+      .filter((item) => (item.local && item.models.length) || !['missing', 'auth-required'].includes(item.status))
+      .map((item) => item.id),
   );
   const rank = (pug: HomePug) => (pug.line ? 0 : pug.service === 'local' ? 1 : 2);
   return state.targets
@@ -68,12 +73,13 @@ export function homePugs(state: Pick<AppState, 'targets' | 'runtimes' | 'runs'>)
 /** Which account would take this text right now. The real choice is made when the message is sent. */
 export function useRoutePreview(
   api: Api,
-  input: { prompt: string; projectPath: string } | undefined,
+  input: { prompt: string; projectPath: string; tier?: RouteTier } | undefined,
   delay = 450,
 ): RouteDecision | undefined {
   const [decision, setDecision] = useState<RouteDecision>();
   const prompt = input?.prompt.trim();
   const projectPath = input?.projectPath;
+  const tier = input?.tier;
   useEffect(() => {
     if (!prompt || !projectPath) {
       setDecision(undefined);
@@ -82,7 +88,7 @@ export function useRoutePreview(
     let current = true;
     const timer = setTimeout(() => {
       // No account free, or none signed in: the send itself explains that, so the row just stays quiet.
-      api<RouteDecision>('/api/route', { prompt: prompt.slice(0, 100_000), projectPath })
+      api<RouteDecision>('/api/route', { prompt: prompt.slice(0, 100_000), projectPath, tier })
         .then((value) => current && setDecision(value))
         .catch(() => current && setDecision(undefined));
     }, delay);
@@ -90,7 +96,7 @@ export function useRoutePreview(
       current = false;
       clearTimeout(timer);
     };
-  }, [api, prompt, projectPath, delay]);
+  }, [api, prompt, projectPath, tier, delay]);
   return decision;
 }
 
@@ -312,12 +318,15 @@ function AccountDetail({ state, pug, now }: { state: AppState; pug: HomePug; now
 export function DispatchNote({
   state,
   picked,
+  named,
   expected,
   hybrid,
   pack,
 }: {
   state: AppState;
   picked?: string;
+  /** The user called who answers, or a group or a lead does. */
+  named?: boolean;
   expected?: string;
   hybrid?: HybridRoute;
   pack?: ConversationPack;
@@ -344,6 +353,35 @@ export function DispatchNote({
     );
   if (picked && state.apiProviders?.some((item) => item.targetId === picked && item.onThisComputer))
     return <p className="dispatch-note">全程只用这台电脑上的模型。发送时自动打开，用完自动关。</p>;
+  const usable = homePugs(state).filter(
+    ({ service, target }) =>
+      service !== 'local' &&
+      !state.settings?.excludedExecutors?.includes(target.id) &&
+      hasUsableAccount({ targets: [target], runtimes: state.runtimes }),
+  );
+  const ready = usable.filter(({ target }) =>
+    state.runtimes.some((card) => card.id === target.id && automaticApiTarget(card, Date.now())),
+  );
+  if (!id && !named && usable.length && !ready.length)
+    return (
+      <p className="dispatch-note" data-names>
+        {withNames('{0} 按用量收费，“自动”不会用它。要用它，点发送键左边的按钮选它。', [
+          pugName(state, usable[0]!.target.label),
+        ])}
+      </p>
+    );
+  if (!id && !named && ready.length)
+    return (
+      <p className="dispatch-note" data-names>
+        {ready.length === 1
+          ? withNames('已连上 {0}。再连一个账户，额度用完时能自动接着做。', [pugName(state, ready[0]!.target.label)])
+          : state.settings?.accountStrategy === 'rotate'
+            ? '新对话轮流交给各个账户，进行中的对话尽量不换。'
+            : state.settings?.accountStrategy === 'fill'
+              ? '按顺序用完一个账户再换下一个，进行中的对话尽量不换。'
+              : '自动选账户：快重置的额度先用，进行中的对话尽量不换。'}
+      </p>
+    );
   return (
     <p className="dispatch-note" data-names>
       {id &&

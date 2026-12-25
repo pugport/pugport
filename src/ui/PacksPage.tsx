@@ -297,7 +297,9 @@ function PackEditor({
               加一位成员
             </button>
           )}
-          <p className="pack-editor-note">选「自动」就按额度和擅长的事派。指定的账号用不了时，也会自动换别家接着做。</p>
+          <p className="pack-editor-note">
+            选「自动」就按剩余额度和这件活需要多强的模型派。指定的账号用不了时，也会自动换别家接着做。
+          </p>
         </section>
         {error && (
           <p className="pack-error" role="alert">

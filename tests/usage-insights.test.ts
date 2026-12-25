@@ -8,7 +8,7 @@ import {
   usageInsights,
 } from '../src/server/usage-insights.ts';
 import type { LayaChoices, LayaInference } from '../src/shared/laya.ts';
-import type { UsageReport, UsageRun } from '../src/shared/usage.ts';
+import { cacheHitRate, followUpCacheRate, type UsageReport, type UsageRun } from '../src/shared/usage.ts';
 import type { Workflow } from '../src/shared/types.ts';
 
 const now = new Date('2026-11-01T12:00:00.000Z');
@@ -511,10 +511,10 @@ test('queued rows remain visible but do not create attempted roots or count pend
   assert.equal(queued.summary.fallbackRate, null);
 });
 
-test('cache reuse excludes writes, preserves Codex and skips incomplete usage', () => {
+test('the cache hit rate counts written tokens as sent, preserves Codex and skips incomplete usage', () => {
   const cases = [
     { inputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 100, expected: 0 },
-    { inputTokens: 18, cacheReadTokens: 168293, cacheWriteTokens: 116755, expected: 168293 / 168311 },
+    { inputTokens: 18, cacheReadTokens: 168293, cacheWriteTokens: 116755, expected: 168293 / 285066 },
     { inputTokens: 78863, cacheReadTokens: 290048, cacheWriteTokens: null, expected: 290048 / 368911 },
   ];
   for (const { expected, ...measures } of cases) {
@@ -523,4 +523,41 @@ test('cache reuse excludes writes, preserves Codex and skips incomplete usage', 
     assert.equal(result.summary.coverage.cache, 1);
     assert.equal(result.buckets.find((b) => b.runs)!.cacheByKind.api, expected);
   }
+});
+
+test('the follow-up rate leaves out each session’s first request, and a switch shows what was read again', () => {
+  const rows = [
+    run('first', {
+      workflowId: 'w1',
+      runtimeId: 'a',
+      startedAt: '2026-11-01T08:00:00.000Z',
+      inputTokens: 100,
+      cacheReadTokens: 900,
+      cacheWriteTokens: 1000,
+      coldStart: { inputTokens: 100, cacheReadTokens: 0, cacheWriteTokens: 900 },
+    }),
+    run('again', {
+      workflowId: 'w2',
+      runtimeId: 'a',
+      startedAt: '2026-11-01T09:00:00.000Z',
+      inputTokens: 0,
+      cacheReadTokens: 1000,
+      cacheWriteTokens: 0,
+    }),
+    // Another account: a new session whose first request was not reported on its own.
+    run('moved', {
+      workflowId: 'w3',
+      runtimeId: 'b',
+      startedAt: '2026-11-01T10:00:00.000Z',
+      inputTokens: 500,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+      coldStart: null,
+    }),
+  ];
+  assert.equal(cacheHitRate(rows), 1900 / 3500);
+  assert.equal(followUpCacheRate(rows), 1900 / 2000);
+  const { summary } = insights(rows, [workflow('w1'), workflow('w2'), workflow('w3')]);
+  assert.equal(summary.cacheFollowUpRate, 1900 / 2000);
+  assert.deepEqual(summary.cacheSwitches, { runs: 1, tokens: null });
 });

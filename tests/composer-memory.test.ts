@@ -1,6 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { defaultComposerSelection, loadComposerSelection, saveComposerSelection } from '../src/ui/composer-memory.ts';
+import {
+  composerRoute,
+  continueBody,
+  defaultComposerSelection,
+  loadComposerSelection,
+  saveComposerSelection,
+} from '../src/ui/composer-memory.ts';
 
 function withStorage(run: (store: Map<string, string>) => void) {
   const store = new Map<string, string>();
@@ -40,6 +46,35 @@ test('a pinned executor and effort come back on the next start with a pinned or 
       loadComposerSelection('a', (id) => id === 'grok-b'),
       { ...pinned, model: '', mode: 'auto' },
     );
+  });
+});
+
+test('the tier of the whole chat goes with a resend, but not next to a model the user named', () => {
+  withStorage(() => {
+    saveComposerSelection('a', { ...defaultComposerSelection, tier: 'strong' });
+    assert.equal(composerRoute('a')?.tier, 'strong');
+    saveComposerSelection('a', { ...defaultComposerSelection, tier: 'strong', runtimeId: 'grok-b', model: 'grok-4.7' });
+    assert.equal(composerRoute('a')?.tier, undefined);
+  });
+});
+
+test('Continue takes the tier kept for the chat along, but not to the lead of a team', () => {
+  withStorage(() => {
+    const workflow = (input: object, delegation?: object) =>
+      ({ conversationId: 'a', input, delegation }) as unknown as Parameters<typeof continueBody>[0];
+    const sent = (...of: Parameters<typeof workflow>) => {
+      const { uiLocale: _, ...body } = continueBody(workflow(...of));
+      return body;
+    };
+    assert.deepEqual(sent({}), {});
+    saveComposerSelection('a', { ...defaultComposerSelection, tier: 'strong', runtimeId: 'grok-b' });
+    assert.deepEqual(sent({}), { tier: 'strong' }, 'the task stays with its own account');
+    for (const team of [{ swarm: true }, { workMode: 'navigator' }, { workMode: 'group' }])
+      assert.deepEqual(sent(team), {});
+    assert.deepEqual(sent({}, { parentId: 'b', depth: 1 }), {});
+    // An account without a tier for the chat changes nothing: the task has its own.
+    saveComposerSelection('a', { ...defaultComposerSelection, runtimeId: 'grok-b' });
+    assert.deepEqual(sent({}), {});
   });
 });
 

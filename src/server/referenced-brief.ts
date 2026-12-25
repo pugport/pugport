@@ -18,7 +18,8 @@ const inside = (root: string, file: string) => {
  * their text, null when one is referenced but cannot be read, undefined when none is referenced.
  */
 export function referencedBrief(text: string, projectPath: string): string | null | undefined {
-  const paths = [...new Set(text.match(/[^\s"'`<>|*?，。、；：（）()]+\.(?:md|txt)\b/giu) ?? [])].filter(
+  const words = text.split(/[\s"'`<>|*?，。、；：（）()]+/u);
+  const paths = [...new Set(words.flatMap((word) => /^.+\.(?:md|txt)\b/iu.exec(word)?.[0] ?? []))].filter(
     (path) => cue.test(text) || briefName.test(basename(path)),
   );
   // Named as the brief to follow, not as a file to create: missing or kept elsewhere, it is still unsized work.

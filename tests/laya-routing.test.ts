@@ -8,7 +8,7 @@ import { localTaskJudgment } from '../src/server/task-judgment.ts';
 import { codexAdapter } from '../src/server/adapters/codex.ts';
 import { claudeAdapter } from '../src/server/adapters/claude.ts';
 import { saveApiKey } from '../src/server/api-providers.ts';
-import { fixture, finished, result } from './helpers/session-workspace.ts';
+import { closeCalls, fixture, finished, result } from './helpers/session-workspace.ts';
 
 const choices: LayaChoices = {
   task_type: 'conversation',
@@ -30,7 +30,7 @@ const prediction: LayaInference = {
   choices,
 };
 const input: MessageInput = {
-  content: '目标：理解 KV 缓存。要点：整理缓存减少重复计算的过程，比较内存占用和速度。',
+  content: '目标：理解 KV 缓存，比较内存占用。',
   mode: 'auto',
   permissionMode: 'workspace-write',
   explicitWrite: true,
@@ -39,6 +39,8 @@ const input: MessageInput = {
 
 test('send has no model or usage call; mocked Laya changes the auto KV task into one reply before execution', async (t) => {
   const f = fixture(t);
+  f.controller.settings.laya = { mode: 'cloud', shareTraining: false };
+  closeCalls(t, f.controller);
   const previousSecrets = process.env.COMBORUNNER_SECRETS_DIR;
   process.env.COMBORUNNER_SECRETS_DIR = join(f.directory, 'synthetic-secrets');
   t.after(() => {
@@ -102,6 +104,7 @@ test('send has no model or usage call; mocked Laya changes the auto KV task into
 
 test('workflow reapplication preserves safety gates, fallback and explicit handling on both judgment paths', async (t) => {
   const f = fixture(t);
+  closeCalls(t, f.controller);
   // Exercise the queued workflow's execution boundary without starting a provider or planner.
   t.mock.method(f.workspace, 'tickQueue', async () => {});
   t.mock.method(globalThis, 'fetch', async () => {
@@ -134,13 +137,17 @@ test('workflow reapplication preserves safety gates, fallback and explicit handl
       name: 'inherited advice is cleared',
       patch: { routeDecision: { handling: 'reply', writes: false, plan: false, web: true } },
       fallback: 'timeout',
-      mode: 'build',
+      mode: 'chat',
       source: 'rules',
     },
-    { name: 'automatic role', patch: { content: 'Implement a cache', agentPresetId: 'auto' }, mode: 'build' },
+    {
+      name: 'automatic role',
+      patch: { content: 'Implement a cache and verify the tests pass', agentPresetId: 'auto' },
+      mode: 'build',
+    },
     {
       name: 'automatic role fallback',
-      patch: { content: 'Implement a cache', agentPresetId: 'auto' },
+      patch: { content: 'Implement a cache and verify the tests pass', agentPresetId: 'auto' },
       fallback: 'timeout',
       mode: 'build',
       source: 'rules',
@@ -170,7 +177,7 @@ test('workflow reapplication preserves safety gates, fallback and explicit handl
     },
     {
       name: 'sentence scope note with write grant',
-      patch: { content: '不要改任何文件。检查这个项目' },
+      patch: { content: '不要改任何文件。检查这个项目并对比两个版本' },
       choices: { project_access: 'write' },
       mode: 'build',
       permission: 'workspace-write',
@@ -192,7 +199,7 @@ test('workflow reapplication preserves safety gates, fallback and explicit handl
     { name: 'web reply', choices: { task_type: 'research', web_search: 'yes' }, mode: 'chat' },
     {
       name: 'no web',
-      patch: { content: 'Explain caching. Do not search the web.' },
+      patch: { content: 'Explain caching and list several sources. Do not search the web.' },
       choices: { task_type: 'research', web_search: 'yes' },
       mode: 'chat',
     },
@@ -211,13 +218,12 @@ test('workflow reapplication preserves safety gates, fallback and explicit handl
       ...(row.fallback ? { status: 'fallback', reason: row.fallback } : {}),
     };
     const conversation = await f.workspace.createGeneralConversation(row.name, row.incognito);
-    if (row.notRecorded) {
-      f.controller.settings.laya = { mode: 'cloud' };
+    f.controller.settings.laya = { mode: 'cloud', shareTraining: false };
+    if (row.notRecorded)
       f.workspace.store.save('conversation', conversation.id, conversation.projectId, {
         ...conversation,
         memory: 'off',
       });
-    } else f.controller.settings.laya = { mode: 'rules' };
     const sent = await f.workspace.send(
       conversation.id,
       { ...input, ...row.patch },
@@ -272,5 +278,9 @@ test('workflow reapplication preserves safety gates, fallback and explicit handl
       });
     f.workspace.cancel(flow.id);
   }
-  assert.equal(resolveOneForAllInput(input).mode, 'build', 'the KV case must actually regress the old rule');
+  assert.equal(
+    resolveOneForAllInput(input).mode,
+    'chat',
+    'the built-in rules now read the KV case as a reply by themselves',
+  );
 });

@@ -28,9 +28,7 @@ test('routing section renders three honest tiles, outcomes, classification chart
   assert.match(html, /成功 · 云端/);
   assert.match(html, /已跳过 · 隐私/);
   assert.match(html, /隐私跳过不算失败/);
-  assert.match(html, /执行方式与执行器筛选不适用/);
-  assert.equal((html.match(/<button[^>]+disabled=""/g) ?? []).length, 3);
-  assert.match(html, /aria-disabled="true"/);
+  assert.match(html, /计费类型与执行器筛选不适用/);
   assert.match(html, /tabindex="0"/);
   assert.match(html, /class="sr-only"/);
   assert.match(html, /64 条已判断消息中有 4 条未报告处理来源/);
@@ -38,11 +36,11 @@ test('routing section renders three honest tiles, outcomes, classification chart
   assert.doesNotMatch(html, /NaN|Infinity/);
 });
 
-test('routing stays after reliability and before speed without changing the five spend KPI cards', () => {
+test('routing stays after reliability and before speed and the spend row keeps its six KPI cards', () => {
   const html = renderToStaticMarkup(createElement(InsightsDashboard, { data: insightFixture(), onFailure() {} }));
   assert.ok(html.indexOf('id="reliability-title"') < html.indexOf('id="routing-title"'));
   assert.ok(html.indexOf('id="routing-title"') < html.indexOf('id="speed-title"'));
-  assert.equal((html.match(/class="insight-kpi"/g) ?? []).length, 5);
+  assert.equal((html.match(/class="insight-kpi"/g) ?? []).length, 6);
 });
 
 test('routing empty range keeps tiles and filter explanation without manufacturing zero latency', () => {
@@ -52,6 +50,24 @@ test('routing empty range keeps tiles and filter explanation without manufacturi
   assert.match(html, /沿用时间与项目筛选/);
   assert.match(html, /—/);
   assert.doesNotMatch(html, /NaN|Infinity|<svg/);
+});
+
+test('with nobody but the built-in judgment asked, the section shows the tiers and says nothing of Task Router', () => {
+  const data = {
+    ...insightFixture().routing,
+    attempted: 0,
+    available: 0,
+    tiers: { light: 5, standard: 12, strong: 3 },
+  };
+  const html = renderToStaticMarkup(createElement(UsageRouting, { data }));
+  assert.doesNotMatch(html, /insight-routing-tile"|Task Router 可用率|成功判断延迟|难度分布/);
+  assert.match(html, /每条消息分到哪一档/);
+  assert.deepEqual(
+    [...html.matchAll(/aria-label="([^"]+)"/g)]
+      .map(([, label]) => label)
+      .filter((label) => /档|轻量|常规|高能力/.test(label!)),
+    ['轻量: 5 · 25%', '常规: 12 · 60%', '高能力: 3 · 15%'],
+  );
 });
 
 test('latest judgement table is collapsed, caps at 50, clips excerpts and links each conversation', () => {

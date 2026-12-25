@@ -1,5 +1,6 @@
 import type { MessageInput } from '../shared/types.ts';
 import { requestsFileChanges } from './task-file-outcome.ts';
+import { handlingByRules } from './task-rules.ts';
 
 export const writeReauthorization =
   '执行原始请求的剩余工作。本次明确允许写入，替代先前的全局只读要求；其他范围限制仍有效。先核对已有结果，不重放已完成或未确认的操作。';
@@ -262,7 +263,8 @@ export function scopePrompt(input: MessageInput): string {
  * handled (a direct reply, or a task with planning), never what it may do: a follow-up like "可以去分类了吗？"
  * reads as a question but is a request.
  */
-export function resolveOneForAllInput(input: MessageInput): MessageInput {
+/** `judged`: someone already read this as a request to act, so its wording alone no longer makes it a reply. */
+export function resolveOneForAllInput(input: MessageInput, judged = false): MessageInput {
   const words = actionText(input.intentText ?? input.content);
   const intent = inspectActionIntent(words);
   const explicitWrite = hasExplicitWrite(input);
@@ -310,7 +312,15 @@ export function resolveOneForAllInput(input: MessageInput): MessageInput {
   const text = words.trim();
   if (input.permissionMode === 'read-only')
     return readonly(input, imperative(text) && !explanation(text) && intent.explicitAction ? 'build' : 'chat');
-  return !intent.explicitAction && !writeTask(input) && (questionShaped(text) || intent.prohibitsWrite)
+  return !intent.explicitAction &&
+    !writeTask(input) &&
+    (questionShaped(text) ||
+      intent.prohibitsWrite ||
+      // Work sent to another computer with writing on, or with a command to check it, is work however it is worded.
+      (!judged &&
+        !(input.deviceId && input.explicitWrite) &&
+        !input.verificationCommand?.trim() &&
+        handlingByRules(text) === 'reply'))
     ? reply(input)
     : { ...input, mode: 'build' };
 }
@@ -330,7 +340,7 @@ export function applyTaskJudgment(
   input: MessageInput,
   judgment: { status: string; intent?: 'question' | 'action' | 'uncertain' },
 ): MessageInput {
-  const local = resolveOneForAllInput(input);
+  const local = resolveOneForAllInput(input, judgment.status === 'accepted' && judgment.intent === 'action');
   if (input.routeDecision) return local;
   if (judgment.status !== 'accepted' || input.mode !== 'auto') return local;
   if (local.permissionMode === 'read-only') return judgment.intent === 'question' ? readonly(local, 'chat') : local;

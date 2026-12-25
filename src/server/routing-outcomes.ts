@@ -86,7 +86,8 @@ export type RoutingOutcomeReport = {
 };
 
 export const defaultOutcomeKeys: OutcomeKey[] = ['provider', 'tier', 'effort'];
-const terminal = new Set<Workflow['status']>(['completed', 'failed', 'cancelled', 'interrupted']);
+// A task whose last step failed ends `blocked`.
+const terminal = new Set<Workflow['status']>(['completed', 'blocked', 'failed', 'cancelled', 'interrupted']);
 const finite = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value) && value >= 0;
 const ratio = (count: number, total: number) => (total > 0 ? count / total : null);
 const byStart = (a: OutcomeRun, b: OutcomeRun) =>
@@ -110,8 +111,10 @@ function verificationOf(final: OutcomeWorkflow, runs: OutcomeRun[]): OutcomeTask
 }
 
 function adviceOf(root: OutcomeWorkflow, routed: OutcomeRun): OutcomeTask['advice'] {
-  const tier = root.laya?.policy.suggestedTier;
-  const effort = root.laya?.policy.suggestedEffort;
+  // Without an answer of its own, the policy holds the built-in judgment.
+  const policy = root.laya?.inference.status === 'ok' ? root.laya.policy : undefined;
+  const tier = policy?.suggestedTier;
+  const effort = policy?.suggestedEffort;
   if (!tier && !effort) return 'none';
   if (tier && !routed.route.targetTier) return 'unrecorded';
   return (tier && routed.route.targetTier !== tier) || (effort && routed.route.effort !== effort)

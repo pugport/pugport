@@ -808,8 +808,10 @@ test('a chat request makes an image attachment, and a follow-up edits it with th
       ],
     };
   });
-  t.mock.method(claudeAdapter, 'execute', async () => {
-    throw new Error('Claude cannot make images and must not be asked to.');
+  t.mock.method(claudeAdapter, 'execute', async (ctx: ExecuteContext): Promise<ExecuteResult> => {
+    calls.push(ctx);
+    if (ctx.input.imageGeneration) throw new Error('Claude cannot make images and must not be asked to.');
+    return { nativeSessionId: 'chat', output: 'An ordinary answer.' };
   });
   const conversation = await f.workspace.createGeneralConversation();
   const send = async (content: string) => {
@@ -869,13 +871,64 @@ test('a chat request makes an image attachment, and a follow-up edits it with th
   assert.equal(edited.generatedImages?.[0]?.edit, true);
   assert.ok(edited.attachments![0]!.name.startsWith('edited-'));
 
-  // A question about the picture is vision, not generation.
+  // A question about the picture is vision, not generation: any account may answer it, and gets the pictures.
   const third = await send('这张图里是什么？');
   assert.equal(third.status, 'completed', String(third.error));
   assert.equal(calls[2]!.input.imageGeneration, undefined);
+  assert.equal(calls[2]!.input.attachments?.filter((file) => file.kind === 'image').length, 2);
   assert.equal(calls.length, 3);
   const listed = await readdir(join(f.directory, 'data', 'attachments'));
   assert.equal(listed.filter((name) => name.endsWith('.png')).length, 2);
+});
+
+test('a picture drawn by another account leaves the chat with the account that has its session', async (t) => {
+  const f = fixture(t);
+  const calls: ExecuteContext[] = [];
+  const execute = async (ctx: ExecuteContext): Promise<ExecuteResult> => {
+    calls.push(ctx);
+    const nativeSessionId = `session-${ctx.target.id}`;
+    const request = ctx.input.imageGeneration;
+    if (!request) return { nativeSessionId, output: 'An ordinary answer.' };
+    mkdirSync(request.outputDir, { recursive: true });
+    const path = join(request.outputDir, 'synthetic.png');
+    writeFileSync(path, await syntheticPng());
+    const { label: executor, id: runtimeId } = ctx.target;
+    return {
+      nativeSessionId,
+      output: 'A synthetic cat.',
+      generatedImages: [{ path, mimeType: 'image/png', executor, runtimeId, tool: 'native-tool', imageModel: null }],
+    };
+  };
+  t.mock.method(codexAdapter, 'execute', execute);
+  t.mock.method(claudeAdapter, 'execute', execute);
+  const conversation = await f.workspace.createGeneralConversation();
+  for (const [content, runtimeId] of [
+    ['Compare two ways to split this module.', 'other'],
+    ['画一张夜空下的猫'],
+    ['Go on: what does the second way cost?'],
+    ["Draw a poster for our launch. Don't use Codex."],
+  ] as const) {
+    const { workflow } = await f.workspace.send(conversation.id, {
+      content,
+      mode: 'chat',
+      permissionMode: 'read-only',
+      executionPolicy: 'cli-first',
+      runtimeId,
+    });
+    const final = await finished(f.workspace, workflow.id);
+    assert.equal(final.status, 'completed', String(final.error));
+  }
+  assert.deepEqual(
+    calls.map((ctx) => [ctx.target.id, !!ctx.input.imageGeneration, ctx.nativeSessionId]),
+    [
+      ['other', false, undefined],
+      ['mock', true, undefined],
+      ['other', false, 'session-other'],
+      // Ruled out by the message, but nobody else can draw: it does, and the reply says so.
+      ['mock', true, undefined],
+    ],
+  );
+  assert.match(f.workspace.store.messages(conversation.id).at(-1)!.content, /没有别的能接/);
 });
 
 test('with no executor able to make images, the reply says so plainly and suggests Codex or an OpenAI key', async (t) => {

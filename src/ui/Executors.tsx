@@ -262,8 +262,8 @@ async function createAndLogin(props: Props, provider: string, label: string, acc
 
 const installPages: Record<string, string> = {
   codex: 'https://developers.openai.com/codex/cli/',
-  claude: 'https://code.claude.com/docs/zh-CN/overview',
-  grok: 'https://github.com/xai-org/grok-cli',
+  claude: `https://code.claude.com/docs/${currentLocale()}/overview`,
+  grok: 'https://docs.grok.com/build/overview',
   cursor: 'https://cursor.com/cli',
   antigravity: 'https://antigravity.google/docs/install/',
 };

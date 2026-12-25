@@ -3,8 +3,9 @@ import assert from 'node:assert/strict';
 import { applyLayaRunHints, workflowLayaState, withLayaSourceBudget } from '../src/server/laya-workflow.ts';
 import type { LayaInference, LayaReviewRecord } from '../src/shared/laya.ts';
 import type { ConversationMessage, ExecuteContext, RunInput, RunRecord, Workflow } from '../src/shared/types.ts';
-import { fixture, finished, result } from './helpers/session-workspace.ts';
+import { closeCalls, fixture, finished, result } from './helpers/session-workspace.ts';
 import { codexAdapter } from '../src/server/adapters/codex.ts';
+import { judgeDifficulty } from '../src/server/difficulty.ts';
 import { layaInputCompacted, layaPolicy } from '../src/server/laya-policy.ts';
 import { claudeAdapter } from '../src/server/adapters/claude.ts';
 
@@ -36,13 +37,14 @@ const prediction: LayaInference = {
 test('an unresponsive classifier cannot prevent a real workflow from reaching its synthetic executor', async (t) => {
   const f = fixture(t);
   f.controller.settings.laya = { mode: 'cloud', shareTraining: false, enabled: true, recordTraining: false };
+  closeCalls(t, f.controller);
   t.mock.method(f.controller.laya, 'predict', () => new Promise<LayaInference>(() => {}));
   const execute = async () => result('completed', 'Ordinary chat continued');
   t.mock.method(codexAdapter, 'execute', execute);
   t.mock.method(claudeAdapter, 'execute', execute);
   const conversation = await f.workspace.createGeneralConversation();
   const { workflow } = await f.workspace.send(conversation.id, {
-    content: 'Explain a cache briefly',
+    content: 'Compare two cache designs briefly.',
     mode: 'chat',
     permissionMode: 'read-only',
     executionPolicy: 'cli-first',
@@ -210,6 +212,12 @@ test('advice preserves human pins and strict routes, applies only suggestions an
   assert.equal(modelPin.suggestedTier, undefined);
   assert.equal(modelPin.suggestedEffort, 'high');
   assert.deepEqual(automatic.category, base.category);
+  // An account without a model: the judged tier picks the model there, and the account stays.
+  const accountPin = applyLayaRunHints({ ...base, model: undefined, effort: undefined }, workflow);
+  assert.deepEqual(
+    [accountPin.runtimeId, accountPin.suggestedTier, accountPin.suggestedEffort],
+    ['pinned', 'strong', 'high'],
+  );
   assert.throws(() => applyLayaRunHints({ ...base, runtimeId: 'blocked' }, workflow), /排除/);
   const navigator = applyLayaRunHints({ ...base, runtimeId: 'blocked', runtimeIdFromMode: true }, workflow);
   assert.equal(navigator.runtimeId, undefined);
@@ -227,9 +235,10 @@ test('advice preserves human pins and strict routes, applies only suggestions an
   assert.equal(
     applyLayaRunHints(free, {
       ...workflow,
-      laya: { ...workflow.laya!, inference: { ...prediction, status: 'fallback' } },
+      laya: { ...workflow.laya!, inference: { ...prediction, status: 'skipped', reason: 'rules' } },
     }).runtimeId,
-    undefined,
+    'named',
+    'a card the message plainly orders holds without asking a model',
   );
 });
 
@@ -252,6 +261,7 @@ async function savedRecords(
 test('a real workflow records its question, full prediction and final route without executing a real model', async (t) => {
   const f = fixture(t);
   f.controller.settings.laya = { mode: 'cloud', shareTraining: false, enabled: true, recordTraining: true };
+  closeCalls(t, f.controller);
   const calls: ExecuteContext[] = [];
   t.mock.method(f.controller.laya, 'predict', async () => structuredClone(prediction));
   const execute = async (ctx: ExecuteContext) => {
@@ -289,6 +299,7 @@ test('recording opt-out and incognito skip training data; incognito does not cal
   let predictions = 0;
   const calls: ExecuteContext[] = [];
   f.controller.settings.laya = { mode: 'cloud', shareTraining: false, enabled: true, recordTraining: false };
+  closeCalls(t, f.controller);
   t.mock.method(f.controller.laya, 'predict', async () => {
     predictions++;
     return structuredClone(prediction);
@@ -301,7 +312,7 @@ test('recording opt-out and incognito skip training data; incognito does not cal
   t.mock.method(claudeAdapter, 'execute', execute);
   const conversation = await f.workspace.createGeneralConversation();
   const input = {
-    content: 'Explain a cache.',
+    content: 'Explain a cache and compare it with a buffer.',
     mode: 'chat',
     permissionMode: 'read-only',
     executionPolicy: 'cli-first',
@@ -312,7 +323,10 @@ test('recording opt-out and incognito skip training data; incognito does not cal
   assert.deepEqual(await f.controller.layaReviews.list({}), []);
   f.controller.settings.laya.recordTraining = true;
   const secret = await f.workspace.createGeneralConversation('Private synthetic chat', true);
-  const hidden = await f.workspace.send(secret.id, { ...input, content: 'Explain a cache. 不要运行任何命令。' });
+  const hidden = await f.workspace.send(secret.id, {
+    ...input,
+    content: 'Explain a cache and compare it with a buffer. 不要运行任何命令。',
+  });
   const hiddenFlow = await finished(f.workspace, hidden.workflow.id);
   assert.equal(hiddenFlow.status, 'completed');
   assert.equal(
@@ -334,6 +348,7 @@ test('compacted classification starts planning first and keeps parallel assessme
   f.controller.settings.maxConcurrentRuns = 2;
   f.controller.snapshots.find((snapshot) => snapshot.provider === 'claude')!.capabilities.toolless = true;
   f.controller.settings.laya = { mode: 'cloud', shareTraining: false, enabled: true, recordTraining: true };
+  closeCalls(t, f.controller);
   t.mock.method(f.controller.laya, 'predict', async () => ({
     ...structuredClone(prediction),
     raw: { usage: { input_compacted: true } },
@@ -382,7 +397,8 @@ test('compacted classification starts planning first and keeps parallel assessme
   project.localMemory = { exportEnabled: true, cliEnabled: false };
   f.workspace.store.save('project', project.id, project.id, project);
   const conversation = f.workspace.createConversation(project.id);
-  const content = 'Synthetic background. '.repeat(650) + '\nExplain the compute tradeoffs for training and inference.';
+  const content =
+    'Synthetic background. '.repeat(650) + '\nInvestigate the compute tradeoffs for training and inference.';
   const quotes = [
     { text: 'REFERENCE_ONE_START\n' + 'Synthetic reference. '.repeat(200) + '\nREFERENCE_ONE_END' },
     { text: 'REFERENCE_TWO_START\n' + 'Other quoted data. '.repeat(200) + '\nREFERENCE_TWO_END' },
@@ -452,7 +468,7 @@ test('compacted classification starts planning first and keeps parallel assessme
   assert.equal(records[0]!.outcome!.routes.length, 2);
 });
 
-test('single-step chat keeps fallback advice without spending a parallel assessment', async (t) => {
+test('single-step chat takes the rule tier when the model is unavailable, with no parallel assessment', async (t) => {
   const f = fixture(t);
   steadyMachine(f, t);
   t.mock.method(f.controller.laya, 'predict', async () => ({
@@ -469,8 +485,9 @@ test('single-step chat keeps fallback advice without spending a parallel assessm
   t.mock.method(codexAdapter, 'execute', execute);
   t.mock.method(claudeAdapter, 'execute', execute);
   const conversation = await f.workspace.createGeneralConversation();
+  const content = 'Explain this synthetic example and compare it with another.';
   const sent = await f.workspace.send(conversation.id, {
-    content: 'Explain this synthetic example.',
+    content,
     mode: 'chat',
     permissionMode: 'read-only',
     executionPolicy: 'cli-first',
@@ -478,7 +495,7 @@ test('single-step chat keeps fallback advice without spending a parallel assessm
   const flow = await finished(f.workspace, sent.workflow.id);
   assert.equal(flow.status, 'completed', flow.error ?? '');
   assert.equal(calls.length, 1);
-  assert.equal(calls[0]!.input.suggestedTier, 'strong');
+  assert.equal(calls[0]!.input.suggestedTier, judgeDifficulty({ text: content }, 'balanced').tier);
   assert.equal(flow.laya?.assessment, undefined);
 });
 
@@ -486,12 +503,13 @@ test('queued assessment yields the only slot to the next foreground plan step', 
   const f = fixture(t);
   steadyMachine(f, t);
   f.controller.settings.maxConcurrentRuns = 1;
+  // This project keeps no records, so only a model on this computer may be asked.
+  f.controller.settings.laya = { mode: 'local', shareTraining: false };
+  closeCalls(t, f.controller);
   f.controller.snapshots.find((snapshot) => snapshot.provider === 'claude')!.capabilities.toolless = true;
   t.mock.method(f.controller.laya, 'predict', async () => ({
-    status: 'fallback' as const,
-    reason: 'warming',
-    modelVersion: 'synthetic',
-    latencyMs: 0,
+    ...structuredClone(prediction),
+    raw: { usage: { input_compacted: true } },
   }));
   const calls: ExecuteContext[] = [];
   const execute = async (ctx: ExecuteContext) => {
@@ -542,7 +560,7 @@ test('queued assessment yields the only slot to the next foreground plan step', 
   f.workspace.store.save('project', project.id, project.id, project);
   const conversation = f.workspace.createConversation(project.id);
   const sent = await f.workspace.send(conversation.id, {
-    content: 'Explain the first synthetic result and then compare the second result.',
+    content: 'Explain the first synthetic result and compare the second result.',
     mode: 'build',
     permissionMode: 'read-only',
     executionPolicy: 'cli-first',
@@ -677,7 +695,7 @@ test('a mid-run command prohibition stops the old native run and starts a restri
   assert.equal(f.controller.store.run(previous.runIds[0]!)?.status, 'cancelled');
 });
 
-test('Jev workflow tier reaches routing while incognito and manual routes never call Jev', async (t) => {
+test('Jev is asked about close calls only, its tier reaches routing, and incognito and manual routes never call it', async (t) => {
   const f = fixture(t);
   f.controller.settings.laya = { mode: 'jev', recordTraining: false };
   let judged = 0;
@@ -714,6 +732,12 @@ test('Jev workflow tier reaches routing while incognito and manual routes never 
     permissionMode: 'read-only',
     executionPolicy: 'cli-first',
   } as const;
+  // A greeting is no close call, so this computer settles it alone.
+  const greeting = await f.workspace.send(conversation.id, { ...input, content: 'hi' });
+  assert.equal((await finished(f.workspace, greeting.workflow.id)).taskJudgment?.source, 'local');
+  assert.equal(judged, 0);
+  calls.length = 0;
+  closeCalls(t, f.controller);
   const sent = await f.workspace.send(conversation.id, input);
   const flow = await finished(f.workspace, sent.workflow.id);
   assert.equal(flow.status, 'completed', flow.error ?? '');
