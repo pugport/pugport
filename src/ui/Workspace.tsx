@@ -168,6 +168,7 @@ import { ModApprovalCard } from './ModApprovalCard';
 import { modDebugDraft, type ModDebugInfo } from './mods/ModDebugMenu';
 import { MOD_APPROVAL_PERMISSIONS } from '../shared/mods-manifest';
 import { effortName } from '../shared/effort';
+import { tierNames, whyLines } from '../shared/route-why';
 import { requestModReload, useModDebug } from './mods/mod-debug-store';
 import { useLocalModBuild, useModDiagnosticsUpload, useModWorkspaceFolder } from './mods/use-mod-debug';
 import { PlanReview } from './PlanReview';
@@ -180,6 +181,16 @@ import {
 import { conversationQueuedMessages, representedQueueHeadId } from './message-queue';
 import { ConversationQueue, setConversationQueueing } from './ConversationQueue';
 import { MessageBranchActions, SentMessageEditor } from './MessageBranchActions';
+import {
+  AskStronger,
+  canAskStronger,
+  RouteWhyLine,
+  steppedTier,
+  TierNote,
+  TierPicker,
+  tierStep,
+  useTierPreview,
+} from './RouteTier';
 import { BackgroundTasks, remainingLabel } from './BackgroundTasks';
 import { MediaWorkflowDialog } from './MediaWorkflows';
 import { ImageViewer, type ViewerMarkup } from './ImageViewer';
@@ -220,6 +231,7 @@ import type {
   LocalMemorySettings,
   Project,
   ProjectMemory,
+  RouteTier,
   RunRecord,
   RuntimeTarget,
   Workflow,
@@ -3020,6 +3032,10 @@ export function ConversationWorkspace({
     changeSelection({ runtimeId, model, effort, ...patch });
     changeDraft(scope, ({ writer: _writer, ...previous }) => previous);
   };
+  const chooseTier = (tier: RouteTier | '', lasting: boolean) => {
+    changeSelection({ tier: lasting ? tier : '' });
+    changeDraft(scope, ({ tier: _tier, ...previous }) => (tier && !lasting ? { ...previous, tier } : previous));
+  };
   async function selectExecutionChoice(value: string, picked = '') {
     if (changingProfileRequest.current) return;
     // A model on this Mac whose card is off or not added yet: turn the card on. Its server starts with the message.
@@ -3578,6 +3594,16 @@ export function ConversationWorkspace({
     .map(translateInterfaceText)
     .join(' · ');
   const execution = workspaceExecutionSelection(state, policy, runtimeId);
+  // Only where PugPort picks the model is there a tier to show or change: not once the user named one, not on an
+  // account with a single model, nor where a lead or the members of a group answer.
+  const tiered =
+    !model &&
+    !draft.freeChain &&
+    !called.length &&
+    !(runtimeId && execution.models.length < 2) &&
+    conversation?.workMode !== 'navigator' &&
+    conversation?.workMode !== 'group';
+  const pickedTier = tiered ? draft.tier || remembered.tier || undefined : undefined;
   // With a local model picked, /search stays a local turn: the server refuses it, or with 本机搜索 on the local model
   // searches by keywords. It never goes to PugPort's cloud search.
   const directSearch =
@@ -4050,6 +4076,7 @@ export function ConversationWorkspace({
             ...(snapshot.freeChain ? {} : workspaceRouteFields(calledRuntime ?? runtimeId)),
             ...(model && !calledRuntime && !snapshot.freeChain ? { model } : {}),
             ...(effort && !calledRuntime && !snapshot.freeChain ? { effort } : {}),
+            ...(pickedTier ? { tier: pickedTier } : {}),
             ...(mode !== 'chat' && verification.trim() ? { verificationCommand: verification.trim() } : {}),
             ...(groupCalled?.groupMentions.length ? groupCalled : {}),
           };
@@ -4260,6 +4287,16 @@ export function ConversationWorkspace({
       ? { prompt: content, projectPath: previewPath }
       : undefined,
   );
+  const tierPreview = useTierPreview(api, tiered && !directSearch ? content : '', conversation?.id);
+  const shownTier = pickedTier ?? tierPreview?.tier;
+  const altStep = useRef(false);
+  /** Up or down from what the message would get now; back at the judgment, it is automatic again. */
+  const stepTier = (step: 1 | -1) => {
+    if (!tiered) return notify({ tone: 'info', message: '档位只在自动选模型时有用。' });
+    const automatic = remembered.tier || tierPreview?.tier;
+    const next = steppedTier(shownTier ?? 'standard', step);
+    changeDraft(scope, ({ tier: _tier, ...previous }) => (next === automatic ? previous : { ...previous, tier: next }));
+  };
   const pinLayout = pinRailLayout(modWorkspace ? 0 : pinGutter, pins.length);
   const modMetadata =
     experience.view?.manifest ??
@@ -5307,7 +5344,10 @@ export function ConversationWorkspace({
                 已同步。继续输入任务会携带近期记录；不会接管原 CLI 进程。
               </p>
             )}
-            {onOpenSettings && !conversation?.incognito && <LayaFirstUseNotice onOpenSettings={onOpenSettings} />}
+            {/* Only the cloud judge shares messages without being told to. */}
+            {onOpenSettings && !conversation?.incognito && state.settings.laya?.mode === 'cloud' && (
+              <LayaFirstUseNotice onOpenSettings={onOpenSettings} />
+            )}
             <ConversationTaskDock workflows={workflows} state={displayState} />
             <div className="composer-anchor">
               {slashOpen && (
@@ -5657,6 +5697,14 @@ export function ConversationWorkspace({
                         />
                       )}
                     </WorkspaceExecutionFields>
+                    {tiered && (
+                      <TierPicker
+                        value={pickedTier ?? ''}
+                        lasting={!draft.tier && !!remembered.tier}
+                        commandKey={state.app.commandKey}
+                        onChange={chooseTier}
+                      />
+                    )}
                     <button
                       type="button"
                       className={`chip-more ${advanced ? 'active' : ''}`}
@@ -6044,6 +6092,13 @@ export function ConversationWorkspace({
                         return;
                       }
                     }
+                    const step = composing || slashOpen || mentionQuery ? 0 : tierStep(event, state.app.commandKey);
+                    if (step) {
+                      event.preventDefault();
+                      altStep.current = true;
+                      stepTier(step);
+                      return;
+                    }
                     if (
                       !composing &&
                       event.key === 'ArrowUp' &&
@@ -6124,6 +6179,9 @@ export function ConversationWorkspace({
                   }}
                   onKeyUp={(event) => {
                     if (event.key === 'Enter' && !composition.current.active) composition.current.endedAt = -Infinity;
+                    // On Windows a lone Alt release opens the window's menu; after a tier step it was not alone.
+                    if (event.key === 'Alt' && altStep.current) event.preventDefault();
+                    if (event.key === 'Alt') altStep.current = false;
                   }}
                 />
                 <div className="composer-bottom">
@@ -6350,7 +6408,7 @@ export function ConversationWorkspace({
                       onMouseDown={(event) => event.stopPropagation()}
                       aria-expanded={options}
                       aria-label="调度选项"
-                      title="选择执行器、模型和思考强度"
+                      title={(!pickedTier && tierPreview && whyLines(tierPreview)[0]) || '选择执行器、模型和思考强度'}
                       onClick={() => {
                         setOptions(!options);
                         setScheduleOpen(false);
@@ -6372,12 +6430,18 @@ export function ConversationWorkspace({
                           ? ` · ${observedModel?.model ?? selectedModel?.label ?? model}${(observedModel?.effort ?? effort) ? ` · ${observedModel?.effort ?? effort}` : ''}`
                           : ''}
                         {/* On 自动, a model shows only while a task runs (what it is using now), never as if picked. */}
-                        {observedModel && stopTarget && (!runtimeId || !model) && (
+                        {observedModel && stopTarget && !shownTier && (!runtimeId || !model) && (
                           <span translate="no">{` · ${observedModel.model}${observedModel.effort ? ` · ${observedModel.effort}` : ''}`}</span>
                         )}
                       </span>
+                      {shownTier && (
+                        <TierNote tier={shownTier} once={!!draft.tier} why={pickedTier ? undefined : tierPreview} />
+                      )}
                       <ChevronDown size={13} aria-hidden="true" />
                     </button>
+                    <span className="sr-only" role="status">
+                      {draft.tier && pickedTier ? `下一条用${tierNames[pickedTier]}档` : ''}
+                    </span>
                     {sending && (
                       <span className="attachment-upload-status" role="status">
                         {sendingLabel}
@@ -7144,6 +7208,14 @@ export const ConversationHistory = memo(function ConversationHistory({
                 run={latestReplyRun(owner, runsById)}
                 api={api}
                 onOpenStory={onTrace ? () => onTrace(owner) : undefined}
+                showWhy={state.settings?.showAutomaticReplyIdentity !== false}
+                stronger={
+                  owner.userMessageId === lastUserMessageId &&
+                  !running &&
+                  canAskStronger(owner, latestReplyRun(owner, runsById)) ? (
+                    <AskStronger workflow={owner} api={api} notify={notify} />
+                  ) : undefined
+                }
               />
             ),
           showVersions && (
@@ -7205,11 +7277,15 @@ export function ReplyStoryFooter({
   run,
   api,
   onOpenStory,
+  showWhy,
+  stronger,
 }: {
   workflow: Workflow;
   run: RunRecord | undefined;
   api: Api;
   onOpenStory?: () => void;
+  showWhy?: boolean;
+  stronger?: ReactNode;
 }) {
   const notices = useMemo(() => runMemoryNotices(run), [run]);
   // Only bridges the moment between a click and the next state broadcast; the server's undoneAt on the run wins.
@@ -7217,6 +7293,7 @@ export function ReplyStoryFooter({
   if (!run) return null;
   // A summary from before story counts were kept has no events to count: show no strip rather than a wrong "1 步".
   const showStrip = !run.summary || !!run.storySummary;
+  const why = showWhy ? run.route.why : undefined;
   return (
     <div className="reply-story-footer">
       {notices.map((notice) => {
@@ -7248,8 +7325,19 @@ export function ReplyStoryFooter({
           />
         );
       })}
-      {showStrip && (
-        <StorySummaryStrip run={run} workflow={workflow} userInput={workflow.input.content} onOpenStory={onOpenStory} />
+      {(showStrip || why || stronger) && (
+        <div className="reply-route">
+          {showStrip && (
+            <StorySummaryStrip
+              run={run}
+              workflow={workflow}
+              userInput={workflow.input.content}
+              onOpenStory={onOpenStory}
+            />
+          )}
+          {why && <RouteWhyLine why={why} />}
+          {stronger}
+        </div>
       )}
     </div>
   );

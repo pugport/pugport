@@ -1834,7 +1834,7 @@ function SettingsPage({
             <SettingsGroup
               id="settings-routing"
               title="自动路由"
-              description="不用设置就能用：内置规则判断任务多难，再从已连接的 CLI 和 API 里选账户、模型和强度。"
+              description="不用设置就能用：这台电脑自己判断每条消息多难，再从已连接的 CLI 和 API 里选账户、模型和强度。"
             >
               <div className="settings-row-body">
                 <div className="goal-picker" role="radiogroup" aria-label="路由目标" onKeyDown={radioKeys}>

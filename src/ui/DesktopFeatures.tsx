@@ -208,6 +208,7 @@ export const shortcutList: Array<[string, string]> = [
   ['Ctrl+K', '命令面板：搜索对话、页面和操作'],
   ['Ctrl+B', '切换侧边栏'],
   ['Ctrl+N', '新对话'],
+  ['Alt+↑ / Alt+↓', '下一条消息用强一档 / 弱一档的模型'],
   ['Ctrl+点击对话', '在右侧分屏打开'],
   ['Ctrl+\\', '关闭分屏'],
   ['Ctrl+Shift+O', '在新窗口打开当前对话'],

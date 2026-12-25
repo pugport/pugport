@@ -1,0 +1,78 @@
+/* How strong a model a message gets: in the composer's options, on its button and under the answer. */
+.tier-picker {
+  display: grid;
+  gap: 6px;
+  padding: 6px 10px 8px;
+}
+.tier-picker-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  color: var(--muted);
+  font-size: 13px;
+}
+.tier-picker .segmented-control {
+  display: flex;
+}
+.tier-picker .segmented-control-option {
+  flex: 1;
+  padding: 0 6px;
+}
+.route-popover .tier-picker .chip-check {
+  height: auto;
+  padding: 4px 0;
+}
+.tier-picker .chip-check small {
+  display: block;
+}
+
+.composer-route .tier-note {
+  flex: none;
+}
+.composer-route .tier-note svg {
+  margin-right: 1px;
+  vertical-align: -1px;
+}
+.composer-route .tier-note[data-raised],
+.composer-route .tier-note[data-chosen] {
+  color: var(--text);
+}
+
+.reply-route {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  max-width: 100%;
+}
+.reply-route .story-summary-strip {
+  margin: 0;
+}
+.route-why {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.4;
+}
+.route-why > span + span::before {
+  content: ' · ';
+}
+.route-why[data-raised] {
+  color: var(--text);
+}
+.ask-stronger {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.4;
+}
+.ask-stronger:hover:not(:disabled) {
+  background: var(--hover);
+  color: var(--text);
+}

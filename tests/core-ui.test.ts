@@ -395,10 +395,10 @@ test('advanced routing offers Jev without restoring retired credentials or their
       )!;
     assert.equal(picker().props.value, 'cloud');
     assert.deepEqual(JSON.parse(JSON.stringify(picker().props.options)), [
-      { value: 'cloud', label: 'PugPort 云端（默认）' },
+      { value: 'rules', label: '不问，照内置判断走（默认）' },
+      { value: 'cloud', label: 'PugPort 云端' },
       { value: 'local', label: '本机 Task Router' },
       { value: 'jev', label: 'Jev' },
-      { value: 'rules', label: '不问，只用内置规则' },
     ]);
     picker().props.onChange('jev');
     await nextTurn();

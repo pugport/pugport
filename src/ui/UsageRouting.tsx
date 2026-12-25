@@ -5,7 +5,7 @@ import { currentLocale, translateInterfaceText as tr, withNames } from './i18n';
 
 type Routing = UsageInsights['routing'];
 const outcomeLabels: Record<string, string> = {
-  rules: '内置规则直接定',
+  rules: '内置判断直接定',
   okLocal: '成功 · 本地 GPU',
   okCloud: '成功 · 云端',
   timeout: '已超时',

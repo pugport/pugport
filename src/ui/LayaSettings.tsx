@@ -79,7 +79,7 @@ export function LayaSettings({
     const timer = setTimeout(() => void refresh(), 2000);
     return () => clearTimeout(timer);
   }, [view, saving, refresh]);
-  const mode = view?.settings.mode ?? 'cloud';
+  const mode = view?.settings.mode ?? 'rules';
   useEffect(() => {
     if (section !== 'advanced' || mode !== 'jev') return;
     let current = true;
@@ -176,10 +176,10 @@ export function LayaSettings({
     : { disabled: '已关闭', starting: '启动中…', ready: '就绪', error: '出错，已回退' }[view.status.state];
   return (
     <SettingsGroup
-      title={section === 'sharing' ? undefined : '规则拿不准时'}
+      title={section === 'sharing' ? undefined : '判断不准时'}
       description={
         section === 'advanced'
-          ? '任务难度先由内置规则判断，多数消息到此为止。只有规则两头为难时才问下面的模型；它没答上来，就按规则的结果走。'
+          ? '每条消息多难，由这台电脑自己判断，不联网。有些消息介于两档之间，默认也照内置判断走；你可以选一个模型，只在这种时候问它。'
           : undefined
       }
       id={section === 'sharing' ? 'settings-laya-sharing' : 'settings-laya'}
@@ -194,7 +194,7 @@ export function LayaSettings({
         <>
           <SettingsRow
             title="帮助改进路由"
-            description="发送已清除密钥的提问、近期上下文、附件名称和类型，以及路由与完成结果，保存 2 年；不发送附件内容、项目文件或文件路径。"
+            description="打开后，会向 PugPort 发送已清除密钥的提问、近期上下文、附件名称和类型，以及路由与完成结果，保存 2 年；不发送附件内容、项目文件或文件路径。"
             control={
               <label className="switch">
                 <input
@@ -205,7 +205,7 @@ export function LayaSettings({
                     view.settings.recordTraining !== false &&
                     layaSharesTraining(view.settings, view.status.region)
                   }
-                  disabled={!view || saving || mode !== 'cloud'}
+                  disabled={!view || saving || (mode !== 'cloud' && mode !== 'rules')}
                   aria-busy={saving}
                   onChange={(event) =>
                     void save(
@@ -220,11 +220,13 @@ export function LayaSettings({
           <SettingsRow
             title="贡献的数据"
             description={
-              mode !== 'cloud'
-                ? '仅在使用 PugPort 云端时共享；当前模式不会向 PugPort 上传消息。'
-                : view?.status.region === 'eu'
-                  ? '欧盟地区默认关闭，只有你开启后才共享数据。'
-                  : '关闭后，规则拿不准的消息仍会发给云端取建议，但不会保留用于训练。'
+              mode === 'rules'
+                ? '默认关闭，只有你打开后才共享；判断难度本身不需要发送任何内容。'
+                : mode !== 'cloud'
+                  ? '当前模式不会向 PugPort 上传消息。'
+                  : view?.status.region === 'eu'
+                    ? '欧盟地区默认关闭，只有你开启后才共享数据。'
+                    : '关闭后，判断不准的消息仍会发给云端取建议，但不会保留用于训练。'
             }
             status={deletedCount === undefined ? undefined : `已删除 ${deletedCount} 条记录。`}
             control={
@@ -249,17 +251,17 @@ export function LayaSettings({
               disabled={!view || saving}
               busy={saving}
               options={[
-                { value: 'cloud', label: 'PugPort 云端（默认）' },
+                { value: 'rules', label: '不问，照内置判断走（默认）' },
+                { value: 'cloud', label: 'PugPort 云端' },
                 { value: 'local', label: '本机 Task Router' },
                 { value: 'jev', label: 'Jev' },
-                { value: 'rules', label: '不问，只用内置规则' },
               ]}
               onChange={(next) => void save({ mode: next })}
             />
           }
         />
       )}
-      {(section === 'advanced' || !view) && (
+      {((section === 'advanced' && mode !== 'rules') || !view) && (
         <SettingsRow
           title="模型状态"
           status={status}
@@ -267,7 +269,7 @@ export function LayaSettings({
           description={
             view?.status.state === 'error' ? (
               <>
-                服务暂不可用；任务会继续使用本地规则。
+                服务暂不可用；任务照内置判断继续。
                 {view.status.reason && <div translate="no">{view.status.reason}</div>}
               </>
             ) : undefined

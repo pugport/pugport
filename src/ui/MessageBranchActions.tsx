@@ -5,7 +5,7 @@ import type { Api, Notify } from './Workspace';
 import { composerRoute } from './composer-memory';
 
 /** A resend goes the way the composer is set now, not the way the earlier attempt went. */
-const resendBody = (conversationId: string) => {
+export const resendBody = (conversationId: string) => {
   const selection = composerRoute(conversationId);
   return selection ? { selection } : {};
 };
