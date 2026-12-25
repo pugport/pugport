@@ -39,12 +39,12 @@ flowchart LR
 | --- | --- | --- |
 | Route one task | [`src/server/routing.ts`](../src/server/routing.ts) | `route()` → `routeWithinPolicy()` → `routeOnce()` |
 | Hard filters on every candidate: retired providers, the automatic-executor list, CLI-only or API-only, expired sign-in, quota windows and reserve, models that need approval when approval is automatic | `routing.ts` | `routeOnce()` |
-| Routing rules; strict rules fire only when the category is known with high confidence | [`src/server/routing-rules.ts`](../src/server/routing-rules.ts) | `matchRule()`, `effectiveRules()` |
+| Routing rules; strict rules fire only when the category is known with high confidence, or is adult content | [`src/server/routing-rules.ts`](../src/server/routing-rules.ts) | `matchRule()`, `effectiveRules()` |
 | Saved rule profiles and their schema | [`src/server/routing-profiles.ts`](../src/server/routing-profiles.ts), [`src/shared/routing-schema.ts`](../src/shared/routing-schema.ts) | `RoutingProfiles` |
 | Model and effort after filtering | [`src/server/model-selection.ts`](../src/server/model-selection.ts) | `selectAutomaticModel()` |
-| A chat with a warm prompt cache keeps its account, and a big one its model; the reason goes out as data in `RouteDecision.why` | `routing.ts` | `cacheTtlMs()`, `holds()`, `keepable` in `routeOnce()` |
+| A chat with a warm prompt cache keeps its account, and a big one its model, except on Cursor cards; the reason goes out as data in `RouteDecision.why` | `routing.ts` | `cacheTtlMs()`, `holds()`, `keepable` in `routeOnce()` |
 | Whether a message can go on in the native session a run left; one test for routing the message and for starting it | [`src/server/controller.ts`](../src/server/controller.ts) | `resumable()` |
-| Rest after repeated technical failures, then one trial run until it answers | [`src/server/executor-cooldown.ts`](../src/server/executor-cooldown.ts) | `ExecutorCooldownStore.apply()` |
+| Rest after technical failures, longer each time, then one trial run until it answers | [`src/server/executor-cooldown.ts`](../src/server/executor-cooldown.ts) | `ExecutorCooldownStore.apply()` |
 | Whose fault a failed run was; only bad work makes an executor count as struggling | [`src/server/run-fault.ts`](../src/server/run-fault.ts) | `runFault()` |
 | Child tasks routed under the conversation's rules | [`src/server/conversation-routing.ts`](../src/server/conversation-routing.ts) | `routedDelegation()` |
 
@@ -52,7 +52,7 @@ Precedence: **user pin → strict rule → the tier the user asked for, one tier
 
 ## 2. Difficulty and Task Router advice
 
-[`src/server/difficulty.ts`](../src/server/difficulty.ts) judges every message on this computer: `judgeDifficulty()` returns a tier, the chance of each, what spoke for it and whether it was `close`. [`src/server/tier-choice.ts`](../src/server/tier-choice.ts) turns that into the tier for this turn: `chooseTier()` puts the user's own choice first, moves up after a failed or disputed answer, and never drops below the turn before for "go on" or "still wrong". Only when a model is chosen for close calls does `judgeLaya()` in [`src/server/workspace.ts`](../src/server/workspace.ts) ask it, and without an answer the built-in judgment stands.
+[`src/server/difficulty.ts`](../src/server/difficulty.ts) judges every message on this computer: `judgeDifficulty()` returns a tier, the chances behind it, what spoke for it and whether it was `close`. [`src/server/tier-choice.ts`](../src/server/tier-choice.ts) turns that into the tier for this turn: `chooseTier()` puts the user's own choice first, moves up after a failed or disputed answer, and never drops below the turn before for "go on" or "still wrong". Only when a model is chosen for close calls does `judgeLaya()` in [`src/server/workspace.ts`](../src/server/workspace.ts) (`judgeTask()` for Jev) ask it, and without an answer the built-in judgment stands.
 
 | What | Where | Start at |
 | --- | --- | --- |
@@ -67,11 +67,11 @@ How often it is right, and what it learned from: [Task Router routing](LAYA-ROUT
 
 | What | Where | Start at |
 | --- | --- | --- |
-| Call the classifier with a deadline; pins `pugport-laya-v4` / `pugport-laya-v6` digests; any failure (busy, cooldown, timeout, invalid output) returns a rule fallback | [`src/server/laya-runtime.ts`](../src/server/laya-runtime.ts) | `LayaRuntime.predict()`, `fallback()`, `PREDICT_MS`, `COOLDOWN_MS` |
+| Call the classifier with a deadline; pins `pugport-laya-v4` / `pugport-laya-v6` digests; any failure (busy, cooldown, timeout, invalid output) returns a fallback, and the built-in judgment stands | [`src/server/laya-runtime.ts`](../src/server/laya-runtime.ts) | `LayaRuntime.predict()`, `fallback()`, `PREDICT_MS`, `COOLDOWN_MS` |
 | Turn answers into advice (including advisory `suggestedOrchestration` / `suggestedScheduleIntent`); only explicit message text can narrow to read-only; contradictions become recorded conflicts | [`src/server/laya-policy.ts`](../src/server/laya-policy.ts) | `layaPolicy()` |
-| Apply advice only where no pin, rule, confirmed route or coordinator decided | [`src/server/laya-workflow.ts`](../src/server/laya-workflow.ts) | `applyLayaRunHints()` |
+| Apply the judged tier to the model and effort that the user or a rule left open; never to a confirmed route or a coordinator | [`src/server/laya-workflow.ts`](../src/server/laya-workflow.ts) | `applyLayaRunHints()` |
 | Reply-or-task decision; the caller reapplies permission and scope | [`src/shared/laya-route-decision.ts`](../src/shared/laya-route-decision.ts) | `layaRouteDecision()` |
-| Optional read-only assessment for long input, 30 s cap, schema-checked output | [`src/server/laya-route-assessment.ts`](../src/server/laya-route-assessment.ts) | `assessLayaRoute()` |
+| Optional read-only assessment for long input or a brief that can't be read, only when a model is chosen for close calls; 30 s cap, schema-checked output | [`src/server/laya-route-assessment.ts`](../src/server/laya-route-assessment.ts) | `assessLayaRoute()` |
 
 Without Task Router, the default, routing works on the built-in judgment and quotas. Choosing it adds a second opinion on close calls. Details: [LAYA-ROUTING.md](LAYA-ROUTING.md).
 

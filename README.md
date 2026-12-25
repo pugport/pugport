@@ -33,7 +33,7 @@ If you pay for more than one AI subscription, you end up as the scheduler: check
 
 1. **Ask.** Describe what you need in one chat. Attach a folder only when the task needs your files.
 2. **Route.** PugPort picks the account, model and reasoning effort from the task, how much usage each account has left and which limit windows reset soonest.
-3. **Hand off.** If an account hits its usage limit mid-task, the work moves to one with usage left, along with a checked handoff note. An account you pick yourself is a preference: PugPort moves the task only if that account fails, for example at a usage limit. Routes you approve with “Confirm before running” stay put.
+3. **Hand off.** If an account hits its usage limit mid-task, the work moves to one with usage left, along with a checked handoff note. If you pick the account yourself, the task stays on it: it waits, or stops and says why. Routes you approve with “Confirm before running” stay put.
 
 PugPort starts the official command-line tools you've already installed and signed in to; it never proxies or imitates them. It never asks for or stores your passwords: CLIs keep their own sign-ins, and API keys you add stay on this computer. Chats, history and usage records stay in a local database on your computer; your tasks still go to the AI services you choose.
 
@@ -135,7 +135,7 @@ Early development. PugPort 0.3.0 runs on Apple silicon Macs and Windows x64, wit
 | Site | What it's for |
 | --- | --- |
 | [pugport.com](https://pugport.com) | The product site: what PugPort does, the live routing demo, and downloads for Windows and Mac. |
-| [pugport.dev](https://pugport.dev) | A free course, “Build an agent, from zero”, in English and Chinese, with real requests and code from PugPort. |
+| [pugport.dev](https://pugport.dev) | A free course, “Build an AI Agent from Scratch”, in English and Chinese, with real requests and code from PugPort. |
 | [pugport.com/log](https://pugport.com/log/) | The dev log: build notes, release write-ups and the reasons behind design decisions. |
 | [pugport.org](https://pugport.org) | Community and learning: step-by-step explainers of how agents and PugPort work, how to contribute, and a map of everyone who has helped. |
 

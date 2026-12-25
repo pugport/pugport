@@ -49,8 +49,10 @@ Building never uploads. Do not launch an installer or packaged app against a dev
 The manual [Windows installer](../.github/workflows/windows-installer.yml) workflow takes a tag, runs the same
 `npm run release:win` on a GitHub Windows machine and starts the package on empty data. Two more clean machines then run
 `scripts/try-installer.mjs`: one installs the published release, keeps a chat and updates it to the new installer; the
-other installs the new one alone. Both open every screen in Chinese and English, let a scripted loopback model fix a
-small project with approvals, quit, and check that uninstalling keeps the chats. No account and no real model is used.
+other installs the new one alone, opens the links of the start guide and installs Codex, which the guide must find. Both
+open every screen in Chinese and English, time the built-in judgment on three messages, let a scripted loopback model fix
+a small project with approvals, quit, and check that uninstalling keeps the chats. No account is used, and no real model
+answers.
 Look at the screenshots in the `try-output-*` artifacts before publishing, and publish the `windows-installer` artifact
 of that same run, since a second build has another hash. The workflow never publishes.
 

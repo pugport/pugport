@@ -71,7 +71,7 @@ In Navigator mode, the chat's main task is a lead. It understands the request, w
 - **Sub-tasks follow your permission.** In a chat where you allow changes, the lead gives implementation sub-tasks write access with their files. In a read-only chat, sub-tasks can't write either.
 - **Project chats** become swarm chats, with the Swarm view and swarm limits. **Everyday chats** turn on collaboration, with the smaller family limits (12 sub-tasks, 3 running at once). Leaving Navigator restores the chat as it was. Incognito everyday chats can't use Navigator.
 - **Runs on.** In the mode menu, **Runs on: Auto · Choose…** picks the executor, model and reasoning effort for the lead, with the same controls as the message route. The chip shows the choice, for example *Navigator · Opus 5.5 · High*. When that executor can't take a turn (it's cooling down, out of usage or not installed), PugPort uses another one and says so in the route note. Your choice stays saved. An executor you pick for a single message still wins, and sub-tasks always choose their own.
-- **Strongest tier.** The lead uses the strongest model tier and higher effort, except for a greeting.
+- **Strongest tier.** The lead uses the strongest model tier and higher effort, except for a greeting. With the **Lightweight** routing target, it uses a General model at medium effort.
 
 If a project rule contradicts the mode, for example “always edit files yourself”, the project rule wins. The lead still can't write, so it delegates.
 
@@ -80,7 +80,7 @@ If a project rule contradicts the mode, for example “always edit files yoursel
 A **pack** is a team you keep: a lead, one to six named members, and what each of them does. It runs on Navigator. Turn **Pug Pack** on or off under the message box, in a new task or a chat you already have, and choose its name to switch packs. Make and change packs in **Settings › Pug Pack**.
 
 - **Ready-made packs** cover research, comparing options, long-form writing, trips and code review. **Make it mine** copies one so you can change it.
-- **Your own packs.** Give each seat an account, model and effort, or leave it on **Auto**. Auto picks by quota and by what each AI is good at. If a chosen account can't take the work, another one does, and the route note says so. You can keep up to 30 packs.
+- **Your own packs.** Give each seat an account, model and effort, or leave it on **Auto**. Auto picks by the usage left and by how strong a model the work needs. If a chosen account can't take the work, another one does, and the route note says so. You can keep up to 30 packs.
 - **Show me the plan first.** With this on, the lead writes its plan, asks you, and hands out nothing until you answer.
 - **Where it works.** Pick everyday chats or a project at the top of the page. Code review needs a project.
 - **Starting.** Choosing a pack opens a new chat with the team shown above the message box. The chat keeps its own copy, so editing or deleting the pack later doesn't change it.

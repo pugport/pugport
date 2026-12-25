@@ -10,12 +10,12 @@ Type your question or task in the chat composer:
 
 ## Choosing how strong a model answers
 
-While the executor is **Automatic**, PugPort judges each message and gives it a tier: **Lightweight**, **General** or **Advanced**. The executor button shows the tier your message would get as you type, and pointing at it says why.
+While the executor is **Auto**, PugPort judges each message and gives it a tier: **Lightweight**, **General** or **Advanced**. The executor button shows the tier your message would get as you type, and pointing at it says why.
 
-- **Step the next message up or down** — press `Alt+↑` or `Alt+↓` (`⌥⌘↑` or `⌥⌘↓` on macOS) in the composer, or click the executor button and pick a tier. It applies to that one message; tick **Use for this whole chat** to keep it.
-- **See why** — a line under each answer names its tier and the reason, and says so when PugPort changed the account. Turn it off with **Show the executor, model and effort on automatically routed replies** in Settings.
-- **Redo with a stronger model** — sends your latest message again one tier up. The stronger model also gets the first answer, so that it can check it instead of starting from nothing. If the answer already came from the strongest model, it thinks longer.
-- **Say which model** — "use a stronger model", "use a cheaper model", "use the best model" or a name such as "use Opus 5.6 to review this" counts for that message. A name is a preference: if none of your subscriptions can run that model right now, PugPort picks another of its tier and says so.
+- **Step the next message up or down** — press `Alt+↑` or `Alt+↓` (`⌥⌘↑` or `⌥⌘↓` on macOS) in the composer, or click the executor button and pick a tier. It applies to that one message; tick **Use for this whole chat** to keep it. Where an enforced rule names the model, you can't pick a tier, and pointing at the button says that the rule decides.
+- **See why** — a line under each answer names its tier and the reason, or says that a long chat stayed on its model, and says so when PugPort changed the account. If the account had no model of that tier available, the line says which tier answered instead.
+- **Redo with a stronger model** — sends your latest message again one tier up. The stronger model also gets the first answer, so that it can check it instead of starting from nothing. If the answer already came from the strongest tier, the button says **Redo, thinking longer**, and the same model thinks longer. You don't see the button where it couldn't change anything, such as in a swarm or Navigator chat, where an enforced rule names the model, or when the strongest tier already answered at its highest effort.
+- **Say which model** — "use a stronger model", "use a cheaper model", "use the best model" or a name such as "use Opus 5.6 to review this" counts for that message. Said while a task runs, it starts a task of its own. An enforced rule comes first, and a name is a preference: if none of your subscriptions can run that model right now, PugPort picks another of its tier and says so. Text in quotes or code, conditions ("if it fails, use Opus") and a different model for each step don't count. In a swarm or Navigator chat, the lead reads such words itself.
 - **Say what's wrong** — "still broken" moves the next try up a tier when the last model was probably too weak for the job; sending the same request again always does. "Go on" and "still wrong" never move a chat to a weaker model.
 
 How the tier is judged, and what each one runs on, is in [Routing](routing.md#how-hard-is-this-task).
@@ -32,7 +32,7 @@ When a task is already running in the current chat, what `Enter` and `Ctrl+Enter
 - **Auto-steer off:** pressing your send key **queues** the message for after the current task finishes, and pressing the alternate shortcut steers the running task.
 - **Quick steer from the queue:** if the composer is empty and a message is waiting in the queue, pressing the steer shortcut sends the first queued message into the running task immediately.
 
-Native in-session steering is supported on Codex, Grok, Pi and modern Claude sessions. If the running task is still planning, waiting for an approval card, running on an executor that doesn't accept mid-run input, or if you changed approval settings for the new message, PugPort queues the message instead of steering.
+Native in-session steering is supported on Codex, Grok, Pi and modern Claude sessions. If the running task is still planning, waiting for an approval card, running on an executor that doesn't accept mid-run input, or if the new message changes the approval settings or asks for another model, PugPort queues the message instead of steering.
 
 ### Managing the message queue
 

@@ -126,6 +126,6 @@ Open **Usage & connections** to see three tabs: **Quota**, **Spend**, and **Conn
 
 Switch to **Spend** to inspect consumption and execution health from your local ledger:
 
-- Filter by **Time range** (**24h**, **7d**, **30d**, or **All**), **Execution** (**All**, **CLI**, or **API**), **Project**, and **Executor**. Every chart and table uses the same filters.
-- Review spend, successful tasks, cache share, failures, run time and fallbacks with sample coverage. Subscription reference cost stays separate from pay-per-use spend.
+- Filter by **Time range** (**24h**, **7d**, **30d**, or **All**), **Billing** (**All**, **Subscription**, or **Pay per use**), **Project scope**, and **Executor**. Every chart and table uses the same filters, except **Routing**, which uses only the time range and project.
+- Review spend, successful tasks, the follow-up cache hit rate, failures, run time and fallbacks with sample coverage. Subscription reference cost stays separate from pay-per-use spend.
 - Inspect trends and executor/model details, then use **By task**, **By project**, or **Per call** below for individual records.
