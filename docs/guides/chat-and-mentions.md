@@ -15,7 +15,7 @@ While the executor is **Automatic**, PugPort judges each message and gives it a 
 - **Step the next message up or down** — press `Alt+↑` or `Alt+↓` (`⌥⌘↑` or `⌥⌘↓` on macOS) in the composer, or click the executor button and pick a tier. It applies to that one message; tick **Use for this whole chat** to keep it.
 - **See why** — a line under each answer names its tier and the reason, and says so when PugPort changed the account. Turn it off with **Show the executor, model and effort on automatically routed replies** in Settings.
 - **Redo with a stronger model** — sends your latest message again one tier up. The stronger model also gets the first answer, so that it can check it instead of starting from nothing. If the answer already came from the strongest model, it thinks longer.
-- **Say what's wrong** — "still broken", or sending the same message again, moves the next try up a tier when the last model was probably too weak for the job. "Go on" and "still wrong" never move a chat to a weaker model.
+- **Say what's wrong** — "still broken" moves the next try up a tier when the last model was probably too weak for the job; sending the same request again always does. "Go on" and "still wrong" never move a chat to a weaker model.
 
 How the tier is judged, and what each one runs on, is in [Routing](routing.md#how-hard-is-this-task).
 

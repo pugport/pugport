@@ -12,7 +12,8 @@ PugPort's rule of thumb: **policy decides, a model advises, a ledger records.** 
 flowchart LR
   M[Message] --> R[Router: routing.ts]
   P[Policy: pins, rules, quotas, permission ceiling] -->|filters every candidate| R
-  T[Task Router advice: laya-runtime.ts] -.->|only when the built-in rules are split| R
+  J[Built-in judgment: difficulty.ts] -->|how hard| R
+  T[Task Router advice: laya-runtime.ts] -.->|close calls, if you choose it| J
   R --> E[Executor adapters: adapters/]
   E <--> B[Tool bridge: agent-bridge.ts]
   E --> D[Run ledger: run_audit_events]
@@ -68,7 +69,7 @@ How often it is right, and what it learned from: [Task Router routing](LAYA-ROUT
 | Reply-or-task decision; the caller reapplies permission and scope | [`src/shared/laya-route-decision.ts`](../src/shared/laya-route-decision.ts) | `layaRouteDecision()` |
 | Optional read-only assessment for long input, 30 s cap, schema-checked output | [`src/server/laya-route-assessment.ts`](../src/server/laya-route-assessment.ts) | `assessLayaRoute()` |
 
-Without Task Router, routing works on the built-in rules and quotas; it loses only the second opinion on messages the rules find hard to place. Details: [LAYA-ROUTING.md](LAYA-ROUTING.md).
+Without Task Router, the default, routing works on the built-in judgment and quotas. Choosing it adds a second opinion on close calls. Details: [LAYA-ROUTING.md](LAYA-ROUTING.md).
 
 ## 3. Permissions, approvals and the delegation ceiling
 
