@@ -394,13 +394,18 @@ await step('a task runs a command, edits a file and runs it again', async () => 
 });
 // Both come out as General when the model file is missing or can't be read.
 await step('it judges messages on this computer', async () => {
-  const tier = async (content) => (await app.api('/api/route/tier', { content }))?.tier;
-  const start = performance.now();
-  assert.equal(await tier('What does UTC stand for?'), 'light');
-  const first = Math.round(performance.now() - start);
+  const judge = async (content) => {
+    const start = performance.now();
+    const tier = (await app.api('/api/route/tier', { content }))?.tier;
+    return [tier, Math.round(performance.now() - start)];
+  };
+  const [light, first] = await judge('What does UTC stand for?');
+  assert.equal(light, 'light');
   const hard = 'Our service deadlocks about once a week in production. Find out why and fix it.';
-  assert.equal(await tier(hard), 'strong');
-  return `first answer after ${first} ms`;
+  const [strong, next] = await judge(hard);
+  assert.equal(strong, 'strong');
+  const [, long] = await judge(`${hard} ${'It waits on two locks held by other threads. '.repeat(40)}`);
+  return `first answer after ${first} ms, the next after ${next} ms, the longest text after ${long} ms`;
 });
 await step('the chat and its trace open', async () => {
   await app.shot('en-chat');
