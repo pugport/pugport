@@ -4,8 +4,8 @@ import type { ModelInfo, Provider, RouteTier, Settings } from '../shared/types.t
 
 export const strongCostFamilies = ['codex', 'claude', 'cursor'] as const;
 type Goal = NonNullable<Settings['routeGoal']>;
-/** writes: a step that must change files. */
-export type ModelDemand = { tier: RouteTier; effort: string; goal: Goal; writes?: boolean };
+/** sturdy: light work the smallest model may not finish, because it must change files or was nearly General. */
+export type ModelDemand = { tier: RouteTier; effort: string; goal: Goal; sturdy?: boolean };
 type Profile = { tier: RouteTier; family?: string; version: number[]; implicit: boolean };
 
 const levels = ['off', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
@@ -89,11 +89,11 @@ export const leftToUser = (model: ModelInfo, provider: Provider, goal: Goal): bo
   goal !== 'quality' && profile(model, provider).family === 'fable';
 
 /**
- * Small edits on Codex go to Terra at low effort: Luna at low effort rarely finishes a change that takes several steps
- * (independent coding scores 2 against 25, docs/LAYA-ROUTING.md). Claude does the same through Haiku's missing auto mode.
+ * Sturdy light work goes to the next model up at low effort. In independent tests that is far stronger than the smallest
+ * one, for a few cents more, and beats letting the smallest one think longer (docs/LAYA-ROUTING.md).
  */
-const smallEdit = (provider: Provider, demand: ModelDemand) =>
-  provider === 'codex' && demand.tier === 'light' && demand.writes === true && demand.goal !== 'save';
+const sturdyFamily = (provider: Provider, { tier, sturdy, goal }: ModelDemand) =>
+  tier === 'light' && sturdy && goal !== 'save' ? { codex: 'terra', claude: 'sonnet' }[provider as string] : undefined;
 export const isEffortLevel = (value: string): boolean => levels.includes(value);
 
 function effortDistance(actual: string | undefined, desired: string): number {
@@ -147,9 +147,10 @@ export function selectAutomaticModel(
     if (implicit) return implicit;
     const own = Number(leftToUser(a.model, provider, demand.goal)) - Number(leftToUser(b.model, provider, demand.goal));
     if (own) return own;
-    if (smallEdit(provider, demand)) {
-      const terra = Number(b.profile.family === 'terra') - Number(a.profile.family === 'terra');
-      if (terra) return terra;
+    const sturdy = sturdyFamily(provider, demand);
+    if (sturdy) {
+      const first = Number(b.profile.family === sturdy) - Number(a.profile.family === sturdy);
+      if (first) return first;
     }
     const tier = order[demand.tier].indexOf(a.profile.tier) - order[demand.tier].indexOf(b.profile.tier);
     if (tier) return tier;
@@ -198,14 +199,14 @@ export function modelSelectionReasons(
   kept = false,
 ): string[] {
   const selected = profile(model, provider);
-  const forSmallEdit = !pinned && !kept && selected.family === 'terra' && smallEdit(provider, demand);
+  const sturdy = !pinned && !kept && !!selected.family && selected.family === sturdyFamily(provider, demand);
   return [
     pinned
       ? `用户指定模型：${model.id}`
       : `自动模型选择：目标${tierNames[demand.tier]}档，选择 ${model.id}（${tierNames[selected.tier]}档）`,
     ...(kept ? [`上下文还在 ${model.id} 的缓存里，继续用它；换模型要全部重读`] : []),
-    ...(forSmallEdit ? [`要改文件的小活用 ${model.id} 的低强度，比最小的模型更能做完`] : []),
-    ...(!pinned && !kept && !forSmallEdit && selected.tier !== demand.tier
+    ...(sturdy ? [`最小的模型可能做不完，用 ${model.id} 的低强度更稳`] : []),
+    ...(!pinned && !kept && !sturdy && selected.tier !== demand.tier
       ? ['目标档位在当前策略与可用目录中不可用，已从通过能力与额度筛选的模型中回退选择']
       : []),
     ...(!pinned && !selected.family ? ['未识别的模型家族按常规档保守处理，不推断其性能或费用'] : []),

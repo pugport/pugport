@@ -7725,7 +7725,6 @@
   "的 Mods": "'s Mods",
   "的 PugPort 任务权限": "PugPort task permissions",
   "的 SSH 隧道：": "'s SSH tunnel:",
-  "的低强度，比最小的模型更能做完": " at low effort, which finishes more often than the smallest model",
   "的像素未提供给本次执行器，原件仍保留在对话历史附件中。不要假装看过其图片内容。": ": its pixels were not provided to this executor; the original is still kept in the conversation history attachments. Do not pretend to have seen the image.",
   "的像素没有发给这一步，不要假装看过图片；按前面步骤的文字结果来做。确实需要看图时，用你的工具按原件路径打开：": " pixels were not sent to this step. Do not pretend you have seen it; work from the earlier steps' text results. If you really need to look at the image, open the original with your tools: ",
   "的关联子任务": " related child tasks",
@@ -8430,8 +8429,6 @@
   "要改文件的实现步骤本应用 astra，但它现在不可用，改用 {0}": "Implementation steps that change files use astra, but it is unavailable now, so using {0}",
   "要改文件的实现步骤用": "Implementation steps that change files use",
   "要改文件的实现步骤用 {0}：terra 快，但长实现常做到一半就停，留给短任务、只读、评审和规划": "Implementation steps that change files use {0}: terra is fast but often stops halfway through a long implementation, so it is kept for short, read-only, review and planning work",
-  "要改文件的小活用": "Small edits use ",
-  "要改文件的小活用 {0} 的低强度，比最小的模型更能做完": "Small edits use {0} at low effort, which finishes more often than the smallest model",
   "要替换的扩展不存在或类型不同，请重新选择。": "The extension to replace is missing or has a different type. Select it again.",
   "要求：": "Note: ",
   "要求：{0}": "Note: {0}",
@@ -11581,5 +11578,11 @@
   "看起来是查资料": "looks like research",
   "看起来是处理数据": "looks like data work",
   "看起来是界面或设计": "looks like interface or design work",
-  "看起来是图片或音视频": "looks like images, audio or video"
+  "看起来是图片或音视频": "looks like images, audio or video",
+  "内置判断：{0}档，接近{1}档": "Built-in judgment: {0} tier, close to {1}",
+  "内置判断：{0}档，接近{1}档（{2}）": "Built-in judgment: {0} tier, close to {1} ({2})",
+  "最小的模型可能做不完，用 {0} 的低强度更稳": "The smallest model might not finish this; {0} at low effort is a safer pick",
+  "最小的模型可能做不完，用": "The smallest model might not finish this; ",
+  "的低强度更稳": " at low effort is a safer pick",
+  "档，接近": " tier, close to "
 }

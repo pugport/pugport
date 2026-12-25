@@ -26,9 +26,9 @@ const higher = (one: RouteTier, other: RouteTier) => (order.indexOf(other) > ord
 const efforts = { light: 'low', standard: 'medium', strong: 'high' } as const;
 /** "Quality" in Settings always takes the strongest model, so there the difficulty only says how long it thinks. */
 const qualityEfforts = { light: 'medium', standard: 'high', strong: 'xhigh' } as const;
-/** There is no tier above the strongest: asked for more, it thinks longer. */
-export const tierEffort = ({ tier, from }: RouteWhy): TierChoice['effort'] =>
-  tier === 'strong' && from === 'strong' ? 'xhigh' : efforts[tier];
+/** There is no tier above the strongest: asked for more, it thinks longer. So does work that was nearly Advanced. */
+export const tierEffort = ({ tier, from, near }: RouteWhy): TierChoice['effort'] =>
+  tier === 'strong' && from === 'strong' ? 'xhigh' : tier === 'standard' && near ? 'high' : efforts[tier];
 
 const plain = (text: string) => text.replace(/[\s\p{P}]+/gu, '').toLowerCase();
 const wantsMore = /再|下一|换|\b(?:next|another|more|again|encore|suivante?s?|autres?)\b/iu;
@@ -72,6 +72,7 @@ export function chooseTier(input: TaskInput, options: TierOptions = {}): TierCho
     ...choice({
       tier,
       cause: 'judged',
+      ...(tier === judged.tier && judged.near ? { near: true as const } : {}),
       signals: tier === judged.tier ? judged.signals : [goesOn ? '接着上一件事' : '说上次没做好'],
     }),
     close: !kept && judged.close,

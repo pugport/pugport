@@ -8,13 +8,14 @@ A small language model that ships with PugPort reads each message on this comput
 
 | Tier | Meant for | Codex | Claude Code |
 | --- | --- | --- | --- |
-| **Lightweight** | Greetings, lookups, translations, short questions | Luna, low effort; Terra for a small edit | Haiku, low effort; Sonnet for a small edit |
+| **Lightweight** | Greetings, lookups, translations, short questions | Luna, low effort | Haiku, low effort |
 | **General** | Most work: a function, a page, a bug you can point at, a report from your files | The newest Sol, medium effort | Sonnet, medium effort |
 | **Advanced** | Work that goes wrong without care: an architecture change, a bug nobody can explain, a proof | Astra, high effort | Opus, high effort |
 
 It goes by meaning, not length: a one-line request can be Advanced, and a page of small edits can be General. [How often it is right](../LAYA-ROUTING.md#how-often-it-is-right) was measured on public messages it had never seen.
 
 - **A wrong guess costs different amounts.** A model that is too weak costs you a second round; one that is too strong costs some usage. So a message moves up a tier before the stronger one is the likelier answer. **Routing target** in **Settings** → **Models and usage limits** moves that line: **Lightweight** saves usage, **Quality** always takes the strongest model and lets the difficulty decide how long it thinks.
+- **There are steps in between.** Light work that was nearly General, or that has to change files, goes to Terra or Sonnet at low effort, because the smallest models often don't finish it. General work that was nearly Advanced gets high effort. The **Lightweight** target skips both.
 - **What came before counts.** "Go on" and other short follow-ups keep at least the tier of the work they belong to. When you say that it still doesn't work, the next try moves up a tier if the last model was probably too weak. It always does when you send the same request again, complain twice in a row, or go on with a task the last run could not finish. On the strongest tier it thinks longer instead. A run that ended because of the account or the network says nothing about the model.
 - **You can step in.** Move the next message up or down with `Alt+↑` and `Alt+↓` (`⌥⌘↑` and `⌥⌘↓` on macOS), or have an answer redone by a stronger model. See [Choosing how strong a model answers](chat-and-mentions.md#choosing-how-strong-a-model-answers).
 

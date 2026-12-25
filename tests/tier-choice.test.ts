@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { chooseTier, sentAgain, type LastTurn, type TierOptions } from '../src/server/tier-choice.ts';
+import { chooseTier, sentAgain, tierEffort, type LastTurn, type TierOptions } from '../src/server/tier-choice.ts';
 import { tierBasis } from '../src/shared/route-why.ts';
 
 const small = '把“谢谢你”翻译成英文。';
@@ -27,6 +27,17 @@ test('quality takes difficulty as thinking time, one step up; a tier the user na
     cause: 'asked',
     effort: 'medium',
   });
+});
+
+test('work that was nearly Advanced thinks longer, and says so', () => {
+  const near = { tier: 'standard', cause: 'judged', near: true } as const;
+  assert.equal(tierEffort(near), 'high');
+  assert.equal(tierEffort({ tier: 'standard', cause: 'judged' }), 'medium');
+  assert.equal(tierBasis(near), '内置判断：常规档，接近高能力档');
+  assert.equal(tierBasis({ ...near, signals: ['贴了代码'] }), '内置判断：常规档，接近高能力档（贴了代码）');
+  // Saving usage means just that.
+  for (const text of ['Compare two caches and pick one for our search page', '设计跨服务的消息协议', small])
+    assert.equal(pick(text, { goal: 'save' }).near, undefined, text);
 });
 
 test('a stronger answer is one tier up, and longer thinking at the top', () => {

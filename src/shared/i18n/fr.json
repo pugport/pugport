@@ -7024,7 +7024,6 @@
   "的 Key": " clé",
   "的 PugPort 任务权限": "Autorisations de tâche PugPort",
   "的 SSH 隧道：": ": tunnel SSH :",
-  "的低强度，比最小的模型更能做完": " à faible effort, qui aboutit plus souvent que le plus petit modèle",
   "的像素未提供给本次执行器，原件仍保留在对话历史附件中。不要假装看过其图片内容。": ": ses pixels n'ont pas été fournis à cet exécuteur; l'original reste dans les pièces jointes de l'historique de la conversation. Ne prétendez pas avoir vu l'image.",
   "的像素没有发给这一步，不要假装看过图片；按前面步骤的文字结果来做。确实需要看图时，用你的工具按原件路径打开：": " : ses pixels n'ont pas été envoyés à cette étape. Ne prétendez pas l'avoir vue; travaillez à partir des résultats textuels des étapes précédentes. Si vous devez vraiment voir l'image, ouvrez l'original avec vos outils : ",
   "的关联子任务": " : sous-tâches associées",
@@ -7681,8 +7680,6 @@
   "要改文件的实现步骤本应用 astra，但它现在不可用，改用 {0}": "Les étapes d'implémentation qui modifient des fichiers utilisent astra, mais il n'est pas disponible pour le moment, donc on utilise {0}",
   "要改文件的实现步骤用": "Les étapes d'implémentation qui modifient des fichiers utilisent",
   "要改文件的实现步骤用 {0}：terra 快，但长实现常做到一半就停，留给短任务、只读、评审和规划": "Les étapes d'implémentation qui modifient des fichiers utilisent {0} : terra est rapide, mais s'arrête souvent à mi-chemin d'une longue implémentation; il est donc réservé aux tâches courtes, en lecture seule, de révision et de planification",
-  "要改文件的小活用": "Les petites modifications utilisent ",
-  "要改文件的小活用 {0} 的低强度，比最小的模型更能做完": "Les petites modifications utilisent {0} à faible effort, qui aboutit plus souvent que le plus petit modèle",
   "要替换的扩展不存在或类型不同，请重新选择。": "L'extension à remplacer est introuvable ou d'un autre type. Sélectionnez-la de nouveau.",
   "要求：{0}": "Remarque : {0}",
   "要清除 Hindsight 副本的项目": "Projet dont la copie Hindsight sera effacée",
@@ -10677,5 +10674,11 @@
   "看起来是查资料": "ressemble à une recherche",
   "看起来是处理数据": "ressemble à un traitement de données",
   "看起来是界面或设计": "ressemble à un travail d'interface ou de design",
-  "看起来是图片或音视频": "ressemble à de l'image, de l'audio ou de la vidéo"
+  "看起来是图片或音视频": "ressemble à de l'image, de l'audio ou de la vidéo",
+  "内置判断：{0}档，接近{1}档": "Évaluation intégrée : niveau {0}, proche de {1}",
+  "内置判断：{0}档，接近{1}档（{2}）": "Évaluation intégrée : niveau {0}, proche de {1} ({2})",
+  "最小的模型可能做不完，用 {0} 的低强度更稳": "Le plus petit modèle risque de ne pas finir ; {0} à faible effort est plus sûr",
+  "最小的模型可能做不完，用": "Le plus petit modèle risque de ne pas finir ; ",
+  "的低强度更稳": " à faible effort est plus sûr",
+  "档，接近": ", proche de "
 }

@@ -243,7 +243,7 @@ for (const item of modelCases)
     assert.equal(result.actual.model, item.model);
   });
 
-test('Codex sends hard work to Astra, else the newest Sol, and small edits to Terra at low effort', () => {
+test('Codex sends hard work to Astra, else the newest Sol, and sturdy light work to Terra at low effort', () => {
   const codexModels = ['gpt-6.1-terra', 'gpt-6-luna', 'gpt-6.1-sol', 'gpt-6.2-sol', 'gpt-6.3-astra', 'gpt-6-astra'].map(
     (id) => ({ id, label: id, efforts: ['low', 'medium', 'high'] }),
   );
@@ -257,17 +257,26 @@ test('Codex sends hard work to Astra, else the newest Sol, and small edits to Te
   assert.equal(pick({ tier: 'strong' }, 'astra'), 'gpt-6.2-sol');
   assert.equal(pick({ tier: 'standard' }), 'gpt-6.2-sol');
   assert.equal(pick({}), 'gpt-6-luna');
-  assert.equal(pick({ writes: true }), 'gpt-6.1-terra');
-  assert.equal(pick({ writes: true, goal: 'save' }), 'gpt-6-luna');
-  assert.equal(pick({ writes: true }, 'terra'), 'gpt-6-luna');
+  assert.equal(pick({ sturdy: true }), 'gpt-6.1-terra');
+  assert.equal(pick({ sturdy: true, goal: 'save' }), 'gpt-6-luna');
+  assert.equal(pick({ sturdy: true }, 'terra'), 'gpt-6-luna');
   const reasons = modelSelectionReasons(
     codexModels[0]!,
     'codex',
-    { tier: 'light', effort: 'low', goal: 'balanced', writes: true },
+    { tier: 'light', effort: 'low', goal: 'balanced', sturdy: true },
     false,
   );
-  assert.ok(reasons.includes('要改文件的小活用 gpt-6.1-terra 的低强度，比最小的模型更能做完'));
+  assert.ok(reasons.includes('最小的模型可能做不完，用 gpt-6.1-terra 的低强度更稳'));
   assert.ok(!reasons.some((reason) => reason.includes('回退')));
+  const claude = ['opus', 'sonnet', 'haiku'].map((id) => ({ id, label: id, efforts: ['low', 'medium', 'high'] }));
+  for (const [sturdy, id] of [
+    [true, 'sonnet'],
+    [undefined, 'haiku'],
+  ] as const)
+    assert.equal(
+      selectAutomaticModel(claude, 'claude', { tier: 'light', effort: 'low', goal: 'balanced', sturdy })?.id,
+      id,
+    );
 });
 
 test('quality mode keeps the strong floor that balanced mode leaves to Laya', () => {

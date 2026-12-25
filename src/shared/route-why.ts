@@ -7,7 +7,7 @@ export const steppedTier = (from: RouteTier, step: 1 | -1): RouteTier =>
 export const tierNames = { light: '轻量', standard: '常规', strong: '高能力' } as const;
 
 /** Why a message got its tier, as the line the trace keeps. */
-export function tierBasis({ tier, cause, from, signals }: RouteWhy): string {
+export function tierBasis({ tier, cause, from, near, signals }: RouteWhy): string {
   const name = tierNames[tier];
   if (cause === 'asked') return `你选了${name}档`;
   if (from && cause === 'again')
@@ -18,7 +18,12 @@ export function tierBasis({ tier, cause, from, signals }: RouteWhy): string {
     return from === 'strong'
       ? '上次没做成：已是高能力档，这次多想一会儿'
       : `上次没做成，从${tierNames[from]}档升到${name}档`;
-  return signals?.length ? `内置判断：${name}档（${signals.join('、')}）` : `内置判断：${name}档`;
+  const said = signals?.join('、');
+  if (near) {
+    const above = tierNames[steppedTier(tier, 1)];
+    return said ? `内置判断：${name}档，接近${above}档（${said}）` : `内置判断：${name}档，接近${above}档`;
+  }
+  return said ? `内置判断：${name}档（${said}）` : `内置判断：${name}档`;
 }
 
 const movedTo = {

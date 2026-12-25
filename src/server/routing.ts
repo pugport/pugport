@@ -313,11 +313,12 @@ function taskPolicy(input: RunInput, settings: Settings, task?: TaskFloor) {
   }
   // Known from the request itself: the minute estimate defaults to 20 for ordinary work, planning and review included.
   if (
-    input.permissionMode === 'workspace-write' &&
-    input.untrustedContent !== true &&
-    (input.requiresFileChanges === true || input.checkFileChanges === true)
+    (suggestedTier && input.tierWhy?.near) ||
+    (input.permissionMode === 'workspace-write' &&
+      input.untrustedContent !== true &&
+      (input.requiresFileChanges === true || input.checkFileChanges === true))
   )
-    effectiveDemand = { ...effectiveDemand, writes: true };
+    effectiveDemand = { ...effectiveDemand, sturdy: true };
   return {
     inferred,
     accepted,

@@ -38,6 +38,8 @@ export type Difficulty = {
   signals: string[];
   /** The next tier was nearly as likely: the only case in which a model the user chose for that is asked. */
   close: boolean;
+  /** The tier above was not far off, so this one gets its better half: see `near` in types.ts. */
+  near: boolean;
   /** What it is about, if one category is likely: what a rule such as "writing goes to Claude" asks for. */
   category?: 'code' | 'writing' | 'research';
 };
@@ -184,7 +186,7 @@ function read(input: TaskInput): Reading {
 let reported = false;
 export function judgeDifficulty(input: TaskInput, goal: Settings['routeGoal'] = 'balanced'): Difficulty {
   const quick = quickRequest(input.text);
-  if (quick) return { tier: 'light', notLight: 0, strong: 0, again: 0, signals: [quick], close: false };
+  if (quick) return { tier: 'light', notLight: 0, strong: 0, again: 0, signals: [quick], close: false, near: false };
   let reading: Reading;
   try {
     reading = read(input);
@@ -192,7 +194,7 @@ export function judgeDifficulty(input: TaskInput, goal: Settings['routeGoal'] = 
     // Its file is gone or damaged, or the processor can't run it. The message must be answered all the same.
     if (!reported) console.error('[difficulty] The built-in judgment is not available', error);
     reported = true;
-    return { tier: 'standard', notLight: 0.5, strong: 0, again: 0, signals: [], close: true };
+    return { tier: 'standard', notLight: 0.5, strong: 0, again: 0, signals: [], close: true, near: false };
   }
   const [notLight, strongest, again] = reading.scores.map(chance) as [number, number, number];
   const strong = Math.min(notLight, strongest);
@@ -212,6 +214,9 @@ export function judgeDifficulty(input: TaskInput, goal: Settings['routeGoal'] = 
     again: input.follow ? again : 0,
     signals: signals.length || !label ? [...new Set(signals)].slice(0, 3) : [label],
     close: Math.abs(notLight - needsMore) < 0.1 || Math.abs(strong - needsMost) < 0.08,
+    near:
+      goal !== 'save' &&
+      (tier === 'light' ? notLight >= needsMore - 0.15 : tier === 'standard' && strong >= needsMost - 0.2),
     category,
   };
 }

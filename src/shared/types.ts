@@ -399,6 +399,8 @@ export type RouteWhy = {
   cause: 'judged' | 'asked' | 'again' | 'struggled' | 'learned' | 'kept';
   /** The tier before it was raised; for `kept`, the tier the message alone would get. */
   from?: RouteTier;
+  /** The next tier up was not far off: one notch more thinking, or a model above the smallest. */
+  near?: true;
   /** What in the message spoke for the tier, strongest first, at most three, in the interface's words. */
   signals?: string[];
   /** The account that had this chat's last turn did not get this one, and why. */
