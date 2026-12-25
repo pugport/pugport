@@ -110,8 +110,10 @@ test('easy, ordinary and hard requests land in their tiers in three languages', 
 });
 
 test('a greeting in front of a request does not change what it needs', () => {
-  for (const text of ['写一个函数解析 CSV 中的单行，并处理引号。', 'Implement a small settings form with validation.'])
-    assert.equal(judge(`你好！${text}`).tier, judge(text).tier, text);
+  const text = 'Implement a small settings form with validation.';
+  for (const hello of ['你好！', '您好， ', 'Hi, ', 'Hello there!\n\n', 'Bonjour. '])
+    assert.deepEqual(judge(hello + text), judge(text), hello);
+  assert.notDeepEqual(judge('Hello world in C'), judge('world in C'));
 });
 
 test('saving never picks a stronger model than balanced, and quality never a weaker one', () => {

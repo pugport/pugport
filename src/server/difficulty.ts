@@ -49,6 +49,9 @@ const saysWrong =
   /还是(?:不|没|报|有|一样|错|老)|仍然|依然|依旧|又(?:报错|坏|不行|出现)|没(?:有)?(?:变化|效果|反应|生效|解决|修好|改|用)|不对(?!比)|不行|不是(?:这|我|让)|错了|有(?:问题|错误|bug)|报错|失败|\b(?:still|again|didn['’]?t|did not|doesn['’]?t|does not|isn['’]?t|not working|wrong|incorrect|broken|error|fail(?:s|ed|ing)?|no change|not what)\b|\b(?:toujours|encore|erreur|faux|marche pas|fonctionne pas|n['’]est pas|pas ce que|incorrect)\b|(?:опять|снова|все еще|всё ещё|не работает|ошибка|неправильно)|\b(?:todav[ií]a|sigue|error|no funciona|incorrecto|ainda|errado|n[aã]o funciona|immer noch|falsch|geht nicht|fehler)\b/iu;
 const greeting =
   /^(?:(?:hi|hello|hey|bonjour|salut|hola|thanks?|thank you|merci)\b|你好|您好|嗨|谢谢|(?:olá|привет)(?!\p{L}))/iu;
+/** "Hi!" in front says nothing about the work after it. */
+const hello =
+  /^(?:(?:hi|hello|hey|bonjour|salut|hola)(?: (?:there|everyone|all))?\s*[,，.。!！\n]|(?:你好|您好|嗨|哈[喽嘍])[呀啊]?[\s,，。.!！~～])[\s,，。.!！~～]*/iu;
 const errorOutput =
   /\b(?:traceback|exception|exit code|stack trace)\b|\bnpm err|(?:error|warn(?:ing)?)(?:\[\w+\]| [a-z]+\d+)?:|^[ \t]*at \S+ ?\(/im;
 const maths =
@@ -174,7 +177,8 @@ const cuts: Record<NonNullable<Settings['routeGoal']>, [notLight: number, strong
 
 /** The same message is read while it is typed, when it is sent and when the next one asks about it. */
 const recent = new Map<string, Reading>();
-function read(input: TaskInput): Reading {
+function read(message: TaskInput): Reading {
+  const input = { ...message, text: message.text.trimStart().replace(hello, '') || message.text };
   const signals = signalValues(input);
   const before = input.follow ? { user: input.before?.user, end: input.before?.end } : undefined;
   const key = JSON.stringify([input.text, before, signals]);
