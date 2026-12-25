@@ -14,6 +14,13 @@ A small language model that ships with PugPort reads each message on this comput
 
 It goes by meaning, not length: a one-line request can be Advanced, and a page of small edits can be General. [How often it is right](../LAYA-ROUTING.md#how-often-it-is-right) was measured on public messages it had never seen.
 
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="../images/route-tier-dark.webp">
+    <img src="../images/route-tier-light.webp" width="720" alt="A chat: the line under the answer says Lightweight tier and offers to redo it with a stronger model, and the button beside the next message already says General while it is typed">
+  </picture>
+</p>
+
 - **A wrong guess costs different amounts.** A model that is too weak costs you a second round; one that is too strong costs some usage. So a message that a light model can probably handle, but not surely, already goes to General. **Routing target** in **Settings** → **Models and usage limits** moves that line: **Lightweight** saves usage, **Quality** always takes the strongest model and lets the difficulty decide how long it thinks.
 - **There are steps in between.** Light work that was nearly General, or that has to change files, goes to Terra or Sonnet at low effort, because the smallest models often don't finish it. General work that was nearly Advanced gets high effort. The **Lightweight** target skips both.
 - **What came before counts.** "Go on", "continue", "finish it" and the like keep at least the tier of the work they belong to. When you say that it still doesn't work, the next try moves up a tier if the last model was probably too weak. It always does when you send the same request again, complain twice in a row, or go on with a task the last run could not finish. On the strongest tier it thinks longer instead. A run that ended because of the account or the network says nothing about the model.
