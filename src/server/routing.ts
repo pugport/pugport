@@ -42,7 +42,7 @@ import { memberAllowance, type MemberAllowance } from './member-allocation.ts';
 import { automaticApiTarget, automaticExecutorAllowed, paidApiAutoSkipReason } from '../shared/automatic-executors.ts';
 import { candidateInputs, checklistCandidateReason, matchRule } from './routing-rules.ts';
 import { taskCategory } from './task-category.ts';
-import { meansModel, namedModel } from './said-model.ts';
+import { meansModel, namedCards } from './said-model.ts';
 import { listItems } from './task-rules.ts';
 import { tierNames } from '../shared/route-why.ts';
 import { requestsFileChanges } from './task-file-outcome.ts';
@@ -918,17 +918,33 @@ function routeMessagePreference(
 ): RouteDecision {
   const { modelFromMessage: said, ...rest } = input;
   if (said) {
-    const model = input.model ? undefined : namedModel(said, snapshots);
-    try {
-      if (model) return routeMessagePreference({ ...rest, model }, snapshots, settings, capacity, now);
-    } catch (error) {
-      if (!(error instanceof RouteUnavailableError) || input.allowExecutorFallback === false) throw error;
+    for (const cursor of input.model ? [] : [false, true]) {
+      const cards = namedCards(said, snapshots, cursor);
+      if (!cards.some(({ models }) => models.length)) continue;
+      try {
+        const { why, reasons, ...decision } = routeMessagePreference(rest, cards, settings, capacity, now);
+        // The other accounts were left out on purpose: neither their empty lists nor a move away from one says more.
+        return {
+          ...decision,
+          reasons: reasons.map((reason) => reason.replace('尚无可用模型目录', '没有消息里点名的模型')),
+          ...(why ? { why: { ...why, moved: undefined } } : {}),
+        };
+      } catch (error) {
+        if (!(error instanceof RouteUnavailableError)) throw error;
+      }
     }
     const decision = routeMessagePreference(rest, snapshots, settings, capacity, now);
-    if (!decision.model || meansModel(said, decision.model)) return decision;
+    const card = snapshots.find(({ id }) => id === decision.runtimeId);
+    const model = card?.models.find(({ id }) => id === decision.model);
+    if (!card || !model || meansModel(said, card.provider, model)) return decision;
     const name = said[0]!.toUpperCase() + said.slice(1);
     const note = `消息里提到的 ${name} 这次接不了，已自动改用 ${decision.model}`;
-    return { ...decision, reasons: [note, ...decision.reasons], warnings: [note, ...decision.warnings] };
+    return {
+      ...decision,
+      ...(decision.why ? { why: { ...decision.why, moved: 'named' as const } } : {}),
+      reasons: [note, ...decision.reasons],
+      warnings: [note, ...decision.warnings],
+    };
   }
   try {
     return routeByStep(input, snapshots, settings, capacity, now);
@@ -3053,7 +3069,10 @@ function routeOnce(
     targetTier: demand.tier,
     kind,
     reasons: [
-      ...(input.tierBasis && input.suggestedTier ? [input.tierBasis] : []),
+      // A lead takes the strongest tier whatever its message says, so the message's own tier explains nothing there.
+      ...(input.tierBasis && input.suggestedTier && !(coordinator && input.suggestedTier !== demand.tier)
+        ? [input.tierBasis]
+        : []),
       ...(demand.goal === 'save' ? ['轻量模式：优先本地免费、托管免费、订阅、付费 API；临期赠金保留优先机会'] : []),
       ...(demand.goal === 'save' && sourceMayLog(s)
         ? ['此免费来源可能记录内容：仅发送纯文本对话，不发送项目上下文或附件']

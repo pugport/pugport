@@ -135,11 +135,43 @@ test('a complaint moves up only when the last model was probably too weak, and a
 });
 
 test('the trace says why in one line', () => {
-  assert.equal(tierBasis({ tier: 'light', cause: 'asked' }), '你选了轻量档');
+  assert.equal(tierBasis({ tier: 'light', cause: 'asked' }), '按你的要求：轻量档');
   assert.equal(tierBasis({ tier: 'strong', cause: 'again', from: 'standard' }), '再做一次，从常规档升到高能力档');
   assert.equal(tierBasis({ tier: 'standard', cause: 'struggled', from: 'light' }), '上次没做成，从轻量档升到常规档');
   assert.equal(
     tierBasis({ tier: 'standard', cause: 'judged', signals: ['要动手做，不只是回答'] }),
     '内置判断：常规档（要动手做，不只是回答）',
   );
+});
+
+test('a stronger or cheaper model is counted from the last answer, or from what new work needs', () => {
+  const hard = 'Our service deadlocks about once a week in production. Find out why and fix it.';
+  const tier = (user: string, last: LastTurn['tier'], text: string) => {
+    const { tier, cause, from, effort } = after({ user, tier: last }, text);
+    return [tier, cause, from, effort];
+  };
+  // The order alone, or with a complaint, is about the last request.
+  assert.deepEqual(tier(small, 'light', '换个更强的模型再试一次'), ['standard', 'again', 'light', 'medium']);
+  assert.deepEqual(tier(small, 'light', 'Still wrong. Use a stronger model.'), [
+    'standard',
+    'again',
+    'light',
+    'medium',
+  ]);
+  assert.deepEqual(tier(hard, 'strong', 'Use a stronger model'), ['strong', 'again', 'strong', 'xhigh']);
+  assert.deepEqual(tier(hard, 'strong', 'use a cheaper model'), ['standard', 'asked', undefined, 'medium']);
+  // With new work it never gets less than that work would get without the order, nor a dearer model when asked for a cheaper.
+  assert.deepEqual(tier('Hi', 'light', `Use a stronger model. ${hard}`).slice(0, 2), ['strong', 'asked']);
+  assert.deepEqual(tier(hard, 'strong', `Use a cheaper model. ${small}`).slice(0, 2), ['light', 'asked']);
+  // A name leaves the thinking to the work: of this message, or of the request it is to answer again.
+  assert.equal(tier(hard, 'strong', '用 Opus 再试一次')[3], 'high');
+  assert.equal(tier(hard, 'strong', `用 Opus ${small}`)[3], 'low');
+});
+
+test('only the words of the user order a model, not those of a brief they point to', () => {
+  const brief = 'Add a progress bar to the export and cover it with a test.\n\nUse Haiku.';
+  const words = 'Implement docs/task.md according to the spec.';
+  const text = `${words}\n\n${brief}`;
+  assert.equal(chooseTier({ text }, { words }).why.cause, 'judged');
+  assert.equal(chooseTier({ text: `${words} Use Opus.\n\n${brief}` }, { words: `${words} Use Opus.` }).model, 'opus');
 });

@@ -223,6 +223,7 @@ import { laneSlots } from './member-allocation.ts';
 import { appendLaneEvent } from './lane-events.ts';
 import { carriesOn } from './task-rules.ts';
 import { modelTier } from './model-selection.ts';
+import { saidModel } from './said-model.ts';
 import { higher, sentAgain, tierEffort, type LastTurn } from './tier-choice.ts';
 import { judgingTurn, type Difficulty } from './difficulty.ts';
 import { tierNames } from '../shared/route-why.ts';
@@ -849,16 +850,10 @@ export class Workspace {
       { content: message.content, files: files || !!message.quotes?.length, resumed: message.resumed },
       workflow.id,
     );
+    const words = (message.resumed && message.content) || workflow.input.intentText || message.content;
     const choice = this.controller.chooseTier(
-      {
-        text: [(message.resumed && message.content) || workflow.input.intentText || message.content, brief]
-          .filter(Boolean)
-          .join('\n\n'),
-        follow: !!last,
-        before: last,
-        files,
-      },
-      { last, asked: workflow.input.tier, strongerThan: workflow.input.strongerThan },
+      { text: [words, brief].filter(Boolean).join('\n\n'), follow: !!last, before: last, files },
+      { last, asked: workflow.input.tier, strongerThan: workflow.input.strongerThan, words },
     );
     const unseen =
       workflow.input.permissionMode !== 'read-only' && (brief === null || !!workflow.priorTaskRouting?.briefUnreadable);
@@ -6212,6 +6207,7 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
       (selected.model && selected.model !== run.route.model) ||
       (selected.effort && selected.effort !== run.route.effort) ||
       (selected.tier && selected.tier !== workflow.input.tier && selected.tier !== this.tierOf(run)) ||
+      (!selected.model && saidModel(selected.intentText ?? selected.content)) ||
       (selected.mode === 'chat' && resolved.permissionMode !== workflow.input.permissionMode) ||
       (selected.permissionMode !== workflow.input.permissionMode &&
         resolved.permissionMode !== workflow.input.permissionMode) ||
@@ -10094,13 +10090,13 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
     const brief = project && about.writes ? referencedBrief(content, project.path) : undefined;
     const judged = this.controller.chooseTier(
       { text: [content, brief].filter(Boolean).join('\n\n'), follow: !!last, before: last, files: about.files },
-      { last },
+      { last, words: content },
     );
     const rule = about.pinned
       ? undefined
       : this.modelRule(content, judged.judged.category, about.writes, conversation, project);
     if (rule?.strict) return { rule: rule.label };
-    if (rule && !judged.why.from) return;
+    if (rule && !judged.why.from && judged.why.cause !== 'asked') return;
     const unseen =
       brief === null || (project && about.writes && this.taskBefore(content, true, messages, project)?.briefUnreadable);
     const { why, close } = unseen ? sizeUnknown(judged, settings.routeGoal) : judged;
@@ -12125,7 +12121,13 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
         const calledNote = called ? `\n\n${called}` : '';
         const redo = workflow.input.strongerThan
           ? '用户对这条消息的上一次回答不满意，要求更强的模型重做。先核对上一次的结论和它可能已经改过的文件，找出哪里不对，再给出完整的新结果；不要原样重复。'
-          : '';
+          : // The lead of a team keeps its own model: there the words are for whoever it hands the work to.
+            !workflow.delegation &&
+              !workflow.input.swarm &&
+              workflow.input.workMode !== 'navigator' &&
+              saidModel(workflow.input.intentText || workflow.input.content)
+            ? '用户要求的模型已经为这条消息选好，不用再谈换模型；消息里没有别的任务时，重新完成上一个请求。'
+            : '';
         // Current date, origin and permission, appended last: a changing timestamp must not break the stable prefix.
         const stateHeader = (() => {
           const now = new Date();

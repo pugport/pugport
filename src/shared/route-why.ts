@@ -9,7 +9,7 @@ export const tierNames = { light: '轻量', standard: '常规', strong: '高能�
 /** Why a message got its tier, as the line the trace keeps. */
 export function tierBasis({ tier, cause, from, near, signals }: RouteWhy): string {
   const name = tierNames[tier];
-  if (cause === 'asked') return `你选了${name}档`;
+  if (cause === 'asked') return `按你的要求：${name}档`;
   if (from && cause === 'again')
     return from === 'strong'
       ? '再做一次：已是高能力档，这次多想一会儿'
@@ -32,6 +32,7 @@ const movedTo = {
   tier: '换了账户：原来那个没有这一档的模型',
   failing: '换了账户：原来那个最近总做不成这类任务',
   balance: '换了账户：让各账户的额度用得均匀',
+  named: '消息里点名的模型现在用不了',
 } as const satisfies Record<NonNullable<RouteWhy['moved']>, string>;
 
 /** The same under an answer, in as few words as possible: the tier with its main reason, then what came out different. */

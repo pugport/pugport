@@ -48,35 +48,49 @@ export type TierOptions = {
   asked?: RouteTier;
   /** The user wants the same message answered by something stronger than this. */
   strongerThan?: RouteTier;
+  /** The user's own words, when the text to judge holds more than those: only they can order a model. */
+  words?: string;
 };
 /** The tier for one message and why: the user's own choice first, then what the words order or what went wrong before, then the judgment. */
 export function chooseTier(input: TaskInput, options: TierOptions = {}): TierChoice {
-  const { goal, last, asked, strongerThan } = options;
-  const judged = judgeDifficulty(input, goal);
+  const { goal, last, asked, strongerThan, words = input.text } = options;
+  // What an order about the model says is no part of the work.
+  const said = strongerThan || asked ? undefined : saidModel(words);
+  const text = said?.rest ? input.text.replace(words, () => said.rest!) : input.text;
+  const judged = judgeDifficulty({ ...input, text }, goal);
   const choice = (why: RouteWhy): TierChoice =>
     goal === 'quality' && why.cause !== 'asked'
       ? { why: { ...why, tier: 'strong' }, effort: qualityEfforts[why.tier], judged, close: false }
-      : { why, effort: tierEffort(why), judged, close: false };
+      : {
+          why,
+          // Asking for the strongest tier never gets less thinking than "Quality" gives by itself.
+          effort: goal === 'quality' && why.tier === 'strong' && judged.tier === 'strong' ? 'xhigh' : tierEffort(why),
+          judged,
+          close: false,
+        };
   if (strongerThan) return choice({ tier: steppedTier(strongerThan, 1), cause: 'again', from: strongerThan });
   if (asked) return choice({ tier: asked, cause: 'asked' });
-  const said = saidModel(input.text);
-  if (said && 'step' in said && said.step > 0 && last?.tier)
-    return choice({
-      tier: higher(judged.tier, steppedTier(last.tier, 1)),
-      cause: 'again',
-      from: last.tier,
-    });
-  if (said) {
-    const tier =
-      'tier' in said ? said.tier : said.step > 0 ? 'strong' : last?.tier ? steppedTier(last.tier, -1) : 'light';
-    const ordered = choice({ tier, cause: 'asked' });
-    // A model called by its name still thinks only as long as the work needs.
-    return 'model' in said
-      ? { ...ordered, effort: tierEffort({ tier: judged.tier, cause: 'judged' }), model: said.model }
-      : ordered;
-  }
-  const goesOn = last?.now === 'resumes' || carriesOn.test(input.text.trim());
+  const goesOn = last?.now === 'resumes' || carriesOn.test(text.trim());
   const complaint = judged.again >= 0.5 || last?.now === 'repeats';
+  if (said) {
+    const before = last?.tier ?? 'light';
+    // Alone or with "still wrong" an order goes back to the last request. With anything else it is about new work.
+    const back = !said.rest || goesOn || complaint;
+    const own = back ? higher(said.rest ? judged.tier : 'light', before) : judged.tier;
+    if ('step' in said && last?.tier) {
+      // Counted from the last answer, or from what the work needs by itself if that is further along.
+      const from = higher(own, before);
+      if (said.step > 0) return choice({ tier: steppedTier(from, 1), cause: back ? 'again' : 'asked', from });
+      const down = steppedTier(before, -1);
+      return choice({ tier: higher(own, down) === down ? own : down, cause: 'asked' });
+    }
+    const ordered = choice({ tier: 'tier' in said ? said.tier : said.step > 0 ? 'strong' : 'light', cause: 'asked' });
+    if (!('tier' in said) || !said.model) return ordered;
+    // A model called by its name still thinks only as long as the work needs.
+    const near = own === judged.tier && judged.near ? { near: true as const } : {};
+    const effort = goal === 'quality' ? qualityEfforts[own] : tierEffort({ tier: own, cause: 'judged', ...near });
+    return { ...ordered, effort, model: said.model };
+  }
   if (last?.tier && (last.fault === 'work' ? goesOn || complaint : complaint && !last.fault && tooWeak(last)))
     return choice({
       tier: higher(judged.tier, steppedTier(last.tier, 1)),

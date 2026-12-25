@@ -422,12 +422,12 @@ test('an answer from another tier than the wanted one says so, and a redo starts
   };
   // No Advanced model: the General one answers, and a redo can only let it think longer.
   assert.deepEqual(await ask([0, 1], 'strong'), [
-    ['standard', 'high', ['你选了高能力档', '这个账户没有可用的高能力档模型，由常规档回答']],
+    ['standard', 'high', ['按你的要求：高能力档', '这个账户没有可用的高能力档模型，由常规档回答']],
     ['standard', 'xhigh', ['再做一次：已是高能力档，这次多想一会儿', '这个账户没有可用的高能力档模型，由常规档回答']],
   ]);
   // Only an Advanced one: it answered already, so the redo is no step from Lightweight to General.
   assert.deepEqual(await ask([2], 'light'), [
-    ['strong', 'low', ['你选了轻量档', '这个账户没有可用的轻量档模型，由高能力档回答']],
+    ['strong', 'low', ['按你的要求：轻量档', '这个账户没有可用的轻量档模型，由高能力档回答']],
     ['strong', 'xhigh', ['再做一次：已是高能力档，这次多想一会儿']],
   ]);
 });

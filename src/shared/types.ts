@@ -407,8 +407,8 @@ export type RouteWhy = {
   ran?: RouteTier;
   /** What in the message spoke for the tier, strongest first, at most three, in the interface's words. */
   signals?: string[];
-  /** The account that had this chat's last turn did not get this one, and why. */
-  moved?: 'quota' | 'unavailable' | 'tier' | 'failing' | 'balance';
+  /** Why this run is not where it would have been: on the account of the last turn, or on the model the message names. */
+  moved?: 'quota' | 'unavailable' | 'tier' | 'failing' | 'balance' | 'named';
 };
 /** Before sending: the tier a text would get, or the enforced rule that names its model, so that no tier counts. */
 export type TierPreview =
@@ -677,7 +677,7 @@ export type Settings = {
   /** The user's own packs. Seats name cards of this computer, so they are not synced. */
   packs?: import('./packs.ts').Pack[];
   toolApprovalMode?: 'auto' | 'ask';
-  /** Legacy 'jev' values are decoded for migration; all active settings are local. */
+  /** Follows `laya.mode`: 'jev' while Jev is the one asked about close calls. */
   taskJudgment?: 'local' | 'jev';
   /** Voice for Mods: GPT Live on an OpenAI API card (absent = when one exists), or this computer only. */
   modVoiceProvider?: 'gpt-live' | 'local';

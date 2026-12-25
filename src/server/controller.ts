@@ -4869,9 +4869,12 @@ export class Controller extends EventEmitter {
    */
   preview(input: RunInput, choice?: TierChoice) {
     if (!input.suggestedTier && !input.model && !input.agentChild && !input.resumeRunId && input.routingPrompt) {
-      const { why, effort } = choice ?? this.chooseTier({ text: input.routingPrompt });
+      const { why, effort, model } = choice ?? this.chooseTier({ text: input.routingPrompt });
       input = {
         ...input,
+        ...(model && !input.runtimeId && !input.provider && !input.effort && !input.coordinator
+          ? { modelFromMessage: model }
+          : {}),
         suggestedTier: why.tier,
         tierWhy: why,
         tierBasis: tierBasis(why),

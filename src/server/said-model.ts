@@ -1,32 +1,36 @@
+import { nativeFamily } from '../shared/model-family.ts';
 import { readModelAge } from '../shared/model-groups.ts';
 import { isApiHarness } from '../shared/provider-registry.ts';
-import type { RouteTier, RuntimeSnapshot } from '../shared/types.ts';
+import type { ModelInfo, Provider, RouteTier, RuntimeSnapshot } from '../shared/types.ts';
 
 /** What a message orders about the model: a tier, one step from the last one, or a model by its name. */
-export type SaidModel = { tier: RouteTier } | { step: 1 | -1 } | { tier: RouteTier; model: string };
+export type SaidModel = ({ tier: RouteTier; model?: string } | { step: 1 | -1 }) & {
+  /** The message without the order. Absent when it says nothing else: then the order is about the last request. */
+  rest?: string;
+};
 
 const more = '(?:强|強|聪明|聰明|厉害|厲害|高级|高級)';
 const bit = '(?:一?[点點]儿?|一?些)';
 const noun = '\\s*(?:大?模型|(?:ai |language )?model)';
 const what = `(?:${[
-  `(?<up>(?:(?:更|再)(?:${more}|好)${bit}?的?|${more}${bit}的?|(?:an? )?(?:(?:much|even) )?(?:stronger|smarter|better|bigger|more (?:powerful|capable|intelligent)))${noun}|(?:un )?modèle plus (?:puissant|fort|intelligent|performant))`,
-  `(?<top>(?:最(?:${more}|好)的?|(?:the |your )?(?:strongest|smartest|best|most (?:powerful|capable|intelligent))(?: available| possible)?)${noun}|le (?:meilleur modèle|modèle le plus (?:puissant|fort|intelligent|performant)))`,
-  `(?<down>(?:(?:更|再)便宜${bit}?的?|便宜${bit}?的?|(?:an? )?cheaper)${noun}|(?:un )?modèle moins cher)`,
+  `(?<up>(?:(?:更|再)(?:${more}|好)${bit}?的?|(?:${more}|好)${bit}的?|(?:an? |the )?(?:(?:much|even) )?(?:stronger|smarter|better|bigger|larger|more (?:powerful|capable|intelligent|advanced)))${noun}|(?:un )?(?:meilleur mod[èe]le|mod[èe]le plus (?:puissant|fort|intelligent|performant)))`,
+  `(?<top>(?:最(?:${more}|好)的?|(?:the |your )?(?:strongest|smartest|best|most (?:powerful|capable|intelligent|advanced))(?: available| possible)?)${noun}(?: available| (?:that )?you have)?|le (?:meilleur modèle|modèle le plus (?:puissant|fort|intelligent|performant)))`,
+  `(?<down>(?:(?:更|再)便宜${bit}?的?|便宜${bit}?的?|(?:an? |the )?cheaper)${noun}|(?:un )?modèle moins cher)`,
   `(?<least>(?:最便宜的?|(?:the )?cheapest)${noun}|le modèle le moins cher)`,
-  '(?<tier>轻量|輕量|常规|常規|高能力)[档檔]位?',
-  '(?:(?:claude|codex|openai)[\\s的]*)?(?:gpt[\\s-]?(?<before>\\d+(?:\\.\\d+)?)[\\s-]*)?(?<family>opus|sonnet|haiku|fable|astra|sol|terra|luna)(?:[\\s-]?(?<after>\\d+(?:[.-]\\d+)?))?(?:\\s*模型| model)?',
+  '(?<tier>轻量|輕量|常规|常規|高能力)(?:[档檔]位?|模型)',
+  '(?:the )?(?:(?:claude|codex|openai)[\\s的-]*)?(?:gpt[\\s-]?(?<before>\\d+(?:\\.\\d+)?)[\\s-]*)?(?<family>opus|sonnet|haiku|fable|astra|sol|terra|luna)(?:[\\s-]?(?<after>\\d(?:[.-]\\d+)?)(?!\\d))?(?:\\s*模型| model)?',
 ].join('|')})`;
 /**
  * An order fills its clause: the verb, the model, then the work or nothing. "Why use a stronger model?", "use a better
  * model for the churn prediction" and "the code I wrote with Opus" are talk.
  */
 const orders = [
-  `^(?:请|請|麻烦|麻煩|帮我|幫我|那|就|还是|還是|这次|這次|这个|這個|这回|直接|再|先|你|能不能|可不可以|可以|能|\\s)*(?:改用|换用|換用|使用|切换?到|切換到|[用换換让讓]|交[给給]|[问問](?:一?下)?)(?:一?[个個]|成|到|回)?\\s*${what}\\s*(?:(?:来|來|去|再|重新?|\\s)*(?:做|试|試|答|回答|写|寫|看|改|跑|想|查|分析|处理|處理|检查|檢查|审|審|继续|繼續)?(?:一?[下次遍]|看看?|试试?)?(?:吧|啊|呗|吗|嗎|就行|就好|即可)*|(?<work>(?:来|來|去|再|重新?|\\s)*(?:(?:帮|幫|给|給|替)我|(?:修|改|实现|實現|开发|開發|优化|優化|设计|設計|生成|调试|調試|测试|測試|搭|建|画|畫|做|写|寫|回答|处理|處理|完成|继续|繼續|看|查|搜|想|分析|翻译|翻譯|总结|總結|审|審|检查|檢查|重构|重構|规划|規劃|解释|解釋|把)(?!(?:出来|出來|好|过|過)?的)).*))$`,
-  `^(?:(?:please|now|ok(?:ay)?|then|just|and|but|so|this time|for this(?: one)?|let['’]s|(?:can|could) (?:you|u|we))[\\s,]+)*(?:use|ask|try(?: it| this| that)?(?: again)?(?: with)?|switch to|go with|(?:retry|redo|do|run|answer)(?: it| this| that)?(?: again)?(?: with| using)?) ${what}(?: again| for (?:this|that|it)(?: one| task| time)?| this time| instead| please| now| you have)*(?<work> (?:to|and) (?:re)?(?:fix|review|check|finish|continue|answer|write|try|do|plan|design|debug|implement|build|factor|analy[sz]e|explain|summari[sz]e|translate|verify)\\b.*)?$`,
-  `^(?:(?:s['’]il (?:te|vous) pla[iî]t|maintenant|alors|cette fois)[\\s,]+)*(?:utilise[rz]?|prends|prenez|demande[rz]? à|passe[rz]? (?:à|au)|(?:ré)?essa(?:ie|ye)[rz]?(?: avec)?|refai(?:s|tes)(?:-le)?(?: avec)?) ${what}(?: cette fois| pour (?:ça|cela|ceci)| maintenant| à la place| stp| svp)*(?<work> (?:pour|de) (?:corriger|relire|vérifier|écrire|rédiger|analyser|traduire|refaire|expliquer|implémenter|finir|continuer|réécrire|résumer)\\b.*)?$`,
+  `^(?:请|請|麻烦|麻煩|帮我|幫我|那|就|还是|還是|这次|這次|这个|這個|这回|直接|再|先|你|[给給]我|我[想要]|这题|這題|这个问题|這個問題|把?模型|能不能|可不可以|可以|能|\\s)*(?:改用|换用|換用|使用|切[换換]?[到成]|改成用?|上|叫|[用换換让讓]|交[给給]|[问問](?:一?下)?)(?:一?[个個]|成|到|回)?\\s*${what}\\s*(?:(?:来|來|去|再|重新?|\\s)*(?:做|试|試|答|回答|写|寫|看|改|跑|想|查|分析|处理|處理|检查|檢查|审|審|继续|繼續)?(?:一?[下次遍]|看看?|试试?)?(?:吧|啊|呗|吗|嗎|就行|就好|即可)*|(?<work>(?:来|來|去|再|重新?|\\s)*(?:(?:帮|幫|给|給|替)我|(?:修|改|实现|實現|开发|開發|优化|優化|设计|設計|生成|调试|調試|测试|測試|搭|建|画|畫|做|写|寫|回答|处理|處理|完成|继续|繼續|看|查|搜|想|分析|翻译|翻譯|总结|總結|审|審|检查|檢查|重构|重構|规划|規劃|解释|解釋|把)(?!(?:出来|出來|完|好|坏|壞)?[的了过過])).*))$`,
+  `^(?:(?:please|now|ok(?:ay)?|then|just|and|but|so|this time|for this(?: one)?|let['’]s|(?:can|could|you should|i(?: want|['’]d like) you to) ?(?:you|u|we)?|i want)[\\s,]+)*(?:use|ask|try(?: it| this| that)?(?: again)?(?: with| using)?|(?:switch|change)(?: the)?(?: models?)? to|go with|(?:retry|redo|do|(?:re)?run|answer)(?: it| this| that)?(?: again)?(?: with| using)?) ${what}(?: again| for (?:this|that|it)(?: one| task| time)?| this time| instead| please| pls| now| you have| on (?:this|that|it))*(?<work> (?:to|and) (?:re)?(?:fix|review|check|finish|continue|answer|write|try|do|plan|design|debug|implement|build|factor|analy[sz]e|explain|summari[sz]e|translate|verify)\\b.*)?$`,
+  `^(?:(?:s['’]il (?:te|vous) pla[iî]t|maintenant|alors|cette fois|peux-tu|tu peux|pouvez-vous)[\\s,]+)*(?:utilise[rz]?|prends|prenez|demande[rz]? à|passe[rz]? (?:à|au|sur)|recommence[rz]?(?: avec)?|fais-le(?: avec)?|(?:ré)?essa(?:ie|ye)[rz]?(?: avec)?|refai(?:s|tes)(?:-le| ça)?(?: avec)?) ${what}(?: cette fois| pour (?:ça|cela|ceci)| maintenant| à la place| stp| svp| s['’]il (?:te|vous) pla[iî]t| pour cette tâche| \\?)*(?<work> (?:pour|de) (?:corriger|relire|vérifier|écrire|rédiger|analyser|traduire|refaire|expliquer|implémenter|finir|continuer|réécrire|résumer)\\b.*)?$`,
 ].map((source) => new RegExp(source, 'iu'));
 const askingPrice =
-  /多少[钱錢]|[贵貴]不[贵貴]|[贵貴][吗嗎]|要多久|好不好|行不行|怎么样|怎麼樣|合适|合適|值得|\b(?:how much|cost|worth)\b|combien/iu;
+  /多少[钱錢]|要多少|[够夠]用|效果(?:好|怎|如何)|[贵貴]不[贵貴]|[贵貴][吗嗎]|要多久|好不好|行不行|怎么样|怎麼樣|合适|合適|值得|\b(?:how much|cost|worth)\b|combien/iu;
 
 const tiers: Record<string, RouteTier> = {
   轻量: 'light',
@@ -44,34 +48,60 @@ const tiers: Record<string, RouteTier> = {
   astra: 'strong',
 };
 
+/** "If it fails, …", "next time, …", "first …, then …", "for the sub-agents, …": from there on a sentence is not about this message. */
+const elsewhere =
+  /^\s*(?:如果|要是|假如|万一|除非|先(?![别不用换換让讓])|(?:only )?if\b(?! possible| you can)|unless\b|when(?:ever)?\b|once\b(?! more)|si\b(?! possible)|s['’]il (?!te|vous)|quand\b|en cas\b)|(?:(?<!可以|能)的话|完(?:以后|之后|后)|[时時]候?)\s*$|^\s*(?:下次|以后|之后|明天|later|tomorrow|(?:in the )?next \w+|demain|la prochaine fois)\s*$|子\s*(?:任务|agent)|\b(?:sub-?|sous-)(?:agents?|tasks?|tâches?)\b/iu;
+const step = /^\s*(?:然后|接着|最后|(?:and )?then\b|puis\b|ensuite\b)/iu;
+
 export function saidModel(text: string): SaidModel | undefined {
   // Someone else's words are no order, nor is a line in the middle of a long paste.
   const clauses = text
-    .replace(/```[\s\S]*?(?:```|$)|^\s*>.*$|"[^"\n]*"|“[^”]*”|「[^」]*」|«[^»]*»|`[^`\n]*`/gmu, ' … ')
-    .split(/[\n。！!？?；;，,：:]|\.(?=\s|$)/u)
-    .map((clause) => clause.trim().replace(/\s+/gu, ' '))
-    .filter(Boolean);
-  for (const clause of new Set([...clauses.slice(0, 2), ...clauses.slice(-2)])) {
-    if (clause.length > 80) continue;
-    const said = orders.map((order) => order.exec(clause)?.groups).find(Boolean);
-    // "Write a story with Luna in it" needs no model; the other names are hardly anything else.
-    if (!said || (said.work && (askingPrice.test(said.work) || /^(?:sol|terra|luna)$/iu.test(said.family ?? ''))))
-      continue;
-    if (said.up) return { step: 1 };
-    if (said.down) return { step: -1 };
-    if (said.top) return { tier: 'strong' };
-    if (said.least) return { tier: 'light' };
-    if (said.tier) return { tier: tiers[said.tier]! };
-    const family = said.family!.toLowerCase();
-    const version = (said.after ?? said.before)?.replace('-', '.');
-    return { tier: tiers[family]!, model: version ? `${family} ${version}` : family };
-  }
+    .replace(/```[\s\S]*?(?:```|(?![\s\S]))|^[^\S\n]*>.*$|"[^"\n]*"|“[^“”]*”|「[^「」]*」|«[^«»]*»|`[^`\n]*`/gmu, ' … ')
+    // What follows a colon is said by someone else, or is the text to work on.
+    .replace(/[：:][^\S\n]*\n(?:[^\n]+\n?)*|[：:](?=\s|[^\x00-\x7f])[^\n。！!？?]*/gu, ' … \n')
+    .split(/[\n。！!？?；;]|\.(?=\s|$)/u)
+    .flatMap((sentence) => {
+      const parts = sentence.split(/[，,]/u);
+      const from = parts.findIndex(
+        (part, index) => parts.length > 1 && (elsewhere.test(part) || (index > 0 && step.test(part))),
+      );
+      return parts.map((part, index) => ({ clause: part.trim(), now: from < 0 || index < from }));
+    })
+    .filter(({ clause }) => clause);
+  const heard = [...new Set([...clauses.slice(0, 2), ...clauses.slice(-2)])].flatMap(({ clause, now }) => {
+    const said = order(clause.replace(step, '').trim().replace(/\s+/gu, ' '));
+    return said ? [{ ...said, clause, now }] : [];
+  });
+  // "Use Haiku to summarize, then use Opus to write": a model for each step is none for the message.
+  const name = ({ said }: (typeof heard)[number]) => ('tier' in said && said.model) || [];
+  if (new Set(heard.flatMap(name)).size > 1) return;
+  const live = heard.filter(({ now }) => now);
+  const found = live.find((order) => name(order).length) ?? live[0];
+  if (!found) return;
+  const rest = text.replace(found.clause, () => found.work).replace(/^[\s\p{P}]+$|^[\s，,。.]+|[\s，,。.]+$/gu, '');
+  return { ...found.said, ...(rest ? { rest } : {}) };
+}
+function order(clause: string): { said: SaidModel; work: string } | undefined {
+  if (clause.length > 80) return;
+  const said = orders.map((order) => order.exec(clause)?.groups).find(Boolean);
+  // "Write a story with Luna in it" needs no model; the other names are hardly anything else.
+  if (!said || (said.work && (askingPrice.test(said.work) || /^(?:sol|terra|luna)$/iu.test(said.family ?? '')))) return;
+  const work = said.work?.trim() ?? '';
+  if (said.up) return { said: { step: 1 }, work };
+  if (said.down) return { said: { step: -1 }, work };
+  if (said.top) return { said: { tier: 'strong' }, work };
+  if (said.least) return { said: { tier: 'light' }, work };
+  if (said.tier) return { said: { tier: tiers[said.tier]! }, work };
+  const family = said.family!.toLowerCase();
+  const version = (said.after ?? said.before)?.replace('-', '.');
+  return { said: { tier: tiers[family]!, model: version ? `${family} ${version}` : family }, work };
 }
 
-/** Whether "opus" or "opus 5.6" means this model. */
-export function meansModel(words: string, id: string): boolean {
+/** Whether "opus" or "opus 5.6" means this model; an alias counts as the version its label names. */
+export function meansModel(words: string, provider: Provider, model: Pick<ModelInfo, 'id' | 'label'>): boolean {
   const [family, version] = words.split(' ') as [string, string?];
   const [major, minor] = version?.split('.').map(Number) ?? [];
+  const id = nativeFamily(provider, model) ?? model.id;
   const age = readModelAge(id);
   return (
     new RegExp(`(?<![a-z])${family}(?![a-z])`, 'i').test(id) &&
@@ -79,14 +109,15 @@ export function meansModel(words: string, id: string): boolean {
   );
 }
 
-/** The newest model that these words mean here, on the vendor's own card first. Naming one must not start paying per use. */
-export function namedModel(words: string, snapshots: RuntimeSnapshot[]): string | undefined {
-  return snapshots
-    .filter(({ provider }) => !isApiHarness(provider))
-    .flatMap(({ provider, models }) =>
-      models
-        .filter(({ id, quotaPool }) => quotaPool !== 'paid' && meansModel(words, id))
-        .map(({ id }) => ({ id, resold: provider === 'cursor', major: 0, minor: 0, ...readModelAge(id) })),
-    )
-    .sort((a, b) => Number(a.resold) - Number(b.resold) || b.major - a.major || b.minor - a.minor)[0]?.id;
-}
+/**
+ * Every account with only the models these words mean on it, so that routing picks among them by its usual rules. Cursor
+ * sells other vendors' models and comes second. Naming a model must not start paying per use, so API accounts keep none.
+ */
+export const namedCards = (words: string, snapshots: RuntimeSnapshot[], cursor: boolean): RuntimeSnapshot[] =>
+  snapshots.map((card) => ({
+    ...card,
+    models:
+      isApiHarness(card.provider) || (card.provider === 'cursor') !== cursor
+        ? []
+        : card.models.filter((model) => meansModel(words, card.provider, model)),
+  }));
