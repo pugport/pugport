@@ -203,7 +203,10 @@ test('Codex disables verified shell/exec/hook features only for this policy', ()
     restricted.filter((arg) => !normal.includes(arg) && arg !== '-c'),
     ['features.shell_tool=false', 'features.unified_exec=false', 'features.hooks=false'],
   );
-  assert.ok(!normal.some((arg) => arg.startsWith('features.')));
+  assert.deepEqual(
+    normal.filter((arg) => arg.startsWith('features.')),
+    ['features.reasoning_effort_override=false'],
+  );
 });
 
 test('Codex denies command approval even when the owner approval callback would allow it, while file approval remains usable', async () => {

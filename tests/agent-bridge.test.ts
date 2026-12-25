@@ -80,6 +80,8 @@ test('adapters receive the bridge only through per-run configuration', () => {
     '--stdio',
     '-c',
     "mcp_servers.pugport-app={enabled=false,command='pugport-app'}",
+    '-c',
+    'features.reasoning_effort_override=false',
   ]);
 
   const ctx = (permissionMode: 'read-only' | 'workspace-write') =>

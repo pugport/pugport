@@ -533,9 +533,18 @@ test('Codex configures an isolated Windows account sandbox without persistent co
     '-c',
     "mcp_servers.pugport-app={enabled=false,command='pugport-app'}",
     '-c',
+    'features.reasoning_effort_override=false',
+    '-c',
     "windows.sandbox='elevated'",
   ]);
-  const args = ['app-server', '--stdio', '-c', "mcp_servers.pugport-app={enabled=false,command='pugport-app'}"];
+  const args = [
+    'app-server',
+    '--stdio',
+    '-c',
+    "mcp_servers.pugport-app={enabled=false,command='pugport-app'}",
+    '-c',
+    'features.reasoning_effort_override=false',
+  ];
   assert.deepEqual(codexAppServerArgs(target(), 'linux'), args);
   assert.deepEqual(codexAppServerArgs({ ...target(), environment: 'wsl' }, 'win32'), args);
   assert.doesNotThrow(() => windowsWrapperCommand('codex.cmd', codexAppServerArgs(target(), 'win32')));
