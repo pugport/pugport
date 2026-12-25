@@ -4294,6 +4294,7 @@ export function ConversationWorkspace({
     conversationId: conversation?.id,
     projectId: project?.id,
     files: attachments.length > 0,
+    quotes: quotes.length > 0,
     writes: !composerReadOnly,
     pinned: !!runtimeId,
     running,

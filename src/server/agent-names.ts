@@ -1,4 +1,4 @@
-import { isRetiredProvider } from '../shared/provider-registry.ts';
+import { isApiHarness, isRetiredProvider } from '../shared/provider-registry.ts';
 import type { Provider, RuntimeTarget } from '../shared/types.ts';
 import { providerNames } from '../shared/delegation.ts';
 
@@ -71,6 +71,25 @@ export function resolveAgent(name: string, targets: RuntimeTarget[]): NamedAgent
   );
   if (disabled) throw new Error(`执行器“${disabled.label}”已停用，请先在用量与连接页启用。`);
   throw new Error(`没有找到名为“${name}”的执行器。可用：${known()}`);
+}
+
+/** Every card a name can mean: "don't use Claude" rules out each Claude account, not one of them or none. */
+export function cardsNamed(name: string, targets: RuntimeTarget[]): string[] {
+  const wanted = normalizeAgentName(name);
+  const cards = agentDirectory(targets).filter((agent) => agent.runtimeId);
+  const tests: Array<(agent: NamedAgent) => boolean> = [
+    ({ label, runtimeId }) => runtimeId === name.trim() || normalizeAgentName(label) === wanted,
+    // API cards share the provider of the harness they run in, which says nothing about whose model they are.
+    ({ provider }) =>
+      !isApiHarness(provider) && [provider, providerNames[provider]].map(normalizeAgentName).includes(wanted),
+    // "Pi" is in every "API".
+    ({ label }) => wanted.length > 2 && normalizeAgentName(label).includes(wanted),
+  ];
+  for (const test of tests) {
+    const found = cards.filter(test);
+    if (found.length) return found.map((agent) => agent.runtimeId!);
+  }
+  return [];
 }
 
 /** Whether a message names another executor; only then is the bridge described in the prompt. */

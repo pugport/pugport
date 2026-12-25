@@ -1,6 +1,6 @@
 import type { LayaInference, LayaPolicy, LayaState } from '../shared/laya.ts';
-import type { Provider, RouteWhy, RuntimeTarget } from '../shared/types.ts';
-import { agentDirectory, normalizeAgentName, resolveAgent } from './agent-names.ts';
+import type { Provider, RouteWhy, RuntimeTarget, Settings } from '../shared/types.ts';
+import { agentDirectory, cardsNamed, normalizeAgentName, resolveAgent } from './agent-names.ts';
 import { providerNames } from '../shared/delegation.ts';
 import type { TierChoice } from './tier-choice.ts';
 import { tierBasis, tierNames } from '../shared/route-why.ts';
@@ -20,8 +20,10 @@ type PolicyInput = {
 };
 const unreadableBrief: RouteWhy = { tier: 'strong', cause: 'judged', signals: ['看不到全部内容'] };
 /** Work whose size nobody can see starts on the strongest model, unless something better than a guess chose the tier. */
-export const sizeUnknown = (choice: TierChoice): TierChoice =>
-  choice.why.cause === 'judged' ? { ...choice, why: unreadableBrief, effort: 'high', close: false } : choice;
+export const sizeUnknown = (choice: TierChoice, goal?: Settings['routeGoal']): TierChoice =>
+  choice.why.cause === 'judged'
+    ? { ...choice, why: unreadableBrief, effort: goal === 'quality' ? 'xhigh' : 'high', close: false }
+    : choice;
 const escape = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const uncertain =
   /如果|假如|倘若|要不|也许|或许|可能|考虑|是否|还是|或者|能不能|可不可以|\b(?:if|unless|maybe|perhaps|might|whether|or)\b/iu;
@@ -79,6 +81,11 @@ const asksAbout =
 
 /** "Use cursor: pointer", "用 pi 计算": in code and maths these are words, unless spelled as the product or handed the work. */
 const everydayUse = /^(?:调用|使用|用|use)\s*(?:cursor|pi)$/;
+const handedWork =
+  /^\s*(?:$|[，,]?\s*(?:修|改|继续|繼續|回答|处理|處理|看|审|審|写|寫|(?:to )?(?:fix|review|check|finish|continue|answer|write)\b)|(?:for this|instead|please|now)\b)/iu;
+/** Words in the names of some cards that people also use for something else: "use Google to look it up". */
+const plainWord =
+  /^(?:an?|the|my|your|our|it|this|that|ai|api|app|cloud|code|custom|github|google|local|meta|models?|studio|web)$/iu;
 
 /** A deliberately narrow grammar: ambiguous prose stays with normal routing and a visible conflict. */
 export function layaPolicy(
@@ -117,6 +124,11 @@ export function layaPolicy(
         'iu',
       ),
     }));
+  // "Kimi（月之暗面）" also answers to "Kimi".
+  const nameWords = directory
+    .flatMap(({ label }) => label.match(/[a-z][a-z0-9]+/giu) ?? [])
+    .filter((word) => !plainWord.test(word))
+    .map((word) => new RegExp(`^${word}(?![a-z0-9_])`, 'iu'));
   const assignments = new Set<string>();
   const topic = choices?.executor_intent === 'none' || choices?.executor_intent === 'mention_only';
   const clauses = instructionText(state.message, targets)
@@ -182,23 +194,26 @@ export function layaPolicy(
     for (const match of clause.matchAll(commands)) {
       const tail = clause.slice(match.index! + match[0].length).trimStart();
       const named = names.find(({ pattern }) => pattern.test(tail));
-      // Partial names are resolved by the existing directory, including its ambiguity checks.
-      const token = /^[a-z][a-z0-9_.:-]*/iu.exec(tail)?.[0];
-      const partial =
-        token && directory.some((agent) => normalizeAgentName(agent.label).includes(normalizeAgentName(token)));
-      if (!named && !partial) continue;
       const exclude = /不要|别|禁止|不再|^不|排除|do not|don't|exclude/iu.test(match[0]);
-      if (!choices || (topic && exclude)) {
-        // Part of a name is any word: "use a for loop" is no order for Claude.
-        const spelled = named?.pattern.exec(tail)![0];
-        if (!spelled) continue;
+      const plainOrder = !choices || (topic && exclude);
+      // With a model's word for it, any part of a name will do. Without, "use a for loop" is no order for Claude.
+      const token = plainOrder
+        ? nameWords.map((word) => word.exec(tail)?.[0]).find(Boolean)
+        : /^[a-z][a-z0-9_.:-]*/iu.exec(tail)?.[0];
+      if (
+        !named &&
+        !(token && directory.some((agent) => normalizeAgentName(agent.label).includes(normalizeAgentName(token))))
+      )
+        continue;
+      if (plainOrder) {
+        const spelled = named?.pattern.exec(tail)![0] ?? token!;
         const before = clause.slice(0, match.index).split(separators).at(-1)!;
         const after = tail.slice(spelled.length);
         // Leaving out a card the user didn't mean to ban costs little; using one they banned doesn't.
         if (
           exclude
             ? asksAbout.test(before)
-            : everydayUse.test(match[0].toLowerCase() + spelled) ||
+            : (everydayUse.test(match[0].toLowerCase() + spelled) && !handedWork.test(after)) ||
               !leadIn.test(before) ||
               !thenWork.test(after) ||
               asksAbout.test(after.split(separators)[0]!)
@@ -209,14 +224,23 @@ export function layaPolicy(
         conflict('Executor request is conditional or ambiguous; clarify the selection.');
         continue;
       }
+      if (exclude) {
+        // In lower case these are also a CSS property, a query cursor and a number; nobody rules out the card they chose.
+        const everyday = /^(?:cursor|pi)(?![\w-])\s*([:(])?/.exec(tail);
+        policy.excludeRuntimeIds.push(
+          ...cardsNamed(named?.name ?? token!, targets).filter(
+            (id) => !everyday || (!everyday[1] && id !== input.runtimeId && everyday[0].trim() !== input.provider),
+          ),
+        );
+        continue;
+      }
       try {
         const agent = resolveAgent(named?.name ?? token!, targets);
         if (!agent.runtimeId || targets.find((target) => target.id === agent.runtimeId)?.executionDisabledByUser) {
           conflict('Executor name does not identify one enabled callable runtime.');
           continue;
         }
-        if (exclude) policy.excludeRuntimeIds.push(agent.runtimeId);
-        else assignments.add(agent.runtimeId);
+        assignments.add(agent.runtimeId);
       } catch {
         conflict('Executor name matches multiple cards; clarify the selection.');
       }
@@ -318,7 +342,7 @@ export function layaPolicy(
     policy.why = unreadableBrief;
     policy.tierBasis = '任务大小看不全，先按高能力档处理';
     if (!input.model) policy.suggestedTier = 'strong';
-    if (!input.effort) policy.suggestedEffort = 'high';
+    if (!input.effort) policy.suggestedEffort = input.choice?.effort === 'xhigh' ? 'xhigh' : 'high';
   }
   policy.applied = !!(
     policy.runtimeId ||

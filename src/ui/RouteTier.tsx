@@ -15,6 +15,7 @@ export function useTierPreview(
     conversationId,
     projectId,
     files,
+    quotes,
     writes,
     pinned,
     running,
@@ -23,6 +24,8 @@ export function useTierPreview(
     projectId?: string;
     /** Something is attached. */
     files: boolean;
+    /** Passages are quoted. */
+    quotes: boolean;
     /** The message may change files, so a brief it names counts too. */
     writes: boolean;
     /** The user chose the account. */
@@ -38,7 +41,15 @@ export function useTierPreview(
     let current = true;
     const timer = setTimeout(() => {
       // Without an answer the button simply goes on saying 自动.
-      api<RouteWhy | null>('/api/route/tier', { content: text, conversationId, projectId, files, writes, pinned }).then(
+      api<RouteWhy | null>('/api/route/tier', {
+        content: text,
+        conversationId,
+        projectId,
+        files,
+        quotes,
+        writes,
+        pinned,
+      }).then(
         (value) => current && setWhy(value ?? undefined),
         () => current && setWhy(undefined),
       );
@@ -47,7 +58,7 @@ export function useTierPreview(
       current = false;
       clearTimeout(timer);
     };
-  }, [api, text, conversationId, projectId, files, writes, pinned, running]);
+  }, [api, text, conversationId, projectId, files, quotes, writes, pinned, running]);
   return why;
 }
 

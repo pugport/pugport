@@ -161,7 +161,7 @@ const scopedComplexText =
 /** Distinct paths named in a request. */
 const requestPaths = (request: string) => [
   ...new Set(
-    (request.match(/(?:[a-z0-9_.-]+[\\/])*[a-z0-9_.-]+\.[a-z0-9]+/gi) ?? [])
+    (request.match(/(?<![a-z0-9_.-])(?:[a-z0-9_.-]+[\\/]){0,40}[a-z0-9_.-]+\.[a-z0-9]+/gi) ?? [])
       .filter((path) => /[\\/]/.test(path) || (/\.[a-z][a-z0-9]*$/i.test(path) && !/^(?:e\.g|i\.e)$/i.test(path)))
       .map((path) => path.toLowerCase()),
   ),
@@ -170,7 +170,7 @@ const requestPaths = (request: string) => [
 const requestFileCount = (request: string) =>
   Math.max(
     requestPaths(request).length,
-    ...[...request.matchAll(/(\d+)\s*个?\s*(?:files?\b|文件)/giu)].map((match) => Number(match[1])),
+    ...[...request.matchAll(/(?<!\d)(\d+)\s*个?\s*(?:files?\b|文件)/giu)].map((match) => Number(match[1])),
   );
 const codePath = /\.(?:[cm]?[jt]sx?|py|go|rs|java|kts?|cs|cpp|cc|c|h|hpp|rb|php|swift|scala|sh|ps1|sql|vue|svelte)$/i;
 
@@ -285,7 +285,7 @@ function taskPolicy(input: RunInput, settings: Settings, task?: TaskFloor) {
     suggested = undefined;
   if (
     suggested &&
-    !layaDecides &&
+    (!layaDecides || coordinator) &&
     (input.agentChild !== true || research) &&
     (complex || coordinator) &&
     effortLevels.indexOf(suggested) < effortLevels.indexOf(demand.effort)

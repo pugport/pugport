@@ -27,6 +27,12 @@ test('quality takes difficulty as thinking time, one step up; a tier the user na
     cause: 'asked',
     effort: 'medium',
   });
+  // Asked for more, it never thinks less than for an ordinary message, and names the model that runs.
+  const last: LastTurn = { user: small, tier: 'light', now: 'repeats' };
+  for (const options of [{ last }, { strongerThan: 'light' }] as const) {
+    const { tier, effort, cause, from } = pick(small, { goal: 'quality', ...options });
+    assert.deepEqual([tier, effort, cause, from], ['strong', 'high', 'again', 'light']);
+  }
 });
 
 test('work that was nearly Advanced thinks longer, and says so', () => {
@@ -51,7 +57,7 @@ test('a stronger answer is one tier up, and longer thinking at the top', () => {
 });
 
 test('carrying on never drops to a smaller model than the work already had', () => {
-  for (const text of ['继续', 'continue', '接着做']) {
+  for (const text of ['继续', '繼續', '接著做', 'continue', '接着做']) {
     assert.equal(after({ user: small, tier: 'strong' }, text).tier, 'strong', text);
     assert.notEqual(after({ user: small, tier: 'standard' }, text).tier, 'light', text);
   }

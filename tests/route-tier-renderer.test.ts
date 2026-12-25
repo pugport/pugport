@@ -124,7 +124,7 @@ app.whenReady().then(async()=>{let win;try{
  assert.equal(await label(),'自动');
  await type('给登录页加一个');await type('给登录页加一个忘记密码的链接。');await wait('!!document.querySelector(".composer-route .tier-note")');
  assert.equal(await label(),'自动 · 常规');assert.equal(await read('document.querySelector(".composer-route").title'),'常规档：要动手做，不只是回答');
- assert.deepEqual(await read('window.fixture.previews'),[{content:'给登录页加一个忘记密码的链接。',conversationId:'chat',projectId:'project',files:false,writes:true,pinned:false}],'one question per pause');
+ assert.deepEqual(await read('window.fixture.previews'),[{content:'给登录页加一个忘记密码的链接。',conversationId:'chat',projectId:'project',files:false,quotes:false,writes:true,pinned:false}],'one question per pause');
 
  // The keys change the next message only, stop at the top, and are free again at the judged tier.
  assert.equal(await key('ArrowUp'),false,'a plain arrow still moves the caret');

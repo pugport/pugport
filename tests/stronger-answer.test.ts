@@ -169,6 +169,77 @@ test('a tier picked while a task runs starts a task of its own', async (t) => {
   assert.equal((await done(second)).tier, 'strong');
 });
 
+test('words added to the running task join it when the whole chat has a tier, whatever model that led to', async (t) => {
+  let release = () => {};
+  const running = new Promise<void>((resolve) => (release = resolve));
+  const added: unknown[] = [];
+  const { workspace, controller, calls, done } = chat(t, async (context) => {
+    context.registerSteer?.(async (words) => void added.push(words));
+    if (calls.length === 1) await running;
+  });
+  // The account has no light model, so the task runs on one of another tier than the chat asks for.
+  controller.snapshots[0]!.models.shift();
+  const { id } = await workspace.createGeneralConversation();
+  const first = await workspace.send(id, { ...plain, tier: 'light' });
+  for (let tries = 0; tries < 500 && ![...controller.active.keys()].some((run) => controller.canSteer(run)); tries++)
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  const second = await workspace.send(id, { ...plain, content: 'And in French', tier: 'light' });
+  release();
+  assert.equal(second.workflow.id, first.workflow.id);
+  await done(first);
+  assert.equal(added.length, 1);
+});
+
+test('the same words about another passage are another request', async (t) => {
+  const { workspace, done } = chat(t);
+  const { id } = await workspace.createGeneralConversation();
+  await done(await workspace.send(id, plain));
+  const content = 'Put this passage into simpler words for me please';
+  for (const text of ['the storming of the Bastille', 'the Congress of Vienna']) {
+    const messageId = workspace.store
+      .messages(id)
+      .filter((message) => message.role === 'assistant')
+      .at(-1)!.id;
+    const { why } = await done(await workspace.send(id, { ...plain, content, quotes: [{ text, messageId }] }));
+    assert.equal(why?.cause, 'judged', text);
+  }
+  assert.equal(workspace.tierPreview(content, { conversationId: id, quotes: true })?.cause, 'judged');
+});
+
+test('a task pinned to a service goes on with a stronger model of it', async (t) => {
+  const { workspace, done } = chat(t, () => ({
+    nativeSessionId: 's',
+    output: 'COMBORUNNER_TASK_RESULT: {"status":"failed","summary":"Tests still fail"}',
+  }));
+  const { id } = await workspace.createGeneralConversation();
+  const build: MessageInput = { ...plain, mode: 'build', permissionMode: 'workspace-write', explicitWrite: true };
+  await done(await workspace.send(id, { ...build, autoEscalate: false, provider: 'codex' }), 'blocked');
+  const next = await done(await workspace.send(id, { ...build, autoEscalate: false, content: '继续' }), 'blocked');
+  assert.deepEqual([next.tier, next.why?.cause, next.flow.input.provider], ['standard', 'struggled', 'codex']);
+  const picked = await done(await workspace.send(id, { ...build, content: '继续', tier: 'strong' }), 'blocked');
+  assert.equal(picked.tier, 'strong');
+});
+
+test('a task that only waits for a job of its own goes on with its model', async (t) => {
+  let waiting = true;
+  const { workspace, done } = chat(t, () =>
+    waiting
+      ? {
+          nativeSessionId: 's',
+          output: 'COMBORUNNER_TASK_RESULT: {"status":"partial","summary":"The scan is running"}',
+        }
+      : undefined,
+  );
+  workspace.backgroundWait = () => ({ kind: 'media-analysis', jobId: 'scan', done: 0, total: 1 });
+  const { id } = await workspace.createGeneralConversation();
+  const build: MessageInput = { ...plain, mode: 'build', permissionMode: 'workspace-write', explicitWrite: true };
+  const { flow, tier } = await done(await workspace.send(id, { ...build, autoEscalate: false }), 'blocked');
+  waiting = false;
+  const next = await done(await workspace.continue(flow.id, 'The scan is done.', {}, { automatic: true }));
+  assert.equal(next.tier, tier);
+  assert.notEqual(next.why?.cause, 'struggled');
+});
+
 test('a proposal to confirm has the tier the user picked, and a resend keeps it', async (t) => {
   const { workspace, controller, done } = chat(t);
   const { id } = await workspace.createGeneralConversation();
@@ -285,4 +356,21 @@ test('a rule that names the model leaves no tier to show, and a tier picked for 
   assert.equal((await done(await workspace.send(id, { ...plain, content, tier: 'strong' }))).tier, 'strong');
   controller.settings.routingRules = rules(true);
   assert.equal((await done(await workspace.send(id, { ...plain, content, tier: 'strong' }))).tier, 'standard');
+});
+
+test('a long key or path in a message holds nothing up', async (t) => {
+  const { workspace, done } = chat(t);
+  for (const run of ['c0ffee42', 'a/b/c/d/']) {
+    let longest = 0;
+    let last = performance.now();
+    const timer = setInterval(() => {
+      longest = Math.max(longest, performance.now() - last);
+      last = performance.now();
+    }, 5);
+    const { id } = await workspace.createGeneralConversation();
+    await done(await workspace.send(id, { ...plain, content: run.repeat(6000) }));
+    clearInterval(timer);
+    // It took over four seconds.
+    assert.ok(longest < 2000, `${run}: ${longest}`);
+  }
 });

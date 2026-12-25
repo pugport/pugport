@@ -1415,6 +1415,7 @@ app.post('/api/route/tier', (req, res) => {
       conversationId: id,
       projectId: id,
       files: z.boolean().optional(),
+      quotes: z.boolean().optional(),
       writes: z.boolean().optional(),
       pinned: z.boolean().optional(),
     })

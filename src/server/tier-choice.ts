@@ -31,7 +31,9 @@ export const tierEffort = ({ tier, from, near }: RouteWhy): TierChoice['effort']
   tier === 'strong' && from === 'strong' ? 'xhigh' : tier === 'standard' && near ? 'high' : efforts[tier];
 
 const plain = (text: string) => text.replace(/[\s\p{P}]+/gu, '').toLowerCase();
-const wantsMore = /再|下一|换|\b(?:next|another|more|again|encore|suivante?s?|autres?)\b/iu;
+/** At the start, these ask for something new; "make the header more compact" does not. */
+const wantsMore =
+  /^.{0,4}(?:再|下一|[换換])|^(?:\S+\s+){0,2}(?:next|another|more|again|encore|suivante?s?|autres?)\b/iu;
 /** The same request once more says the last answer did not do it; "next", "yes" or "another joke" do not. */
 export const sentAgain = (text: string, before: string) =>
   plain(text) === plain(before) && facts(text).size >= 6 && !wantsMore.test(text);
@@ -48,7 +50,10 @@ export type TierOptions = {
 export function chooseTier(input: TaskInput, options: TierOptions = {}): TierChoice {
   const { goal, last, asked, strongerThan } = options;
   const judged = judgeDifficulty(input, goal);
-  const choice = (why: RouteWhy): TierChoice => ({ why, effort: tierEffort(why), judged, close: false });
+  const choice = (why: RouteWhy): TierChoice =>
+    goal === 'quality' && why.cause !== 'asked'
+      ? { why: { ...why, tier: 'strong' }, effort: qualityEfforts[why.tier], judged, close: false }
+      : { why, effort: tierEffort(why), judged, close: false };
   if (strongerThan) return choice({ tier: steppedTier(strongerThan, 1), cause: 'again', from: strongerThan });
   if (asked) return choice({ tier: asked, cause: 'asked' });
   const goesOn = last?.now === 'resumes' || carriesOn.test(input.text.trim());

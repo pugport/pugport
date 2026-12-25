@@ -582,9 +582,45 @@ test('without a model, words of code and maths are not taken for an executor', (
     'Use pi for the area of the circle',
   ])
     assert.equal(chosen(message), undefined, message);
-  assert.equal(chosen('Use Cursor to fix the login'), 'cursor');
-  assert.equal(chosen('让 cursor 修一下登录'), 'cursor');
+  for (const message of [
+    'Use Cursor to fix the login',
+    'use cursor to fix the login',
+    '让 cursor 修一下登录',
+    '用 cursor 修一下登录',
+    '用 cursor 继续',
+  ])
+    assert.equal(chosen(message), 'cursor', message);
   assert.equal(chosen('use claude for this'), 'claude');
+  const banned = (message: string, runtimeId?: string) =>
+    layaPolicy(state(message), { ...inference(), status: 'skipped', reason: 'rules' }, { runtimeId }, cards)
+      .excludeRuntimeIds;
+  assert.deepEqual(banned("Don't use cursor: pointer on disabled buttons"), []);
+  assert.deepEqual(banned('分页不要用 cursor，用 offset', 'cursor'), []);
+  assert.deepEqual(banned('这次不要用 cursor'), ['cursor']);
+});
+
+test('a card answers to part of its name, and ruling out a service rules out each of its accounts', () => {
+  const card = (id: string, label: string, provider: RuntimeTarget['provider'] = 'pi'): RuntimeTarget => ({
+    ...targets[0]!,
+    id,
+    provider,
+    label,
+  });
+  const cards = [
+    card('kimi', 'Kimi（月之暗面）'),
+    card('glm', '智谱 GLM'),
+    card('gemini', 'Google Gemini'),
+    card('home', 'Claude · 本机', 'claude'),
+    card('work', 'Claude 2', 'claude'),
+  ];
+  const plain = (message: string) =>
+    layaPolicy(state(message), { ...inference(), status: 'skipped', reason: 'rules' }, {}, cards);
+  assert.equal(plain('用 Kimi 翻译成英文：今天下雨').runtimeId, 'kimi');
+  assert.equal(plain('use gemini for this').runtimeId, 'gemini');
+  assert.deepEqual(plain('这次别用 GLM，它太慢了').excludeRuntimeIds, ['glm']);
+  assert.deepEqual(plain("Fix the login, but don't use Claude").excludeRuntimeIds, ['home', 'work']);
+  for (const message of ['用 Google 搜一下今天的新闻', "Don't use Google for this", 'use a for loop'])
+    assert.deepEqual([plain(message).runtimeId, plain(message).excludeRuntimeIds], [undefined, []], message);
 });
 
 test('a brief that cannot be read raises a guess, not a tier the user picked', () => {

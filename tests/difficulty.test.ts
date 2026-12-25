@@ -134,6 +134,6 @@ test('a very long message takes no longer than a page of text', () => {
   const short = time(page);
   assert.ok(time(page.repeat(200)) < short * 5 + 200);
   // Nor does one without spaces or punctuation: a speech transcript, a key.
-  for (const run of ['会议记录没有标点', 'c0ffee42', '01234567'])
-    assert.ok(time(run.repeat(6000)) < short * 5 + 200, run);
+  for (const run of ['会议记录没有标点', 'c0ffee42', '01234567', '下周二3点在A座12楼讨论Q4的OKR'])
+    assert.ok(time(run.repeat(Math.ceil(48_000 / run.length))) < short * 5 + 200, run);
 });

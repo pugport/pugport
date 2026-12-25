@@ -555,7 +555,8 @@ function explicitReplyLanguage(message: string): string | undefined {
     .replace(/^\s*>.*$/gm, ' ')
     .replace(/「[^」]*」|『[^』]*』|“[^”]*”|«[^»]*»|"[^"\n]*"|‘[^’]*’|'[^'\n]*'/g, ' ')
     .replace(/https?:\/\/\S+/g, ' ')
-    .replace(/[A-Za-z]:\\[^\s，。；]*|(?:\.{0,2}\/)?[\w.-]+(?:\/[\w.-]+)+/g, ' ');
+    // Only from where a run of these characters starts, or a long key takes seconds.
+    .replace(/[A-Za-z]:\\[^\s，。；]*|(?<![\w.-])(?:\.{0,2}\/)?[\w.-]+(?:\/[\w.-]+)+/g, ' ');
   const names: Record<string, string> = {
     中文: '简体中文',
     简体中文: '简体中文',
@@ -845,7 +846,7 @@ export class Workspace {
     const files = !!message.attachments?.length;
     const last = this.lastTurn(
       this.store.contextMessages(workflow.conversationId, workflow.userMessageId).reverse(),
-      { content: message.content, files, resumed: message.resumed },
+      { content: message.content, files: files || !!message.quotes?.length, resumed: message.resumed },
       workflow.id,
     );
     const choice = this.controller.chooseTier(
@@ -861,7 +862,7 @@ export class Workspace {
     );
     const unseen =
       workflow.input.permissionMode !== 'read-only' && (brief === null || !!workflow.priorTaskRouting?.briefUnreadable);
-    return { unseen, choice: unseen ? sizeUnknown(choice) : choice };
+    return { unseen, choice: unseen ? sizeUnknown(choice, this.controller.settings.routeGoal) : choice };
   }
   private async judgeLaya(workflow: Workflow, project: Project, signal: AbortSignal, inferenceSignal = signal) {
     if (workflow.laya || workflow.delegation || workflow.input.backgroundTrigger) return;
@@ -6206,7 +6207,7 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
       ) ||
       (selected.model && selected.model !== run.route.model) ||
       (selected.effort && selected.effort !== run.route.effort) ||
-      (selected.tier && selected.tier !== this.tierOf(run)) ||
+      (selected.tier && selected.tier !== workflow.input.tier && selected.tier !== this.tierOf(run)) ||
       (selected.mode === 'chat' && resolved.permissionMode !== workflow.input.permissionMode) ||
       (selected.permissionMode !== workflow.input.permissionMode &&
         resolved.permissionMode !== workflow.input.permissionMode) ||
@@ -7896,7 +7897,7 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
   }
   private isTextContinuation(input: MessageInput): boolean {
     return (
-      /^(?:请\s*)?(?:继续(?:啊|吧|做完)?|接着(?:做|来|执行)?|续接|我同意)(?:[。！!])?\s*$|^(?:please\s+)?(?:continue|resume|go on|keep going)(?:[.!])?\s*$/iu.test(
+      /^(?:[请請]\s*)?(?:[继繼][续續](?:啊|吧|做完)?|接[着著](?:做|来|來|执行|執行)?|[续續]接|我同意)(?:[。！!])?\s*$|^(?:please\s+)?(?:continue|resume|go on|keep going)(?:[.!])?\s*$/iu.test(
         input.content.trim(),
       ) &&
       !input.quotes?.length &&
@@ -8295,14 +8296,11 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
       .map((runId) => this.controller.run(runId))
       .find((run) => run?.stepId && run.route.runtimeId && !run.visualAssistant);
     // The user picked another tier, or the model did not manage the work: routing chooses again, a tier up.
-    if (
-      last &&
-      !old.delegation &&
-      automaticallyRouted(old) &&
-      (tier ? tier !== this.tierOf(last) : runFault(last) === 'work')
-    )
+    const again =
+      last && !old.delegation && (tier ? tier !== this.tierOf(last) : !old.waitingOn && runFault(last) === 'work');
+    if (again && automaticallyRouted(old))
       return { runtimeId: undefined, provider: undefined, model: undefined, effort: undefined };
-    if (old.input.runtimeId) return {};
+    if (old.input.runtimeId || (again && !old.input.model)) return {};
     const project = this.store.get<Project>('project', old.projectId);
     if (!last || !project) return {};
     const pinned = { runtimeId: last.route.runtimeId, model: last.route.model, effort: last.route.effort };
@@ -10064,7 +10062,14 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
   /** What the built-in judgment says of this text as the chat's next message. Nothing is stored or leaves this computer. */
   tierPreview(
     content: string,
-    about: { conversationId?: string; projectId?: string; files?: boolean; writes?: boolean; pinned?: boolean } = {},
+    about: {
+      conversationId?: string;
+      projectId?: string;
+      files?: boolean;
+      quotes?: boolean;
+      writes?: boolean;
+      pinned?: boolean;
+    } = {},
   ): RouteWhy | undefined {
     const { settings } = this.controller;
     const conversation = about.conversationId
@@ -10072,9 +10077,15 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
       : undefined;
     const project = about.projectId ? this.store.get<Project>('project', about.projectId) : undefined;
     const messages = conversation ? this.store.messages(conversation.id).reverse() : [];
+    const files = about.files || about.quotes;
+    const resumed =
+      !!conversation &&
+      !files &&
+      this.isTextContinuation({ content } as MessageInput) &&
+      !!this.textContinuationTarget(conversation, /我同意/u.test(content));
     const last = this.lastTurn(
       messages.filter((message) => message.replyIdentity?.kind !== 'system'),
-      { content, files: about.files },
+      { content, files, resumed },
     );
     const brief = project && about.writes ? referencedBrief(content, project.path) : undefined;
     const judged = this.controller.chooseTier(
@@ -10085,7 +10096,7 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
       return;
     const unseen =
       brief === null || (project && about.writes && this.taskBefore(content, true, messages, project)?.briefUnreadable);
-    const { why, close } = unseen ? sizeUnknown(judged) : judged;
+    const { why, close } = unseen ? sizeUnknown(judged, settings.routeGoal) : judged;
     // The model the user chose for close calls has the last word on this one, in the chats where it is asked.
     const mode = settings.laya?.mode ?? 'rules';
     const asks =
@@ -10142,8 +10153,13 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
       follow: newestFirst.slice(asked + 1).some((item) => item.role === 'user'),
     };
     if (now.resumed) turn.now = 'resumes';
-    // The same words with another file are another request.
-    else if (!now.files && !message.attachments?.length && sentAgain(now.content, message.content))
+    // The same words with another file or quote are another request.
+    else if (
+      !now.files &&
+      !message.attachments?.length &&
+      !message.quotes?.length &&
+      sentAgain(now.content, message.content)
+    )
       turn.now = 'repeats';
     const previous = message.workflowId ? this.store.get<Workflow>('workflow', message.workflowId) : undefined;
     const runs = previous ? this.storedRuns(previous) : [];
@@ -10154,7 +10170,8 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
     turn.failed = runs.reduce((sum, item) => sum + (item.storySummary?.failedStepCount ?? 0), 0);
     // A model the user named says nothing about the tiers; an account they pinned leaves the model to PugPort.
     if (!userPicked(previous) || !(previous.ownSelection ?? previous.input).model) turn.tier = this.tierOf(run);
-    turn.fault = runFault(run);
+    // A task that waits for a job of its own did what it could.
+    if (!previous.waitingOn) turn.fault = runFault(run);
     return turn;
   }
   private priorTaskRouting(workflow: Workflow, project: Project): Workflow['priorTaskRouting'] {
