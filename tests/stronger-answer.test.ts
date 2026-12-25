@@ -191,24 +191,38 @@ test('a tier picked while a task runs starts a task of its own', async (t) => {
   assert.equal((await done(second)).tier, 'strong');
 });
 
-test('words added to the running task join it when the whole chat has a tier, whatever model that led to', async (t) => {
+test('words added to a task that goes on join it when the whole chat has a tier, whatever model that led to', async (t) => {
   let release = () => {};
   const running = new Promise<void>((resolve) => (release = resolve));
+  t.after(release);
   const added: unknown[] = [];
   const { workspace, controller, calls, done } = chat(t, async (context) => {
+    if (calls.length === 1)
+      return {
+        nativeSessionId: 's',
+        output: `COMBORUNNER_TASK_RESULT: ${JSON.stringify({ status: 'blocked', summary: 'Two files', question: { text: 'Which file?' } })}`,
+      };
     context.registerSteer?.(async (words) => void added.push(words));
-    if (calls.length === 1) await running;
+    await running;
   });
-  // The account has no light model, so the task runs on one of another tier than the chat asks for.
+  // The account has no light model, and a task that goes on keeps the model it ran on.
   controller.snapshots[0]!.models.shift();
   const { id } = await workspace.createGeneralConversation();
-  const first = await workspace.send(id, { ...plain, tier: 'light' });
+  const build: MessageInput = {
+    ...plain,
+    mode: 'build',
+    permissionMode: 'workspace-write',
+    explicitWrite: true,
+    autoEscalate: false,
+    tier: 'light',
+  };
+  await done(await workspace.send(id, { ...build, content: 'Rename the variable x to count in main.py' }), 'blocked');
+  const next = await workspace.send(id, { ...build, content: '继续' });
   for (let tries = 0; tries < 500 && ![...controller.active.keys()].some((run) => controller.canSteer(run)); tries++)
     await new Promise((resolve) => setTimeout(resolve, 10));
-  const second = await workspace.send(id, { ...plain, content: 'And in French', tier: 'light' });
-  release();
-  assert.equal(second.workflow.id, first.workflow.id);
-  await done(first);
+  assert.equal(calls[1]!.route.why, undefined);
+  const more = await workspace.send(id, { ...build, content: 'And also rename y to total' });
+  assert.equal(more.workflow.id, next.workflow.id);
   assert.equal(added.length, 1);
 });
 
