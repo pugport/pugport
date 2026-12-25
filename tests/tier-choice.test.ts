@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { chooseTier, type LastTurn, type TierOptions } from '../src/server/tier-choice.ts';
+import { chooseTier, sentAgain, type LastTurn, type TierOptions } from '../src/server/tier-choice.ts';
 import { tierBasis } from '../src/shared/route-why.ts';
 
 const small = '把“谢谢你”翻译成英文。';
@@ -14,13 +14,14 @@ const after = (last: LastTurn, text: string) => pick(text, { last });
 test('a greeting is answered at once in every mode', () => {
   for (const goal of ['save', 'balanced', 'quality'] as const) {
     const { tier, effort } = pick('你好', { goal });
-    assert.deepEqual([tier, effort], ['light', 'low'], goal);
+    assert.deepEqual([tier, effort], [goal === 'quality' ? 'strong' : 'light', 'low'], goal);
   }
 });
 
 test('quality takes difficulty as thinking time, one step up; a tier the user names is taken as it is', () => {
   assert.equal(pick(small).effort, 'low');
-  assert.equal(pick(small, { goal: 'quality' }).effort, 'medium');
+  const best = pick(small, { goal: 'quality' });
+  assert.deepEqual([best.tier, best.effort], ['strong', 'medium']);
   assert.deepEqual(pick(small, { goal: 'quality', asked: 'standard' }), {
     tier: 'standard',
     cause: 'asked',
@@ -48,10 +49,10 @@ test('carrying on never drops to a smaller model than the work already had', () 
 });
 
 test('the same message sent again gets the next tier, whatever else it says', () => {
-  const again = after({ user: small, tier: 'light' }, `${small} `);
+  const again = after({ user: small, tier: 'light', now: 'repeats' }, small);
   assert.deepEqual([again.tier, again.cause, again.from], ['standard', 'again', 'light']);
   // At the top there is no other tier, only more thought.
-  const top = after({ user: small, tier: 'strong' }, small);
+  const top = after({ user: small, tier: 'strong', now: 'repeats' }, small);
   assert.deepEqual([top.tier, top.effort], ['strong', 'xhigh']);
 });
 
@@ -61,6 +62,42 @@ test('work that failed moves up; an account, a network or a stop that failed doe
   assert.notEqual(after({ user: small, tier: 'standard', fault: 'other' }, '继续').tier, 'strong');
   // The user picked that model, so its result says nothing about the tiers.
   assert.equal(after({ user: small, fault: 'work' }, small).cause, 'judged');
+  // The Continue button goes on with a task without a word.
+  assert.equal(after({ user: small, tier: 'light', fault: 'work', now: 'resumes' }, small).tier, 'standard');
+});
+
+test('only a request of some length sent twice is a complaint; "next" and "yes" are not', () => {
+  const request = 'Write a short summary of these notes for the team';
+  assert.ok(sentAgain(`${request}. `, request));
+  assert.ok(sentAgain('帮我把这份会议记录整理成要点', '帮我把这份会议记录整理成要点。'));
+  assert.ok(!sentAgain(request, `${request} in French`));
+  for (const text of [
+    '继续',
+    '下一题',
+    'yes',
+    'Next question',
+    'Tell me another joke about cats and dogs',
+    '再讲一个关于小猫和小狗的笑话',
+  ])
+    assert.ok(!sentAgain(text, text), text);
+});
+
+test('a chosen model is asked only about a new request that could go either way', () => {
+  const close = (text: string, options: TierOptions = {}) =>
+    chooseTier({ text, follow: !!options.last }, options).close;
+  const texts = [
+    '你好',
+    small,
+    '把标题改成蓝色',
+    '给登录页加一个忘记密码的链接。',
+    '比较这两种方案，给出建议',
+    '重构支付模块',
+  ];
+  for (const text of texts) {
+    assert.equal(close(text), chooseTier({ text }).judged.close, text);
+    assert.ok(!close(text, { asked: 'light' }) && !close(text, { goal: 'quality' }), text);
+  }
+  for (const text of ['继续', '继续把它做完']) assert.ok(!close(text, { last: { user: small, tier: 'light' } }), text);
 });
 
 test('a complaint moves up only when the last model was probably too weak, and always the second time', () => {

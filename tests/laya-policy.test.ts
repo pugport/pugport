@@ -560,6 +560,39 @@ test('a card named as the topic of a question is not assigned when Laya sees no 
     assert.deepEqual(alone(message).excludeRuntimeIds, ['api-deepseek'], message);
 });
 
+test('without a model, words of code and maths are not taken for an executor', () => {
+  const cards = (['claude', 'cursor', 'pi'] as const).map((provider): RuntimeTarget => ({
+    ...targets[0]!,
+    id: provider,
+    provider,
+    label: { claude: 'Claude', cursor: 'Cursor', pi: 'Pi' }[provider],
+  }));
+  const chosen = (message: string) =>
+    layaPolicy(state(message), { ...inference(), status: 'skipped', reason: 'rules' }, {}, cards).runtimeId;
+  for (const message of [
+    'Rewrite the map call: use a for loop',
+    'Use cursor: pointer on all buttons',
+    '用 cursor 做分页，不要用 offset',
+    'Use pi for the area of the circle',
+  ])
+    assert.equal(chosen(message), undefined, message);
+  assert.equal(chosen('Use Cursor to fix the login'), 'cursor');
+  assert.equal(chosen('让 cursor 修一下登录'), 'cursor');
+  assert.equal(chosen('use claude for this'), 'claude');
+});
+
+test('a brief that cannot be read raises a guess, not a tier the user picked', () => {
+  const choose = (asked?: 'light') =>
+    layaPolicy(
+      state('Implement the spec in ../shared/spec.md'),
+      { ...inference(), status: 'skipped', reason: 'rules' },
+      { briefUnreadable: true, choice: chooseTier({ text: 'Implement the spec' }, { asked }) },
+      targets,
+    ).suggestedTier;
+  assert.equal(choose(), 'strong');
+  assert.equal(choose('light'), 'light');
+});
+
 test('optional v6 orchestration and schedule_intent heads stay advice-only without granting permissions', () => {
   const policy = layaPolicy(
     state('帮我只读调研三个云厂商价格并每天早上八点追踪变化'),

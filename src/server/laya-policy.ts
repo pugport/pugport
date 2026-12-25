@@ -73,6 +73,9 @@ const thenWork =
 const asksAbout =
   /什么|什麼|怎么|怎麼|怎样|如何|为何|为什么|為什麼|是不是|哪|多少|几|吗|嗎|呢|\b(?:what|when|how|why|which|who|whether|does|did|is|are|was|should)\b/iu;
 
+/** "Use cursor: pointer", "用 pi 计算": in code and maths these are words, unless spelled as the product or handed the work. */
+const everydayUse = /^(?:调用|使用|用|use)\s*(?:cursor|pi)$/;
+
 /** A deliberately narrow grammar: ambiguous prose stays with normal routing and a visible conflict. */
 export function layaPolicy(
   state: LayaState,
@@ -181,13 +184,19 @@ export function layaPolicy(
       if (!named && !partial) continue;
       const exclude = /不要|别|禁止|不再|^不|排除|do not|don't|exclude/iu.test(match[0]);
       if (!choices) {
+        // Part of a name is any word: "use a for loop" is no order for Claude.
+        const spelled = named?.pattern.exec(tail)![0];
+        if (!spelled) continue;
         const before = clause.slice(0, match.index).split(separators).at(-1)!;
-        const after = tail.slice((named ? named.pattern.exec(tail)! : [token!])[0]!.length);
+        const after = tail.slice(spelled.length);
         // Leaving out a card the user didn't mean to ban costs little; using one they banned doesn't.
         if (
           exclude
             ? asksAbout.test(before)
-            : !leadIn.test(before) || !thenWork.test(after) || asksAbout.test(after.split(separators)[0]!)
+            : everydayUse.test(match[0].toLowerCase() + spelled) ||
+              !leadIn.test(before) ||
+              !thenWork.test(after) ||
+              asksAbout.test(after.split(separators)[0]!)
         )
           continue;
       }
@@ -296,7 +305,8 @@ export function layaPolicy(
   else policy.reasons.push('No model judgment and no built-in one; ordinary routing applies.');
   // Only work whose size nobody can see gets the precaution: a message cut to fit, or a brief that cannot be read.
   // A model that is busy, slow or offline is not a reason to spend the strongest model: this computer has answered.
-  if (compacted || input.briefUnreadable) {
+  // A tier the user picked, or one raised after a failure, was not a guess at the size.
+  if ((compacted || input.briefUnreadable) && (input.choice?.why.cause ?? 'judged') === 'judged') {
     policy.needsAssessment = true;
     policy.reasons.push(
       compacted

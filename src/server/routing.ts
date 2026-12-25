@@ -227,9 +227,9 @@ function taskPolicy(input: RunInput, settings: Settings, task?: TaskFloor) {
   const goal = settings.routeGoal ?? 'balanced';
   // The user chose the tier for this message: it holds in every mode, and no rule moves it.
   const asked = !!suggestedTier && input.tierWhy?.cause === 'asked';
-  // Outside quality mode the judged tier decides for the main task; the local text classifier only flags a conflict
-  // for the assessment (workspace judgeLaya). Quality mode keeps its strong floor.
-  const layaDecides = !!suggestedTier && input.agentChild !== true && (goal !== 'quality' || asked);
+  // The judged tier decides for the main task; the local text classifier only flags a conflict for the assessment
+  // (workspace judgeLaya). For Quality only a judgment that has weighed the goal does (tier-choice.ts).
+  const layaDecides = !!suggestedTier && input.agentChild !== true && (goal !== 'quality' || !!input.tierWhy);
   if (suggestedTier) complex = suggestedTier === 'strong' || (input.agentChild !== true && !layaDecides && complex);
   // Weighing sources is never light work; without a judged tier it keeps the strongest model.
   complex ||= research && !layaDecides;
@@ -278,6 +278,7 @@ function taskPolicy(input: RunInput, settings: Settings, task?: TaskFloor) {
     suggested = undefined;
   if (
     suggested &&
+    !layaDecides &&
     (input.agentChild !== true || research) &&
     (complex || coordinator) &&
     effortLevels.indexOf(suggested) < effortLevels.indexOf(demand.effort)

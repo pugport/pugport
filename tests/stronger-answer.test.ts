@@ -17,7 +17,7 @@ const plain: MessageInput = {
   autoEscalate: true,
 };
 /** One Codex account with a model of each tier; every answer names the model that gave it. */
-function chat(t: TestContext) {
+function chat(t: TestContext, answer?: (context: ExecuteContext) => unknown) {
   const f = fixture(t);
   f.controller.snapshots[0]!.models = Object.keys(tierOf).map((id) => ({
     id,
@@ -29,11 +29,11 @@ function chat(t: TestContext) {
   const calls: ExecuteContext[] = [];
   t.mock.method(codexAdapter, 'execute', async (context: ExecuteContext) => {
     calls.push(context);
-    return result('completed', `Answered by ${context.route.model}`);
+    return (await answer?.(context)) ?? result('completed', `Answered by ${context.route.model}`);
   });
-  const done = async (sent: { workflow: Workflow }) => {
+  const done = async (sent: { workflow: Workflow }, status = 'completed') => {
     const flow = await finished(f.workspace, sent.workflow.id);
-    assert.equal(flow.status, 'completed', flow.error ?? '');
+    assert.equal(flow.status, status, flow.error ?? '');
     const { model, effort } = calls.at(-1)!.route;
     return { flow, tier: tierOf[model!], effort, why: flow.laya?.policy.why };
   };
@@ -73,6 +73,13 @@ test('a stronger model on another account is shown the answer it has to better',
   controller.snapshots = [{ ...snapshot, id: 'second', accountFingerprint: 'synthetic-second' }];
   await done(await workspace.resendMessage(id, first.message.id, undefined, true));
   assert.match(calls.at(-1)!.input.prompt, /上一次对这条消息的输出[^]*Answered by gpt-6-luna/);
+  // Its own session of an earlier turn does not hold that answer either.
+  const next = await workspace.send(id, { ...plain, content: 'Thanks' });
+  await done(next);
+  controller.targets = [target];
+  controller.snapshots = [snapshot];
+  await done(await workspace.resendMessage(id, next.message.id, undefined, true));
+  assert.match(calls.at(-1)!.input.prompt, /续接本对话的原生会话[^]*上一次对这条消息的输出/);
 });
 
 test('a stronger answer leaves the pinned model but not the pinned account', async (t) => {
@@ -93,6 +100,98 @@ test('a tier chosen for one message holds for that message only', async (t) => {
   assert.deepEqual(chosen.why, { tier: 'strong', cause: 'asked' });
   const next = await done(await workspace.send(id, { ...plain, content: 'Thanks' }));
   assert.equal(next.tier, 'light');
+});
+
+test('going on, or asking for the next one, is no complaint; the same request sent twice is', async (t) => {
+  const { workspace, done } = chat(t);
+  const { id } = await workspace.createGeneralConversation();
+  const say = async (content: string) => done(await workspace.send(id, { ...plain, content }));
+  await say('Hello');
+  for (const content of ['continue', 'continue', 'next', 'next']) {
+    const { tier, why } = await say(content);
+    assert.deepEqual([tier, why?.cause], ['light', 'judged'], content);
+  }
+  const request = 'Translate "good morning" into French for me please';
+  const first = await say(request);
+  const again = await say(request);
+  assert.deepEqual([again.why?.cause, again.why?.from], ['again', first.tier]);
+});
+
+test('on a pinned account "go on" keeps the tier of the work, and a part handed out is not the last turn', async (t) => {
+  const { workspace, done } = chat(t);
+  const { id } = await workspace.createGeneralConversation();
+  const pinned = { ...plain, runtimeId: 'mock' };
+  const sent = await workspace.send(id, { ...pinned, tier: 'strong' });
+  await done(sent);
+  const part = workspace.store.addMessage(id, 'user', 'Look this up', sent.workflow.id);
+  workspace.store.save('workflow', 'part', id, {
+    ...workspace.store.get<Workflow>('workflow', sent.workflow.id)!,
+    id: 'part',
+    userMessageId: part.id,
+    delegation: { parentId: sent.workflow.id, depth: 1 },
+  });
+  workspace.store.save('message', part.id, id, { ...part, workflowId: 'part' });
+  assert.equal(workspace.tierPreview('继续', { conversationId: id }).tier, 'strong');
+  assert.equal((await done(await workspace.send(id, { ...pinned, content: '继续' }))).tier, 'strong');
+});
+
+test('work that failed goes on one tier up, unless the user picks the tier', async (t) => {
+  let failing = true;
+  const { workspace, done } = chat(t, () =>
+    failing
+      ? { nativeSessionId: 's', output: 'COMBORUNNER_TASK_RESULT: {"status":"failed","summary":"Tests still fail"}' }
+      : undefined,
+  );
+  const { id } = await workspace.createGeneralConversation();
+  const build: MessageInput = { ...plain, mode: 'build', permissionMode: 'workspace-write', explicitWrite: true };
+  await done(await workspace.send(id, { ...build, autoEscalate: false }), 'blocked');
+  assert.equal(workspace.tierPreview('继续', { conversationId: id }).tier, 'standard');
+  const next = await done(await workspace.send(id, { ...build, autoEscalate: false, content: '继续' }), 'blocked');
+  assert.deepEqual([next.tier, next.why?.cause, next.why?.from], ['standard', 'struggled', 'light']);
+  failing = false;
+  const picked = await done(await workspace.send(id, { ...build, content: '继续', tier: 'light' }));
+  assert.deepEqual([picked.tier, picked.why?.cause], ['light', 'asked']);
+});
+
+test('a tier picked while a task runs starts a task of its own', async (t) => {
+  let release = () => {};
+  const running = new Promise<void>((resolve) => (release = resolve));
+  const { workspace, controller, calls, done } = chat(t, async (context) => {
+    context.registerSteer?.(async () => {});
+    if (calls.length === 1) await running;
+  });
+  const { id } = await workspace.createGeneralConversation();
+  const first = await workspace.send(id, plain);
+  for (let tries = 0; tries < 500 && ![...controller.active.keys()].some((run) => controller.canSteer(run)); tries++)
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  const second = await workspace.send(id, { ...plain, content: 'Prove it', tier: 'strong' });
+  release();
+  assert.notEqual(second.workflow.id, first.workflow.id);
+  assert.equal((await done(second)).tier, 'strong');
+});
+
+test('a proposal to confirm has the tier the user picked, and a resend keeps it', async (t) => {
+  const { workspace, controller, done } = chat(t);
+  const { id } = await workspace.createGeneralConversation();
+  const first = await workspace.send(id, { ...plain, tier: 'strong' });
+  await done(first);
+  assert.equal((await done(await workspace.resendMessage(id, first.message.id))).tier, 'strong');
+  controller.settings.decisionMode = 'confirm';
+  const { workflow } = await workspace.send(id, { ...plain, tier: 'standard' });
+  await workspace.tickQueue();
+  const { proposal } = workspace.store.get<Workflow>('workflow', workflow.id)!.routingReview!;
+  assert.deepEqual([proposal.model, proposal.effort], ['gpt-6.2-sol', 'medium']);
+});
+
+test('with the target Quality the preview names the model that runs', async (t) => {
+  const { workspace, controller, done } = chat(t);
+  controller.settings.routeGoal = 'quality';
+  const { id } = await workspace.createGeneralConversation();
+  assert.equal(workspace.tierPreview('Hello').tier, 'strong');
+  assert.deepEqual(await done(await workspace.send(id, plain)).then(({ tier, effort }) => [tier, effort]), [
+    'strong',
+    'low',
+  ]);
 });
 
 test('the preview answers on this computer and stores nothing', async (t) => {

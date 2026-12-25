@@ -1,4 +1,4 @@
-import { chooseTier, type TierOptions } from './tier-choice.ts';
+import { chooseTier, type TierChoice, type TierOptions } from './tier-choice.ts';
 import { tierBasis } from '../shared/route-why.ts';
 import type { TaskInput } from './difficulty.ts';
 import { antigravityAdapter } from './adapters/antigravity.ts';
@@ -4861,9 +4861,9 @@ export class Controller extends EventEmitter {
    * What a message would get if sent now, by the same built-in judgment; nothing is asked or sent. Only the user's
    * own words are judged: an assembled prompt carries history and file names that say nothing about the task's size.
    */
-  preview(input: RunInput) {
+  preview(input: RunInput, choice?: TierChoice) {
     if (!input.suggestedTier && !input.model && !input.agentChild && !input.resumeRunId && input.routingPrompt) {
-      const { why, effort } = this.chooseTier({ text: input.routingPrompt });
+      const { why, effort } = choice ?? this.chooseTier({ text: input.routingPrompt });
       input = {
         ...input,
         suggestedTier: why.tier,
