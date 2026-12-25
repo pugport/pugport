@@ -1417,7 +1417,8 @@ app.post('/api/route/tier', (req, res) => {
       files: z.boolean().optional(),
       quotes: z.boolean().optional(),
       writes: z.boolean().optional(),
-      pinned: z.boolean().optional(),
+      runtimeId: z.string().max(200).optional(),
+      tier: routeTier.optional(),
     })
     .strict()
     .parse(req.body);
@@ -1767,8 +1768,9 @@ const messageSchema = z
     runtimeId: z.string().max(100).optional(),
     model: z.string().max(300).optional(),
     effort: z.string().max(40).optional(),
-    /** How strong a model this message gets, picked by the owner instead of judged. */
+    /** How strong a model this message gets, picked by the owner instead of judged; or every message of the chat. */
     tier: routeTier.optional(),
+    tierFromChat: z.literal(true).optional(),
     autoEscalate: z.boolean().default(true),
     allowExecutorFallback: z.boolean().optional(),
     verificationCommand: z.string().max(4000).optional(),
@@ -2458,6 +2460,8 @@ app.post('/api/workflows/:id/continue', async (req, res) => {
       provider: z.enum(activeProviders).optional(),
       model: z.string().max(300).optional(),
       effort: z.string().max(40).optional(),
+      /** The tier kept for the whole chat. */
+      tier: routeTier.optional(),
     })
     .strict()
     .parse(req.body);
@@ -2465,7 +2469,8 @@ app.post('/api/workflows/:id/continue', async (req, res) => {
   res.status(201).json(
     await workspace.continue(req.params.id, content, {
       ...overrides,
-      ...(overrides.runtimeId || overrides.provider || (old && userPicked(old))
+      ...(overrides.tier ? { tierFromChat: true } : {}),
+      ...(overrides.runtimeId || overrides.provider || (!overrides.tier && old && userPicked(old))
         ? { allowExecutorFallback: false }
         : {}),
       ...(overrides.permissionMode === 'workspace-write' ? { permissionReauthorized: true } : {}),

@@ -1,15 +1,19 @@
 import type { RouteTier, RouteWhy, Settings } from '../shared/types.ts';
 import { judgeDifficulty, type Difficulty, type TaskInput, type TurnBefore } from './difficulty.ts';
 import { saidModel } from './said-model.ts';
-import { carriesOn, facts } from './task-rules.ts';
+import { carriesOn, facts, worksOnFiles } from './task-rules.ts';
 import { steppedTier, tierOrder as order } from '../shared/route-why.ts';
 
 /** The turn before a message in the same chat, as far as it says how hard the work is. */
 export type LastTurn = TurnBefore & {
   /** It was not the chat's first message. */
   follow?: boolean;
-  /** The tier it ran on; absent when the user picked the model. */
+  /** The tier it ran on, or was to run on if it never started; absent when the user picked the model. */
   tier?: RouteTier;
+  /** It got the better half of that tier. */
+  near?: true;
+  /** The highest tier its model answers for that account: a stronger one has to be above this. */
+  reaches?: RouteTier;
   /** `work`: its run did not manage the task. `other`: an account, the network or the user ended it. */
   fault?: 'work' | 'other';
   /** What this message is to that turn: more of its task, or its request sent again. */
@@ -46,18 +50,24 @@ export type TierOptions = {
   last?: LastTurn;
   /** The tier the user chose for this message. */
   asked?: RouteTier;
+  /** They chose it for the whole chat: what the message itself says about the model goes first. */
+  askedForChat?: boolean;
   /** The user wants the same message answered by something stronger than this. */
   strongerThan?: RouteTier;
   /** The user's own words, when the text to judge holds more than those: only they can order a model. */
   words?: string;
+  /** The message may change the files of a project. */
+  writes?: boolean;
 };
 /** The tier for one message and why: the user's own choice first, then what the words order or what went wrong before, then the judgment. */
 export function chooseTier(input: TaskInput, options: TierOptions = {}): TierChoice {
-  const { goal, last, asked, strongerThan, words = input.text } = options;
+  const { goal, last, asked, askedForChat, strongerThan, words = input.text, writes } = options;
   // What an order about the model says is no part of the work.
-  const said = strongerThan || asked ? undefined : saidModel(words);
+  const said = strongerThan || (asked && !askedForChat) ? undefined : saidModel(words);
   const text = said?.rest ? input.text.replace(words, () => said.rest!) : input.text;
   const judged = judgeDifficulty({ ...input, text }, goal);
+  // The smallest models often leave a change to files half done: that is nearly General at least.
+  if (writes && goal !== 'save' && judged.tier === 'light') judged.near ||= worksOnFiles(text, judged.category);
   const choice = (why: RouteWhy): TierChoice =>
     goal === 'quality' && why.cause !== 'asked'
       ? { why: { ...why, tier: 'strong' }, effort: qualityEfforts[why.tier], judged, close: false }
@@ -68,8 +78,13 @@ export function chooseTier(input: TaskInput, options: TierOptions = {}): TierCho
           judged,
           close: false,
         };
-  if (strongerThan) return choice({ tier: steppedTier(strongerThan, 1), cause: 'again', from: strongerThan });
-  if (asked) return choice({ tier: asked, cause: 'asked' });
+  if (strongerThan) {
+    const again = choice({ tier: steppedTier(strongerThan, 1), cause: 'again', from: strongerThan });
+    // Only thinking longer is left: that is for the model that answered, which the message may name.
+    const named = strongerThan === 'strong' ? saidModel(words) : undefined;
+    return named && 'tier' in named ? { ...again, model: named.model } : again;
+  }
+  if (asked && !said) return choice({ tier: asked, cause: 'asked' });
   const goesOn = last?.now === 'resumes' || carriesOn.test(text.trim());
   const complaint = judged.again >= 0.5 || last?.now === 'repeats';
   if (said) {
@@ -80,7 +95,10 @@ export function chooseTier(input: TaskInput, options: TierOptions = {}): TierCho
     if ('step' in said && last?.tier) {
       // Counted from the last answer, or from what the work needs by itself if that is further along.
       const from = higher(own, before);
-      if (said.step > 0) return choice({ tier: steppedTier(from, 1), cause: back ? 'again' : 'asked', from });
+      if (said.step > 0) {
+        const past = higher(from, last.reaches ?? from);
+        return choice({ tier: steppedTier(past, 1), cause: back ? 'again' : 'asked', from: past });
+      }
       const down = steppedTier(before, -1);
       return choice({ tier: higher(own, down) === down ? own : down, cause: 'asked' });
     }
@@ -98,14 +116,13 @@ export function chooseTier(input: TaskInput, options: TierOptions = {}): TierCho
       from: last.tier,
     });
   // "Go on" and "still wrong" say nothing about size: it is the work of the turn before, never a smaller model.
-  const kept = goesOn || complaint ? last?.tier : undefined;
+  const work = () => judgeDifficulty({ text: last?.user ?? '', follow: last?.follow }).tier;
+  const kept = last && (goesOn || complaint) ? (last.tier ?? work()) : undefined;
   const tier = kept ? higher(judged.tier, kept) : judged.tier;
+  const near = (tier === judged.tier && judged.near) || (tier === kept && last?.near);
   if (goal === 'quality') {
     // The last turn had the strongest model too, whatever its size: only its request says how long to think now.
-    const size =
-      kept && last
-        ? higher(judged.tier, judgeDifficulty({ text: last.user ?? '', follow: last.follow }).tier)
-        : judged.tier;
+    const size = kept ? higher(judged.tier, work()) : judged.tier;
     return {
       ...choice({ tier: 'strong', cause: 'judged', signals: ['路由目标是质量'] }),
       // A greeting is answered at once in every mode.
@@ -116,7 +133,7 @@ export function chooseTier(input: TaskInput, options: TierOptions = {}): TierCho
     ...choice({
       tier,
       cause: 'judged',
-      ...(tier === judged.tier && judged.near ? { near: true as const } : {}),
+      ...(near ? { near: true as const } : {}),
       signals: tier === judged.tier ? judged.signals : [goesOn ? '接着上一件事' : '说上次没做好'],
     }),
     close: !kept && judged.close,

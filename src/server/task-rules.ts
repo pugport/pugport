@@ -286,6 +286,17 @@ export function facts(content: string): Facts {
 export const carriesOn =
   /^(?:请|那就|好(?:的)?[，,]?\s*|行[，,]?\s*)?(?:[继繼][续續]|接[着著]|往下)|^(?!.*(?:怎么|如何|怎样|[?？]))[^。\n]{0,12}(?:做完|改好|弄好|搞定|做好|补完|收尾)(?![听看])[^。\n]{0,4}$|^(?:ok(?:ay)?[,.]?\s*|yes[,.]?\s*|please\s+)?(?:continue|go (?:on|ahead)|keep going|carry on|finish (?:it|this|that|the rest)|do (?:it|that|the rest))\b|^(?:oui[,.]?\s*)?(?:continue[rz]?|vas-y|termine[rz]?)\b|^(?!.*[?？]).{0,16}(?:(?:从头|重新|再)[^。\n]{0,4}(?:完成|做|执行)[^。\n]{0,4}上一?[条个次][^。\n]{0,8}(?:任务|请求|要求)|上一?[条个次][^。\n]{0,6}(?:任务|请求|要求)[^。\n]{0,2}(?:从头|重新|再)[^。\n]{0,3}(?:做|完成|执行)|\b(?:redo|finish|complete|restart|repeat|resume)\b[^.\n]{0,12}\b(?:last|previous) (?:task|request|prompt|message)\b)/iu;
 
+const acks = /好|[的了啦哈呀啊你您嗯行]|收到|明白|知道|\b(?:ok(?:ay)?|yes)(?![\p{L}\p{N}])/u.source;
+const praise =
+  /(?:非常|十分|太|很|真|多)?(?:感[谢謝]|[谢謝棒赞讚]|辛苦|不[错錯])|[太很真]好|\b(?:great|perfect|nice|cool|awesome|excellent|good (?:job|work)|well done|(?:many )?thanks|thank you|thx|a lot|(?:so|very) much|it works(?: now)?|merci|beaucoup|parfait|super|génial)(?![\p{L}\p{N}])/u
+    .source;
+const only = (words: string) => new RegExp(`^(?:(?:${words})[\\s,.!~，。！～]*)+$`, 'iu');
+const [courtesy, acknowledges] = [only(`${praise}|${acks}`), only(acks)];
+/** A greeting, thanks, praise or a bare "ok": what comes after one is about the work before it. */
+export const isCourtesy = (text: string) => isSelfContainedChat(text) || courtesy.test(text.trim());
+/** "Great, thanks" asks for nothing, however hard the work before was. After a question it may mean "go ahead". */
+export const isPraise = (text: string) => courtesy.test(text.trim()) && !acknowledges.test(text.trim());
+
 /** Words that say "do not", so "不要运行" is never read as a request to run something. */
 const negated =
   /(?:不要|不用|无需|不必|别|禁止|不许|暂不|先不|不)(?:再|实际|真正|直接|擅自)?[^，。！？；,.;!?\n]{0,24}|\b(?:do not|don['’]t|never|without|no need to|rather than|instead of)\b[^,.;!?\n]{0,60}|\b(?:ne|sans)\b[^,.;!?\n]{0,50}/giu;
@@ -296,7 +307,7 @@ const projectThing =
 const runs =
   /(?:运行|执行|跑)(?!时|效率|速度|器|经过|结果)|安装|部署|启动|编译|\b(?:run|execute|install|deploy|launch|compile|npm|pnpm|pytest|docker|ffmpeg|bisect)\b|\b(?:lance[rz]?|exécute[rz]?|installe[rz]?)\b/iu;
 const operates =
-  /(?:点击|点开|打开|登录|填写|提交|勾选|下载|预订|值机)[^。\n]{0,30}(?:网页|网站|页面|后台|浏览器|表单|控制台|按钮|官网)?|已(?:经)?(?:登录|打开)|\b(?:click|log ?in(?:to)?|signed[- ]in|logged[- ]in|fill (?:in|out)|submit|book|download)\b|\b(?:connecte-toi|clique|déjà connecté|réserve[rz]?|télécharge[rz]?)\b/iu;
+  /(?:点击|(?<![\d一二三四五六七八九十两几整])点开|打开|登录|填写|提交|勾选|下载|预订|值机)[^。\n]{0,30}(?:网页|网站|页面|后台|浏览器|表单|控制台|按钮|官网)?|已(?:经)?(?:登录|打开)|\b(?:click|log ?in(?:to)?|signed[- ]in|logged[- ]in|fill (?:in|out)|submit|book|download)\b|\b(?:connecte-toi|clique|déjà connecté|réserve[rz]?|télécharge[rz]?)\b/iu;
 const renders =
   /(?:生成|画|绘制|制作|合成|朗读|剪(?:辑|成)?|导出|配)[^。\n]{0,30}(?:图|壁纸|海报|头像|插画|音频|语音|配音|音乐|视频|成片|镜头|字幕|MP4|WAV)|(?:图|照片|视频)[^。\n]{0,16}(?:修|抠|换|裁|去掉|调亮)|\b(?:generate|create|make|draw|render|synthesi[sz]e|design|produce|edit|retouch|mask)\b[^.\n]{0,80}\b(?:images?|wallpaper|poster|icon|avatar|illustration|photo|audio|voice|speech|music|loop|video|clip|png|wav|mp4)\b|\b(?:génère|crée|dessine)\b[^.\n]{0,60}\b(?:image|affiche|logo|vidéo|audio|illustration)\b/iu;
 const replyOnly =
@@ -306,6 +317,24 @@ const codePath = /\/|\.(?:[cm]?[jt]sx?|py|go|rs|css|html|json|ya?ml|toml|sh|ps1|
 /** "The button is broken" is a request to mend it, not a remark. */
 const complaint =
   /坏了|坏掉|失灵|(?:不|没)(?:工作|生效|反应)了?|(?:打不开|用不了|不能用)了|\b(?:is|are|got|seems?) (?:broken|not working)\b|\b(?:doesn['’]?t|does not|stopped|no longer) work(?:s|ing)?\b|\b(?:est|sont) cassée?s?\b|\bne (?:marche|fonctionne) (?:pas|plus)\b/iu;
+
+const namesFile = new RegExp(
+  `${pathToken.source}|${/(?<![\w.])\.[a-z]{2,20}(?:rc|ignore|env|config)\b|\b(?:readme|change ?log|dockerfile|makefile|licen[cs]e|docs?)\b/.source}`,
+  'iu',
+);
+const writesIt =
+  /[改加删刪补補写寫译譯换換添]|优化|優化|整理|更新|调整|調整|去掉|排版|\b(?:add|append|bump|capitali[sz]e|change|clean|convert|correct|create|delete|drop|edit|fix|format|improve|insert|move|put|remove|rename|replace|reword|rewrite|set|shorten|sort|split|sync|translate|tweak|update|write|ajoute|corrige|modifie|mets|traduis|remplace|supprime|renomme|écris)\b/iu;
+const politeQuestion =
+  /^(?:(?:hey|hi|hello|ok(?:ay)?|and|also|so|now|then|please|last thing)[\s,.!]+)*(?:(?:can|could|would|will) (?:you|we|u)\b|please\b|(?:peux|pourrais)-tu|(?:pouvez|pourriez)-vous|tu peux)|请|請|帮我|幫我|麻烦|能不能|能否|可以[^\n]{0,40}[吗嗎]/iu;
+/**
+ * In a project that a message may change: whether it asks for more than an answer. The small language model's word for
+ * the subject tells that best (170 of 181 easy coding requests in public agent logs, the word lists alone 74).
+ */
+export function worksOnFiles(content: string, category?: string): boolean {
+  const text = content.trim();
+  if (quickRequest(text) || carriesOn.test(text) || (/[?？]$/.test(text) && !politeQuestion.test(text))) return false;
+  return category === 'code' || handlingByRules(text) === 'task' || (namesFile.test(text) && writesIt.test(text));
+}
 
 /** Whether the words ask for something to be done (files, commands, a web page, media) or only for an answer. */
 export function handlingByRules(content: string): 'reply' | 'task' {

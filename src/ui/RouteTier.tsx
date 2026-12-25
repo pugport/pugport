@@ -18,7 +18,8 @@ export function useTierPreview(
     files,
     quotes,
     writes,
-    pinned,
+    runtimeId,
+    tier,
     running,
   }: {
     conversationId?: string;
@@ -29,8 +30,10 @@ export function useTierPreview(
     quotes: boolean;
     /** The message may change files, so a brief it names counts too. */
     writes: boolean;
-    /** The user chose the account. */
-    pinned: boolean;
+    /** The account the user chose. */
+    runtimeId?: string;
+    /** The tier kept for the whole chat. */
+    tier?: RouteTier;
     /** A turn is still working: how it ends can change the tier of the next message. */
     running: boolean;
   },
@@ -56,7 +59,8 @@ export function useTierPreview(
         files,
         quotes,
         writes,
-        pinned,
+        runtimeId,
+        tier,
       }).then(show, () => show());
     }, 300);
     return () => {
@@ -64,7 +68,7 @@ export function useTierPreview(
       clearTimeout(timer);
       clearTimeout(late);
     };
-  }, [api, text, conversationId, projectId, files, quotes, writes, pinned, running]);
+  }, [api, text, conversationId, projectId, files, quotes, writes, runtimeId, tier, running]);
   return preview;
 }
 
@@ -127,12 +131,16 @@ export function TierPicker({
   );
 }
 
+/** The chat staying on the model it has is no step up. */
+const isRaised = ({ from, cause }: RouteWhy) => !!from && cause !== 'kept';
+
 /** What the composer's button adds after 自动: the tier the next message gets. */
 export function TierNote({ id, tier, once, why }: { id: string; tier: RouteTier; once: boolean; why?: RouteWhy }) {
+  const raised = !!why && isRaised(why);
   return (
-    <span id={id} className="tier-note" data-raised={!!why?.from || undefined} data-chosen={!why || undefined}>
+    <span id={id} className="tier-note" data-raised={raised || undefined} data-chosen={!why || undefined}>
       {' · '}
-      {why?.from && <ArrowUp size={11} aria-hidden="true" />}
+      {raised && <ArrowUp size={11} aria-hidden="true" />}
       <span>{tierNames[tier]}</span>
       {once && <span>（仅下一条）</span>}
     </span>
@@ -142,7 +150,7 @@ export function TierNote({ id, tier, once, why }: { id: string; tier: RouteTier;
 /** Under an automatic answer: its tier and the main reason, and what changed if something did. */
 export function RouteWhyLine({ why }: { why: RouteWhy }) {
   return (
-    <span className="route-why" data-raised={!!(why.from && why.cause !== 'kept') || undefined}>
+    <span className="route-why" data-raised={isRaised(why) || undefined}>
       {whyLines(why).map((line) => (
         <span key={line}>{line}</span>
       ))}

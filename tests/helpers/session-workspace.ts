@@ -3,9 +3,11 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join, sep } from 'node:path';
+import { claudeAdapter } from '../../src/server/adapters/claude.ts';
+import { codexAdapter } from '../../src/server/adapters/codex.ts';
 import { Controller } from '../../src/server/controller.ts';
 import { Workspace } from '../../src/server/workspace.ts';
-import type { MessageInput, RuntimeSnapshot, Workflow } from '../../src/shared/types.ts';
+import type { ExecuteContext, MessageInput, RuntimeSnapshot, Workflow } from '../../src/shared/types.ts';
 import { removeTreeOptions } from './temp-dir.ts';
 
 export const input: MessageInput = {
@@ -62,6 +64,31 @@ export function fixture(t: TestContext, resume = true) {
     rmSync(directory, removeTreeOptions);
   });
   return { controller, workspace, directory };
+}
+/** The fixture's Codex and Claude accounts, each with a model of every tier; an answer names the model that gave it. */
+export function tieredChat(t: TestContext, answer?: (context: ExecuteContext) => unknown) {
+  const f = fixture(t);
+  for (const [index, ids] of [
+    ['gpt-6-luna', 'gpt-6.1-terra', 'gpt-6.2-sol', 'gpt-6.3-astra'],
+    ['haiku', 'sonnet', 'opus'],
+  ].entries())
+    f.controller.snapshots[index]!.models = ids.map((id) => ({
+      id,
+      label: id,
+      efforts: ['low', 'medium', 'high', 'xhigh'],
+    }));
+  const calls: ExecuteContext[] = [];
+  for (const adapter of [codexAdapter, claudeAdapter])
+    t.mock.method(adapter, 'execute', async (context: ExecuteContext) => {
+      calls.push(context);
+      return (await answer?.(context)) ?? result('completed', `Answered by ${context.route.model}`);
+    });
+  const done = async ({ workflow }: { workflow: Workflow }, status = 'completed') => {
+    const flow = await finished(f.workspace, workflow.id);
+    assert.equal(flow.status, status, flow.error ?? '');
+    return calls.at(-1)!;
+  };
+  return { ...f, calls, done };
 }
 /** Makes the built-in judgment a close call on every message, the only case in which a chosen model is asked. */
 export function closeCalls(t: TestContext, controller: Controller) {

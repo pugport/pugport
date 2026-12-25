@@ -679,6 +679,9 @@ test('an order is heard however it is put, and words of code or of a text are no
     // The work may hold a question; asking about the account is no order.
     ['Use Claude to find out why the build is failing', 'claude'],
     ['用 Claude 看看哪里错了', 'claude'],
+    ['用 Claude 说说什么是互斥锁', 'claude'],
+    ['Let cursor move down a line on Enter', ''],
+    ['let cursor handle this', 'cursor'],
     ['用 Claude 写代码多少钱', ''],
     ['Hand this to Codex: fix the login', 'codex'],
     ['Try again with Claude', 'claude'],
@@ -729,6 +732,14 @@ test('an order is heard however it is put, and words of code or of a text are no
     ['写一份简历模板，不要用公司的抬头', ''],
   ] as const)
     assert.equal(hear(message, words), heard, message);
+  // A reason is no doubt where a model read the message either.
+  const read = layaPolicy(
+    state("Don't use Claude, it might run out"),
+    inference({ executor_intent: 'exclude' }),
+    {},
+    cards,
+  );
+  assert.deepEqual([read.excludeRuntimeIds, read.conflicts], [['claude'], []]);
   // The card they picked is out only by a plain order, not by a wish about the text.
   assert.equal(hear("Rewrite this headline: Spring sale. Don't use Claude in it.", cards, 'claude'), '');
   assert.equal(hear('别用 Claude 了', cards, 'claude'), ' claude');

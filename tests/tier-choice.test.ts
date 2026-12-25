@@ -71,6 +71,8 @@ test('carrying on never drops to a smaller model than the work already had', () 
   ]) {
     assert.equal(after({ user: small, tier: 'strong' }, text).tier, 'strong', text);
     assert.notEqual(after({ user: small, tier: 'standard' }, text).tier, 'light', text);
+    // A model the user picked names no tier: then the work itself does.
+    assert.equal(after({ user: '给设置页加一个深色模式开关' }, text).tier, 'standard', text);
   }
   // Something new is judged afresh.
   assert.equal(after({ user: '设计跨服务的消息协议', tier: 'strong' }, small).tier, 'light');

@@ -1,5 +1,6 @@
-import type { MessageInput, RouteTier } from '../shared/types';
+import type { MessageInput, RouteTier, Workflow } from '../shared/types';
 import { tierOrder } from '../shared/route-why';
+import { currentLocale } from './i18n';
 
 /** Explicit choices belong to one conversation on this device. */
 export type ComposerSelection = {
@@ -85,6 +86,17 @@ export function composerRoute(
   } catch {
     return undefined;
   }
+}
+
+/** Continue goes on with the model the task had, unless the chat has been given a tier; a team's lead takes none. */
+export function continueBody({
+  conversationId,
+  delegation,
+  input,
+}: Pick<Workflow, 'conversationId' | 'delegation' | 'input'>) {
+  const team = delegation || input.swarm || input.workMode === 'navigator' || input.workMode === 'group';
+  const { tier, runtimeId } = (team ? undefined : composerRoute(conversationId)) ?? defaultComposerSelection;
+  return { uiLocale: currentLocale(), ...(tier ? { tier, ...(runtimeId ? { runtimeId } : {}) } : {}) };
 }
 
 export function saveComposerSelection(conversationId: string | undefined, selection: ComposerSelection) {

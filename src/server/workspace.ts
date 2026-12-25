@@ -119,6 +119,7 @@ import type {
   RunInput,
   TaskKind,
   RouteTier,
+  RouteWhy,
   TierPreview,
   RunRecord,
   RunEvent,
@@ -214,19 +215,20 @@ import {
   taskContinuationLimit,
   type TaskContinuationBudget,
 } from './task-continuation.ts';
-import { estimateTaskMinutes, locallyComplex, matureContent, RouteUnavailableError } from './routing.ts';
+import { autoPickable, estimateTaskMinutes, locallyComplex, matureContent, RouteUnavailableError } from './routing.ts';
 import { preferenceNotes, TasteTests, withPreferences, writingRequest } from './taste-test.ts';
 import { checkStyle, manuscriptCandidates, resolveBook } from './style-check.ts';
 import { fictionContext } from '../shared/fiction.ts';
 import { compareQueuedWorkflows, hasExplicitSchedule, isUnstartedQueueItem, queueTime } from './task-queue.ts';
 import { laneSlots } from './member-allocation.ts';
 import { appendLaneEvent } from './lane-events.ts';
-import { carriesOn } from './task-rules.ts';
-import { modelTier } from './model-selection.ts';
+import { carriesOn, isCourtesy } from './task-rules.ts';
+import { modelTier, selectAutomaticModel } from './model-selection.ts';
 import { saidModel } from './said-model.ts';
-import { higher, sentAgain, tierEffort, type LastTurn } from './tier-choice.ts';
+import { higher, sentAgain, tierEffort, type LastTurn, type TierChoice } from './tier-choice.ts';
 import { judgingTurn, type Difficulty } from './difficulty.ts';
-import { movedTo, tierNames } from '../shared/route-why.ts';
+import { nearestEffort } from '../shared/effort.ts';
+import { movedTo, steppedTier, tierNames } from '../shared/route-why.ts';
 import {
   applyTaskJudgment,
   resolveOneForAllInput,
@@ -846,8 +848,7 @@ export class Workspace {
     const brief = this.referencedBrief(workflow, project);
     const files = !!message.attachments?.length;
     const last = this.lastTurn(
-      // Parts handed out write messages of their own between two of the user's.
-      this.store.contextMessages(workflow.conversationId, workflow.userMessageId, 100).reverse(),
+      this.turnsBefore(workflow.conversationId, workflow.userMessageId),
       {
         content: message.content,
         files: files || !!message.quotes?.length,
@@ -858,7 +859,14 @@ export class Workspace {
     const words = (message.resumed && message.content) || workflow.input.intentText || message.content;
     const choice = this.controller.chooseTier(
       { text: [words, brief].filter(Boolean).join('\n\n'), follow: !!last, before: last, files },
-      { last, asked: workflow.input.tier, strongerThan: workflow.input.strongerThan, words },
+      {
+        last,
+        asked: workflow.input.tier,
+        askedForChat: workflow.input.tierFromChat,
+        strongerThan: workflow.input.strongerThan,
+        words,
+        writes: workflow.input.permissionMode === 'workspace-write' && project.scope !== 'chat',
+      },
     );
     const unseen =
       workflow.input.permissionMode !== 'read-only' && (brief === null || !!workflow.priorTaskRouting?.briefUnreadable);
@@ -3459,6 +3467,7 @@ ${report.text}`,
       const attachments = new Map<string, NonNullable<ConversationMessage['attachments']>[number]>();
       for (const message of retained) {
         const localCard = local(message);
+        const ranOn = message.role === 'user' ? this.ranOn(message) : undefined;
         // Copy visible history only. Workflow, native import/session, steering and external job IDs stay behind.
         const copy: ConversationMessage = {
           id: messageIds.get(message.id)!,
@@ -3468,6 +3477,7 @@ ${report.text}`,
           createdAt: message.createdAt,
           ...(isThirdPartyExchange(message) ? { untrustedContent: true } : {}),
           ...(localCard !== undefined ? { localTurn: localCard } : {}),
+          ...(ranOn ? { ranOn } : {}),
           ...(message.webSearch
             ? {
                 webSearch: {
@@ -3566,7 +3576,14 @@ ${report.text}`,
         effort: previous?.effort,
       }),
       // The composer shows no tier on an account with one model, so the chat's earlier choice doesn't count there.
-      tier: account && account.models.length < 2 ? undefined : selection ? selection.tier : previous?.tier,
+      ...(account && account.models.length < 2
+        ? {}
+        : selection?.tier
+          ? { tier: selection.tier, tierFromChat: true }
+          : // A tier picked for this one message stays with it; one the whole chat had since lost it.
+            selection && (selection.model || previous?.tierFromChat)
+            ? {}
+            : { tier: previous?.tier, tierFromChat: previous?.tierFromChat }),
       routineId: previous?.routineId,
       agentPresetId: previous?.agentPresetId,
       review: previous?.review,
@@ -3653,9 +3670,21 @@ ${report.text}`,
     const picked = stronger ? { runtimeId: pinned?.runtimeId, tier: (selection ?? workflow?.input)?.tier } : selection;
     const input = this.resendInput(message, workflow, picked);
     if (stronger) {
-      const ran = workflow && this.storedRuns(workflow).find((run) => !run.visualAssistant);
+      // A redo that never started left the answer before it on screen.
+      const ran = this.store
+        .conversationWorkflows(conversationId)
+        .reverse()
+        .flatMap((task) => (task.userMessageId === messageId ? this.storedRuns(task) : []))
+        .find((run) => !run.visualAssistant);
       if (!ran) throw new Error('这条消息还没有回答，不能换更强的模型再答。');
-      input.strongerThan = higher(this.tierOf(ran), ran.route.why?.ran ?? 'light');
+      input.strongerThan = this.reaches(ran);
+      // Routing could take a weaker model than the strong one picked by hand, so that one thinks longer itself.
+      if (input.strongerThan === 'strong' && !ran.route.why) {
+        const model = this.controller.snapshots
+          .find(({ id }) => id === ran.route.runtimeId)
+          ?.models.find(({ id }) => id === ran.route.model);
+        Object.assign(input, { model: ran.route.model, effort: nearestEffort(model?.efforts ?? [], 'xhigh') });
+      }
     }
     return this.send(conversationId, input, undefined, undefined, { existingUserMessageId: message.id, rerun: true });
   }
@@ -3667,15 +3696,15 @@ ${report.text}`,
   private storedRuns(workflow: Workflow): RunRecord[] {
     return [...workflow.runIds].reverse().flatMap((id) => this.controller.store.storedRunSummary(id) ?? []);
   }
-  /** How strong the model was that answered; a run routed automatically says so itself. */
-  private tierOf({ route }: RunRecord): RouteTier {
+  private modelTierOf({ route }: RunRecord): RouteTier {
     const provider = this.controller.targets.find((target) => target.id === route.runtimeId)?.provider;
-    return (
-      route.why?.tier ??
-      (provider && route.model
-        ? modelTier({ id: route.model, label: route.model, efforts: [] }, provider)
-        : (route.targetTier ?? 'standard'))
-    );
+    return provider && route.model
+      ? modelTier({ id: route.model, label: route.model, efforts: [] }, provider)
+      : (route.targetTier ?? 'standard');
+  }
+  /** How strong the model was that answered; a run routed automatically says so itself. */
+  private tierOf(run: RunRecord): RouteTier {
+    return run.route.why?.tier ?? this.modelTierOf(run);
   }
   /**
    * Quoting an old web agent's reply (or an answer combined from such replies) brings third-party words into that one
@@ -6954,7 +6983,7 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
             ...(input.agentPresetId ? { agentPresetId: input.agentPresetId } : {}),
             ...(input.permissionOrigin ? { permissionOrigin: input.permissionOrigin } : {}),
             uiLocale: input.uiLocale ?? previous.input.uiLocale,
-            ...(input.tier ? { tier: input.tier } : {}),
+            ...(input.tier ? { tier: input.tier, tierFromChat: input.tierFromChat } : {}),
             ...(readonly ? { verificationCommand: undefined } : {}),
             ...(changedRoute
               ? { runtimeId: input.runtimeId, provider: input.provider, model: input.model, effort: input.effort }
@@ -8183,7 +8212,7 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
         // The current explicit grant does not require the chip to have just been toggled.
         mode: old.originalIntent?.mode ?? old.input.mode,
         // Both were for that one message, which the host may still be working on.
-        tier: options.automatic ? old.input.tier : undefined,
+        ...(options.automatic ? {} : { tier: undefined, tierFromChat: undefined }),
         strongerThan: undefined,
         ...selection,
         ...overrides,
@@ -8205,7 +8234,9 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
         automaticExecutorSelection:
           !hostRouted && ['runtimeId', 'provider'].some((key) => Object.hasOwn(overrides, key))
             ? !(overrides.runtimeId || overrides.provider)
-            : old.input.automaticExecutorSelection,
+            : 'automaticExecutorSelection' in selection
+              ? selection.automaticExecutorSelection
+              : old.input.automaticExecutorSelection,
         permissionReauthorized: false,
         explicitWrite,
         intentText: explicitWrite
@@ -8228,7 +8259,8 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
         resumePlan: continuedPlan,
         // Reusing a native session is internal routing, not a new manual selection by the user.
         replyRouting:
-          !hostRouted && ['runtimeId', 'provider', 'model'].some((key) => Object.hasOwn(overrides, key))
+          'automaticExecutorSelection' in selection ||
+          (!hostRouted && ['runtimeId', 'provider', 'model'].some((key) => Object.hasOwn(overrides, key)))
             ? undefined
             : automaticallyRouted(old)
               ? 'auto'
@@ -8313,8 +8345,18 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
     // The user picked another tier, or the model did not manage the work: routing chooses again, a tier up.
     const again =
       last && !old.delegation && (tier ? tier !== this.tierOf(last) : !old.waitingOn && runFault(last) === 'work');
-    if (again && automaticallyRouted(old))
-      return { runtimeId: undefined, provider: undefined, model: undefined, effort: undefined };
+    const automatic = automaticallyRouted(old);
+    if (again && (tier || automatic)) {
+      const own = old.ownSelection ?? old.input;
+      // The model the user picked for the task gives way to the tier they pick now; their account stays.
+      const account = userPicked(old) && (own.runtimeId || own.provider);
+      return {
+        model: undefined,
+        effort: undefined,
+        ...(account ? {} : { runtimeId: undefined, provider: undefined }),
+        ...(account || automatic ? {} : { automaticExecutorSelection: true, allowExecutorFallback: true }),
+      };
+    }
     if (old.input.runtimeId || (again && !old.input.model)) return {};
     const project = this.store.get<Project>('project', old.projectId);
     if (!last || !project) return {};
@@ -10093,7 +10135,10 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
       files?: boolean;
       quotes?: boolean;
       writes?: boolean;
-      pinned?: boolean;
+      /** The account the user chose. */
+      runtimeId?: string;
+      /** The tier kept for the whole chat. */
+      tier?: RouteTier;
     } = {},
   ): TierPreview | undefined {
     const { settings } = this.controller;
@@ -10101,24 +10146,27 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
       ? this.store.get<Conversation>('conversation', about.conversationId)
       : undefined;
     const project = about.projectId ? this.store.get<Project>('project', about.projectId) : undefined;
-    const messages = conversation ? this.store.messages(conversation.id).reverse() : [];
+    const messages = conversation ? this.turnsBefore(conversation.id) : [];
     const files = about.files || about.quotes;
     const resumed =
       conversation && !files && this.isTextContinuation({ content } as MessageInput)
         ? this.textContinuationTarget(conversation, /我同意/u.test(content))
         : undefined;
     // It goes on with the model it had, whatever tier that is.
-    if (resumed && !about.pinned && { ...resumed.input, ...this.resumeRoute(resumed) }.model) return;
-    const last = this.lastTurn(
-      messages.filter((message) => message.replyIdentity?.kind !== 'system'),
-      { content, files, resumed: resumed?.id },
-    );
+    if (resumed && !about.runtimeId && { ...resumed.input, ...this.resumeRoute(resumed, about.tier) }.model) return;
+    const last = this.lastTurn(messages, { content, files, resumed: resumed?.id });
     const brief = project && about.writes ? referencedBrief(content, project.path) : undefined;
     const judged = this.controller.chooseTier(
       { text: [content, brief].filter(Boolean).join('\n\n'), follow: !!last, before: last, files: about.files },
-      { last, words: content },
+      {
+        last,
+        words: content,
+        asked: about.tier,
+        askedForChat: true,
+        writes: about.writes && !!project && project.scope !== 'chat',
+      },
     );
-    const rule = about.pinned
+    const rule = about.runtimeId
       ? undefined
       : this.modelRule(content, judged.judged.category, about.writes, conversation, project);
     if (rule?.strict) return { rule: rule.label };
@@ -10130,12 +10178,47 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
     const mode = settings.laya?.mode ?? 'rules';
     const asks =
       mode !== 'rules' &&
-      !about.pinned &&
+      !about.runtimeId &&
       settings.decisionMode !== 'confirm' &&
       conversation?.workMode !== 'hybrid' &&
       !conversation?.incognito &&
       (mode === 'local' || !this.notRecorded(conversation, project));
-    return close && asks ? undefined : why;
+    if (close && asks) return;
+    return (project && this.keptTier(content, project, messages, { ...judged, why }, about)) ?? why;
+  }
+  /** Routing may leave a long chat on the stronger model it has, while its context is still cached there. */
+  private keptTier(
+    content: string,
+    project: Project,
+    newestFirst: ConversationMessage[],
+    choice: TierChoice,
+    { runtimeId, writes }: { runtimeId?: string; writes?: boolean },
+  ): RouteWhy | undefined {
+    const id = newestFirst.find((message) => message.role === 'user' && message.workflowId)?.workflowId;
+    const task = id ? this.store.get<Workflow>('workflow', id) : undefined;
+    const run = task && this.storedRuns(task).find((item) => !item.visualAssistant && item.nativeSessionId);
+    if (!run?.context || higher(choice.why.tier, this.modelTierOf(run)) === choice.why.tier) return;
+    if (accountsSaid(content, this.controller.targets).applied) return;
+    try {
+      const { why } = this.controller.preview(
+        {
+          prompt: content,
+          routingPrompt: content,
+          projectPath: project.path,
+          kind: 'auto',
+          executionPolicy: 'cli-first',
+          permissionMode: writes ? 'workspace-write' : 'read-only',
+          runtimeId,
+          continuationRunId: run.id,
+          continuationNewTask: startsNewWork(content),
+          continuationContext: { tokens: run.context.tokens, endedAt: run.endedAt },
+        },
+        choice,
+      );
+      return why?.cause === 'kept' ? why : undefined;
+    } catch {
+      return;
+    }
   }
   /** The routing rule that names the model for this kind of work, so that no tier decides it. */
   private modelRule(
@@ -10160,6 +10243,13 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
     if (rule?.candidates.every((candidate) => candidate.model))
       return { label: categoryLabel(rule.category, rules.categories), strict: rule.strict };
   }
+  /**
+   * The messages before one, or before the next, newest first. Imported ones and other people's words count too: all
+   * the judgment makes of them is a tier. So many because parts handed out write messages of their own in between.
+   */
+  private turnsBefore(conversationId: string, userMessageId?: string) {
+    return this.store.contextMessages(conversationId, userMessageId, 100, true).reverse();
+  }
   /** What the chat's turn before this message says about how hard the work is, and whether that turn did it. */
   private lastTurn(
     newestFirst: ConversationMessage[],
@@ -10170,46 +10260,78 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
     const resumed = now.resumed
       ? newestFirst.findIndex((message) => message.role === 'user' && message.workflowId === now.resumed)
       : -1;
-    const asked =
-      resumed >= 0
-        ? resumed
-        : newestFirst.findIndex(
-            (message) =>
-              message.role === 'user' &&
-              (!workflowId || message.workflowId !== workflowId) &&
-              !this.isDelegatedInstruction(message),
-          );
+    const asks = newestFirst.map(
+      (message) =>
+        message.role === 'user' &&
+        (!workflowId || message.workflowId !== workflowId) &&
+        !this.isDelegatedInstruction(message),
+    );
+    // "Go on" and "still broken" after a thank-you are about the work before it.
+    const work = asks.findIndex((ask, index) => ask && !isCourtesy(newestFirst[index]!.content));
+    const asked = resumed >= 0 ? resumed : work >= 0 ? work : asks.indexOf(true);
     const message = newestFirst[asked];
     if (!message) return;
+    const previous = message.workflowId ? this.store.get<Workflow>('workflow', message.workflowId) : undefined;
+    // "Continue" stands for the request it went on with.
+    const request = (message.resumed && previous?.continuation?.originalRequest) || message.content;
+    const answers =
+      resumed >= 0
+        ? newestFirst.slice(0, asked).filter((item) => item.workflowId === now.resumed)
+        : newestFirst.slice(asks.lastIndexOf(true, asked - 1) + 1, asked);
     const turn: LastTurn = {
-      user: message.content.slice(0, 1500),
-      end: newestFirst
-        .slice(0, asked)
-        .find((item) => item.role === 'assistant' && (resumed < 0 || item.workflowId === now.resumed))
-        ?.content.slice(-300),
+      user: request.slice(0, 1500),
+      end: answers.find((item) => item.role === 'assistant')?.content.slice(-300),
       follow: newestFirst.slice(asked + 1).some((item) => item.role === 'user'),
     };
     if (now.resumed) turn.now = 'resumes';
     // The same words with another file or quote are another request.
-    else if (
-      !now.files &&
-      !message.attachments?.length &&
-      !message.quotes?.length &&
-      sentAgain(now.content, message.content)
-    )
+    else if (!now.files && !message.attachments?.length && !message.quotes?.length && sentAgain(now.content, request))
       turn.now = 'repeats';
-    const previous = message.workflowId ? this.store.get<Workflow>('workflow', message.workflowId) : undefined;
     const runs = previous ? this.storedRuns(previous) : [];
     const run = runs.find((item) => !item.visualAssistant);
-    if (!previous || !run) return turn;
+    Object.assign(turn, this.ranOn(message, previous, run));
+    if (!previous) return turn;
+    if (!run) return { ...turn, fault: 'other' };
     // One step more than the tool calls: the answer itself.
     turn.steps = 1 + runs.reduce((sum, item) => sum + (item.storySummary?.toolCallCount ?? 0), 0);
     turn.failed = runs.reduce((sum, item) => sum + (item.storySummary?.failedStepCount ?? 0), 0);
-    // A model the user named says nothing about the tiers; an account they pinned leaves the model to PugPort.
-    if (!userPicked(previous) || !(previous.ownSelection ?? previous.input).model) turn.tier = this.tierOf(run);
+    turn.reaches = this.reaches(run);
     // A task that waits for a job of its own did what it could.
     if (!previous.waitingOn) turn.fault = runFault(run);
     return turn;
+  }
+  /** The tier a message was answered on or, if its task never started, was to be. */
+  private ranOn(
+    message: ConversationMessage,
+    task = message.workflowId ? this.store.get<Workflow>('workflow', message.workflowId) : undefined,
+    run = task && this.storedRuns(task).find((item) => !item.visualAssistant),
+  ): Pick<RouteWhy, 'tier' | 'near'> | undefined {
+    if (!task) return message.ranOn;
+    // A model the user named says nothing about the tiers; an account they pinned leaves the model to PugPort.
+    if (userPicked(task) && (task.ownSelection ?? task.input).model) return;
+    const { strongerThan } = task.input;
+    const why = run ? run.route.why : task.laya?.policy.why;
+    const tier = run
+      ? this.tierOf(run)
+      : (why?.tier ?? (strongerThan ? steppedTier(strongerThan, 1) : task.input.tier));
+    // Light work on files may have got a model above the smallest without being nearly General.
+    const near = why?.near || (run && why?.tier === 'light' && !why.ran && this.modelTierOf(run) !== 'light');
+    return tier && { tier, ...(near ? { near: true } : {}) };
+  }
+  /** The highest tier for which this account would pick the model that ran: on Claude, Sonnet does two of them. */
+  private reaches(run: RunRecord): RouteTier {
+    const ran = higher(this.tierOf(run), run.route.why?.ran ?? 'light');
+    const card = this.controller.snapshots.find(({ id }) => id === run.route.runtimeId);
+    const next = steppedTier(ran, 1);
+    const same =
+      run.route.why &&
+      card &&
+      selectAutomaticModel(card.models.filter(autoPickable), card.provider, {
+        tier: next,
+        effort: tierEffort({ tier: next, cause: 'judged' }),
+        goal: this.controller.settings.routeGoal ?? 'balanced',
+      })?.id === run.route.model;
+    return same ? next : ran;
   }
   private priorTaskRouting(workflow: Workflow, project: Project): Workflow['priorTaskRouting'] {
     if (workflow.input.permissionMode === 'read-only') return;
@@ -12169,7 +12291,9 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
               !workflow.input.swarm &&
               workflow.input.workMode !== 'navigator' &&
               saidModel(workflow.input.intentText || workflow.input.content)
-            ? '用户要求的模型已经为这条消息选好，不用再谈换模型；消息里没有别的任务时，重新完成上一个请求。'
+            ? (workflow.ownSelection ?? workflow.input).model || (workflow.input.tier && !workflow.input.tierFromChat)
+              ? '用户在输入框里已经选定了模型或档位，所以消息里换模型的话这次不算数：先用一句话请他在输入框里改，再完成任务。消息里没有别的任务时，重新完成上一个请求。'
+              : '消息里关于用哪个模型的话由 PugPort 处理，实际用了哪个写在回答下面：不用谈换模型，也不要断言自己是哪个模型。消息里没有别的任务时，重新完成上一个请求。'
             : '';
         // Current date, origin and permission, appended last: a changing timestamp must not break the stable prefix.
         const stateHeader = (() => {

@@ -10694,7 +10694,6 @@
   "消息里点名的模型现在用不了": "Le modèle que vous avez nommé n'est pas utilisable pour l'instant",
   "没有消息里点名的模型": "N'a pas le modèle que vous avez nommé",
   "按你的要求：": "Comme demandé : ",
-  "用户要求的模型已经为这条消息选好，不用再谈换模型；消息里没有别的任务时，重新完成上一个请求。": "Le modèle demandé par l'utilisateur répond déjà à ce message : inutile de parler de changer de modèle. Si le message ne contient pas d'autre tâche, refais la dernière demande.",
   "选「自动」就按剩余额度和这件活需要多强的模型派。指定的账号用不了时，也会自动换别家接着做。": "Auto choisit selon l'utilisation restante et la puissance de modèle que demande le travail. Si un compte choisi est indisponible, un autre prend le relais.",
   "消息里说不用 {0}，但没有别的账户能接，这次还是用了它": "Vous avez demandé de ne pas utiliser {0}, mais aucun autre compte ne peut s'en charger : il a quand même été utilisé",
   "你说不用这个账户，但没有别的能接": "Vous avez demandé de ne pas utiliser ce compte, mais aucun autre ne peut s'en charger",
@@ -10705,5 +10704,8 @@
   "消息里点名的账户现在接不了": "Le compte que vous avez nommé ne peut pas s'en charger pour l'instant",
   "消息里点名的账户按用量收费，要你自己选中才会用": "Le compte que vous avez nommé facture chaque utilisation : il ne sert que si vous le choisissez",
   "消息里提到的 {0} 按用量收费，要你自己选中才会用；这次用了 {1}": "{0}, nommé dans le message, facture chaque utilisation : il ne sert que si vous le choisissez ; {1} a été utilisé cette fois",
-  "按用量收费，要你自己选中才会用；这次用了": "facture chaque utilisation : il ne sert que si vous le choisissez ; utilisé cette fois :"
+  "按用量收费，要你自己选中才会用；这次用了": "facture chaque utilisation : il ne sert que si vous le choisissez ; utilisé cette fois :",
+  "只是道谢或称赞": "simple remerciement ou compliment",
+  "用户在输入框里已经选定了模型或档位，所以消息里换模型的话这次不算数：先用一句话请他在输入框里改，再完成任务。消息里没有别的任务时，重新完成上一个请求。": "L'utilisateur a déjà choisi un modèle ou un niveau dans la zone de message ; ce que ce message dit d'un autre modèle ne compte donc pas : demande-lui en une phrase de le changer dans la zone de message, puis fais la tâche. Si le message ne contient pas d'autre tâche, refais la dernière demande.",
+  "消息里关于用哪个模型的话由 PugPort 处理，实际用了哪个写在回答下面：不用谈换模型，也不要断言自己是哪个模型。消息里没有别的任务时，重新完成上一个请求。": "PugPort s'occupe de ce que le message dit du modèle, et le modèle utilisé est indiqué sous la réponse : inutile de parler de changer de modèle, et ne prétends pas être tel ou tel modèle. Si le message ne contient pas d'autre tâche, refais la dernière demande."
 }

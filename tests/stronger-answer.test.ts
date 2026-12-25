@@ -372,7 +372,7 @@ test('the preview answers on this computer and stores nothing', async (t) => {
   closeCalls(t, controller);
   assert.equal(workspace.tierPreview('Hello'), undefined);
   // Not where that model is never asked.
-  assert.equal(workspace.tierPreview('Hello', { pinned: true })?.tier, 'light');
+  assert.equal(workspace.tierPreview('Hello', { runtimeId: 'codex' })?.tier, 'light');
   controller.settings.laya = { mode: 'rules' };
   assert.equal(workspace.tierPreview('Hello')?.tier, 'light');
   assert.equal(ask.mock.callCount(), 0);

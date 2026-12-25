@@ -1091,7 +1091,11 @@ test('a paid card read from the message is a preference that never blocks the ta
   const request = { ...input, runtimeId: card.id, automaticExecutorSelection: true, runtimeIdFromMessage: true };
   const decision = route(request, [card, cli], settings, new Set(), now);
   assert.equal(decision.runtimeId, cli.id);
-  assert.ok(decision.warnings.some((warning) => warning.includes('消息里提到的 API 这次接不了，已自动改用 CLI')));
+  assert.ok(
+    decision.warnings.some((warning) =>
+      warning.includes('消息里提到的 API 按用量收费，要你自己选中才会用；这次用了 CLI'),
+    ),
+  );
   // Without the message marker the same selection keeps its existing protection.
   assert.throws(
     () => route({ ...request, runtimeIdFromMessage: undefined }, [card, cli], settings, new Set(), now),

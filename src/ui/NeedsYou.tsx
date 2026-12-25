@@ -3,7 +3,7 @@ import { CircleAlert, ListChecks, MessageCircleQuestion, RotateCcw, ShieldCheck,
 import type { Conversation, RunRecord, Workflow } from '../shared/types';
 import { workflowAttention } from '../shared/conversation-activity';
 import type { Api, Notice } from './Workspace';
-import { currentLocale } from './i18n';
+import { continueBody } from './composer-memory';
 
 export function NeedsYou({
   conversations,
@@ -49,7 +49,7 @@ export function NeedsYou({
     try {
       await api(
         `/api/workflows/${encodeURIComponent(workflow.id)}/${action}`,
-        action === 'continue' ? { uiLocale: currentLocale() } : {},
+        action === 'continue' ? continueBody(workflow) : {},
         'POST',
       );
     } catch (error) {

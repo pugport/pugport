@@ -92,7 +92,7 @@ const leadIn =
 const joined = /^(?!.*\b(?:i|we|he|she|they|people|that|who|which|to)\b).*\band\s+use $/iu;
 const lastWords = /^\s*(?:$|(?:for this|instead|please|now)\b)/iu;
 const thenWork = new RegExp(
-  `^\\s*(?:$|[，,:：)）\\]】]|(?:来|來|去|${works.zh}(?!(?:出来|出來|完|好|坏|壞)?[的了过過])|回复|回復|执行|執行|重|[干幹]|帮|幫|给|給|将|將|吧|就|接|负责|負責|试|試|再|因[为為]|而不是)|(?:to|for|on|instead|please|now|here|and|with|because|since|not|rather than|how|why|what|where|which|${works.en}|pour|de|et)\\b|d['’])`,
+  `^\\s*(?:$|[，,:：)）\\]】]|(?:来|來|去|${works.zh}(?!(?:出来|出來|完|好|坏|壞)?[的了过過])|回复|回復|执行|執行|重|[干幹]|帮|幫|给|給|将|將|吧|就|接|负责|負責|再|因[为為]|而不是)|(?:to|for|on|instead|please|now|here|and|with|because|since|not|rather than|how|why|what|where|which|${works.en}|pour|de|et)\\b|d['’])`,
   'iu',
 );
 /** After the name only these ask about the account; "用 Claude 看看哪里错了" asks about the work. */
@@ -100,10 +100,12 @@ const asksPrice = /多少[钱錢]|[吗嗎呢]|怎[么麼][样樣]|好不好|行�
 const asksAbout =
   /什么|什麼|怎么|怎麼|怎样|如何|为何|为什么|為什麼|是不是|哪|多少|几|吗|嗎|呢|\b(?:what|when|how|why|which|who|whether|does|did|is|are|was|should)\b/iu;
 
-/** "Use cursor: pointer", "用 pi 计算": in code and maths these are words, unless spelled as the product or handed the work. */
-const everydayUse = /^(?:调用|使用|用|use)\s*(?:cursor|pi)$/;
+/** "Use cursor: pointer", "let cursor move down", "用 pi 计算": in code and maths these are words, unless spelled as the product or handed the work. */
+const everydayUse = /^(?:调用|使用|[用让讓]|use|let|have)\s*(?:cursor|pi)$/;
 const handedWork =
-  /^\s*(?:$|(?:[，,]\s*)?(?:修|继续|繼續|回答|[审審]|[看改写寫]一?下|(?:to )?(?:fix|review|check|finish|continue|answer)\b)|(?:for this|instead(?!\s+of)|please|now)\b)/iu;
+  /^\s*(?:$|(?:[，,]\s*)?(?:修|继续|繼續|回答|[审審]|[看改写寫]一?下|(?:to )?(?:(?:do|handle|take|try) (?:this|it|that)|fix|review|check|finish|continue|answer)\b)|(?:for this|instead(?!\s+of)|please|now)\b)/iu;
+/** "不要用 Work，解释缓存": the order ends there. */
+const anotherThought = new RegExp(`^\\s*(?:，|,\\s*(?:(?:just|please|then|and)\\s+)?${works.en}\\b)`, 'iu');
 /** "Don't use Codex's logo", "don't use cursor in the SQL", "不要用 Claude 这个词", "don't use GPT-4 there": about the name or the thing. */
 const aboutIt =
   /^\s*(?:-?\d|的(?![话話])|['’]s?\b|(?:in|as|at)\b(?! (?:this|all|any|it|they|the (?:moment|future))\b)|[这這][个個]|(?:hooks?|flags?|pagination|pointer|logo|name|word|api|sdk|opus|sonnet|haiku|fable)\b)/iu;
@@ -315,7 +317,8 @@ export function layaPolicy(
         // Such a word counts as the label is spelled, and to rule the account out with nothing else after it.
         if (
           ownWord(listed[0]!.name) &&
-          (listed[0]!.spelled !== listed[0]!.name || (exclude && !handedWork.test(after)))
+          (listed[0]!.spelled !== listed[0]!.name ||
+            (exclude && !handedWork.test(after) && !anotherThought.test(after)))
         )
           continue;
         // Leaving out a card the user didn't mean to ban costs little, unless they chose it; using one they banned does.
@@ -336,7 +339,7 @@ export function layaPolicy(
       // "Don't use Claude, it might run out" gives a reason; a condition casts doubt from anywhere in the sentence.
       const part =
         order.slice(0, match.index).split(separators).at(-1)! + order.slice(match.index).split(separators)[0]!;
-      if (plainOrder ? condition.test(order) || unsure.test(part) : conditional) {
+      if (plainOrder || exclude ? condition.test(order) || unsure.test(part) : conditional) {
         conflict('Executor request is conditional or ambiguous; clarify the selection.');
         continue;
       }

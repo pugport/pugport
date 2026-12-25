@@ -147,7 +147,7 @@ import {
   MoreHorizontal,
 } from 'lucide-react';
 import { delegationLabel, delegationRoleLabels, providerNames } from '../shared/delegation';
-import { loadComposerSelection, saveComposerSelection } from './composer-memory';
+import { continueBody, loadComposerSelection, saveComposerSelection } from './composer-memory';
 import {
   ComposerSession,
   pickDraftMention,
@@ -1860,9 +1860,11 @@ export function WorkflowTrace({
             ? { proposalId: workflow.routingReview?.id }
             : kind === 'rerun-write'
               ? { permissionMode: 'workspace-write', permissionReauthorized: true, uiLocale: currentLocale() }
-              : kind === 'continue' || kind === 'rerun-ask'
-                ? { uiLocale: currentLocale() }
-                : {},
+              : kind === 'continue'
+                ? continueBody(workflow)
+                : kind === 'rerun-ask'
+                  ? { uiLocale: currentLocale() }
+                  : {},
         kind === 'delete' ? 'DELETE' : undefined,
       );
       if (kind === 'delete') notify({ tone: 'info', message: '任务已移除，聊天与执行记录保留。' });
@@ -4098,7 +4100,7 @@ export function ConversationWorkspace({
             ...(snapshot.freeChain ? {} : workspaceRouteFields(calledRuntime ?? runtimeId)),
             ...(model && !calledRuntime && !snapshot.freeChain ? { model } : {}),
             ...(effort && !calledRuntime && !snapshot.freeChain ? { effort } : {}),
-            ...(pickedTier ? { tier: pickedTier } : {}),
+            ...(pickedTier ? { tier: pickedTier, ...(draft.tier ? {} : { tierFromChat: true }) } : {}),
             ...(mode !== 'chat' && verification.trim() ? { verificationCommand: verification.trim() } : {}),
             ...(groupCalled?.groupMentions.length ? groupCalled : {}),
           };
@@ -4317,14 +4319,17 @@ export function ConversationWorkspace({
     files: attachments.length > 0,
     quotes: quotes.length > 0,
     writes: !composerReadOnly,
-    pinned: !!(calledRuntimeId ?? runtimeId),
+    runtimeId: calledRuntimeId ?? (runtimeId || undefined),
+    tier: remembered.tier || undefined,
     running,
   });
   const routeId = useId();
   const ruledBy = tierPreview?.rule;
-  const previewWhy = tierPreview?.rule === undefined ? tierPreview : undefined;
-  const tierReason = ruledBy ? ruledText(ruledBy) : !pickedTier && previewWhy ? whyLines(previewWhy)[0] : undefined;
-  const shownTier = ruledBy ? undefined : (pickedTier ?? previewWhy?.tier);
+  // What the message says about the model goes before the tier kept for the chat, not before one picked for it.
+  const judgedWhy = tierPreview?.rule === undefined ? tierPreview : undefined;
+  const previewWhy = draft.tier || judgedWhy?.tier === remembered.tier ? undefined : judgedWhy;
+  const tierReason = ruledBy ? ruledText(ruledBy) : previewWhy ? whyLines(previewWhy)[0] : undefined;
+  const shownTier = ruledBy ? undefined : (previewWhy?.tier ?? pickedTier);
   const altStep = useRef(false);
   /** On Windows a lone Alt release opens the window's menu; after a tier step it was not alone. */
   const releaseAlt = (event: ReactKeyboardEvent) => {
@@ -4340,8 +4345,8 @@ export function ConversationWorkspace({
         tone: 'info',
         message: ruledBy ? ruledText(ruledBy) : teamChat ? '这种对话不分档位。' : '档位只在自动选模型时有用。',
       });
-    const automatic = remembered.tier || previewWhy?.tier || 'standard';
-    const next = steppedTier(pickedTier ?? automatic, step);
+    const automatic = judgedWhy?.tier || remembered.tier || 'standard';
+    const next = steppedTier(shownTier ?? automatic, step);
     setTierStepped(true);
     changeDraft(scope, ({ tier: _tier, ...previous }) => (next === automatic ? previous : { ...previous, tier: next }));
   };
@@ -6497,12 +6502,7 @@ export function ConversationWorkspace({
                         )}
                       </span>
                       {shownTier && (
-                        <TierNote
-                          id={`${routeId}-tier`}
-                          tier={shownTier}
-                          once={!!draft.tier}
-                          why={pickedTier ? undefined : previewWhy}
-                        />
+                        <TierNote id={`${routeId}-tier`} tier={shownTier} once={!!draft.tier} why={previewWhy} />
                       )}
                       <ChevronDown size={13} aria-hidden="true" />
                     </button>

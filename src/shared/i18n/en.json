@@ -11599,7 +11599,6 @@
   "消息里点名的模型现在用不了": "The model you named can't be used right now",
   "没有消息里点名的模型": "Doesn't have the model you named",
   "按你的要求：": "As you asked: ",
-  "用户要求的模型已经为这条消息选好，不用再谈换模型；消息里没有别的任务时，重新完成上一个请求。": "The model the user asked for is already answering this message, so don't discuss switching models. If the message holds no other task, do the last request again.",
   "选「自动」就按剩余额度和这件活需要多强的模型派。指定的账号用不了时，也会自动换别家接着做。": "Auto picks by the usage left and by how strong a model the work needs. If an account you chose can't be used, another one takes over.",
   "消息里说不用 {0}，但没有别的账户能接，这次还是用了它": "You asked not to use {0}, but no other account can take this, so it was used anyway",
   "你说不用这个账户，但没有别的能接": "You asked not to use this account, but no other can take this",
@@ -11610,5 +11609,8 @@
   "消息里点名的账户现在接不了": "The account you named can't take this right now",
   "消息里点名的账户按用量收费，要你自己选中才会用": "The account you named bills for every use, so it's only used when you pick it",
   "消息里提到的 {0} 按用量收费，要你自己选中才会用；这次用了 {1}": "{0}, named in the message, bills for every use, so it's only used when you pick it; {1} was used this time",
-  "按用量收费，要你自己选中才会用；这次用了": "bills for every use, so it's only used when you pick it; used this time:"
+  "按用量收费，要你自己选中才会用；这次用了": "bills for every use, so it's only used when you pick it; used this time:",
+  "只是道谢或称赞": "only thanks or praise",
+  "用户在输入框里已经选定了模型或档位，所以消息里换模型的话这次不算数：先用一句话请他在输入框里改，再完成任务。消息里没有别的任务时，重新完成上一个请求。": "The user already picked a model or a tier in the message box, so what this message says about another model does not count: ask them in one sentence to change it in the message box, then do the task. If the message holds no other task, do the last request again.",
+  "消息里关于用哪个模型的话由 PugPort 处理，实际用了哪个写在回答下面：不用谈换模型，也不要断言自己是哪个模型。消息里没有别的任务时，重新完成上一个请求。": "PugPort handles what the message says about the model, and the model used is shown under the answer: don't discuss switching models, and don't claim to be any particular one. If the message holds no other task, do the last request again."
 }

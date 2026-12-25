@@ -30,9 +30,13 @@ test('an order about the model is heard in three languages, alone or with the wo
     ['Use Opus to add a dark mode', { tier: 'strong', model: 'opus', rest: 'to add a dark mode' }],
     ['Let Opus review this', { tier: 'strong', model: 'opus', rest: 'review this' }],
     ['用 Opus 加一个深色模式', { tier: 'strong', model: 'opus', rest: '加一个深色模式' }],
+    ['用 Opus 说说什么是互斥锁', { tier: 'strong', model: 'opus', rest: '说说什么是互斥锁' }],
+    ['use Opus to tell me about mutexes', { tier: 'strong', model: 'opus', rest: 'to tell me about mutexes' }],
+    ['Ask Opus what a mutex is', { tier: 'strong', model: 'opus', rest: 'what a mutex is' }],
     ['Réessaie avec un modèle plus puissant', { step: 1 }],
     ['Utilise un meilleur modèle', { step: 1 }],
     ['Utilise Opus pour relire ce fichier', { tier: 'strong', model: 'opus', rest: 'pour relire ce fichier' }],
+    ["demande à Opus d'écrire un mail", { tier: 'strong', model: 'opus', rest: "d'écrire un mail" }],
   ];
   for (const [text, order] of heard) assert.deepEqual(saidModel(text), order, text);
 });
@@ -47,6 +51,13 @@ test('talk about models, other meanings of their names and quoted words are no o
     '用 Opus 写代码多少钱',
     '用 Opus 写的代码报错了',
     '用 Opus 编码器压缩这段音频',
+    '用 Opus 编码音频',
+    '用 Opus 算法压缩音频',
+    '用 Opus 说的那个方案',
+    '用更好的模型推荐商品',
+    'use a better model to classify images',
+    'Ask Luna what she thinks about the party',
+    'Let the sonnet tell a story of lost love',
     '用 Luna 写一个童话',
     '翻译：“用更强的模型”',
     'How do I use a stronger model?',

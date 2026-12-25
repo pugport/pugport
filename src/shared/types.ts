@@ -1408,6 +1408,8 @@ export type ConversationMessage = {
    * Copies have no task, so the mark the source task carried travels with the message instead.
    */
   localTurn?: string;
+  /** The same for the tier the user's message was answered on, so that "go on" in the branch keeps it. */
+  ranOn?: Pick<RouteWhy, 'tier' | 'near'>;
   id: string;
   conversationId: string;
   role: 'user' | 'assistant';
@@ -1553,6 +1555,8 @@ export type MessageInput = {
   effort?: string;
   /** The size of model the user asked for, for this message only. Never a pin: account and model stay automatic. */
   tier?: RouteTier;
+  /** `tier` is the one kept for the whole chat: what the message itself says about the model goes first. */
+  tierFromChat?: true;
   /** Server-set when the user asks for a stronger answer to the same message: the tier the last attempt ran on. */
   strongerThan?: RouteTier;
   /** Host-only effort target for automatic selection, never a pin; public message schemas drop it. */

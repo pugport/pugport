@@ -16,6 +16,7 @@ import {
 import type { AppState, Workflow } from '../shared/types';
 import { softFileNotice, systemNoticeText } from '../shared/system-notices';
 import { runtimeIdentity } from './core-runtime';
+import { continueBody } from './composer-memory';
 import { queuedSteeringRun, steerQueuedWorkflow } from './composer-steering';
 import { formatElapsedDuration, workflowElapsed } from './WorkflowElapsed';
 import type { Api, Notice } from './Workspace';
@@ -175,7 +176,13 @@ export function QueueItem({
       }
       await api(
         `/api/workflows/${workflow.id}${action === 'delete' ? '' : `/${action}`}`,
-        action === 'delete' ? undefined : action === 'confirm' ? { proposalId: workflow.routingReview?.id } : {},
+        action === 'delete'
+          ? undefined
+          : action === 'confirm'
+            ? { proposalId: workflow.routingReview?.id }
+            : action === 'continue'
+              ? continueBody(workflow)
+              : {},
         action === 'delete' ? 'DELETE' : undefined,
       );
       if (action === 'delete') notify({ tone: 'info', message: '任务已移除，聊天与执行记录保留。' });

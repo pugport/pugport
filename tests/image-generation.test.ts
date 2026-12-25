@@ -906,6 +906,7 @@ test('a picture drawn by another account leaves the chat with the account that h
     ['Compare two ways to split this module.', 'other'],
     ['画一张夜空下的猫'],
     ['Go on: what does the second way cost?'],
+    ["Draw a poster for our launch. Don't use Codex."],
   ] as const) {
     const { workflow } = await f.workspace.send(conversation.id, {
       content,
@@ -923,8 +924,11 @@ test('a picture drawn by another account leaves the chat with the account that h
       ['other', false, undefined],
       ['mock', true, undefined],
       ['other', false, 'session-other'],
+      // Ruled out by the message, but nobody else can draw: it does, and the reply says so.
+      ['mock', true, undefined],
     ],
   );
+  assert.match(f.workspace.store.messages(conversation.id).at(-1)!.content, /没有别的能接/);
 });
 
 test('with no executor able to make images, the reply says so plainly and suggests Codex or an OpenAI key', async (t) => {

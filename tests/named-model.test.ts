@@ -1,10 +1,8 @@
 import assert from 'node:assert/strict';
-import { test, type TestContext } from 'node:test';
-import { claudeAdapter } from '../src/server/adapters/claude.ts';
-import { codexAdapter } from '../src/server/adapters/codex.ts';
+import { test } from 'node:test';
 import { ConversationActions } from '../src/server/conversation-actions.ts';
-import type { ExecuteContext, MessageInput, RoutingRuleSet, Workflow } from '../src/shared/types.ts';
-import { finished, fixture, result } from './helpers/session-workspace.ts';
+import type { MessageInput, RoutingRuleSet, Workflow } from '../src/shared/types.ts';
+import { result, tieredChat as chat } from './helpers/session-workspace.ts';
 
 const plain: MessageInput = {
   content: 'Hello',
@@ -14,33 +12,7 @@ const plain: MessageInput = {
   autoEscalate: true,
 };
 const risks = '用 Opus 分析一下这个方案的风险';
-const followed = /用户要求的模型已经为这条消息选好/;
-
-/** A Codex and a Claude account, each with a model of every tier. */
-function chat(t: TestContext, answer?: (context: ExecuteContext) => unknown) {
-  const f = fixture(t);
-  for (const [index, ids] of [
-    ['gpt-6-luna', 'gpt-6.2-sol', 'gpt-6.3-astra'],
-    ['haiku', 'sonnet', 'opus'],
-  ].entries())
-    f.controller.snapshots[index]!.models = ids.map((id) => ({
-      id,
-      label: id,
-      efforts: ['low', 'medium', 'high', 'xhigh'],
-    }));
-  const calls: ExecuteContext[] = [];
-  for (const adapter of [codexAdapter, claudeAdapter])
-    t.mock.method(adapter, 'execute', async (context: ExecuteContext) => {
-      calls.push(context);
-      return (await answer?.(context)) ?? result('completed', `Answered by ${context.route.model}`);
-    });
-  const done = async ({ workflow }: { workflow: Workflow }) => {
-    const flow = await finished(f.workspace, workflow.id);
-    assert.equal(flow.status, 'completed', flow.error ?? '');
-    return calls.at(-1)!;
-  };
-  return { ...f, calls, done };
-}
+const followed = /消息里关于用哪个模型的话由 PugPort 处理/;
 
 test('a named model yields to an enforced rule and comes before a preferred one, and the trace says which', async (t) => {
   const { workspace, controller, done } = chat(t);
@@ -136,4 +108,34 @@ test('the lead of a team keeps its own model and leaves the name to the team', a
   assert.deepEqual([route.model, route.effort, route.why?.tier], ['gpt-6.3-astra', 'high', 'strong']);
   assert.doesNotMatch(route.reasons.join(), /按你的要求/);
   assert.doesNotMatch(input.prompt, followed);
+});
+
+test('a model or an account that the message names does the work, also when it is planned first', async (t) => {
+  const steps = ['Find the cause', 'Fix it'].map((title, index) => ({
+    id: `s${index + 1}`,
+    title,
+    instruction: `${title} in src/login.ts`,
+    writes: index > 0,
+    kind: 'general',
+    transport: 'auto',
+    dependsOn: index ? ['s1'] : [],
+    acceptance: 'Done',
+  }));
+  const { workspace, controller, directory, calls, done } = chat(t, ({ input }) =>
+    input.stepId ? undefined : result('completed', JSON.stringify({ steps })),
+  );
+  // Usage alone would pick the other account, and reading it takes a moment.
+  controller.snapshots[1]!.quota.windows[0]!.usedPercent = 60;
+  t.mock.method(controller, 'refresh', () => new Promise((resolve) => setTimeout(resolve, 200)));
+  const project = await workspace.createProject(directory);
+  for (const [content, model] of [
+    ['Use Opus to fix the login bug.', /^opus$/],
+    ['Use Claude to fix the login bug.', /^(?:haiku|sonnet|opus)$/],
+  ] as const) {
+    calls.length = 0;
+    const { id } = workspace.createConversation(project.id);
+    await done(await workspace.send(id, { ...plain, content, mode: 'auto', permissionMode: 'workspace-write' }));
+    assert.ok(calls.length > 1, content);
+    for (const { input, route } of calls) if (input.stepId) assert.match(route.model ?? '', model, content);
+  }
 });

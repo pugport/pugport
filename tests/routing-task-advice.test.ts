@@ -167,6 +167,19 @@ test('strong advice keeps capability filters and the complex-task minimum', () =
   assert.equal(choose({ suggestedTier: 'strong' }, [source]).model, 'sonnet');
   source.models = source.models.filter((model) => model.id === 'haiku');
   assert.throws(() => choose({ suggestedTier: 'strong' }, [source]), /仅有轻量模型/);
+  assert.throws(() => choose({ suggestedTier: 'strong', tierWhy: { tier: 'strong', cause: 'judged' } }, [source]));
+  // Asked for something stronger, or with the target Quality, the best the account has answers all the same.
+  source.models[0]!.noAutoApproval = false;
+  const again = choose({ suggestedTier: 'strong', tierWhy: { tier: 'strong', cause: 'again', from: 'light' } }, [
+    source,
+  ]);
+  assert.equal(again.model, 'haiku');
+  const greeting: Partial<RunInput> = {
+    suggestedTier: 'strong',
+    suggestedEffort: 'low',
+    tierWhy: { tier: 'strong', cause: 'judged' },
+  };
+  assert.equal(choose(greeting, [source], { routeGoal: 'quality' }).model, 'haiku');
 });
 
 test('strong advice retains selected-family quota checks and account reserve protection', () => {
