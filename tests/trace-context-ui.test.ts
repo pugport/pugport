@@ -151,7 +151,7 @@ test('Reported shows occupancy split, usage and per-request drops without assert
   assert.match(markup, /58.4k/);
   assert.match(markup, /\/ 200k 已用/);
   assert.match(markup, /29%/);
-  assert.match(markup, /412,608 · 98.5%/);
+  assert.match(markup, /412,608 · 90.3%/);
   assert.match(markup, /订阅/);
   assert.match(markup, /第 3 次请求缩小了 18.9k/);
   assert.equal((markup.match(/data-drop/g) ?? []).length, 1);

@@ -12,7 +12,7 @@ PugPort's rule of thumb: **policy decides, a model advises, a ledger records.** 
 flowchart LR
   M[Message] --> R[Router: routing.ts]
   P[Policy: pins, rules, quotas, permission ceiling] -->|filters every candidate| R
-  T[Task Router advice: laya-runtime.ts] -.->|advice only, deadline then rules| R
+  T[Task Router advice: laya-runtime.ts] -.->|only when the built-in rules are split| R
   R --> E[Executor adapters: adapters/]
   E <--> B[Tool bridge: agent-bridge.ts]
   E --> D[Run ledger: run_audit_events]
@@ -43,9 +43,11 @@ flowchart LR
 | Model and effort after filtering | [`src/server/model-selection.ts`](../src/server/model-selection.ts) | `selectAutomaticModel()` |
 | Child tasks routed under the conversation's rules | [`src/server/conversation-routing.ts`](../src/server/conversation-routing.ts) | `routedDelegation()` |
 
-Precedence: **user pin → strict rule → Task Router advice (only for choices still open) → quota-aware automatic choice → technical fallback.** The filters in `routeOnce()` apply on every path. User-facing guide: [routing](guides/routing.md); rule design: [ROUTING-RULES-DESIGN.md](ROUTING-RULES-DESIGN.md).
+Precedence: **user pin → strict rule → built-in difficulty rules, or Task Router when they are split (only for choices still open) → quota-aware automatic choice, shared out by the account strategy → technical fallback.** The filters in `routeOnce()` apply on every path. User-facing guide: [routing](guides/routing.md); rule design: [ROUTING-RULES-DESIGN.md](ROUTING-RULES-DESIGN.md).
 
-## 2. Task Router advice
+## 2. Difficulty rules and Task Router advice
+
+[`src/server/task-rules.ts`](../src/server/task-rules.ts) grades every message first: `judgeByRules()` returns a tier, its reasons and whether it is `sure` or `close`. `judgeLaya()` in [`src/server/workspace.ts`](../src/server/workspace.ts) asks the classifier only for `close` ones; without an answer, `settledTier()` stands.
 
 [Task Router](https://github.com/Waytrine/task-router) is a 322M classifier that answers ten core routing questions (plus two optional advisory v6 heads: `orchestration` and `schedule_intent`, which never auto-enable Pug Pack or create schedules) in one pass. In code it is called Laya. Local inference supports manifest-verified ONNX Runtime bundles (`scripts/laya-worker.py`, `CPUExecutionProvider` default on macOS with `CoreML` opt-in, `DirectML`/`CUDA`/`CPU` on Windows) and PyTorch GPU fallback (`cuda` / Apple Silicon `mps` FP32).
 
@@ -57,7 +59,7 @@ Precedence: **user pin → strict rule → Task Router advice (only for choices 
 | Reply-or-task decision; the caller reapplies permission and scope | [`src/shared/laya-route-decision.ts`](../src/shared/laya-route-decision.ts) | `layaRouteDecision()` |
 | Optional read-only assessment for long input, 30 s cap, schema-checked output | [`src/server/laya-route-assessment.ts`](../src/server/laya-route-assessment.ts) | `assessLayaRoute()` |
 
-Without Task Router, routing still works on rules and quotas; it loses the finer tier, effort and reply-or-task advice. Details: [LAYA-ROUTING.md](LAYA-ROUTING.md).
+Without Task Router, routing works on the built-in rules and quotas; it loses only the second opinion on messages the rules find hard to place. Details: [LAYA-ROUTING.md](LAYA-ROUTING.md).
 
 ## 3. Permissions, approvals and the delegation ceiling
 

@@ -219,7 +219,9 @@ import { fictionContext } from '../shared/fiction.ts';
 import { compareQueuedWorkflows, hasExplicitSchedule, isUnstartedQueueItem, queueTime } from './task-queue.ts';
 import { laneSlots } from './member-allocation.ts';
 import { appendLaneEvent } from './lane-events.ts';
+import { carriesOn, judgeByRules } from './task-rules.ts';
 import {
+  actionText,
   applyTaskJudgment,
   resolveOneForAllInput,
   hasExplicitWrite,
@@ -846,6 +848,13 @@ export class Workspace {
       this.controller.settings.laya?.mode !== 'local' && this.controller.settings.laya?.mode !== 'rules',
     );
     const mode = this.controller.settings.laya?.mode ?? 'cloud';
+    // Rules first: a model is asked only when they are split, never to confirm what they already settled.
+    const words = workflow.input.intentText || message.content;
+    const brief = this.referencedBrief(workflow, project);
+    const rules = judgeByRules(
+      [actionText(words) || words, brief].filter(Boolean).join('\n\n'),
+      workflow.priorTaskRouting?.prompt,
+    );
     const inference =
       (mode === 'cloud' || mode === 'jev') && this.notRecorded(conversation, project)
         ? skippedLaya('not_recorded')
@@ -859,12 +868,14 @@ export class Workspace {
                 ? skippedLaya('confirmation-mode')
                 : this.fixedRoute(workflow)
                   ? skippedLaya('manual-selection')
-                  : withLayaSourceBudget(
-                      (await optionalInference(inferenceSignal, () =>
-                        this.controller.laya.predict(state, { signal: inferenceSignal }),
-                      )) ?? skippedLaya(inferenceSignal.aborted ? 'timeout' : 'unavailable'),
-                      message,
-                    );
+                  : rules.confidence === 'sure' && mode !== 'jev'
+                    ? skippedLaya('rules')
+                    : withLayaSourceBudget(
+                        (await optionalInference(inferenceSignal, () =>
+                          this.controller.laya.predict(state, { signal: inferenceSignal }),
+                        )) ?? skippedLaya(inferenceSignal.aborted ? 'timeout' : 'unavailable'),
+                        message,
+                      );
     this.assertRunning(signal);
     const own = workflow.ownSelection ?? workflow.input;
     const policy = layaPolicy(
@@ -877,12 +888,8 @@ export class Workspace {
         explicitWrite: hasExplicitWrite(workflow.input),
         briefUnreadable:
           workflow.input.permissionMode !== 'read-only' &&
-          (this.referencedBrief(workflow, project) === null || workflow.priorTaskRouting?.briefUnreadable),
-        // The same resolution the workflow falls back to when the judge gives no decision.
-        replyOnly:
-          workflow.originalIntent?.mode === 'auto' &&
-          resolveOneForAllInput({ ...workflow.input, ...workflow.originalIntent, routeDecision: undefined }).mode ===
-            'chat',
+          (brief === null || workflow.priorTaskRouting?.briefUnreadable),
+        rules,
       },
       this.controller.targets,
     );
@@ -9978,7 +9985,7 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
     const previousWrite =
       previous.input.permissionMode === 'workspace-write' &&
       (hasExplicitWrite(previous.input) || requestsFileChanges(priorText));
-    const refersBack = previousWrite && continuesPrevious.test(text);
+    const refersBack = previousWrite && (continuesPrevious.test(text) || carriesOn.test(text.trim()));
     const shortWriteFollowup =
       text.trim().length <= 200 && previousWrite && (requestsFileChanges(text) || hasExplicitWrite(workflow.input));
     if (!refersBack && !shortWriteFollowup) return;

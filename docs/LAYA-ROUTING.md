@@ -2,6 +2,10 @@
 
 Task Router (v4 `pugport-laya-v4` and multilingual v6 `pugport-laya-v6`) provides routing advice. PugPort still owns executor availability, explicit user selections, strict routing rules, account quotas, permission ceilings, budgets and the actual execution. Model output never grants a tool or write permission, and optional v6 heads (`orchestration` and `schedule_intent`) are advisory hints only—they never auto-enable Pug Pack or create background schedules. Conflicting advice is discarded. Compacted input has a separate, bounded parallel assessment path described below; ordinary fallback does not call a second classifier.
 
+## When it is asked
+
+The built-in rules in `src/server/task-rules.ts` grade each message first. Task Router is asked only when they are split (`confidence: 'close'`); a settled message is recorded as `skipped` with the reason `rules` and nothing is sent. If the classifier is busy, slow or offline, the rules' tier stands: unavailability is not a reason to use the strongest model. Choosing Jev in Settings is a deliberate choice of judge, so Jev is still asked every time.
+
 ## Settings and runtime
 
 Open **Settings → Advanced → Routing advice**. The inference service is off on a fresh installation until you supply the absolute Python executable and checkpoint directories. The checkpoint is not distributed with PugPort. The Python worker is local, offline and persistent; it warms the model before declaring itself ready. It verifies the fixed weight digest (`pugport-laya-v4`: `4445f9401b321a94ebc3614d231847dc08beaa0c9ccc3fded8dc39f90e8bb4b9`; `pugport-laya-v6`: `a8d2094d9ea54f1a124c65f741826782d2eb97570a0c69d71c84476e709204d0`) and does not download models or install dependencies.

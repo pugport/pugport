@@ -1401,7 +1401,8 @@ app.post('/api/refresh', async (_req, res) => {
   res.json(controller.state());
 });
 app.post('/api/route', (req, res) => {
-  res.json(controller.preview(inputSchema.parse(req.body)));
+  const input = inputSchema.parse(req.body);
+  res.json(controller.preview({ ...input, routingPrompt: input.prompt }));
 });
 app.post('/api/runs', async (req, res) => {
   if (Object.hasOwn(req.body, 'verificationCommand')) throw new DesktopPermissionRequired();
@@ -1564,6 +1565,7 @@ app.patch('/api/settings', (req, res) => {
       routingRules: routingRuleSetSchema.optional(),
       routingRulesHistory: z.array(routingRuleSetSchema).max(10).optional(),
       routeGoal: z.enum(['save', 'balanced', 'quality']).optional(),
+      accountStrategy: z.enum(['auto', 'rotate', 'fill']).optional(),
       notifyOnFinish: z.enum(['never', 'background', 'always']).optional(),
       notifySound: z.boolean().optional(),
       showAutomaticReplyIdentity: z.boolean().optional(),

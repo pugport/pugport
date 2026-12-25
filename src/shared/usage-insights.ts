@@ -30,7 +30,12 @@ export type InsightSummary = {
   failed: number;
   cancelled: number;
   interrupted: number;
+  /** Of everything sent, the share read from a cache. */
   cacheHitRate: number | null;
+  /** The same without each session's first request, which has no cache to hit. */
+  cacheFollowUpRate: number | null;
+  /** Main-chat runs that moved to another account and what their first request had to read again. */
+  cacheSwitches: { runs: number; tokens: number | null };
   failureRate: number | null;
   fallbackRate: number | null;
   fallbacks: number;
@@ -56,6 +61,7 @@ export type InsightBucket = {
   subscriptionReferenceUsd: number | null;
   tokens: { input: number; cache: number; output: number; reasoning: number };
   cacheHitRate: number | null;
+  cacheFollowUpRate: number | null;
   cacheByKind: { cli: number | null; api: number | null };
   failureRate: number | null;
   failures: Record<FailureType, number>;
@@ -73,6 +79,7 @@ export type InsightBreakdown = InsightSummary & {
   models: InsightBreakdown[];
 };
 export const routingOutcomes = [
+  'rules',
   'okLocal',
   'okCloud',
   'timeout',

@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { ShieldHalf } from 'lucide-react';
 import { quotaLines, quotaPlan, type QuotaLine } from '../shared/quota-summary';
+import { hasUsableAccount } from '../shared/runtime-readiness';
 import { workflowAttention } from '../shared/conversation-activity';
 import type { HybridRoute } from '../shared/hybrid';
 import type { ConversationPack, PackExecutor } from '../shared/packs';
@@ -44,7 +45,10 @@ export function homePugs(state: Pick<AppState, 'targets' | 'runtimes' | 'runs'>)
   const running = new Set(state.runs.filter((run) => run.status === 'running').map((run) => run.route.runtimeId));
   // A local model's server is off until it is needed; its card still lists the models on this Mac.
   const installed = new Set(
-    state.runtimes.filter((item) => item.status !== 'missing' || (item.local && item.models.length)).map((i) => i.id),
+    state.runtimes
+      // Not signed in yet: it cannot take work, and "pay as you go" would be a guess. The guide below offers the sign-in.
+      .filter((item) => (item.local && item.models.length) || !['missing', 'auth-required'].includes(item.status))
+      .map((item) => item.id),
   );
   const rank = (pug: HomePug) => (pug.line ? 0 : pug.service === 'local' ? 1 : 2);
   return state.targets
@@ -344,6 +348,21 @@ export function DispatchNote({
     );
   if (picked && state.apiProviders?.some((item) => item.targetId === picked && item.onThisComputer))
     return <p className="dispatch-note">全程只用这台电脑上的模型。发送时自动打开，用完自动关。</p>;
+  const ready = homePugs(state).filter(
+    (pug) => pug.service !== 'local' && hasUsableAccount({ targets: [pug.target], runtimes: state.runtimes }),
+  );
+  if (!id && ready.length)
+    return (
+      <p className="dispatch-note" data-names>
+        {ready.length === 1
+          ? withNames('已连上 {0}。再连一个账户，额度用完时能自动接着做。', [pugName(state, ready[0]!.target.label)])
+          : state.settings?.accountStrategy === 'rotate'
+            ? '新对话轮流交给各个账户，进行中的对话不换。'
+            : state.settings?.accountStrategy === 'fill'
+              ? '按顺序用完一个账户再换下一个，进行中的对话不换。'
+              : '自动选账户：快重置的额度先用，进行中的对话尽量不换。'}
+      </p>
+    );
   return (
     <p className="dispatch-note" data-names>
       {id &&

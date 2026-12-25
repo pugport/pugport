@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { layaPolicy } from '../src/server/laya-policy.ts';
+import { judgeByRules } from '../src/server/task-rules.ts';
 import { route } from '../src/server/routing.ts';
 import { referencedBrief } from '../src/server/referenced-brief.ts';
 import type { LayaChoices, LayaInference, LayaState } from '../src/shared/laya.ts';
@@ -322,10 +323,9 @@ test('fallback keeps explicit limits but does not apply model suggestions or raw
   assert.equal(hallucinated.category?.id, 'code');
 });
 
-test('fallback and compacted judgments keep strong advice through executor conflicts and pins', () => {
+test('compacted judgments keep strong advice through executor conflicts and pins', () => {
   for (const result of [
-    { ...inference(), status: 'fallback' as const, reason: 'warming' },
-    { ...inference(), status: 'fallback' as const, reason: 'timeout' },
+    { ...inference(), status: 'fallback' as const, reason: 'warming', raw: { usage: { input_compacted: true } } },
     { ...inference(), raw: { usage: { input_compacted: true } } },
   ]) {
     const policy = layaPolicy(state('如果需要，用Muse完成'), result, {}, targets);
@@ -410,35 +410,47 @@ test('an unreadable referenced brief gets strong/high and an assessment even wit
   assert.deepEqual([pinned.suggestedTier, pinned.suggestedEffort], [undefined, undefined]);
 });
 
-test('an unavailable judge keeps the ordinary tier for a message the rules answer as a reply', () => {
-  for (const reason of ['warming', 'timeout', 'busy', 'cooldown', 'error']) {
-    const reply = layaPolicy(
-      state('这个租来怎么用啊？'),
-      { ...inference(), status: 'fallback', reason },
-      { replyOnly: true },
-      targets,
-    );
-    assert.deepEqual(
-      [reply.needsAssessment, reply.suggestedTier, reply.suggestedEffort],
-      [undefined, undefined, undefined],
-    );
-    assert.match(reply.reasons.join('\n'), /handle this as a reply at the ordinary tier/);
-    // A task, or a message whose handling is unknown, keeps the precaution.
-    for (const input of [{}, { replyOnly: false }]) {
-      const task = layaPolicy(state('继续做完'), { ...inference(), status: 'fallback', reason }, input, targets);
-      assert.deepEqual([task.needsAssessment, task.suggestedTier, task.suggestedEffort], [true, 'strong', 'high']);
+test('without a model answer the built-in rules set tier and effort; explicit choices still win', () => {
+  const cases = [
+    ['Hello', 'light', 'low'],
+    ['Implement a cache for the search page', 'standard', 'medium'],
+    ['重构认证模块，跨前后端一起改，并补上单元测试跑通', 'strong', 'high'],
+    // Split between light and standard: guessing low would cost a redo.
+    ['Compare two cache designs briefly.', 'standard', 'medium'],
+  ] as const;
+  for (const [status, reason] of [
+    ['fallback', 'timeout'],
+    ['fallback', 'warming'],
+    ['skipped', 'rules'],
+  ] as const)
+    for (const [message, tier, effort] of cases) {
+      const input = { rules: judgeByRules(message) };
+      const policy = layaPolicy(state(message), { ...inference(), status, reason }, input, targets);
+      assert.deepEqual(
+        [policy.suggestedTier, policy.suggestedEffort, policy.needsAssessment],
+        [tier, effort, undefined],
+      );
+      assert.match(policy.reasons.join('\n'), /Built-in rules/);
+      const pinned = layaPolicy(
+        state(message),
+        { ...inference(), status, reason },
+        { ...input, model: 'fixed', effort: 'low' },
+        targets,
+      );
+      assert.deepEqual([pinned.suggestedTier, pinned.suggestedEffort], [undefined, undefined]);
     }
-  }
-  // Work of unknown size stays strong even when it reads as a reply: the judge saw only part of it.
+});
+
+test('work of unknown size stays strong whatever the rules read', () => {
+  const rules = judgeByRules('Hello');
   for (const [result, input] of [
-    [{ ...inference(), raw: { usage: { input_compacted: true } } }, { replyOnly: true }],
-    [{ ...inference(), status: 'fallback' as const, reason: 'input_too_large' }, { replyOnly: true }],
+    [{ ...inference(), raw: { usage: { input_compacted: true } } }, { rules }],
     [
       { ...inference(), status: 'fallback' as const, reason: 'timeout' },
-      { replyOnly: true, briefUnreadable: true },
+      { rules, briefUnreadable: true },
     ],
   ] as const) {
-    const policy = layaPolicy(state('这个租来怎么用啊？'), result, input, targets);
+    const policy = layaPolicy(state('Hello'), result, input, targets);
     assert.deepEqual([policy.needsAssessment, policy.suggestedTier, policy.suggestedEffort], [true, 'strong', 'high']);
   }
 });
@@ -462,21 +474,14 @@ test('cancelled, skipped and unknown judgments do not request fallback assessmen
   }
 });
 
-for (const reason of [
-  'warming',
-  'starting',
-  'timeout',
-  'busy',
-  'cooldown',
-  'error',
-  'input_too_large',
-  'invalid_state',
-]) {
-  test(`Laya ${reason} requests strong/high advice and assessment`, () => {
-    const policy = layaPolicy(state('Hello'), { ...inference(), status: 'fallback', reason }, {}, targets);
-    assert.equal(policy.suggestedTier, 'strong');
-    assert.equal(policy.suggestedEffort, 'high');
-    assert.equal(policy.needsAssessment, true);
+for (const reason of ['warming', 'starting', 'timeout', 'busy', 'cooldown', 'error', 'invalid_state']) {
+  test(`Laya ${reason} falls back to the rules without a parallel assessment`, () => {
+    const rules = judgeByRules('Implement a cache for the search page');
+    const policy = layaPolicy(state('Hello'), { ...inference(), status: 'fallback', reason }, { rules }, targets);
+    assert.deepEqual(
+      [policy.suggestedTier, policy.suggestedEffort, policy.needsAssessment],
+      ['standard', 'medium', undefined],
+    );
   });
 }
 

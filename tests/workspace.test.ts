@@ -66,7 +66,10 @@ test('private conversations never send cloud or Jev judgments', async (t) => {
       const conversation = workspace.createConversation(project.id, 'Synthetic', privacy === 'incognito');
       if (privacy === 'memory-off')
         workspace.store.save('conversation', conversation.id, project.id, { ...conversation, memory: 'off' });
-      const sent = await workspace.send(conversation.id, { ...base, content: 'Explain a synthetic cache.' });
+      const sent = await workspace.send(conversation.id, {
+        ...base,
+        content: 'Refactor the synthetic cache and check concurrency.',
+      });
       const flow = await finish(workspace, sent.workflow.id);
       assert.equal(flow.status, 'completed', `${mode} ${privacy}: ${flow.error}`);
       assert.deepEqual([flow.laya?.inference.status, flow.laya?.inference.reason], ['skipped', 'not_recorded']);
@@ -81,7 +84,10 @@ test('private conversations never send cloud or Jev judgments', async (t) => {
     chatProject.localMemory = { exportEnabled: false, cliEnabled: false };
     workspace.store.save('project', chatProject.id, chatProject.id, chatProject);
     const before = requests;
-    const sent = await workspace.send(chat.id, { ...base, content: 'Explain a synthetic cache.' });
+    const sent = await workspace.send(chat.id, {
+      ...base,
+      content: 'Refactor the synthetic cache and check concurrency.',
+    });
     const flow = await finish(workspace, sent.workflow.id);
     assert.notEqual(flow.laya?.inference.reason, 'not_recorded');
     assert.equal(requests, before + 1, `chat scope remains eligible in ${mode}`);
@@ -109,7 +115,10 @@ test('cloud judgment and training sample retain user history only', async (t) =>
   const conversation = workspace.createConversation(project.id);
   workspace.store.addMessage(conversation.id, 'user', 'USER_HISTORY_SENTINEL');
   workspace.store.addMessage(conversation.id, 'assistant', 'ASSISTANT_PRIVATE_SENTINEL');
-  const sent = await workspace.send(conversation.id, { ...base, content: 'Explain a synthetic cache.' });
+  const sent = await workspace.send(conversation.id, {
+    ...base,
+    content: 'Refactor the synthetic cache and check concurrency.',
+  });
   assert.equal((await finish(workspace, sent.workflow.id)).status, 'completed');
   assert.equal(bodies.length, 1);
   assert.match(bodies[0]!, /USER_HISTORY_SENTINEL/);
@@ -159,7 +168,10 @@ test('local and rules judgments retain their behavior for conversations with mem
     const conversation = workspace.createConversation(project.id);
     workspace.store.save('conversation', conversation.id, project.id, { ...conversation, memory: 'off' });
     workspace.store.addMessage(conversation.id, 'assistant', 'LOCAL_ASSISTANT_SENTINEL');
-    const sent = await workspace.send(conversation.id, { ...base, content: 'Explain a synthetic cache.' });
+    const sent = await workspace.send(conversation.id, {
+      ...base,
+      content: 'Refactor the synthetic cache and check concurrency.',
+    });
     const flow = await finish(workspace, sent.workflow.id);
     assert.equal(flow.laya?.inference.reason, 'synthetic');
     assert.match(seen.at(-1)!, /LOCAL_ASSISTANT_SENTINEL/);
@@ -171,7 +183,10 @@ test('local and rules judgments retain their behavior for conversations with mem
   const recorded = workspace.createConversation(project.id);
   workspace.store.addMessage(recorded.id, 'user', 'LOCAL_USER_SENTINEL');
   workspace.store.addMessage(recorded.id, 'assistant', 'LOCAL_ASSISTANT_SENTINEL');
-  const sent = await workspace.send(recorded.id, { ...base, content: 'Explain a synthetic cache.' });
+  const sent = await workspace.send(recorded.id, {
+    ...base,
+    content: 'Refactor the synthetic cache and check concurrency.',
+  });
   await finish(workspace, sent.workflow.id);
   assert.match(seen.at(-1)!, /LOCAL_ASSISTANT_SENTINEL/);
   let records = await controller.layaReviews.list({});

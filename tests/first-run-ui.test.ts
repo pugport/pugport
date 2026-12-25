@@ -266,8 +266,8 @@ test('settings mount only the selected category and preserve untouched saved val
   const normal = renderToStaticMarkup(createElement(SettingsPage, { ...props, category: 'general' }));
   const routing = renderToStaticMarkup(createElement(SettingsPage, { ...props, category: 'routing' }));
   const advanced = renderToStaticMarkup(createElement(SettingsPage, { ...props, category: 'advanced' }));
-  assert.doesNotMatch(normal, /默认调度方式|账号使用顺序|同时运行的任务/);
-  assert.match(routing, /role="radio"[^>]*aria-checked="true"[^>]*>先给建议<\/button>/);
+  assert.doesNotMatch(normal, /运行前先确认|账号使用顺序|同时运行的任务/);
+  assert.match(routing, /role="radio"[^>]*aria-checked="true"[^>]*>先确认<\/button>/);
   assert.doesNotMatch(routing, /账号使用顺序|同时运行的任务/);
   // Account order moved to Advanced → 路由与额度策略; preferCli: false shows 按任务选择.
   assert.match(advanced, /role="radiogroup" aria-label="账号使用顺序"/);

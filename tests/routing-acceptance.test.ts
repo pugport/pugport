@@ -81,6 +81,7 @@ test('labelled set has 10 records per difficulty', () => {
   for (const difficulty of ['simple', 'standard', 'complex'])
     assert.equal(cases.filter((item) => item.difficulty === difficulty).length, 10);
 });
+let hits = 0;
 for (const item of cases) {
   test(`ok ${item.id}`, { todo: todoA[item.id] }, () => {
     const result = replayRoute(record(item.question, item.difficulty)).actual;
@@ -90,13 +91,18 @@ for (const item of cases) {
     const input = record(item.question, item.difficulty);
     input.inference = { status: 'fallback', reason: 'warming', modelVersion: 'pugport-laya-v4', latencyMs: 0 };
     const result = replayRoute(input).actual;
-    assert.deepEqual({ tier: result.tier, effort: result.effort }, { tier: 'strong', effort: 'high' });
+    // No model answer: the built-in rules decide, and never leave hard work on a light model.
+    if (item.tier !== 'light') assert.notEqual(result.tier, 'light');
+    hits += Number(result.tier === item.tier);
   });
 }
+test('the built-in rules alone place most labelled questions in the right tier', () => {
+  assert.ok(hits >= 26, `${hits} of ${cases.length}`);
+});
 test('R1 checks route and assessment capacity', () => {
   const input = record();
-  input.inference.status = 'fallback';
-  input.inference.reason = 'warming';
+  // Only a message cut to fit is work of unknown size.
+  input.inference.raw = { usage: { input_compacted: true } };
   assert.equal(checkRecord(input, actual('strong', 'high'), []).filter((f) => f.rule === 'R1').length, 0);
   input.outcome!.assessment = { status: 'skipped', reason: 'No spare execution capacity' };
   assert.equal(checkRecord(input, actual('standard', 'medium'), []).filter((f) => f.rule === 'R1').length, 2);

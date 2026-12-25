@@ -302,6 +302,8 @@ export type RunInput = {
   suggestedEffort?: string;
   /** Automatic model-tier advice, bounded by the user's routing goal and hard constraints. */
   suggestedTier?: 'light' | 'standard' | 'strong';
+  /** Where that tier came from, in the words the trace shows. */
+  tierBasis?: string;
   /** Trusted workflow hint: the main task of a swarm, which plans, splits and merges; it gets a strong model. */
   coordinator?: boolean;
   /** Trusted workflow hint: that coordinator shares out a message in which the user called several participants. */
@@ -729,6 +731,12 @@ export type Settings = {
   cursorFallback?: boolean;
   /** Automatic routing's goal: lighter and cheaper, balanced (default), or the strongest models. */
   routeGoal?: 'save' | 'balanced' | 'quality';
+  /**
+   * How new chats are shared between accounts that can do the job equally well: `auto` (default) uses up what would
+   * expire first, `rotate` takes turns, `fill` finishes one before starting the next. A chat that already has a
+   * session stays on its account in every mode, so its prompt cache keeps working.
+   */
+  accountStrategy?: AccountStrategy;
   /** Keep the computer from sleeping while tasks run; on unless turned off. */
   keepAwake?: boolean;
   /** Desktop notification when a task finishes: never, only when the conversation is not in view, or always. */
@@ -741,6 +749,7 @@ export type Settings = {
   /** Removed projects removed before this time are hidden from the Settings list; nothing is deleted. */
   removedProjectsClearedAt?: string;
 };
+export type AccountStrategy = 'auto' | 'rotate' | 'fill';
 export type BackgroundTask = {
   id: string;
   kind?: 'image-search' | 'media-analysis';

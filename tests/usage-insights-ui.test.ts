@@ -59,14 +59,14 @@ test('sparklines leave unknown samples as gaps instead of reported zeroes', () =
   assert.equal((html.match(/<polyline/g) ?? []).length, 2);
   assert.doesNotMatch(html, /50,22/);
 });
-test('insights renders five tiles, all chart sections, keyboard points and accessible data tables', () => {
+test('insights renders six tiles, all chart sections, keyboard points and accessible data tables', () => {
   const html = renderToStaticMarkup(createElement(InsightsDashboard, { data: insightFixture(), onFailure() {} }));
-  assert.equal((html.match(/class="insight-kpi"/g) ?? []).length, 5);
+  assert.equal((html.match(/class="insight-kpi"/g) ?? []).length, 6);
   for (const title of ['费用趋势', '词元与缓存', '可靠性', '运行速度', '执行器与模型', '首段文本时间'])
     assert.ok(html.includes(title));
-  assert.match(html, /缓存复用率/);
-  assert.match(html, /不含首次写入缓存的部分/);
-  assert.doesNotMatch(html, /缓存命中/);
+  assert.match(html, /续聊缓存命中率/);
+  assert.match(html, /含写入缓存的部分/);
+  assert.match(html, /算上首次请求/, 'the total rate is shown next to the follow-up rate');
   assert.match(html, /tabindex="0"/);
   assert.match(html, /class="sr-only"/);
   assert.match(html, /部分数据/);
@@ -76,7 +76,7 @@ test('empty range preserves tiles and filters and presents explicit chart empty 
   const html = renderToStaticMarkup(
     createElement(InsightsDashboard, { data: insightFixture(undefined, true), onFailure() {} }),
   );
-  assert.equal((html.match(/class="insight-kpi"/g) ?? []).length, 5);
+  assert.equal((html.match(/class="insight-kpi"/g) ?? []).length, 6);
   assert.equal((html.match(/此时间范围内没有运行记录/g) ?? []).length, 5);
   assert.doesNotMatch(html, /NaN|Infinity/);
 });

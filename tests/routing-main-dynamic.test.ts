@@ -300,3 +300,66 @@ test('existing measured first-response evidence precedes quota only for eligible
   assert.equal(choose(sources, cap, { latencySensitiveChat: true }).runtimeId, fast.id);
   assert.equal(choose(sources, cap).runtimeId, fast.id);
 });
+
+const rotate: Settings = { ...settings, accountStrategy: 'rotate' };
+const fill: Settings = { ...settings, accountStrategy: 'fill' };
+
+test('rotate gives a new chat to the account that has waited longest, whatever its quota or reset', () => {
+  const a = runtime('codex-a', 'codex', 90, 2 * hour);
+  const b = runtime('codex-b', 'codex', 40);
+  const c = runtime('codex-c', 'codex', 60);
+  const lastUsed = new Map([
+    [a.id, now - hour],
+    [b.id, now - 3 * hour],
+    [c.id, now - 2 * hour],
+  ]);
+  const picked = choose([a, b, c], capacity({ lastUsed }), {}, rotate);
+  assert.equal(picked.runtimeId, b.id);
+  assert.match(picked.reasons.join('\n'), /轮流使用：这次轮到 codex-b/);
+  // One full round visits every account once.
+  const order: string[] = [];
+  for (let turn = 1; turn <= 6; turn++) {
+    const { runtimeId } = choose([a, b, c], capacity({ lastUsed }), {}, rotate);
+    order.push(runtimeId);
+    lastUsed.set(runtimeId, now + turn);
+  }
+  assert.deepEqual(order, [b.id, c.id, a.id, b.id, c.id, a.id]);
+  // An account never used comes first; one below the reserve line is skipped.
+  lastUsed.delete(c.id);
+  assert.equal(choose([a, b, c], capacity({ lastUsed }), {}, rotate).runtimeId, c.id);
+  c.quota.windows[0]!.usedPercent = 95;
+  assert.notEqual(choose([a, b, c], capacity({ lastUsed }), {}, rotate).runtimeId, c.id);
+});
+
+test('fill finishes the first account in the user’s order before starting the next', () => {
+  const a = runtime('codex-a', 'codex', 15);
+  const b = runtime('codex-b', 'codex', 95, 2 * hour);
+  const picked = choose([a, b], capacity(), {}, fill);
+  assert.equal(picked.runtimeId, a.id);
+  assert.match(picked.reasons.join('\n'), /用完一个再换：按账户顺序先用 codex-a/);
+  a.quota.windows[0]!.usedPercent = 95;
+  assert.equal(choose([a, b], capacity(), {}, fill).runtimeId, b.id);
+});
+
+test('taking turns mixes CLIs and never trades the requested capability for a turn', () => {
+  const codex = runtime('codex-a', 'codex', 80);
+  const claude = runtime('claude-a', 'claude', 80);
+  const lastUsed = new Map([[codex.id, now - hour]]);
+  assert.equal(choose([codex, claude], capacity({ lastUsed }), {}, rotate).runtimeId, claude.id);
+  claude.models = [{ id: 'claude-sonnet-4-6', label: 'Sonnet', efforts: ['medium', 'high'] }];
+  assert.equal(choose([codex, claude], capacity({ lastUsed }), {}, rotate).runtimeId, codex.id);
+});
+
+test('a chat with a session stays on its account in every mode, so its cache keeps working', () => {
+  const a = runtime('codex-a', 'codex', 60);
+  const b = runtime('codex-b', 'codex', 60);
+  const cap = capacity({
+    lastUsed: new Map([[b.id, now - 1000]]),
+    continuing: [{ runtimeId: b.id, accountFingerprint: b.id }],
+  });
+  const patch = {
+    continuationRunId: 'before',
+    continuationContext: { tokens: 50_000, endedAt: iso(-60_000) },
+  } as Partial<RunInput>;
+  for (const config of [settings, rotate, fill]) assert.equal(choose([a, b], cap, patch, config).runtimeId, b.id);
+});

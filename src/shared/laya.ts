@@ -92,6 +92,8 @@ export type LayaPolicy = {
   prohibitCommands?: boolean;
   suggestedTier?: 'light' | 'standard' | 'strong';
   suggestedEffort?: 'low' | 'medium' | 'high';
+  /** Where the tier came from: the built-in rules with their reasons, or the model asked when they were split. */
+  tierBasis?: string;
   /** Optional v6 advisory topology suggestion; never auto-enables Pack or widens permissions. */
   suggestedOrchestration?: LayaOrchestration;
   /** Optional v6 advisory schedule intent; never auto-creates a bot or routine. */

@@ -33,14 +33,14 @@ If you pay for more than one AI subscription, you end up as the scheduler: check
 
 1. **Ask.** Describe what you need in one chat. Attach a folder only when the task needs your files.
 2. **Route.** PugPort picks the account, model and reasoning effort from the task, how much usage each account has left and which limit windows reset soonest.
-3. **Hand off.** If an account hits its usage limit mid-task, the work moves to one with usage left, along with a checked handoff note. An account you pick yourself is a preference: PugPort moves the task only if that account fails, for example at a usage limit. Routes you approve with “Suggest, then confirm” stay put.
+3. **Hand off.** If an account hits its usage limit mid-task, the work moves to one with usage left, along with a checked handoff note. An account you pick yourself is a preference: PugPort moves the task only if that account fails, for example at a usage limit. Routes you approve with “Confirm before running” stay put.
 
 PugPort starts the official command-line tools you've already installed and signed in to; it never proxies or imitates them. It never asks for or stores your passwords: CLIs keep their own sign-ins, and API keys you add stay on this computer. Chats, history and usage records stay in a local database on your computer; your tasks still go to the AI services you choose.
 
 ## Highlights
 
 - **Real usage, never guessed.** Usage limit readings come from each service, with their source and time. Unknown stays unknown.
-- **Smart routing you can override.** Let PugPort choose, switch to “Suggest, then confirm”, or pick the executor and model yourself. Routing advice comes from [Task Router](https://github.com/Waytrine/task-router), a 322M classifier fine-tuned for PugPort ([weights on Hugging Face](https://huggingface.co/Waytrine/task-router)).
+- **Smart routing you can override.** Built-in rules judge how hard the task is, then PugPort picks the account, model and effort. Share new chats automatically, in turns, or one account at a time; confirm before running, or pick for yourself. When the rules are split, they ask [Task Router](https://github.com/Waytrine/task-router), a 322M classifier fine-tuned for PugPort ([weights on Hugging Face](https://huggingface.co/Waytrine/task-router)).
 - **Steer while it works.** Send a follow-up into a running task when the executor supports it, or edit, reorder and cancel queued messages.
 - **A queue that survives restarts.** Deadlines and priorities persist. Separate chats run side by side; messages in one chat stay in order.
 - **Agents ask each other.** Write “ask Codex to review it” and the running agent hands the subtask to that account, read-only by default, and gets the answer back.
@@ -76,6 +76,7 @@ Policy decides, a model advises, a ledger records. Each row is a guarantee enfor
 | Area | Start here | What the code enforces |
 | --- | --- | --- |
 | Routing and policy | [`routing.ts`](src/server/routing.ts) `route()` → `routeOnce()`, [`routing-rules.ts`](src/server/routing-rules.ts) | User pin, then strict rules, then advice, then quota-aware choice; hard filters (sign-in, quota, CLI/API only) on every candidate |
+| Difficulty rules | [`task-rules.ts`](src/server/task-rules.ts) `judgeByRules()` | Local rules settle most messages; only a split result is passed to Task Router |
 | Task Router advice | [`laya-runtime.ts`](src/server/laya-runtime.ts), [`laya-policy.ts`](src/server/laya-policy.ts) `layaPolicy()` | Deadline, then rule fallback; advice never widens a permission or overrides a pin or rule |
 | Permissions and approvals | [`workspace.ts`](src/server/workspace.ts) `prepareDelegation()`, [`controller.ts`](src/server/controller.ts) `approve()`, [`permission-change.ts`](src/server/permission-change.ts) | A child writes only if its parent may; only the desktop can allow, HTTP can only deny or narrow |
 | Tools | [`agent-bridge.ts`](src/server/agent-bridge.ts) `tools/call`, [`bridge-catalog.ts`](src/shared/bridge-catalog.ts), [`pugport-mcp.ts`](src/mcp/pugport-mcp.ts) | One dispatch point: caller check, permission gates, time budget, redacted audit event per call |

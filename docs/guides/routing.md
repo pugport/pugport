@@ -1,6 +1,28 @@
 # Routing
 
-When you leave the executor picker on **Automatic**, PugPort chooses the account card, model and reasoning effort for each run using local rules and live usage readings — never an extra paid model call.
+When you leave the executor picker on **Automatic**, PugPort chooses the account card, model and reasoning effort for each run using built-in rules and live usage readings. You don't have to set anything up first: with one account connected it is used; with two or more, PugPort picks.
+
+## How hard is this task?
+
+Built-in rules read the message first, on this computer, in Chinese, English or French:
+
+- **Some signals settle it alone.** A greeting or a single file lookup is light. Five or more files is strong.
+- **The rest add up.** An architecture change, finding a cause, changing several modules, checking against several sources or running tests afterwards push the task up; "just answer", a one-line reminder or a single file push it down.
+- **A short follow-up to a big task keeps that task's tier**, so "now add the missing checks" stays on the same model and its cache. A task brief you point to counts too, and a list of small things is ordinary work.
+
+Most messages stop here and nothing is sent anywhere. Only when the signals are split does PugPort ask [Task Router](../LAYA-ROUTING.md); if it doesn't answer in time, the rules' result stands. Choose which model is asked, or **Don't ask, use the built-in rules only**, in **Settings** → **Advanced**. The run's route reasons say which one decided and why.
+
+## Who takes a new chat
+
+With several accounts, **Settings** → **Models and usage limits** offers three ways to share out *new* chats:
+
+| Choice | What it does |
+| --- | --- |
+| **Automatic** (default) | Uses limits that reset or expire soonest first, by the pacing described below. |
+| **Take turns** | Gives the chat to the account that has waited longest for one. |
+| **One at a time** | Follows your account order and moves on at the reserve line. |
+
+All three keep a chat in progress on its account, because its prompt cache lives there; it moves only when that account runs out or can't do the job. **Automatic** also moves it when its account is used far too fast while another one is on pace. All three work across CLIs and API cards that automatic routing may use, and never past a pin, a rule, a budget or a tier the task needs.
 
 ## How PugPort paces subscription windows
 
@@ -23,7 +45,7 @@ Using local usage history, PugPort also estimates whether an account will still 
 
 ### Reserve percentage and 5-hour windows
 
-In **Settings** → **Smart routing** → **Usage limit policy**, **Usage reserve** (`reservePercent`) keeps a safety buffer on each non-short window:
+In **Settings** → **Advanced** → **Routing and usage policy**, **Usage reserve** (`reservePercent`) keeps a safety buffer on each non-short window:
 
 - Normally, automatic routing stops assigning work to an account once its remaining usage hits your reserve percentage.
 - Within **24 hours** of a window's reset, the reserve relaxes to at most **2%**.
@@ -35,7 +57,7 @@ In **Settings** → **Smart routing** → **Usage limit policy**, **Usage reserv
 For Codex accounts that report live reset credits (`codexRateLimits`):
 
 - **How reset cards affect pacing** — each available, non-expired reset card adds 100% capacity (`1 + cards`) to the straight-line calculation, and if the earliest card expires before the window resets, PugPort uses the card's expiry time as the pacing deadline so the current window plus the card are spent before the card expires.
-- **Automatic redemption** — if you turn on **Auto-use a reset card at the usage limit** in **Settings** → **Smart routing** → **Usage limit policy**, PugPort automatically redeems the earliest-expiring card on a native ChatGPT-authenticated Codex account in two cases:
+- **Automatic redemption** — if you turn on **Auto-use a reset card at the usage limit** in **Settings** → **Advanced** → **Routing and usage policy**, PugPort automatically redeems the earliest-expiring card on a native ChatGPT-authenticated Codex account in two cases:
   1. A task is waiting and the account has reached its reserve line.
   2. A reset card will expire within **24 hours** and the account has already used more than **50%** of its current window (`remaining < 50%`).
 
@@ -51,7 +73,7 @@ Pay-as-you-go API cards are skipped during normal automatic routing so PugPort d
 
 ### Staying on the same account for prompt cache warmth
 
-Provider prompt caches stay warm for about **5 minutes** (`cacheTtlMs = 5 * 60_000`). When you send a follow-up in an existing conversation:
+Provider prompt caches stay warm for a limited time after the last request: **1 hour** for Claude Code on a subscription, and at least **5 minutes** elsewhere, which is what PugPort assumes (`cacheTtlMs()`). When you send a follow-up in an existing conversation:
 
 - PugPort prefers to stay on the account card that holds the conversation's native session so the provider can reuse its warm prompt cache instead of re-reading the whole conversation on a different account.
 - If that account just finished a run within the last **5 seconds** and its post-run usage reading is still settling, PugPort waits briefly (~5 seconds) for that card rather than jumping to another account.
@@ -62,12 +84,21 @@ A continued conversation moves off its current account when:
 
 1. **The current account hits its usage limit, reserve line or technical cooldown**, or can't satisfy a new requirement (such as image input or a newly pinned model).
 2. **The current account yields because it is ahead of pace** (`pace.value < yieldBelow`) while another account of the same model tier is on pace (`pace.value >= 1.0`). The threshold `yieldBelow` depends on cache warmth and context size:
-   - **Cold cache (≥ 5 minutes since last run) or a new task under 50,000 tokens:** `yieldBelow = 1.0` (yields as soon as it falls ahead of the straight line).
-   - **Warm cache (< 5 minutes) on the same task, or with ≥ 50,000 tokens:** `yieldBelow = 0.7` (stays on the warm account until its pace ratio drops below `0.7`).
-   - **Warm cache (< 5 minutes) with a large context (≥ 200,000 tokens):** `yieldBelow = 0.5` (stays on the warm account even longer to avoid re-sending 200k+ tokens).
+   - **Cold cache (past that time since the last run) or a new task under 50,000 tokens:** `yieldBelow = 1.0` (yields as soon as it falls ahead of the straight line).
+   - **Warm cache on the same task, or with ≥ 50,000 tokens:** `yieldBelow = 0.7` (stays on the warm account until its pace ratio drops below `0.7`).
+   - **Warm cache with a large context (≥ 200,000 tokens):** `yieldBelow = 0.5` (stays on the warm account even longer to avoid re-sending 200k+ tokens).
 3. **Expiring API credit needs catch-up on a new task:** if your follow-up starts a new task in the chat, the warm session is under 200,000 tokens, and an expiring API credit is at least **`$50`** behind its straight-line schedule (`newTaskSwitchUsd = 50`), routing switches to that API card.
 
 When PugPort moves a continued conversation to another account, it carries over a verified handoff summary and recent conversation context.
+
+### Reading the cache hit rate
+
+**Usage** shows two figures, both `read from cache ÷ all input sent`. "All input" counts tokens written to the cache too; leaving those out makes a rate look close to 100% however often the cache was rebuilt.
+
+- **Follow-up cache hit rate** leaves out the first request of each session, which has no cache to hit. This is what keeping a chat on one account improves.
+- **With first requests** counts everything.
+
+Both cover CLIs and API cards together, and can be filtered to either. A CLI is counted from the usage it reports itself; a run that reports no cache figures is left out rather than counted as zero. When a chat changes account, the next account starts with an empty cache: Usage lists how many times that happened and how many tokens were read again.
 
 ## Cooldown after repeated technical failures
 
@@ -99,7 +130,7 @@ A referenced brief outside the project is treated as unknown size, selecting the
 
 ## Routing profiles and rules
 
-Open **Settings** → **Smart routing** to configure **Routing profiles**:
+Open **Settings** → **Advanced** → **Routing and usage policy** to configure **Routing profiles**:
 
 - **Up to 30 named profiles** — create profiles for different kinds of work (for example, daily coding, fiction writing, or budget saving) and pick one in the chat composer footer or set it as a project's default in **Project settings**. Choosing **Automatic (global and conversation rules)** uses your global and per-chat rules.
 - **Natural-language rule parser** — type or dictate your preferences in plain language under **Describe your rules** and click **Turn into rules** (or **Parse again**). PugPort parses them locally without calling a model.
@@ -118,7 +149,7 @@ Open **Settings** → **Smart routing** to configure **Routing profiles**:
   - If the provider blocks the request under its usage policy, the task stops there. The chat names the card that refused and asks whether to switch executor; pick another card under that notice and choose **Resend on another executor** to send the task again on it, as your new pick. Nothing is sent again on its own (owner decision, 2026-12-08; before then a refused pin moved to another vendor). A routine's executor and a chat's saved Navigator route are preferences, so after such a block they still move to another vendor and say so.
 
   Calling a card with `@` from the executor list pins it the same way, with that card's own model and effort, and so do putting a card in a group chat (see [Group chat](../WORK-MODES.md#group-chat)) and picking a card while a task runs, from that point on. Continuing an automatic task reuses the card it ran on where it can, without pinning it. A card that is only named in the text of your message, which the router recognizes, and a chat's saved Navigator route are preferences instead: when that card can't take the task, PugPort picks another and says so. Parts that the lead hands out choose their own executor unless you called that executor yourself. With nothing pinned, automatic routing may relay to another executor after a technical failure, with a notice explaining the change.
-- **Excluding executors** — in **Settings** → **Smart routing** → **Automatic routing** → **Executors allowed for automatic routing**, uncheck any account card you want automatic routing to leave alone. You can still call unchecked cards manually with `@` or the executor picker.
+- **Excluding executors** — in **Settings** → **Advanced** → **Accounts and usage policy** → **Executors allowed for automatic routing**, uncheck any account card you want automatic routing to leave alone. You can still call unchecked cards manually with `@` or the executor picker.
 - **Excluding models** — in a routing profile's **Exclude these models from automatic selection** field, enter comma-separated model IDs or `*` wildcards (for example `claude-opus-*, gpt-5-pro`). Excluded models are skipped during automatic selection and automatic handoff, while a model you explicitly pin in the composer still runs.
 
 ## A turn on a local model
@@ -168,7 +199,7 @@ Open any run in **Run history** (or click the run badge on a reply) to see why P
 
 - **Account and model summary** — shows the account card used, its identity, the model and effort, and whether the run executed in tool-less mode or was handed off from another card (`From <card> → <card>`).
 - **Route reasons (`reasons`)** — lists each step of the decision in order:
-  - **Task classification & tier** — the detected category (`code`, `writing`, `research`, etc.), complexity score, and target model tier (`light`, `standard` or `strong`).
+  - **Task classification & tier** — the detected category (`code`, `writing`, `research`, etc.), and the target model tier (`light`, `standard` or `strong`) with the signals the built-in rules found, or a note that Task Router was asked.
   - **Rule or pin match** — whether the choice came from a manual pin, a routing profile rule, or automatic selection.
   - **Cache & pacing** — whether PugPort stayed on the current account to keep the prompt cache warm, yielded to another account that was on pace, prioritized predicted waste before reset, used a reset-card pace calculation, or prioritized expiring API credit.
   - **Skipped candidates & warnings** — why other cards were passed over (for example, below the reserve percentage, 5-hour window under 5%, in technical cooldown until `HH:MM`, or skipped as a pay-as-you-go API card while subscriptions had usage left).

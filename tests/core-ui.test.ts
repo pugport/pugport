@@ -112,7 +112,7 @@ test('tool confirmation has its own setting and Pi is not presented as a subscri
   assert.match(html, /role="radio"[^>]*aria-checked="true"[^>]*>自动执行<\/button>/);
   assert.match(html, /role="radio"[^>]*aria-checked="false"[^>]*>逐项确认<\/button>/);
   assert.match(html, /日常操作直接进行，超出任务权限的操作会被拒绝/);
-  assert.doesNotMatch(html, /aria-label="默认调度方式"/);
+  assert.doesNotMatch(html, /aria-label="运行前先确认"/);
   const asking = renderToStaticMarkup(
     createElement(SettingsPage, {
       category: 'permissions',
@@ -129,8 +129,8 @@ test('tool confirmation has its own setting and Pi is not presented as a subscri
       state: { ...state, settings: { ...state.settings, decisionMode: 'confirm' } },
     }),
   );
-  assert.match(routing, /role="radiogroup" aria-label="默认调度方式"/);
-  assert.match(routing, /role="radio"[^>]*aria-checked="true"[^>]*>先给建议<\/button>/);
+  assert.match(routing, /role="radiogroup" aria-label="运行前先确认"/);
+  assert.match(routing, /role="radio"[^>]*aria-checked="true"[^>]*>先确认<\/button>/);
   assert.doesNotMatch(routing, /aria-label="工具确认方式"/);
   const pi = renderToStaticMarkup(createElement(TargetEditor, { ...actions, target: targets[1] }));
   assert.match(pi, /只记录模型调用的实际消耗/);
@@ -368,7 +368,7 @@ test('advanced routing offers Jev without restoring retired credentials or their
     } as unknown as AppState;
     const html = renderToStaticMarkup(createElement(SettingsPage, { category: 'advanced', ...actions, state: legacy }));
     const group = advancedGroup(html, '路由判断引擎');
-    assert.match(group, /role="combobox"[^>]*aria-label="路由判断"/);
+    assert.match(group, /role="combobox"[^>]*aria-label="问哪个模型"/);
     assert.doesNotMatch(html, /JEV_API_KEY|jev-router|settings-judgment|type="password"/);
     // The mode picker is a <Select>; Jev is one of its options and picking it saves only the mode.
     const writes: unknown[] = [];
@@ -390,14 +390,15 @@ test('advanced routing offers Jev without restoring retired credentials or their
     const picker = () =>
       findNode(
         laya.render('LayaSettings', props),
-        (node) => typeof node.type === 'function' && node.type.name === 'Select' && node.props.ariaLabel === '路由判断',
+        (node) =>
+          typeof node.type === 'function' && node.type.name === 'Select' && node.props.ariaLabel === '问哪个模型',
       )!;
     assert.equal(picker().props.value, 'cloud');
     assert.deepEqual(JSON.parse(JSON.stringify(picker().props.options)), [
       { value: 'cloud', label: 'PugPort 云端（默认）' },
       { value: 'local', label: '本机 Task Router' },
       { value: 'jev', label: 'Jev' },
-      { value: 'rules', label: '只用本地规则' },
+      { value: 'rules', label: '不问，只用内置规则' },
     ]);
     picker().props.onChange('jev');
     await nextTurn();

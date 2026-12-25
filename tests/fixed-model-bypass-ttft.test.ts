@@ -339,7 +339,8 @@ test('automatic effort-only turns and Navigator saved routes still invoke Laya',
 
   const autoChat = await f.workspace.createGeneralConversation();
   const effortOnly = await f.workspace.send(autoChat.id, {
-    content: 'Explain synthetic backpressure strategies.',
+    // The built-in rules are split on this one, so the model is asked.
+    content: 'Refactor the payment module and check concurrency.',
     mode: 'auto',
     permissionMode: 'read-only',
     executionPolicy: 'cli-first',
@@ -356,7 +357,7 @@ test('automatic effort-only turns and Navigator saved routes still invoke Laya',
     navigatorRoute: { runtimeId: 'mock', model: 'mock-model' },
   });
   const nav = await f.workspace.send(navChat.id, {
-    content: 'Organize the synthetic design notes.',
+    content: 'Refactor the synthetic order module and check concurrency.',
     mode: 'auto',
     permissionMode: 'read-only',
     executionPolicy: 'cli-first',
@@ -442,7 +443,7 @@ test('Workspace.execute overlaps git baseline with judgeTask and still awaits ba
   const project = await f.workspace.createProject(f.directory);
   const conversation = f.workspace.createConversation(project.id);
   const sent = await f.workspace.send(conversation.id, {
-    content: 'Explain synthetic git baseline overlap.',
+    content: 'Refactor the synthetic parser and check concurrency.',
     mode: 'auto',
     permissionMode: 'workspace-write',
     explicitWrite: true,
@@ -901,7 +902,7 @@ test('coordinator routing profile still classifies with Laya; Navigator model-ov
   t.mock.method(claudeAdapter, 'execute', execute);
 
   const routedSent = await f.workspace.send(routedConv.id, {
-    content: 'Explain how our coordinator routing profile splits work.',
+    content: 'Refactor the synthetic coordinator and check concurrency.',
     mode: 'auto',
     permissionMode: 'read-only',
     executionPolicy: 'cli-first',
@@ -919,7 +920,7 @@ test('coordinator routing profile still classifies with Laya; Navigator model-ov
   f.workspace.store.save('conversation', storedNav.id, storedNav.projectId, storedNav);
 
   const navSent = await f.workspace.send(navConv.id, {
-    content: 'Outline a synthetic Navigator checklist.',
+    content: 'Refactor the synthetic Navigator module and check concurrency.',
     mode: 'auto',
     permissionMode: 'read-only',
     executionPolicy: 'cli-first',
@@ -949,7 +950,7 @@ test('coordinator routing profile still classifies with Laya; Navigator model-ov
   runningRunEntered = entered;
   holdRunningRun = hold;
   const autoRun = await f.workspace.send(steerConv.id, {
-    content: 'Start an automatic workflow that will receive a pinned steering supplement.',
+    content: 'Refactor the synthetic queue and check concurrency before a steering supplement arrives.',
     mode: 'chat',
     permissionMode: 'read-only',
     executionPolicy: 'cli-first',

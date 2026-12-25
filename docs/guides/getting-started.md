@@ -2,6 +2,14 @@
 
 PugPort brings your AI command-line tools and API keys into one desktop workspace. It runs the official CLIs you already use, checks real usage limits from each service, and routes each task to an account with usage left.
 
+## First start
+
+PugPort looks for official CLIs already on this computer and checks whether they are signed in.
+
+- **None installed:** the start screen lists the official CLIs with the account each one uses. Install one, choose **Installed, continue**, and sign in. No account? Add an API key instead.
+- **One signed in:** say what you need. The model and effort are picked for you.
+- **Two or more:** PugPort also picks the account, and carries on with another when one runs out. See [routing](routing.md) to change how they share the work.
+
 ## Install from source
 
 You need at least one executor signed in (Claude Code, Codex CLI, Grok CLI or Cursor CLI) or an API key. See [Platform support](../PLATFORMS.md) and [Cross-platform notes](../CROSS-PLATFORM.md) for current platform status.

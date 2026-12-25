@@ -2,6 +2,7 @@ import { readdir, readFile, realpath, writeFile } from 'node:fs/promises';
 import { resolve, relative, isAbsolute, join, dirname, basename } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { layaInputCompacted, layaPolicy } from '../src/server/laya-policy.ts';
+import { judgeByRules, settledTier } from '../src/server/task-rules.ts';
 import { applyLayaRunHints, flagLocalComplexity } from '../src/server/laya-workflow.ts';
 import { modelTier } from '../src/server/model-selection.ts';
 import { locallyComplex, quotaPoolKey, route } from '../src/server/routing.ts';
@@ -105,7 +106,7 @@ export function replayRoute(
   settingsPatch: Partial<Settings> = {},
 ) {
   const config = { ...settings, ...settingsPatch };
-  const policy = layaPolicy(record.state, record.inference, {}, targets);
+  const policy = layaPolicy(record.state, record.inference, { rules: judgeByRules(record.state.message) }, targets);
   // As the workspace does: a request the local classifier reads as complex is only flagged.
   flagLocalComplexity(policy, record.inference, config.routeGoal, locallyComplex(record.state.message));
   const base: RunInput = { prompt: record.state.message, kind: 'general', projectPath: 'synthetic', ...extra };
@@ -136,8 +137,16 @@ const equal = (actual: Value, expected: Value, provider = false) =>
   actual.effort === expected.effort &&
   (!provider || (actual.provider === expected.provider && actual.model === expected.model));
 const expectedFor = (record: LayaReviewRecord): Value | undefined => {
-  if (record.inference.status !== 'ok' || layaInputCompacted(record.inference))
+  if (layaInputCompacted(record.inference))
     return { tier: 'strong', effort: 'high', provider: 'codex', model: 'gpt-6.1-terra' };
+  // No answer from the model: the built-in rules decide.
+  if (record.inference.status !== 'ok') {
+    const tier = settledTier(judgeByRules(record.state.message));
+    return {
+      ...mapping[({ light: 'simple', standard: 'standard', strong: 'complex' } as const)[tier]],
+      provider: 'any',
+    };
+  }
   const difficulty = record.inference.choices?.difficulty;
   return difficulty && difficulty !== 'unclear' ? { ...mapping[difficulty], provider: 'any' } : undefined;
 };

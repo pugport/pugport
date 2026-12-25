@@ -216,8 +216,9 @@ test('a selected executor can resolve automatic model and effort locally without
   assert.equal(completed.status, 'completed');
   assert.equal(requests.length, 0);
   assert.equal(calls[0]!.route.runtimeId, 'grok-b');
-  assert.equal(calls[0]!.route.model, 'grok-4.7');
-  assert.equal(calls[0]!.route.effort, 'medium');
+  // The account is the user's; its model still follows the size of the task, here a one-line question.
+  assert.equal(calls[0]!.route.model, 'grok-fixture-mini');
+  assert.equal(calls[0]!.route.effort, 'low');
 });
 
 test('a selected provider skips Jev while keeping account choice inside that provider', async (t) => {

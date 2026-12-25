@@ -27,6 +27,17 @@ const runtime = (id: string, provider: string, windows: [number, number, number]
 const pugs = (targets: unknown[], runtimes: unknown[], runs: unknown[] = []) =>
   homePugs({ targets, runtimes, runs } as never);
 
+test('an account that is not signed in has no pug: it cannot take work yet', () => {
+  const row = pugs(
+    [target('claude', 'claude', 'Claude · 本机'), target('codex', 'codex', 'Codex · 本机')],
+    [runtime('claude', 'claude', [], 'auth-required'), runtime('codex', 'codex', [[10080, 40, 48]])],
+  );
+  assert.deepEqual(
+    row.map((pug) => pug.target.id),
+    ['codex'],
+  );
+});
+
 test('one pug per account that is on and installed, and the one at work is marked', () => {
   const row = pugs(
     [

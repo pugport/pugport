@@ -1,7 +1,8 @@
 import type { Project, Workflow } from '../shared/types.ts';
 import { layaRouteDecision } from '../shared/laya-route-decision.ts';
 import {
-  cacheReuseRate,
+  cacheHitRate,
+  followUpCacheRate,
   hasCacheReuseUsage,
   usageMetricKeys,
   type UsageAggregate,
@@ -106,7 +107,12 @@ export function chartTokenMeasures(row: UsageRun): {
   return result;
 }
 
-type TaskContext = { root: (run: UsageRun) => string; success: (id: string, members: UsageRun[]) => boolean };
+type TaskContext = {
+  root: (run: UsageRun) => string;
+  success: (id: string, members: UsageRun[]) => boolean;
+  /** The run before it in the same main chat was on another account. */
+  switched: (run: UsageRun) => boolean;
+};
 function taskContext(allRows: UsageRun[], workflows: Workflow[]): TaskContext {
   const byRun = new Map(allRows.map((row) => [row.runId, row]));
   const byWorkflow = new Map(workflows.map((workflow) => [workflow.id, workflow]));
@@ -147,8 +153,18 @@ function taskContext(allRows: UsageRun[], workflows: Workflow[]): TaskContext {
     }
     return `run:${[...visited].sort()[0]}`;
   };
+  const moved = new Set<string>();
+  const lastRuntime = new Map<string, string>();
+  for (const run of [...allRows].sort((a, b) => a.startedAt.localeCompare(b.startedAt))) {
+    const workflow = run.workflowId ? byWorkflow.get(run.workflowId) : undefined;
+    if (!workflow || workflow.delegation) continue;
+    const before = lastRuntime.get(workflow.conversationId);
+    if (before && before !== run.runtimeId) moved.add(run.runId);
+    lastRuntime.set(workflow.conversationId, run.runtimeId);
+  }
   return {
     root,
+    switched: (run) => moved.has(run.runId),
     success(id, members) {
       if (id.startsWith('workflow:')) {
         const workflowId = id.slice('workflow:'.length);
@@ -160,6 +176,21 @@ function taskContext(allRows: UsageRun[], workflows: Workflow[]): TaskContext {
       )[0];
       return last?.status === 'completed';
     },
+  };
+}
+
+/** Main-chat runs that opened a new session where the chat's run before them was on another account. */
+function switchCost(rows: UsageRun[], context: TaskContext): InsightSummary['cacheSwitches'] {
+  const moved = rows.filter((row) => row.coldStart !== undefined && context.switched(row));
+  return {
+    runs: moved.length,
+    tokens: sum(
+      moved.map((row) =>
+        row.coldStart && numeric(row.coldStart.inputTokens)
+          ? row.coldStart.inputTokens + (row.coldStart.cacheWriteTokens ?? 0)
+          : null,
+      ),
+    ),
   };
 }
 
@@ -208,7 +239,9 @@ function summarize(rows: UsageRun[], context: TaskContext): InsightSummary {
     failed,
     cancelled: rows.filter((r) => r.status === 'cancelled').length,
     interrupted: rows.filter((r) => r.status === 'interrupted').length,
-    cacheHitRate: cacheReuseRate(rows),
+    cacheHitRate: cacheHitRate(rows),
+    cacheFollowUpRate: followUpCacheRate(rows),
+    cacheSwitches: switchCost(rows, context),
     failureRate: ratio(failed, completed + failed),
     fallbackRate: ratio(fallbackRoots.size, groups.size),
     fallbacks: fallbackRoots.size,
@@ -318,6 +351,7 @@ export function routingInsights(
     if (inference.status === 'ok')
       return ({ local: 'okLocal', cloud: 'okCloud', unknown: 'okUnknown' } as const)[origin(workflow)];
     const reason = inference.reason.toLowerCase();
+    if (inference.status === 'skipped' && reason === 'rules') return 'rules';
     if (inference.status === 'skipped')
       return /privacy|incognito|not_recorded/.test(reason) ? 'skipped' : 'skippedOther';
     if (/timeout|timed.out|deadline/.test(reason)) return 'timeout';
@@ -473,9 +507,10 @@ export function usageInsights(
         reasoning: sum(tokenMeasures.map((r) => r.reasoning)) ?? 0,
       },
       cacheHitRate: stats.cacheHitRate,
+      cacheFollowUpRate: stats.cacheFollowUpRate,
       cacheByKind: {
-        cli: cacheReuseRate(members.filter((r) => r.executionKind === 'cli')),
-        api: cacheReuseRate(members.filter((r) => r.executionKind === 'api')),
+        cli: followUpCacheRate(members.filter((r) => r.executionKind === 'cli')),
+        api: followUpCacheRate(members.filter((r) => r.executionKind === 'api')),
       },
       failureRate: stats.failureRate,
       failures,
@@ -597,13 +632,14 @@ export function usageInsights(
         summary.successRate,
       ),
       cache: tile(
-        summary.cacheHitRate,
-        previous.cacheHitRate,
+        summary.cacheFollowUpRate,
+        previous.cacheFollowUpRate,
         summary.coverage.cache,
         summary.runs,
         previous.coverage.cache,
         previous.runs,
-        buckets.map((b) => b.cacheHitRate),
+        buckets.map((b) => b.cacheFollowUpRate),
+        summary.cacheHitRate,
       ),
       failure: tile(
         summary.failureRate,

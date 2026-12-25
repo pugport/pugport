@@ -46,6 +46,11 @@ export type UsageRun = UsageMeasures & {
   startedAt: string;
   endedAt?: string;
   nativeSessionId?: string;
+  /**
+   * Set on the first run of each native session: its first model request, which starts without a cache. Null when
+   * the executor does not report single requests. Absent on runs that continue a session.
+   */
+  coldStart?: Pick<UsageMeasures, 'inputTokens' | 'cacheReadTokens' | 'cacheWriteTokens'> | null;
   workflowId?: string;
   eventCount: number;
   historyImported: boolean;
@@ -81,16 +86,47 @@ export type TaskCost = UsageMeasures & {
   executors: string[];
 };
 
-/** Canonical inputTokens are uncached input. Cache writes never enter reuse eligibility. */
+/** Canonical inputTokens are uncached input; cache writes are separate where the vendor reports them. */
 export function hasCacheReuseUsage(row: UsageMeasures): boolean {
   return [row.inputTokens, row.cacheReadTokens].every(
     (value) => typeof value === 'number' && Number.isFinite(value) && value >= 0,
   );
 }
-export function cacheReuseRate(rows: UsageMeasures[]): number | null {
-  const known = rows.filter(hasCacheReuseUsage);
-  if (!known.length) return null;
-  const read = known.reduce((sum, row) => sum + row.cacheReadTokens!, 0);
-  const eligible = known.reduce((sum, row) => sum + row.inputTokens! + row.cacheReadTokens!, 0);
-  return eligible > 0 ? read / eligible : 0;
+type CacheInput = Pick<UsageMeasures, 'inputTokens' | 'cacheReadTokens' | 'cacheWriteTokens'>;
+const cacheShare = (rows: CacheInput[]): number | null => {
+  if (!rows.length) return null;
+  const read = rows.reduce((sum, row) => sum + row.cacheReadTokens!, 0);
+  const sent = rows.reduce(
+    (sum, row) => sum + row.inputTokens! + row.cacheReadTokens! + (row.cacheWriteTokens ?? 0),
+    0,
+  );
+  return sent > 0 ? read / sent : 0;
+};
+
+/**
+ * Share of everything sent that came from a prompt cache: read ÷ (uncached + written + read). Written tokens were
+ * not in the cache, so leaving them out would show 99% for a chat that had just paid to fill it.
+ */
+export function cacheHitRate(rows: UsageMeasures[]): number | null {
+  return cacheShare(rows.filter(hasCacheReuseUsage));
+}
+
+/**
+ * The same share without the first request of each session, which has no cache to hit whoever serves it. This is the
+ * part routing can influence: it falls when a chat moves to another account or its cache expires. A session's first
+ * run whose first request was not reported on its own is left out whole.
+ */
+export function followUpCacheRate(rows: Array<UsageMeasures & Pick<UsageRun, 'coldStart'>>): number | null {
+  return cacheShare(
+    rows.filter(hasCacheReuseUsage).flatMap((row): CacheInput[] => {
+      if (row.coldStart === undefined) return [row];
+      if (!row.coldStart) return [];
+      const rest = {
+        inputTokens: Math.max(0, row.inputTokens! - (row.coldStart.inputTokens ?? 0)),
+        cacheReadTokens: Math.max(0, row.cacheReadTokens! - (row.coldStart.cacheReadTokens ?? 0)),
+        cacheWriteTokens: Math.max(0, (row.cacheWriteTokens ?? 0) - (row.coldStart.cacheWriteTokens ?? 0)),
+      };
+      return rest.inputTokens + rest.cacheReadTokens + rest.cacheWriteTokens > 0 ? [rest] : [];
+    }),
+  );
 }

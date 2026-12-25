@@ -297,19 +297,20 @@ else {
         assert.equal(await evaluate("document.activeElement.getAttribute('aria-checked')"), 'true');
         await roving('[aria-label=界面语言]');
         await category('routing');
-        await roving('.goal-picker');
+        await roving('[aria-label=新对话给谁]');
+        await roving('[aria-label=路由目标]');
         const writesBefore = await evaluate("window.fixture.calls.filter(c=>c.path==='/api/settings').length");
-        await evaluate("document.querySelector('.goal-picker [aria-checked=true]').focus()");
+        await evaluate("document.querySelector('[aria-label=路由目标] [aria-checked=true]').focus()");
         await key('Right');
         assert.equal(await evaluate("document.activeElement.getAttribute('aria-checked')"), 'false');
         assert.equal(await evaluate("window.fixture.calls.filter(c=>c.path==='/api/settings').length"), writesBefore);
         await key('Enter');
         assert.equal(await evaluate("document.activeElement.getAttribute('aria-checked')"), 'true');
-        await roving('.goal-picker');
+        await roving('[aria-label=路由目标]');
         await key('Right');
         await key('Space');
         assert.equal(await evaluate("document.activeElement.getAttribute('aria-checked')"), 'true');
-        await roving('.goal-picker');
+        await roving('[aria-label=路由目标]');
         await evaluate(
           "window.fixture.slack={enabled:true,status:'connected',appTokenHint:'synthetic',botTokenHint:'synthetic',users:[{id:'synthetic',name:'Alice',pairedAt:'2026-10-15T12:00:00Z'}],activeTasks:0}",
         );

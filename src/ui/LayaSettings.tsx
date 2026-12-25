@@ -176,9 +176,11 @@ export function LayaSettings({
     : { disabled: '已关闭', starting: '启动中…', ready: '就绪', error: '出错，已回退' }[view.status.state];
   return (
     <SettingsGroup
-      title={section === 'sharing' ? undefined : '路由判断'}
+      title={section === 'sharing' ? undefined : '规则拿不准时'}
       description={
-        section === 'advanced' ? '选择如何分析问题，为自动路由提供建议；服务不可用时使用本地规则。' : undefined
+        section === 'advanced'
+          ? '任务难度先由内置规则判断，多数消息到此为止。只有规则两头为难时才问下面的模型；它没答上来，就按规则的结果走。'
+          : undefined
       }
       id={section === 'sharing' ? 'settings-laya-sharing' : 'settings-laya'}
       itemId={section === 'sharing' ? 'settings-laya-sharing' : 'settings-laya'}
@@ -222,7 +224,7 @@ export function LayaSettings({
                 ? '仅在使用 PugPort 云端时共享；当前模式不会向 PugPort 上传消息。'
                 : view?.status.region === 'eu'
                   ? '欧盟地区默认关闭，只有你开启后才共享数据。'
-                  : '关闭后仍会发送消息以获取路由建议，但不会保留用于训练。'
+                  : '关闭后，规则拿不准的消息仍会发给云端取建议，但不会保留用于训练。'
             }
             status={deletedCount === undefined ? undefined : `已删除 ${deletedCount} 条记录。`}
             control={
@@ -239,10 +241,10 @@ export function LayaSettings({
         </>
       ) : (
         <SettingsRow
-          title="路由判断"
+          title="问哪个模型"
           control={
             <Select<NonNullable<LayaConfiguration['mode']>>
-              ariaLabel="路由判断"
+              ariaLabel="问哪个模型"
               value={mode}
               disabled={!view || saving}
               busy={saving}
@@ -250,7 +252,7 @@ export function LayaSettings({
                 { value: 'cloud', label: 'PugPort 云端（默认）' },
                 { value: 'local', label: '本机 Task Router' },
                 { value: 'jev', label: 'Jev' },
-                { value: 'rules', label: '只用本地规则' },
+                { value: 'rules', label: '不问，只用内置规则' },
               ]}
               onChange={(next) => void save({ mode: next })}
             />

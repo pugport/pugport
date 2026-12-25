@@ -1,3 +1,4 @@
+import { judgeByRules, settledTier, tierBasis, tierEffort } from './task-rules.ts';
 import { antigravityAdapter } from './adapters/antigravity.ts';
 import { memoryNoticeFromEvent, runMemoryNotices, withMemoryNotice } from '../shared/memory.ts';
 import { baselineCheckCommand, failingCheckFiles, preexistingCheckFailure } from './check-baseline.ts';
@@ -4843,7 +4844,20 @@ export class Controller extends EventEmitter {
       )
     );
   }
+  /**
+   * What a message would get if sent now, read by the same built-in rules; nothing is asked or sent. Only the user's
+   * own words are judged: an assembled prompt carries history and file names that say nothing about the task's size.
+   */
   preview(input: RunInput) {
+    if (!input.suggestedTier && !input.model && !input.agentChild && !input.resumeRunId && input.routingPrompt) {
+      const rules = judgeByRules(input.routingPrompt);
+      input = {
+        ...input,
+        suggestedTier: settledTier(rules),
+        tierBasis: tierBasis(rules),
+        ...(input.effort || input.suggestedEffort ? {} : { suggestedEffort: tierEffort[settledTier(rules)] }),
+      };
+    }
     return this.previewAfterReset(input);
   }
   private previewAfterReset(input: RunInput, resetIdentity?: string, resetQuota?: RuntimeSnapshot['quota']) {
@@ -5314,6 +5328,7 @@ export class Controller extends EventEmitter {
       settlingQuotaPools,
       maxRunsPerPool: this.settings.maxRunsPerAccount || undefined,
       burn: this.quotaHistory?.burnRates(),
+      ...(this.settings.accountStrategy === 'rotate' ? { lastUsed: this.store.lastStartByRuntime() } : {}),
       trustedProject: !!input && this.projectTrusted(input),
       ...(input?.latencySensitiveChat
         ? {

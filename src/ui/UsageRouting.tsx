@@ -5,6 +5,7 @@ import { currentLocale, translateInterfaceText as tr, withNames } from './i18n';
 
 type Routing = UsageInsights['routing'];
 const outcomeLabels: Record<string, string> = {
+  rules: '内置规则直接定',
   okLocal: '成功 · 本地 GPU',
   okCloud: '成功 · 云端',
   timeout: '已超时',
@@ -130,11 +131,13 @@ export function UsageRouting({ data, onConversation }: { data: Routing; onConver
     ),
   );
   const outcomeGroups = [
+    { label: '规则', keys: ['rules'] },
     { label: '成功', keys: ['okLocal', 'okCloud', 'okUnknown'] },
     { label: '回退到规则', keys: ['timeout', 'warming', 'busy', 'error'] },
     { label: '已跳过', keys: ['skipped', 'skippedOther'] },
   ];
   const outcomeColors: Record<string, string> = {
+    rules: '#2f8f6b',
     okLocal: '#1d5f99',
     okCloud: '#4a90cf',
     okUnknown: '#a3c8e8',

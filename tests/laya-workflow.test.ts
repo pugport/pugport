@@ -42,7 +42,7 @@ test('an unresponsive classifier cannot prevent a real workflow from reaching it
   t.mock.method(claudeAdapter, 'execute', execute);
   const conversation = await f.workspace.createGeneralConversation();
   const { workflow } = await f.workspace.send(conversation.id, {
-    content: 'Explain a cache briefly',
+    content: 'Compare two cache designs briefly.',
     mode: 'chat',
     permissionMode: 'read-only',
     executionPolicy: 'cli-first',
@@ -301,7 +301,7 @@ test('recording opt-out and incognito skip training data; incognito does not cal
   t.mock.method(claudeAdapter, 'execute', execute);
   const conversation = await f.workspace.createGeneralConversation();
   const input = {
-    content: 'Explain a cache.',
+    content: 'Explain a cache and compare it with a buffer.',
     mode: 'chat',
     permissionMode: 'read-only',
     executionPolicy: 'cli-first',
@@ -312,7 +312,10 @@ test('recording opt-out and incognito skip training data; incognito does not cal
   assert.deepEqual(await f.controller.layaReviews.list({}), []);
   f.controller.settings.laya.recordTraining = true;
   const secret = await f.workspace.createGeneralConversation('Private synthetic chat', true);
-  const hidden = await f.workspace.send(secret.id, { ...input, content: 'Explain a cache. 不要运行任何命令。' });
+  const hidden = await f.workspace.send(secret.id, {
+    ...input,
+    content: 'Explain a cache and compare it with a buffer. 不要运行任何命令。',
+  });
   const hiddenFlow = await finished(f.workspace, hidden.workflow.id);
   assert.equal(hiddenFlow.status, 'completed');
   assert.equal(
@@ -382,7 +385,8 @@ test('compacted classification starts planning first and keeps parallel assessme
   project.localMemory = { exportEnabled: true, cliEnabled: false };
   f.workspace.store.save('project', project.id, project.id, project);
   const conversation = f.workspace.createConversation(project.id);
-  const content = 'Synthetic background. '.repeat(650) + '\nExplain the compute tradeoffs for training and inference.';
+  const content =
+    'Synthetic background. '.repeat(650) + '\nInvestigate the compute tradeoffs for training and inference.';
   const quotes = [
     { text: 'REFERENCE_ONE_START\n' + 'Synthetic reference. '.repeat(200) + '\nREFERENCE_ONE_END' },
     { text: 'REFERENCE_TWO_START\n' + 'Other quoted data. '.repeat(200) + '\nREFERENCE_TWO_END' },
@@ -452,7 +456,7 @@ test('compacted classification starts planning first and keeps parallel assessme
   assert.equal(records[0]!.outcome!.routes.length, 2);
 });
 
-test('single-step chat keeps fallback advice without spending a parallel assessment', async (t) => {
+test('single-step chat takes the rule tier when the model is unavailable, with no parallel assessment', async (t) => {
   const f = fixture(t);
   steadyMachine(f, t);
   t.mock.method(f.controller.laya, 'predict', async () => ({
@@ -470,7 +474,7 @@ test('single-step chat keeps fallback advice without spending a parallel assessm
   t.mock.method(claudeAdapter, 'execute', execute);
   const conversation = await f.workspace.createGeneralConversation();
   const sent = await f.workspace.send(conversation.id, {
-    content: 'Explain this synthetic example.',
+    content: 'Explain this synthetic example and compare it with another.',
     mode: 'chat',
     permissionMode: 'read-only',
     executionPolicy: 'cli-first',
@@ -478,7 +482,7 @@ test('single-step chat keeps fallback advice without spending a parallel assessm
   const flow = await finished(f.workspace, sent.workflow.id);
   assert.equal(flow.status, 'completed', flow.error ?? '');
   assert.equal(calls.length, 1);
-  assert.equal(calls[0]!.input.suggestedTier, 'strong');
+  assert.equal(calls[0]!.input.suggestedTier, 'standard');
   assert.equal(flow.laya?.assessment, undefined);
 });
 
@@ -488,10 +492,8 @@ test('queued assessment yields the only slot to the next foreground plan step', 
   f.controller.settings.maxConcurrentRuns = 1;
   f.controller.snapshots.find((snapshot) => snapshot.provider === 'claude')!.capabilities.toolless = true;
   t.mock.method(f.controller.laya, 'predict', async () => ({
-    status: 'fallback' as const,
-    reason: 'warming',
-    modelVersion: 'synthetic',
-    latencyMs: 0,
+    ...structuredClone(prediction),
+    raw: { usage: { input_compacted: true } },
   }));
   const calls: ExecuteContext[] = [];
   const execute = async (ctx: ExecuteContext) => {
@@ -542,7 +544,7 @@ test('queued assessment yields the only slot to the next foreground plan step', 
   f.workspace.store.save('project', project.id, project.id, project);
   const conversation = f.workspace.createConversation(project.id);
   const sent = await f.workspace.send(conversation.id, {
-    content: 'Explain the first synthetic result and then compare the second result.',
+    content: 'Explain the first synthetic result and compare the second result.',
     mode: 'build',
     permissionMode: 'read-only',
     executionPolicy: 'cli-first',

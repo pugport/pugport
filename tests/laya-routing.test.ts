@@ -29,8 +29,9 @@ const prediction: LayaInference = {
   latencyMs: 750,
   choices,
 };
+// The built-in rules are split on this message, so the model is asked.
 const input: MessageInput = {
-  content: '目标：理解 KV 缓存。要点：整理缓存减少重复计算的过程，比较内存占用和速度。',
+  content: '目标：理解 KV 缓存，比较内存占用。',
   mode: 'auto',
   permissionMode: 'workspace-write',
   explicitWrite: true,
@@ -134,13 +135,17 @@ test('workflow reapplication preserves safety gates, fallback and explicit handl
       name: 'inherited advice is cleared',
       patch: { routeDecision: { handling: 'reply', writes: false, plan: false, web: true } },
       fallback: 'timeout',
-      mode: 'build',
+      mode: 'chat',
       source: 'rules',
     },
-    { name: 'automatic role', patch: { content: 'Implement a cache', agentPresetId: 'auto' }, mode: 'build' },
+    {
+      name: 'automatic role',
+      patch: { content: 'Implement a cache and verify the tests pass', agentPresetId: 'auto' },
+      mode: 'build',
+    },
     {
       name: 'automatic role fallback',
-      patch: { content: 'Implement a cache', agentPresetId: 'auto' },
+      patch: { content: 'Implement a cache and verify the tests pass', agentPresetId: 'auto' },
       fallback: 'timeout',
       mode: 'build',
       source: 'rules',
@@ -170,7 +175,7 @@ test('workflow reapplication preserves safety gates, fallback and explicit handl
     },
     {
       name: 'sentence scope note with write grant',
-      patch: { content: '不要改任何文件。检查这个项目' },
+      patch: { content: '不要改任何文件。检查这个项目并对比两个版本' },
       choices: { project_access: 'write' },
       mode: 'build',
       permission: 'workspace-write',
@@ -192,7 +197,7 @@ test('workflow reapplication preserves safety gates, fallback and explicit handl
     { name: 'web reply', choices: { task_type: 'research', web_search: 'yes' }, mode: 'chat' },
     {
       name: 'no web',
-      patch: { content: 'Explain caching. Do not search the web.' },
+      patch: { content: 'Explain caching and list several sources. Do not search the web.' },
       choices: { task_type: 'research', web_search: 'yes' },
       mode: 'chat',
     },
@@ -272,5 +277,9 @@ test('workflow reapplication preserves safety gates, fallback and explicit handl
       });
     f.workspace.cancel(flow.id);
   }
-  assert.equal(resolveOneForAllInput(input).mode, 'build', 'the KV case must actually regress the old rule');
+  assert.equal(
+    resolveOneForAllInput(input).mode,
+    'chat',
+    'the built-in rules now read the KV case as a reply by themselves',
+  );
 });

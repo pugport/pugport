@@ -396,6 +396,8 @@ export type RouteCapacity = {
   burn?: BurnRates;
   /** Where a continued conversation's native session lives; waste never moves the conversation off it. */
   continuing?: Array<{ runtimeId: string; accountFingerprint?: string }>;
+  /** When each account last started a run, for `rotate`. */
+  lastUsed?: ReadonlyMap<string, number>;
   /** Whether the task's project is trusted (same value the run gets), for Pi's automatic commands. */
   trustedProject?: boolean;
   /** Local completed short-chat observations, separate from provider-reported quota. */
@@ -674,8 +676,12 @@ export function resetTieBands(resets: readonly (number | undefined)[]): (number 
 }
 /** Expiring credit at least this far behind its line takes a follow-up that starts new work (dollars). */
 const newTaskSwitchUsd = 50;
-/** Provider prompt caches (per account) last about five minutes; leaving a session re-reads its whole context. */
-const cacheTtlMs = 5 * 60_000;
+/**
+ * How long a vendor keeps a chat's prompt cache after its last request; leaving a warm session re-reads its whole
+ * context. Claude Code asks for the one-hour cache on a subscription; everything else is counted at five minutes.
+ */
+const cacheTtlMs = (provider: Provider | undefined, subscription: boolean) =>
+  (provider === 'claude' && subscription ? 60 : 5) * 60_000;
 const largeContextTokens = 200_000;
 const mediumContextTokens = 50_000;
 const tokenText = (tokens: number) => `${Math.max(1, Math.round(tokens / 10_000))} 万 token`;
@@ -1598,7 +1604,9 @@ function routeOnce(
   // Finishing shortly before a reset is useful too. A deadline constrains completion, not reset time.
   const opportunityMinutes = Math.max(estimate * 2, 60);
   const opportunityHorizon = now + opportunityMinutes * 60_000;
-  const preferExpiring = schedule?.preferExpiringQuota !== false && !input.runtimeId;
+  // Taking turns or finishing one account first is the user's own order: expiry and pace no longer decide.
+  const strategy = input.agentChild === true || input.runtimeId ? 'auto' : (settings.accountStrategy ?? 'auto');
+  const preferExpiring = schedule?.preferExpiringQuota !== false && !input.runtimeId && strategy === 'auto';
   const burn = capacity instanceof Set ? undefined : capacity.burn;
   const continuing =
     capacity instanceof Set || (!input.continuationRunId && !input.continuationAlternates?.length)
@@ -1606,7 +1614,11 @@ function routeOnce(
       : capacity.continuing;
   // A warm cache makes the session sticky in proportion to what a switch would re-read on another account.
   const session = input.continuationContext;
-  const cacheWarm = !!continuing && now - Date.parse(session?.endedAt ?? '') < cacheTtlMs;
+  const sessionSnapshot = snapshots.find((s) => s.id === continuing?.[0]?.runtimeId);
+  const cacheWarm =
+    !!continuing &&
+    now - Date.parse(session?.endedAt ?? '') <
+      cacheTtlMs(sessionSnapshot?.provider, !!sessionSnapshot && checkedSubscriptionCli(sessionSnapshot));
   const sessionTokens = cacheWarm ? (session?.tokens ?? 0) : 0;
   // Unknown session size keeps the usual threshold; a cache known to be cold costs the same on any account.
   const yieldBelow =
@@ -2401,6 +2413,14 @@ function routeOnce(
   const stays = (c: Candidate) =>
     continued(c) && !(preferExpiring && c.pace && c.pace.value < yieldBelow && onPaceAlternative(c));
   const stayOrder = (a: Candidate, b: Candidate) => Number(stays(b)) - Number(stays(a));
+  const lastUsed = capacity instanceof Set ? undefined : capacity.lastUsed;
+  const cardOrder = new Map(snapshots.map((s, index) => [s.id, index]));
+  const turnOrder = (a: Candidate, b: Candidate) =>
+    strategy === 'auto'
+      ? 0
+      : stayOrder(a, b) ||
+        (strategy === 'rotate' ? (lastUsed?.get(a.snapshot.id) ?? 0) - (lastUsed?.get(b.snapshot.id) ?? 0) : 0) ||
+        cardOrder.get(a.snapshot.id)! - cardOrder.get(b.snapshot.id)!;
   // Anchor tolerance bands to their highest pace; pairwise ties can create sorting cycles.
   const paceRanks = new Map<Candidate, number>();
   for (const tier of new Set(candidates.map(tierOf))) {
@@ -2460,6 +2480,7 @@ function routeOnce(
           // Within one platform, prefer an account offering the requested model tier before comparing its quota.
           Number(modelTier(b.model, b.snapshot.provider) === demand.tier) -
             Number(modelTier(a.model, a.snapshot.provider) === demand.tier) ||
+          turnOrder(a, b) ||
           (input.agentChild !== true ? stayOrder(a, b) : 0) ||
           paceOrder(a, b) ||
           capacityOrder(a, b) ||
@@ -2579,6 +2600,7 @@ function routeOnce(
       struggle(a) - struggle(b) ||
       (openMain ? transportRank(a) - transportRank(b) : 0) ||
       mainTierOrder(a, b) ||
+      (openMain ? turnOrder(a, b) : 0) ||
       (openMain ? paceOrder(a, b) || capacityOrder(a, b) : 0) ||
       strongCostOrder(a, b) ||
       (openMain ? stayOrder(a, b) : 0) ||
@@ -2765,6 +2787,12 @@ function routeOnce(
   const wasteFirst =
     wasteRank(chosen) > 0 && candidates.some((other) => other !== chosen && wasteRank(other) < wasteRank(chosen));
   if (wasteFirst) scheduleReasons.push(wasteReason(s.label, chosen.waste!, now));
+  else if (strategy !== 'auto' && !continued(chosen) && candidates.length > 1)
+    scheduleReasons.push(
+      strategy === 'rotate'
+        ? `轮流使用：这次轮到 ${s.label}，它最久没接新对话`
+        : `用完一个再换：按账户顺序先用 ${s.label}`,
+    );
   else if (stays(chosen) && candidates.some((other) => !stays(other)))
     scheduleReasons.push(
       sessionTokens
@@ -2851,6 +2879,7 @@ function routeOnce(
     targetTier: demand.tier,
     kind,
     reasons: [
+      ...(input.tierBasis && input.suggestedTier ? [input.tierBasis] : []),
       ...(demand.goal === 'save' ? ['轻量模式：优先本地免费、托管免费、订阅、付费 API；临期赠金保留优先机会'] : []),
       ...(demand.goal === 'save' && sourceMayLog(s)
         ? ['此免费来源可能记录内容：仅发送纯文本对话，不发送项目上下文或附件']

@@ -2,6 +2,7 @@ import type { LayaInference, LayaPolicy, LayaState } from '../shared/laya.ts';
 import type { Provider, RuntimeTarget } from '../shared/types.ts';
 import { agentDirectory, normalizeAgentName, resolveAgent } from './agent-names.ts';
 import { providerNames } from '../shared/delegation.ts';
+import { settledTier, tierBasis, tierEffort, type TaskRuleResult } from './task-rules.ts';
 
 type PolicyInput = {
   runtimeId?: string;
@@ -13,8 +14,8 @@ type PolicyInput = {
   explicitWrite?: boolean;
   /** A write task points to a project brief that cannot be read: an implementation of unknown size. */
   briefUnreadable?: boolean;
-  /** Without a judgment, the local rules handle this message as a reply rather than a task. */
-  replyOnly?: boolean;
+  /** What the built-in rules read from the same message; it stands whenever the model gives no answer. */
+  rules?: TaskRuleResult;
 };
 const escape = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const uncertain =
@@ -69,6 +70,13 @@ export function layaPolicy(
   const policy: LayaPolicy = { applied: false, reasons: [], conflicts: [], excludeRuntimeIds: [] };
   const conflict = (reason: string) => {
     if (!policy.conflicts.includes(reason)) policy.conflicts.push(reason);
+  };
+  const applyRules = (rules: TaskRuleResult) => {
+    const tier = settledTier(rules);
+    if (!input.model) policy.suggestedTier = tier;
+    if (!input.effort) policy.suggestedEffort = tierEffort[tier];
+    policy.tierBasis = tierBasis(rules);
+    policy.reasons.push(`Built-in rules: ${tier}.`);
   };
   const compacted = layaInputCompacted(inference);
   const choices = inference.status === 'ok' && !compacted ? inference.choices : undefined;
@@ -250,29 +258,24 @@ export function layaPolicy(
             choices.difficulty
           ] as LayaPolicy['suggestedEffort'];
       }
+      if (choices.difficulty !== 'unclear') {
+        if (input.rules && policy.suggestedTier) policy.tierBasis = tierBasis(input.rules, policy.suggestedTier);
+      } else if (input.rules) applyRules(input.rules);
       if (choices.orchestration) policy.suggestedOrchestration = choices.orchestration;
       if (choices.schedule_intent) policy.suggestedScheduleIntent = choices.schedule_intent;
     }
-  } else policy.reasons.push('Incomplete or unavailable model judgment; semantic choices are not applied.');
-  const unjudged =
-    compacted ||
-    (inference.status === 'fallback' &&
-      ['warming', 'starting', 'timeout', 'busy', 'cooldown', 'error', 'input_too_large', 'invalid_state'].includes(
-        inference.reason,
-      ));
-  // The strong/high precaution is for work of unknown size. When the judge simply did not answer, and the local
-  // rules will handle the message as a reply (no task, no planning, no file changes), it keeps the ordinary tier:
-  // the judge was unavailable for about a quarter of messages, and each plain question then went to the strongest
-  // model at high effort. A compacted input or an unreadable brief is still treated as work of unknown size.
-  const reply = unjudged && !compacted && !input.briefUnreadable && input.replyOnly === true;
-  if (reply) policy.reasons.push('Classifier unavailable; the rules handle this as a reply at the ordinary tier.');
-  else if (unjudged || input.briefUnreadable) {
+  } else if (input.rules) applyRules(input.rules);
+  else policy.reasons.push('No model judgment and no rule result; ordinary routing applies.');
+  // Only work whose size nobody can see gets the precaution: a message cut to fit, or a brief that cannot be read.
+  // A model that is busy, slow or offline is not a reason to spend the strongest model: the rules already answered.
+  if (compacted || input.briefUnreadable) {
     policy.needsAssessment = true;
     policy.reasons.push(
-      unjudged
-        ? 'Classifier input was compacted or unavailable; use provisional strong/high advice and assess the full request in parallel.'
+      compacted
+        ? 'Classifier input was compacted; use provisional strong/high advice and assess the full request in parallel.'
         : 'The referenced brief cannot be read; treat the task as an implementation of unknown size: provisional strong/high advice and a parallel assessment.',
     );
+    policy.tierBasis = '任务大小看不全，先按高能力档处理';
     if (!input.model) policy.suggestedTier = 'strong';
     if (!input.effort) policy.suggestedEffort = 'high';
   }

@@ -62,7 +62,7 @@ test('checklist renders only detected native CLI rows and reuses the connection 
   );
   const tree = f.render();
   assert.match(text(tree), /Synthetic Codex未登录/);
-  assert.doesNotMatch(text(tree), /Absent CLI|Pending CLI|WSL CLI|安装一个 CLI/);
+  assert.doesNotMatch(text(tree), /Absent CLI|Pending CLI|WSL CLI|先连一个 AI/);
   const action = findNode(tree, (node) => node.type?.name === 'CliConnectionAction');
   assert.equal(action?.props.target.id, target.id);
   assert.equal(action?.props.snapshot.status, 'auth-required');
@@ -71,16 +71,34 @@ test('checklist renders only detected native CLI rows and reuses the connection 
   f.h.unmount();
 });
 
-test('no detected CLI has one Accounts action', async () => {
+test('nothing installed: offers the official CLIs, a re-check, all CLIs and an API key', async () => {
   const f = await fixture([target], [runtime('missing')]);
   const tree = f.render();
-  assert.match(text(tree), /尚未发现 CLI。/);
-  assert.equal(
-    findNode(tree, (node) => node.type === 'li'),
-    undefined,
-  );
-  findNode(tree, (node) => node.type === 'button' && text(node) === '安装一个 CLI')!.props.onClick();
+  assert.match(text(tree), /先连一个 AI.*Synthetic Codex用 ChatGPT 账户登录/);
+  assert.equal(findNode(tree, (node) => node.type?.name === 'CliConnectionAction')?.props.target.id, target.id);
+  findNode(tree, (node) => node.type === 'button' && text(node) === '全部 CLI')!.props.onClick();
   assert.equal(f.opened(), 1);
+  assert.doesNotMatch(text(tree), /API 密钥/, 'a window without the Accounts page does not offer a dead link');
+  let api = 0;
+  f.h.exports.StartChecklistApiContext.value = () => {
+    api++;
+  };
+  findNode(f.render(), (node) => node.type === 'button' && text(node) === '没有账户，用 API 密钥')!.props.onClick();
+  assert.equal(api, 1);
+  f.h.unmount();
+});
+
+test('the first look says it is looking, not that nothing was found', async () => {
+  const f = await fixture([target], []);
+  f.props.state.refreshing = true;
+  assert.equal(text(f.render()), '正在找这台电脑上已登录的 CLI…');
+  f.h.unmount();
+});
+
+test('two signed-out CLIs explain automatic picking', async () => {
+  const second = { ...target, id: 'second', label: 'Second CLI' };
+  const f = await fixture([target, second], [runtime(), { ...runtime(), id: second.id }]);
+  assert.match(text(f.render()), /登录两个以上，PugPort 会自动选用哪个/);
   f.h.unmount();
 });
 
@@ -98,7 +116,7 @@ test('Accounts action also uses the Studio context without additional Workspace 
     opened++;
   };
   const tree = f.h.render('StartChecklist', { ...f.props, onOpenAccounts: undefined });
-  findNode(tree, (node) => node.type === 'button' && text(node) === '安装一个 CLI')!.props.onClick();
+  findNode(tree, (node) => node.type === 'button' && text(node) === '全部 CLI')!.props.onClick();
   assert.equal(opened, 1);
   f.h.unmount();
 });

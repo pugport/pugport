@@ -38,11 +38,11 @@ test('routing section renders three honest tiles, outcomes, classification chart
   assert.doesNotMatch(html, /NaN|Infinity/);
 });
 
-test('routing stays after reliability and before speed without changing the five spend KPI cards', () => {
+test('routing stays after reliability and before speed and the spend row keeps its six KPI cards', () => {
   const html = renderToStaticMarkup(createElement(InsightsDashboard, { data: insightFixture(), onFailure() {} }));
   assert.ok(html.indexOf('id="reliability-title"') < html.indexOf('id="routing-title"'));
   assert.ok(html.indexOf('id="routing-title"') < html.indexOf('id="speed-title"'));
-  assert.equal((html.match(/class="insight-kpi"/g) ?? []).length, 5);
+  assert.equal((html.match(/class="insight-kpi"/g) ?? []).length, 6);
 });
 
 test('routing empty range keeps tiles and filter explanation without manufacturing zero latency', () => {

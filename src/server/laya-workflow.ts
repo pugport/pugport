@@ -102,7 +102,10 @@ export function applyLayaRunHints(input: RunInput, workflow: Workflow): RunInput
     !input.coordinator &&
     !workflow.requiresConfirmation;
   if (adviceAllowed) {
-    if (!input.model && !result.suggestedTier && policy.suggestedTier) result.suggestedTier = policy.suggestedTier;
+    if (!input.model && !result.suggestedTier && policy.suggestedTier) {
+      result.suggestedTier = policy.suggestedTier;
+      if (policy.tierBasis) result.tierBasis = policy.tierBasis;
+    }
     if (!input.effort && !result.suggestedEffort && policy.suggestedEffort)
       result.suggestedEffort = policy.suggestedEffort;
     if ((!result.category || result.category.confidence === 'low') && policy.category)

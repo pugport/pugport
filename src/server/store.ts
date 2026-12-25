@@ -212,6 +212,18 @@ export class Store {
     };
   }
   /** Only bounded scalar observations enter routing, never prompts, output or event archives. */
+  /** When each account last started a run of its own chat turn, from the recent run summaries. */
+  lastStartByRuntime(): Map<string, number> {
+    const rows = this.db
+      .prepare(
+        `SELECT runtimeId, MAX(startedAt) AS at FROM (
+           SELECT json_extract(value,'$.route.runtimeId') AS runtimeId, started_at AS startedAt
+             FROM run_summaries ORDER BY started_at DESC LIMIT ?)
+         WHERE runtimeId IS NOT NULL GROUP BY runtimeId`,
+      )
+      .all(recentRunLimit) as Array<{ runtimeId: string; at: string }>;
+    return new Map(rows.map((row) => [row.runtimeId, Date.parse(row.at)]));
+  }
   responseLatencySamples(): ResponseLatencySample[] {
     if (this.db.isTransaction) this.latencySamples = undefined;
     if (this.latencySamples) return this.latencySamples;
