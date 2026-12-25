@@ -4710,6 +4710,7 @@
   "找到了 {0} 的设置，但没找到 {1} 命令；可以复制命令，在装了它的终端里运行。": "Paramètres de {0} trouvés, mais pas la commande {1}. Vous pouvez copier la commande et l'exécuter dans un terminal où elle est installée.",
   "找到多个同名文件或文件夹，请选择完整路径：": "Plusieurs fichiers ou dossiers portent ce nom. Choisissez un chemin complet : ",
   "找到多个同名文件或文件夹，请选择完整路径：{0}": "Plusieurs fichiers ou dossiers portent ce nom. Choisissez un chemin complet : {0}",
+  "技术失败后的冷却刚结束，先试跑一个任务，完成后再接新任务": "La pause après des échecs techniques vient de se terminer; ce compte essaie d'abord une seule tâche et en acceptera d'autres une fois celle-ci terminée",
   "技术故障": "panne technique",
   "技术能力或服务暂不可用": "Fonctionnalité ou service technique momentanément indisponible",
   "技术输入通道或服务故障（": "Panne du canal d'entrée technique ou du service (",

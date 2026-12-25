@@ -1908,6 +1908,11 @@ function routeOnce(
     }
     const pool = quotaPoolKey(s);
     const inFlight = capacity instanceof Set ? 0 : (capacity.reservations.get(pool) ?? 0);
+    // One trial, not every waiting task at once: a run that completes ends it, a failure starts a longer rest.
+    if (automaticRoute && s.executorProbing && inFlight > 0) {
+      reject('技术失败后的冷却刚结束，先试跑一个任务，完成后再接新任务', 'capacity');
+      continue;
+    }
     if (s.apiBudgetState) {
       const budget = s.apiBudgetState;
       if (budget.phase === 'expired') {

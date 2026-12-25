@@ -109,7 +109,8 @@ When an executor fails with a technical error (`runtime-network-error`, `runtime
 - PugPort increments that card's consecutive technical failure streak and places the card in a **technical cooldown** for **1 minute**, **5 minutes**, **15 minutes**, then **60 minutes** (`[1, 5, 15, 60]` minutes for streaks 1, 2, 3 and 4+).
 - While a card is in cooldown, **automatic routing skips it** and routes work to your other available accounts (recording the streak count and the `HH:MM` cooldown expiry time in the route reasons).
 - If you **explicitly pin** that card yourself, PugPort still runs your task on it so you can test or force a retry.
-- As soon as a run completes on that card, its failure streak and cooldown clear immediately.
+- When the cooldown ends, automatic routing tries **one task at a time** on that card until a run on it completes, so waiting tasks don't all go to a card that may still be broken. Another failure starts the next, longer cooldown.
+- As soon as a run completes on that card, its failure streak and cooldown clear immediately. A streak is also forgotten **6 hours** after its last failure.
 
 Free preset cards do not enter technical cooldown.
 
@@ -204,4 +205,4 @@ Open any run in **Run history** (or click the run badge on a reply) to see why P
   - **Task classification & tier** — the detected category (`code`, `writing`, `research`, etc.), and the target model tier (`light`, `standard` or `strong`) with the signals the built-in rules found, or a note that Task Router was asked.
   - **Rule or pin match** — whether the choice came from a manual pin, a routing profile rule, or automatic selection.
   - **Cache & pacing** — whether PugPort stayed on the current account, or kept the chat's model, to keep the prompt cache warm, yielded to another account that was on pace, prioritized predicted waste before reset, used a reset-card pace calculation, or prioritized expiring API credit.
-  - **Skipped candidates & warnings** — why other cards were passed over (for example, below the reserve percentage, 5-hour window under 5%, in technical cooldown until `HH:MM`, or skipped as a pay-as-you-go API card while subscriptions had usage left).
+  - **Skipped candidates & warnings** — why other cards were passed over (for example, below the reserve percentage, 5-hour window under 5%, in technical cooldown until `HH:MM`, still trying its first task after one, or skipped as a pay-as-you-go API card while subscriptions had usage left).

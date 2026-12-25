@@ -5222,6 +5222,7 @@
   "找到了 {0} 的设置，但没找到 {1} 命令；可以复制命令，在装了它的终端里运行。": "Found {0}'s settings, but not the {1} command. You can copy the command and run it in a terminal where it's installed.",
   "找到多个同名文件或文件夹，请选择完整路径：": "Multiple files or folders have this name. Choose a full path: ",
   "找到多个同名文件或文件夹，请选择完整路径：{0}": "Multiple files or folders have this name. Choose a full path: {0}",
+  "技术失败后的冷却刚结束，先试跑一个任务，完成后再接新任务": "The cooldown after technical failures just ended; this account tries one task first and takes new ones once it completes",
   "技术故障": "technical failure",
   "技术能力或服务暂不可用": "Technical capability or service temporarily unavailable",
   "技术输入通道或服务故障（": "Technical input channel or service failure (",

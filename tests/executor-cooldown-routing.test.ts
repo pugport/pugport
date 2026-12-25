@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { route, RouteUnavailableError } from '../src/server/routing.ts';
+import { quotaPoolKey, route, RouteUnavailableError, type RouteCapacity } from '../src/server/routing.ts';
 import type { RuntimeSnapshot, Settings } from '../src/shared/types.ts';
 
 // Synthetic cards only; no executor is started.
@@ -71,12 +71,34 @@ test('automatic routing skips a card in cooldown and says until when', () => {
   );
 });
 
-test('a card the user named still runs during its cooldown, and an expired cooldown is ignored', () => {
+test('a card the user named still runs during its cooldown, and one past retryAt is no longer in it', () => {
   assert.equal(
     route({ ...ask, runtimeId: 'codex-a' }, [card('codex-a', 'codex', 60_000)], settings, new Set(), now).runtimeId,
     'codex-a',
   );
   assert.equal(route(ask, [card('codex-a', 'codex', -1)], settings, new Set(), now).runtimeId, 'codex-a');
+});
+
+test('a rested card gets one trial run at a time until a run on it completes', () => {
+  const rested = { ...card('codex-a', 'codex'), executorProbing: true as const };
+  const running = (...on: RuntimeSnapshot[]): RouteCapacity => ({
+    reservations: new Map(on.map((item) => [quotaPoolKey(item), 1])),
+    settlingPools: new Set(),
+  });
+  assert.equal(route(ask, [rested], settings, running(), now).runtimeId, 'codex-a');
+  // While the trial runs, the next task waits for it or goes to another card.
+  assert.throws(
+    () => route(ask, [rested], settings, running(rested), now),
+    (error: unknown) =>
+      error instanceof RouteUnavailableError &&
+      error.kind === 'capacity' &&
+      /codex-a：技术失败后的冷却刚结束，先试跑一个任务，完成后再接新任务/.test(error.message),
+  );
+  assert.equal(route(ask, [rested, card('claude-a', 'claude')], settings, running(rested), now).runtimeId, 'claude-a');
+  // The user's own pick runs all the same, and so does everything once the trial succeeded.
+  assert.equal(route({ ...ask, runtimeId: 'codex-a' }, [rested], settings, running(rested), now).runtimeId, 'codex-a');
+  const proven = card('codex-a', 'codex');
+  assert.equal(route(ask, [proven], settings, running(proven), now).runtimeId, 'codex-a');
 });
 
 test('when every card is cooling down the task waits for the earliest one', () => {

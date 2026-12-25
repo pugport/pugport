@@ -89,7 +89,7 @@ test('only eligible failures count; clear and forget remove entries', () => {
   f.db.close();
 });
 
-test('apply replaces stale state, skips free cards and expires at retryAt', () => {
+test('apply replaces stale state, skips free cards and starts a trial at retryAt', () => {
   const f = fixture();
   f.health.failure(target(), run('a', 1));
   const old = {
@@ -105,8 +105,35 @@ test('apply replaces stale state, skips free cards and expires at retryAt', () =
   assert.equal(f.health.apply(old).executorCooldown?.streak, 1);
   assert.equal(f.health.apply({ ...old, costTier: 'free' }).executorCooldown, undefined);
   assert.equal(f.health.apply({ ...old, apiProvider: 'openrouter-free' }).executorCooldown, undefined);
+  assert.equal(f.health.apply(old).executorProbing, undefined);
   f.set(60000);
   assert.equal(f.health.apply(old).executorCooldown, undefined);
+  assert.equal(f.health.apply(old).executorProbing, true);
+  assert.equal(f.health.apply({ ...old, costTier: 'free', executorProbing: true }).executorProbing, undefined);
+  f.db.close();
+});
+
+test('a trial lasts until a run completes, fails again or the failures are six hours old', () => {
+  const f = fixture();
+  const hour = 3_600_000;
+  f.health.failure(target(), run('a', 0));
+  f.set(2 * hour);
+  const probing = f.health.apply(snapshot());
+  assert.equal(probing.executorProbing, true);
+  // A new failure carries the streak on: a longer rest, and no trial while it lasts.
+  f.health.failure(target(), run('b', 2 * hour));
+  assert.equal(f.health.apply(probing).executorProbing, undefined);
+  assert.equal(f.health.apply(probing).executorCooldown?.streak, 2);
+  // The controller clears the entry when a run completes.
+  f.health.clear('one');
+  assert.deepEqual(f.health.apply(probing), snapshot());
+  // One old failure does not keep the account in trial mode, and the next one starts a new streak.
+  f.health.failure(target(), run('c', 2 * hour));
+  f.set(8 * hour - 1);
+  assert.equal(f.health.apply(snapshot()).executorProbing, true);
+  f.set(8 * hour);
+  assert.deepEqual(f.health.apply(probing), snapshot());
+  assert.equal(f.health.failure(target(), run('d', 8 * hour))?.streak, 1);
   f.db.close();
 });
 

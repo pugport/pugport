@@ -210,6 +210,10 @@ test('route reasons and planning strategy reasons translate to English with numb
     ],
     ['Codex A：连续 3 次技术失败，冷却到 14:30', 'Codex A: 3 technical failures in a row; cooling down until 14:30'],
     [
+      'Codex A：技术失败后的冷却刚结束，先试跑一个任务，完成后再接新任务',
+      'Codex A: The cooldown after technical failures just ended; this account tries one task first and takes new ones once it completes',
+    ],
+    [
       '上下文还在 claude-opus-4-6 的缓存里，继续用它；换模型要全部重读',
       'The context is still cached on claude-opus-4-6 and the chat stays there; switching models would re-read all of it',
     ],

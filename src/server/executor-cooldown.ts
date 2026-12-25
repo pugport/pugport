@@ -6,6 +6,8 @@ export type { ExecutorCooldown } from '../shared/types.ts';
 type Entry = Cooldown & { provider: RuntimeTarget['provider']; runId: string };
 const codes = ['runtime-network-error', 'runtime-timeout', 'runtime-process-closed', 'runtime-protocol-incompatible'];
 const networkCodes = ['runtime-network-error', 'runtime-timeout'];
+/** A failure this old says nothing about the executor now, so its streak and trial end. */
+const streakMs = 6 * 3_600_000;
 
 export class ExecutorCooldownStore {
   constructor(
@@ -17,7 +19,8 @@ export class ExecutorCooldownStore {
   private get(id: string): Entry | undefined {
     const row = this.db.prepare('SELECT value FROM executor_cooldown WHERE runtime_id=?').get(id) as
       { value: string } | undefined;
-    return row ? JSON.parse(row.value) : undefined;
+    const entry = row ? (JSON.parse(row.value) as Entry) : undefined;
+    return entry && this.now() - Date.parse(entry.observedAt) < streakMs ? entry : undefined;
   }
   clear(id: string) {
     this.db.prepare('DELETE FROM executor_cooldown WHERE runtime_id=?').run(id);
@@ -68,10 +71,12 @@ export class ExecutorCooldownStore {
     };
   }
   apply(snapshot: RuntimeSnapshot): RuntimeSnapshot {
-    const { executorCooldown: _old, ...clean } = snapshot;
+    const { executorCooldown: _old, executorProbing: _probing, ...clean } = snapshot;
     if (isFreePreset(snapshot.apiProvider) || snapshot.costTier === 'free') return clean;
     const entry = this.get(snapshot.id);
-    if (!entry || Date.parse(entry.retryAt) <= this.now()) return clean;
+    if (!entry) return clean;
+    // Rested, not proven: a completed run clears the entry, a new failure lengthens the rest.
+    if (Date.parse(entry.retryAt) <= this.now()) return { ...clean, executorProbing: true };
     const { provider: _provider, runId: _runId, ...cooldown } = entry;
     return { ...clean, executorCooldown: cooldown };
   }

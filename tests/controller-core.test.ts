@@ -1606,6 +1606,44 @@ test('cooldown raises one executor-failing notice on the third counted failure',
   assert.deepEqual(notices[0].source, { runtimeId: codex.id, label: codex.label, runId: 'cooldown-2' });
 });
 
+test('a rested account stays on trial until a run on it completes', async (t) => {
+  const f = fixture(t);
+  f.controller.snapshots = [observed(codex, f.now())];
+  let broken = true;
+  t.mock.method(codexAdapter, 'execute', async () => {
+    if (broken) throw runtimeError(new Error('synthetic'), { code: 'runtime-process-closed' });
+    return { output: 'done' };
+  });
+  const execute = async (id: string) => {
+    const run: RunRecord = {
+      id,
+      prompt: 'synthetic',
+      projectPath: f.directory,
+      kind: 'general',
+      status: 'running',
+      route: { runtimeId: codex.id, model: 'test-model', kind: 'general', reasons: [], warnings: [] },
+      startedAt: new Date(f.now()).toISOString(),
+      output: '',
+      events: [],
+    };
+    await f.controller.execute(
+      run,
+      { prompt: run.prompt, projectPath: f.directory, kind: 'general', permissionMode: 'read-only' },
+      codex,
+      new AbortController(),
+    );
+    return run.status;
+  };
+  const probing = () => f.controller.cooldown.apply(observed(codex, f.now())).executorProbing;
+  assert.equal(await execute('breaks'), 'failed');
+  assert.equal(probing(), undefined);
+  f.advance(60_000);
+  assert.equal(probing(), true);
+  broken = false;
+  assert.equal(await execute('trial'), 'completed');
+  assert.equal(probing(), undefined);
+});
+
 test('a follow-up is routed with the model and effort the chat last ran on', (t) => {
   const f = fixture(t);
   const efforts = ['low', 'medium', 'high'];
