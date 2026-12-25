@@ -226,6 +226,22 @@ test('automatic routing that lands on Cursor uses the same pool choice', () => {
   assert.match(decision.reasons.join('\n'), /简单任务，Cursor 自家模型池剩 \d+%.*按进度优先用/);
 });
 
+test('a warm chat on Cursor follows the pool choice too, instead of keeping its last model', () => {
+  const card = cursor();
+  const decision = route(
+    ask(routine, { continuationRunId: 'prior', continuationContext: { tokens: 300_000, endedAt: iso(-60_000) } }),
+    [card],
+    settings,
+    {
+      reservations: new Map(),
+      settlingPools: new Set(),
+      continuing: [{ runtimeId: card.id, model: 'claude-opus-5', effort: 'high' }],
+    },
+    now,
+  );
+  assert.equal(decision.model, 'composer-2.5');
+});
+
 const claude = (used: number) =>
   snapshot(
     'claude-a',

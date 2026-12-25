@@ -165,6 +165,19 @@ test('one row per finished request: routed choice from its first step, outcome f
   assert.equal(d.costUsd, null);
 });
 
+test('a task that ended blocked is finished without success; one still running is not counted yet', () => {
+  const { tasks, open } = routingOutcomeTasks({
+    workflows: [flow('stuck', { status: 'blocked' }), flow('busy', { status: 'running' })],
+    runs: [step('run-stuck', 'stuck', 'codex-a'), step('run-busy', 'busy', 'codex-a')],
+    usage: [],
+  });
+  assert.deepEqual(
+    tasks.map((task) => task.success),
+    [false],
+  );
+  assert.equal(open, 1);
+});
+
 test('groups by route and by advice, with percentiles and a small-sample flag', () => {
   const report = routingOutcomeReport(synthetic(), { minN: 3, now: new Date(at('18:00:00')) });
   assert.deepEqual(report.coverage, {

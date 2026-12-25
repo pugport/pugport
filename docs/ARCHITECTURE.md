@@ -42,6 +42,10 @@ flowchart LR
 | Routing rules; strict rules fire only when the category is known with high confidence | [`src/server/routing-rules.ts`](../src/server/routing-rules.ts) | `matchRule()`, `effectiveRules()` |
 | Saved rule profiles and their schema | [`src/server/routing-profiles.ts`](../src/server/routing-profiles.ts), [`src/shared/routing-schema.ts`](../src/shared/routing-schema.ts) | `RoutingProfiles` |
 | Model and effort after filtering | [`src/server/model-selection.ts`](../src/server/model-selection.ts) | `selectAutomaticModel()` |
+| A chat with a warm prompt cache keeps its account, and a big one its model; the reason goes out as data in `RouteDecision.why` | `routing.ts` | `cacheTtlMs()`, `holds()`, `keepable` in `routeOnce()` |
+| Whether a message can go on in the native session a run left; one test for routing the message and for starting it | [`src/server/controller.ts`](../src/server/controller.ts) | `resumable()` |
+| Rest after repeated technical failures, then one trial run until it answers | [`src/server/executor-cooldown.ts`](../src/server/executor-cooldown.ts) | `ExecutorCooldownStore.apply()` |
+| Whose fault a failed run was; only bad work makes an executor count as struggling | [`src/server/run-fault.ts`](../src/server/run-fault.ts) | `runFault()` |
 | Child tasks routed under the conversation's rules | [`src/server/conversation-routing.ts`](../src/server/conversation-routing.ts) | `routedDelegation()` |
 
 Precedence: **user pin → strict rule → the tier the user asked for, one tier up after a failed try, or the built-in judgment (a model the user chose is asked only when that one is close) → quota-aware automatic choice, shared out by the account strategy → technical fallback.** The filters in `routeOnce()` apply on every path. User-facing guide: [routing](guides/routing.md); rule design: [ROUTING-RULES-DESIGN.md](ROUTING-RULES-DESIGN.md).

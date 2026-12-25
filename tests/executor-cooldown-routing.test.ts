@@ -71,12 +71,26 @@ test('automatic routing skips a card in cooldown and says until when', () => {
   );
 });
 
-test('a card the user named still runs during its cooldown, and an expired cooldown is ignored', () => {
+test('a card the user named still runs during its cooldown, and one past retryAt is no longer in it', () => {
   assert.equal(
     route({ ...ask, runtimeId: 'codex-a' }, [card('codex-a', 'codex', 60_000)], settings, new Set(), now).runtimeId,
     'codex-a',
   );
   assert.equal(route(ask, [card('codex-a', 'codex', -1)], settings, new Set(), now).runtimeId, 'codex-a');
+});
+
+test('while the first run after a rest is on trial, the next task goes to another card or waits', () => {
+  const onTrial = { ...card('codex-a', 'codex'), executorProbing: true as const };
+  assert.throws(
+    () => route(ask, [onTrial], settings, new Set(), now),
+    (error: unknown) =>
+      error instanceof RouteUnavailableError &&
+      error.kind === 'capacity' &&
+      /codex-a：技术失败后的冷却刚结束，先试跑一个任务，它有回应后再接新任务/.test(error.message),
+  );
+  assert.equal(route(ask, [onTrial, card('claude-a', 'claude')], settings, new Set(), now).runtimeId, 'claude-a');
+  // The user's own pick runs all the same.
+  assert.equal(route({ ...ask, runtimeId: 'codex-a' }, [onTrial], settings, new Set(), now).runtimeId, 'codex-a');
 });
 
 test('when every card is cooling down the task waits for the earliest one', () => {

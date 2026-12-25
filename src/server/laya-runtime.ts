@@ -389,7 +389,8 @@ export class LayaRuntime {
     const generation = this.generation;
     const controller = new AbortController();
     this.cloudRequests.add(controller);
-    const abort = () => controller.abort('cancelled');
+    // The caller's own deadline passing is a failure of the service; only a user's cancel is not.
+    const abort = () => controller.abort(signal?.reason?.name === 'TimeoutError' ? 'timeout' : 'cancelled');
     signal?.addEventListener('abort', abort, { once: true });
     const timer = setTimeout(() => controller.abort('timeout'), PREDICT_MS);
     let failure = 'cloud_unavailable';

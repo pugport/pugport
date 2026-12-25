@@ -33,6 +33,9 @@ export function modelDemand(goal: Goal, complex: boolean, preferLight: boolean):
   };
 }
 
+/** The most effort automatic selection asks for in this mode; more is the user's or a caller's own choice. */
+export const topAutomaticEffort = (goal: Goal) => (goal === 'quality' ? 'xhigh' : 'high');
+
 /** Use only models actually supplied by discovery. Unknown families stay conservative, not "best". */
 function profile(model: ModelInfo, provider: Provider): Profile {
   // Cursor's -fast is a serving-speed option of the same model, not a smaller model.
@@ -82,6 +85,9 @@ function profile(model: ModelInfo, provider: Provider): Profile {
 }
 
 export const modelTier = (model: ModelInfo, provider: Provider): ModelTier => profile(model, provider).tier;
+/** Fable may use separate usage credits: automatic selection prefers it only in quality-first mode. */
+export const leftToUser = (model: ModelInfo, provider: Provider, goal: Goal): boolean =>
+  goal !== 'quality' && profile(model, provider).family === 'fable';
 
 /**
  * Small edits on Codex go to Terra at low effort: Luna at low effort rarely finishes a change that takes several steps
@@ -140,11 +146,8 @@ export function selectAutomaticModel(
   ranked.sort((a, b) => {
     const implicit = Number(a.profile.implicit) - Number(b.profile.implicit);
     if (implicit) return implicit;
-    // Fable may use separate usage credits: keep automatic preference in quality-first mode.
-    if (demand.goal !== 'quality') {
-      const fable = Number(a.profile.family === 'fable') - Number(b.profile.family === 'fable');
-      if (fable) return fable;
-    }
+    const own = Number(leftToUser(a.model, provider, demand.goal)) - Number(leftToUser(b.model, provider, demand.goal));
+    if (own) return own;
     if (smallEdit(provider, demand)) {
       const terra = Number(b.profile.family === 'terra') - Number(a.profile.family === 'terra');
       if (terra) return terra;
@@ -192,15 +195,18 @@ export function modelSelectionReasons(
   pinnedEffort = false,
   /** A calling executor suggested this effort for its sub-task: a target, not the user's pin. */
   callerEffort = false,
+  /** The chat's last model (and effort), kept for its cache instead of the automatic pick. */
+  kept = false,
 ): string[] {
   const selected = profile(model, provider);
-  const forSmallEdit = !pinned && selected.family === 'terra' && smallEdit(provider, demand);
+  const forSmallEdit = !pinned && !kept && selected.family === 'terra' && smallEdit(provider, demand);
   return [
     pinned
       ? `用户指定模型：${model.id}`
       : `自动模型选择：目标${tierLabels[demand.tier]}档，选择 ${model.id}（${tierLabels[selected.tier]}档）`,
+    ...(kept ? [`上下文还在 ${model.id} 的缓存里，继续用它；换模型要全部重读`] : []),
     ...(forSmallEdit ? [`要改文件的小活用 ${model.id} 的低强度，比最小的模型更能做完`] : []),
-    ...(!pinned && !forSmallEdit && selected.tier !== demand.tier
+    ...(!pinned && !kept && !forSmallEdit && selected.tier !== demand.tier
       ? ['目标档位在当前策略与可用目录中不可用，已从通过能力与额度筛选的模型中回退选择']
       : []),
     ...(!pinned && !selected.family ? ['未识别的模型家族按常规档保守处理，不推断其性能或费用'] : []),
@@ -211,11 +217,11 @@ export function modelSelectionReasons(
       ? [
           pinnedEffort
             ? `用户指定思考强度：${effort}`
-            : callerEffort
+            : callerEffort && !kept
               ? effort !== demand.effort
                 ? `调用方建议思考强度：${effort}（目标 ${demand.effort}，使用模型支持的最近级别）`
                 : `调用方建议思考强度：${effort}`
-              : effort !== demand.effort
+              : effort !== demand.effort && !kept
                 ? `自动思考强度：${effort}（目标 ${demand.effort}，使用模型支持的最近级别）`
                 : `自动思考强度：${effort}`,
         ]

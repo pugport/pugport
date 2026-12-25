@@ -36,7 +36,7 @@ import {
 import { extensions } from './extensions.ts';
 import { stripHistoryMarkers } from './run-detail.ts';
 import type { RunDetailArgs } from './run-detail.ts';
-import { withContinuationSuffix } from './continuation-input.ts';
+import { answered, withContinuationSuffix } from './continuation-input.ts';
 import { needsContinuation } from '../shared/conversation-activity.ts';
 import { projectStartNotice } from '../shared/conversation-presentation.ts';
 import { delegationDependencyGate, validateDelegationGraph } from './delegation-graph.ts';
@@ -283,6 +283,7 @@ import { collectWorkflowToolEvidence, withWorkflowToolEvidence } from './workflo
 import { HandoffTracker } from './handoff-tracker.ts';
 import { dataInputsBlock } from './handoff-note.ts';
 import { handoffNoteBlock, handoffNoteIn } from '../shared/handoff-note.ts';
+import { runFault } from './run-fault.ts';
 import { prewarmMemory, semanticCandidates, pruneMemoryVectors } from './memory-vectors.ts';
 import { optionalContextBudgetMs, withinContextBudget } from './optional-context.ts';
 import type { GrokHistoryArchive } from './grok-history-sync.ts';
@@ -309,11 +310,8 @@ import {
 } from './memory-retrieval.ts';
 import { assessLocalMemoryEvidence } from './memory-evidence.ts';
 const key = (path: string) => (process.platform === 'win32' ? path.toLowerCase() : path);
-/** A run that stopped on its environment (sandbox, permissions) or could not be verified, not on its own work. */
-export const environmentFailure = (run: Pick<RunRecord, 'taskOutcome' | 'error' | 'errorCode'>) =>
-  run.taskOutcome?.status === 'unverified' ||
-  run.taskOutcome?.source === 'native-permission' ||
-  run.errorCode === 'runtime-permission-or-sandbox-error';
+/** Marks a run that only draws pictures: its session holds nothing of the conversation. */
+const imageRunNote = 'image generation';
 /** A follow-up that carries on the previous work ("继续", "接着做", "上一条"…) rather than starting a new task. */
 const continuesPrevious =
   /继续|接着|上一条|从头完成|\b(?:continue|resume|carry on|keep going|previous (?:task|request))\b/iu;
@@ -8617,6 +8615,7 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
          AND json_extract(run.value,'$.nativeSessionId') IS NOT NULL
          AND json_extract(run.value,'$.stepId') IS NOT NULL
          AND COALESCE(json_extract(run.value,'$.visualAssistant'),0)=0
+         AND COALESCE(json_extract(run.value,'$.permissionOrigin.note'),'')<>?
          AND json_extract(origin.value,'$.delegation') IS NULL
          AND json_extract(run.value,'$.status') IN ('completed','failed','cancelled','interrupted')
          AND (? IS NULL OR json_extract(run.value,'$.route.runtimeId')=?)
@@ -8625,17 +8624,21 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
       .all(
         workflow.conversationId,
         workflow.projectId,
+        imageRunNote,
         workflow.input.runtimeId ?? null,
         workflow.input.runtimeId ?? null,
       ) as { id: string }[];
     const projectPath = this.executionProject(workflow, this.requireProject(workflow.projectId)).path;
-    const seen = new Set<string>();
-    return rows.flatMap(({ id }) => {
+    // Each card's latest session, the card that answered last first: a turn stopped before any reply moves nothing.
+    const latest = new Map<string, RunRecord>();
+    const homes = new Set<string>();
+    for (const { id } of rows) {
       const run = this.controller.store.run(id);
-      if (!run || seen.has(run.route.runtimeId) || key(run.projectPath) !== key(projectPath)) return [];
-      seen.add(run.route.runtimeId);
-      return [run];
-    });
+      if (!run || key(run.projectPath) !== key(projectPath)) continue;
+      if (!latest.has(run.route.runtimeId)) latest.set(run.route.runtimeId, run);
+      if (answered(run)) homes.add(run.route.runtimeId);
+    }
+    return [...new Set([...homes, ...latest.keys()])].map((runtimeId) => latest.get(runtimeId)!);
   }
   private continuationContext(workflow: Workflow, runId: string) {
     const origin = this.store.db
@@ -9958,15 +9961,21 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
       if (failed) entry.failed++;
       tally.set(key, entry);
     };
+    const workflows = this.store.list<Workflow>('workflow', undefined, 2000);
     const rejected = new Set(
-      this.store
-        .list<Workflow>('workflow', undefined, 2000)
+      workflows
         .filter((workflow) => workflow.review?.verdict === 'redo' || workflow.review?.verdict === 'stronger')
         .map((workflow) => workflow.runIds.at(-1)),
     );
+    // Checking another executor's result or reading an image for it is not a task of that kind.
+    const reviews = new Set(
+      workflows.filter((workflow) => workflow.delegation?.role === 'reviewer').map((workflow) => workflow.id),
+    );
     // Cursor's early failures (before its --mode fix) must not outlive it: only the last day, and only runs after
     // its newest success at the same kind of task, count against it.
-    const summaries = this.controller.store.runSummaries();
+    const summaries = this.controller.store
+      .runSummaries()
+      .filter((run) => !run.visualAssistant && !reviews.has(run.workflowId ?? ''));
     const cursorSince = new Date(Date.now() - 86_400_000).toISOString();
     const cursorWin = new Map<string, string>();
     for (const run of summaries) {
@@ -9981,16 +9990,16 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
     }
     for (const run of summaries) {
       if (run.startedAt < since || !run.route?.runtimeId || !run.route.kind) continue;
-      if (!['completed', 'failed', 'blocked'].includes(run.status)) continue;
+      // Only bad work counts: an account, network, sandbox or policy fault says nothing about the executor.
+      const failed = runFault(run) === 'work';
+      if (run.status !== 'completed' && !failed) continue;
       if (
         run.route.runtimeId.startsWith('cursor') &&
         (run.startedAt < cursorSince ||
           run.startedAt < (cursorWin.get(`${run.route.kind}|${run.route.runtimeId}`) ?? ''))
       )
         continue;
-      // A sandbox or permission refusal, or a result PugPort could not verify, says nothing about the executor.
-      if (run.status !== 'completed' && environmentFailure(run)) continue;
-      count(run.route.kind, run.route.runtimeId, run.status !== 'completed' || rejected.has(run.id));
+      count(run.route.kind, run.route.runtimeId, failed || rejected.has(run.id));
     }
     const value: NonNullable<RunInput['struggling']> = {};
     for (const [key, entry] of tally) {
@@ -10737,7 +10746,11 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
   }
   private async judgeTask(workflow: Workflow, project: Project, signal: AbortSignal) {
     const deadline = new AbortController();
-    const timer = setTimeout(() => deadline.abort(), 5_000);
+    // Named, so the Task Router can tell its own slowness from the user's cancel.
+    const timer = setTimeout(
+      () => deadline.abort(new DOMException('Judgment deadline exceeded', 'TimeoutError')),
+      5_000,
+    );
     const inferenceSignal = AbortSignal.any([signal, deadline.signal]);
     try {
       return await busyAsyncStep('task-intent', () => this.judgeTaskImpl(workflow, project, signal, inferenceSignal));
@@ -11185,7 +11198,7 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
             allowExecutorFallback: false,
             executionPolicy: candidate.kind === 'api-images' ? 'api-only' : 'cli-only',
             permissionMode: 'read-only',
-            permissionOrigin: { mode: 'read-only', source: 'role', note: 'image generation' },
+            permissionOrigin: { mode: 'read-only', source: 'role', note: imageRunNote },
             attachments: [],
             textOnly: undefined,
             textOnlyPrompt: undefined,

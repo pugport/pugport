@@ -112,6 +112,8 @@ export type RuntimeSnapshot = {
   /** Internal discovery result consumed by the controller. */
   grokHandshakeAttempt?: { passed: boolean };
   executorCooldown?: ExecutorCooldown;
+  /** The first run after its cooldown is under way and has not answered yet: automatic routing sends no other. */
+  executorProbing?: true;
   costTier?: 'free';
   local?: boolean;
   mayLog?: boolean;
