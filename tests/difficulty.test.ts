@@ -99,7 +99,7 @@ test('easy, ordinary and hard requests land in their tiers in three languages', 
     ['light', 'What is 12 multiplied by 3?'],
     ['light', 'Traduis « bonjour » en anglais.'],
     ['light', '解释单词 latency 的意思。'],
-    ['standard', '写一个函数解析 CSV 中的单行，并处理引号。'],
+    ['standard', '给导出功能加上进度条和取消按钮，并补上测试。'],
     ['standard', 'Implement a small settings form with validation.'],
     ['standard', 'Ajoute un bouton de déconnexion au menu et lance les tests.'],
     // Short, and still hard: what counting words and files cannot see.

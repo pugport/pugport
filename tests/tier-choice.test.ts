@@ -57,7 +57,15 @@ test('a stronger answer is one tier up, and longer thinking at the top', () => {
 });
 
 test('carrying on never drops to a smaller model than the work already had', () => {
-  for (const text of ['继续', '繼續', '接著做', 'continue', '接着做']) {
+  for (const text of [
+    '继续',
+    '繼續',
+    '接著做',
+    'continue',
+    '接着做',
+    '把上一条的任务重新做一遍',
+    'Redo the last task',
+  ]) {
     assert.equal(after({ user: small, tier: 'strong' }, text).tier, 'strong', text);
     assert.notEqual(after({ user: small, tier: 'standard' }, text).tier, 'light', text);
   }

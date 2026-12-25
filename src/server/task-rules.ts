@@ -284,7 +284,7 @@ export function facts(content: string): Facts {
 
 /** "Keep going", "finish it": the size and the kind of work are in the message before, not in these words. */
 export const carriesOn =
-  /^(?:请|那就|好(?:的)?[，,]?\s*|行[，,]?\s*)?(?:[继繼][续續]|接[着著]|往下)|^(?!.*(?:怎么|如何|怎样|[?？]))[^。\n]{0,12}(?:做完|改好|弄好|搞定|做好|补完|收尾)(?![听看])[^。\n]{0,4}$|^(?:ok(?:ay)?[,.]?\s*|yes[,.]?\s*|please\s+)?(?:continue|go (?:on|ahead)|keep going|carry on|finish (?:it|this|that|the rest)|do (?:it|that|the rest))\b|^(?:oui[,.]?\s*)?(?:continue[rz]?|vas-y|termine[rz]?)\b/iu;
+  /^(?:请|那就|好(?:的)?[，,]?\s*|行[，,]?\s*)?(?:[继繼][续續]|接[着著]|往下)|^(?!.*(?:怎么|如何|怎样|[?？]))[^。\n]{0,12}(?:做完|改好|弄好|搞定|做好|补完|收尾)(?![听看])[^。\n]{0,4}$|^(?:ok(?:ay)?[,.]?\s*|yes[,.]?\s*|please\s+)?(?:continue|go (?:on|ahead)|keep going|carry on|finish (?:it|this|that|the rest)|do (?:it|that|the rest))\b|^(?:oui[,.]?\s*)?(?:continue[rz]?|vas-y|termine[rz]?)\b|^(?!.*[?？]).{0,16}(?:(?:从头|重新|再)[^。\n]{0,4}(?:完成|做|执行)[^。\n]{0,4}上一?[条个次][^。\n]{0,8}(?:任务|请求|要求)|上一?[条个次][^。\n]{0,6}(?:任务|请求|要求)[^。\n]{0,2}(?:从头|重新|再)[^。\n]{0,3}(?:做|完成|执行)|\b(?:redo|finish|complete|restart|repeat|resume)\b[^.\n]{0,12}\b(?:last|previous) (?:task|request|prompt|message)\b)/iu;
 
 /** Words that say "do not", so "不要运行" is never read as a request to run something. */
 const negated =

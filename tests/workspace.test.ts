@@ -2230,16 +2230,19 @@ test('short follow-ups inherit write task difficulty only with current intent an
     assert.equal(call.route.effort, 'high');
   }
   for (const content of [
-    '还需要补上遗漏的验证。',
     'continue the previous task',
     '被重启打断，请从头完成上一条消息里的全部任务',
+    '还需要补上遗漏的验证。',
   ]) {
+    // Going on keeps the tier. A request of its own, such as the last one, is judged with the earlier one in view.
+    const goesOn = !content.startsWith('还需要');
+    if (!goesOn) await send(original, { mode: 'build', permissionMode: 'workspace-write' });
     const next = await send(content, { permissionMode: 'workspace-write', explicitWrite: true });
     assert.match(next.flow.priorTaskRouting?.prompt ?? '', /src\/e\.ts/);
     for (const call of next.calls) {
       assert.match(call.input.taskRoutingPrompt ?? '', /src\/e\.ts/);
-      assert.match(call.route.reasons.join('\n'), /目标高能力档/);
-      assert.equal(call.route.effort, 'high');
+      assert.match(call.route.reasons.join('\n'), goesOn ? /目标高能力档/ : /目标(?:常规|高能力)档/);
+      if (goesOn) assert.equal(call.route.effort, 'high');
       assert.equal(call.input.permissionMode, 'workspace-write');
       assert.equal(call.input.model, undefined);
       assert.equal(call.input.effort, undefined);

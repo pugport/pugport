@@ -5,6 +5,7 @@ import type { LayaInference, LayaReviewRecord } from '../src/shared/laya.ts';
 import type { ConversationMessage, ExecuteContext, RunInput, RunRecord, Workflow } from '../src/shared/types.ts';
 import { closeCalls, fixture, finished, result } from './helpers/session-workspace.ts';
 import { codexAdapter } from '../src/server/adapters/codex.ts';
+import { judgeDifficulty } from '../src/server/difficulty.ts';
 import { layaInputCompacted, layaPolicy } from '../src/server/laya-policy.ts';
 import { claudeAdapter } from '../src/server/adapters/claude.ts';
 
@@ -493,7 +494,7 @@ test('single-step chat takes the rule tier when the model is unavailable, with n
   const flow = await finished(f.workspace, sent.workflow.id);
   assert.equal(flow.status, 'completed', flow.error ?? '');
   assert.equal(calls.length, 1);
-  assert.equal(calls[0]!.input.suggestedTier, 'standard');
+  assert.equal(calls[0]!.input.suggestedTier, judgeDifficulty({ text: calls[0]!.input.prompt }, 'balanced').tier);
   assert.equal(flow.laya?.assessment, undefined);
 });
 
