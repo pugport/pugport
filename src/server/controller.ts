@@ -65,7 +65,7 @@ import { runOutputLimit, runOutputTail } from '../shared/run-output.ts';
 import { missedCheckReferenceMs } from '../shared/runtime-health.ts';
 import { defaultMemoryDistillation } from './memory-distillation.ts';
 import { hindsightSettingsSchema, loadHindsightSettings } from './hindsight-settings.ts';
-import { withContinuationSuffix } from './continuation-input.ts';
+import { answered, withContinuationSuffix } from './continuation-input.ts';
 import { deferredBridgeToolNames } from '../shared/bridge-catalog.ts';
 import { IdleNativeSessionSlot } from './idle-native-session.ts';
 import { VerificationReceipts, type ExecutedVerification, type VerificationRequest } from './verification-receipts.ts';
@@ -4896,6 +4896,7 @@ export class Controller extends EventEmitter {
               model: run.effectiveModel?.model ?? run.route.model,
               effort: run.route.effort,
               tier: run.route.targetTier,
+              ...(id === input.continuationRunId && !this.resumable(run, input) ? { cold: true as const } : {}),
             },
           ]
         : [];
@@ -5379,6 +5380,17 @@ export class Controller extends EventEmitter {
          LIMIT 1`,
       )
       .get(nativeSessionId);
+  }
+  /** Whether this message can go on in the native session the run left; otherwise a new one starts, with no cache. */
+  private resumable(run: RunRecord, input: RunInput): boolean {
+    const snapshot = this.snapshots.find((s) => s.id === run.route.runtimeId);
+    return (
+      !!run.nativeSessionId &&
+      answered(run) &&
+      !!snapshot?.capabilities.resume &&
+      !isApiHarness(snapshot.provider) &&
+      this.sameNativePermissions(run, input)
+    );
   }
   private sameNativePermissions(run: RunRecord, input: RunInput): boolean {
     // A legacy resumed run may already have inherited the wrong tool scope.
@@ -6497,12 +6509,7 @@ export class Controller extends EventEmitter {
     if (effective.hybrid?.role === 'cloud') effective.attachments = undefined;
     protectTextOnly(target);
 
-    if (
-      !parent &&
-      (input.continuationRunId || input.continuationAlternates?.length) &&
-      !isApiHarness(target.provider) &&
-      this.snapshots.find((s) => s.id === target.id)?.capabilities.resume
-    ) {
+    if (!parent && (input.continuationRunId || input.continuationAlternates?.length)) {
       const latest = input.continuationRunId ? this.store.run(input.continuationRunId) : undefined;
       const alternate = input.continuationAlternates?.find((item) => item.runtimeId === decision.runtimeId);
       const candidate =
@@ -6512,11 +6519,8 @@ export class Controller extends EventEmitter {
             ? this.store.run(alternate.runId)
             : undefined;
       if (
-        candidate?.nativeSessionId &&
-        // A run that ended before any reply or tool call (a timeout, a failed start) may name a session its CLI
-        // never saved; continuing then starts fresh with PugPort's own handoff instead.
-        (candidate.status === 'completed' || !!candidate.output.trim() || !!candidate.hadToolActivity) &&
-        this.sameNativePermissions(candidate, effective) &&
+        candidate &&
+        this.resumable(candidate, effective) &&
         this.sameConversation(input.workflowId, candidate.workflowId) &&
         !['queued', 'running', 'waiting-approval'].includes(candidate.status) &&
         candidate.projectPath === project &&

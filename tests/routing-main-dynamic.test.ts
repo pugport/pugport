@@ -381,7 +381,7 @@ const away = () => ({
   ...runtime('codex-away', 'codex', 90),
   models: ['gpt-5.6-luna', 'gpt-5.6-terra', 'gpt-6-astra'].map(model),
 });
-type Turn = { tokens?: number; minutesAgo?: number; model?: string; effort?: string };
+type Turn = { tokens?: number; minutesAgo?: number; model?: string; effort?: string; cold?: true };
 /** Routes the chat's next message, `minutesAgo` after a turn on `model` left `tokens` of context on `claude-home`. */
 const follow = (sources: RuntimeSnapshot[], patch: Partial<RunInput>, turn: Turn = {}) =>
   choose(
@@ -394,6 +394,7 @@ const follow = (sources: RuntimeSnapshot[], patch: Partial<RunInput>, turn: Turn
           model: turn.model ?? 'claude-opus-4-6',
           effort: turn.effort ?? 'high',
           tier: 'strong',
+          ...(turn.cold ? { cold: true } : {}),
         },
       ],
     }),
@@ -421,8 +422,8 @@ test('a warm big chat judged light keeps its account, model and effort, and says
     // The trace reads these words as the user's own pick.
     assert.doesNotMatch(reasons, /指定|固定|pinned/);
   }
-  // Once the cache is cold, or for a small context, nothing is saved by keeping the bigger model.
-  for (const turn of [{ minutesAgo: 61 }, { tokens: 49_000 }]) {
+  // Once the cache is cold, for a small context or in a session that cannot go on, the bigger model saves nothing.
+  for (const turn of [{ minutesAgo: 61 }, { tokens: 49_000 }, { cold: true as const }]) {
     const picked = follow([home(), away()], light, turn);
     assert.equal(picked.runtimeId, 'claude-home');
     assert.equal(picked.model, 'claude-haiku-4-5');

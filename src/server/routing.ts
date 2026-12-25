@@ -410,6 +410,8 @@ export type RouteCapacity = {
     model?: string;
     effort?: string;
     tier?: RouteTier;
+    /** This message cannot go on in the session (other permissions, no reply yet), so its cache is of no use. */
+    cold?: true;
   }>;
   /** When each account last started a run, for `rotate`. */
   lastUsed?: ReadonlyMap<string, number>;
@@ -1633,6 +1635,7 @@ function routeOnce(
   const sessionSnapshot = snapshots.find((s) => s.id === continuing?.[0]?.runtimeId);
   const cacheWarm =
     !!continuing &&
+    !continuing[0]?.cold &&
     now - Date.parse(session?.endedAt ?? '') <
       cacheTtlMs(sessionSnapshot?.provider, !!sessionSnapshot && checkedSubscriptionCli(sessionSnapshot));
   const sessionTokens = cacheWarm ? (session?.tokens ?? 0) : 0;

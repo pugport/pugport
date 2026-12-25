@@ -36,7 +36,7 @@ import {
 import { extensions } from './extensions.ts';
 import { stripHistoryMarkers } from './run-detail.ts';
 import type { RunDetailArgs } from './run-detail.ts';
-import { withContinuationSuffix } from './continuation-input.ts';
+import { answered, withContinuationSuffix } from './continuation-input.ts';
 import { needsContinuation } from '../shared/conversation-activity.ts';
 import { projectStartNotice } from '../shared/conversation-presentation.ts';
 import { delegationDependencyGate, validateDelegationGraph } from './delegation-graph.ts';
@@ -305,6 +305,8 @@ import {
 } from './memory-retrieval.ts';
 import { assessLocalMemoryEvidence } from './memory-evidence.ts';
 const key = (path: string) => (process.platform === 'win32' ? path.toLowerCase() : path);
+/** Marks a run that only draws pictures: its session holds nothing of the conversation. */
+const imageRunNote = 'image generation';
 /** A follow-up that carries on the previous work ("继续", "接着做", "上一条"…) rather than starting a new task. */
 const continuesPrevious =
   /继续|接着|上一条|从头完成|\b(?:continue|resume|carry on|keep going|previous (?:task|request))\b/iu;
@@ -8528,6 +8530,7 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
          AND json_extract(run.value,'$.nativeSessionId') IS NOT NULL
          AND json_extract(run.value,'$.stepId') IS NOT NULL
          AND COALESCE(json_extract(run.value,'$.visualAssistant'),0)=0
+         AND COALESCE(json_extract(run.value,'$.permissionOrigin.note'),'')<>?
          AND json_extract(origin.value,'$.delegation') IS NULL
          AND json_extract(run.value,'$.status') IN ('completed','failed','cancelled','interrupted')
          AND (? IS NULL OR json_extract(run.value,'$.route.runtimeId')=?)
@@ -8536,17 +8539,21 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
       .all(
         workflow.conversationId,
         workflow.projectId,
+        imageRunNote,
         workflow.input.runtimeId ?? null,
         workflow.input.runtimeId ?? null,
       ) as { id: string }[];
     const projectPath = this.executionProject(workflow, this.requireProject(workflow.projectId)).path;
-    const seen = new Set<string>();
-    return rows.flatMap(({ id }) => {
+    // Each card's latest session, the card that answered last first: a turn stopped before any reply moves nothing.
+    const latest = new Map<string, RunRecord>();
+    const homes = new Set<string>();
+    for (const { id } of rows) {
       const run = this.controller.store.run(id);
-      if (!run || seen.has(run.route.runtimeId) || key(run.projectPath) !== key(projectPath)) return [];
-      seen.add(run.route.runtimeId);
-      return [run];
-    });
+      if (!run || key(run.projectPath) !== key(projectPath)) continue;
+      if (!latest.has(run.route.runtimeId)) latest.set(run.route.runtimeId, run);
+      if (answered(run)) homes.add(run.route.runtimeId);
+    }
+    return [...new Set([...homes, ...latest.keys()])].map((runtimeId) => latest.get(runtimeId)!);
   }
   private continuationContext(workflow: Workflow, runId: string) {
     const origin = this.store.db
@@ -11042,7 +11049,7 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
             allowExecutorFallback: false,
             executionPolicy: candidate.kind === 'api-images' ? 'api-only' : 'cli-only',
             permissionMode: 'read-only',
-            permissionOrigin: { mode: 'read-only', source: 'role', note: 'image generation' },
+            permissionOrigin: { mode: 'read-only', source: 'role', note: imageRunNote },
             attachments: [],
             textOnly: undefined,
             textOnlyPrompt: undefined,

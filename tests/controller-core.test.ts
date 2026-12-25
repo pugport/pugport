@@ -30,7 +30,7 @@ import { grokAdapter } from '../src/server/adapters/grok.ts';
 import { RouteUnavailableError } from '../src/server/routing.ts';
 import { defaultTargets } from '../src/server/discovery.ts';
 import { isNativeCli, nativeCliProviders } from '../src/shared/provider-registry.ts';
-import type { AppState, RuntimeSnapshot, RuntimeTarget, RunRecord, Workflow } from '../src/shared/types.ts';
+import type { AppState, RunInput, RuntimeSnapshot, RuntimeTarget, RunRecord, Workflow } from '../src/shared/types.ts';
 
 const epoch = Date.parse('2026-09-26T12:00:00Z');
 
@@ -1670,13 +1670,15 @@ test('a follow-up is routed with the model and effort the chat last ran on', (t)
       warnings: [],
     },
     nativeSessionId: 'synthetic-session',
+    permissionMode: 'workspace-write',
+    toolApprovalMode: 'auto',
     startedAt: endedAt,
     endedAt,
     output: 'done',
     events: [],
   };
   f.controller.store.saveRun(last);
-  const next = (tokens: number) => {
+  const next = (tokens: number, patch: Partial<RunInput> = {}) => {
     const route = f.controller.preview({
       prompt: 'Thanks',
       projectPath: f.directory,
@@ -1685,11 +1687,32 @@ test('a follow-up is routed with the model and effort the chat last ran on', (t)
       suggestedEffort: 'low',
       continuationRunId: last.id,
       continuationContext: { tokens, endedAt },
+      ...patch,
     });
     return [route.model, route.effort, route.why?.cause];
   };
+  const automatic = ['gpt-5.6-luna', 'low', 'judged'];
   assert.deepEqual(next(120_000), ['gpt-6-astra', 'high', 'kept']);
-  assert.deepEqual(next(10_000), ['gpt-5.6-luna', 'low', 'judged']);
+  assert.deepEqual(next(10_000), automatic);
+  // A session this message cannot go on in has nothing cached for it: other permissions start a new one, so does an
+  // ordinary message after one that read the web, and a run stopped before any reply may have left none.
+  assert.deepEqual(next(120_000, { permissionMode: 'read-only' }), automatic);
+  f.controller.store.saveRun({ ...last, webInformationUsed: true });
+  assert.deepEqual(next(120_000), automatic);
+  f.controller.store.saveRun({ ...last, status: 'cancelled', output: '' });
+  assert.deepEqual(next(120_000), automatic);
+
+  // Every decision in a chat makes the web check, so it must not read all stored runs.
+  f.controller.store.saveRun(last);
+  const checks: string[] = [];
+  const prepare = f.controller.store.db.prepare;
+  t.mock.method(f.controller.store.db, 'prepare', function (sql: string) {
+    if (sql.includes('webInformationUsed')) checks.push(sql);
+    return prepare.call(f.controller.store.db, sql);
+  });
+  assert.deepEqual(next(120_000), ['gpt-6-astra', 'high', 'kept']);
+  const [step] = prepare.call(f.controller.store.db, `EXPLAIN QUERY PLAN ${checks[0]}`).all('synthetic-session');
+  assert.match(String(step!.detail), /USING INDEX run_summaries_session/);
 });
 
 test('three startup protocol incompatibilities do not raise executor-failing', async (t) => {

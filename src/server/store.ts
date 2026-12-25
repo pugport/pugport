@@ -86,9 +86,11 @@ export class Store {
     this.db.exec(
       'CREATE TABLE IF NOT EXISTS run_audit_events (run_id TEXT NOT NULL, seq INTEGER NOT NULL, value TEXT NOT NULL, PRIMARY KEY(run_id,seq));',
     );
+    // Every routing decision in a chat looks up its native session, once a second while a message waits.
     this.db
       .exec(`CREATE TABLE IF NOT EXISTS run_summaries (id TEXT PRIMARY KEY, started_at TEXT NOT NULL, value TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS run_summaries_started ON run_summaries(started_at);
+      CREATE INDEX IF NOT EXISTS run_summaries_session ON run_summaries(json_extract(value,'$.nativeSessionId'));
       DROP TRIGGER IF EXISTS runs_summary_insert;
       DROP TRIGGER IF EXISTS runs_summary_update;
       CREATE TRIGGER IF NOT EXISTS runs_summary_delete AFTER DELETE ON runs BEGIN

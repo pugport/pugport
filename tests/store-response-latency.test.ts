@@ -75,7 +75,7 @@ test('latency metadata reads only the newest 200 summaries before eligibility fi
   }
   // If the query filters before its LIMIT or visits full runs, this old malformed row throws.
   f.store.db.exec(
-    "UPDATE run_summaries SET value='invalid old summary' WHERE id='sample-0'; DROP INDEX runs_status; DROP INDEX runs_workflow; UPDATE runs SET value='invalid full body'",
+    "DROP INDEX run_summaries_session; UPDATE run_summaries SET value='invalid old summary' WHERE id='sample-0'; DROP INDEX runs_status; DROP INDEX runs_workflow; UPDATE runs SET value='invalid full body'",
   );
   assert.deepEqual(f.store.responseLatencySamples(), []);
   const newest = record(201);

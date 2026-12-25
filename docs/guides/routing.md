@@ -75,9 +75,10 @@ Pay-as-you-go API cards are skipped during normal automatic routing so PugPort d
 
 Provider prompt caches stay warm for a limited time after the last request: **1 hour** for Claude Code on a subscription, **30 minutes** for Codex on a ChatGPT subscription, and at least **5 minutes** elsewhere, which is what PugPort assumes (`cacheTtlMs()`). When you send a follow-up in an existing conversation:
 
-- PugPort prefers to stay on the account card that ran the conversation's last turn so the provider can reuse its warm prompt cache instead of re-reading the whole conversation on a different account. Cards with an older native session of the conversation come next, before cards it never used.
+- PugPort prefers to stay on the account card that ran the conversation's last turn so the provider can reuse its warm prompt cache instead of re-reading the whole conversation on a different account. Cards with an older native session of the conversation come next, before cards it never used. A turn you stop before any reply and a picture drawn along the way don't count as the last turn.
 - While the cache is warm, the account counts more than an exact tier match: a light message doesn't move the chat to a cheaper model on another account. An account without a strong enough model for the message still loses the chat.
 - Caches belong to one model, so a warm chat with at least **50,000 tokens** also keeps its model and reasoning effort for a lighter message. It moves up as usual when a message needs more, and it moves down when you ask for a lighter model yourself or that model's own limit is below the reserve line.
+- A message that can't go on in the native session, for example because you changed the permission mode, starts a new one. Nothing is cached for it, so PugPort routes it as if the cache were cold.
 - If that account just finished a run within the last **5 seconds** and its post-run usage reading is still settling, PugPort waits briefly (~5 seconds) for that card rather than jumping to another account.
 
 ### When a continued chat moves to another account
