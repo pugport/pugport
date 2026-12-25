@@ -301,9 +301,11 @@ export type RunInput = {
   /** Automatic task or calling executor advice: a selection target, never a human pin. */
   suggestedEffort?: string;
   /** Automatic model-tier advice, bounded by the user's routing goal and hard constraints. */
-  suggestedTier?: 'light' | 'standard' | 'strong';
+  suggestedTier?: RouteTier;
   /** Where that tier came from, in the words the trace shows. */
   tierBasis?: string;
+  /** The same as codes; routing completes it into RouteDecision.why. */
+  tierWhy?: RouteWhy;
   /** Trusted workflow hint: the main task of a swarm, which plans, splits and merges; it gets a strong model. */
   coordinator?: boolean;
   /** Trusted workflow hint: that coordinator shares out a message in which the user called several participants. */
@@ -382,7 +384,27 @@ export type RunEvent = {
   text?: string;
   data?: Record<string, unknown>;
 };
+/** A size of model: what a request needs, and what a route aims at. */
+export type RouteTier = 'light' | 'standard' | 'strong';
+/** Why a run got its tier and account, as codes the interface words itself; `reasons` keeps the full sentences. */
+export type RouteWhy = {
+  tier: RouteTier;
+  /**
+   * judged: read from the message. asked: the user chose the tier. again: the user said the last answer did not do it,
+   * sent it again or asked for a stronger one. struggled: the last run kept failing at the same thing. learned: this
+   * computer's own record. kept: the chat stays on the model it has, because its context is still cached there.
+   */
+  cause: 'judged' | 'asked' | 'again' | 'struggled' | 'learned' | 'kept';
+  /** The tier before it was raised; for `kept`, the tier the message alone would get. */
+  from?: RouteTier;
+  /** What in the message spoke for the tier, strongest first, at most three, in the interface's words. */
+  signals?: string[];
+  /** The account that had this chat's last turn did not get this one, and why. */
+  moved?: 'quota' | 'unavailable' | 'tier' | 'balance';
+};
 export type RouteDecision = {
+  /** Absent on older runs and on routes the user fixed. */
+  why?: RouteWhy;
   routeRule?: RunInput['routeRule'];
   /** Internal long-task scarcity result for the selected model's quota windows. */
   shortQuotaLeft?: number;
@@ -391,7 +413,7 @@ export type RouteDecision = {
   /** Internal model-fit ranking used when comparing rule redirect alternatives. */
   modelFit?: number;
   /** The tier the task demanded; the chosen model may differ when that tier was unavailable. */
-  targetTier?: 'light' | 'standard' | 'strong';
+  targetTier?: RouteTier;
   accountFingerprint?: string;
   runtimeId: string;
   model: string;
@@ -1511,6 +1533,8 @@ export type MessageInput = {
   runtimeId?: string;
   model?: string;
   effort?: string;
+  /** The size of model the user asked for, for this message only. Never a pin: account and model stay automatic. */
+  tier?: RouteTier;
   /** Host-only effort target for automatic selection, never a pin; public message schemas drop it. */
   suggestedEffort?: string;
   autoEscalate?: boolean;
