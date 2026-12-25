@@ -22,7 +22,7 @@ export function tierBasis({ tier, cause, from, signals }: RouteWhy): string {
 }
 
 const movedTo = {
-  quota: '换了账户：原来那个额度不够',
+  quota: '换了账户：原来那个额度紧张',
   unavailable: '换了账户：原来那个暂时不能用',
   tier: '换了账户：原来那个没有这一档的模型',
   balance: '换了账户：让各账户的额度用得均匀',

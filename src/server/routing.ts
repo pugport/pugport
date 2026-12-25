@@ -34,7 +34,6 @@ import {
   modelSelectionReasons,
   modelTier,
   strongCostFamilies,
-  tierLabels,
   topAutomaticEffort,
   selectAutomaticModel,
   type ModelDemand,
@@ -43,6 +42,8 @@ import { memberAllowance, type MemberAllowance } from './member-allocation.ts';
 import { automaticApiTarget, automaticExecutorAllowed, paidApiAutoSkipReason } from '../shared/automatic-executors.ts';
 import { candidateInputs, checklistCandidateReason, matchRule } from './routing-rules.ts';
 import { taskCategory } from './task-category.ts';
+import { listItems } from './task-rules.ts';
+import { tierNames } from '../shared/route-why.ts';
 import { requestsFileChanges } from './task-file-outcome.ts';
 import { isSelfContainedChat, isSimpleFileLookup } from './planning-policy.ts';
 import { categoryLabel, targetLabel } from '../shared/conversation-routing.ts';
@@ -206,7 +207,7 @@ function taskPolicy(input: RunInput, settings: Settings, task?: TaskFloor) {
       ));
   // The same bounded lookup stays routine in the main task and in a delegated part.
   const fileCount = requestFileCount(request);
-  const itemCount = (request.match(/^[ \t]*(?:\d+[.)、][ \t]*|[-*+][ \t]+)\S/gm) ?? []).length;
+  const itemCount = listItems(request);
   const lookup = !scopedComplex && isSimpleFileLookup(request);
   const inferred = classify(request);
   const judgment = input.taskJudgment;
@@ -2875,7 +2876,7 @@ function routeOnce(
         : `排在 ${s.label} 之后`;
     if (input.continuationRunId) return '这条消息续接原会话，不换卡';
     if (allowed.length && !allowed.includes(routeKey(other))) return '任务类别规则指定了其他平台';
-    return `没有达到任务所需${tierLabels[demand.tier]}档的模型`;
+    return `没有达到任务所需${tierNames[demand.tier]}档的模型`;
   };
   if (preferExpiring)
     for (const other of snapshots)

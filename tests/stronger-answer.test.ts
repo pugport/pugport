@@ -34,8 +34,8 @@ function chat(t: TestContext, answer?: (context: ExecuteContext) => unknown) {
   const done = async (sent: { workflow: Workflow }, status = 'completed') => {
     const flow = await finished(f.workspace, sent.workflow.id);
     assert.equal(flow.status, status, flow.error ?? '');
-    const { model, effort } = calls.at(-1)!.route;
-    return { flow, tier: tierOf[model!], effort, why: flow.laya?.policy.why };
+    const { model, effort, why } = calls.at(-1)!.route;
+    return { flow, tier: tierOf[model!], effort, why };
   };
   return { ...f, calls, done };
 }

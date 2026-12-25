@@ -34,7 +34,7 @@ export type Difficulty = {
   strong: number;
   /** Chance that the message says the last answer did not do it. */
   again: number;
-  /** What spoke for this tier, strongest first, in the words the interface shows. */
+  /** The signs that spoke for this tier, strongest first, or else what the message is about; shown as they are. */
   signals: string[];
   /** The next tier was nearly as likely: the only case in which a model the user chose for that is asked. */
   close: boolean;
@@ -133,24 +133,30 @@ export function signalValues(input: TaskInput): number[] {
 
 const chance = (score: number) => 1 / (1 + Math.exp(-score));
 
-const categories: Record<string, NonNullable<Difficulty['category']>> = {
-  code: 'code',
-  debug: 'code',
-  ops: 'code',
-  data: 'code',
-  design: 'code',
-  write: 'writing',
-  research: 'research',
+/** What the message is about, in the words the interface shows, and the category a routing rule may ask for. */
+const kinds: Record<string, { label: string; category?: Difficulty['category'] }> = {
+  chat: { label: '看起来是闲聊' },
+  explain: { label: '看起来是提问或解释' },
+  write: { label: '看起来是写作', category: 'writing' },
+  code: { label: '看起来是写代码', category: 'code' },
+  debug: { label: '看起来是排查问题', category: 'code' },
+  ops: { label: '看起来是跑命令或部署', category: 'code' },
+  research: { label: '看起来是查资料', category: 'research' },
+  data: { label: '看起来是处理数据', category: 'code' },
+  design: { label: '看起来是界面或设计', category: 'code' },
+  media: { label: '看起来是图片或音视频' },
 };
-function likelyCategory({ scores, answers }: Reading): Difficulty['category'] {
-  const kinds = scores.slice(3).map(Math.exp);
-  const total = kinds.reduce((sum, kind) => sum + kind, 0);
+function about({ scores, answers }: Reading): Pick<Difficulty, 'category'> & { label?: string } {
+  const likely = scores.slice(3).map(Math.exp);
+  const total = likely.reduce((sum, kind) => sum + kind, 0);
   const share = { code: 0, writing: 0, research: 0 };
-  kinds.forEach((kind, index) => {
-    const category = categories[answers[index + 3]!];
-    if (category) share[category] += kind / total;
+  let label: string | undefined;
+  likely.forEach((kind, index) => {
+    const known = kinds[answers[index + 3]!];
+    if (known?.category) share[known.category] += kind / total;
+    if (kind / total >= 0.7) label = known?.label;
   });
-  return (['code', 'writing', 'research'] as const).find((category) => share[category] >= 0.6);
+  return { label, category: (['code', 'writing', 'research'] as const).find((category) => share[category] >= 0.6) };
 }
 
 /**
@@ -192,6 +198,7 @@ export function judgeDifficulty(input: TaskInput, goal: Settings['routeGoal'] = 
   const strong = Math.min(notLight, strongest);
   const [needsMore, needsMost] = cuts[goal];
   const tier: RouteTier = strong >= needsMost ? 'strong' : notLight >= needsMore ? 'standard' : 'light';
+  const { label, category } = about(reading);
   const signals = reading
     .pulls(tier === 'strong' ? 1 : 0)
     .map((pull, index) => ({ label: labels[index], pull: tier === 'light' ? -pull : pull }))
@@ -203,8 +210,8 @@ export function judgeDifficulty(input: TaskInput, goal: Settings['routeGoal'] = 
     notLight,
     strong,
     again: input.follow ? again : 0,
-    signals: [...new Set(signals)].slice(0, 3),
+    signals: signals.length || !label ? [...new Set(signals)].slice(0, 3) : [label],
     close: Math.abs(notLight - needsMore) < 0.1 || Math.abs(strong - needsMost) < 0.08,
-    category: likelyCategory(reading),
+    category,
   };
 }

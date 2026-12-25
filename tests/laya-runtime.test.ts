@@ -321,7 +321,7 @@ test('a cloud request that hangs until the judgment gives up starts the pause; a
   let calls = 0;
   const runtime = new LayaRuntime({
     root: '',
-    settings: () => undefined,
+    settings: () => ({ mode: 'cloud' }),
     fetch: () => {
       calls++;
       return new Promise(() => {});

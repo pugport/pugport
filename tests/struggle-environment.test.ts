@@ -18,17 +18,13 @@ const check = (refusedWrite?: string) =>
   }) as RunRecord['verification'];
 
 // Prose cannot classify a failure; only host outcome and adapter error codes can.
-test('a failed run names whose fault it is from its record alone', () => {
-  for (const [fault, runs] of Object.entries({
-    none: [{ status: 'completed' }, { status: 'running' }, { status: 'queued' }, { status: 'waiting-approval' }],
-    user: [
-      { status: 'cancelled' },
-      { status: 'cancelled', errorCode: 'runtime-timeout' },
-      failed({ errorCode: 'operation-cancelled' }),
-      // The executor asked a question and waits for the answer.
-      reported('blocked', 'executor-tool'),
-    ],
-    account: [
+test('a run says from its record alone whether its work was bad', () => {
+  const kept = [
+    { status: 'cancelled' as const },
+    { status: 'cancelled' as const, errorCode: 'runtime-timeout' },
+    { status: 'interrupted' as const },
+    ...[
+      'operation-cancelled',
       'quota-or-rate-limit',
       'authentication-required',
       'api-key-auth-or-configuration',
@@ -37,42 +33,39 @@ test('a failed run names whose fault it is from its record alone', () => {
       'api-budget-exhausted',
       'api-budget-expired',
       'api-budget-usage-unknown',
+      'provider-refused',
+      'runtime-network-error',
+      'runtime-timeout',
+      'runtime-process-closed',
+      'runtime-protocol-incompatible',
+      'runtime-not-found',
+      'runtime-permission-or-sandbox-error',
+      'native-session-not-found',
+      'a-code-nobody-knows',
     ].map((errorCode) => failed({ errorCode })),
-    policy: [failed({ errorCode: 'provider-refused' })],
-    host: [
-      { status: 'interrupted' },
-      ...[
-        'runtime-network-error',
-        'runtime-timeout',
-        'runtime-process-closed',
-        'runtime-protocol-incompatible',
-        'runtime-not-found',
-        'runtime-permission-or-sandbox-error',
-        'native-session-not-found',
-        'a-code-nobody-knows',
-      ].map((errorCode) => failed({ errorCode })),
-      reported('unverified', 'file-receipts'),
-      reported('blocked', 'native-permission'),
-      failed({ verification: check('C:/Fixture/cache') }),
-    ],
-    work: [
-      failed(),
-      reported('partial'),
-      reported('failed'),
-      reported('dropped'),
-      failed({ verification: check() }),
-      failed({
-        verification: check(),
-        taskOutcome: { status: 'unverified', source: 'file-receipts' },
-      }),
-      reported('partial', 'executor-report', '仅完成技能工具说明；技能测试被临时文件重命名 EPERM 阻碍。'),
-      reported('partial', 'executor-report', '创建依赖 junction 遭系统拒绝，需解决写入权限。'),
-      reported('partial', 'executor-report', '此前 git init 遭权限拒绝，按要求未重试。'),
-      reported('partial', 'executor-report', '完成 Codex 错误详情及一项回归测试；其余指定实现、测试尚未完成。'),
-      failed({ error: 'Error: EACCES: permission denied, open .git/index.lock' }),
-    ],
-  } satisfies Record<ReturnType<typeof runFault>, Parameters<typeof runFault>[0][]>))
-    for (const run of runs) assert.equal(runFault(run), fault, JSON.stringify(run));
+    // The executor asked a question and waits for the answer.
+    reported('blocked', 'executor-tool'),
+    reported('unverified', 'file-receipts'),
+    reported('blocked', 'native-permission'),
+    failed({ verification: check('C:/Fixture/cache') }),
+  ];
+  const bad = [
+    failed(),
+    reported('partial'),
+    reported('failed'),
+    reported('dropped'),
+    failed({ verification: check() }),
+    failed({ verification: check(), taskOutcome: { status: 'unverified', source: 'file-receipts' } }),
+    reported('partial', 'executor-report', '仅完成技能工具说明；技能测试被临时文件重命名 EPERM 阻碍。'),
+    reported('partial', 'executor-report', '创建依赖 junction 遭系统拒绝，需解决写入权限。'),
+    reported('partial', 'executor-report', '此前 git init 遭权限拒绝，按要求未重试。'),
+    reported('partial', 'executor-report', '完成 Codex 错误详情及一项回归测试；其余指定实现、测试尚未完成。'),
+    failed({ error: 'Error: EACCES: permission denied, open .git/index.lock' }),
+  ];
+  for (const status of ['completed', 'running', 'queued', 'waiting-approval'] as const)
+    assert.equal(runFault({ status }), undefined, status);
+  for (const run of kept) assert.equal(runFault(run), 'other', JSON.stringify(run));
+  for (const run of bad) assert.equal(runFault(run), 'work', JSON.stringify(run));
 });
 
 test('only bad work of its own makes an executor count as struggling', () => {

@@ -225,7 +225,6 @@ import { carriesOn } from './task-rules.ts';
 import { modelTier } from './model-selection.ts';
 import { sentAgain, tierEffort, type LastTurn } from './tier-choice.ts';
 import { tierNames } from '../shared/route-why.ts';
-import { runFault } from './run-fault.ts';
 import {
   applyTaskJudgment,
   resolveOneForAllInput,
@@ -10115,8 +10114,7 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
     turn.failed = runs.reduce((sum, item) => sum + (item.storySummary?.failedStepCount ?? 0), 0);
     // A model the user named says nothing about the tiers; an account they pinned leaves the model to PugPort.
     if (!userPicked(previous) || !(previous.ownSelection ?? previous.input).model) turn.tier = this.tierOf(run);
-    const fault = runFault(run);
-    if (fault !== 'none') turn.fault = fault === 'work' ? 'work' : 'other';
+    turn.fault = runFault(run);
     return turn;
   }
   private priorTaskRouting(workflow: Workflow, project: Project): Workflow['priorTaskRouting'] {

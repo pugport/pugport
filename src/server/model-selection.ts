@@ -1,15 +1,14 @@
 import { parseCursorModel } from '../shared/model-family.ts';
-import type { ModelInfo, Provider, Settings } from '../shared/types.ts';
+import { tierNames } from '../shared/route-why.ts';
+import type { ModelInfo, Provider, RouteTier, Settings } from '../shared/types.ts';
 
-export type ModelTier = 'light' | 'standard' | 'strong';
 export const strongCostFamilies = ['codex', 'claude', 'cursor'] as const;
 type Goal = NonNullable<Settings['routeGoal']>;
 /** writes: a step that must change files. */
-export type ModelDemand = { tier: ModelTier; effort: string; goal: Goal; writes?: boolean };
-type Profile = { tier: ModelTier; family?: string; version: number[]; implicit: boolean };
+export type ModelDemand = { tier: RouteTier; effort: string; goal: Goal; writes?: boolean };
+type Profile = { tier: RouteTier; family?: string; version: number[]; implicit: boolean };
 
 const levels = ['off', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
-export const tierLabels: Record<ModelTier, string> = { light: '轻量', standard: '常规', strong: '高能力' };
 
 /** Local scheduling policy, not benchmark scores or an estimate of token prices. */
 export function modelDemand(goal: Goal, complex: boolean, preferLight: boolean): ModelDemand {
@@ -61,7 +60,7 @@ function profile(model: ModelInfo, provider: Provider): Profile {
   const version = (
     (id.match(/\d+(?:[.-]\d+)*/) ?? label.match(/\d+(?:[.-]\d+)*/))?.[0].split(/[.-]/).map(Number) ?? []
   ).filter((n) => n < 1000);
-  const tier: ModelTier = model.lightweight ? 'light' : strong ? 'strong' : light ? 'light' : 'standard';
+  const tier: RouteTier = model.lightweight ? 'light' : strong ? 'strong' : light ? 'light' : 'standard';
   if (provider === 'pi') {
     const parts: number[] = [];
     const generation = id.match(/\d+(?:[.-]\d+)*/);
@@ -84,7 +83,7 @@ function profile(model: ModelInfo, provider: Provider): Profile {
   return { tier, family, version, implicit: /^(auto|default|best|opusplan)$/i.test(id) };
 }
 
-export const modelTier = (model: ModelInfo, provider: Provider): ModelTier => profile(model, provider).tier;
+export const modelTier = (model: ModelInfo, provider: Provider): RouteTier => profile(model, provider).tier;
 /** Fable may use separate usage credits: automatic selection prefers it only in quality-first mode. */
 export const leftToUser = (model: ModelInfo, provider: Provider, goal: Goal): boolean =>
   goal !== 'quality' && profile(model, provider).family === 'fable';
@@ -122,7 +121,7 @@ export function selectAutomaticModel(
   demand: ModelDemand,
 ): ModelInfo | undefined {
   models = models.filter((model) => !model.discovered);
-  const order: Record<ModelTier, ModelTier[]> = {
+  const order: Record<RouteTier, RouteTier[]> = {
     light: ['light', 'standard', 'strong'],
     standard: ['standard', 'strong', 'light'],
     strong: ['strong', 'standard', 'light'],
@@ -203,7 +202,7 @@ export function modelSelectionReasons(
   return [
     pinned
       ? `用户指定模型：${model.id}`
-      : `自动模型选择：目标${tierLabels[demand.tier]}档，选择 ${model.id}（${tierLabels[selected.tier]}档）`,
+      : `自动模型选择：目标${tierNames[demand.tier]}档，选择 ${model.id}（${tierNames[selected.tier]}档）`,
     ...(kept ? [`上下文还在 ${model.id} 的缓存里，继续用它；换模型要全部重读`] : []),
     ...(forSmallEdit ? [`要改文件的小活用 ${model.id} 的低强度，比最小的模型更能做完`] : []),
     ...(!pinned && !kept && !forSmallEdit && selected.tier !== demand.tier
