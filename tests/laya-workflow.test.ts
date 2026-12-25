@@ -693,7 +693,7 @@ test('a mid-run command prohibition stops the old native run and starts a restri
   assert.equal(f.controller.store.run(previous.runIds[0]!)?.status, 'cancelled');
 });
 
-test('Jev workflow tier reaches routing while incognito and manual routes never call Jev', async (t) => {
+test('Jev is asked about close calls only, its tier reaches routing, and incognito and manual routes never call it', async (t) => {
   const f = fixture(t);
   f.controller.settings.laya = { mode: 'jev', recordTraining: false };
   let judged = 0;
@@ -730,6 +730,12 @@ test('Jev workflow tier reaches routing while incognito and manual routes never 
     permissionMode: 'read-only',
     executionPolicy: 'cli-first',
   } as const;
+  // A greeting is no close call, so this computer settles it alone.
+  const greeting = await f.workspace.send(conversation.id, { ...input, content: 'hi' });
+  assert.equal((await finished(f.workspace, greeting.workflow.id)).taskJudgment?.source, 'local');
+  assert.equal(judged, 0);
+  calls.length = 0;
+  closeCalls(t, f.controller);
   const sent = await f.workspace.send(conversation.id, input);
   const flow = await finished(f.workspace, sent.workflow.id);
   assert.equal(flow.status, 'completed', flow.error ?? '');

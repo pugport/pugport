@@ -842,18 +842,11 @@ export class Workspace {
     return !!(own.runtimeId || own.provider || own.model);
   }
 
-  private async judgeLaya(workflow: Workflow, project: Project, signal: AbortSignal, inferenceSignal = signal) {
-    if (workflow.laya || workflow.delegation || workflow.input.backgroundTrigger) return;
-    const conversation = this.store.get<Conversation>('conversation', workflow.conversationId);
-    const message = this.store.get<ConversationMessage>('message', workflow.userMessageId);
-    if (!message || message.role !== 'user') return;
-    const state = workflowLayaState(
-      message,
-      this.cloudContext(workflow, this.store.contextMessages(workflow.conversationId, message.id)),
-      this.controller.targets,
-      this.controller.settings.laya?.mode !== 'local' && this.controller.settings.laya?.mode !== 'rules',
-    );
-    const mode = this.controller.settings.laya?.mode ?? 'rules';
+  /**
+   * The tier for this turn. This computer answers; a model the user chose for close calls is asked only when the
+   * answer could go either way.
+   */
+  private turnTier(workflow: Workflow, project: Project, message: ConversationMessage) {
     const brief = this.referencedBrief(workflow, project);
     const last = this.lastTurn(
       this.store.contextMessages(workflow.conversationId, workflow.userMessageId).reverse(),
@@ -868,8 +861,25 @@ export class Workspace {
       },
       { last, asked: workflow.input.tier, strongerThan: workflow.input.strongerThan },
     );
-    // This computer answers. A model the user chose for it is asked only where the answer could go either way.
-    const settled = mode === 'rules' || choice.why.cause !== 'judged' || !choice.judged.close;
+    return { brief, choice, close: choice.why.cause === 'judged' && choice.judged.close };
+  }
+  private closeCall(workflow: Workflow, project: Project) {
+    const message = this.store.get<ConversationMessage>('message', workflow.userMessageId);
+    return message?.role === 'user' && this.turnTier(workflow, project, message).close;
+  }
+  private async judgeLaya(workflow: Workflow, project: Project, signal: AbortSignal, inferenceSignal = signal) {
+    if (workflow.laya || workflow.delegation || workflow.input.backgroundTrigger) return;
+    const conversation = this.store.get<Conversation>('conversation', workflow.conversationId);
+    const message = this.store.get<ConversationMessage>('message', workflow.userMessageId);
+    if (!message || message.role !== 'user') return;
+    const state = workflowLayaState(
+      message,
+      this.cloudContext(workflow, this.store.contextMessages(workflow.conversationId, message.id)),
+      this.controller.targets,
+      this.controller.settings.laya?.mode !== 'local' && this.controller.settings.laya?.mode !== 'rules',
+    );
+    const mode = this.controller.settings.laya?.mode ?? 'rules';
+    const { brief, choice, close } = this.turnTier(workflow, project, message);
     const inference =
       (mode === 'cloud' || mode === 'jev') && this.notRecorded(conversation, project)
         ? skippedLaya('not_recorded')
@@ -883,7 +893,7 @@ export class Workspace {
                 ? skippedLaya('confirmation-mode')
                 : this.fixedRoute(workflow)
                   ? skippedLaya('manual-selection')
-                  : settled && mode !== 'jev'
+                  : mode === 'rules' || !close
                     ? skippedLaya('rules')
                     : withLayaSourceBudget(
                         (await optionalInference(inferenceSignal, () =>
@@ -10712,7 +10722,8 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
       this.controller.settings.laya?.mode === 'jev' &&
       !workflow.delegation &&
       !workflow.input.backgroundTrigger &&
-      !this.notRecorded(this.store.get<Conversation>('conversation', workflow.conversationId), project)
+      !this.notRecorded(this.store.get<Conversation>('conversation', workflow.conversationId), project) &&
+      this.closeCall(workflow, project)
     )
       judgment =
         (await optionalInference(inferenceSignal, () =>
