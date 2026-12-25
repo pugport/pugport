@@ -301,6 +301,28 @@ await step('the interface starts', async () => {
   const state = await app.api('/api/state');
   return `${state.app.version} on ${state.app.platform}`;
 });
+if (!process.env.EXE && older === '-')
+  // Like a new user's computer: PugPort first, then a command-line tool from its own maker.
+  await step('the start guide links to the makers and finds a tool installed afterwards', async () => {
+    const guide = (what) => app.js(`[...document.querySelectorAll('.start-checklist-row')].flatMap(${what})`);
+    const links = await until(async () => {
+      const found = await guide("(row)=>[...row.querySelectorAll('a')].map((a)=>a.href)");
+      return found.length > 0 && found;
+    }, 'the guide offers what to install');
+    for (const link of links) {
+      const { status } = await fetch(link, { headers: { 'user-agent': 'Mozilla/5.0' } });
+      assert.ok(status !== 404 && status !== 410, `${status} at ${link}`);
+    }
+    execFileSync('npm', ['install', '--global', '@openai/codex'], { shell: windows, timeout: 240_000 });
+    await app.click('.start-checklist-actions button.primary');
+    await until(
+      async () =>
+        (await guide("(row)=>row.querySelector('button')?[row.innerText]:[]")).some((row) => /Codex/.test(row)),
+      'Codex can be signed in to',
+    );
+    await app.shot('start-guide');
+    return `${links.length} links open`;
+  });
 if (process.env.EXE || older === '-') await step('the scripted model connects', () => connect(app, 'Scripted'));
 else
   await step('the old chat is still there', async () => {
