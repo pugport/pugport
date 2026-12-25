@@ -42,6 +42,7 @@ import { memberAllowance, type MemberAllowance } from './member-allocation.ts';
 import { automaticApiTarget, automaticExecutorAllowed, paidApiAutoSkipReason } from '../shared/automatic-executors.ts';
 import { candidateInputs, checklistCandidateReason, matchRule } from './routing-rules.ts';
 import { taskCategory } from './task-category.ts';
+import { meansModel, namedModel } from './said-model.ts';
 import { listItems } from './task-rules.ts';
 import { tierNames } from '../shared/route-why.ts';
 import { requestsFileChanges } from './task-file-outcome.ts';
@@ -907,7 +908,7 @@ export function route(
   return { ...decision, reasons: [note, ...decision.reasons] };
 }
 
-/** An executor read from the message is a preference: when it cannot take the task, routing chooses as usual. */
+/** A model or an executor read from the message is a preference: when it cannot take the task, routing chooses as usual. */
 function routeMessagePreference(
   input: RunInput,
   snapshots: RuntimeSnapshot[],
@@ -915,6 +916,20 @@ function routeMessagePreference(
   capacity: Set<string> | RouteCapacity,
   now: number,
 ): RouteDecision {
+  const { modelFromMessage: said, ...rest } = input;
+  if (said) {
+    const model = input.model ? undefined : namedModel(said, snapshots);
+    try {
+      if (model) return routeMessagePreference({ ...rest, model }, snapshots, settings, capacity, now);
+    } catch (error) {
+      if (!(error instanceof RouteUnavailableError) || input.allowExecutorFallback === false) throw error;
+    }
+    const decision = routeMessagePreference(rest, snapshots, settings, capacity, now);
+    if (!decision.model || meansModel(said, decision.model)) return decision;
+    const name = said[0]!.toUpperCase() + said.slice(1);
+    const note = `消息里提到的 ${name} 这次接不了，已自动改用 ${decision.model}`;
+    return { ...decision, reasons: [note, ...decision.reasons], warnings: [note, ...decision.warnings] };
+  }
   try {
     return routeByStep(input, snapshots, settings, capacity, now);
   } catch (error) {

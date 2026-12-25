@@ -63,6 +63,28 @@ test('a stronger answer goes one tier up each time and is told that the last one
   assert.doesNotMatch(calls.at(-1)!.input.prompt, /上一次回答不满意/);
 });
 
+test('saying so in words does the same, and a model can be called by its name', async (t) => {
+  const { workspace, calls, done } = chat(t);
+  const { id } = await workspace.createGeneralConversation();
+  await done(await workspace.send(id, plain));
+  const say = async (content: string) => {
+    const shown = workspace.tierPreview(content, { conversationId: id })?.tier;
+    const { tier, effort, why } = await done(await workspace.send(id, { ...plain, content }));
+    return { shown, ran: [tier, effort], cause: why?.cause, model: calls.at(-1)!.route.model };
+  };
+  const up = await say('换个更强的模型再试一次');
+  assert.deepEqual([up.shown, up.ran, up.cause], ['standard', ['standard', 'medium'], 'again']);
+  const top = await say('Use the best model');
+  assert.deepEqual([top.shown, top.ran, top.cause], ['strong', ['strong', 'high'], 'asked']);
+  // The work is small, so the model named for it still answers at once.
+  const named = await say('用 Sol 做');
+  assert.deepEqual([named.shown, named.model], ['standard', 'gpt-6.2-sol']);
+  // No account here has Opus: its tier counts, and the run says what became of the name.
+  const missing = await say('用 Opus 把“谢谢”翻译成英文');
+  assert.deepEqual([missing.shown, missing.model], ['strong', 'gpt-6.3-astra']);
+  assert.match(calls.at(-1)!.route.reasons.join(), /消息里提到的 Opus 这次接不了，已自动改用 gpt-6\.3-astra/);
+});
+
 test('a stronger model on another account is shown the answer it has to better', async (t) => {
   const { workspace, controller, calls, done } = chat(t);
   const { id } = await workspace.createGeneralConversation();

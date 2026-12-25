@@ -92,6 +92,8 @@ export type LayaPolicy = {
   reasons: string[];
   conflicts: string[];
   runtimeId?: string;
+  /** The model the message names, as "opus 5.6". */
+  model?: string;
   excludeRuntimeIds: string[];
   permissionMode?: 'read-only';
   prohibitCommands?: boolean;

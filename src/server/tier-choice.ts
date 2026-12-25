@@ -1,5 +1,6 @@
 import type { RouteTier, RouteWhy, Settings } from '../shared/types.ts';
 import { judgeDifficulty, type Difficulty, type TaskInput, type TurnBefore } from './difficulty.ts';
+import { saidModel } from './said-model.ts';
 import { carriesOn, facts } from './task-rules.ts';
 import { steppedTier, tierOrder as order } from '../shared/route-why.ts';
 
@@ -20,6 +21,8 @@ export type TierChoice = {
   judged: Difficulty;
   /** Only a judgment that could go either way decided it: the one case in which a model the user chose for that is asked. */
   close: boolean;
+  /** The model the message names, such as "opus 5.6". */
+  model?: string;
 };
 
 const higher = (one: RouteTier, other: RouteTier) => (order.indexOf(other) > order.indexOf(one) ? other : one);
@@ -46,7 +49,7 @@ export type TierOptions = {
   /** The user wants the same message answered by something stronger than this. */
   strongerThan?: RouteTier;
 };
-/** The tier for one message and why: the user's own choice first, then what went wrong before, then the judgment. */
+/** The tier for one message and why: the user's own choice first, then what the words order or what went wrong before, then the judgment. */
 export function chooseTier(input: TaskInput, options: TierOptions = {}): TierChoice {
   const { goal, last, asked, strongerThan } = options;
   const judged = judgeDifficulty(input, goal);
@@ -56,6 +59,22 @@ export function chooseTier(input: TaskInput, options: TierOptions = {}): TierCho
       : { why, effort: tierEffort(why), judged, close: false };
   if (strongerThan) return choice({ tier: steppedTier(strongerThan, 1), cause: 'again', from: strongerThan });
   if (asked) return choice({ tier: asked, cause: 'asked' });
+  const said = saidModel(input.text);
+  if (said && 'step' in said && said.step > 0 && last?.tier)
+    return choice({
+      tier: higher(judged.tier, steppedTier(last.tier, 1)),
+      cause: 'again',
+      from: last.tier,
+    });
+  if (said) {
+    const tier =
+      'tier' in said ? said.tier : said.step > 0 ? 'strong' : last?.tier ? steppedTier(last.tier, -1) : 'light';
+    const ordered = choice({ tier, cause: 'asked' });
+    // A model called by its name still thinks only as long as the work needs.
+    return 'model' in said
+      ? { ...ordered, effort: tierEffort({ tier: judged.tier, cause: 'judged' }), model: said.model }
+      : ordered;
+  }
   const goesOn = last?.now === 'resumes' || carriesOn.test(input.text.trim());
   const complaint = judged.again >= 0.5 || last?.now === 'repeats';
   if (last?.tier && (last.fault === 'work' ? goesOn || complaint : complaint && !last.fault && tooWeak(last)))

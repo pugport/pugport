@@ -164,11 +164,11 @@ function about({ scores, answers }: Reading): Pick<Difficulty, 'category'> & { l
 
 /**
  * From the first chance on, a try on the small model is likelier to cost a second round than to save anything; from
- * the second on, the strongest model pays for itself. docs/LAYA-ROUTING.md shows the sums behind them.
+ * the second on, the strongest model pays for itself. docs/LAYA-ROUTING.md says what they rest on.
  */
 const cuts: Record<NonNullable<Settings['routeGoal']>, [notLight: number, strong: number]> = {
-  save: [0.5, 0.55],
-  balanced: [0.35, 0.4],
+  save: [0.5, 0.6],
+  balanced: [0.4, 0.5],
   quality: [0.25, 0.3],
 };
 

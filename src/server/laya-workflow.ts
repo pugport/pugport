@@ -94,6 +94,7 @@ export function applyLayaRunHints(input: RunInput, workflow: Workflow): RunInput
     result.runtimeId = policy.runtimeId;
     result.runtimeIdFromMessage = true;
   }
+  if (automatic && policy.model) result.modelFromMessage = policy.model;
   // A pinned account or a rule says where the task runs; how hard it is still picks the model and effort there.
   if (!input.confirmedRoute && !input.coordinator && !workflow.requiresConfirmation) {
     if (!input.model && !result.suggestedTier && policy.suggestedTier) {

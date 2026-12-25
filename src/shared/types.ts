@@ -258,6 +258,8 @@ export type RunInput = {
   allowExecutorFallback?: boolean;
   /** runtimeId was read from the message, not pinned in the UI: a preference that never blocks the task. */
   runtimeIdFromMessage?: boolean;
+  /** A model named in the message, as "opus 5.6": a preference too. */
+  modelFromMessage?: string;
   /** runtimeId came from the chat's saved Navigator route: relaxed like a message preference, with a note. */
   runtimeIdFromMode?: boolean;
   /** Trusted hint for the root task of a work-mode turn; children carry none. */
