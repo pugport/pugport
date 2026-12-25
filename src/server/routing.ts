@@ -96,6 +96,8 @@ export class RouteUnavailableError extends Error {
   localServerStart = false;
   /** Only the first run after a cooldown is in the way: Cursor may stand in, as it did during the cooldown. */
   trial = false;
+  /** An account that could take it is only having its usage read again after a run, a few seconds at most. */
+  settling = false;
 
   constructor(kind: RouteUnavailableKind, reasons: string[], retryAt?: string) {
     super(reasons.join('\n') || '没有已登录且可用的账号。请打开连接页登录或安装 CLI。');
@@ -370,6 +372,7 @@ type Rejection = {
   /** What RouteWhy.moved says of a chat that lived there, where `kind` would say it wrongly. */
   moved?: RouteWhy['moved'];
   trial?: boolean;
+  settling?: boolean;
 };
 
 /** The adapter can answer from the given text alone, with no file, search, shell, web or tool access. */
@@ -776,6 +779,7 @@ function unavailable(rejections: Rejection[]): RouteUnavailableError {
   );
   error.technicalFallbackAllowed = eligible;
   error.trial = immediate.length > 0 && immediate.every((rejection) => rejection.trial);
+  error.settling = temporary.some((rejection) => rejection.settling);
   return error;
 }
 
@@ -950,7 +954,8 @@ function routeMessagePreference(
           ...(why ? { why: { ...why, moved: undefined } } : {}),
         };
       } catch (error) {
-        if (!(error instanceof RouteUnavailableError)) throw error;
+        // Seconds after it wrote the plan, the named model is still the one to do the work.
+        if (!(error instanceof RouteUnavailableError) || error.sessionWait || error.settling) throw error;
       }
     }
     const decision = routeMessagePreference(rest, snapshots, settings, capacity, now);
@@ -973,6 +978,8 @@ function routeMessagePreference(
     if (
       !(error instanceof RouteUnavailableError) ||
       !(input.runtimeIdFromMessage || input.runtimeIdFromMode) ||
+      error.sessionWait ||
+      error.settling ||
       input.allowExecutorFallback === false ||
       !(input.runtimeId || (input.runtimeIdFromMessage && input.provider))
     )
@@ -992,14 +999,23 @@ function routeMessagePreference(
       capacity,
       now,
     );
-    const named = input.runtimeId
-      ? (snapshots.find((snapshot) => snapshot.id === input.runtimeId)?.label ?? input.runtimeId)
-      : providerNames[input.provider!];
+    const card = snapshots.find((snapshot) => snapshot.id === input.runtimeId);
+    const named = input.runtimeId ? (card?.label ?? input.runtimeId) : providerNames[input.provider!];
     const chosen = snapshots.find((snapshot) => snapshot.id === decision.runtimeId)?.label ?? decision.runtimeId;
+    // Words alone never start paying per use.
+    const paid = !!card && !automaticApiTarget(card, now);
     const note = fromMode
       ? `领航员使用的 ${named} 这次接不了，已自动改用 ${chosen}`
-      : `消息里提到的 ${named} 这次接不了，已自动改用 ${chosen}`;
-    return { ...decision, reasons: [note, ...decision.reasons], warnings: [note, ...decision.warnings] };
+      : paid
+        ? `消息里提到的 ${named} 按用量收费，要你自己选中才会用；这次用了 ${chosen}`
+        : `消息里提到的 ${named} 这次接不了，已自动改用 ${chosen}`;
+    const moved = paid ? ('paid' as const) : ('account' as const);
+    return {
+      ...decision,
+      ...(decision.why && !fromMode ? { why: { ...decision.why, moved } } : {}),
+      reasons: [note, ...decision.reasons],
+      warnings: [note, ...decision.warnings],
+    };
   }
 }
 
@@ -1486,6 +1502,9 @@ function routeAutomatic(
           const note = `首选执行器 ${preferred?.label ?? provider ?? input.model} 的技术能力或资源当前不可用，已自动切换到 ${decision.runtimeId} / ${decision.model}`;
           return {
             ...decision,
+            ...(decision.why && input.runtimeIdFromMessage
+              ? { why: { ...decision.why, moved: 'account' as const } }
+              : {}),
             reasons: [
               note,
               ...error.reasons.map((reason) => reason.replace('不会自动替换已指定的执行器。', '')),
@@ -2128,7 +2147,10 @@ function routeOnce(
       reject(`${model.label} 不支持自动执行模式；请换模型，或在设置里把工具执行改为逐项确认`);
       continue;
     }
-    if (!input.model && complex && modelTier(model, s.provider) === 'light') {
+    // Only work that was judged to need more is refused: asked for "stronger", or in Quality, the best there is answers.
+    const judgedHard =
+      !input.tierWhy || (input.tierWhy.cause === 'judged' && (demand.goal !== 'quality' || demand.effort === 'xhigh'));
+    if (!input.model && complex && judgedHard && modelTier(model, s.provider) === 'light') {
       reject('仅有轻量模型，不满足当前架构任务或复杂任务的默认能力要求', 'unavailable', undefined, false, 'tier');
       continue;
     }
@@ -2157,6 +2179,7 @@ function routeOnce(
       if (sessionCard(s) && now - Date.parse(session?.endedAt ?? '') < 5_000) settlingSession.add(s.id);
       else {
         reject('此账号正在同步任务后的额度结算，其他账号仍可执行', 'capacity');
+        rejections.at(-1)!.settling = true;
         continue;
       }
     }
@@ -2652,10 +2675,10 @@ function routeOnce(
         return (
           b.fit - a.fit ||
           holdOrder(a, b) ||
+          turnOrder(a, b) ||
           // Within one platform, prefer an account offering the requested model tier before comparing its quota.
           Number(modelTier(b.model, b.snapshot.provider) === demand.tier) -
             Number(modelTier(a.model, a.snapshot.provider) === demand.tier) ||
-          turnOrder(a, b) ||
           (input.agentChild !== true ? stayOrder(a, b) : 0) ||
           paceOrder(a, b) ||
           capacityOrder(a, b) ||
@@ -2779,8 +2802,8 @@ function routeOnce(
       missesTier(a) - missesTier(b) ||
       struggle(a) - struggle(b) ||
       (openMain ? transportRank(a) - transportRank(b) || holdOrder(a, b) : 0) ||
-      mainTierOrder(a, b) ||
       (openMain ? turnOrder(a, b) : 0) ||
+      mainTierOrder(a, b) ||
       (openMain ? paceOrder(a, b) || capacityOrder(a, b) : 0) ||
       strongCostOrder(a, b) ||
       (openMain ? stayOrder(a, b) : 0) ||
@@ -3080,7 +3103,7 @@ function routeOnce(
     ...(moved ? { moved } : {}),
   };
   return {
-    ...(input.model || input.confirmedRoute ? {} : { why }),
+    ...(input.model || input.confirmedRoute ? { fixedTier: usedTier } : { why }),
     accountFingerprint: s.accountFingerprint,
     ...(input.routeRule ? { routeRule: input.routeRule } : {}),
     runtimeId: s.id,

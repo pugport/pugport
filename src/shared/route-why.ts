@@ -26,13 +26,15 @@ export function tierBasis({ tier, cause, from, near, signals }: RouteWhy): strin
   return said ? `内置判断：${name}档（${said}）` : `内置判断：${name}档`;
 }
 
-const movedTo = {
+export const movedTo = {
   quota: '换了账户：原来那个额度紧张',
   unavailable: '换了账户：原来那个暂时不能用',
   tier: '换了账户：原来那个没有这一档的模型',
   failing: '换了账户：原来那个最近总做不成这类任务',
   balance: '换了账户：让各账户的额度用得均匀',
   named: '消息里点名的模型现在用不了',
+  account: '消息里点名的账户现在接不了',
+  paid: '消息里点名的账户按用量收费，要你自己选中才会用',
   only: '你说不用这个账户，但没有别的能接',
 } as const satisfies Record<NonNullable<RouteWhy['moved']>, string>;
 

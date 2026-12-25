@@ -112,9 +112,10 @@ export function cacheHitRate(rows: UsageMeasures[]): number | null {
 }
 
 /**
- * The same share without the first request of each session, which has no cache to hit whoever serves it. This is the
- * part routing can influence: it falls when a chat moves to another account or its cache expires. A session's first
- * run whose first request was not reported on its own is left out whole.
+ * The same share without the first request of each session, which has little or no cache to hit whoever serves it. It
+ * falls when a cache expires or is written again. A chat that moves to another account opens a session there, so what
+ * the move cost is counted apart (`cacheSwitches`). A session's first run whose first request was not reported on its
+ * own is left out whole.
  */
 export function followUpCacheRate(rows: Array<UsageMeasures & Pick<UsageRun, 'coldStart'>>): number | null {
   return cacheShare(

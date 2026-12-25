@@ -268,6 +268,16 @@ test('route reasons and planning strategy reasons translate to English with numb
   }
 });
 
+test('a sentence the Traditional Chinese table has whole is used whole', () => {
+  // Pieces of it are in the table too; how many Chinese characters are left says nothing about this language.
+  const translate = createTranslator({
+    判断: '判斷',
+    '内置判断：{0}档（{1}）': '內建判斷：{0}檔（{1}）',
+    内置: '內建的',
+  });
+  assert.equal(translate('内置判断：常规档（描述很长）'), '內建判斷：常规檔（描述很长）');
+});
+
 test('quoted pattern values remain as written even when they match a catalog key', () => {
   const translate = createTranslator({ 设置: 'Settings', '删除「{0}」？': 'Delete “{0}”?' });
   assert.equal(translate('删除「设置」？'), 'Delete “设置”?');

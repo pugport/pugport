@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { ShieldHalf } from 'lucide-react';
 import { quotaLines, quotaPlan, type QuotaLine } from '../shared/quota-summary';
+import { automaticApiTarget } from '../shared/automatic-executors';
 import { hasUsableAccount } from '../shared/runtime-readiness';
 import { workflowAttention } from '../shared/conversation-activity';
 import type { HybridRoute } from '../shared/hybrid';
@@ -317,12 +318,15 @@ function AccountDetail({ state, pug, now }: { state: AppState; pug: HomePug; now
 export function DispatchNote({
   state,
   picked,
+  named,
   expected,
   hybrid,
   pack,
 }: {
   state: AppState;
   picked?: string;
+  /** The user called who answers, or a group or a lead does. */
+  named?: boolean;
   expected?: string;
   hybrid?: HybridRoute;
   pack?: ConversationPack;
@@ -349,10 +353,24 @@ export function DispatchNote({
     );
   if (picked && state.apiProviders?.some((item) => item.targetId === picked && item.onThisComputer))
     return <p className="dispatch-note">全程只用这台电脑上的模型。发送时自动打开，用完自动关。</p>;
-  const ready = homePugs(state).filter(
-    (pug) => pug.service !== 'local' && hasUsableAccount({ targets: [pug.target], runtimes: state.runtimes }),
+  const usable = homePugs(state).filter(
+    ({ service, target }) =>
+      service !== 'local' &&
+      !state.settings?.excludedExecutors?.includes(target.id) &&
+      hasUsableAccount({ targets: [target], runtimes: state.runtimes }),
   );
-  if (!id && ready.length)
+  const ready = usable.filter(({ target }) =>
+    state.runtimes.some((card) => card.id === target.id && automaticApiTarget(card, Date.now())),
+  );
+  if (!id && !named && usable.length && !ready.length)
+    return (
+      <p className="dispatch-note" data-names>
+        {withNames('{0} 按用量收费，“自动”不会用它。要用它，点发送键左边的按钮选它。', [
+          pugName(state, usable[0]!.target.label),
+        ])}
+      </p>
+    );
+  if (!id && !named && ready.length)
     return (
       <p className="dispatch-note" data-names>
         {ready.length === 1

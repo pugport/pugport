@@ -81,7 +81,7 @@ test('cloud transport removes credentials and absolute paths from every text fie
 
 test('cloud privacy handles path variants before truncating and preserves public URLs', () => {
   const value = sanitizeLayaCloudValue({
-    text: "'C:/Program Files/PRIVATE_QUOTED/file.txt' //host/share/PRIVATE_FORWARD /var/PRIVATE_UNIX ./relative.txt https://example.com/docs/api",
+    text: "'C:/Program Files/PRIVATE_QUOTED/file.txt' //host/share/PRIVATE_FORWARD /var/PRIVATE_UNIX ./relative.txt ~/PRIVATE_HOME/notes.md '~/PRIVATE HOME/notes.md' https://example.com/docs/api",
     long: '/home/' + 'x'.repeat(14000) + '/PRIVATE_TAIL.txt',
   });
   assert.ok(!JSON.stringify(value).includes('PRIVATE_'));

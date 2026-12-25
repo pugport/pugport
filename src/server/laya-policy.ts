@@ -3,6 +3,8 @@ import type { Provider, RouteWhy, RuntimeTarget, Settings } from '../shared/type
 import { agentDirectory, cardsNamed, normalizeAgentName, resolveAgent, type NamedAgent } from './agent-names.ts';
 import { apiPreset } from '../shared/api-providers.ts';
 import { providerNames } from '../shared/delegation.ts';
+import { skippedLaya } from './laya-workflow.ts';
+import { works } from './said-model.ts';
 import type { TierChoice } from './tier-choice.ts';
 import { tierBasis, tierNames } from '../shared/route-why.ts';
 
@@ -26,9 +28,9 @@ export const sizeUnknown = (choice: TierChoice, goal?: Settings['routeGoal']): T
     ? { ...choice, why: unreadableBrief, effort: goal === 'quality' ? 'xhigh' : 'high', close: false }
     : choice;
 const escape = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const condition = /如果|假如|倘若|要不|是否|能不能|可不可以|\b(?:if|unless|whether)\b/iu;
 /** A plain order says by its form what "or" joins, so there "or" is no doubt. */
-const unsure =
-  /如果|假如|倘若|要不|也许|或许|可能|考虑|是否|能不能|可不可以|\b(?:if|unless|maybe|perhaps|might|whether)\b/iu;
+const unsure = new RegExp(`${condition.source}|${/也许|或许|可能|考虑|\b(?:maybe|perhaps|might)\b/u.source}`, 'iu');
 const uncertain = new RegExp(`${unsure.source}|${/还是|或者|\bor\b/u.source}`, 'iu');
 /** Politeness is no doubt either. */
 const politely = /\bif (?:possible|you can)\b|[尽盡]可能|(?:如果|要是)(?:可以|可能|行)(?:的[话話])?/giu;
@@ -76,19 +78,25 @@ function currentClause(clause: string): string {
  * With no model to say whether a name is an instruction or a topic, only a plain order counts: a polite lead-in, the
  * verb, the name, then the work or nothing. "When is it cheapest to use DeepSeek?" picks no card.
  */
-const separators = /[，,:：]/u;
+const separators = /[，,:：(（—–]|\s-\s/u;
 const dont =
-  /(?:不要|别|別|禁止|不再|不能|不准|不[许許])再?(?:把.{1,20}?)?(?:使用|[调調]用|用|[让讓]|交[给給]|[换換]成)|不(?:使用|[调調]用|用|[让讓])|禁用|排除|\b(?:(?:do not|don['’]?t|never)\s+(?:ever\s+)?(?:use|ask|let|switch to)|exclude)\s+|\bn['’]utilise[rz]? (?:pas|jamais|plus)\s+/u;
-const take =
-  /改派[给給]|改用|[换換][用成]|交[给給]|委派[给給]|[调調]用|使用|用|[让讓]|[请請]|\b(?:switch to|reassign to|assign to|use|ask|utilise[rz]?|(?:demande|confie)[rz]?(?:[- ](?:le|la|ça))? à)\s+|\b(?:let|have)\s+(?=[\w .·-]{2,30}?\s(?:answer|do|check|review|fix|write|look|handle|take|try|finish|continue|explain|run|make|build|implement|refactor|translate|summari[sz]e|search|find)\b)/u;
+  /(?:不要|别|別|禁止|不再|不准|不[许許])再?(?:把.{1,20}?)?(?:使用|[调調]用|用|[让讓]|交[给給]|[换換]成)|不(?:想再?)?(?:使用|[调調]用|用|[让讓])|禁用|排除|避[开開]|\b(?:(?:do not|don['’]?t|never)\s+(?:ever\s+|want (?:you )?to\s+)?(?:use|ask|let|switch to)|exclude|avoid(?: using)?|stop using)\s+|\bn['’]utilise[rz]? (?:pas|jamais|plus)\s+/u;
+const take = new RegExp(
+  `${/[改委转轉][派交]?[给給]|(?:[交丢扔派]|分配)[给給]|改用|切?[换換](?:[用成到][个個]?|[个個])?|切到|[调調]用|使用|用回?|[让讓叫]|[请請]|\b(?:(?:switch|(?:re)?assign|hand|give|pass|leave|send)(?: (?:this|it|that)(?: one| task| job| bug| issue)?)?(?: over| on| off)? to|use(?: only| just)?|ask|(?:continue|carry on|retry|(?:re)?do (?:it|this|that)|try(?: it| this| that)?(?: again)?) with|run (?:it|this|that) (?:on|with)|utilise[rz]?(?: (?:uniquement|seulement|plutôt))?|(?:demande|confie|passe|donne)[rz]?(?:[- ](?:le|la|ça))? à|(?:continue|réessaie|recommence)[rz]? avec)\s+/u.source}|\\b(?:let|have)\\s+(?=[\\w .·-]{2,30}?\\s${works.en}\\b)`,
+  'u',
+);
 const commands = new RegExp(`(?<dont>${dont.source})|${take.source}`, 'giu');
 const leadIn =
-  /^(?:\s|请|請|麻烦|帮我|幫我|你|我们|我想|想|那|就|先|再|直接|改|都|全部|全程|只能?|必[须須]|[务務]必|一定|[优優]先|最好|[尽盡]量|[还還]是|剩下的?|接下来|然后|现在|以后|回答|任务|工作|活儿?|问题|問題|[这這](?:次|条|步|轮|里|个|個|件事|句|段|题)?|下一步|(?:ok(?:ay)?|now|then|please|just|only|always|must|so|and|instead|can|could|you|let'?s|for|this|the|rest|time|i want|i'd like|to|here|peux-tu|tu peux|maintenant|alors|puis|ensuite)\b|s['’]il te pla[iî]t)*(?:把.{1,40})?$/iu;
+  /^(?:\s|请|請|但是?|不[过過]|麻烦|帮我|幫我|你|我们|我想|想|那|就|先|再|直接|改|都|全部|全程|只能?|必[须須]|[务務]必|一定|[优優]先|最好|[尽盡]量|[还還]是|剩下的?|接下来|然后|现在|以后|回答|任务|工作|活儿?|问题|問題|[这這](?:次|条|步|轮|里|个|個|件事|句|段|题)?|下一步|(?:ok(?:ay)?|now|then|please|just|only|always|must|so|and|but|instead|can|could|you|let'?s|for|this|the|rest|time|i want|i'd like|to|here|peux-tu|tu peux|maintenant|alors|puis|ensuite)\b|s['’]il te pla[iî]t)*(?:把.{1,40})?$/iu;
 /** "Fix the login and use Claude": at the end of an instruction, so that no script or person in the sentence is the one using it. */
-const joined = /^(?!.*\b(?:i|we|he|she|they|people|that|who|which|to)\b).*\band\s+$/iu;
+const joined = /^(?!.*\b(?:i|we|he|she|they|people|that|who|which|to)\b).*\band\s+use $/iu;
 const lastWords = /^\s*(?:$|(?:for this|instead|please|now)\b)/iu;
-const thenWork =
-  /^(?!\s*(?:写|寫|做|生成|开发|搭|建|画|改|跑|修复?|实现|优化|设计|调试|测试)(?:出来|好)?的)\s*(?:$|[，,:：)）\]】]|修|实现|开发|优化|设计|生成|调试|测试|搭|建|画|来|來|去|做|写|寫|回答|回复|处理|處理|完成|继续|繼續|执行|跑|改|重|看|查|搜|[干幹]|搞|分析|翻译|翻譯|总结|審|审|帮|幫|给|給|把|将|吧|就|接|负责|負責|试|試|再|(?:to|for|on|instead|please|now|here|and|with|write|answer|do|check|review|fix|look|handle|take|try|finish|continue|explain|run|make|build|implement|refactor|translate|summari[sz]e|search|find|pour|de|et)\b|d['’])/iu;
+const thenWork = new RegExp(
+  `^\\s*(?:$|[，,:：)）\\]】]|(?:来|來|去|${works.zh}(?!(?:出来|出來|完|好|坏|壞)?[的了过過])|回复|回復|执行|執行|重|[干幹]|帮|幫|给|給|将|將|吧|就|接|负责|負責|试|試|再|因[为為]|而不是)|(?:to|for|on|instead|please|now|here|and|with|because|since|not|rather than|how|why|what|where|which|${works.en}|pour|de|et)\\b|d['’])`,
+  'iu',
+);
+/** After the name only these ask about the account; "用 Claude 看看哪里错了" asks about the work. */
+const asksPrice = /多少[钱錢]|[吗嗎呢]|怎[么麼][样樣]|好不好|行不行/u;
 const asksAbout =
   /什么|什麼|怎么|怎麼|怎样|如何|为何|为什么|為什麼|是不是|哪|多少|几|吗|嗎|呢|\b(?:what|when|how|why|which|who|whether|does|did|is|are|was|should)\b/iu;
 
@@ -96,11 +104,29 @@ const asksAbout =
 const everydayUse = /^(?:调用|使用|用|use)\s*(?:cursor|pi)$/;
 const handedWork =
   /^\s*(?:$|(?:[，,]\s*)?(?:修|继续|繼續|回答|[审審]|[看改写寫]一?下|(?:to )?(?:fix|review|check|finish|continue|answer)\b)|(?:for this|instead(?!\s+of)|please|now)\b)/iu;
+/** "Don't use Codex's logo", "don't use cursor in the SQL", "不要用 Claude 这个词", "don't use GPT-4 there": about the name or the thing. */
+const aboutIt =
+  /^\s*(?:-?\d|的(?![话話])|['’]s?\b|(?:in|as|at)\b(?! (?:this|all|any|it|they|the (?:moment|future))\b)|[这這][个個]|(?:hooks?|flags?|pagination|pointer|logo|name|word|api|sdk|opus|sonnet|haiku|fable)\b)/iu;
+/** "把 README 里的 Codex 换成 Claude" edits a text; "把模型换成 Claude" picks who answers. */
+const editsText = /把(?!.{0,8}(?:模型|[执執]行器|[账帳][号號户戶]|助手|平台|服[务務]))/u;
+/** "写一个脚本，调用 Claude 翻译 docs": the script calls it. */
+const program = /脚本|腳本|程序|程式|代码|代碼|接口|函[数數]|服[务務]|工具|插件|[机機]器人|[网網]站|应用|應用/u;
+/** What people call a service by the models it runs. */
+const alsoCalled: Partial<Record<Provider, string[]>> = { antigravity: ['Gemini'], codex: ['ChatGPT', 'GPT'] };
 /** Words in the vendors' names that people also use for something else: "use Google to look it up". */
 const plainWord = /^(?:api|github|google|meta|model|models|studio|自定义|自定义地址|国际)$/iu;
 /** What joins the names of a list. */
 const joint = /^\s*(?:[，,]\s*)?(?:(?:and|or|nor|et|ou|ni)(?![a-z])|[和跟与與、&]|或者?|以?及)\s*/iu;
 type Named = { name: string; spelled: string };
+
+/** The accounts that a text by itself names or rules out. */
+export const accountsSaid = (message: string, targets: RuntimeTarget[]): LayaPolicy =>
+  layaPolicy(
+    { message, recent_context: '', reference_text: '', attachments: [], candidate_executors: [] },
+    skippedLaya('rules'),
+    {},
+    targets,
+  );
 
 /** A deliberately narrow grammar: ambiguous prose stays with normal routing and a visible conflict. */
 export function layaPolicy(
@@ -126,20 +152,36 @@ export function layaPolicy(
   const choices = inference.status === 'ok' && !compacted ? inference.choices : undefined;
   const directory = agentDirectory(targets);
   const names = [
-    ...new Set([
-      ...targets.flatMap((target) => [target.label, target.id]),
-      ...directory.flatMap((agent) => [agent.label, agent.provider, providerNames[agent.provider]]),
-    ]),
+    ...targets.flatMap(({ label, id }) => [label, id]),
+    ...directory.flatMap(({ label, provider }) => [label, provider, providerNames[provider]]),
   ]
-    .filter((name) => normalizeAgentName(name))
-    .sort((a, b) => b.length - a.length)
-    .map((name) => ({
+    .map((name) => [name, name] as const)
+    .concat(
+      directory.flatMap(({ provider }) =>
+        (alsoCalled[provider] ?? []).map((words) => [words, providerNames[provider]] as const),
+      ),
+    )
+    .filter(([words], index, all) => normalizeAgentName(words) && all.findIndex(([same]) => same === words) === index)
+    .sort(([a], [b]) => b.length - a.length)
+    .map(([words, name]) => ({
       name,
       pattern: new RegExp(
-        '^' + [...normalizeAgentName(name)].map(escape).join('[\\s·•・\\-_.:：,，()（）\\[\\]【】]*') + '(?![a-z0-9_])',
+        '^' +
+          [...normalizeAgentName(words)].map(escape).join('[\\s·•・\\-_.:：,，()（）\\[\\]【】]*') +
+          '(?![a-z0-9_])',
         'iu',
       ),
     }));
+  // A label without the service's name ("Work", "公司") is mostly just that word.
+  const ownWord = (name: string) => {
+    const target = targets.find(({ label }) => label === name);
+    return (
+      !!target &&
+      ![providerNames[target.provider], apiPreset(target.apiProvider)?.label].some(
+        (service) => service && normalizeAgentName(name).includes(normalizeAgentName(service)),
+      )
+    );
+  };
   // "Kimi（月之暗面）" also answers to either half. A word the user put in a card's name ("Work", "Max") may be just a word.
   const vendorWords = directory.flatMap(({ label, runtimeId }) =>
     (
@@ -175,7 +217,12 @@ export function layaPolicy(
   ): { listed: Named[]; after: string } | undefined => {
     const first = nameAt(text, plainOrder, exclude);
     if (!first) return;
-    const after = text.slice(first.spelled.length).replace(/^\s*(?:code|cli)\b/iu, '');
+    const after = text
+      .slice(first.spelled.length)
+      .replace(
+        /^(?:\s*(?:(?:code|cli)\b|v?\d+\.\d+(?![\w.])|(?:['’]s )?(?:account|subscription)\b|(?:[这這][个個]|的)?\s*(?:[账帳][号號户戶]|[订訂][阅閱])))+/iu,
+        '',
+      );
     const gap = (joint.exec(after) ?? /^\s*[，,]\s*/u.exec(after))?.[0];
     const more = gap && most ? namesAt(after.slice(gap.length), plainOrder, exclude, most - 1) : undefined;
     // After a comma alone another thought may start: "don't use Claude, Codex is better".
@@ -245,7 +292,6 @@ export function layaPolicy(
 
     // Only here: a full stop must not turn "fix the typo. Don't edit any files." into a read-only task.
     const order = clause.replace(politely, ' ').replace(/\s+/gu, ' ').replace(/\.$/u, '');
-    const doubtful = unsure.test(order);
     for (const match of order.matchAll(commands)) {
       const exclude = !!match.groups?.dont;
       const plainOrder = !choices || (topic && exclude);
@@ -254,7 +300,8 @@ export function layaPolicy(
         order
           .slice(match.index! + match[0].length)
           .trimStart()
-          .slice(0, 400),
+          .slice(0, 400)
+          .replace(/^(?:(?:my|our|the)\s|我的\s*)(?=.{2,40}?(?:account|subscription|[账帳][号號户戶]))/iu, ''),
         plainOrder,
         exclude,
       );
@@ -265,18 +312,31 @@ export function layaPolicy(
           .slice(Math.max(0, match.index! - 400), match.index)
           .split(separators)
           .at(-1)!;
+        // Such a word counts as the label is spelled, and to rule the account out with nothing else after it.
+        if (
+          ownWord(listed[0]!.name) &&
+          (listed[0]!.spelled !== listed[0]!.name || (exclude && !handedWork.test(after)))
+        )
+          continue;
         // Leaving out a card the user didn't mean to ban costs little, unless they chose it; using one they banned does.
         if (
           exclude
-            ? asksAbout.test(before) || (input.runtimeId && !thenWork.test(after.replace(/^\s*了/u, '')))
+            ? asksAbout.test(before) ||
+              aboutIt.test(after) ||
+              (input.runtimeId && !thenWork.test(after.replace(/^\s*了/u, '')))
             : (everydayUse.test(match[0].toLowerCase() + listed[0]!.spelled) && !handedWork.test(after)) ||
-              !(leadIn.test(before) || (joined.test(before) && lastWords.test(after))) ||
+              (/^(?:切?[换換]|改用)/u.test(match[0]) && editsText.test(before)) ||
+              (/^[调調]用/u.test(match[0]) && program.test(order.slice(0, match.index))) ||
+              !(leadIn.test(before) || (joined.test(before + match[0]) && lastWords.test(after))) ||
               !thenWork.test(after) ||
-              asksAbout.test(after.split(separators)[0]!)
+              asksPrice.test(after.split(separators)[0]!)
         )
           continue;
       }
-      if (plainOrder ? doubtful : conditional) {
+      // "Don't use Claude, it might run out" gives a reason; a condition casts doubt from anywhere in the sentence.
+      const part =
+        order.slice(0, match.index).split(separators).at(-1)! + order.slice(match.index).split(separators)[0]!;
+      if (plainOrder ? condition.test(order) || unsure.test(part) : conditional) {
         conflict('Executor request is conditional or ambiguous; clarify the selection.');
         continue;
       }
@@ -284,7 +344,12 @@ export function layaPolicy(
         if (exclude) {
           // In lower case these are also a CSS property, a query cursor and a number; nobody rules out the card they chose.
           const everyday = /^(?:cursor|pi)$/.test(spelled);
-          if (everyday && /^\s*[:(]/.test(after)) continue;
+          const lead = order.slice(0, match.index).split(separators).at(-1)!;
+          if (
+            everyday &&
+            !(leadIn.test(lead) && (handedWork.test(after) || /^(?:-agent)?\s*了?\s*(?:$|[，,])/u.test(after)))
+          )
+            continue;
           policy.excludeRuntimeIds.push(
             ...cardsNamed(name, targets).filter(
               (id) => !everyday || (id !== input.runtimeId && spelled !== input.provider),
@@ -320,7 +385,9 @@ export function layaPolicy(
     conflict('Current executor request conflicts with the explicit UI runtime selection.');
   if (input.provider && assigned && assigned.provider !== input.provider)
     conflict('Current executor request conflicts with the explicit UI provider selection.');
-  if (assigned && !policy.conflicts.length && !input.runtimeId && !input.provider) {
+  // "Use Codex to review this. If the file is read-only, skip it.": the second doubt is not about who does it.
+  const clear = policy.conflicts.every((reason) => reason.startsWith('Permission'));
+  if (assigned && clear && !input.runtimeId && !input.provider) {
     // Of a service with several accounts, routing picks the account.
     if (assigned.runtimeId) policy.runtimeId = assigned.runtimeId;
     else policy.provider = assigned.provider;
@@ -388,7 +455,7 @@ export function layaPolicy(
       }
       if (choices.orchestration) policy.suggestedOrchestration = choices.orchestration;
       if (choices.schedule_intent) policy.suggestedScheduleIntent = choices.schedule_intent;
-    }
+    } else if (input.choice) applyChoice(input.choice);
   } else if (input.choice) applyChoice(input.choice);
   else policy.reasons.push('No model judgment and no built-in one; ordinary routing applies.');
   // Only work whose size nobody can see gets the precaution: a message cut to fit, or a brief that cannot be read.

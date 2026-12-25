@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { taughtSignals } from '../src/server/difficulty-model.ts';
+import { readFileSync } from 'node:fs';
+import { crc32 } from 'node:zlib';
+import { fileSum, taughtSignals } from '../src/server/difficulty-model.ts';
 import { judgeDifficulty, signalNames, signalValues } from '../src/server/difficulty.ts';
 import type { RouteTier } from '../src/shared/types.ts';
 
@@ -11,6 +13,8 @@ test('the model file was taught with the signs this version reads, in the same o
   assert.equal(new Set(signalNames).size, signalNames.length);
   assert.equal(signalValues({ text: 'hello' }).length, signalNames.length);
   assert.deepEqual(taughtSignals(), signalNames);
+  const file = readFileSync(new URL('../src/server/difficulty-model.bin', import.meta.url));
+  assert.equal(crc32(file), fileSum);
 });
 
 test('every sign is seen in a message that has it', () => {

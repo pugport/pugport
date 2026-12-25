@@ -150,7 +150,7 @@ import {
 } from './conversation-routing.ts';
 import { categoryLabel, ruleFor, upgradeRouting } from '../shared/conversation-routing.ts';
 import { taskCategory } from './task-category.ts';
-import { layaPolicy, sizeUnknown } from './laya-policy.ts';
+import { accountsSaid, layaPolicy, sizeUnknown } from './laya-policy.ts';
 import {
   applyLayaRunHints,
   emptyLayaPolicy,
@@ -226,7 +226,7 @@ import { modelTier } from './model-selection.ts';
 import { saidModel } from './said-model.ts';
 import { higher, sentAgain, tierEffort, type LastTurn } from './tier-choice.ts';
 import { judgingTurn, type Difficulty } from './difficulty.ts';
-import { tierNames } from '../shared/route-why.ts';
+import { movedTo, tierNames } from '../shared/route-why.ts';
 import {
   applyTaskJudgment,
   resolveOneForAllInput,
@@ -903,7 +903,8 @@ export class Workspace {
     this.assertRunning(signal);
     const own = workflow.ownSelection ?? workflow.input;
     const policy = layaPolicy(
-      { ...state, message: message.content },
+      // "Continue" has no words of its own.
+      { ...state, message: message.content || workflow.continuation?.originalRequest || '' },
       inference,
       {
         ...own,
@@ -6214,6 +6215,7 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
       (selected.effort && selected.effort !== run.route.effort) ||
       (selected.tier && selected.tier !== workflow.input.tier && selected.tier !== this.tierOf(run)) ||
       (!selected.model && saidModel(selected.intentText ?? selected.content)) ||
+      this.wantsAnother(selected.intentText ?? selected.content, target) ||
       (selected.mode === 'chat' && resolved.permissionMode !== workflow.input.permissionMode) ||
       (selected.permissionMode !== workflow.input.permissionMode &&
         resolved.permissionMode !== workflow.input.permissionMode) ||
@@ -6243,6 +6245,13 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
     if (ready && !this.controller.canSteer(run.id))
       throw new Error(run.steeringStatus?.reason || '原生执行器尚未就绪或当前阶段不支持插话，请稍后重试。');
     return { workflow, run };
+  }
+  /** The words rule out the account that is at work, or name a different one. */
+  private wantsAnother(words: string, { id, provider }: RuntimeTarget): boolean {
+    const said = accountsSaid(words, this.controller.targets);
+    return (
+      said.excludeRuntimeIds.includes(id) || (said.runtimeId ?? id) !== id || (said.provider ?? provider) !== provider
+    );
   }
   private pendingSteerCandidate(conversation: Conversation, selected: MessageInput, resolved: MessageInput) {
     try {
@@ -10061,9 +10070,19 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
     return (workflow.routingContext = structuredClone({ routingRules, category, ...(profile ? { profile } : {}) }));
   }
   private input(workflow: Workflow, project: Project, prompt: string, step?: WorkflowStep) {
-    return busyStep('prompt-assembly', () =>
-      applyLayaRunHints(this.inputImpl(workflow, project, prompt, step), workflow),
-    );
+    return busyStep('prompt-assembly', () => {
+      const input = applyLayaRunHints(this.inputImpl(workflow, project, prompt, step), workflow);
+      // Who the message ruled out does not come back as the reviewer or a helper of the same task.
+      const parent = workflow.delegation && this.store.get<Workflow>('workflow', workflow.delegation.parentId);
+      const ruledOut = parent?.laya?.policy.excludeRuntimeIds;
+      return ruledOut?.length && !input.runtimeId
+        ? {
+            ...input,
+            excludeRuntimeIds: [...(input.excludeRuntimeIds ?? []), ...ruledOut],
+            excludedInMessage: ruledOut,
+          }
+        : input;
+    });
   }
   /** What the built-in judgment says of this text as the chat's next message. Nothing is stored or leaves this computer. */
   tierPreview(
@@ -10765,6 +10784,8 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
     try {
       const alternative = this.controller.preview({
         ...input,
+        // The account that just worked is left out too, so "nobody else can" would not be true.
+        excludedInMessage: undefined,
         excludeRuntimeIds: [...(input.excludeRuntimeIds ?? []), ...excluded],
       });
       return { ...input, runtimeId: alternative.runtimeId, model: alternative.model, effort: alternative.effort };
@@ -11173,16 +11194,20 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
       this.publish(workflow);
       return;
     }
-    const plan = planImageRoutes({
-      targets: this.controller.targets,
-      snapshots: this.controller.snapshots,
-      pinnedRuntimeId: pinned,
-      preferredRuntimeId: workflow.laya?.policy.runtimeId,
-      excludeRuntimeIds: workflow.laya?.policy.excludeRuntimeIds,
-      automaticExecutors: workflow.input.automaticExecutors,
-      imageModels: apiImageModels,
-      ...(intent.model ? { pinnedModel: intent.model } : {}),
-    });
+    const planWithout = (excludeRuntimeIds?: string[]) =>
+      planImageRoutes({
+        targets: this.controller.targets,
+        snapshots: this.controller.snapshots,
+        pinnedRuntimeId: pinned,
+        preferredRuntimeId: workflow.laya?.policy.runtimeId,
+        excludeRuntimeIds,
+        automaticExecutors: workflow.input.automaticExecutors,
+        imageModels: apiImageModels,
+        ...(intent.model ? { pinnedModel: intent.model } : {}),
+      });
+    // As for text, ruling out the only account that can do it does not stop the work.
+    const wished = planWithout(workflow.laya?.policy.excludeRuntimeIds);
+    const plan = wished.candidates.length ? wished : planWithout();
     const step: WorkflowStep = {
       id: 'image',
       title: edit ? '修改图片' : '生成图片',
@@ -11418,7 +11443,11 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
       const reply = this.store.addMessage(
         conversationId,
         'assistant',
-        [run.output.trim().slice(0, 4000) || (edit ? '已按要求修改图片。' : '已生成图片。'), missingNote]
+        [
+          run.output.trim().slice(0, 4000) || (edit ? '已按要求修改图片。' : '已生成图片。'),
+          missingNote,
+          workflow.laya?.policy.excludeRuntimeIds?.includes(run.route.runtimeId) && !pinned ? movedTo.only : '',
+        ]
           .filter(Boolean)
           .join('\n\n'),
         workflow.id,

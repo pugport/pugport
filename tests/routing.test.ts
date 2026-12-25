@@ -112,8 +112,14 @@ test('a service the message names means any of its accounts, and gives way when 
   const go = (...accounts: RuntimeSnapshot[]) => route(named, accounts, settings, new Set(), timestamp);
   assert.equal(go(codex, usage('claude-a', 90), usage('claude-b', 20)).runtimeId, 'claude-b');
   const instead = go(codex, usage('claude-a', 90, 'auth-required'));
-  assert.equal(instead.runtimeId, codex.id);
+  assert.deepEqual([instead.runtimeId, instead.why?.moved], [codex.id, 'account']);
   assert.match(instead.warnings.join(), /消息里提到的 Claude.* 这次接不了，已自动改用 Codex native/);
+  // Words alone never start paying per use.
+  const paid = snapshot({ id: 'api-a', label: 'My API card', provider: 'pi', gateway: 'api', apiProvider: 'openai' });
+  const asked = { ...input, runtimeId: 'api-a', runtimeIdFromMessage: true, automaticExecutorSelection: true };
+  const free = route(asked, [codex, paid], settings, new Set(), timestamp);
+  assert.deepEqual([free.runtimeId, free.why?.moved], [codex.id, 'paid']);
+  assert.match(free.warnings.join(), /My API card 按用量收费，要你自己选中才会用/);
 });
 
 test('saved Gemini CLI snapshots never route automatically or from a saved selection', () => {

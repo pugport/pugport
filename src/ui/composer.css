@@ -64,7 +64,12 @@
   gap: 4px;
   align-items: center;
   align-self: flex-end;
+  max-width: 100%;
   margin-inline-start: auto;
+}
+/* In a narrow split view the model button gives way, not the send button. */
+.composer-submit-actions > :not(.composer-route) {
+  flex: none;
 }
 
 .composer-plus {
@@ -422,6 +427,7 @@ button.composer-tag:hover {
   display: inline-flex;
   align-items: center;
   gap: 3px;
+  min-width: 0;
   max-width: 280px;
   height: 28px;
   padding: 0 8px 0 10px;

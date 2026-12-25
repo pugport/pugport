@@ -299,9 +299,13 @@ test('explicit run and authenticated-browser requests reveal conflicting model j
     assert.ok(policy.conflicts.some((reason) => reason.includes('command')));
     assert.equal(policy.suggestedTier, undefined);
   }
-  const browser = layaPolicy(state('在已登录网页点击按钮'), inference(), {}, targets);
+  const prompt = '在已登录网页点击按钮';
+  const browser = layaPolicy(state(prompt), inference(), {}, targets);
   assert.ok(browser.conflicts.some((reason) => reason.includes('browser')));
   assert.equal(browser.category, undefined);
+  // The built-in judgment is no part of the advice that is dropped.
+  const choice = chooseTier({ text: prompt });
+  assert.equal(layaPolicy(state(prompt), inference(), { choice }, targets).suggestedTier, choice.why.tier);
 });
 
 test('attachments remain metadata, explicit opt-outs win and unsupported modality is not forced', () => {
@@ -672,6 +676,32 @@ test('an order is heard however it is put, and words of code or of a text are no
     ['这次别用 glm', ' api-1'],
     ['use glm to fit the data', ''],
     ['用月之暗面翻译', 'api-2'],
+    // The work may hold a question; asking about the account is no order.
+    ['Use Claude to find out why the build is failing', 'claude'],
+    ['用 Claude 看看哪里错了', 'claude'],
+    ['用 Claude 写代码多少钱', ''],
+    ['Hand this to Codex: fix the login', 'codex'],
+    ['Try again with Claude', 'claude'],
+    ['Fix the login (use Claude)', 'claude'],
+    ['Use Claude, not Codex', 'claude'],
+    ['Use Grok 4.7 for this', 'grok'],
+    ['Use GPT for this', 'codex'],
+    ['把这个转给 Claude 处理', 'claude'],
+    ['Passe ça à Claude', 'claude'],
+    ["I don't want to use Claude", ' claude'],
+    // A reason is no doubt.
+    ["Don't use Claude, it might run out", ' claude'],
+    ['If it fails, use Claude', ''],
+    // A fault, a thing, a text to edit, a program that calls it.
+    ['登录后还是不能用 Codex，日志如下', ''],
+    ["Don't use Claude's name in the copy", ''],
+    ["Don't use GPT-4 in the code", ''],
+    ["Don't use Claude Opus, Sonnet is enough", ''],
+    ['文档里不要用 Claude 这个词', ''],
+    ["Please don't use cursor in the SQL", ''],
+    ['把 README 里的 Codex 换成 Claude', ''],
+    ['把模型换成 Claude', 'claude'],
+    ['写一个脚本，调用 Claude 翻译文档', ''],
     // Endless spaces after a name once took seconds.
     [`use cursor${' '.repeat(49_000)}x`, ''],
   ] as const) {
@@ -689,6 +719,16 @@ test('an order is heard however it is put, and words of code or of a text are no
     ["Don't use work email", ''],
   ] as const)
     assert.equal(hear(message, mine), heard, message);
+  // A card called by an everyday word answers to it as it is spelled, and is ruled out by nothing more than that.
+  const words: RuntimeTarget[] = [card('job', 'Work', 'claude'), card('firm', '公司', 'claude')];
+  for (const [message, heard] of [
+    ['Use Work for this', 'job'],
+    ["Don't use Work", ' job'],
+    ['用公司账号来做', 'firm'],
+    ["Don't use work emails in the fixtures", ''],
+    ['写一份简历模板，不要用公司的抬头', ''],
+  ] as const)
+    assert.equal(hear(message, words), heard, message);
   // The card they picked is out only by a plain order, not by a wish about the text.
   assert.equal(hear("Rewrite this headline: Spring sale. Don't use Claude in it.", cards, 'claude'), '');
   assert.equal(hear('别用 Claude 了', cards, 'claude'), ' claude');

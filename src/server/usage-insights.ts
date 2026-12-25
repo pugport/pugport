@@ -398,11 +398,17 @@ export function routingInsights(
       latency: latency(members),
     });
   }
+  const tiers = { light: 0, standard: 0, strong: 0 };
+  for (const { laya } of rows) {
+    const tier = laya!.policy.why?.tier ?? laya!.policy.suggestedTier;
+    if (tier) tiers[tier]++;
+  }
   const localLatency = latency(available.filter((workflow) => origin(workflow) === 'local'));
   const cloudLatency = latency(available.filter((workflow) => origin(workflow) === 'cloud'));
   return {
     interval: { from: new Date(from).toISOString(), to: now.toISOString(), ...bucket },
     judged: rows.length,
+    tiers,
     handlingLaya,
     handlingRules,
     handlingUnknown: rows.length - handlingLaya - handlingRules,

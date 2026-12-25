@@ -3,6 +3,7 @@ import { ArrowUp, Loader2 } from 'lucide-react';
 import { tierNames, tierOrder, whyLines } from '../shared/route-why';
 import type { RouteTier, RouteWhy, RunRecord, TierPreview, Workflow } from '../shared/types';
 import { SegmentedControl } from './controls/SegmentedControl';
+import { translateInterfaceText, withNames } from './i18n';
 import { resendBody } from './MessageBranchActions';
 import { shownKeys } from './shortcut-keys';
 import type { Api, Notify } from './Workspace';
@@ -77,7 +78,8 @@ export function tierStep(
 }
 
 /** Why no tier counts for this text. */
-export const ruledText = (rule: string) => `强制规则“${rule}”指定了模型，这条消息不分档位。`;
+export const ruledText = (rule: string) =>
+  withNames('强制规则“{0}”指定了模型，这条消息不分档位。', [translateInterfaceText(rule)]);
 
 /** In the options of a chat that picks its model automatically: how strong a model the next message gets. */
 export function TierPicker({
@@ -149,7 +151,7 @@ export function RouteWhyLine({ why }: { why: RouteWhy }) {
 }
 
 /** The strongest model answered already: all that is left is to let it think longer. */
-const strongest = ({ route: { why } }: RunRecord) => (why?.ran ?? why?.tier) === 'strong';
+const strongest = ({ route: { why, fixedTier } }: RunRecord) => (why?.ran ?? why?.tier ?? fixedTier) === 'strong';
 
 /** One model answered, and there is something above it: not what this computer keeps to itself, nor a team's work. */
 export const canAskStronger = ({ input, localTurn, delegation }: Workflow, run: RunRecord | undefined) =>

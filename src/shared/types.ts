@@ -410,10 +410,10 @@ export type RouteWhy = {
   /** What in the message spoke for the tier, strongest first, at most three, in the interface's words. */
   signals?: string[];
   /**
-   * Why this run is not where it would have been: on the account of the last turn, or on the model the message names.
-   * only: the message rules this account out, but no other can take the task.
+   * Why this run is not where it would have been: on the account of the last turn, or on the model or the account that
+   * the message names. only: the message rules this account out, but no other can take the task.
    */
-  moved?: 'quota' | 'unavailable' | 'tier' | 'failing' | 'balance' | 'named' | 'only';
+  moved?: 'quota' | 'unavailable' | 'tier' | 'failing' | 'balance' | 'named' | 'account' | 'paid' | 'only';
 };
 /** Before sending: the tier a text would get, or the enforced rule that names its model, so that no tier counts. */
 export type TierPreview =
@@ -421,6 +421,8 @@ export type TierPreview =
 export type RouteDecision = {
   /** Absent on older runs and on routes the user fixed. */
   why?: RouteWhy;
+  /** The tier of the model the user fixed; an automatic route says it in `why`. */
+  fixedTier?: RouteTier;
   routeRule?: RunInput['routeRule'];
   /** Internal long-task scarcity result for the selected model's quota windows. */
   shortQuotaLeft?: number;

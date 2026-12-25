@@ -345,6 +345,9 @@ test('fill finishes the first account in the user’s order before starting the 
   const picked = choose([a, b], capacity(), {}, fill);
   assert.equal(picked.runtimeId, a.id);
   assert.match(picked.reasons.join('\n'), /用完一个再换：按账户顺序先用 codex-a/);
+  // Also for light work, though only the second account has a model of just that tier.
+  b.models.push(model('gpt-6-luna'));
+  assert.equal(choose([a, b], capacity(), { suggestedTier: 'light', suggestedEffort: 'low' }, fill).runtimeId, a.id);
   a.quota.windows[0]!.usedPercent = 95;
   assert.equal(choose([a, b], capacity(), {}, fill).runtimeId, b.id);
 });

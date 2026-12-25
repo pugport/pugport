@@ -52,6 +52,24 @@ test('routing empty range keeps tiles and filter explanation without manufacturi
   assert.doesNotMatch(html, /NaN|Infinity|<svg/);
 });
 
+test('with nobody but the built-in judgment asked, the section shows the tiers and says nothing of Task Router', () => {
+  const data = {
+    ...insightFixture().routing,
+    attempted: 0,
+    available: 0,
+    tiers: { light: 5, standard: 12, strong: 3 },
+  };
+  const html = renderToStaticMarkup(createElement(UsageRouting, { data }));
+  assert.doesNotMatch(html, /insight-routing-tile"|Task Router 可用率|成功判断延迟|难度分布/);
+  assert.match(html, /每条消息分到哪一档/);
+  assert.deepEqual(
+    [...html.matchAll(/aria-label="([^"]+)"/g)]
+      .map(([, label]) => label)
+      .filter((label) => /档|轻量|常规|高能力/.test(label!)),
+    ['轻量: 5 · 25%', '常规: 12 · 60%', '高能力: 3 · 15%'],
+  );
+});
+
 test('latest judgement table is collapsed, caps at 50, clips excerpts and links each conversation', () => {
   const data = insightFixture().routing;
   const first = data.recent[0]!;

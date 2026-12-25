@@ -5537,7 +5537,7 @@ export class Controller extends EventEmitter {
       routeRule: undefined,
       routingRules: input.routingRules ? { ...input.routingRules, rules: [] } : undefined,
       relayProvider: undefined,
-      excludeRuntimeIds: undefined,
+      excludeRuntimeIds: input.excludedInMessage,
       relayFromRunId: previous.id,
       relayReason: 'content',
       automaticExecutorSelection: true,
@@ -5835,6 +5835,7 @@ export class Controller extends EventEmitter {
     const other = this.targets.some(
       (t) =>
         t.id !== source.id &&
+        !input.excludedInMessage?.includes(t.id) &&
         t.provider === source.provider &&
         t.environment === 'native' &&
         t.enabled &&
@@ -5862,7 +5863,13 @@ export class Controller extends EventEmitter {
       relayProvider: source.provider,
       automaticExecutorSelection: true,
       excludeRuntimeIds: this.targets
-        .filter((t) => !relayable(t) || t.id === source.id || (failedIdentity && identityOf(t) === failedIdentity))
+        .filter(
+          (t) =>
+            !relayable(t) ||
+            t.id === source.id ||
+            input.excludedInMessage?.includes(t.id) ||
+            (failedIdentity && identityOf(t) === failedIdentity),
+        )
         .map((t) => t.id),
       relayFromRunId: previous.id,
       resumeRunId: undefined,

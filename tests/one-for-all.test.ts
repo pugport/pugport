@@ -587,6 +587,9 @@ test('a writable request for file changes never becomes a reply-only plan, howev
     assert.equal(resolveOneForAllInput({ ...input, content: words, explicitWrite: true }).mode, 'chat', words);
     assert.equal(applyTaskJudgment({ ...input, content: words, explicitWrite: true }, question).mode, 'chat', words);
   }
+  // Nor does work that has a check to pass.
+  const checked = { ...input, content: 'Add dark mode', explicitWrite: true, verificationCommand: 'npm test' };
+  assert.equal(resolveOneForAllInput(checked).mode, 'build');
   const { workspace, calls } = fixture(t);
   const conversation = await workspace.createGeneralConversation();
   const submitted = await workspace.send(conversation.id, { ...input, content, explicitWrite: true });

@@ -3624,11 +3624,14 @@ export function ConversationWorkspace({
     );
   const teamChat =
     !!conversation?.swarm || conversation?.workMode === 'navigator' || conversation?.workMode === 'group';
+  // One account called with @ answers as a picked one does, with a model of the message's own tier.
+  const calledRuntimeId =
+    called.length === 1 && called[0]!.kind === 'executor' && !conversation?.workMode ? called[0]!.id : undefined;
   const tiered =
-    !model &&
-    !oneModel &&
+    (calledRuntimeId
+      ? workspaceExecutionSelection(state, policy, calledRuntimeId).models.length > 1
+      : !model && !oneModel && !called.length) &&
     !draft.freeChain &&
-    !called.length &&
     !teamChat &&
     !directSearch &&
     !draftRole?.preferredModel;
@@ -4314,7 +4317,7 @@ export function ConversationWorkspace({
     files: attachments.length > 0,
     quotes: quotes.length > 0,
     writes: !composerReadOnly,
-    pinned: !!runtimeId,
+    pinned: !!(calledRuntimeId ?? runtimeId),
     running,
   });
   const routeId = useId();
@@ -6583,7 +6586,8 @@ export function ConversationWorkspace({
               <>
                 <DispatchNote
                   state={state}
-                  picked={runtimeId || undefined}
+                  picked={calledRuntimeId ?? (runtimeId || undefined)}
+                  named={called.length > 0 || teamChat}
                   expected={routePreview?.runtimeId}
                   hybrid={homeHybrid ? conversation?.hybridRoute : undefined}
                   pack={conversation?.pack}

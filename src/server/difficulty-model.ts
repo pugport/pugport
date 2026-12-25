@@ -1,4 +1,5 @@
 import { closeSync, openSync, readSync } from 'node:fs';
+import { crc32 } from 'node:zlib';
 import { begin, end, readPieces, splitPieces, type Pieces } from './sentence-pieces.ts';
 import { SmallTransformer, type EncoderFile, type Table } from './small-transformer.ts';
 
@@ -46,7 +47,14 @@ function load(): Model {
   }
 }
 
+/** Of difficulty-model.bin; a test keeps it so. Half a file, or one of another version, would judge by nonsense. */
+export const fileSum = 0x228648ab;
+
 function readModel(file: number): Model {
+  const block = Buffer.allocUnsafe(1 << 20);
+  let sum = 0;
+  for (let size; (size = readSync(file, block));) sum = crc32(block.subarray(0, size), sum);
+  if (sum !== fileSum) throw new Error('difficulty-model.bin is damaged');
   // Piece by piece: the whole file at once would double the memory this takes.
   const read = (at: number, length: number) => {
     const bytes = Buffer.from(new ArrayBuffer(length));

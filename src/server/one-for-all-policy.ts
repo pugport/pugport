@@ -316,8 +316,11 @@ export function resolveOneForAllInput(input: MessageInput, judged = false): Mess
     !writeTask(input) &&
     (questionShaped(text) ||
       intent.prohibitsWrite ||
-      // Work sent to another computer with writing on is work, however it is worded.
-      (!judged && !(input.deviceId && input.explicitWrite) && handlingByRules(text) === 'reply'))
+      // Work sent to another computer with writing on, or with a command to check it, is work however it is worded.
+      (!judged &&
+        !(input.deviceId && input.explicitWrite) &&
+        !input.verificationCommand?.trim() &&
+        handlingByRules(text) === 'reply'))
     ? reply(input)
     : { ...input, mode: 'build' };
 }

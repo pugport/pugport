@@ -324,6 +324,20 @@ test('a structured authentication error switches accounts and latches the failed
   assert.equal(f.controller.accountHealth.apply(observed(f.targets[0]!)).availability?.reason, 'authentication');
 });
 
+test('an account that the message rules out does not take over from one that signed out', async (t) => {
+  const f = fixture(t, {
+    fingerprints: ['synthetic-account-a', 'synthetic-account-b', 'synthetic-account-c'],
+    script: (context) => (context.target.id === 'grok-a' ? authentication() : success()),
+  });
+  const content = `${message.content} Don't use Synthetic account 2.`;
+  const submitted = await submit(f.workspace, { ...message, content });
+  assert.equal((await finish(f.workspace, submitted.workflow.id)).status, 'completed');
+  assert.deepEqual(
+    f.calls.map((call) => call.target.id),
+    ['grok-a', 'grok-c'],
+  );
+});
+
 test('cooldown survives controller restart even if one account observation omits its fingerprint', async (t) => {
   const f = fixture(t),
     submitted = await submit(f.workspace);

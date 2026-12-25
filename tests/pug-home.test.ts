@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { homePugs, pugName } from '../src/ui/PugHome.tsx';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { DispatchNote, homePugs, pugName } from '../src/ui/PugHome.tsx';
 
 const now = new Date().toISOString();
 const reset = (hours: number) => new Date(Date.now() + hours * 3_600_000).toISOString();
@@ -88,4 +90,32 @@ test('a pug drops "· 本机" from its name unless two accounts would then share
   assert.equal(pugName(alone as never, 'Claude · 本机'), 'Claude');
   const two = { targets: [target('a', 'claude', 'Claude · 本机'), target('b', 'claude', 'Claude')] };
   assert.notEqual(pugName(two as never, 'Claude · 本机'), pugName(two as never, 'Claude'));
+});
+
+test('the line under the Pugs names only accounts the automatic mode would use', () => {
+  const works = { capabilities: { execute: true }, models: [{ id: 'm', label: 'm', efforts: [] }] };
+  const native = (...args: Parameters<typeof target>) => ({ ...target(...args), environment: 'native' });
+  const codex = [
+    native('codex', 'codex', 'Codex · 本机'),
+    { ...runtime('codex', 'codex', [[10080, 40, 48]]), ...works },
+  ] as const;
+  const card = [
+    { ...native('api', 'pi', 'My API card'), gateway: 'api' },
+    { ...runtime('api', 'pi', []), ...works, gateway: 'api', accounting: { mode: 'usage' } },
+  ] as const;
+  const note = (items: (typeof codex | typeof card)[], props = {}, settings = {}) =>
+    renderToStaticMarkup(
+      createElement(DispatchNote, {
+        state: { targets: items.map(([one]) => one), runtimes: items.map(([, one]) => one), runs: [], settings },
+        ...props,
+      } as never),
+    ).replace(/<[^>]+>/g, '');
+  assert.equal(note([codex]), '已连上 Codex。再连一个账户，额度用完时能自动接着做。');
+  // A card billed by use is never started on its own, so it is not a second account.
+  assert.equal(note([codex, card]), '已连上 Codex。再连一个账户，额度用完时能自动接着做。');
+  assert.equal(note([card]), 'My API card 按用量收费，“自动”不会用它。要用它，点发送键左边的按钮选它。');
+  assert.equal(note([codex], {}, { excludedExecutors: ['codex'] }), '');
+  // Someone called by name answers: nothing is chosen automatically.
+  assert.equal(note([codex], { named: true }), '');
+  assert.equal(note([codex], { named: true, picked: 'codex' }), '下一件交给 Codex，还剩 60%');
 });

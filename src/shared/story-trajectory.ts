@@ -1,5 +1,6 @@
 import { mergeRunEventSnapshots } from './run-events.ts';
 import { safeToolEventText } from './tool-event-data.ts';
+import { tierNames } from './route-why.ts';
 import { deriveTrajectory, type TrajectoryRow } from './trajectory.ts';
 import type { RunEvent, RunRecord, RunStorySummary, Workflow } from './types.ts';
 
@@ -504,9 +505,7 @@ function deriveRouteDecision(run: RunRecord, workflow?: Workflow, executorLabel?
     if (laya.web) layaSignals.push('需要联网查资料');
     if (laya.plan) layaSignals.push('建议分步规划');
   }
-  if (run.route.targetTier === 'strong') layaSignals.push('强推理档位');
-  else if (run.route.targetTier === 'light') layaSignals.push('轻量快速档位');
-  else if (run.route.targetTier === 'standard') layaSignals.push('标准档位');
+  if (run.route.targetTier) layaSignals.push(`${tierNames[run.route.targetTier]}档`);
 
   let source: StoryRouteDecision['source'] = 'auto';
   let headline: string;

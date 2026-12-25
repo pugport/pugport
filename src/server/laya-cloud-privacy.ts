@@ -2,7 +2,7 @@ import { sanitizeLayaReviewValue } from './laya-review-store.ts';
 
 // Keep public web URLs; remove quoted paths with spaces and recognizable absolute filesystem paths.
 const paths =
-  /https?:\/\/[^\s"'`<>]+|(["'`])(?:file:\/\/|[a-z]:[\\/]|\\\\|\/(?!\/))[^\r\n]*?\1|\bfile:\/\/[^\s"'`<>]+|\b[a-z]:[\\/][^\s"'`<>|]+|(?:\\\\|(?<!:)\/\/)[^\s\\/"'`<>]+[\\/][^\s"'`<>|]+|(?<![\w:/.~])\/(?!\/)[^\s"'`<>()[\]{},;!?]+/giu;
+  /https?:\/\/[^\s"'`<>]+|(["'`])(?:file:\/\/|[a-z]:[\\/]|\\\\|~?\/(?!\/))[^\r\n]*?\1|\bfile:\/\/[^\s"'`<>]+|\b[a-z]:[\\/][^\s"'`<>|]+|(?:\\\\|(?<!:)\/\/)[^\s\\/"'`<>]+[\\/][^\s"'`<>|]+|(?<![\w:/.~])~?\/(?!\/)[^\s"'`<>()[\]{},;!?]+/giu;
 
 function redactPaths(value: string): string {
   return value.replace(paths, (match, quote: string | undefined) =>

@@ -189,6 +189,11 @@ test('executor checklist: content relay respects the checklist despite its inter
   assert.equal(relay.automaticExecutorSelection, true);
   f.settings.excludedExecutors = ['claude-a', 'grok-a', 'cursor-a'];
   assert.equal(f.controller.contentRelay(f.input, codex), undefined);
+  // An account that the message rules out is passed over the same way.
+  f.settings.excludedExecutors = [];
+  assert.equal(relayed(f.controller.contentRelay(f.input, codex)).provider, 'grok');
+  const without = relayed(f.controller.contentRelay({ ...f.input, excludedInMessage: ['grok-a'] }, codex));
+  assert.deepEqual([without.provider, without.excludeRuntimeIds], ['cursor', ['grok-a']]);
 });
 
 test('a refusal goes to native Grok, then Grok through Cursor, and stops after two relays', () => {

@@ -1,3 +1,4 @@
+import type { RouteTier } from './types.ts';
 import type { TaskCost, UsageReport } from './usage.ts';
 
 export type InsightRange = '24h' | '7d' | '30d' | 'all';
@@ -94,6 +95,8 @@ export type RoutingOutcome = (typeof routingOutcomes)[number];
 export type RoutingInsights = {
   interval: { from: string; to: string; bucket: 'hour' | 'day' | 'week'; bucketMs: number };
   judged: number;
+  /** Messages by the tier they got, whoever judged them. */
+  tiers: Record<RouteTier, number>;
   handlingLaya: number;
   handlingRules: number;
   handlingUnknown: number;

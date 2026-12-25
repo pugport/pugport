@@ -113,7 +113,10 @@ app.whenReady().then(async()=>{let win;try{
  assert.equal(await ran({why:top,effort:'xhigh'}),undefined);assert.equal(await ran({why:{...top,from:'strong'}}),undefined);
  assert.equal(await ran({why:null,routeRule:{id:'r',label:'翻译',index:0,strict:true,derived:true}}),undefined);
  assert.equal(await ran({why:null,routeRule:{id:'r',label:'翻译',index:0,strict:false,derived:true}}),'换更强的重做');
- assert.equal(await ran({why:own,routeRule:null},'{swarm:true}'),undefined);assert.equal(await ran({why:own}),'换更强的重做');
+ // A model the user named says no reason, so its own tier is kept with the route.
+ assert.equal(await ran({why:null,routeRule:null,fixedTier:'strong',effort:'high'}),'多想一会儿再做');assert.equal(await ran({why:null,routeRule:null,fixedTier:'strong',effort:'xhigh'}),undefined);
+ assert.equal(await ran({why:null,routeRule:null,fixedTier:'light'}),'换更强的重做');
+ assert.equal(await ran({why:own,routeRule:null,fixedTier:null},'{swarm:true}'),undefined);assert.equal(await ran({why:own}),'换更强的重做');
 
  // What the reasons look like, in both languages, both themes and a narrow window.
  const whys={raised:{tier:'strong',cause:'again',from:'standard'},moved:{tier:'standard',cause:'judged',signals:['描述很长'],moved:'quota'},short:{tier:'strong',cause:'judged',signals:['描述很长'],ran:'standard',moved:'failing'},kept:{tier:'strong',cause:'kept',from:'standard'}};
@@ -203,6 +206,23 @@ app.whenReady().then(async()=>{let win;try{
  // The tier of the text before does not stand for as long as an answer hangs.
  await type('服务每周会死锁一次，帮我查。');await wait('document.querySelector(".composer-route").innerText.includes("高能力")');
  await type('没回音');await wait('!document.querySelector(".composer-route .tier-note")');
+
+ // One account called by name still gets a model of the message's tier; a role answers with its own.
+ const call=(kind,id,name)=>read('window.fixture.session.changeDraft("conversation:chat",draft=>({...draft,called:'+JSON.stringify([{kind,id,name}])+'}))');
+ await type('@Codex 给登录页加一个链接。');await call('executor','codex-cli','Codex');await wait('window.fixture.previews.at(-1).pinned===true');await frame();
+ assert.match(await label(),/· 常规$/);await key('ArrowUp',{altKey:true});await up();assert.match(await label(),/· 高能力（仅下一条）$/);
+ const called=await send();assert.equal(called.runtimeId,'codex-cli');assert.equal(called.tier,'strong');
+ await type('@Reviewer 给登录页加一个链接。');await call('role','reviewer','Reviewer');await frame();assert.doesNotMatch(await label(),/常规|高能力/);
+ await read('window.fixture.session.changeDraft("conversation:chat",draft=>({...draft,called:undefined}))');
+
+ // In a narrow split view the model button gives way; the send button stays whole and inside.
+ await type('服务每周会死锁一次，帮我查。');await wait('document.querySelector(".composer-route").innerText.includes("高能力")');
+ for(const width of [260,300,360,420]){
+  await read('document.querySelector("main").style.width="'+width+'px"');await frame();
+  const box=await read('(()=>{const s=document.querySelector("button[aria-label=发送消息]").getBoundingClientRect(),c=document.querySelector(".conversation-composer").getBoundingClientRect();return{width:s.width,over:s.right-c.right}})()');
+  assert.ok(box.width>=28&&box.over<=0,width+' px: '+JSON.stringify(box));
+ }
+ await read('document.querySelector("main").style.width=""');
 
  // A search asks no model, so there is no tier to show or to use up.
  await type('/search weather in Paris');await frame();assert.equal(await label(),'自动');

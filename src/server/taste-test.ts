@@ -17,6 +17,7 @@ import { effortOrder, parseCursorModel } from '../shared/model-family.ts';
 import { replayModelSelection } from '../shared/execution-model.ts';
 import { writingRequest } from '../shared/fiction.ts';
 import type { Controller } from './controller.ts';
+import { accountsSaid } from './laya-policy.ts';
 import { matureContent } from './routing.ts';
 import type { WorkspaceStore } from './workspace-store.ts';
 
@@ -333,7 +334,13 @@ export class TasteTests {
   ): TasteCandidate[] {
     const { controller } = this.deps;
     const projectPath = this.deps.projectPath(projectId);
-    const request = { prompt: brief, projectPath, kind: 'general' as const, executionPolicy: 'cli-only' as const };
+    const request = {
+      prompt: brief,
+      projectPath,
+      kind: 'general' as const,
+      executionPolicy: 'cli-only' as const,
+      excludeRuntimeIds: accountsSaid(brief, controller.targets).excludeRuntimeIds,
+    };
     const routable = (choice: Choice) => {
       try {
         controller.preview({ ...request, runtimeId: choice.runtimeId, model: choice.model, effort: choice.effort });
