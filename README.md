@@ -40,7 +40,7 @@ PugPort starts the official command-line tools you've already installed and sign
 ## Highlights
 
 - **Real usage, never guessed.** Usage limit readings come from each service, with their source and time. Unknown stays unknown.
-- **Smart routing you can override.** Built-in rules judge how hard the task is, then PugPort picks the account, model and effort. Share new chats automatically, in turns, or one account at a time; confirm before running, or pick for yourself. When the rules are split, they ask [Task Router](https://github.com/Waytrine/task-router), a 322M classifier fine-tuned for PugPort ([weights on Hugging Face](https://huggingface.co/Waytrine/task-router)).
+- **Smart routing you can override.** A small language model that ships with the app judges on your computer how strong a model each message needs; then PugPort picks the account, model and effort, and says why under the answer. Move the next message up or down with a key, have an answer redone by a stronger model, or pick for yourself. New chats are shared out automatically, in turns, or one account at a time. For close calls you can have [Task Router](https://github.com/Waytrine/task-router) asked, a 322M classifier fine-tuned for PugPort ([weights on Hugging Face](https://huggingface.co/Waytrine/task-router)).
 - **Steer while it works.** Send a follow-up into a running task when the executor supports it, or edit, reorder and cancel queued messages.
 - **A queue that survives restarts.** Deadlines and priorities persist. Separate chats run side by side; messages in one chat stay in order.
 - **Agents ask each other.** Write “ask Codex to review it” and the running agent hands the subtask to that account, read-only by default, and gets the answer back.
@@ -76,8 +76,8 @@ Policy decides, a model advises, a ledger records. Each row is a guarantee enfor
 | Area | Start here | What the code enforces |
 | --- | --- | --- |
 | Routing and policy | [`routing.ts`](src/server/routing.ts) `route()` → `routeOnce()`, [`routing-rules.ts`](src/server/routing-rules.ts) | User pin, then strict rules, then advice, then quota-aware choice; hard filters (sign-in, quota, CLI/API only) on every candidate |
-| Difficulty rules | [`task-rules.ts`](src/server/task-rules.ts) `judgeByRules()` | Local rules settle most messages; only a split result is passed to Task Router |
-| Task Router advice | [`laya-runtime.ts`](src/server/laya-runtime.ts), [`laya-policy.ts`](src/server/laya-policy.ts) `layaPolicy()` | Deadline, then rule fallback; advice never widens a permission or overrides a pin or rule |
+| Difficulty | [`difficulty.ts`](src/server/difficulty.ts) `judgeDifficulty()`, [`tier-choice.ts`](src/server/tier-choice.ts) `chooseTier()` | Judged on this computer, nothing sent; what you ask for comes first, and a failed try never leads to a weaker model |
+| Task Router advice | [`laya-runtime.ts`](src/server/laya-runtime.ts), [`laya-policy.ts`](src/server/laya-policy.ts) `layaPolicy()` | Off by default, and then only for close calls; deadline, then the built-in judgment; advice never widens a permission or overrides a pin or rule |
 | Permissions and approvals | [`workspace.ts`](src/server/workspace.ts) `prepareDelegation()`, [`controller.ts`](src/server/controller.ts) `approve()`, [`permission-change.ts`](src/server/permission-change.ts) | A child writes only if its parent may; only the desktop can allow, HTTP can only deny or narrow |
 | Tools | [`agent-bridge.ts`](src/server/agent-bridge.ts) `tools/call`, [`bridge-catalog.ts`](src/shared/bridge-catalog.ts), [`pugport-mcp.ts`](src/mcp/pugport-mcp.ts) | One dispatch point: caller check, permission gates, time budget, redacted audit event per call |
 | Executors | [`src/server/adapters/`](src/server/adapters/) | One adapter per CLI or API runtime; one process launcher with permission audit |

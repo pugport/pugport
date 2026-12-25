@@ -4,7 +4,7 @@ The full feature list behind the [README](../README.md) highlights and the [User
 
 - **One chat, many agents.** Ask a question or describe a task; attach a project folder only when you need file access. Questions run read-only; changes need an explicit request.
 - **Mention participants.** Type `@` to mention roles or executors, or `@@` to mention your other devices. In project chats, `@` also offers project files. `@@@` also mentions servers connected over SSH.
-- **Rules-first difficulty.** Built-in rules grade each task on your computer in Chinese, English or French; a model is asked only when they are split.
+- **Difficulty judged on your computer.** A small language model that ships with the app reads each message with the turn before it and picks a tier; a second "still broken" moves the next try up one. The tier shows while you type, `Alt+↑` / `Alt+↓` changes it, and the line under each answer says why. No model is asked elsewhere unless you choose one for close calls.
 - **Three ways to share accounts.** Automatic, take turns, or one at a time, across CLIs and API cards. A chat in progress stays on its account so its prompt cache keeps working.
 - **Honest cache hit rate.** Usage shows follow-up and overall hit rates for the whole project, counting cache writes, plus what changing accounts mid-chat cost.
 - **Usage-aware routing.** Picks the executor, model and reasoning effort based on the task, what each CLI actually reports, and which limit windows reset soonest. Turn on “Confirm before running” if you want the final say.

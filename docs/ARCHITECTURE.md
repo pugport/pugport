@@ -4,7 +4,7 @@ How PugPort is put together, grouped by responsibility. Each section names the f
 
 PugPort's rule of thumb: **policy decides, a model advises, a ledger records.** Limits, permissions and approvals are checked in code at a boundary. Prompts describe a role; they are not the guarantee.
 
-**Contents:** [Request path](#request-path) · [Routing and policy](#1-routing-and-policy) · [Task Router advice](#2-task-router-advice) · [Permissions and approvals](#3-permissions-approvals-and-the-delegation-ceiling) · [Tools](#4-tools) · [Executors](#5-executors) · [Delegation and swarm limits](#6-delegation-swarm-and-navigator) · [Parallel writers](#7-parallel-writers-and-overlap) · [Review and verification](#8-review-and-verification) · [Handoff](#9-handoff-at-a-usage-limit) · [Run ledger](#10-run-ledger) · [Platform layer](#11-platform-layer) · [Updates and releases](#12-updates-and-releases) · [CI matrix vs release builds](#ci-matrix-vs-release-builds) · [Tests](#tests)
+**Contents:** [Request path](#request-path) · [Routing and policy](#1-routing-and-policy) · [Difficulty and Task Router advice](#2-difficulty-and-task-router-advice) · [Permissions and approvals](#3-permissions-approvals-and-the-delegation-ceiling) · [Tools](#4-tools) · [Executors](#5-executors) · [Delegation and swarm limits](#6-delegation-swarm-and-navigator) · [Parallel writers](#7-parallel-writers-and-overlap) · [Review and verification](#8-review-and-verification) · [Handoff](#9-handoff-at-a-usage-limit) · [Run ledger](#10-run-ledger) · [Platform layer](#11-platform-layer) · [Updates and releases](#12-updates-and-releases) · [CI matrix vs release builds](#ci-matrix-vs-release-builds) · [Tests](#tests)
 
 ## Request path
 
@@ -43,11 +43,20 @@ flowchart LR
 | Model and effort after filtering | [`src/server/model-selection.ts`](../src/server/model-selection.ts) | `selectAutomaticModel()` |
 | Child tasks routed under the conversation's rules | [`src/server/conversation-routing.ts`](../src/server/conversation-routing.ts) | `routedDelegation()` |
 
-Precedence: **user pin → strict rule → built-in difficulty rules, or Task Router when they are split (only for choices still open) → quota-aware automatic choice, shared out by the account strategy → technical fallback.** The filters in `routeOnce()` apply on every path. User-facing guide: [routing](guides/routing.md); rule design: [ROUTING-RULES-DESIGN.md](ROUTING-RULES-DESIGN.md).
+Precedence: **user pin → strict rule → the tier the user asked for, one tier up after a failed try, or the built-in judgment (a model the user chose is asked only when that one is close) → quota-aware automatic choice, shared out by the account strategy → technical fallback.** The filters in `routeOnce()` apply on every path. User-facing guide: [routing](guides/routing.md); rule design: [ROUTING-RULES-DESIGN.md](ROUTING-RULES-DESIGN.md).
 
-## 2. Difficulty rules and Task Router advice
+## 2. Difficulty and Task Router advice
 
-[`src/server/task-rules.ts`](../src/server/task-rules.ts) grades every message first: `judgeByRules()` returns a tier, its reasons and whether it is `sure` or `close`. `judgeLaya()` in [`src/server/workspace.ts`](../src/server/workspace.ts) asks the classifier only for `close` ones; without an answer, `settledTier()` stands.
+[`src/server/difficulty.ts`](../src/server/difficulty.ts) judges every message on this computer: `judgeDifficulty()` returns a tier, the chance of each, what spoke for it and whether it was `close`. [`src/server/tier-choice.ts`](../src/server/tier-choice.ts) turns that into the tier for this turn: `chooseTier()` puts the user's own choice first, moves up after a failed or disputed answer, and never drops below the turn before for "go on" or "still wrong". Only when a model is chosen for close calls does `judgeLaya()` in [`src/server/workspace.ts`](../src/server/workspace.ts) ask it, and without an answer the built-in judgment stands.
+
+| What | Where | Start at |
+| --- | --- | --- |
+| Signs read from the text: files named, steps, words such as "root cause", greetings settled at once | [`src/server/task-rules.ts`](../src/server/task-rules.ts) | `facts()`, `signs`, `quickRequest()` |
+| The language model that ships with the app, its weights and what they mean | [`src/server/difficulty-model.ts`](../src/server/difficulty-model.ts), `difficulty-model.bin` | `readMessage()` |
+| Runs it without a library: matrix products in WebAssembly SIMD, the rest in plain JavaScript | [`src/server/small-transformer.ts`](../src/server/small-transformer.ts), [`src/server/sentence-pieces.ts`](../src/server/sentence-pieces.ts) | `SmallTransformer.run()`, `splitPieces()` |
+| The tier while the user types, and the sentence that explains it | `workspace.ts`, [`src/shared/route-why.ts`](../src/shared/route-why.ts) | `tierPreview()`, `whyLines()` |
+
+How often it is right, and what it learned from: [Task Router routing](LAYA-ROUTING.md#how-often-it-is-right).
 
 [Task Router](https://github.com/Waytrine/task-router) is a 322M classifier that answers ten core routing questions (plus two optional advisory v6 heads: `orchestration` and `schedule_intent`, which never auto-enable Pug Pack or create schedules) in one pass. In code it is called Laya. Local inference supports manifest-verified ONNX Runtime bundles (`scripts/laya-worker.py`, `CPUExecutionProvider` default on macOS with `CoreML` opt-in, `DirectML`/`CUDA`/`CPU` on Windows) and PyTorch GPU fallback (`cuda` / Apple Silicon `mps` FP32).
 

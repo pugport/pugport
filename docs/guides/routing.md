@@ -1,16 +1,24 @@
 # Routing
 
-When you leave the executor picker on **Automatic**, PugPort chooses the account card, model and reasoning effort for each run using built-in rules and live usage readings. You don't have to set anything up first: with one account connected it is used; with two or more, PugPort picks.
+When you leave the executor picker on **Automatic**, PugPort judges how hard each message is, then chooses the account card, model and reasoning effort from live usage readings. You don't have to set anything up first: with one account connected it is used; with two or more, PugPort picks.
 
 ## How hard is this task?
 
-Built-in rules read the message first, on this computer, in Chinese, English or French:
+A small language model that ships with PugPort reads each message on this computer, together with the request before it and the end of the last answer. It takes a few hundredths of a second, sends nothing anywhere, and gives the message a tier. It learned from English, Chinese and French messages; other languages work, less surely.
 
-- **Some signals settle it alone.** A greeting or a single file lookup is light. Five or more files is strong.
-- **The rest add up.** An architecture change, finding a cause, changing several modules, checking against several sources or running tests afterwards push the task up; "just answer", a one-line reminder or a single file push it down.
-- **A short follow-up to a big task keeps that task's tier**, so "now add the missing checks" stays on the same model and its cache. A task brief you point to counts too, and a list of small things is ordinary work.
+| Tier | Meant for | Codex | Claude Code |
+| --- | --- | --- | --- |
+| **Lightweight** | Greetings, lookups, translations, short questions | Luna, low effort; Terra for a small edit | Haiku, low effort; Sonnet for a small edit |
+| **General** | Most work: a function, a page, a bug you can point at, a report from your files | The newest Sol, medium effort | Sonnet, medium effort |
+| **Advanced** | Work that goes wrong without care: an architecture change, a bug nobody can explain, a proof | Astra, high effort | Opus, high effort |
 
-Most messages stop here and nothing is sent anywhere. Only when the signals are split does PugPort ask [Task Router](../LAYA-ROUTING.md); if it doesn't answer in time, the rules' result stands. Choose which model is asked, or **Don't ask, use the built-in rules only**, in **Settings** → **Advanced**. The run's route reasons say which one decided and why.
+It goes by meaning, not length: a one-line request can be Advanced, and a page of small edits can be General. [How often it is right](../LAYA-ROUTING.md#how-often-it-is-right) was measured on public messages it had never seen.
+
+- **A wrong guess costs different amounts.** A model that is too weak costs you a second round; one that is too strong costs some usage. So a message moves up a tier before the stronger one is the likelier answer. **Routing target** in **Settings** → **Models and usage limits** moves that line: **Lightweight** saves usage, **Quality** always takes the strongest model and lets the difficulty decide how long it thinks.
+- **What came before counts.** "Go on" and other short follow-ups keep at least the tier of the work they belong to. When you say that it still doesn't work, or send the same message again, the next try moves up a tier if the last model was probably too weak, and always on a second complaint in a row. On the strongest tier it thinks longer instead. A run that ended because of the account or the network says nothing about the model.
+- **You can step in.** Move the next message up or down with `Alt+↑` and `Alt+↓` (`⌥⌘↑` and `⌥⌘↓` on macOS), or have an answer redone by a stronger model. See [Choosing how strong a model answers](chat-and-mentions.md#choosing-how-strong-a-model-answers).
+
+Some messages fall between two tiers. The built-in judgment decides those too, unless you pick a model to ask under **For close calls** in **Settings** → **Advanced** → **Routing advice engine**: [Task Router](../LAYA-ROUTING.md) in the cloud or on this computer, or Jev. Only close calls are sent to it, and if it doesn't answer in time, the built-in judgment stands. The run's route reasons say which one decided and why.
 
 ## Who takes a new chat
 
@@ -199,7 +207,7 @@ Open any run in **Run history** (or click the run badge on a reply) to see why P
 
 - **Account and model summary** — shows the account card used, its identity, the model and effort, and whether the run executed in tool-less mode or was handed off from another card (`From <card> → <card>`).
 - **Route reasons (`reasons`)** — lists each step of the decision in order:
-  - **Task classification & tier** — the detected category (`code`, `writing`, `research`, etc.), and the target model tier (`light`, `standard` or `strong`) with the signals the built-in rules found, or a note that Task Router was asked.
+  - **Task classification & tier** — the detected category (`code`, `writing`, `research`, etc.), and the tier with what spoke for it, whether you asked for it, whether it moved up after a failed try, or a note that Task Router was asked.
   - **Rule or pin match** — whether the choice came from a manual pin, a routing profile rule, or automatic selection.
   - **Cache & pacing** — whether PugPort stayed on the current account to keep the prompt cache warm, yielded to another account that was on pace, prioritized predicted waste before reset, used a reset-card pace calculation, or prioritized expiring API credit.
   - **Skipped candidates & warnings** — why other cards were passed over (for example, below the reserve percentage, 5-hour window under 5%, in technical cooldown until `HH:MM`, or skipped as a pay-as-you-go API card while subscriptions had usage left).
