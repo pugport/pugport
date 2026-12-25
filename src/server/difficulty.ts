@@ -200,7 +200,7 @@ let reported = false;
 export function judgeDifficulty(input: TaskInput, goal: Settings['routeGoal'] = 'balanced'): Difficulty {
   const quick =
     quickRequest(input.text) ??
-    (input.follow && isPraise(input.text) && !/[?？]/.test(input.before?.end ?? '') ? '只是道谢或称赞' : undefined);
+    (input.follow && isPraise(input.text, input.before?.end) ? '只是道谢或称赞' : undefined);
   if (quick) return { tier: 'light', notLight: 0, strong: 0, again: 0, signals: [quick], close: false, near: false };
   let reading: Reading;
   try {

@@ -52,7 +52,7 @@ Precedence: **user pin → strict rule → the tier the user asked for, one tier
 
 ## 2. Difficulty and Task Router advice
 
-[`src/server/difficulty.ts`](../src/server/difficulty.ts) judges every message on this computer: `judgeDifficulty()` returns a tier, the chances behind it, what spoke for it and whether it was `close`. [`src/server/tier-choice.ts`](../src/server/tier-choice.ts) turns that into the tier for this turn: `chooseTier()` puts the user's own choice first, moves up after a run that failed at the work, moves up after a complaint when the last model was probably too weak or it is the second in a row, and never moves to a weaker model for "go on" or "still wrong". Only when a model is chosen for close calls does `judgeLaya()` in [`src/server/workspace.ts`](../src/server/workspace.ts) (`judgeTask()` for Jev) ask it, and without an answer the built-in judgment stands.
+[`src/server/difficulty.ts`](../src/server/difficulty.ts) judges every message on this computer: `judgeDifficulty()` returns a tier, the chances behind it, what spoke for it and whether it was `close`. [`src/server/tier-choice.ts`](../src/server/tier-choice.ts) turns that into the tier for this turn: `chooseTier()` puts the user's own choice first, moves up when a message goes on with, repeats or complains about a run that failed at the work, moves up after a complaint when the last model was probably too weak or it is the second in a row, and never moves to a weaker model for "go on" or "still wrong". Only when a model is chosen for close calls does `judgeLaya()` in [`src/server/workspace.ts`](../src/server/workspace.ts) (`judgeTask()` for Jev) ask it, and without an answer the built-in judgment stands.
 
 | What | Where | Start at |
 | --- | --- | --- |

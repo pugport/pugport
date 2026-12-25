@@ -88,15 +88,16 @@ export function composerRoute(
   }
 }
 
-/** Continue goes on with the model the task had, unless the chat has been given a tier; a team's lead takes none. */
+/** Continue goes on with the account and model the task had, unless the chat has been given a tier; a team's lead takes none. */
 export function continueBody({
   conversationId,
   delegation,
   input,
 }: Pick<Workflow, 'conversationId' | 'delegation' | 'input'>) {
-  const team = delegation || input.swarm || input.workMode === 'navigator' || input.workMode === 'group';
-  const { tier, runtimeId } = (team ? undefined : composerRoute(conversationId)) ?? defaultComposerSelection;
-  return { uiLocale: currentLocale(), ...(tier ? { tier, ...(runtimeId ? { runtimeId } : {}) } : {}) };
+  // Tasks saved by early versions have no input.
+  const team = delegation || input?.swarm || input?.workMode === 'navigator' || input?.workMode === 'group';
+  const tier = team ? undefined : composerRoute(conversationId)?.tier;
+  return { uiLocale: currentLocale(), ...(tier ? { tier } : {}) };
 }
 
 export function saveComposerSelection(conversationId: string | undefined, selection: ComposerSelection) {

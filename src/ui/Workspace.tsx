@@ -6514,7 +6514,7 @@ export function ConversationWorkspace({
                         ? `下一条用${tierNames[pickedTier]}档`
                         : tierStepped && tiered
                           ? remembered.tier
-                            ? tierNames[remembered.tier]
+                            ? tierNames[shownTier ?? remembered.tier]
                             : '自动'
                           : ''}
                     </span>

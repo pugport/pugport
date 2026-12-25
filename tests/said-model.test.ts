@@ -41,6 +41,23 @@ test('an order about the model is heard in three languages, alone or with the wo
   for (const [text, order] of heard) assert.deepEqual(saidModel(text), order, text);
 });
 
+test('going on with a model, handing it the work and asking it a question are orders', () => {
+  for (const text of [
+    'Continue with Opus',
+    '继续用 Opus',
+    'Hand this to Opus',
+    'Use the Opus for this',
+    'I want Opus to review this',
+    'Ask Opus for a second opinion',
+    '问问 Opus 怎么看',
+    'demande à Opus pourquoi ça plante',
+    '让 Opus 看看值不值得重构',
+  ]) {
+    const said = saidModel(text);
+    assert.ok(said && 'tier' in said && said.model === 'opus', text);
+  }
+});
+
 test('talk about models, other meanings of their names and quoted words are no order', () => {
   for (const text of [
     '为什么要用更强的模型？',
@@ -63,6 +80,12 @@ test('talk about models, other meanings of their names and quoted words are no o
     'How do I use a stronger model?',
     'Use a better model for the churn prediction',
     'Use a better model to improve the accuracy',
+    'Build a support bot, use Haiku to classify the tickets',
+    '写一个脚本，用 Haiku 提取发票信息',
+    'Use Opus to convert the wav files',
+    'use haiku to describe autumn',
+    '用 Opus 试不出来',
+    'Continue with Luna',
     'Use Haiku to read the files and Opus to write the report',
     '用 Opus 加的功能坏了',
     'Use a sonnet to explain gravity',

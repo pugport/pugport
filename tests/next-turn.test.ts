@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { ExecuteContext, MessageInput, RouteTier, Workflow } from '../src/shared/types.ts';
+import { judgeDifficulty } from '../src/server/difficulty.ts';
 import { chooseTier } from '../src/server/tier-choice.ts';
 import { isCourtesy, worksOnFiles } from '../src/server/task-rules.ts';
 import { finished, tieredChat as chat } from './helpers/session-workspace.ts';
@@ -168,6 +169,11 @@ test('what is only a courtesy, and what is more', () => {
     'Perfect.',
     'ok',
     'Merci beaucoup !',
+    'Thanks for your help! 🙏',
+    'Thanks, that fixed it',
+    '谢谢你的帮助',
+    '谢谢，搞定了',
+    'Merci, ça marche',
   ])
     assert.ok(isCourtesy(text), text);
   for (const text of [
@@ -179,6 +185,9 @@ test('what is only a courtesy, and what is more', () => {
     'ok do it',
     'great idea, add a test',
     'Thanks, now in French',
+    'Thanks, but it still fails',
+    '搞定',
+    'so',
     '',
   ])
     assert.ok(!isCourtesy(text), text);
@@ -314,4 +323,46 @@ test('the composer says so when a long chat stays on the stronger model it has',
   assert.equal(shown?.cause, 'kept');
   const { route } = await done(await workspace.send(id, { ...write, content }));
   assert.deepEqual([route.model, route.why?.cause], [first.route.model, 'kept']);
+});
+
+test('a go-ahead for an offer is judged, and thanks for it are not', () => {
+  const settled = (text: string, end: string) =>
+    judgeDifficulty({ text, follow: true, before: { user: hard, end } }).notLight === 0;
+  const offer = 'If you like, I can also add the integration tests.';
+  for (const text of ['Yes, thanks', 'Perfect', '好的，辛苦你了']) assert.ok(!settled(text, offer), text);
+  for (const text of ['Thanks!', '谢谢你的帮助']) assert.ok(settled(text, offer), text);
+  assert.ok(settled('Great, thanks!', 'All tests pass. Let me know if you need anything else.'));
+});
+
+test('thinking longer keeps the model picked by hand only on the account it was picked on', async (t) => {
+  const { workspace, done } = chat(t);
+  const { id } = await workspace.createGeneralConversation();
+  const picked = await workspace.send(id, { ...plain, runtimeId: 'other', model: 'opus' });
+  await done(picked);
+  const moved = { ...nothing, runtimeId: 'mock' };
+  const { route } = await done(await workspace.resendMessage(id, picked.message.id, moved, true));
+  assert.deepEqual([route.runtimeId, route.effort, route.why?.tier], ['mock', 'xhigh', 'strong']);
+});
+
+test('an "ok" that started work is the turn before; "go on" with no tier on record is not', async (t) => {
+  const { workspace, done } = chat(t);
+  const { id } = await workspace.createGeneralConversation();
+  const say = async (content: string, more = {}) => done(await workspace.send(id, { ...plain, content, ...more }));
+  await say('What is a mutex?');
+  await say('ok', { tier: 'strong' });
+  assert.deepEqual(workspace.tierPreview('still broken', { conversationId: id })?.from, 'strong');
+  const byHand = { runtimeId: 'other', model: 'opus' };
+  await say(hard, byHand);
+  await say('go on', byHand);
+  assert.equal(workspace.tierPreview('go on', { conversationId: id })?.tier, 'strong');
+});
+
+test('Continue ignores a tier the composer does not show, on an account with one model', async (t) => {
+  const { workspace, controller, done } = chat(t);
+  controller.snapshots[1]!.models.length = 1;
+  const { id } = await workspace.createGeneralConversation();
+  const { workflow } = await workspace.send(id, { ...plain, runtimeId: 'other' });
+  await done({ workflow });
+  const again = await workspace.continue(workflow.id, undefined, { tier: 'strong', tierFromChat: true });
+  assert.equal(again.workflow.input.tier, undefined);
 });

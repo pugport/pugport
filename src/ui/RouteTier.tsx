@@ -38,16 +38,16 @@ export function useTierPreview(
     running: boolean;
   },
 ): TierPreview | undefined {
-  const [preview, setPreview] = useState<TierPreview>();
+  const [answer, setAnswer] = useState<{ tier?: RouteTier; preview?: TierPreview }>();
   const text = content.trim().slice(0, 50_000);
   useEffect(() => {
-    if (!text) return setPreview(undefined);
+    if (!text) return setAnswer(undefined);
     let current = true;
     let late: ReturnType<typeof setTimeout> | undefined;
     // Without an answer the button simply goes on saying 自动.
     const show = (value?: TierPreview | null) => {
       clearTimeout(late);
-      if (current) setPreview(value ?? undefined);
+      if (current) setAnswer({ tier, preview: value ?? undefined });
     };
     const timer = setTimeout(() => {
       // The tier of the text before may stand for a moment, not for as long as an answer hangs.
@@ -69,7 +69,8 @@ export function useTierPreview(
       clearTimeout(late);
     };
   }, [api, text, conversationId, projectId, files, quotes, writes, runtimeId, tier, running]);
-  return preview;
+  // What was asked before the chat got another tier doesn't hold for this one.
+  return answer?.tier === tier ? answer?.preview : undefined;
 }
 
 /** ⌥⌘↑/↓ on a Mac, Alt+↑/↓ elsewhere: one tier up or down for the next message; 0 for any other key. */

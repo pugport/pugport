@@ -601,15 +601,22 @@ test('without a model, words of code and maths are not taken for an executor', (
     'Use Cursor to fix the login',
     'use cursor to fix the login',
     '让 cursor 修一下登录',
+    '让 cursor 写一个登录页',
+    'let cursor write the tests',
     '用 cursor 修一下登录',
     '用 cursor 继续',
   ])
     assert.equal(chosen(message), 'cursor', message);
   assert.equal(chosen('use claude for this'), 'claude');
+  assert.equal(chosen('Use Claude to check whether the tests pass'), 'claude');
+  assert.equal(chosen('Build a support bot, use Claude to classify the tickets'), undefined);
   const banned = (message: string, runtimeId?: string) =>
     layaPolicy(state(message), { ...inference(), status: 'skipped', reason: 'rules' }, { runtimeId }, cards)
       .excludeRuntimeIds;
   assert.deepEqual(banned("Don't use cursor: pointer on disabled buttons"), []);
+  // What others do is no order.
+  assert.deepEqual(banned('很多人已经不用 Claude 了，为什么？'), []);
+  assert.deepEqual(banned('大家不要用 Claude'), ['claude']);
   assert.deepEqual(banned('分页不要用 cursor，用 offset', 'cursor'), []);
   assert.deepEqual(banned('这次不要用 cursor'), ['cursor']);
 });

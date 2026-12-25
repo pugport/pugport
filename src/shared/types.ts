@@ -1409,7 +1409,7 @@ export type ConversationMessage = {
    */
   localTurn?: string;
   /** The same for the tier the user's message was answered on, so that "go on" in the branch keeps it. */
-  ranOn?: Pick<RouteWhy, 'tier' | 'near'>;
+  ranOn?: Pick<RouteWhy, 'tier' | 'near'> & { reaches?: RouteTier; fault?: 'work' | 'other' };
   id: string;
   conversationId: string;
   role: 'user' | 'assistant';

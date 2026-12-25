@@ -68,7 +68,7 @@ test('Continue takes the tier kept for the chat along, but not to the lead of a 
     };
     assert.deepEqual(sent({}), {});
     saveComposerSelection('a', { ...defaultComposerSelection, tier: 'strong', runtimeId: 'grok-b' });
-    assert.deepEqual(sent({}), { tier: 'strong', runtimeId: 'grok-b' });
+    assert.deepEqual(sent({}), { tier: 'strong' }, 'the task stays with its own account');
     for (const team of [{ swarm: true }, { workMode: 'navigator' }, { workMode: 'group' }])
       assert.deepEqual(sent(team), {});
     assert.deepEqual(sent({}, { parentId: 'b', depth: 1 }), {});

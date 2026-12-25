@@ -4,7 +4,7 @@ import { agentDirectory, cardsNamed, normalizeAgentName, resolveAgent, type Name
 import { apiPreset } from '../shared/api-providers.ts';
 import { providerNames } from '../shared/delegation.ts';
 import { skippedLaya } from './laya-workflow.ts';
-import { works } from './said-model.ts';
+import { byProgram, works } from './said-model.ts';
 import type { TierChoice } from './tier-choice.ts';
 import { tierBasis, tierNames } from '../shared/route-why.ts';
 
@@ -32,6 +32,9 @@ const condition = /如果|假如|倘若|要不|是否|能不能|可不可以|\b(
 /** A plain order says by its form what "or" joins, so there "or" is no doubt. */
 const unsure = new RegExp(`${condition.source}|${/也许|或许|可能|考虑|\b(?:maybe|perhaps|might)\b/u.source}`, 'iu');
 const uncertain = new RegExp(`${unsure.source}|${/还是|或者|\bor\b/u.source}`, 'iu');
+/** "Use Codex to check if it works", "让 Claude 看看是否有问题": what to find out, no condition. */
+const toFindOut =
+  /\b(check|see|verify|test|confirm|determine|know|decide|explain|tell (?:me|us)|(?:find|figure) out|ask \S+(?: \S+)?) (?:if|whether)\b|([看查想试試认認断斷问問析估](?:一?下)?)(?:是否|能不能|可不可以|要不要)/giu;
 /** Politeness is no doubt either. */
 const politely = /\bif (?:possible|you can)\b|[尽盡]可能|(?:如果|要是)(?:可以|可能|行)(?:的[话話])?/giu;
 const reference =
@@ -53,7 +56,7 @@ export function layaInputCompacted(inference: LayaInference): boolean {
 function instructionText(message: string, targets: RuntimeTarget[]): string {
   return message
     .replace(/```[\s\S]*?(?:```|$)/g, ' ')
-    .replace(/^\s*>.*$/gm, ' ')
+    .replace(/^[^\S\n]*>.*$/gm, ' ')
     .replace(/"[^"\n]*"|(?<![a-zA-Z0-9_])'[^'\n]*'|“[^”]*”|‘[^’]*’|`[^`\n]*`/g, (quote) => {
       const name = quote.slice(1, -1);
       try {
@@ -80,9 +83,9 @@ function currentClause(clause: string): string {
  */
 const separators = /[，,:：(（—–]|\s-\s/u;
 const dont =
-  /(?:不要|别|別|禁止|不再|不准|不[许許])再?(?:把.{1,20}?)?(?:使用|[调調]用|用|[让讓]|交[给給]|[换換]成)|不(?:想再?)?(?:使用|[调調]用|用|[让讓])|禁用|排除|避[开開]|\b(?:(?:do not|don['’]?t|never)\s+(?:ever\s+|want (?:you )?to\s+)?(?:use|ask|let|switch to)|exclude|avoid(?: using)?|stop using)\s+|\bn['’]utilise[rz]? (?:pas|jamais|plus)\s+/u;
+  /(?:不要|别|別|禁止|不再|不准|不[许許让讓]|不允[许許]|不能(?=再?[让讓]))再?(?:把.{1,20}?)?(?:使用|[调調]用|用|[让讓]|交[给給]|[换換]成)|不(?:想再?)?(?:使用|[调調]用|用|[让讓])|禁用|排除|避[开開]|\b(?:(?:do not|don['’]?t|never)\s+(?:ever\s+|want (?:you )?to\s+)?(?:use|ask|let|switch to)|exclude|avoid(?: using)?|stop using)\s+|\bn['’]utilise[rz]? (?:pas|jamais|plus)\s+/u;
 const take = new RegExp(
-  `${/[改委转轉][派交]?[给給]|(?:[交丢扔派]|分配)[给給]|改用|切?[换換](?:[用成到][个個]?|[个個])?|切到|[调調]用|使用|用回?|[让讓叫]|[请請]|\b(?:(?:switch|(?:re)?assign|hand|give|pass|leave|send)(?: (?:this|it|that)(?: one| task| job| bug| issue)?)?(?: over| on| off)? to|use(?: only| just)?|ask|(?:continue|carry on|retry|(?:re)?do (?:it|this|that)|try(?: it| this| that)?(?: again)?) with|run (?:it|this|that) (?:on|with)|utilise[rz]?(?: (?:uniquement|seulement|plutôt))?|(?:demande|confie|passe|donne)[rz]?(?:[- ](?:le|la|ça))? à|(?:continue|réessaie|recommence)[rz]? avec)\s+/u.source}|\\b(?:let|have)\\s+(?=[\\w .·-]{2,30}?\\s${works.en}\\b)`,
+  `${/[改委转轉][派交]?[给給]|(?:[交丢扔派]|分配)[给給]|改用|切?[换換](?:[用成到][个個]?|[个個])?|切到|[调調]用|使用|用回?|[让讓叫]|[请請]|(?<![我他她们們])[问問](?:[问問]|一?下)?|\b(?:(?:switch|(?:re)?assign|hand|give|pass|leave|send)(?: (?:this|it|that)(?: one| task| job| bug| issue)?)?(?: over| on| off)? to|use(?: only| just)?|ask|(?:continue|carry on|retry|(?:re)?do (?:it|this|that)|try(?: it| this| that)?(?: again)?) with|run (?:it|this|that) (?:on|with)|utilise[rz]?(?: (?:uniquement|seulement|plutôt))?|(?:demande|confie|passe|donne)[rz]?(?:[- ](?:le|la|ça))? à|(?:continue|réessaie|recommence)[rz]? avec)\s+/u.source}|\\b(?:let|have)\\s+(?=[\\w .·-]{2,30}?\\s${works.en}\\b)`,
   'u',
 );
 const commands = new RegExp(`(?<dont>${dont.source})|${take.source}`, 'giu');
@@ -92,23 +95,34 @@ const leadIn =
 const joined = /^(?!.*\b(?:i|we|he|she|they|people|that|who|which|to)\b).*\band\s+use $/iu;
 const lastWords = /^\s*(?:$|(?:for this|instead|please|now)\b)/iu;
 const thenWork = new RegExp(
-  `^\\s*(?:$|[，,:：)）\\]】]|(?:来|來|去|${works.zh}(?!(?:出来|出來|完|好|坏|壞)?[的了过過])|回复|回復|执行|執行|重|[干幹]|帮|幫|给|給|将|將|吧|就|接|负责|負責|再|因[为為]|而不是)|(?:to|for|on|instead|please|now|here|and|with|because|since|not|rather than|how|why|what|where|which|${works.en}|pour|de|et)\\b|d['’])`,
+  `^\\s*(?:$|[，,:：)）\\]】]|(?:来|來|去|${works.zh}|回复|回復|执行|執行|重|[干幹]|帮|幫|[给給](?!出的)|将|將|吧|就|接|负责|負責|再|因[为為]|而不是)|(?:to|for|on|instead|please|now|here|and|with|because|since|not|rather than|how|why|what|when|where|which|who|about|${works.en}|pour|de|et|pourquoi|comment|ce qu(?:e|i))\\b|d['’])`,
   'iu',
 );
+const question = /^\s*(?:什么|什麼|怎|为什么|為什麼|为何|為何|如何|哪|是不是|[这這])/u;
 /** After the name only these ask about the account; "用 Claude 看看哪里错了" asks about the work. */
 const asksPrice = /多少[钱錢]|[吗嗎呢]|怎[么麼][样樣]|好不好|行不行/u;
 const asksAbout =
   /什么|什麼|怎么|怎麼|怎样|如何|为何|为什么|為什麼|是不是|哪|多少|几|吗|嗎|呢|\b(?:what|when|how|why|which|who|whether|does|did|is|are|was|should)\b/iu;
 
-/** "Use cursor: pointer", "let cursor move down", "用 pi 计算": in code and maths these are words, unless spelled as the product or handed the work. */
-const everydayUse = /^(?:调用|使用|[用让讓]|use|let|have)\s*(?:cursor|pi)$/;
+/** "Use cursor: pointer", "用 pi 计算": in code and maths these are words, unless spelled as the product or handed the work. */
+const everydayUse = /^(?:调用|使用|用|use)\s*(?:cursor|pi)$/;
+/** "Let cursor move down a line": what a pointer or a number does. "Let cursor take this over" is handed the work. */
+const everydayAct =
+  /^(?:让|讓|let|have)\s*(?:cursor|pi)\s*(?:(?:move|change|place|go|read|find|show|turn|set|take|be|blink|work as|point|hover|jump|stay|equal)\b(?!\s+(?:this|it|that|over|care)\b)|移|[变變]|改成|等[于於]|停|[闪閃]|跳|回到|指向)/u;
 const handedWork =
   /^\s*(?:$|(?:[，,]\s*)?(?:修|继续|繼續|回答|[审審]|[看改写寫]一?下|(?:to )?(?:(?:do|handle|take|try) (?:this|it|that)|fix|review|check|finish|continue|answer)\b)|(?:for this|instead(?!\s+of)|please|now)\b)/iu;
-/** "不要用 Work，解释缓存": the order ends there. */
-const anotherThought = new RegExp(`^\\s*(?:，|,\\s*(?:(?:just|please|then|and)\\s+)?${works.en}\\b)`, 'iu');
-/** "Don't use Codex's logo", "don't use cursor in the SQL", "不要用 Claude 这个词", "don't use GPT-4 there": about the name or the thing. */
+/** "不要用 Work，解释缓存": the order ends there. "不要用免费，改成限时" is about the word. */
+const anotherThought = new RegExp(
+  `^\\s*(?:，(?!\\s*(?:改|[换換]|用|写成|寫成|叫))|,\\s*(?:(?:just|please|then|and)\\s+)?(?!(?:write|name|call|make|try|set)\\b)${works.en}\\b)`,
+  'iu',
+);
+/** "Don't use Codex's logo", "don't use cursor in the SQL", "不要用 Claude 这个词", "不用 Codex 也行": about the name or the thing. */
 const aboutIt =
-  /^\s*(?:-?\d|的(?![话話])|['’]s?\b|(?:in|as|at)\b(?! (?:this|all|any|it|they|the (?:moment|future))\b)|[这這][个個]|(?:hooks?|flags?|pagination|pointer|logo|name|word|api|sdk|opus|sonnet|haiku|fable)\b)/iu;
+  /^\s*(?:-?\d|也(?:能|可以|行|[会會])|的(?![话話])|['’]s?\b|(?:in|as|at)\b(?! (?:this|all|any|it|they|the (?:moment|future))\b)|[这這][个個]|(?:hooks?|flags?|pagination|pointer|logo|name|word|api|sdk|opus|sonnet|haiku|fable)\b)/iu;
+/** "很多人已经不用 ChatGPT 了", "schools that avoid ChatGPT": what others do. "大家不要用 Codex" still asks. */
+const othersDo =
+  /(?:(?:有的|有些|一些|[很许許][多]|不少|越来越多的?|部分)[^，,\s]{1,6}?|大家|[他她人友户戶者]们?)(?:都|也|就|[说說]|表示|[觉覺]得|[认認][为為]|已[经經]|早就|[现現]在)*\s*$|\b(?:people|they|others|who|that|users|students|schools|companies)(?: (?:also|already|just|now|often|really|still|usually))?\s*$/iu;
+const forbids = /^(?:不要|[别別]|不准|不[许許])/u;
 /** "把 README 里的 Codex 换成 Claude" edits a text; "把模型换成 Claude" picks who answers. */
 const editsText = /把(?!.{0,8}(?:模型|[执執]行器|[账帳][号號户戶]|助手|平台|服[务務]))/u;
 /** "写一个脚本，调用 Claude 翻译 docs": the script calls it. */
@@ -221,6 +235,8 @@ export function layaPolicy(
     if (!first) return;
     const after = text
       .slice(first.spelled.length)
+      // "Use GPT-6.3 for this" goes to that service; "don't use GPT-6.3" rules out no more than the model.
+      .replace(exclude ? '' : /^-(?=\d+\.\d+(?![\w.]))/u, '')
       .replace(
         /^(?:\s*(?:(?:code|cli)\b|v?\d+\.\d+(?![\w.])|(?:['’]s )?(?:account|subscription)\b|(?:[这這][个個]|的)?\s*(?:[账帳][号號户戶]|[订訂][阅閱])))+/iu,
         '',
@@ -242,6 +258,7 @@ export function layaPolicy(
   let browserRequested = false;
   let attachmentRequested = false;
   let ignoredAttachments = false;
+  let earlier = '';
 
   for (const clause of clauses) {
     const conditional = uncertain.test(clause);
@@ -293,7 +310,12 @@ export function layaPolicy(
       );
 
     // Only here: a full stop must not turn "fix the typo. Don't edit any files." into a read-only task.
-    const order = clause.replace(politely, ' ').replace(/\s+/gu, ' ').replace(/\.$/u, '');
+    const order = clause
+      .replace(politely, ' ')
+      .replace(toFindOut, (_, english, chinese) => (english ? `${english} about` : chinese))
+      .replace(/\s+/gu, ' ')
+      .replace(/\.$/u, '');
+    const doubted = condition.test(order);
     for (const match of order.matchAll(commands)) {
       const exclude = !!match.groups?.dont;
       const plainOrder = !choices || (topic && exclude);
@@ -318,28 +340,34 @@ export function layaPolicy(
         if (
           ownWord(listed[0]!.name) &&
           (listed[0]!.spelled !== listed[0]!.name ||
-            (exclude && !handedWork.test(after) && !anotherThought.test(after)))
+            (exclude && !handedWork.test(after) && !(leadIn.test(before) && anotherThought.test(after))))
         )
           continue;
         // Leaving out a card the user didn't mean to ban costs little, unless they chose it; using one they banned does.
         if (
           exclude
             ? asksAbout.test(before) ||
+              (othersDo.test(before) && !forbids.test(match[0])) ||
               aboutIt.test(after) ||
               (input.runtimeId && !thenWork.test(after.replace(/^\s*了/u, '')))
             : (everydayUse.test(match[0].toLowerCase() + listed[0]!.spelled) && !handedWork.test(after)) ||
+              everydayAct.test(match[0].toLowerCase() + listed[0]!.spelled + after.slice(0, 40)) ||
+              byProgram(earlier + order.slice(0, match.index), after) ||
               (/^(?:切?[换換]|改用)/u.test(match[0]) && editsText.test(before)) ||
               (/^[调調]用/u.test(match[0]) && program.test(order.slice(0, match.index))) ||
               !(leadIn.test(before) || (joined.test(before + match[0]) && lastWords.test(after))) ||
-              !thenWork.test(after) ||
+              !(thenWork.test(after) || (/[问問]/u.test(match[0]) && question.test(after))) ||
               asksPrice.test(after.split(separators)[0]!)
         )
           continue;
       }
       // "Don't use Claude, it might run out" gives a reason; a condition casts doubt from anywhere in the sentence.
       const part =
-        order.slice(0, match.index).split(separators).at(-1)! + order.slice(match.index).split(separators)[0]!;
-      if (plainOrder || exclude ? condition.test(order) || unsure.test(part) : conditional) {
+        order
+          .slice(Math.max(0, match.index! - 400), match.index)
+          .split(separators)
+          .at(-1)! + order.slice(match.index, match.index! + 400).split(separators)[0]!;
+      if (plainOrder || exclude ? doubted || unsure.test(part) : conditional) {
         conflict('Executor request is conditional or ambiguous; clarify the selection.');
         continue;
       }
@@ -347,7 +375,10 @@ export function layaPolicy(
         if (exclude) {
           // In lower case these are also a CSS property, a query cursor and a number; nobody rules out the card they chose.
           const everyday = /^(?:cursor|pi)$/.test(spelled);
-          const lead = order.slice(0, match.index).split(separators).at(-1)!;
+          const lead = order
+            .slice(Math.max(0, match.index! - 400), match.index)
+            .split(separators)
+            .at(-1)!;
           if (
             everyday &&
             !(leadIn.test(lead) && (handedWork.test(after) || /^(?:-agent)?\s*了?\s*(?:$|[，,])/u.test(after)))
@@ -370,6 +401,7 @@ export function layaPolicy(
         }
       }
     }
+    earlier += clause + ' ';
   }
   // A topic mention ("when is DeepSeek cheapest?") must not pin a card. One the user plainly ruled out stays out.
   if (topic) assignments.clear();

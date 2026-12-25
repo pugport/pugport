@@ -286,16 +286,36 @@ export function facts(content: string): Facts {
 export const carriesOn =
   /^(?:请|那就|好(?:的)?[，,]?\s*|行[，,]?\s*)?(?:[继繼][续續]|接[着著]|往下)|^(?!.*(?:怎么|如何|怎样|[?？]))[^。\n]{0,12}(?:做完|改好|弄好|搞定|做好|补完|收尾)(?![听看])[^。\n]{0,4}$|^(?:ok(?:ay)?[,.]?\s*|yes[,.]?\s*|please\s+)?(?:continue|go (?:on|ahead)|keep going|carry on|finish (?:it|this|that|the rest)|do (?:it|that|the rest))\b|^(?:oui[,.]?\s*)?(?:continue[rz]?|vas-y|termine[rz]?)\b|^(?!.*[?？]).{0,16}(?:(?:从头|重新|再)[^。\n]{0,4}(?:完成|做|执行)[^。\n]{0,4}上一?[条个次][^。\n]{0,8}(?:任务|请求|要求)|上一?[条个次][^。\n]{0,6}(?:任务|请求|要求)[^。\n]{0,2}(?:从头|重新|再)[^。\n]{0,3}(?:做|完成|执行)|\b(?:redo|finish|complete|restart|repeat|resume)\b[^.\n]{0,12}\b(?:last|previous) (?:task|request|prompt|message)\b)/iu;
 
-const acks = /好|[的了啦哈呀啊你您嗯行]|收到|明白|知道|\b(?:ok(?:ay)?|yes)(?![\p{L}\p{N}])/u.source;
-const praise =
-  /(?:非常|十分|太|很|真|多)?(?:感[谢謝]|[谢謝棒赞讚]|辛苦|不[错錯])|[太很真]好|\b(?:great|perfect|nice|cool|awesome|excellent|good (?:job|work)|well done|(?:many )?thanks|thank you|thx|a lot|(?:so|very) much|it works(?: now)?|merci|beaucoup|parfait|super|génial)(?![\p{L}\p{N}])/u
+const acks =
+  /好|[的了啦哈呀啊你您嗯行]|收到|明白|知道|可以|[没沒][问問][题題]|👍|👌|✅|\b(?:ok(?:ay)?|yes|good|fine|sounds good|works for me|lgtm|got it|(?:it |that |this )?looks (?:good|great|perfect)|all good|oui|d['’]accord|très bien)(?![\p{L}\p{N}])/u
     .source;
-const only = (words: string) => new RegExp(`^(?:(?:${words})[\\s,.!~，。！～]*)+$`, 'iu');
-const [courtesy, acknowledges] = [only(`${praise}|${acks}`), only(acks)];
+const thanks =
+  /(?:非常|十分|太|很|真|多)?(?:感[谢謝]|[谢謝])|辛苦|\b(?:(?:many |thanks |thank you )?(?:thanks|thank you)(?: again)?|thx|cheers|merci|(?:i (?:really )?)?appreciate (?:it|that|this|(?:all )?your help)|much appreciated)(?![\p{L}\p{N}])|🙏/u
+    .source;
+const praise =
+  /(?:非常|十分|太|很|真|挺)?(?:[棒赞讚]|不[错錯]|完美|[厉厲]害|漂亮)|(?:非常|[太很真])好|(?:[终終][于於]|都|已[经經]|[现現]在)?(?:搞定|修好|弄好|解[决決]|[能好]用|可以用)了|ça marche|❤|🎉|🙌|👏|💯|🔥|😊|😍|🥰|😄|😁|\b(?:(?:great|good|nice|awesome|amazing|excellent) (?:job|work|one)|great|perfect|nice|cool|awesome|amazing|excellent|fantastic|wonderful|brilliant|lovely|beautiful|well done|you(?:['’]re| are) (?:the best|great|awesome|amazing)|(?:i )?love (?:it|this|that)|exactly what i (?:needed|wanted)|(?:that|it|this) (?:did it|works|worked|helps|helped|fixed it|solved it)(?: (?:now|great|perfectly|a lot))?|works (?:now|great|perfectly)|parfait|super|génial|excellent|impeccable|nickel|bravo|(?:beau|bon) travail)(?![\p{L}\p{N}])/u
+    .source;
+const between =
+  /(?:[你您]的)?(?:[帮幫]助|[帮幫]忙)|\b(?:a lot|a ton|(?:so|very) much|(?:for )?(?:all )?(?:your|the) (?:quick )?(?:help|time|fix|work)|(?:that|it|this)(?:['’]s| is| was)|now|man|mate|so|very|really|oh|wow|beaucoup|bien|(?:pour )?(?:ton|votre) aide|c['’]est|maintenant)(?![\p{L}\p{N}])/u
+    .source;
+const only = (...words: string[]) => new RegExp(`^(?:(?:${words.join('|')})[\\s,.!~，。！～️]*)+$`, 'iu');
+const has = (words: string) => new RegExp(words, 'iu');
+const courtesy = only(thanks, praise, acks, between);
+const [praised, said] = [has(`${thanks}|${praise}`), has(`${thanks}|${praise}|${acks}`)];
+/** Thanks first: "thanks, that worked", not "yes, thanks" or "好的，辛苦你了". */
+const thanksFirst = new RegExp(`^(?!辛苦)(?:oh[\\s,]+)?(?:${thanks})`, 'iu');
 /** A greeting, thanks, praise or a bare "ok": what comes after one is about the work before it. */
-export const isCourtesy = (text: string) => isSelfContainedChat(text) || courtesy.test(text.trim());
-/** "Great, thanks" asks for nothing, however hard the work before was. After a question it may mean "go ahead". */
-export const isPraise = (text: string) => courtesy.test(text.trim()) && !acknowledges.test(text.trim());
+export const isCourtesy = (text: string) =>
+  isSelfContainedChat(text) || (courtesy.test(text.trim()) && said.test(text));
+/** After these, "great" and "yes, thanks" mean "go ahead". */
+const offer =
+  /[?？]|\b(?:if you(?:['’]d)? (?:want|like|prefer|agree)|let me know (?!if (?:you (?:need|have|hit|see|run)|there|any))|i can (?:also|next|then)|si (?:vous|tu) (?:le )?(?:voulez|veux|souhaite[sz]?))\b|(?:需要|要|想|[愿願]意|同意)的[话話]|如果[你您](?:想|[愿願]意|同意|[觉覺]得)|要不要/iu;
+/** "Great, thanks" asks for nothing, however hard the work before was, unless the answer before it left something open. */
+export const isPraise = (text: string, answer = '') => {
+  const words = text.trim();
+  if (!courtesy.test(words) || !praised.test(words)) return false;
+  return !(thanksFirst.test(words) ? /[?？]/ : offer).test(answer);
+};
 
 /** Words that say "do not", so "不要运行" is never read as a request to run something. */
 const negated =
@@ -307,7 +327,7 @@ const projectThing =
 const runs =
   /(?:运行|执行|跑)(?!时|效率|速度|器|经过|结果)|安装|部署|启动|编译|\b(?:run|execute|install|deploy|launch|compile|npm|pnpm|pytest|docker|ffmpeg|bisect)\b|\b(?:lance[rz]?|exécute[rz]?|installe[rz]?)\b/iu;
 const operates =
-  /(?:点击|(?<![\d一二三四五六七八九十两几整])点开|打开|登录|填写|提交|勾选|下载|预订|值机)[^。\n]{0,30}(?:网页|网站|页面|后台|浏览器|表单|控制台|按钮|官网)?|已(?:经)?(?:登录|打开)|\b(?:click|log ?in(?:to)?|signed[- ]in|logged[- ]in|fill (?:in|out)|submit|book|download)\b|\b(?:connecte-toi|clique|déjà connecté|réserve[rz]?|télécharge[rz]?)\b/iu;
+  /(?:点击|(?<![\d一二三四五六七八九十两几整有晚早快差])点开(?!心|会(?!议)|始)|打开|登录|填写|提交|勾选|下载|预订|值机)[^。\n]{0,30}(?:网页|网站|页面|后台|浏览器|表单|控制台|按钮|官网)?|已(?:经)?(?:登录|打开)|\b(?:click|log ?in(?:to)?|signed[- ]in|logged[- ]in|fill (?:in|out)|submit|book|download)\b|\b(?:connecte-toi|clique|déjà connecté|réserve[rz]?|télécharge[rz]?)\b/iu;
 const renders =
   /(?:生成|画|绘制|制作|合成|朗读|剪(?:辑|成)?|导出|配)[^。\n]{0,30}(?:图|壁纸|海报|头像|插画|音频|语音|配音|音乐|视频|成片|镜头|字幕|MP4|WAV)|(?:图|照片|视频)[^。\n]{0,16}(?:修|抠|换|裁|去掉|调亮)|\b(?:generate|create|make|draw|render|synthesi[sz]e|design|produce|edit|retouch|mask)\b[^.\n]{0,80}\b(?:images?|wallpaper|poster|icon|avatar|illustration|photo|audio|voice|speech|music|loop|video|clip|png|wav|mp4)\b|\b(?:génère|crée|dessine)\b[^.\n]{0,60}\b(?:image|affiche|logo|vidéo|audio|illustration)\b/iu;
 const replyOnly =
@@ -325,7 +345,7 @@ const namesFile = new RegExp(
 const writesIt =
   /[改加删刪补補写寫译譯换換添]|优化|優化|整理|更新|调整|調整|去掉|排版|\b(?:add|append|bump|capitali[sz]e|change|clean|convert|correct|create|delete|drop|edit|fix|format|improve|insert|move|put|remove|rename|replace|reword|rewrite|set|shorten|sort|split|sync|translate|tweak|update|write|ajoute|corrige|modifie|mets|traduis|remplace|supprime|renomme|écris)\b/iu;
 const politeQuestion =
-  /^(?:(?:hey|hi|hello|ok(?:ay)?|and|also|so|now|then|please|last thing)[\s,.!]+)*(?:(?:can|could|would|will) (?:you|we|u)\b|please\b|(?:peux|pourrais)-tu|(?:pouvez|pourriez)-vous|tu peux)|请|請|帮我|幫我|麻烦|能不能|能否|可以[^\n]{0,40}[吗嗎]/iu;
+  /(?:^|[.!?,;。！？，；]\s*)(?:(?:hey|hi|hello|ok(?:ay)?|and|also|so|now|then|please|thanks|great|perfect|last thing)[\s,.!]+)*(?:(?:can|could|would|will) (?:you|we|u)\b|please\b|mind \w+ing\b|(?:est-ce que )?(?:tu (?:peux|pourrais)|vous (?:pouvez|pourriez)|on peut)\b|(?:peux|pourrais)-tu|(?:pouvez|pourriez)-vous)|请|請|帮我|幫我|麻烦|能不能|能否|(?:可以|能)(?:[帮幫把给給再]|[改加删刪换換调調修补補写寫去])[^\n]{0,40}[吗嗎么麼]|[，,]?\s*(?:好|行|可以)[吗嗎么麼]\s*[?？]$/iu;
 /**
  * In a project that a message may change: whether it asks for more than an answer. The small language model's word for
  * the subject tells that best (170 of 181 easy coding requests in public agent logs, the word lists alone 74).

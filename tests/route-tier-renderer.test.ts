@@ -54,7 +54,7 @@ const state={app:{name:'Fixture',version:'test',platform:'win32',dataDir:'fixtur
 const session=new ComposerSession();
 const f=window.fixture={sent:[],resent:[],previews:[],notices:[],session,state};
 const api=async(path,body,method='POST')=>{
- if(path==='/api/route/tier'){f.previews.push(body);if(body.content.includes('拿不准'))return null;if(body.content.includes('翻译'))return{rule:'翻译'};if(body.content.includes('没回音'))return new Promise(()=>{});return body.content.includes('死锁')?{tier:'strong',cause:'judged',signals:['先查原因']}:body.content.includes('没解决')?{tier:'strong',cause:'again',from:'standard'}:{tier:'standard',cause:'judged',signals:['要动手做，不只是回答']};}
+ if(path==='/api/route/tier'){f.previews.push(body);if(body.content.includes('拿不准'))return null;if(body.content.includes('翻译'))return{rule:'翻译'};if(body.content.includes('没回音'))return new Promise(()=>{});if(body.tier)return{tier:body.tier,cause:'asked'};return body.content.includes('死锁')?{tier:'strong',cause:'judged',signals:['先查原因']}:body.content.includes('没解决')?{tier:'strong',cause:'again',from:'standard'}:{tier:'standard',cause:'judged',signals:['要动手做，不只是回答']};}
  if(path.endsWith('/resend')){f.resent.push({path,body});return{};}
  if(path==='/api/conversations/chat/messages'&&method!=='GET'){f.sent.push(structuredClone(body));return{message:{id:'sent-'+f.sent.length,clientMessageId:body.clientMessageId,conversationId:'chat',role:'user',content:body.content,createdAt:later}};}
  if(method==='GET')return{conversation,messages:state.conversationMessages,workflows:state.workflows};
@@ -131,13 +131,14 @@ app.whenReady().then(async()=>{let win;try{
   win.setSize(1120,760);await read('window.fixture.look("zh-CN","light")');
  }
  assert.equal(await read('document.querySelector(".route-why").textContent'),'留在原来的模型：换一个要重读整段对话');
+ assert.equal(await read('document.querySelector(".route-why").dataset.raised'),undefined,'staying is no step up');
  await type('');await read('window.fixture.previews.length=0');
 
  // While typing: the tier appears on the button once the user pauses, with the reason as its tooltip.
  assert.equal(await label(),'自动');
  await type('给登录页加一个');await type('给登录页加一个忘记密码的链接。');await wait('!!document.querySelector(".composer-route .tier-note")');
  assert.equal(await label(),'自动 · 常规');assert.equal(await read('document.querySelector(".composer-route").title'),'常规档：要动手做，不只是回答');
- assert.deepEqual(await read('window.fixture.previews'),[{content:'给登录页加一个忘记密码的链接。',conversationId:'chat',projectId:'project',files:false,quotes:false,writes:true,pinned:false}],'one question per pause');
+ assert.deepEqual(await read('window.fixture.previews'),[{content:'给登录页加一个忘记密码的链接。',conversationId:'chat',projectId:'project',files:false,quotes:false,writes:true,runtimeId:undefined,tier:undefined}],'one question per pause');
 
  // The keys change the next message only, stop at the top, and are free again at the judged tier.
  assert.equal(await key('ArrowUp'),false,'a plain arrow still moves the caret');
@@ -161,7 +162,7 @@ app.whenReady().then(async()=>{let win;try{
  await read('document.querySelector(".tier-picker input[type=checkbox]").click()');await frame();
  assert.equal(await label(),'自动 · 轻量');
  for(const theme of ['light','dark']){await read('window.fixture.look("zh-CN",'+JSON.stringify(theme)+')');await shot('options-'+theme);}
- await options(false);assert.equal((await send()).tier,'light');
+ await options(false);const lasting=await send();assert.equal(lasting.tier,'light');assert.equal(lasting.tierFromChat,true);
  await type('下一条');await frame();assert.equal(await label(),'自动 · 轻量');assert.equal((await send()).tier,'light');
  // Another tier for one message leaves the chat's own tier alone; the keys work in the options too.
  await type('这一条难一点');await key('ArrowUp',{altKey:true});assert.equal(await label(),'自动 · 常规（仅下一条）');
@@ -173,7 +174,7 @@ app.whenReady().then(async()=>{let win;try{
  await read('document.querySelector(".route-popover button").focus()');assert.equal(await press('keydown','ArrowDown'),true);await frame();
  assert.equal(await label(),'自动 · 常规（仅下一条）');assert.equal(await read('document.querySelectorAll("[role=listbox]").length'),0);assert.equal(await press('keyup','Alt'),true);
  await pick('常规');await pick('高能力');await options(false);
- assert.equal((await send()).tier,'strong');await type('再下一条');assert.equal(await label(),'自动 · 轻量');
+ const once=await send();assert.equal(once.tier,'strong');assert.equal(once.tierFromChat,undefined);await type('再下一条');assert.equal(await label(),'自动 · 轻量');
  await options(true);await pick('自动');await options(false);
 
  // Each step is spoken, back to automatic too, and the button says what it is set to.
@@ -209,7 +210,7 @@ app.whenReady().then(async()=>{let win;try{
 
  // One account called by name still gets a model of the message's tier; a role answers with its own.
  const call=(kind,id,name)=>read('window.fixture.session.changeDraft("conversation:chat",draft=>({...draft,called:'+JSON.stringify([{kind,id,name}])+'}))');
- await type('@Codex 给登录页加一个链接。');await call('executor','codex-cli','Codex');await wait('window.fixture.previews.at(-1).pinned===true');await frame();
+ await type('@Codex 给登录页加一个链接。');await call('executor','codex-cli','Codex');await wait('window.fixture.previews.at(-1).runtimeId==="codex-cli"');await frame();
  assert.match(await label(),/· 常规$/);await key('ArrowUp',{altKey:true});await up();assert.match(await label(),/· 高能力（仅下一条）$/);
  const called=await send();assert.equal(called.runtimeId,'codex-cli');assert.equal(called.tier,'strong');
  await type('@Reviewer 给登录页加一个链接。');await call('role','reviewer','Reviewer');await frame();assert.doesNotMatch(await label(),/常规|高能力/);

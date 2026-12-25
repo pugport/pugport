@@ -3533,6 +3533,11 @@ ${report.text}`,
     if (message.externalRequest) throw new Error('外部代理消息不能编辑或重新发送。');
     return { message, workflow };
   }
+  /** The composer shows no tier on such an account, so one the chat was given before doesn't count there. */
+  private hasOneModel(runtimeId?: string): boolean {
+    const card = runtimeId && this.controller.snapshots.find((item) => item.id === runtimeId);
+    return !!card && card.models.length < 2;
+  }
   /**
    * A resend runs again as the owner sends it now: with `selection`, the executor, model and effort in the composer
    * at that moment (a pick holds strictly, as in the composer); without it, what the earlier attempt used.
@@ -3549,7 +3554,6 @@ ${report.text}`,
     // Resent on a local model, it stays here: a device, the members called and the free relay of the earlier
     // attempt are not carried over.
     const local = !!now && !!this.controller.localCard(now.runtimeId, now.model);
-    const account = now?.runtimeId && this.controller.snapshots.find((item) => item.id === now.runtimeId);
     return {
       content: resumedInput?.content ?? message.content,
       mode: workflow?.originalIntent?.mode ?? previous?.mode ?? 'auto',
@@ -3575,8 +3579,7 @@ ${report.text}`,
         model: previous?.model,
         effort: previous?.effort,
       }),
-      // The composer shows no tier on an account with one model, so the chat's earlier choice doesn't count there.
-      ...(account && account.models.length < 2
+      ...(this.hasOneModel(now?.runtimeId)
         ? {}
         : selection?.tier
           ? { tier: selection.tier, tierFromChat: true }
@@ -3678,12 +3681,29 @@ ${report.text}`,
         .find((run) => !run.visualAssistant);
       if (!ran) throw new Error('这条消息还没有回答，不能换更强的模型再答。');
       input.strongerThan = this.reaches(ran);
-      // Routing could take a weaker model than the strong one picked by hand, so that one thinks longer itself.
-      if (input.strongerThan === 'strong' && !ran.route.why) {
-        const model = this.controller.snapshots
-          .find(({ id }) => id === ran.route.runtimeId)
-          ?.models.find(({ id }) => id === ran.route.model);
-        Object.assign(input, { model: ran.route.model, effort: nearestEffort(model?.efforts ?? [], 'xhigh') });
+      // Routing could take a weaker model than the strong one picked by hand, so that one thinks longer itself, as
+      // long as its account is still the one chosen and can take the message.
+      const { runtimeId, model: id } = ran.route;
+      const model = this.controller.snapshots
+        .find((card) => card.id === runtimeId)
+        ?.models.find((item) => item.id === id);
+      const byHand = workflow && userPicked(workflow) && (!input.runtimeId || input.runtimeId === runtimeId);
+      if (input.strongerThan === 'strong' && !ran.route.why && byHand && model) {
+        const pick = { model: id, effort: nearestEffort(model.efforts, 'xhigh') };
+        try {
+          this.controller.preview({
+            prompt: input.content,
+            projectPath: this.store.get<Project>('project', workflow.projectId)!.path,
+            kind: 'general',
+            executionPolicy: input.executionPolicy,
+            permissionMode: input.permissionMode,
+            runtimeId,
+            ...pick,
+          });
+          Object.assign(input, pick);
+        } catch {
+          // Out of usage or signed out: routing finds another of its tier.
+        }
       }
     }
     return this.send(conversationId, input, undefined, undefined, { existingUserMessageId: message.id, rerun: true });
@@ -7970,6 +7990,7 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
        AND json_extract(workflow.value,'$.deletedAt') IS NULL
        AND json_extract(workflow.value,'$.delegation') IS NULL
        AND COALESCE(json_extract(workflow.value,'$.followUp.kind'),'')<>'continue'
+       AND json_extract(workflow.value,'$.supersededBy') IS NULL
        AND (json_extract(workflow.value,'$.status') IN ('blocked','failed','interrupted') OR
          (json_extract(workflow.value,'$.status')='cancelled' AND json_extract(workflow.value,'$.stopped')=1))
        AND json_extract(message.value,'$.role')='user' ORDER BY message.rowid DESC LIMIT 1`,
@@ -8119,6 +8140,8 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
     const old = this.store.get<Workflow>('workflow', id);
     this.restoreAutoArchivedWorkflow(old);
     if (!old) throw new Error('工作流不存在。');
+    if (overrides.tierFromChat && this.hasOneModel((old.ownSelection ?? old.input).runtimeId))
+      overrides = { ...overrides, tier: undefined, tierFromChat: undefined };
     if (old.deletedAt) throw new Error('任务已删除，不会重新执行。');
     if (old.archivedAt) throw new Error('请先恢复已归档的子任务，再继续执行。');
     if (old.delegation && !(old.delegation.role === 'reviewer' && old.delegation.review))
@@ -8348,11 +8371,12 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
     const automatic = automaticallyRouted(old);
     if (again && (tier || automatic)) {
       const own = old.ownSelection ?? old.input;
-      // The model the user picked for the task gives way to the tier they pick now; their account stays.
+      // The model the user picked for the task gives way to the tier they pick now; their account stays, and an
+      // effort they set for any model.
       const account = userPicked(old) && (own.runtimeId || own.provider);
       return {
         model: undefined,
-        effort: undefined,
+        effort: account && !own.model ? own.effort : undefined,
         ...(account ? {} : { runtimeId: undefined, provider: undefined }),
         ...(account || automatic ? {} : { automaticExecutorSelection: true, allowExecutorFallback: true }),
       };
@@ -10212,6 +10236,8 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
           continuationRunId: run.id,
           continuationNewTask: startsNewWork(content),
           continuationContext: { tokens: run.context.tokens, endedAt: run.endedAt },
+          // A greeting or thanks is answered without the chat's session, as when it runs.
+          ...(isSelfContainedChat(content) ? { latencySensitiveChat: true } : {}),
         },
         choice,
       );
@@ -10267,7 +10293,7 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
         !this.isDelegatedInstruction(message),
     );
     // "Go on" and "still broken" after a thank-you are about the work before it.
-    const work = asks.findIndex((ask, index) => ask && !isCourtesy(newestFirst[index]!.content));
+    const work = asks.findIndex((ask, index) => ask && !this.startedNothing(newestFirst[index]!));
     const asked = resumed >= 0 ? resumed : work >= 0 ? work : asks.indexOf(true);
     const message = newestFirst[asked];
     if (!message) return;
@@ -10277,7 +10303,7 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
     const answers =
       resumed >= 0
         ? newestFirst.slice(0, asked).filter((item) => item.workflowId === now.resumed)
-        : newestFirst.slice(asks.lastIndexOf(true, asked - 1) + 1, asked);
+        : newestFirst.slice(0, asked);
     const turn: LastTurn = {
       user: request.slice(0, 1500),
       end: answers.find((item) => item.role === 'assistant')?.content.slice(-300),
@@ -10300,12 +10326,21 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
     if (!previous.waitingOn) turn.fault = runFault(run);
     return turn;
   }
+  /** Thanks, a greeting or an "ok". After a question or an offer the same words set work going: then the turn counts. */
+  private startedNothing(message: ConversationMessage): boolean {
+    // Nor does "go on" say how hard the work is when no tier is on record for it.
+    if (!message.resumed && carriesOn.test(message.content.trim())) return !this.ranOn(message);
+    if (!isCourtesy(message.content)) return false;
+    const task = message.workflowId ? this.store.get<Workflow>('workflow', message.workflowId) : undefined;
+    if (task && this.storedRuns(task).some((run) => run.storySummary?.toolCallCount)) return false;
+    return this.controller.settings.routeGoal === 'quality' || (this.ranOn(message)?.tier ?? 'light') === 'light';
+  }
   /** The tier a message was answered on or, if its task never started, was to be. */
   private ranOn(
     message: ConversationMessage,
     task = message.workflowId ? this.store.get<Workflow>('workflow', message.workflowId) : undefined,
     run = task && this.storedRuns(task).find((item) => !item.visualAssistant),
-  ): Pick<RouteWhy, 'tier' | 'near'> | undefined {
+  ): ConversationMessage['ranOn'] {
     if (!task) return message.ranOn;
     // A model the user named says nothing about the tiers; an account they pinned leaves the model to PugPort.
     if (userPicked(task) && (task.ownSelection ?? task.input).model) return;
@@ -10316,7 +10351,14 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
       : (why?.tier ?? (strongerThan ? steppedTier(strongerThan, 1) : task.input.tier));
     // Light work on files may have got a model above the smallest without being nearly General.
     const near = why?.near || (run && why?.tier === 'light' && !why.ran && this.modelTierOf(run) !== 'light');
-    return tier && { tier, ...(near ? { near: true } : {}) };
+    if (!tier) return;
+    const fault = run && !task.waitingOn ? runFault(run) : undefined;
+    return {
+      tier,
+      ...(near ? { near: true } : {}),
+      ...(run ? { reaches: this.reaches(run) } : {}),
+      ...(fault ? { fault } : {}),
+    };
   }
   /** The highest tier for which this account would pick the model that ran: on Claude, Sonnet does two of them. */
   private reaches(run: RunRecord): RouteTier {
