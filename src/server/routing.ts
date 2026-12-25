@@ -238,7 +238,7 @@ function taskPolicy(input: RunInput, settings: Settings, task?: TaskFloor) {
   // (workspace judgeLaya). For Quality only a judgment that has weighed the goal does (tier-choice.ts).
   const layaDecides = !!suggestedTier && input.agentChild !== true && (goal !== 'quality' || !!input.tierWhy);
   if (suggestedTier) complex = suggestedTier === 'strong' || (input.agentChild !== true && !layaDecides && complex);
-  // Weighing sources is never light work; without a judged tier it keeps the strongest model.
+  // Without a judged tier, weighing sources keeps the strongest model.
   complex ||= research && !layaDecides;
   const callerTier = input.agentChild === true && !!suggestedTier;
   // Named files raise the floor only for a request to change code, not to rename or translate a couple of files.
@@ -258,7 +258,7 @@ function taskPolicy(input: RunInput, settings: Settings, task?: TaskFloor) {
     goal === 'quality' && !asked
       ? false
       : suggestedTier
-        ? !complex && !coordinator && suggestedTier === 'light' && (asked || !research)
+        ? !complex && !coordinator && suggestedTier === 'light'
         : goal === 'save'
           ? !complex && !coordinator
           : !complex && !coordinator && (kind === 'routine' || accepted?.complexity === 'simple' || lightMember);
@@ -279,7 +279,7 @@ function taskPolicy(input: RunInput, settings: Settings, task?: TaskFloor) {
     !input.effort && input.suggestedEffort && isEffortLevel(input.suggestedEffort) ? input.suggestedEffort : undefined;
   if (
     suggested &&
-    (routineFloor || (research && !asked)) &&
+    (routineFloor || (research && !layaDecides)) &&
     effortLevels.indexOf(suggested) < effortLevels.indexOf('medium')
   )
     suggested = undefined;

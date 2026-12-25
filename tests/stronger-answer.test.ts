@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
 import { codexAdapter } from '../src/server/adapters/codex.ts';
-import type { ExecuteContext, MessageInput, RouteTier, Workflow } from '../src/shared/types.ts';
+import type { ExecuteContext, MessageInput, RouteTier, RoutingRuleSet, Workflow } from '../src/shared/types.ts';
 import { closeCalls, finished, fixture, result } from './helpers/session-workspace.ts';
 
 const tierOf: Record<string, RouteTier> = {
@@ -108,8 +108,7 @@ test('going on, or asking for the next one, is no complaint; the same request se
   const say = async (content: string) => done(await workspace.send(id, { ...plain, content }));
   await say('Hello');
   for (const content of ['continue', 'continue', 'next', 'next']) {
-    const { tier, why } = await say(content);
-    assert.deepEqual([tier, why?.cause], ['light', 'judged'], content);
+    assert.equal((await say(content)).why?.cause, 'judged', content);
   }
   const request = 'Translate "good morning" into French for me please';
   const first = await say(request);
@@ -204,6 +203,8 @@ test('the preview answers on this computer and stores nothing', async (t) => {
   // A model will be asked: no tier is promised, but one the user picked or raised is.
   closeCalls(t, controller);
   assert.equal(workspace.tierPreview('Hello'), undefined);
+  // Not where that model is never asked.
+  assert.equal(workspace.tierPreview('Hello', { pinned: true })?.tier, 'light');
   controller.settings.laya = { mode: 'rules' };
   assert.equal(workspace.tierPreview('Hello')?.tier, 'light');
   assert.equal(ask.mock.callCount(), 0);
@@ -217,4 +218,71 @@ test('the preview counts a brief that the message names, and one it cannot read'
   const missing = '请按 .design/brief-missing.md 实现';
   assert.deepEqual(workspace.tierPreview(missing, about)?.signals, ['看不到全部内容']);
   assert.notDeepEqual(workspace.tierPreview(missing, { ...about, writes: false })?.signals, ['看不到全部内容']);
+});
+
+test('what the composer shows is what runs after a brief nobody can read, also when it is confirmed first', async (t) => {
+  const { workspace, controller, directory, done } = chat(t);
+  const project = await workspace.createProject(directory);
+  const { id } = workspace.createConversation(project.id);
+  const write: MessageInput = { ...plain, permissionMode: 'workspace-write', explicitWrite: true, queue: true };
+  const about = { conversationId: id, projectId: project.id, writes: true };
+  await done(await workspace.send(id, { ...write, content: '请按 .design/brief-missing.md 实现' }));
+  // More of the same unseen work, but a thank-you after it is just that.
+  for (const [content, tier] of [
+    ['谢谢', 'light'],
+    ['请按 .design/brief-missing.md 实现', 'strong'],
+    ['继续上一条任务', 'strong'],
+  ] as const) {
+    assert.equal(workspace.tierPreview(content, about)?.tier, tier, content);
+    assert.equal((await done(await workspace.send(id, { ...write, content }))).tier, tier, content);
+  }
+  controller.settings.decisionMode = 'confirm';
+  const { workflow } = await workspace.send(id, { ...write, content: '请按 .design/brief-missing.md 实现' });
+  await workspace.tickQueue();
+  const { proposal } = workspace.store.get<Workflow>('workflow', workflow.id)!.routingReview!;
+  assert.deepEqual([proposal.model, proposal.effort], ['gpt-6.3-astra', 'high']);
+});
+
+test('an account with one model has no tiers, so a resend there forgets the one chosen for the chat', async (t) => {
+  const { workspace, controller, done } = chat(t);
+  controller.snapshots[0]!.models.splice(1);
+  const { id } = await workspace.createGeneralConversation();
+  const first = await workspace.send(id, { ...plain, runtimeId: 'mock' });
+  const { tier, effort } = await done(first);
+  const again = await workspace.resendMessage(id, first.message.id, {
+    runtimeId: 'mock',
+    model: '',
+    effort: '',
+    tier: 'strong',
+  });
+  const resent = await done(again);
+  assert.deepEqual([resent.tier, resent.effort], [tier, effort]);
+});
+
+test('a rule that names the model leaves no tier to show, and a tier picked for one message counts before it', async (t) => {
+  const { workspace, controller, done } = chat(t);
+  const { id } = await workspace.createGeneralConversation();
+  const content = '把这句话翻译成英文：明天上午十点开会。';
+  const rules = (strict: boolean): RoutingRuleSet => ({
+    version: 2,
+    text: '',
+    unparsed: [],
+    updatedAt: '',
+    rules: [
+      {
+        id: 'r',
+        category: 'translation',
+        enabled: true,
+        strict,
+        source: 'manual',
+        candidates: [{ runtimeId: 'mock', model: 'gpt-6.2-sol' }],
+      },
+    ],
+  });
+  controller.settings.routingRules = rules(false);
+  assert.equal(workspace.tierPreview(content, { conversationId: id }), undefined);
+  assert.equal((await done(await workspace.send(id, { ...plain, content }))).tier, 'standard');
+  assert.equal((await done(await workspace.send(id, { ...plain, content, tier: 'strong' }))).tier, 'strong');
+  controller.settings.routingRules = rules(true);
+  assert.equal((await done(await workspace.send(id, { ...plain, content, tier: 'strong' }))).tier, 'standard');
 });

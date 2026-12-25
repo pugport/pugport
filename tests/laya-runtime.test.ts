@@ -335,12 +335,17 @@ test('a cloud request that hangs until the judgment gives up starts the pause; a
       return runtime.predict(state, { signal: inferenceSignal });
     },
   });
+  const requests = async (count: number) => {
+    while (calls < count) await new Promise(setImmediate);
+  };
   const user = new AbortController();
   const stopped = workspace.judgeTask({}, {}, user.signal);
+  await requests(1);
   user.abort();
   assert.equal((await stopped).reason, 'cancelled');
   assert.equal(runtime.status().state, 'ready');
   const hung = workspace.judgeTask({}, {}, new AbortController().signal);
+  await requests(2);
   t.mock.timers.tick(2500);
   assert.equal((await hung).reason, 'timeout');
   assert.equal((await runtime.predict(state)).reason, 'cooldown');

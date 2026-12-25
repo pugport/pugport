@@ -60,10 +60,12 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  type KeyboardEvent as ReactKeyboardEvent,
   type MouseEventHandler,
   type ReactNode,
   type RefObject,
 } from 'react';
+import { flushSync } from 'react-dom';
 import { cursorModelForPin } from '../shared/model-family';
 import { executorSelectionStatus } from './executor-selection';
 import { listAgentPresets } from '../shared/agent-presets';
@@ -188,7 +190,7 @@ import { ImageViewer, type ViewerMarkup } from './ImageViewer';
 import { generatedImageCaption, MessageAttachments } from './MessageAttachments';
 import type { MarkupResult } from './ImageMarkup';
 import { markupQuoteText } from '../shared/markup-text';
-import { MAX_QUOTES, MAX_QUOTE_LENGTH } from '../shared/quotes';
+import { MAX_QUOTES, MAX_QUOTE_LENGTH, quotedIntent } from '../shared/quotes';
 import { sentQuotes } from './composer-session';
 import { ClaimsCheck, FactCheck, StepReport } from './ClaimsCheck';
 import { continuedPredecessors, conversationTimeline, type SteeringStage } from './conversation-timeline';
@@ -3592,9 +3594,6 @@ export function ConversationWorkspace({
   const oneModel =
     (!!runtimeId && execution.models.length < 2) ||
     (conversation?.workMode === 'hybrid' && !!conversation.hybridRoute?.cloud.model);
-  const teamChat = conversation?.workMode === 'navigator' || conversation?.workMode === 'group';
-  const tiered = !model && !oneModel && !draft.freeChain && !called.length && !teamChat;
-  const pickedTier = tiered ? draft.tier || remembered.tier || undefined : undefined;
   // With a local model picked, /search stays a local turn: the server refuses it, or with 本机搜索 on the local model
   // searches by keywords. It never goes to PugPort's cloud search.
   const directSearch =
@@ -3605,6 +3604,17 @@ export function ConversationWorkspace({
       draft.freeChain ||
       (draft.agentPresetId && !['standard', 'auto'].includes(draft.agentPresetId))
     );
+  const teamChat =
+    !!conversation?.swarm || conversation?.workMode === 'navigator' || conversation?.workMode === 'group';
+  const tiered =
+    !model &&
+    !oneModel &&
+    !draft.freeChain &&
+    !called.length &&
+    !teamChat &&
+    !directSearch &&
+    !draftRole?.preferredModel;
+  const pickedTier = tiered ? draft.tier || remembered.tier || undefined : undefined;
   const chosenRuntime = execution.chosenRuntime;
   // Picking an executor only sets the next message. While a task runs on another one, moving that task over is a
   // choice of its own; packs, the Navigator and local redaction pick their own executors.
@@ -4275,19 +4285,29 @@ export function ConversationWorkspace({
   const routePreview = useRoutePreview(
     api,
     atHome && !runtimeId && !conversation?.workMode && !called.length && content.trim() && previewPath
-      ? { prompt: content, projectPath: previewPath }
+      ? { prompt: content, projectPath: previewPath, tier: pickedTier }
       : undefined,
   );
   // Words added to the running task stay with its model, so they have no tier of their own.
   const joinsTask = !!steeringRun && autoSteer && !hasSchedule;
-  const tierPreview = useTierPreview(api, tiered && !directSearch && !joinsTask ? content : '', {
+  const tierPreview = useTierPreview(api, tiered && !joinsTask ? quotedIntent(content, quotes) : '', {
     conversationId: conversation?.id,
     projectId: project?.id,
     files: attachments.length > 0,
     writes: !composerReadOnly,
+    pinned: !!runtimeId,
+    running,
   });
+  const routeId = useId();
+  const tierReason = !pickedTier && tierPreview ? whyLines(tierPreview)[0] : undefined;
   const shownTier = pickedTier ?? tierPreview?.tier;
   const altStep = useRef(false);
+  /** On Windows a lone Alt release opens the window's menu; after a tier step it was not alone. */
+  const releaseAlt = (event: ReactKeyboardEvent) => {
+    if (event.key !== 'Alt') return;
+    if (altStep.current) event.preventDefault();
+    altStep.current = false;
+  };
   const [tierStepped, setTierStepped] = useState(false);
   /** Up or down from what the message would get now; back at the judgment, it is automatic again. */
   const stepTier = (step: 1 | -1) => {
@@ -5660,6 +5680,19 @@ export function ConversationWorkspace({
                   role="dialog"
                   aria-label="执行器与任务选项"
                   aria-modal="true"
+                  // Before the controls inside, whose own arrows open lists: up is a stronger model, as in the text box.
+                  onKeyDownCapture={(event) => {
+                    const step = tiered ? tierStep(event, state.app.commandKey) : 0;
+                    if (!step) return;
+                    event.preventDefault();
+                    event.stopPropagation();
+                    altStep.current = true;
+                    const picker = (event.target as HTMLElement).closest('.tier-picker');
+                    flushSync(() => stepTier(step));
+                    // What had the focus may be gone, or no longer be the choice.
+                    picker?.querySelector<HTMLElement>('[aria-checked="true"]')?.focus();
+                  }}
+                  onKeyUp={releaseAlt}
                 >
                   <div className="composer-chips">
                     <WorkspaceExecutionFields
@@ -5705,7 +5738,6 @@ export function ConversationWorkspace({
                         lasting={!draft.tier && !!remembered.tier}
                         commandKey={state.app.commandKey}
                         onChange={chooseTier}
-                        onStep={stepTier}
                       />
                     )}
                     <button
@@ -6182,9 +6214,7 @@ export function ConversationWorkspace({
                   }}
                   onKeyUp={(event) => {
                     if (event.key === 'Enter' && !composition.current.active) composition.current.endedAt = -Infinity;
-                    // On Windows a lone Alt release opens the window's menu; after a tier step it was not alone.
-                    if (event.key === 'Alt' && altStep.current) event.preventDefault();
-                    if (event.key === 'Alt') altStep.current = false;
+                    releaseAlt(event);
                   }}
                 />
                 <div className="composer-bottom">
@@ -6411,15 +6441,15 @@ export function ConversationWorkspace({
                       onMouseDown={(event) => event.stopPropagation()}
                       aria-expanded={options}
                       aria-label="调度选项"
-                      aria-describedby="composer-route-now composer-route-tier"
-                      title={(!pickedTier && tierPreview && whyLines(tierPreview)[0]) || '选择执行器、模型和思考强度'}
+                      aria-describedby={['now', 'tier', 'why'].map((part) => `${routeId}-${part}`).join(' ')}
+                      title={tierReason || '选择执行器、模型和思考强度'}
                       onClick={() => {
                         setOptions(!options);
                         setScheduleOpen(false);
                         setPlusOpen(false);
                       }}
                     >
-                      <span id="composer-route-now">
+                      <span id={`${routeId}-now`}>
                         {(inheritProjectRouting && !runtimeId
                           ? withNames('项目默认 · {0}', [projectRoutingLabel ?? translateInterfaceText('自动')])
                           : routingProfile?.name) ??
@@ -6439,10 +6469,18 @@ export function ConversationWorkspace({
                         )}
                       </span>
                       {shownTier && (
-                        <TierNote tier={shownTier} once={!!draft.tier} why={pickedTier ? undefined : tierPreview} />
+                        <TierNote
+                          id={`${routeId}-tier`}
+                          tier={shownTier}
+                          once={!!draft.tier}
+                          why={pickedTier ? undefined : tierPreview}
+                        />
                       )}
                       <ChevronDown size={13} aria-hidden="true" />
                     </button>
+                    <span id={`${routeId}-why`} className="sr-only">
+                      {tierReason}
+                    </span>
                     <span className="sr-only" role="status">
                       {draft.tier && pickedTier
                         ? `下一条用${tierNames[pickedTier]}档`

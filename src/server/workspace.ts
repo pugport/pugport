@@ -150,7 +150,7 @@ import {
 } from './conversation-routing.ts';
 import { ruleFor, upgradeRouting } from '../shared/conversation-routing.ts';
 import { taskCategory } from './task-category.ts';
-import { layaPolicy, unreadableBrief } from './laya-policy.ts';
+import { layaPolicy, sizeUnknown } from './laya-policy.ts';
 import {
   applyLayaRunHints,
   emptyLayaPolicy,
@@ -224,7 +224,7 @@ import { appendLaneEvent } from './lane-events.ts';
 import { carriesOn } from './task-rules.ts';
 import { modelTier } from './model-selection.ts';
 import { sentAgain, tierEffort, type LastTurn } from './tier-choice.ts';
-import { judgingTurn } from './difficulty.ts';
+import { judgingTurn, type Difficulty } from './difficulty.ts';
 import { tierNames } from '../shared/route-why.ts';
 import {
   applyTaskJudgment,
@@ -859,7 +859,9 @@ export class Workspace {
       },
       { last, asked: workflow.input.tier, strongerThan: workflow.input.strongerThan },
     );
-    return { brief, choice };
+    const unseen =
+      workflow.input.permissionMode !== 'read-only' && (brief === null || !!workflow.priorTaskRouting?.briefUnreadable);
+    return { unseen, choice: unseen ? sizeUnknown(choice) : choice };
   }
   private async judgeLaya(workflow: Workflow, project: Project, signal: AbortSignal, inferenceSignal = signal) {
     if (workflow.laya || workflow.delegation || workflow.input.backgroundTrigger) return;
@@ -873,7 +875,7 @@ export class Workspace {
       this.controller.settings.laya?.mode !== 'local' && this.controller.settings.laya?.mode !== 'rules',
     );
     const mode = this.controller.settings.laya?.mode ?? 'rules';
-    const { brief, choice } = this.turnTier(workflow, project, message);
+    const { unseen, choice } = this.turnTier(workflow, project, message);
     const inference =
       (mode === 'cloud' || mode === 'jev') && this.notRecorded(conversation, project)
         ? skippedLaya('not_recorded')
@@ -905,9 +907,7 @@ export class Workspace {
         permissionMode: workflow.input.permissionMode,
         permissionReauthorized: workflow.input.permissionReauthorized,
         explicitWrite: hasExplicitWrite(workflow.input),
-        briefUnreadable:
-          workflow.input.permissionMode !== 'read-only' &&
-          (brief === null || workflow.priorTaskRouting?.briefUnreadable),
+        briefUnreadable: unseen,
         choice,
       },
       this.controller.targets,
@@ -3533,6 +3533,7 @@ ${report.text}`,
     // Resent on a local model, it stays here: a device, the members called and the free relay of the earlier
     // attempt are not carried over.
     const local = !!now && !!this.controller.localCard(now.runtimeId, now.model);
+    const account = now?.runtimeId && this.controller.snapshots.find((item) => item.id === now.runtimeId);
     return {
       content: resumedInput?.content ?? message.content,
       mode: workflow?.originalIntent?.mode ?? previous?.mode ?? 'auto',
@@ -3558,7 +3559,8 @@ ${report.text}`,
         model: previous?.model,
         effort: previous?.effort,
       }),
-      tier: selection ? selection.tier : previous?.tier,
+      // The composer shows no tier on an account with one model, so the chat's earlier choice doesn't count there.
+      tier: account && account.models.length < 2 ? undefined : selection ? selection.tier : previous?.tier,
       routineId: previous?.routineId,
       agentPresetId: previous?.agentPresetId,
       review: previous?.review,
@@ -10062,23 +10064,60 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
   /** What the built-in judgment says of this text as the chat's next message. Nothing is stored or leaves this computer. */
   tierPreview(
     content: string,
-    about: { conversationId?: string; projectId?: string; files?: boolean; writes?: boolean } = {},
+    about: { conversationId?: string; projectId?: string; files?: boolean; writes?: boolean; pinned?: boolean } = {},
   ): RouteWhy | undefined {
-    const messages = about.conversationId ? this.store.messages(about.conversationId).reverse() : [];
+    const { settings } = this.controller;
+    const conversation = about.conversationId
+      ? this.store.get<Conversation>('conversation', about.conversationId)
+      : undefined;
+    const project = about.projectId ? this.store.get<Project>('project', about.projectId) : undefined;
+    const messages = conversation ? this.store.messages(conversation.id).reverse() : [];
     const last = this.lastTurn(
       messages.filter((message) => message.replyIdentity?.kind !== 'system'),
       { content, files: about.files },
     );
-    const project = about.projectId ? this.store.get<Project>('project', about.projectId) : undefined;
     const brief = project && about.writes ? referencedBrief(content, project.path) : undefined;
-    const text = [content, brief].filter(Boolean).join('\n\n');
-    const { why, close } = this.controller.chooseTier(
-      { text, follow: !!last, before: last, files: about.files },
+    const judged = this.controller.chooseTier(
+      { text: [content, brief].filter(Boolean).join('\n\n'), follow: !!last, before: last, files: about.files },
       { last },
     );
-    if (brief === null && why.cause === 'judged') return unreadableBrief;
-    // The model the user chose for close calls has the last word on this one.
-    return close && (this.controller.settings.laya?.mode ?? 'rules') !== 'rules' ? undefined : why;
+    if (!about.pinned && this.ruleNamesModel(content, judged.judged.category, about.writes, conversation, project))
+      return;
+    const unseen =
+      brief === null || (project && about.writes && this.taskBefore(content, true, messages, project)?.briefUnreadable);
+    const { why, close } = unseen ? sizeUnknown(judged) : judged;
+    // The model the user chose for close calls has the last word on this one, in the chats where it is asked.
+    const mode = settings.laya?.mode ?? 'rules';
+    const asks =
+      mode !== 'rules' &&
+      !about.pinned &&
+      settings.decisionMode !== 'confirm' &&
+      conversation?.workMode !== 'hybrid' &&
+      !conversation?.incognito &&
+      (mode === 'local' || !this.notRecorded(conversation, project));
+    return close && asks ? undefined : why;
+  }
+  /** Whether a routing rule for this kind of work picks the model itself, so that no tier decides it. */
+  private ruleNamesModel(
+    content: string,
+    likely: Difficulty['category'],
+    writes: boolean | undefined,
+    conversation: Conversation | undefined,
+    project: Project | undefined,
+  ): boolean {
+    const rules = conversationRuleSet(this.controller.settings, conversation ?? {}, project);
+    if (!rules?.rules.length) return false;
+    const category = taskCategory({
+      prompt: content,
+      permissionMode: writes ? 'workspace-write' : 'read-only',
+      projectPath: project?.path,
+      categories: rules.categories,
+    });
+    const rule = matchRule(
+      rules.rules,
+      category.confidence === 'low' && likely ? { id: likely, confidence: 'low', reason: '' } : category,
+    );
+    return !!rule?.candidates.every((candidate) => candidate.model);
   }
   /** What the chat's turn before this message says about how hard the work is, and whether that turn did it. */
   private lastTurn(
@@ -10121,33 +10160,46 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
   private priorTaskRouting(workflow: Workflow, project: Project): Workflow['priorTaskRouting'] {
     if (workflow.input.permissionMode === 'read-only') return;
     if (workflow.delegation || workflow.input.backgroundTrigger) return;
-    const previousMessage = this.store
-      .contextMessages(workflow.conversationId, workflow.userMessageId)
-      .reverse()
-      .find((message) => message.role === 'user' && message.workflowId && message.workflowId !== workflow.id);
-    const previous = previousMessage?.workflowId && this.store.get<Workflow>('workflow', previousMessage.workflowId);
+    return this.taskBefore(
+      workflow.input.intentText || workflow.input.content,
+      hasExplicitWrite(workflow.input),
+      this.store
+        .contextMessages(workflow.conversationId, workflow.userMessageId)
+        .reverse()
+        .filter((message) => message.workflowId !== workflow.id),
+      project,
+    );
+  }
+  /** The writing task a short next message belongs to. Used to size it: it never grants access or pins a model. */
+  private taskBefore(
+    text: string,
+    explicitWrite: boolean,
+    newestFirst: ConversationMessage[],
+    project: Project,
+  ): Workflow['priorTaskRouting'] {
+    const message = newestFirst.find((item) => item.role === 'user' && item.workflowId);
+    const previous = message?.workflowId && this.store.get<Workflow>('workflow', message.workflowId);
     if (
       !previous ||
-      previous.projectId !== workflow.projectId ||
-      previous.conversationId !== workflow.conversationId ||
+      previous.projectId !== project.id ||
+      previous.conversationId !== message.conversationId ||
       previous.delegation
     )
       return;
-    const text = workflow.input.intentText || workflow.input.content;
     const priorText = previous.input.intentText || previous.input.content;
     const previousWrite =
       previous.input.permissionMode === 'workspace-write' &&
       (hasExplicitWrite(previous.input) || requestsFileChanges(priorText));
     const refersBack = previousWrite && (continuesPrevious.test(text) || carriesOn.test(text.trim()));
     const shortWriteFollowup =
-      text.trim().length <= 200 && previousWrite && (requestsFileChanges(text) || hasExplicitWrite(workflow.input));
+      text.trim().length <= 200 && previousWrite && (requestsFileChanges(text) || explicitWrite);
     if (!refersBack && !shortWriteFollowup) return;
-    // Classification context only: it never grants access or pins the previous executor/model.
     const brief = this.referencedBrief(previous, project);
     const inherited = refersBack ? previous.priorTaskRouting : undefined;
     return {
       prompt: [inherited?.prompt, priorText, brief].filter(Boolean).join('\n\n').slice(-20_000),
-      briefUnreadable: brief === null || inherited?.briefUnreadable === true,
+      // "Go on" is that same unseen work; a thank-you after it is not.
+      briefUnreadable: refersBack && (brief === null || inherited?.briefUnreadable === true),
     };
   }
   private dependencyContext(workflow: Workflow) {

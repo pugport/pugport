@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 import { ArrowUp, Loader2 } from 'lucide-react';
 import { tierNames, tierOrder, whyLines } from '../shared/route-why';
 import type { RouteTier, RouteWhy, RunRecord, Workflow } from '../shared/types';
@@ -16,6 +16,8 @@ export function useTierPreview(
     projectId,
     files,
     writes,
+    pinned,
+    running,
   }: {
     conversationId?: string;
     projectId?: string;
@@ -23,6 +25,10 @@ export function useTierPreview(
     files: boolean;
     /** The message may change files, so a brief it names counts too. */
     writes: boolean;
+    /** The user chose the account. */
+    pinned: boolean;
+    /** A turn is still working: how it ends can change the tier of the next message. */
+    running: boolean;
   },
 ): RouteWhy | undefined {
   const [why, setWhy] = useState<RouteWhy>();
@@ -32,7 +38,7 @@ export function useTierPreview(
     let current = true;
     const timer = setTimeout(() => {
       // Without an answer the button simply goes on saying 自动.
-      api<RouteWhy | null>('/api/route/tier', { content: text, conversationId, projectId, files, writes }).then(
+      api<RouteWhy | null>('/api/route/tier', { content: text, conversationId, projectId, files, writes, pinned }).then(
         (value) => current && setWhy(value ?? undefined),
         () => current && setWhy(undefined),
       );
@@ -41,7 +47,7 @@ export function useTierPreview(
       current = false;
       clearTimeout(timer);
     };
-  }, [api, text, conversationId, projectId, files, writes]);
+  }, [api, text, conversationId, projectId, files, writes, pinned, running]);
   return why;
 }
 
@@ -60,35 +66,24 @@ export function TierPicker({
   lasting,
   commandKey,
   onChange,
-  onStep,
 }: {
   value: RouteTier | '';
   /** The choice holds for the whole chat, not only for the next message. */
   lasting: boolean;
   commandKey?: boolean;
   onChange: (tier: RouteTier | '', lasting: boolean) => void;
-  onStep: (step: 1 | -1) => void;
 }) {
+  const label = useId();
   return (
-    <div
-      className="tier-picker"
-      // Before the choices below, whose own arrows go left and right: up is stronger here, as in the text box.
-      onKeyDownCapture={(event) => {
-        const step = tierStep(event, commandKey);
-        if (!step) return;
-        event.preventDefault();
-        event.stopPropagation();
-        onStep(step);
-      }}
-    >
+    <div className="tier-picker">
       <div className="tier-picker-head">
-        <span id="tier-picker-label">模型档位</span>
+        <span id={label}>模型档位</span>
         <span aria-hidden="true">
           <kbd>{shownKeys('Alt+↑', commandKey)}</kbd> <kbd>{shownKeys('Alt+↓', commandKey)}</kbd>
         </span>
       </div>
       <SegmentedControl<RouteTier | ''>
-        ariaLabelledBy="tier-picker-label"
+        ariaLabelledBy={label}
         value={value}
         options={[{ value: '', label: '自动' }, ...tierOrder.map((tier) => ({ value: tier, label: tierNames[tier] }))]}
         onChange={(tier) => onChange(tier, lasting && !!tier)}
@@ -106,14 +101,9 @@ export function TierPicker({
 }
 
 /** What the composer's button adds after 自动: the tier the next message gets. */
-export function TierNote({ tier, once, why }: { tier: RouteTier; once: boolean; why?: RouteWhy }) {
+export function TierNote({ id, tier, once, why }: { id: string; tier: RouteTier; once: boolean; why?: RouteWhy }) {
   return (
-    <span
-      id="composer-route-tier"
-      className="tier-note"
-      data-raised={!!why?.from || undefined}
-      data-chosen={!why || undefined}
-    >
+    <span id={id} className="tier-note" data-raised={!!why?.from || undefined} data-chosen={!why || undefined}>
       {' · '}
       {why?.from && <ArrowUp size={11} aria-hidden="true" />}
       <span>{tierNames[tier]}</span>

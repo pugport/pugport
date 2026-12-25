@@ -124,7 +124,7 @@ app.whenReady().then(async()=>{let win;try{
  assert.equal(await label(),'自动');
  await type('给登录页加一个');await type('给登录页加一个忘记密码的链接。');await wait('!!document.querySelector(".composer-route .tier-note")');
  assert.equal(await label(),'自动 · 常规');assert.equal(await read('document.querySelector(".composer-route").title'),'常规档：要动手做，不只是回答');
- assert.deepEqual(await read('window.fixture.previews'),[{content:'给登录页加一个忘记密码的链接。',conversationId:'chat',projectId:'project',files:false,writes:true}],'one question per pause');
+ assert.deepEqual(await read('window.fixture.previews'),[{content:'给登录页加一个忘记密码的链接。',conversationId:'chat',projectId:'project',files:false,writes:true,pinned:false}],'one question per pause');
 
  // The keys change the next message only, stop at the top, and are free again at the judged tier.
  assert.equal(await key('ArrowUp'),false,'a plain arrow still moves the caret');
@@ -154,7 +154,12 @@ app.whenReady().then(async()=>{let win;try{
  await type('这一条难一点');await key('ArrowUp',{altKey:true});assert.equal(await label(),'自动 · 常规（仅下一条）');
  await options(true);
  await read('(()=>{const e=document.querySelector(".tier-picker [aria-checked=true]");e.focus();e.dispatchEvent(new KeyboardEvent("keydown",{bubbles:true,cancelable:true,key:"ArrowUp",altKey:true}))})()');await frame();
- assert.equal(await label(),'自动 · 高能力（仅下一条）');await pick('常规');await pick('高能力');await options(false);
+ assert.equal(await label(),'自动 · 高能力（仅下一条）');assert.equal(await read('document.activeElement.textContent'),'高能力','the focus follows the choice');
+ // From the control that has the focus when the options open, too, whose own arrows would open a list.
+ const press=(type,name)=>read('(()=>{const e=document.activeElement;return !e.dispatchEvent(new KeyboardEvent('+JSON.stringify(type)+',{bubbles:true,cancelable:true,key:'+JSON.stringify(name)+',altKey:true}))})()');
+ await read('document.querySelector(".route-popover button").focus()');assert.equal(await press('keydown','ArrowDown'),true);await frame();
+ assert.equal(await label(),'自动 · 常规（仅下一条）');assert.equal(await read('document.querySelectorAll("[role=listbox]").length'),0);assert.equal(await press('keyup','Alt'),true);
+ await pick('常规');await pick('高能力');await options(false);
  assert.equal((await send()).tier,'strong');await type('再下一条');assert.equal(await label(),'自动 · 轻量');
  await options(true);await pick('自动');await options(false);
 
@@ -163,7 +168,7 @@ app.whenReady().then(async()=>{let win;try{
  await type('改一下标题');await wait('!!document.querySelector(".composer-route .tier-note")');
  await key('ArrowUp',{altKey:true});assert.equal(await spoken(),'下一条用高能力档');
  await key('ArrowDown',{altKey:true});assert.equal(await spoken(),'自动');
- assert.match(await read('document.querySelector(".composer-route").getAttribute("aria-describedby").split(" ").map(id=>document.getElementById(id).textContent).join("")'),/自动 · 常规$/);
+ assert.match(await read('document.querySelector(".composer-route").getAttribute("aria-describedby").split(" ").map(id=>document.getElementById(id).textContent).join("")'),/自动 · 常规常规档：要动手做，不只是回答$/);
 
  // No tier is promised when a model will be asked, or when the words join the running task; a tier can still be picked.
  await type('这条拿不准');await wait('window.fixture.previews.at(-1).content==="这条拿不准"');await frame();assert.equal(await label(),'自动');
@@ -171,6 +176,16 @@ app.whenReady().then(async()=>{let win;try{
  await type('顺便把边框去掉');await new Promise(done=>setTimeout(done,400));await frame();assert.equal(await label(),'自动');
  await key('ArrowUp',{altKey:true});assert.equal(await label(),'自动 · 高能力（仅下一条）');await key('ArrowDown',{altKey:true});assert.equal(await label(),'自动');
  await read('window.fixture.set(state=>{state.workflows=state.workflows.slice(0,1);state.runs=state.runs.slice(0,1)})');
+
+ // How a turn ends can change the tier of what is already typed, so it is judged again.
+ const busy='{...state.workflows[0],id:"busy",status:"running",phase:"execute",userMessageId:"busy-ask",finalMessageId:undefined,runIds:["busy-run"],createdAt:"2026-12-25T12:01:00Z"}';
+ await read('window.fixture.set(state=>{state.workflows=[...state.workflows,'+busy+'];state.runs=[...state.runs,{...state.runs[0],id:"busy-run",workflowId:"busy",status:"running",stepId:"step",endedAt:undefined,toolApprovalMode:"auto"}]})');
+ await type('继续');await wait('window.fixture.previews.at(-1).content==="继续"');const asked=await read('window.fixture.previews.length');
+ await read('window.fixture.set(state=>{state.workflows=state.workflows.slice(0,1);state.runs=state.runs.slice(0,1)})');await wait('window.fixture.previews.length>'+asked);
+
+ // A search asks no model, so there is no tier to show or to use up.
+ await type('/search weather in Paris');await frame();assert.equal(await label(),'自动');
+ await key('ArrowUp',{altKey:true});await up();assert.equal(await label(),'自动');
 
  // No tier where the user named the model, or where a lead answers.
  await read('window.fixture.set((state,conversation)=>{conversation.workMode="navigator"})');await type('随便什么');

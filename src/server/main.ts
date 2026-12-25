@@ -1400,11 +1400,12 @@ app.post('/api/refresh', async (_req, res) => {
   workspace.wake();
   res.json(controller.state());
 });
-app.post('/api/route', (req, res) => {
-  const input = inputSchema.parse(req.body);
-  res.json(controller.preview({ ...input, routingPrompt: input.prompt }));
-});
 const routeTier = z.enum(['light', 'standard', 'strong']);
+app.post('/api/route', (req, res) => {
+  const { tier, ...input } = inputSchema.extend({ tier: routeTier.optional() }).parse(req.body);
+  const choice = tier && controller.chooseTier({ text: input.prompt }, { asked: tier });
+  res.json(controller.preview({ ...input, routingPrompt: input.prompt }, choice));
+});
 /** The tier the composer shows before a message is sent; judged on this computer, nothing is stored. */
 app.post('/api/route/tier', (req, res) => {
   const id = z.string().min(1).max(200).optional();
@@ -1415,6 +1416,7 @@ app.post('/api/route/tier', (req, res) => {
       projectId: id,
       files: z.boolean().optional(),
       writes: z.boolean().optional(),
+      pinned: z.boolean().optional(),
     })
     .strict()
     .parse(req.body);

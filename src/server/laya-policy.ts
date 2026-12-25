@@ -18,8 +18,10 @@ type PolicyInput = {
   /** The tier decided on this computer; it stands whenever no model was asked or none answered. */
   choice?: TierChoice;
 };
-/** Work whose size nobody can see. */
-export const unreadableBrief: RouteWhy = { tier: 'strong', cause: 'judged', signals: ['看不到全部内容'] };
+const unreadableBrief: RouteWhy = { tier: 'strong', cause: 'judged', signals: ['看不到全部内容'] };
+/** Work whose size nobody can see starts on the strongest model, unless something better than a guess chose the tier. */
+export const sizeUnknown = (choice: TierChoice): TierChoice =>
+  choice.why.cause === 'judged' ? { ...choice, why: unreadableBrief, effort: 'high', close: false } : choice;
 const escape = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const uncertain =
   /如果|假如|倘若|要不|也许|或许|可能|考虑|是否|还是|或者|能不能|可不可以|\b(?:if|unless|maybe|perhaps|might|whether|or)\b/iu;

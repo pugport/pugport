@@ -5,7 +5,7 @@ import { hasUsableAccount } from '../shared/runtime-readiness';
 import { workflowAttention } from '../shared/conversation-activity';
 import type { HybridRoute } from '../shared/hybrid';
 import type { ConversationPack, PackExecutor } from '../shared/packs';
-import type { AppState, Conversation, RouteDecision, RuntimeTarget, Workflow } from '../shared/types';
+import type { AppState, Conversation, RouteDecision, RouteTier, RuntimeTarget, Workflow } from '../shared/types';
 import { serviceOf, type ServiceId } from '../shared/service';
 import { PixelMeter, ServicePug } from './ServicePug';
 import { SideSheet } from './SideSheet';
@@ -72,12 +72,13 @@ export function homePugs(state: Pick<AppState, 'targets' | 'runtimes' | 'runs'>)
 /** Which account would take this text right now. The real choice is made when the message is sent. */
 export function useRoutePreview(
   api: Api,
-  input: { prompt: string; projectPath: string } | undefined,
+  input: { prompt: string; projectPath: string; tier?: RouteTier } | undefined,
   delay = 450,
 ): RouteDecision | undefined {
   const [decision, setDecision] = useState<RouteDecision>();
   const prompt = input?.prompt.trim();
   const projectPath = input?.projectPath;
+  const tier = input?.tier;
   useEffect(() => {
     if (!prompt || !projectPath) {
       setDecision(undefined);
@@ -86,7 +87,7 @@ export function useRoutePreview(
     let current = true;
     const timer = setTimeout(() => {
       // No account free, or none signed in: the send itself explains that, so the row just stays quiet.
-      api<RouteDecision>('/api/route', { prompt: prompt.slice(0, 100_000), projectPath })
+      api<RouteDecision>('/api/route', { prompt: prompt.slice(0, 100_000), projectPath, tier })
         .then((value) => current && setDecision(value))
         .catch(() => current && setDecision(undefined));
     }, delay);
@@ -94,7 +95,7 @@ export function useRoutePreview(
       current = false;
       clearTimeout(timer);
     };
-  }, [api, prompt, projectPath, delay]);
+  }, [api, prompt, projectPath, tier, delay]);
   return decision;
 }
 

@@ -151,6 +151,7 @@ Open **Settings** → **Advanced** → **Routing and usage policy** to configure
 - **Ordered candidates & Enforce (`strict`)** — each rule holds up to 8 candidates (a provider or a specific account card, plus an optional model and effort).
   - Under **Rule candidate selection**, choose whether available candidates are picked **Use candidate order** (`ordered`) or **Compare usage left across available candidates** (`quota`).
   - Turn on **Enforce** (`strict`) when a category must never fall back outside its candidate list. (Low-confidence category matches skip strict rules, except for `adult` content rules which always hold.)
+- **Tiers and rules** — a rule that names a model decides the model itself, so the composer shows no tier for that work. A tier you pick for a message counts before a preferred rule's model, on the account the rule names; an enforced rule keeps its model.
 
 ## Pinning an executor or model, and excluding models
 
