@@ -527,6 +527,9 @@ test('a card named as the topic of a question is not assigned when Laya sees no 
     'Now switch to DeepSeek',
     '修一下登录，用 DeepSeek',
     '用 DeepSeek 看一下，为什么登录会报错',
+    '用 DeepSeek 修一下登录',
+    '让 DeepSeek 实现设置页',
+    '把登录的问题交给 DeepSeek 处理',
   ])
     assert.equal(alone(message).runtimeId, 'api-deepseek', message);
   for (const message of [
@@ -539,11 +542,22 @@ test('a card named as the topic of a question is not assigned when Laya sees no 
     '为什么大家都不用 DeepSeek 了',
     '用 DeepSeek 写代码多少钱',
     '我在用 DeepSeek，快捷键失灵了',
+    '用 DeepSeek 生成的图片有点糊',
+    '我用 DeepSeek 修过这个问题',
+    '为什么不用 DeepSeek？',
   ]) {
     assert.equal(alone(message).runtimeId, undefined, message);
     assert.deepEqual(alone(message).excludeRuntimeIds, [], message);
   }
-  assert.deepEqual(alone('这次不要用 DeepSeek').excludeRuntimeIds, ['api-deepseek']);
+  for (const message of [
+    '这次不要用 DeepSeek',
+    '修一下登录，不要用 DeepSeek 了',
+    '别再用 DeepSeek 了，太慢',
+    "Please don't use DeepSeek again. Summarize closures.",
+    "Fix the login, but don't use DeepSeek",
+    'Exclude DeepSeek from this task',
+  ])
+    assert.deepEqual(alone(message).excludeRuntimeIds, ['api-deepseek'], message);
 });
 
 test('optional v6 orchestration and schedule_intent heads stay advice-only without granting permissions', () => {

@@ -67,9 +67,9 @@ function currentClause(clause: string): string {
  */
 const separators = /[，,:：]/u;
 const leadIn =
-  /^(?:\s|请|請|麻烦|帮我|幫我|你|我们|我想|想|那|就|先|再|直接|改|都|全部|全程|剩下的?|接下来|然后|现在|以后|回答|任务|问题|問題|[这這](?:次|条|步|轮|里|个|個|件事|句|段|题)?|下一步|(?:ok(?:ay)?|now|then|please|just|so|and|instead|can|could|you|let'?s|for|this|the|rest|time|i want|i'd like|to|here)\b)*$/iu;
+  /^(?:\s|请|請|麻烦|帮我|幫我|你|我们|我想|想|那|就|先|再|直接|改|都|全部|全程|剩下的?|接下来|然后|现在|以后|回答|任务|问题|問題|[这這](?:次|条|步|轮|里|个|個|件事|句|段|题)?|下一步|(?:ok(?:ay)?|now|then|please|just|so|and|instead|can|could|you|let'?s|for|this|the|rest|time|i want|i'd like|to|here)\b)*(?:把.{1,40})?$/iu;
 const thenWork =
-  /^(?!\s*(?:写|寫|做|生成|开发|搭|建|画|改|跑)(?:出来|好)?的)\s*(?:$|[，,:：)）\]】]|来|來|去|做|写|寫|回答|回复|处理|處理|完成|继续|繼續|执行|跑|改|重|看|查|搜|分析|翻译|翻譯|总结|審|审|帮|幫|给|給|把|将|吧|就|接|负责|負責|试|試|再|(?:to|for|on|instead|please|now|here|and|with|write|answer|do|check|review|fix)\b)/iu;
+  /^(?!\s*(?:写|寫|做|生成|开发|搭|建|画|改|跑|修复?|实现|优化|设计|调试|测试)(?:出来|好)?的)\s*(?:$|[，,:：)）\]】]|修|实现|开发|优化|设计|生成|调试|测试|搭|建|画|来|來|去|做|写|寫|回答|回复|处理|處理|完成|继续|繼續|执行|跑|改|重|看|查|搜|分析|翻译|翻譯|总结|審|审|帮|幫|给|給|把|将|吧|就|接|负责|負責|试|試|再|(?:to|for|on|instead|please|now|here|and|with|write|answer|do|check|review|fix)\b)/iu;
 const asksAbout =
   /什么|什麼|怎么|怎麼|怎样|如何|为何|为什么|為什麼|是不是|哪|多少|几|吗|嗎|呢|\b(?:what|when|how|why|which|who|whether|does|did|is|are|was|should)\b/iu;
 
@@ -179,10 +179,17 @@ export function layaPolicy(
       const partial =
         token && directory.some((agent) => normalizeAgentName(agent.label).includes(normalizeAgentName(token)));
       if (!named && !partial) continue;
+      const exclude = /不要|别|禁止|不再|^不|排除|do not|don't|exclude/iu.test(match[0]);
       if (!choices) {
         const before = clause.slice(0, match.index).split(separators).at(-1)!;
         const after = tail.slice((named ? named.pattern.exec(tail)! : [token!])[0]!.length);
-        if (!leadIn.test(before) || !thenWork.test(after) || asksAbout.test(after.split(separators)[0]!)) continue;
+        // Leaving out a card the user didn't mean to ban costs little; using one they banned doesn't.
+        if (
+          exclude
+            ? asksAbout.test(before)
+            : !leadIn.test(before) || !thenWork.test(after) || asksAbout.test(after.split(separators)[0]!)
+        )
+          continue;
       }
       if (conditional) {
         conflict('Executor request is conditional or ambiguous; clarify the selection.');
@@ -194,7 +201,6 @@ export function layaPolicy(
           conflict('Executor name does not identify one enabled callable runtime.');
           continue;
         }
-        const exclude = /不要|别|禁止|不再|^不|排除|do not|don't|exclude/iu.test(match[0]);
         if (exclude) policy.excludeRuntimeIds.push(agent.runtimeId);
         else assignments.add(agent.runtimeId);
       } catch {
