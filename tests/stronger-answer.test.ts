@@ -154,6 +154,9 @@ test('on a pinned account "go on" keeps the tier of the work, and a part handed 
     delegation: { parentId: sent.workflow.id, depth: 1 },
   });
   workspace.store.save('message', part.id, id, { ...part, workflowId: 'part' });
+  // Nor are many.
+  for (let index = 0; index < 14; index++)
+    workspace.store.addMessage(id, index % 2 ? 'assistant' : 'user', 'Look that up', 'part');
   assert.equal(workspace.tierPreview('继续', { conversationId: id })?.tier, 'strong');
   assert.equal((await done(await workspace.send(id, { ...pinned, content: '继续' }))).tier, 'strong');
 });
@@ -174,6 +177,39 @@ test('work that failed goes on one tier up, unless the user picks the tier', asy
   failing = false;
   const picked = await done(await workspace.send(id, { ...build, content: '继续', tier: 'light' }));
   assert.deepEqual([picked.tier, picked.why?.cause], ['light', 'asked']);
+});
+
+test('a task that goes on after another question has its own tier, not that of the question', async (t) => {
+  const { workspace, done } = chat(t, ({ input }) =>
+    /deadlocks/.test(input.prompt)
+      ? { nativeSessionId: 's', output: 'COMBORUNNER_TASK_RESULT: {"status":"failed","summary":"Tests still fail"}' }
+      : undefined,
+  );
+  const { id } = await workspace.createGeneralConversation();
+  const build: MessageInput = { ...plain, mode: 'build', permissionMode: 'workspace-write', explicitWrite: true };
+  const hard = 'Our service deadlocks about once a week in production. Find out why and fix it in src/queue.ts.';
+  const failed = await done(await workspace.send(id, { ...build, autoEscalate: false, content: hard }), 'blocked');
+  assert.equal(failed.tier, 'strong');
+  assert.notEqual(
+    (await done(await workspace.send(id, { ...plain, content: 'What does EPERM mean?' }))).tier,
+    'strong',
+  );
+  assert.equal(workspace.tierPreview('continue', { conversationId: id })?.tier, 'strong');
+  const next = await done(await workspace.send(id, { ...build, autoEscalate: false, content: 'continue' }), 'blocked');
+  assert.deepEqual([next.tier, next.effort, next.why?.cause], ['strong', 'xhigh', 'struggled']);
+});
+
+test('a task that goes on with the model it had shows no tier before it is sent', async (t) => {
+  const { workspace, calls, done } = chat(t, () => ({
+    nativeSessionId: 's',
+    output: `COMBORUNNER_TASK_RESULT: ${JSON.stringify({ status: 'blocked', summary: 'Two files', question: { text: 'Which file?' } })}`,
+  }));
+  const { id } = await workspace.createGeneralConversation();
+  const build: MessageInput = { ...plain, mode: 'build', permissionMode: 'workspace-write', explicitWrite: true };
+  await done(await workspace.send(id, { ...build, autoEscalate: false }), 'blocked');
+  assert.equal(workspace.tierPreview('continue', { conversationId: id }), undefined);
+  await done(await workspace.send(id, { ...build, autoEscalate: false, content: 'continue' }), 'blocked');
+  assert.deepEqual([calls[1]!.route.model, calls[1]!.route.why], [calls[0]!.route.model, undefined]);
 });
 
 test('a tier picked while a task runs starts a task of its own', async (t) => {
@@ -225,6 +261,29 @@ test('words added to a task that goes on join it when the whole chat has a tier,
   assert.equal(calls[1]!.route.why, undefined);
   const more = await workspace.send(id, { ...build, content: 'And also rename y to total' });
   assert.equal(more.workflow.id, next.workflow.id);
+  assert.equal(added.length, 1);
+});
+
+test('words added while a stronger answer runs join it when the whole chat has a tier', async (t) => {
+  let release = () => {};
+  const running = new Promise<void>((resolve) => (release = resolve));
+  t.after(release);
+  const added: unknown[] = [];
+  const { workspace, controller, calls, done } = chat(t, async (context) => {
+    if (calls.length === 1) return;
+    context.registerSteer?.(async (words) => void added.push(words));
+    await running;
+  });
+  const { id } = await workspace.createGeneralConversation();
+  const light: MessageInput = { ...plain, tier: 'light' };
+  const first = await workspace.send(id, light);
+  await done(first);
+  const redo = await workspace.resendMessage(id, first.message.id, undefined, true);
+  for (let tries = 0; tries < 500 && ![...controller.active.keys()].some((run) => controller.canSteer(run)); tries++)
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(calls[1]!.route.why?.tier, 'standard');
+  const more = await workspace.send(id, { ...light, content: 'And in French' });
+  assert.equal(more.workflow.id, redo.workflow.id);
   assert.equal(added.length, 1);
 });
 

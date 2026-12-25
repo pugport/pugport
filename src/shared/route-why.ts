@@ -33,6 +33,7 @@ const movedTo = {
   failing: '换了账户：原来那个最近总做不成这类任务',
   balance: '换了账户：让各账户的额度用得均匀',
   named: '消息里点名的模型现在用不了',
+  only: '你说不用这个账户，但没有别的能接',
 } as const satisfies Record<NonNullable<RouteWhy['moved']>, string>;
 
 /** The same under an answer, in as few words as possible: the tier with its main reason, then what came out different. */

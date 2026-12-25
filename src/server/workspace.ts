@@ -846,8 +846,13 @@ export class Workspace {
     const brief = this.referencedBrief(workflow, project);
     const files = !!message.attachments?.length;
     const last = this.lastTurn(
-      this.store.contextMessages(workflow.conversationId, workflow.userMessageId).reverse(),
-      { content: message.content, files: files || !!message.quotes?.length, resumed: message.resumed },
+      // Parts handed out write messages of their own between two of the user's.
+      this.store.contextMessages(workflow.conversationId, workflow.userMessageId, 100).reverse(),
+      {
+        content: message.content,
+        files: files || !!message.quotes?.length,
+        resumed: message.resumed && (workflow.parentWorkflowId ?? true),
+      },
       workflow.id,
     );
     const words = (message.resumed && message.content) || workflow.input.intentText || message.content;
@@ -3643,7 +3648,8 @@ ${report.text}`,
   async resendMessage(conversationId: string, messageId: string, selection?: ResendSelection, stronger = false) {
     const { message, workflow } = this.resendTarget(conversationId, messageId);
     const pinned = selection ?? (workflow && userPicked(workflow) ? workflow.input : undefined);
-    const picked = stronger ? { runtimeId: pinned?.runtimeId } : selection;
+    // The tier chosen for the whole chat stays on record: words added while this runs come with it.
+    const picked = stronger ? { runtimeId: pinned?.runtimeId, tier: (selection ?? workflow?.input)?.tier } : selection;
     const input = this.resendInput(message, workflow, picked);
     if (stronger) {
       const ran = workflow && this.storedRuns(workflow).find((run) => !run.visualAssistant);
@@ -8167,8 +8173,8 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
         // Restore the user's mode, not a resolved auto reply's internal chat mode.
         // The current explicit grant does not require the chip to have just been toggled.
         mode: old.originalIntent?.mode ?? old.input.mode,
-        // Both were for that one message.
-        tier: undefined,
+        // Both were for that one message, which the host may still be working on.
+        tier: options.automatic ? old.input.tier : undefined,
         strongerThan: undefined,
         ...selection,
         ...overrides,
@@ -10079,13 +10085,14 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
     const messages = conversation ? this.store.messages(conversation.id).reverse() : [];
     const files = about.files || about.quotes;
     const resumed =
-      !!conversation &&
-      !files &&
-      this.isTextContinuation({ content } as MessageInput) &&
-      !!this.textContinuationTarget(conversation, /我同意/u.test(content));
+      conversation && !files && this.isTextContinuation({ content } as MessageInput)
+        ? this.textContinuationTarget(conversation, /我同意/u.test(content))
+        : undefined;
+    // It goes on with the model it had, whatever tier that is.
+    if (resumed && !about.pinned && { ...resumed.input, ...this.resumeRoute(resumed) }.model) return;
     const last = this.lastTurn(
       messages.filter((message) => message.replyIdentity?.kind !== 'system'),
-      { content, files, resumed },
+      { content, files, resumed: resumed?.id },
     );
     const brief = project && about.writes ? referencedBrief(content, project.path) : undefined;
     const judged = this.controller.chooseTier(
@@ -10137,22 +10144,29 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
   /** What the chat's turn before this message says about how hard the work is, and whether that turn did it. */
   private lastTurn(
     newestFirst: ConversationMessage[],
-    now: { content: string; files?: boolean; resumed?: boolean },
+    /** `resumed`: the task it goes on with, if known: other questions may have come after that. */
+    now: { content: string; files?: boolean; resumed?: string | boolean },
     workflowId?: string,
   ): LastTurn | undefined {
-    const asked = newestFirst.findIndex(
-      (message) =>
-        message.role === 'user' &&
-        (!workflowId || message.workflowId !== workflowId) &&
-        !this.isDelegatedInstruction(message),
-    );
+    const resumed = now.resumed
+      ? newestFirst.findIndex((message) => message.role === 'user' && message.workflowId === now.resumed)
+      : -1;
+    const asked =
+      resumed >= 0
+        ? resumed
+        : newestFirst.findIndex(
+            (message) =>
+              message.role === 'user' &&
+              (!workflowId || message.workflowId !== workflowId) &&
+              !this.isDelegatedInstruction(message),
+          );
     const message = newestFirst[asked];
     if (!message) return;
     const turn: LastTurn = {
       user: message.content.slice(0, 1500),
       end: newestFirst
         .slice(0, asked)
-        .find((item) => item.role === 'assistant')
+        .find((item) => item.role === 'assistant' && (resumed < 0 || item.workflowId === now.resumed))
         ?.content.slice(-300),
       follow: newestFirst.slice(asked + 1).some((item) => item.role === 'user'),
     };

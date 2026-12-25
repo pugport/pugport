@@ -1,6 +1,7 @@
 import type { LayaInference, LayaPolicy, LayaState } from '../shared/laya.ts';
 import type { Provider, RouteWhy, RuntimeTarget, Settings } from '../shared/types.ts';
-import { agentDirectory, cardsNamed, normalizeAgentName, resolveAgent } from './agent-names.ts';
+import { agentDirectory, cardsNamed, normalizeAgentName, resolveAgent, type NamedAgent } from './agent-names.ts';
+import { apiPreset } from '../shared/api-providers.ts';
 import { providerNames } from '../shared/delegation.ts';
 import type { TierChoice } from './tier-choice.ts';
 import { tierBasis, tierNames } from '../shared/route-why.ts';
@@ -25,8 +26,12 @@ export const sizeUnknown = (choice: TierChoice, goal?: Settings['routeGoal']): T
     ? { ...choice, why: unreadableBrief, effort: goal === 'quality' ? 'xhigh' : 'high', close: false }
     : choice;
 const escape = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-const uncertain =
-  /如果|假如|倘若|要不|也许|或许|可能|考虑|是否|还是|或者|能不能|可不可以|\b(?:if|unless|maybe|perhaps|might|whether|or)\b/iu;
+/** A plain order says by its form what "or" joins, so there "or" is no doubt. */
+const unsure =
+  /如果|假如|倘若|要不|也许|或许|可能|考虑|是否|能不能|可不可以|\b(?:if|unless|maybe|perhaps|might|whether)\b/iu;
+const uncertain = new RegExp(`${unsure.source}|${/还是|或者|\bor\b/u.source}`, 'iu');
+/** Politeness is no doubt either. */
+const politely = /\bif (?:possible|you can)\b|[尽盡]可能|(?:如果|要是)(?:可以|可能|行)(?:的[话話])?/giu;
 const reference =
   /^(?:请)?\s*(?:解释|翻译|评价|复述|引用|讨论|分析.*(?:句|词)|说明.*(?:句|词)|explain\b|translate\b|quote\b|discuss\b|paraphrase\b)/iu;
 
@@ -72,20 +77,30 @@ function currentClause(clause: string): string {
  * verb, the name, then the work or nothing. "When is it cheapest to use DeepSeek?" picks no card.
  */
 const separators = /[，,:：]/u;
+const dont =
+  /(?:不要|别|別|禁止|不再|不能|不准|不[许許])再?(?:把.{1,20}?)?(?:使用|[调調]用|用|[让讓]|交[给給]|[换換]成)|不(?:使用|[调調]用|用|[让讓])|禁用|排除|\b(?:(?:do not|don['’]?t|never)\s+(?:ever\s+)?(?:use|ask|let|switch to)|exclude)\s+|\bn['’]utilise[rz]? (?:pas|jamais|plus)\s+/u;
+const take =
+  /改派[给給]|改用|[换換][用成]|交[给給]|委派[给給]|[调調]用|使用|用|[让讓]|[请請]|\b(?:switch to|reassign to|assign to|use|ask|utilise[rz]?|(?:demande|confie)[rz]?(?:[- ](?:le|la|ça))? à)\s+|\b(?:let|have)\s+(?=[\w .·-]{2,30}?\s(?:answer|do|check|review|fix|write|look|handle|take|try|finish|continue|explain|run|make|build|implement|refactor|translate|summari[sz]e|search|find)\b)/u;
+const commands = new RegExp(`(?<dont>${dont.source})|${take.source}`, 'giu');
 const leadIn =
-  /^(?:\s|请|請|麻烦|帮我|幫我|你|我们|我想|想|那|就|先|再|直接|改|都|全部|全程|剩下的?|接下来|然后|现在|以后|回答|任务|问题|問題|[这這](?:次|条|步|轮|里|个|個|件事|句|段|题)?|下一步|(?:ok(?:ay)?|now|then|please|just|so|and|instead|can|could|you|let'?s|for|this|the|rest|time|i want|i'd like|to|here|peux-tu|tu peux|maintenant|alors|puis|ensuite)\b|s['’]il te pla[iî]t)*(?:把.{1,40})?$/iu;
+  /^(?:\s|请|請|麻烦|帮我|幫我|你|我们|我想|想|那|就|先|再|直接|改|都|全部|全程|只能?|必[须須]|[务務]必|一定|[优優]先|最好|[尽盡]量|[还還]是|剩下的?|接下来|然后|现在|以后|回答|任务|工作|活儿?|问题|問題|[这這](?:次|条|步|轮|里|个|個|件事|句|段|题)?|下一步|(?:ok(?:ay)?|now|then|please|just|only|always|must|so|and|instead|can|could|you|let'?s|for|this|the|rest|time|i want|i'd like|to|here|peux-tu|tu peux|maintenant|alors|puis|ensuite)\b|s['’]il te pla[iî]t)*(?:把.{1,40})?$/iu;
+/** "Fix the login and use Claude": at the end of an instruction, so that no script or person in the sentence is the one using it. */
+const joined = /^(?!.*\b(?:i|we|he|she|they|people|that|who|which|to)\b).*\band\s+$/iu;
+const lastWords = /^\s*(?:$|(?:for this|instead|please|now)\b)/iu;
 const thenWork =
-  /^(?!\s*(?:写|寫|做|生成|开发|搭|建|画|改|跑|修复?|实现|优化|设计|调试|测试)(?:出来|好)?的)\s*(?:$|[，,:：)）\]】]|修|实现|开发|优化|设计|生成|调试|测试|搭|建|画|来|來|去|做|写|寫|回答|回复|处理|處理|完成|继续|繼續|执行|跑|改|重|看|查|搜|分析|翻译|翻譯|总结|審|审|帮|幫|给|給|把|将|吧|就|接|负责|負責|试|試|再|(?:to|for|on|instead|please|now|here|and|with|write|answer|do|check|review|fix|look|handle|take|try|finish|continue|explain|run|make|build|implement|refactor|translate|summari[sz]e|search|find|pour|de|et)\b|d['’])/iu;
+  /^(?!\s*(?:写|寫|做|生成|开发|搭|建|画|改|跑|修复?|实现|优化|设计|调试|测试)(?:出来|好)?的)\s*(?:$|[，,:：)）\]】]|修|实现|开发|优化|设计|生成|调试|测试|搭|建|画|来|來|去|做|写|寫|回答|回复|处理|處理|完成|继续|繼續|执行|跑|改|重|看|查|搜|[干幹]|搞|分析|翻译|翻譯|总结|審|审|帮|幫|给|給|把|将|吧|就|接|负责|負責|试|試|再|(?:to|for|on|instead|please|now|here|and|with|write|answer|do|check|review|fix|look|handle|take|try|finish|continue|explain|run|make|build|implement|refactor|translate|summari[sz]e|search|find|pour|de|et)\b|d['’])/iu;
 const asksAbout =
   /什么|什麼|怎么|怎麼|怎样|如何|为何|为什么|為什麼|是不是|哪|多少|几|吗|嗎|呢|\b(?:what|when|how|why|which|who|whether|does|did|is|are|was|should)\b/iu;
 
 /** "Use cursor: pointer", "用 pi 计算": in code and maths these are words, unless spelled as the product or handed the work. */
 const everydayUse = /^(?:调用|使用|用|use)\s*(?:cursor|pi)$/;
 const handedWork =
-  /^\s*(?:$|[，,]?\s*(?:修|改|继续|繼續|回答|处理|處理|看|审|審|写|寫|(?:to )?(?:fix|review|check|finish|continue|answer|write)\b)|(?:for this|instead|please|now)\b)/iu;
-/** Words in the names of some cards that people also use for something else: "use Google to look it up". */
-const plainWord =
-  /^(?:an?|the|my|your|our|it|this|that|ai|api|app|cloud|code|custom|github|google|local|meta|models?|studio|web)$/iu;
+  /^\s*(?:$|(?:[，,]\s*)?(?:修|继续|繼續|回答|[审審]|[看改写寫]一?下|(?:to )?(?:fix|review|check|finish|continue|answer)\b)|(?:for this|instead(?!\s+of)|please|now)\b)/iu;
+/** Words in the vendors' names that people also use for something else: "use Google to look it up". */
+const plainWord = /^(?:api|github|google|meta|model|models|studio|自定义|自定义地址|国际)$/iu;
+/** What joins the names of a list. */
+const joint = /^\s*(?:[，,]\s*)?(?:(?:and|or|nor|et|ou|ni)(?![a-z])|[和跟与與、&]|或者?|以?及)\s*/iu;
+type Named = { name: string; spelled: string };
 
 /** A deliberately narrow grammar: ambiguous prose stays with normal routing and a visible conflict. */
 export function layaPolicy(
@@ -125,12 +140,50 @@ export function layaPolicy(
         'iu',
       ),
     }));
-  // "Kimi（月之暗面）" also answers to "Kimi".
-  const nameWords = directory
-    .flatMap(({ label }) => label.match(/[a-z][a-z0-9]+/giu) ?? [])
-    .filter((word) => !plainWord.test(word))
-    .map((word) => new RegExp(`^${word}(?![a-z0-9_])`, 'iu'));
-  const assignments = new Set<string>();
+  // "Kimi（月之暗面）" also answers to either half. A word the user put in a card's name ("Work", "Max") may be just a word.
+  const vendorWords = directory.flatMap(({ label, runtimeId }) =>
+    (
+      apiPreset(targets.find(({ id }) => id === runtimeId)?.apiProvider)?.label.match(
+        /[a-z][a-z0-9]+|\p{Script=Han}{2,}/giu,
+      ) ?? []
+    ).filter((word) => label.includes(word) && !plainWord.test(word)),
+  );
+  const nameAt = (text: string, plainOrder: boolean, exclude: boolean): Named | undefined => {
+    const named = names.find(({ pattern }) => pattern.test(text));
+    // With a model's word for it, any part of a name will do. Without, "use glm to fit the data" is no order.
+    const spelled =
+      named?.pattern.exec(text)![0] ??
+      (plainOrder
+        ? vendorWords.find(
+            (word) =>
+              text.slice(0, word.length).toLowerCase() === word.toLowerCase() &&
+              !/^\w\w/.test(text.slice(word.length - 1)) &&
+              (exclude || word !== word.toUpperCase() || text.startsWith(word)),
+          )
+        : /^[a-z][a-z0-9_.:-]*/iu.exec(text)?.[0]);
+    if (!spelled || (plainOrder && /^-(?!agent\b)[a-z]{3}/iu.test(text.slice(spelled.length)))) return;
+    if (named) return { name: named.name, spelled };
+    if (directory.some((agent) => normalizeAgentName(agent.label).includes(normalizeAgentName(spelled))))
+      return { name: spelled, spelled };
+  };
+  /** The names from here on: "Claude", "Claude and Codex", "Claude, Codex or Grok". */
+  const namesAt = (
+    text: string,
+    plainOrder: boolean,
+    exclude: boolean,
+    most = 9,
+  ): { listed: Named[]; after: string } | undefined => {
+    const first = nameAt(text, plainOrder, exclude);
+    if (!first) return;
+    const after = text.slice(first.spelled.length).replace(/^\s*(?:code|cli)\b/iu, '');
+    const gap = (joint.exec(after) ?? /^\s*[，,]\s*/u.exec(after))?.[0];
+    const more = gap && most ? namesAt(after.slice(gap.length), plainOrder, exclude, most - 1) : undefined;
+    // After a comma alone another thought may start: "don't use Claude, Codex is better".
+    return more && (joint.test(after) || more.listed.length > 1 || !more.after.trim())
+      ? { listed: [first, ...more.listed], after: more.after }
+      : { listed: [first], after };
+  };
+  const assignments = new Map<string, NamedAgent>();
   const topic = choices?.executor_intent === 'none' || choices?.executor_intent === 'mention_only';
   const clauses = instructionText(state.message, targets)
     .split(/[\n。！？!?；;]|\.(?=\s)/u)
@@ -190,60 +243,63 @@ export function layaPolicy(
         clause,
       );
 
-    const commands =
-      /(?:不要|别|禁止|不再|不)(?:再)?(?:使用|调用|用|让)|排除|改派给|改用|换用|换成|交给|委派给|调用|使用|用|让|请|\b(?:do not use|don't use|exclude|switch to|reassign to|assign to|use|ask|n['’]utilise[rz]? pas|utilise[rz]?|(?:demande|confie)[rz]?(?:[- ](?:le|la|ça))? à)\s+|\b(?:let|have)\s+(?=[\w .·-]{2,30}?\s(?:answer|do|check|review|fix|write|look|handle|take|try|finish|continue|explain|run|make|build|implement|refactor|translate|summari[sz]e|search|find)\b)/giu;
-    for (const match of clause.matchAll(commands)) {
-      const tail = clause.slice(match.index! + match[0].length).trimStart();
-      const named = names.find(({ pattern }) => pattern.test(tail));
-      const exclude = /不要|别|禁止|不再|^不|排除|do not|don't|exclude| pas\s/iu.test(match[0]);
+    // Only here: a full stop must not turn "fix the typo. Don't edit any files." into a read-only task.
+    const order = clause.replace(politely, ' ').replace(/\s+/gu, ' ').replace(/\.$/u, '');
+    const doubtful = unsure.test(order);
+    for (const match of order.matchAll(commands)) {
+      const exclude = !!match.groups?.dont;
       const plainOrder = !choices || (topic && exclude);
-      // With a model's word for it, any part of a name will do. Without, "use a for loop" is no order for Claude.
-      const token = plainOrder
-        ? nameWords.map((word) => word.exec(tail)?.[0]).find(Boolean)
-        : /^[a-z][a-z0-9_.:-]*/iu.exec(tail)?.[0];
-      if (
-        !named &&
-        !(token && directory.some((agent) => normalizeAgentName(agent.label).includes(normalizeAgentName(token))))
-      )
-        continue;
+      // The words close by say enough; a long paste may name a card on every line.
+      const named = namesAt(
+        order
+          .slice(match.index! + match[0].length)
+          .trimStart()
+          .slice(0, 400),
+        plainOrder,
+        exclude,
+      );
+      if (!named) continue;
+      const { listed, after } = named;
       if (plainOrder) {
-        const spelled = named?.pattern.exec(tail)![0] ?? token!;
-        const before = clause.slice(0, match.index).split(separators).at(-1)!;
-        const after = tail.slice(spelled.length);
-        // Leaving out a card the user didn't mean to ban costs little; using one they banned doesn't.
+        const before = order
+          .slice(Math.max(0, match.index! - 400), match.index)
+          .split(separators)
+          .at(-1)!;
+        // Leaving out a card the user didn't mean to ban costs little, unless they chose it; using one they banned does.
         if (
           exclude
-            ? asksAbout.test(before)
-            : (everydayUse.test(match[0].toLowerCase() + spelled) && !handedWork.test(after)) ||
-              !leadIn.test(before) ||
+            ? asksAbout.test(before) || (input.runtimeId && !thenWork.test(after.replace(/^\s*了/u, '')))
+            : (everydayUse.test(match[0].toLowerCase() + listed[0]!.spelled) && !handedWork.test(after)) ||
+              !(leadIn.test(before) || (joined.test(before) && lastWords.test(after))) ||
               !thenWork.test(after) ||
               asksAbout.test(after.split(separators)[0]!)
         )
           continue;
       }
-      if (conditional) {
+      if (plainOrder ? doubtful : conditional) {
         conflict('Executor request is conditional or ambiguous; clarify the selection.');
         continue;
       }
-      if (exclude) {
-        // In lower case these are also a CSS property, a query cursor and a number; nobody rules out the card they chose.
-        const everyday = /^(?:cursor|pi)(?![\w-])\s*([:(])?/.exec(tail);
-        policy.excludeRuntimeIds.push(
-          ...cardsNamed(named?.name ?? token!, targets).filter(
-            (id) => !everyday || (!everyday[1] && id !== input.runtimeId && everyday[0].trim() !== input.provider),
-          ),
-        );
-        continue;
-      }
-      try {
-        const agent = resolveAgent(named?.name ?? token!, targets);
-        if (!agent.runtimeId || targets.find((target) => target.id === agent.runtimeId)?.executionDisabledByUser) {
-          conflict('Executor name does not identify one enabled callable runtime.');
+      for (const { name, spelled } of listed) {
+        if (exclude) {
+          // In lower case these are also a CSS property, a query cursor and a number; nobody rules out the card they chose.
+          const everyday = /^(?:cursor|pi)$/.test(spelled);
+          if (everyday && /^\s*[:(]/.test(after)) continue;
+          policy.excludeRuntimeIds.push(
+            ...cardsNamed(name, targets).filter(
+              (id) => !everyday || (id !== input.runtimeId && spelled !== input.provider),
+            ),
+          );
           continue;
         }
-        assignments.add(agent.runtimeId);
-      } catch {
-        conflict('Executor name matches multiple cards; clarify the selection.');
+        try {
+          const agent = resolveAgent(name, targets);
+          if (targets.find((target) => target.id === agent.runtimeId)?.executionDisabledByUser)
+            conflict('Executor name does not identify one enabled callable runtime.');
+          else assignments.set(agent.runtimeId ?? agent.provider, agent);
+        } catch {
+          conflict('Executor name matches multiple cards; clarify the selection.');
+        }
       }
     }
   }
@@ -251,18 +307,23 @@ export function layaPolicy(
   if (topic) assignments.clear();
   policy.excludeRuntimeIds = [...new Set(policy.excludeRuntimeIds)];
   if (assignments.size > 1) conflict('Multiple executor assignments need clarification.');
-  const assigned = assignments.size === 1 ? [...assignments][0] : undefined;
-  if (assigned && policy.excludeRuntimeIds.includes(assigned))
+  const assigned = assignments.size === 1 ? [...assignments.values()][0] : undefined;
+  if (assigned?.runtimeId && policy.excludeRuntimeIds.includes(assigned.runtimeId))
     conflict('The same executor is both assigned and excluded.');
+  const pinned = targets.find((target) => target.id === input.runtimeId);
   if (
     input.runtimeId &&
-    ((assigned && assigned !== input.runtimeId) || policy.excludeRuntimeIds.includes(input.runtimeId))
+    ((assigned &&
+      (assigned.runtimeId ? assigned.runtimeId !== input.runtimeId : assigned.provider !== pinned?.provider)) ||
+      policy.excludeRuntimeIds.includes(input.runtimeId))
   )
     conflict('Current executor request conflicts with the explicit UI runtime selection.');
-  if (input.provider && assigned && targets.find((target) => target.id === assigned)?.provider !== input.provider)
+  if (input.provider && assigned && assigned.provider !== input.provider)
     conflict('Current executor request conflicts with the explicit UI provider selection.');
   if (assigned && !policy.conflicts.length && !input.runtimeId && !input.provider) {
-    policy.runtimeId = assigned;
+    // Of a service with several accounts, routing picks the account.
+    if (assigned.runtimeId) policy.runtimeId = assigned.runtimeId;
+    else policy.provider = assigned.provider;
     policy.reasons.push('Current message explicitly names this executor; normal routing constraints still apply.');
   }
   if (policy.excludeRuntimeIds.length) policy.reasons.push('Current message explicitly excludes these executors.');
@@ -347,6 +408,7 @@ export function layaPolicy(
   }
   policy.applied = !!(
     policy.runtimeId ||
+    policy.provider ||
     policy.excludeRuntimeIds.length ||
     policy.permissionMode ||
     policy.prohibitCommands ||

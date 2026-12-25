@@ -34,9 +34,9 @@ export const tierEffort = ({ tier, from, near }: RouteWhy): TierChoice['effort']
   tier === 'strong' && from === 'strong' ? 'xhigh' : tier === 'standard' && near ? 'high' : efforts[tier];
 
 const plain = (text: string) => text.replace(/[\s\p{P}]+/gu, '').toLowerCase();
-/** At the start, these ask for something new; "make the header more compact" does not. */
+/** These ask for something new each time; "make the header more compact" and "the next button does nothing" do not. */
 const wantsMore =
-  /^.{0,4}(?:再|下一|[换換])|^(?:\S+\s+){0,2}(?:next|another|more|again|encore|suivante?s?|autres?)\b/iu;
+  /^.{0,4}(?:再|下一|[换換])|再[^，。]{0,3}[一二两兩三几幾\d](?![次遍下回点點])|^(?:(?:(?:can|could|would) you|please|now|ok(?:ay)?|and|then|just|i want|give|show|tell|write|make|create|generate|draw|suggest|add|do|try|me|us|peux-tu|pouvez-vous|(?:donne[rz]?|raconte[rz]?|montre[rz]?|[ée]cri(?:s|re|vez)|fai(?:s|re|tes)|trouve[rz]?|propose[rz]?)(?:-moi)?)[\s,]+){0,6}(?:(?:the )?next(?! button| page)|another|(?:one |two |three |five |ten |some |a few |\d+ )?more|again|encore|suivante?s?|(?:une? |d['’])?autres?)\b/iu;
 /** The same request once more says the last answer did not do it; "next", "yes" or "another joke" do not. */
 export const sentAgain = (text: string, before: string) =>
   plain(text) === plain(before) && facts(text).size >= 6 && !wantsMore.test(text);
@@ -100,12 +100,18 @@ export function chooseTier(input: TaskInput, options: TierOptions = {}): TierCho
   // "Go on" and "still wrong" say nothing about size: it is the work of the turn before, never a smaller model.
   const kept = goesOn || complaint ? last?.tier : undefined;
   const tier = kept ? higher(judged.tier, kept) : judged.tier;
-  if (goal === 'quality')
+  if (goal === 'quality') {
+    // The last turn had the strongest model too, whatever its size: only its request says how long to think now.
+    const size =
+      kept && last
+        ? higher(judged.tier, judgeDifficulty({ text: last.user ?? '', follow: last.follow }).tier)
+        : judged.tier;
     return {
       ...choice({ tier: 'strong', cause: 'judged', signals: ['路由目标是质量'] }),
       // A greeting is answered at once in every mode.
-      effort: judged.notLight ? qualityEfforts[goesOn || complaint ? higher(tier, 'standard') : tier] : 'low',
+      effort: judged.notLight ? qualityEfforts[goesOn || complaint ? higher(size, 'standard') : size] : 'low',
     };
+  }
   return {
     ...choice({
       tier,

@@ -256,8 +256,10 @@ export type RunInput = {
    * picked executor (a pin is kept end to end) and true without one; absent keeps direct callers strict.
    */
   allowExecutorFallback?: boolean;
-  /** runtimeId was read from the message, not pinned in the UI: a preference that never blocks the task. */
+  /** runtimeId or provider was read from the message, not pinned in the UI: a preference that never blocks the task. */
   runtimeIdFromMessage?: boolean;
+  /** Those of excludeRuntimeIds that the message rules out: they stay out unless nobody else can take the task at all. */
+  excludedInMessage?: string[];
   /** A model named in the message, as "opus 5.6": a preference too. */
   modelFromMessage?: string;
   /** runtimeId came from the chat's saved Navigator route: relaxed like a message preference, with a note. */
@@ -407,8 +409,11 @@ export type RouteWhy = {
   ran?: RouteTier;
   /** What in the message spoke for the tier, strongest first, at most three, in the interface's words. */
   signals?: string[];
-  /** Why this run is not where it would have been: on the account of the last turn, or on the model the message names. */
-  moved?: 'quota' | 'unavailable' | 'tier' | 'failing' | 'balance' | 'named';
+  /**
+   * Why this run is not where it would have been: on the account of the last turn, or on the model the message names.
+   * only: the message rules this account out, but no other can take the task.
+   */
+  moved?: 'quota' | 'unavailable' | 'tier' | 'failing' | 'balance' | 'named' | 'only';
 };
 /** Before sending: the tier a text would get, or the enforced rule that names its model, so that no tier counts. */
 export type TierPreview =

@@ -76,20 +76,19 @@ export function resolveAgent(name: string, targets: RuntimeTarget[]): NamedAgent
 /** Every card a name can mean: "don't use Claude" rules out each Claude account, not one of them or none. */
 export function cardsNamed(name: string, targets: RuntimeTarget[]): string[] {
   const wanted = normalizeAgentName(name);
-  const cards = agentDirectory(targets).filter((agent) => agent.runtimeId);
-  const tests: Array<(agent: NamedAgent) => boolean> = [
-    ({ label, runtimeId }) => runtimeId === name.trim() || normalizeAgentName(label) === wanted,
-    // API cards share the provider of the harness they run in, which says nothing about whose model they are.
-    ({ provider }) =>
-      !isApiHarness(provider) && [provider, providerNames[provider]].map(normalizeAgentName).includes(wanted),
-    // "Pi" is in every "API".
-    ({ label }) => wanted.length > 2 && normalizeAgentName(label).includes(wanted),
-  ];
-  for (const test of tests) {
-    const found = cards.filter(test);
-    if (found.length) return found.map((agent) => agent.runtimeId!);
-  }
-  return [];
+  // "Pi" is in every "API"; two Chinese characters are a name.
+  const part = wanted.length > 2 || /\p{Script=Han}{2}/u.test(wanted);
+  return agentDirectory(targets).flatMap(({ label, provider, runtimeId }) => {
+    const own = normalizeAgentName(label);
+    return runtimeId &&
+      (runtimeId === name.trim() ||
+        own === wanted ||
+        (part && own.includes(wanted)) ||
+        // API cards share the provider of the harness they run in, which says nothing about whose model they are.
+        (!isApiHarness(provider) && [provider, providerNames[provider]].map(normalizeAgentName).includes(wanted)))
+      ? [runtimeId]
+      : [];
+  });
 }
 
 /** Whether a message names another executor; only then is the bridge described in the prompt. */

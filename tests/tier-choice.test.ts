@@ -27,6 +27,9 @@ test('quality takes difficulty as thinking time, one step up; a tier the user na
     cause: 'asked',
     effort: 'medium',
   });
+  // Going on takes as long as the work did, not the longest because the model was the strongest.
+  const goOn = (user: string) => pick('continue', { goal: 'quality', last: { user, tier: 'strong' } }).effort;
+  assert.deepEqual([goOn(small), goOn('设计跨服务的消息协议')], ['high', 'xhigh']);
   // Asked for more, it never thinks less than for an ordinary message, and names the model that runs.
   const last: LastTurn = { user: small, tier: 'light', now: 'repeats' };
   for (const options of [{ last }, { strongerThan: 'light' }] as const) {
@@ -102,9 +105,24 @@ test('only a request of some length sent twice is a complaint; "next" and "yes" 
     'yes',
     'Next question',
     'Tell me another joke about cats and dogs',
+    'Tell me one more joke about cats and dogs',
+    'Can you give me another example of a palindrome?',
+    'Give me 5 more examples of polite email openings',
+    'Peux-tu me donner un autre exemple de phrase ?',
     '再讲一个关于小猫和小狗的笑话',
+    '麻烦你帮我再讲一个关于小猫的笑话',
+    '根据上面的材料再出一道选择题',
   ])
     assert.ok(!sentAgain(text, text), text);
+  for (const text of [
+    'Make the header more compact on small phones',
+    'The login button does nothing again on Safari',
+    'The next button does nothing when I click it',
+    'When I open another tab the page crashes',
+    '登录页面还是打不开，麻烦再检查一遍',
+    '把首页的标题再放大一点，现在太小了',
+  ])
+    assert.ok(sentAgain(text, text), text);
 });
 
 test('a chosen model is asked only about a new request that could go either way', () => {

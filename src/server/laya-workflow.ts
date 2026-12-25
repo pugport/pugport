@@ -74,6 +74,7 @@ export function applyLayaRunHints(input: RunInput, workflow: Workflow): RunInput
   const result: RunInput = {
     ...input,
     ...(excludes.length ? { excludeRuntimeIds: excludes } : {}),
+    ...(policy.excludeRuntimeIds.length ? { excludedInMessage: policy.excludeRuntimeIds } : {}),
     ...(policy.permissionMode === 'read-only' &&
     !workflow.input?.permissionReauthorized &&
     !workflow.input?.explicitWrite
@@ -90,8 +91,9 @@ export function applyLayaRunHints(input: RunInput, workflow: Workflow): RunInput
     !input.confirmedRoute &&
     !input.coordinator &&
     !workflow.requiresConfirmation;
-  if (automatic && policy.runtimeId) {
+  if (automatic && (policy.runtimeId || policy.provider)) {
     result.runtimeId = policy.runtimeId;
+    result.provider = policy.provider;
     result.runtimeIdFromMessage = true;
   }
   if (automatic && policy.model) result.modelFromMessage = policy.model;

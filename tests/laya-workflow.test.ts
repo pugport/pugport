@@ -485,8 +485,9 @@ test('single-step chat takes the rule tier when the model is unavailable, with n
   t.mock.method(codexAdapter, 'execute', execute);
   t.mock.method(claudeAdapter, 'execute', execute);
   const conversation = await f.workspace.createGeneralConversation();
+  const content = 'Explain this synthetic example and compare it with another.';
   const sent = await f.workspace.send(conversation.id, {
-    content: 'Explain this synthetic example and compare it with another.',
+    content,
     mode: 'chat',
     permissionMode: 'read-only',
     executionPolicy: 'cli-first',
@@ -494,7 +495,7 @@ test('single-step chat takes the rule tier when the model is unavailable, with n
   const flow = await finished(f.workspace, sent.workflow.id);
   assert.equal(flow.status, 'completed', flow.error ?? '');
   assert.equal(calls.length, 1);
-  assert.equal(calls[0]!.input.suggestedTier, judgeDifficulty({ text: calls[0]!.input.prompt }, 'balanced').tier);
+  assert.equal(calls[0]!.input.suggestedTier, judgeDifficulty({ text: content }, 'balanced').tier);
   assert.equal(flow.laya?.assessment, undefined);
 });
 

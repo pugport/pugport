@@ -92,6 +92,8 @@ export type LayaPolicy = {
   reasons: string[];
   conflicts: string[];
   runtimeId?: string;
+  /** The message names a service with several accounts, not one of them. */
+  provider?: import('./types.ts').Provider;
   /** The model the message names, as "opus 5.6". */
   model?: string;
   excludeRuntimeIds: string[];

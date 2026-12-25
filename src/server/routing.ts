@@ -45,6 +45,7 @@ import { taskCategory } from './task-category.ts';
 import { meansModel, namedCards } from './said-model.ts';
 import { listItems } from './task-rules.ts';
 import { tierNames } from '../shared/route-why.ts';
+import { providerNames } from '../shared/delegation.ts';
 import { requestsFileChanges } from './task-file-outcome.ts';
 import { isSelfContainedChat, isSimpleFileLookup } from './planning-policy.ts';
 import { categoryLabel, targetLabel } from '../shared/conversation-routing.ts';
@@ -916,7 +917,26 @@ function routeMessagePreference(
   capacity: Set<string> | RouteCapacity,
   now: number,
 ): RouteDecision {
-  const { modelFromMessage: said, ...rest } = input;
+  const { excludedInMessage: ruledOut, ...allowed } = input;
+  if (ruledOut?.length) {
+    try {
+      return routeMessagePreference(allowed, snapshots, settings, capacity, now);
+    } catch (error) {
+      // While somebody else is only busy or out of usage, the message's word holds and the task waits.
+      if (!(error instanceof RouteUnavailableError) || error.kind !== 'unavailable' || input.relayReason) throw error;
+      const excludeRuntimeIds = input.excludeRuntimeIds?.filter((id) => !ruledOut.includes(id));
+      const decision = routeMessagePreference({ ...allowed, excludeRuntimeIds }, snapshots, settings, capacity, now);
+      const chosen = snapshots.find((snapshot) => snapshot.id === decision.runtimeId)?.label ?? decision.runtimeId;
+      const note = `消息里说不用 ${chosen}，但没有别的账户能接，这次还是用了它`;
+      return {
+        ...decision,
+        ...(decision.why ? { why: { ...decision.why, moved: 'only' as const } } : {}),
+        reasons: [note, ...decision.reasons],
+        warnings: [note, ...decision.warnings],
+      };
+    }
+  }
+  const { modelFromMessage: said, ...rest } = allowed;
   if (said) {
     for (const cursor of input.model ? [] : [false, true]) {
       const cards = namedCards(said, snapshots, cursor);
@@ -954,7 +974,7 @@ function routeMessagePreference(
       !(error instanceof RouteUnavailableError) ||
       !(input.runtimeIdFromMessage || input.runtimeIdFromMode) ||
       input.allowExecutorFallback === false ||
-      !input.runtimeId
+      !(input.runtimeId || (input.runtimeIdFromMessage && input.provider))
     )
       throw error;
     // The saved Navigator route names model and effort for its own card; they do not carry to another card.
@@ -962,6 +982,7 @@ function routeMessagePreference(
       {
         ...input,
         runtimeId: undefined,
+        ...(fromMode ? {} : { provider: undefined }),
         runtimeIdFromMessage: undefined,
         runtimeIdFromMode: undefined,
         ...(fromMode ? { model: undefined, effort: undefined } : {}),
@@ -971,7 +992,9 @@ function routeMessagePreference(
       capacity,
       now,
     );
-    const named = snapshots.find((snapshot) => snapshot.id === input.runtimeId)?.label ?? input.runtimeId;
+    const named = input.runtimeId
+      ? (snapshots.find((snapshot) => snapshot.id === input.runtimeId)?.label ?? input.runtimeId)
+      : providerNames[input.provider!];
     const chosen = snapshots.find((snapshot) => snapshot.id === decision.runtimeId)?.label ?? decision.runtimeId;
     const note = fromMode
       ? `领航员使用的 ${named} 这次接不了，已自动改用 ${chosen}`

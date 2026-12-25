@@ -235,8 +235,11 @@ test('disabled, opted-out or provider-ambiguous executors are never selected', (
       targets.map((target) => ({ ...target, executionDisabledByUser: true })),
     ).conflicts.length,
   );
+  // A service with several accounts names no card, but it does say whose: routing picks among them.
   const sameProvider = targets.map((target) => ({ ...target, provider: 'codex' as const }));
-  assert.ok(layaPolicy(state('use codex'), inference(), {}, sameProvider).conflicts.length);
+  const either = layaPolicy(state('use codex'), inference(), {}, sameProvider);
+  assert.deepEqual([either.runtimeId, either.provider, either.conflicts], [undefined, 'codex', []]);
+  assert.ok(layaPolicy(state('use codex'), inference(), { runtimeId: 'gone' }, sameProvider).conflicts.length);
 });
 
 test('explicit read-only and no-execution limits only narrow permissions', () => {
@@ -607,17 +610,107 @@ test('without a model, words of code and maths are not taken for an executor', (
   assert.deepEqual(banned('这次不要用 cursor'), ['cursor']);
 });
 
+test('an order is heard however it is put, and words of code or of a text are not', () => {
+  const card = (id: string, label: string, provider: RuntimeTarget['provider'], apiProvider?: string) => ({
+    ...targets[0]!,
+    id,
+    label,
+    provider,
+    ...(apiProvider ? { apiProvider, gateway: 'api' as const } : {}),
+  });
+  const cards: RuntimeTarget[] = [
+    card('codex', 'Codex', 'codex'),
+    card('claude', 'Claude', 'claude'),
+    card('grok', 'Grok', 'grok'),
+    card('cursor', 'Cursor', 'cursor'),
+    card('api-1', '智谱 GLM', 'pi', 'zai-cn'),
+    card('api-2', 'Kimi（月之暗面）', 'pi', 'moonshot-cn'),
+  ];
+  const mine: RuntimeTarget[] = [card('max', 'Claude Max', 'claude'), card('job', 'Claude Work', 'claude')];
+  const hear = (message: string, accounts = cards, runtimeId?: string) => {
+    const policy = layaPolicy(
+      state(message),
+      { ...inference(), status: 'skipped', reason: 'rules' },
+      { runtimeId },
+      accounts,
+    );
+    return [policy.runtimeId ?? policy.provider ?? '', ...policy.excludeRuntimeIds].join(' ');
+  };
+  for (const [message, heard] of [
+    ['Use Claude.', 'claude'],
+    ['Use Claude Code to fix the login', 'claude'],
+    ['Use Claude if possible', 'claude'],
+    ['Only use Claude', 'claude'],
+    ['Fix the login and use Claude for this', 'claude'],
+    ['只用 Claude', 'claude'],
+    ['最好用 Claude 来写', 'claude'],
+    ['这个活交给 Claude 干', 'claude'],
+    ['Use Claude and Codex to compare', ''],
+    ['Use Claude or Codex', ''],
+    ['Write a script to read my mail and use Claude to summarise it', ''],
+    ['How do I fix the login and use Claude?', ''],
+    ["Don't use Claude or Codex", ' claude codex'],
+    ["Don't use Claude, Codex or Grok for this", ' claude codex grok'],
+    ["Don't use Claude, Codex is better", ' claude'],
+    ["Don't use Claude or Codex, use Grok", 'grok claude codex'],
+    ['Don’t use Claude', ' claude'],
+    ['Never use Claude for this', ' claude'],
+    ["Don't let Claude touch it", ' claude'],
+    ['别用 Claude 和 Codex', ' claude codex'],
+    ['不要把这个交给 Claude', ' claude'],
+    ['这次禁用 Claude', ' claude'],
+    ['尽可能不要用 Claude', ' claude'],
+    ["Maybe don't use Claude", ''],
+    ['use cursor instead', 'cursor'],
+    ['use cursor instead of offset pagination', ''],
+    ['用 cursor 处理大结果集', ''],
+    ['用 cursor 改一下登录', 'cursor'],
+    ["Don't use cursor-based pagination", ''],
+    ["Don't use Claude-specific syntax", ''],
+    ["Don't use cursor-agent", ' cursor'],
+    ['用智谱回答', 'api-1'],
+    ['这次别用 glm', ' api-1'],
+    ['use glm to fit the data', ''],
+    ['用月之暗面翻译', 'api-2'],
+    // Endless spaces after a name once took seconds.
+    [`use cursor${' '.repeat(49_000)}x`, ''],
+  ] as const) {
+    const started = performance.now();
+    assert.equal(hear(message), heard, message.slice(0, 80));
+    assert.ok(performance.now() - started < 500, message.slice(0, 80));
+  }
+  for (const [message, heard] of [
+    ['Use Claude to fix the login', 'claude'],
+    ['Use Claude Work to fix the login', 'job'],
+    ["Don't use Claude", ' max job'],
+    ["Don't use Claude Max", ' max'],
+    // What the user added to a card's name may be just a word.
+    ["Don't use max-width here", ''],
+    ["Don't use work email", ''],
+  ] as const)
+    assert.equal(hear(message, mine), heard, message);
+  // The card they picked is out only by a plain order, not by a wish about the text.
+  assert.equal(hear("Rewrite this headline: Spring sale. Don't use Claude in it.", cards, 'claude'), '');
+  assert.equal(hear('别用 Claude 了', cards, 'claude'), ' claude');
+});
+
 test('a card answers to part of its name, and ruling out a service rules out each of its accounts', () => {
-  const card = (id: string, label: string, provider: RuntimeTarget['provider'] = 'pi'): RuntimeTarget => ({
+  const card = (
+    id: string,
+    label: string,
+    provider: RuntimeTarget['provider'] = 'pi',
+    apiProvider?: string,
+  ): RuntimeTarget => ({
     ...targets[0]!,
     id,
     provider,
     label,
+    apiProvider,
   });
   const cards = [
-    card('kimi', 'Kimi（月之暗面）'),
-    card('glm', '智谱 GLM'),
-    card('gemini', 'Google Gemini'),
+    card('kimi', 'Kimi（月之暗面）', 'pi', 'moonshot-cn'),
+    card('zai', '智谱 GLM', 'pi', 'zai-cn'),
+    card('gemini', 'Google Gemini', 'pi', 'google'),
     card('home', 'Claude · 本机', 'claude'),
     card('work', 'Claude 2', 'claude'),
   ];
@@ -625,7 +718,7 @@ test('a card answers to part of its name, and ruling out a service rules out eac
     layaPolicy(state(message), { ...inference(), status: 'skipped', reason: 'rules' }, {}, cards);
   assert.equal(plain('用 Kimi 翻译成英文：今天下雨').runtimeId, 'kimi');
   assert.equal(plain('use gemini for this').runtimeId, 'gemini');
-  assert.deepEqual(plain('这次别用 GLM，它太慢了').excludeRuntimeIds, ['glm']);
+  assert.deepEqual(plain('这次别用 GLM，它太慢了').excludeRuntimeIds, ['zai']);
   assert.deepEqual(plain("Fix the login, but don't use Claude").excludeRuntimeIds, ['home', 'work']);
   for (const message of ['用 Google 搜一下今天的新闻', "Don't use Google for this", 'use a for loop'])
     assert.deepEqual([plain(message).runtimeId, plain(message).excludeRuntimeIds], [undefined, []], message);

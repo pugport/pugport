@@ -11602,5 +11602,9 @@
   "没有消息里点名的模型": "Doesn't have the model you named",
   "按你的要求：": "As you asked: ",
   "用户要求的模型已经为这条消息选好，不用再谈换模型；消息里没有别的任务时，重新完成上一个请求。": "The model the user asked for is already answering this message, so don't discuss switching models. If the message holds no other task, do the last request again.",
-  "选「自动」就按剩余额度和这件活需要多强的模型派。指定的账号用不了时，也会自动换别家接着做。": "Auto picks by the usage left and by how strong a model the work needs. If an account you chose can't be used, another one takes over."
+  "选「自动」就按剩余额度和这件活需要多强的模型派。指定的账号用不了时，也会自动换别家接着做。": "Auto picks by the usage left and by how strong a model the work needs. If an account you chose can't be used, another one takes over.",
+  "消息里说不用 {0}，但没有别的账户能接，这次还是用了它": "You asked not to use {0}, but no other account can take this, so it was used anyway",
+  "你说不用这个账户，但没有别的能接": "You asked not to use this account, but no other can take this",
+  "消息里说不用": "You asked not to use",
+  "，但没有别的账户能接，这次还是用了它": ", but no other account can take this, so it was used anyway"
 }
