@@ -197,6 +197,16 @@ test('executor checklist: quota relay retains the hard filter after excluding th
   assert.equal(route(relay, f.snapshots, f.controller.settings).runtimeId, 'c');
 });
 
+test('a refused model moves on when routing picked it, and stays put when the user did', () => {
+  const f = fixture();
+  Object.assign(f.previous, { errorCode: 'runtime-model-unavailable', output: '', events: [], hadToolActivity: false });
+  const automatic = { ...f.input, runtimeId: undefined, provider: undefined, model: undefined, effort: undefined };
+  const relay = f.controller.technicalRelay(automatic, f.previous)!;
+  assert.ok(!['a', 'alias-a'].includes(route(relay, f.snapshots, f.controller.settings).runtimeId));
+  for (const pick of [{ runtimeId: 'a' }, { provider: 'grok' as const }, { model: 'grok-model' }])
+    assert.equal(f.controller.technicalRelay({ ...automatic, ...pick }, f.previous), undefined);
+});
+
 test("an empty timeout relay adds no note of its own and keeps an earlier relay's note", () => {
   for (const wrapped of [false, true]) {
     const f = fixture();

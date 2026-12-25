@@ -137,6 +137,8 @@ export function cursorAccountFingerprint(payload: unknown): string | undefined {
   return identity ? createHash('sha256').update(JSON.stringify(identity)).digest('hex') : undefined;
 }
 
+/** A whole word: "gemini" ends in "mini". */
+const smallModel = /(?:^|[^a-z])(?:luna|mini|nano|flash)/i;
 export function cursorModels(payload: unknown): ModelInfo[] {
   const result: ModelInfo[] = [];
   const add = (id: string, label: string) => {
@@ -147,7 +149,7 @@ export function cursorModels(payload: unknown): ModelInfo[] {
       id,
       label: clean(label.trim() || id),
       efforts: [],
-      lightweight: /luna|mini|nano|flash/i.test(id),
+      lightweight: smallModel.test(id),
       quotaPool: cursorModelPool(id),
     });
   };
@@ -196,7 +198,7 @@ export function cursorParameterizedModels(payload: unknown): ModelInfo[] {
       label: clean(text(row.name) || id),
       efforts,
       ...(efforts.includes(current) ? { defaultEffort: current } : {}),
-      lightweight: /luna|mini|nano|flash/i.test(id),
+      lightweight: smallModel.test(id),
       quotaPool: cursorModelPool(id),
     });
   }

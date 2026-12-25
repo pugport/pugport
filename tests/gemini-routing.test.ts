@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { cursorModels } from '../src/server/adapters/cursor.ts';
 import { modelTier } from '../src/server/model-selection.ts';
 const model = (id: string) => ({ id, label: id, efforts: [] });
 
@@ -23,4 +24,14 @@ test('Gemini API model profiles retain their tiers', () => {
     ['auto', 'standard'],
   ])
     assert.equal(modelTier(model(id!), 'pi'), tier);
+});
+
+test('in a subscription the general-purpose Gemini models do the light work, and Cursor lists none as small by its name', () => {
+  for (const provider of ['antigravity', 'cursor'] as const) {
+    assert.equal(modelTier(model('gemini-4-hydrogen'), provider), 'light');
+    assert.equal(modelTier(model('gemini-helium'), provider), 'light');
+    assert.equal(modelTier(model('gemini-4-neon'), provider), 'strong');
+  }
+  const [neon, flash] = cursorModels('gemini-4-neon - Gemini Neon\ngemini-3.5-flash - Gemini Flash');
+  assert.deepEqual([modelTier(neon!, 'cursor'), modelTier(flash!, 'cursor')], ['strong', 'light']);
 });

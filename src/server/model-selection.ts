@@ -46,9 +46,14 @@ function profile(model: ModelInfo, provider: Provider): Profile {
   const identify = (text: string) => {
     const word = (pattern: string) => new RegExp(`(?:^|[^a-z0-9])(${pattern})(?=$|[^a-z0-9])`, 'i').exec(text)?.[1];
     // Gemini 4 names its models after elements; only the ones Google lists as flagship reasoning count as strong (#53).
-    const strong = word('astra|opus|fable|heavy') || (/gemini/i.test(id) ? word('pro|argon|carbon|neon') : undefined);
+    const gemini = /gemini/i.test(id);
+    const strong = word('astra|opus|fable|heavy') || (gemini ? word('pro|argon|carbon|neon') : undefined);
+    // Google's general-purpose ones reach Terra at low effort, but not Sol or Sonnet at medium. Beside those, in a
+    // subscription, they are the light choice; on an API key they stay the middle one, for their price.
     const light =
-      word('luna|haiku|mini|nano|flash|lite|small') || (provider !== 'cursor' && /grok/i.test(id) && word('fast'));
+      word('luna|haiku|mini|nano|flash|lite|small') ||
+      (provider !== 'cursor' && /grok/i.test(id) && word('fast')) ||
+      (gemini && provider !== 'pi' && word('hydrogen|helium'));
     const standard = word('sol|terra|sonnet|composer') || (/grok/i.test(text) ? 'grok' : undefined);
     return { family: strong || light || standard, strong, light };
   };
@@ -169,6 +174,12 @@ export function selectAutomaticModel(
       for (let i = 0; i < Math.max(a.profile.version.length, b.profile.version.length); i++) {
         const newer = (b.profile.version[i] ?? 0) - (a.profile.version[i] ?? 0);
         if (newer) return newer;
+      }
+      // agy lists one model per effort.
+      if (provider === 'antigravity') {
+        const nearer =
+          effortDistance(a.model.efforts[0], demand.effort) - effortDistance(b.model.efforts[0], demand.effort);
+        if (nearer) return nearer;
       }
       if (provider === 'cursor') {
         const av = parseCursorModel(a.model.id);

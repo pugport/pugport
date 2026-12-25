@@ -38,6 +38,8 @@ const text = (value: unknown): string => (typeof value === 'string' ? value : ''
 const now = () => new Date().toISOString();
 
 const modelId = /^[a-z0-9][a-z0-9._:/-]{1,119}$/i;
+/** agy 1.6 lists one model per effort, such as `gemini-4-neon-high`, and refuses any other effort beside that name. */
+const effortInName = (id = '') => /-(none|minimal|low|medium|high|xhigh|max)$/i.exec(id)?.[1]?.toLowerCase();
 /** `agy models` lists one model per line; the slug is the first word (bullets and markers ignored). */
 export function antigravityModels(stdout: string): ModelInfo[] {
   const result: ModelInfo[] = [];
@@ -46,11 +48,13 @@ export function antigravityModels(stdout: string): ModelInfo[] {
     const line = raw.replace(/^[\s*•·>-]+/, '').trim();
     const id = line.split(/\s+/)[0] ?? '';
     if (!modelId.test(id) || /:$/.test(id) || !/[\d-]/.test(id) || result.some((row) => row.id === id)) continue;
+    const effort = effortInName(id);
     result.push({
       id,
       label: id,
-      efforts: ['low', 'medium', 'high', 'xhigh', 'max'],
-      lightweight: /flash|lite|mini|nano/i.test(id),
+      efforts: effort ? [effort] : ['low', 'medium', 'high', 'xhigh', 'max'],
+      // A whole word: "gemini" ends in "mini".
+      lightweight: /(?:^|[^a-z])(?:flash|lite|mini|nano)/i.test(id),
     });
     if (/\b(?:default|current)\b|\(\*\)|✓/i.test(line)) defaultModel ??= id;
   }
@@ -204,7 +208,11 @@ export function antigravityPromptInFile(prompt: string, command: string): boolea
 export function antigravityExecutionArgs(ctx: ExecuteContext, prompt: string, extraDir?: string): string[] {
   const args = ['--output-format', 'stream-json', '--disable-slash-commands'];
   if (ctx.route.model) args.push('--model', ctx.route.model);
-  if (ctx.route.effort && ['low', 'medium', 'high', 'xhigh', 'max'].includes(ctx.route.effort))
+  if (
+    ctx.route.effort &&
+    ['low', 'medium', 'high', 'xhigh', 'max'].includes(ctx.route.effort) &&
+    !effortInName(ctx.route.model)
+  )
     args.push('--effort', ctx.route.effort);
   if (ctx.nativeSessionId) args.push('--conversation', ctx.nativeSessionId);
   // Headless agy denies (and reports) any tool its mode does not allow; it never waits for a person. PugPort never

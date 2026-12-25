@@ -5874,6 +5874,8 @@ export class Controller extends EventEmitter {
     if (input.hybrid) return;
     input = withoutStepTransport(input);
     const technical = new Set([
+      // Refused by the account, but picked by routing: nobody asked for this model or this account.
+      ...(input.runtimeId || input.provider || input.model ? [] : ['runtime-model-unavailable']),
       'runtime-image-input-unavailable',
       'runtime-image-dropped',
       'authentication-required',

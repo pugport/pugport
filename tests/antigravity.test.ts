@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import type {
   ExecuteContext,
   RunEvent,
+  RouteTier,
   RunInput,
   RuntimeSnapshot,
   RuntimeTarget,
@@ -29,6 +30,7 @@ import { isRemovedGoogleCliLaunch } from '../src/server/platform/executables.ts'
 import { antigravityTerminalLoginProblem } from '../src/server/adapters/antigravity-policy.ts';
 import { spawnTarget } from '../src/server/adapters/process.ts';
 import { parseMcpInput } from '../src/server/extensions.ts';
+import { selectAutomaticModel } from '../src/server/model-selection.ts';
 import { route } from '../src/server/routing.ts';
 import { lineExecutor } from '../src/server/node/node-runtimes.ts';
 import { Controller } from '../src/server/controller.ts';
@@ -433,6 +435,51 @@ const context = (agy: RuntimeTarget, events: RunEvent[], extra: Partial<RunInput
   approve: async () => {
     throw new Error('headless agy never asks PugPort for approval');
   },
+});
+
+/** As agy 1.6.4 prints them: one model per effort. */
+const listed = antigravityModels(
+  [
+    'gemini-4-neon-high\tGemini Neon (High)',
+    'gemini-4-neon-xhigh\tGemini Neon (XHigh)',
+    'gemini-4-neon-medium\tGemini Neon (Medium)',
+    'gemini-4-neon-low\tGemini Neon (Low)',
+    'gemini-helium-high\tGemini Helium (High)',
+    'gemini-helium-low\tGemini Helium (Low)',
+    'gemini-pro-orchestrator\tOrchestrator (Carbon)',
+    'claude-sonnet-5-5-low\tClaude Sonnet 5.5 (Low)',
+    'claude-sonnet-5-5-medium\tClaude Sonnet 5.5 (Medium)',
+    'claude-sonnet-5-5-high\tClaude Sonnet 5.5 (High)',
+  ].join('\n'),
+);
+
+test('agy models named after their effort are picked by it, and get no second effort', () => {
+  assert.deepEqual(listed.find((model) => model.id === 'gemini-4-neon-high')?.efforts, ['high']);
+  assert.ok(listed.find((model) => model.id === 'gemini-pro-orchestrator')!.efforts.length > 1);
+  assert.ok(
+    listed.every((model) => !model.lightweight),
+    '"gemini" is no "mini"',
+  );
+  const pick = (tier: RouteTier, effort: string) =>
+    selectAutomaticModel(listed, 'antigravity', { tier, effort, goal: 'balanced' })?.id;
+  assert.equal(pick('light', 'low'), 'gemini-helium-low');
+  assert.equal(pick('standard', 'medium'), 'claude-sonnet-5-5-medium');
+  assert.equal(pick('standard', 'high'), 'claude-sonnet-5-5-high');
+  assert.equal(pick('strong', 'high'), 'gemini-4-neon-high');
+  assert.equal(pick('strong', 'xhigh'), 'gemini-4-neon-xhigh');
+
+  const runtime = { ...snapshot('agy', 'antigravity', 'gemini-4-neon-high'), models: listed };
+  const routed = route(
+    { prompt: 'Explain the retry policy.', projectPath: 'example', runtimeId: 'agy', effort: 'xhigh', kind: 'general' },
+    [runtime],
+    settings,
+  );
+  assert.equal(routed.effort, listed.find((model) => model.id === routed.model)!.efforts[0]);
+  const plain = context(target(), []);
+  const args = (model: string, effort: string) =>
+    antigravityExecutionArgs({ ...plain, route: { ...plain.route, model, effort } }, 'Hello.');
+  assert.ok(!args('gemini-4-neon-high', 'high').includes('--effort'));
+  assert.ok(args('gemini-3.5-pro', 'high').includes('--effort'));
 });
 
 test('fake agy: discovered, runs a whole task headless with streaming, and keeps PugPort keys away', async (t) => {

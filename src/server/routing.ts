@@ -2031,9 +2031,11 @@ function routeOnce(
       s.provider === 'cursor' && !input.model && !mature
         ? pickCursorModel(s, eligibleModels, settings, demand, complex, modelReservations, now)
         : undefined;
+    // Where the effort is part of a model's name (agy), the one the user set counts in this choice.
+    const wanted = mapEffort ? { ...demand, effort: input.effort! } : demand;
     let model = input.model
       ? models[0]
-      : (cursorPick?.model ?? selectAutomaticModel(eligibleModels, s.provider, demand));
+      : (cursorPick?.model ?? selectAutomaticModel(eligibleModels, s.provider, wanted));
     if (distributeChildren && model) {
       const tier = modelTier(model, s.provider);
       const sameTier = (cursorPick?.group ?? eligibleModels).filter(
@@ -2043,7 +2045,7 @@ function routeOnce(
       model = selectAutomaticModel(
         sameTier.filter((candidate) => modelReservations(candidate) === leastPressure),
         s.provider,
-        demand,
+        wanted,
       );
     }
     if (!model) {
