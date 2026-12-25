@@ -10,9 +10,14 @@ export const tierNames = { light: '轻量', standard: '常规', strong: '高能�
 export function tierBasis({ tier, cause, from, signals }: RouteWhy): string {
   const name = tierNames[tier];
   if (cause === 'asked') return `你选了${name}档`;
-  if (from === 'strong') return '上次没解决，已是高能力档，这次多想一会儿';
-  if (from && cause === 'again') return `你说上次没解决，从${tierNames[from]}档升到${name}档`;
-  if (from && cause === 'struggled') return `上次没做成，从${tierNames[from]}档升到${name}档`;
+  if (from && cause === 'again')
+    return from === 'strong'
+      ? '再做一次：已是高能力档，这次多想一会儿'
+      : `再做一次，从${tierNames[from]}档升到${name}档`;
+  if (from && cause === 'struggled')
+    return from === 'strong'
+      ? '上次没做成：已是高能力档，这次多想一会儿'
+      : `上次没做成，从${tierNames[from]}档升到${name}档`;
   return signals?.length ? `内置判断：${name}档（${signals.join('、')}）` : `内置判断：${name}档`;
 }
 

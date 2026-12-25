@@ -111,7 +111,7 @@ test('a complaint moves up only when the last model was probably too weak, and a
 
 test('the trace says why in one line', () => {
   assert.equal(tierBasis({ tier: 'light', cause: 'asked' }), '你选了轻量档');
-  assert.equal(tierBasis({ tier: 'strong', cause: 'again', from: 'standard' }), '你说上次没解决，从常规档升到高能力档');
+  assert.equal(tierBasis({ tier: 'strong', cause: 'again', from: 'standard' }), '再做一次，从常规档升到高能力档');
   assert.equal(tierBasis({ tier: 'standard', cause: 'struggled', from: 'light' }), '上次没做成，从轻量档升到常规档');
   assert.equal(
     tierBasis({ tier: 'standard', cause: 'judged', signals: ['要动手做，不只是回答'] }),

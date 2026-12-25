@@ -1,6 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { defaultComposerSelection, loadComposerSelection, saveComposerSelection } from '../src/ui/composer-memory.ts';
+import {
+  composerRoute,
+  defaultComposerSelection,
+  loadComposerSelection,
+  saveComposerSelection,
+} from '../src/ui/composer-memory.ts';
 
 function withStorage(run: (store: Map<string, string>) => void) {
   const store = new Map<string, string>();
@@ -40,6 +45,15 @@ test('a pinned executor and effort come back on the next start with a pinned or 
       loadComposerSelection('a', (id) => id === 'grok-b'),
       { ...pinned, model: '', mode: 'auto' },
     );
+  });
+});
+
+test('the tier of the whole chat goes with a resend, but not next to a model the user named', () => {
+  withStorage(() => {
+    saveComposerSelection('a', { ...defaultComposerSelection, tier: 'strong' });
+    assert.equal(composerRoute('a')?.tier, 'strong');
+    saveComposerSelection('a', { ...defaultComposerSelection, tier: 'strong', runtimeId: 'grok-b', model: 'grok-4.7' });
+    assert.equal(composerRoute('a')?.tier, undefined);
   });
 });
 

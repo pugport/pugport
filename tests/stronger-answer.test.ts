@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
 import { codexAdapter } from '../src/server/adapters/codex.ts';
 import type { ExecuteContext, MessageInput, RouteTier, Workflow } from '../src/shared/types.ts';
-import { finished, fixture, result } from './helpers/session-workspace.ts';
+import { closeCalls, finished, fixture, result } from './helpers/session-workspace.ts';
 
 const tierOf: Record<string, RouteTier> = {
   'gpt-6-luna': 'light',
@@ -131,7 +131,7 @@ test('on a pinned account "go on" keeps the tier of the work, and a part handed 
     delegation: { parentId: sent.workflow.id, depth: 1 },
   });
   workspace.store.save('message', part.id, id, { ...part, workflowId: 'part' });
-  assert.equal(workspace.tierPreview('继续', { conversationId: id }).tier, 'strong');
+  assert.equal(workspace.tierPreview('继续', { conversationId: id })?.tier, 'strong');
   assert.equal((await done(await workspace.send(id, { ...pinned, content: '继续' }))).tier, 'strong');
 });
 
@@ -145,7 +145,7 @@ test('work that failed goes on one tier up, unless the user picks the tier', asy
   const { id } = await workspace.createGeneralConversation();
   const build: MessageInput = { ...plain, mode: 'build', permissionMode: 'workspace-write', explicitWrite: true };
   await done(await workspace.send(id, { ...build, autoEscalate: false }), 'blocked');
-  assert.equal(workspace.tierPreview('继续', { conversationId: id }).tier, 'standard');
+  assert.equal(workspace.tierPreview('继续', { conversationId: id })?.tier, 'standard');
   const next = await done(await workspace.send(id, { ...build, autoEscalate: false, content: '继续' }), 'blocked');
   assert.deepEqual([next.tier, next.why?.cause, next.why?.from], ['standard', 'struggled', 'light']);
   failing = false;
@@ -187,7 +187,7 @@ test('with the target Quality the preview names the model that runs', async (t) 
   const { workspace, controller, done } = chat(t);
   controller.settings.routeGoal = 'quality';
   const { id } = await workspace.createGeneralConversation();
-  assert.equal(workspace.tierPreview('Hello').tier, 'strong');
+  assert.equal(workspace.tierPreview('Hello')?.tier, 'strong');
   assert.deepEqual(await done(await workspace.send(id, plain)).then(({ tier, effort }) => [tier, effort]), [
     'strong',
     'low',
@@ -199,8 +199,22 @@ test('the preview answers on this computer and stores nothing', async (t) => {
   const { id } = await workspace.createGeneralConversation();
   const ask = t.mock.method(controller.laya, 'predict', async () => assert.fail('the preview must not ask a model'));
   controller.settings.laya = { mode: 'cloud' };
-  assert.equal(workspace.tierPreview('Hello', { conversationId: id }).tier, 'light');
-  assert.equal(workspace.tierPreview('Hello').tier, 'light');
+  assert.equal(workspace.tierPreview('Hello', { conversationId: id })?.tier, 'light');
+  assert.equal(workspace.tierPreview('Hello')?.tier, 'light');
+  // A model will be asked: no tier is promised, but one the user picked or raised is.
+  closeCalls(t, controller);
+  assert.equal(workspace.tierPreview('Hello'), undefined);
+  controller.settings.laya = { mode: 'rules' };
+  assert.equal(workspace.tierPreview('Hello')?.tier, 'light');
   assert.equal(ask.mock.callCount(), 0);
   assert.equal(workspace.store.messages(id).length, 0);
+});
+
+test('the preview counts a brief that the message names, and one it cannot read', async (t) => {
+  const { workspace, directory } = chat(t);
+  const project = await workspace.createProject(directory);
+  const about = { projectId: project.id, writes: true };
+  const missing = '请按 .design/brief-missing.md 实现';
+  assert.deepEqual(workspace.tierPreview(missing, about)?.signals, ['看不到全部内容']);
+  assert.notDeepEqual(workspace.tierPreview(missing, { ...about, writes: false })?.signals, ['看不到全部内容']);
 });

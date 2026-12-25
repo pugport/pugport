@@ -3024,7 +3024,8 @@ export function ConversationWorkspace({
     changeDraft(scope, ({ writer: _writer, ...previous }) => previous);
   };
   const chooseTier = (tier: RouteTier | '', lasting: boolean) => {
-    changeSelection({ tier: lasting ? tier : '' });
+    // Another tier for one message leaves the chat's own alone; 自动 and unticking the box end that one.
+    changeSelection({ tier: lasting ? tier : tier && draft.tier ? remembered.tier : '' });
     changeDraft(scope, ({ tier: _tier, ...previous }) => (tier && !lasting ? { ...previous, tier } : previous));
   };
   async function selectExecutionChoice(value: string, picked = '') {
@@ -3587,13 +3588,12 @@ export function ConversationWorkspace({
   const execution = workspaceExecutionSelection(state, policy, runtimeId);
   // Only where PugPort picks the model is there a tier to show or change: not once the user named one, not on an
   // account with a single model, nor where a lead or the members of a group answer.
-  const tiered =
-    !model &&
-    !draft.freeChain &&
-    !called.length &&
-    !(runtimeId && execution.models.length < 2) &&
-    conversation?.workMode !== 'navigator' &&
-    conversation?.workMode !== 'group';
+  // An account with one model, or Local redaction with its cloud model named, has no other tier to offer.
+  const oneModel =
+    (!!runtimeId && execution.models.length < 2) ||
+    (conversation?.workMode === 'hybrid' && !!conversation.hybridRoute?.cloud.model);
+  const teamChat = conversation?.workMode === 'navigator' || conversation?.workMode === 'group';
+  const tiered = !model && !oneModel && !draft.freeChain && !called.length && !teamChat;
   const pickedTier = tiered ? draft.tier || remembered.tier || undefined : undefined;
   // With a local model picked, /search stays a local turn: the server refuses it, or with 本机搜索 on the local model
   // searches by keywords. It never goes to PugPort's cloud search.
@@ -4278,7 +4278,9 @@ export function ConversationWorkspace({
       ? { prompt: content, projectPath: previewPath }
       : undefined,
   );
-  const tierPreview = useTierPreview(api, tiered && !directSearch ? content : '', {
+  // Words added to the running task stay with its model, so they have no tier of their own.
+  const joinsTask = !!steeringRun && autoSteer && !hasSchedule;
+  const tierPreview = useTierPreview(api, tiered && !directSearch && !joinsTask ? content : '', {
     conversationId: conversation?.id,
     projectId: project?.id,
     files: attachments.length > 0,
@@ -4286,11 +4288,14 @@ export function ConversationWorkspace({
   });
   const shownTier = pickedTier ?? tierPreview?.tier;
   const altStep = useRef(false);
+  const [tierStepped, setTierStepped] = useState(false);
   /** Up or down from what the message would get now; back at the judgment, it is automatic again. */
   const stepTier = (step: 1 | -1) => {
-    if (!tiered) return notify({ tone: 'info', message: '档位只在自动选模型时有用。' });
-    const automatic = remembered.tier || tierPreview?.tier;
-    const next = steppedTier(shownTier ?? 'standard', step);
+    if (!tiered)
+      return notify({ tone: 'info', message: teamChat ? '这种对话不分档位。' : '档位只在自动选模型时有用。' });
+    const automatic = remembered.tier || tierPreview?.tier || 'standard';
+    const next = steppedTier(pickedTier ?? automatic, step);
+    setTierStepped(true);
     changeDraft(scope, ({ tier: _tier, ...previous }) => (next === automatic ? previous : { ...previous, tier: next }));
   };
   const pinLayout = pinRailLayout(modWorkspace ? 0 : pinGutter, pins.length);
@@ -5128,6 +5133,7 @@ export function ConversationWorkspace({
                     onAnswer={
                       emptyComposer ? (answer) => void send(running ? !autoSteer : undefined, answer) : undefined
                     }
+                    oneModel={oneModel}
                     messages={messages}
                     workflows={workflows}
                     state={displayState}
@@ -5699,6 +5705,7 @@ export function ConversationWorkspace({
                         lasting={!draft.tier && !!remembered.tier}
                         commandKey={state.app.commandKey}
                         onChange={chooseTier}
+                        onStep={stepTier}
                       />
                     )}
                     <button
@@ -5707,7 +5714,7 @@ export function ConversationWorkspace({
                       aria-expanded={advanced}
                       onClick={() => setAdvanced(!advanced)}
                     >
-                      高级
+                      更多选项
                     </button>
                     {advanced && (
                       <div className="composer-advanced">
@@ -6404,6 +6411,7 @@ export function ConversationWorkspace({
                       onMouseDown={(event) => event.stopPropagation()}
                       aria-expanded={options}
                       aria-label="调度选项"
+                      aria-describedby="composer-route-now composer-route-tier"
                       title={(!pickedTier && tierPreview && whyLines(tierPreview)[0]) || '选择执行器、模型和思考强度'}
                       onClick={() => {
                         setOptions(!options);
@@ -6411,7 +6419,7 @@ export function ConversationWorkspace({
                         setPlusOpen(false);
                       }}
                     >
-                      <span>
+                      <span id="composer-route-now">
                         {(inheritProjectRouting && !runtimeId
                           ? withNames('项目默认 · {0}', [projectRoutingLabel ?? translateInterfaceText('自动')])
                           : routingProfile?.name) ??
@@ -6436,7 +6444,13 @@ export function ConversationWorkspace({
                       <ChevronDown size={13} aria-hidden="true" />
                     </button>
                     <span className="sr-only" role="status">
-                      {draft.tier && pickedTier ? `下一条用${tierNames[pickedTier]}档` : ''}
+                      {draft.tier && pickedTier
+                        ? `下一条用${tierNames[pickedTier]}档`
+                        : tierStepped && tiered
+                          ? remembered.tier
+                            ? tierNames[remembered.tier]
+                            : '自动'
+                          : ''}
                     </span>
                     {sending && (
                       <span className="attachment-upload-status" role="status">
@@ -6734,6 +6748,7 @@ export const ConversationHistory = memo(function ConversationHistory({
   knownMentionNames = [],
   onConversation,
   onAnswer,
+  oneModel,
 }: {
   messages: ConversationMessage[];
   workflows: Workflow[];
@@ -6760,6 +6775,8 @@ export const ConversationHistory = memo(function ConversationHistory({
   onConversation?: (conversation: Conversation) => void;
   /** A question card's button: sent like a typed message. */
   onAnswer?: (text: string) => void;
+  /** What the composer is set to has no stronger model to redo an answer with. */
+  oneModel?: boolean;
 }) {
   const byId = useMemo(() => new Map(workflows.map((workflow) => [workflow.id, workflow])), [workflows]);
   // One pass over the run list per state change, not one filter-and-sort per reply footer.
@@ -7208,6 +7225,7 @@ export const ConversationHistory = memo(function ConversationHistory({
                 stronger={
                   owner.userMessageId === lastUserMessageId &&
                   !running &&
+                  !oneModel &&
                   canAskStronger(owner, latestReplyRun(owner, runsById)) ? (
                     <AskStronger workflow={owner} api={api} notify={notify} />
                   ) : undefined

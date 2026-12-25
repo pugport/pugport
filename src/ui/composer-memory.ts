@@ -80,7 +80,7 @@ export function composerRoute(
       runtimeId: text(saved.runtimeId),
       model: text(saved.model),
       effort: text(saved.effort),
-      ...(saved.tier ? { tier: saved.tier } : {}),
+      ...(saved.tier && !saved.model ? { tier: saved.tier } : {}),
     };
   } catch {
     return undefined;

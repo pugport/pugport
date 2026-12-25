@@ -32,8 +32,8 @@ export function useTierPreview(
     let current = true;
     const timer = setTimeout(() => {
       // Without an answer the button simply goes on saying 自动.
-      api<RouteWhy>('/api/route/tier', { content: text, conversationId, projectId, files, writes }).then(
-        (value) => current && setWhy(value),
+      api<RouteWhy | null>('/api/route/tier', { content: text, conversationId, projectId, files, writes }).then(
+        (value) => current && setWhy(value ?? undefined),
         () => current && setWhy(undefined),
       );
     }, 300);
@@ -60,15 +60,27 @@ export function TierPicker({
   lasting,
   commandKey,
   onChange,
+  onStep,
 }: {
   value: RouteTier | '';
   /** The choice holds for the whole chat, not only for the next message. */
   lasting: boolean;
   commandKey?: boolean;
   onChange: (tier: RouteTier | '', lasting: boolean) => void;
+  onStep: (step: 1 | -1) => void;
 }) {
   return (
-    <div className="tier-picker">
+    <div
+      className="tier-picker"
+      // Before the choices below, whose own arrows go left and right: up is stronger here, as in the text box.
+      onKeyDownCapture={(event) => {
+        const step = tierStep(event, commandKey);
+        if (!step) return;
+        event.preventDefault();
+        event.stopPropagation();
+        onStep(step);
+      }}
+    >
       <div className="tier-picker-head">
         <span id="tier-picker-label">模型档位</span>
         <span aria-hidden="true">
@@ -96,7 +108,12 @@ export function TierPicker({
 /** What the composer's button adds after 自动: the tier the next message gets. */
 export function TierNote({ tier, once, why }: { tier: RouteTier; once: boolean; why?: RouteWhy }) {
   return (
-    <span className="tier-note" data-raised={!!why?.from || undefined} data-chosen={!why || undefined}>
+    <span
+      id="composer-route-tier"
+      className="tier-note"
+      data-raised={!!why?.from || undefined}
+      data-chosen={!why || undefined}
+    >
       {' · '}
       {why?.from && <ArrowUp size={11} aria-hidden="true" />}
       <span>{tierNames[tier]}</span>
@@ -120,6 +137,7 @@ export function RouteWhyLine({ why }: { why: RouteWhy }) {
 export const canAskStronger = ({ input, localTurn, delegation }: Workflow, run: RunRecord | undefined) =>
   !!run &&
   run.route.why?.from !== 'strong' &&
+  !input.hybridRoute?.cloud.model &&
   !localTurn &&
   !delegation &&
   (!input.workMode || input.workMode === 'hybrid') &&

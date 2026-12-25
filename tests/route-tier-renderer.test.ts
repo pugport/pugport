@@ -54,7 +54,7 @@ const state={app:{name:'Fixture',version:'test',platform:'win32',dataDir:'fixtur
 const session=new ComposerSession();
 const f=window.fixture={sent:[],resent:[],previews:[],notices:[],session,state};
 const api=async(path,body,method='POST')=>{
- if(path==='/api/route/tier'){f.previews.push(body);return body.content.includes('死锁')?{tier:'strong',cause:'judged',signals:['先查原因']}:body.content.includes('没解决')?{tier:'strong',cause:'again',from:'standard'}:{tier:'standard',cause:'judged',signals:['要动手做，不只是回答']};}
+ if(path==='/api/route/tier'){f.previews.push(body);if(body.content.includes('拿不准'))return null;return body.content.includes('死锁')?{tier:'strong',cause:'judged',signals:['先查原因']}:body.content.includes('没解决')?{tier:'strong',cause:'again',from:'standard'}:{tier:'standard',cause:'judged',signals:['要动手做，不只是回答']};}
  if(path.endsWith('/resend')){f.resent.push({path,body});return{};}
  if(path==='/api/conversations/chat/messages'&&method!=='GET'){f.sent.push(structuredClone(body));return{message:{id:'sent-'+f.sent.length,clientMessageId:body.clientMessageId,conversationId:'chat',role:'user',content:body.content,createdAt:later}};}
  if(method==='GET')return{conversation,messages:state.conversationMessages,workflows:state.workflows};
@@ -100,6 +100,10 @@ app.whenReady().then(async()=>{let win;try{
  assert.equal(await read('document.querySelector(".route-why").textContent'),'常规档：要动手做，不只是回答');
  await read('document.querySelector(".ask-stronger").click()');await wait('window.fixture.resent.length===1');
  assert.equal(await read('window.fixture.resent[0].path'),'/api/conversations/chat/messages/ask/resend');assert.equal(await read('window.fixture.resent[0].body.stronger'),true);
+ // Nothing stronger to offer: Local redaction with its cloud model named.
+ await read('window.fixture.set((state,conversation)=>{conversation.workMode="hybrid";conversation.hybridRoute={cloud:{runtimeId:"codex-cli",model:"gpt-large"},local:{runtimeId:"local"}}})');await wait('!document.querySelector(".ask-stronger")');
+ await type('给登录页加一个链接');await key('ArrowUp',{altKey:true});await up();assert.doesNotMatch(await label(),/常规|高能力/);await type('');
+ await read('window.fixture.set((state,conversation)=>{delete conversation.workMode;delete conversation.hybridRoute})');await wait('!!document.querySelector(".ask-stronger")');
 
  // What the reasons look like, in both languages, both themes and a narrow window.
  const whys={raised:{tier:'strong',cause:'again',from:'standard'},moved:{tier:'standard',cause:'judged',signals:['描述很长'],moved:'quota'},kept:{tier:'strong',cause:'kept',from:'standard'}};
@@ -146,12 +150,32 @@ app.whenReady().then(async()=>{let win;try{
  for(const theme of ['light','dark']){await read('window.fixture.look("zh-CN",'+JSON.stringify(theme)+')');await shot('options-'+theme);}
  await options(false);assert.equal((await send()).tier,'light');
  await type('下一条');await frame();assert.equal(await label(),'自动 · 轻量');assert.equal((await send()).tier,'light');
+ // Another tier for one message leaves the chat's own tier alone; the keys work in the options too.
+ await type('这一条难一点');await key('ArrowUp',{altKey:true});assert.equal(await label(),'自动 · 常规（仅下一条）');
+ await options(true);
+ await read('(()=>{const e=document.querySelector(".tier-picker [aria-checked=true]");e.focus();e.dispatchEvent(new KeyboardEvent("keydown",{bubbles:true,cancelable:true,key:"ArrowUp",altKey:true}))})()');await frame();
+ assert.equal(await label(),'自动 · 高能力（仅下一条）');await pick('常规');await pick('高能力');await options(false);
+ assert.equal((await send()).tier,'strong');await type('再下一条');assert.equal(await label(),'自动 · 轻量');
  await options(true);await pick('自动');await options(false);
+
+ // Each step is spoken, back to automatic too, and the button says what it is set to.
+ const spoken=()=>read('[...document.querySelectorAll(".composer-submit-actions [role=status]")].map(e=>e.textContent).join("")');
+ await type('改一下标题');await wait('!!document.querySelector(".composer-route .tier-note")');
+ await key('ArrowUp',{altKey:true});assert.equal(await spoken(),'下一条用高能力档');
+ await key('ArrowDown',{altKey:true});assert.equal(await spoken(),'自动');
+ assert.match(await read('document.querySelector(".composer-route").getAttribute("aria-describedby").split(" ").map(id=>document.getElementById(id).textContent).join("")'),/自动 · 常规$/);
+
+ // No tier is promised when a model will be asked, or when the words join the running task; a tier can still be picked.
+ await type('这条拿不准');await wait('window.fixture.previews.at(-1).content==="这条拿不准"');await frame();assert.equal(await label(),'自动');
+ await read('window.fixture.set(state=>{state.workflows=[...state.workflows,{...state.workflows[0],id:"busy",status:"running",phase:"execute",userMessageId:"busy-ask",finalMessageId:undefined,runIds:["busy-run"],createdAt:"2026-12-25T12:01:00Z"}];state.runs=[...state.runs,{...state.runs[0],id:"busy-run",workflowId:"busy",status:"running",stepId:"step",endedAt:undefined,steerAvailable:true,toolApprovalMode:"auto"}]})');
+ await type('顺便把边框去掉');await new Promise(done=>setTimeout(done,400));await frame();assert.equal(await label(),'自动');
+ await key('ArrowUp',{altKey:true});assert.equal(await label(),'自动 · 高能力（仅下一条）');await key('ArrowDown',{altKey:true});assert.equal(await label(),'自动');
+ await read('window.fixture.set(state=>{state.workflows=state.workflows.slice(0,1);state.runs=state.runs.slice(0,1)})');
 
  // No tier where the user named the model, or where a lead answers.
  await read('window.fixture.set((state,conversation)=>{conversation.workMode="navigator"})');await type('随便什么');
  assert.equal(await key('ArrowUp',{altKey:true}),true);assert.equal(await label(),'自动');
- assert.match(await read('window.fixture.notices.at(-1).message'),/档位只在自动选模型时有用/);
+ assert.match(await read('window.fixture.notices.at(-1).message'),/这种对话不分档位/);
  await read('window.fixture.set((state,conversation)=>{delete conversation.workMode})');
 
  console.log('PASS route tier renderer');

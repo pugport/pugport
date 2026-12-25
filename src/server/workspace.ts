@@ -150,7 +150,7 @@ import {
 } from './conversation-routing.ts';
 import { ruleFor, upgradeRouting } from '../shared/conversation-routing.ts';
 import { taskCategory } from './task-category.ts';
-import { layaPolicy } from './laya-policy.ts';
+import { layaPolicy, unreadableBrief } from './laya-policy.ts';
 import {
   applyLayaRunHints,
   emptyLayaPolicy,
@@ -10054,17 +10054,22 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
   tierPreview(
     content: string,
     about: { conversationId?: string; projectId?: string; files?: boolean; writes?: boolean } = {},
-  ): RouteWhy {
+  ): RouteWhy | undefined {
     const messages = about.conversationId ? this.store.messages(about.conversationId).reverse() : [];
     const last = this.lastTurn(
       messages.filter((message) => message.replyIdentity?.kind !== 'system'),
       { content, files: about.files },
     );
     const project = about.projectId ? this.store.get<Project>('project', about.projectId) : undefined;
-    const brief =
-      project && about.writes && requestsFileChanges(content) ? referencedBrief(content, project.path) : undefined;
+    const brief = project && about.writes ? referencedBrief(content, project.path) : undefined;
     const text = [content, brief].filter(Boolean).join('\n\n');
-    return this.controller.chooseTier({ text, follow: !!last, before: last, files: about.files }, { last }).why;
+    const { why, close } = this.controller.chooseTier(
+      { text, follow: !!last, before: last, files: about.files },
+      { last },
+    );
+    if (brief === null && why.cause === 'judged') return unreadableBrief;
+    // The model the user chose for close calls has the last word on this one.
+    return close && (this.controller.settings.laya?.mode ?? 'rules') !== 'rules' ? undefined : why;
   }
   /** What the chat's turn before this message says about how hard the work is, and whether that turn did it. */
   private lastTurn(

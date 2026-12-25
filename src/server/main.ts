@@ -1419,7 +1419,7 @@ app.post('/api/route/tier', (req, res) => {
     .strict()
     .parse(req.body);
   if (about.conversationId) workspace.requireConversation(about.conversationId);
-  res.json(workspace.tierPreview(content, about));
+  res.json(workspace.tierPreview(content, about) ?? null);
 });
 app.post('/api/runs', async (req, res) => {
   if (Object.hasOwn(req.body, 'verificationCommand')) throw new DesktopPermissionRequired();

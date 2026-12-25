@@ -1,5 +1,5 @@
 import type { LayaInference, LayaPolicy, LayaState } from '../shared/laya.ts';
-import type { Provider, RuntimeTarget } from '../shared/types.ts';
+import type { Provider, RouteWhy, RuntimeTarget } from '../shared/types.ts';
 import { agentDirectory, normalizeAgentName, resolveAgent } from './agent-names.ts';
 import { providerNames } from '../shared/delegation.ts';
 import type { TierChoice } from './tier-choice.ts';
@@ -18,6 +18,8 @@ type PolicyInput = {
   /** The tier decided on this computer; it stands whenever no model was asked or none answered. */
   choice?: TierChoice;
 };
+/** Work whose size nobody can see. */
+export const unreadableBrief: RouteWhy = { tier: 'strong', cause: 'judged', signals: ['看不到全部内容'] };
 const escape = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const uncertain =
   /如果|假如|倘若|要不|也许|或许|可能|考虑|是否|还是|或者|能不能|可不可以|\b(?:if|unless|maybe|perhaps|might|whether|or)\b/iu;
@@ -313,7 +315,7 @@ export function layaPolicy(
         ? 'Classifier input was compacted; use provisional strong/high advice and assess the full request in parallel.'
         : 'The referenced brief cannot be read; treat the task as an implementation of unknown size: provisional strong/high advice and a parallel assessment.',
     );
-    policy.why = { tier: 'strong', cause: 'judged', signals: ['看不到全部内容'] };
+    policy.why = unreadableBrief;
     policy.tierBasis = '任务大小看不全，先按高能力档处理';
     if (!input.model) policy.suggestedTier = 'strong';
     if (!input.effort) policy.suggestedEffort = 'high';

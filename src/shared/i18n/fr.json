@@ -10602,11 +10602,8 @@
   "上一轮有步骤失败": "des étapes du tour précédent ont échoué",
   "上次没做成，从": "Le dernier essai n'a pas abouti : passage de ",
   "上次没做成，从{0}档升到{1}档": "Le dernier essai n'a pas abouti : passage de {0} à {1}",
-  "上次没解决，已是高能力档，这次多想一会儿": "Pas résolu la dernière fois et déjà au niveau le plus fort : réflexion plus longue",
   "不用设置就能用：这台电脑自己判断每条消息多难，再从已连接的 CLI 和 API 里选账户、模型和强度。": "Fonctionne sans réglage : cet ordinateur évalue la difficulté de chaque message, puis choisit un compte, un modèle et un effort parmi vos CLI et API connectés.",
   "不问，照内置判断走（默认）": "Ne rien demander, suivre l'évaluation intégrée (par défaut)",
-  "你说上次没解决，从": "Vous avez dit que ce n'était pas résolu : passage de ",
-  "你说上次没解决，从{0}档升到{1}档": "Vous avez dit que ce n'était pas résolu : passage de {0} à {1}",
   "你选了": "Vous avez choisi ",
   "你选了{0}档": "Vous avez choisi le niveau {0}",
   "关闭后，判断不准的消息仍会发给云端取建议，但不会保留用于训练。": "Si cette option est désactivée, les cas incertains sont toujours envoyés au cloud pour avis, mais ne sont pas conservés pour l'entraînement.",
@@ -10656,5 +10653,12 @@
   "下一条消息用强一档 / 弱一档的模型": "Un modèle plus fort / plus léger pour le prochain message",
   "下一条用": "Le prochain message utilisera ",
   "档：": " : ",
-  "内置判断": "Évaluation intégrée"
+  "内置判断": "Évaluation intégrée",
+  "再做一次：已是高能力档，这次多想一会儿": "Nouvel essai : déjà au niveau Avancé, réflexion plus longue",
+  "再做一次，从{0}档升到{1}档": "Nouvel essai, de {0} à {1}",
+  "再做一次，从": "Nouvel essai, de ",
+  "上次没做成：已是高能力档，这次多想一会儿": "Le dernier essai n'a pas abouti : déjà au niveau Avancé, réflexion plus longue",
+  "路由目标是质量": "la cible de routage est Qualité",
+  "更多选项": "Plus d'options",
+  "这种对话不分档位。": "Ce type de discussion n'utilise pas de niveaux."
 }
