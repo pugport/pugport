@@ -116,6 +116,7 @@ export function layaPolicy(
       ),
     }));
   const assignments = new Set<string>();
+  const topic = choices?.executor_intent === 'none' || choices?.executor_intent === 'mention_only';
   const clauses = instructionText(state.message, targets)
     .split(/[\n。！？!?；;]|\.(?=\s)/u)
     .map((clause) => currentClause(clause.trim()))
@@ -185,7 +186,7 @@ export function layaPolicy(
         token && directory.some((agent) => normalizeAgentName(agent.label).includes(normalizeAgentName(token)));
       if (!named && !partial) continue;
       const exclude = /不要|别|禁止|不再|^不|排除|do not|don't|exclude/iu.test(match[0]);
-      if (!choices) {
+      if (!choices || (topic && exclude)) {
         // Part of a name is any word: "use a for loop" is no order for Claude.
         const spelled = named?.pattern.exec(tail)![0];
         if (!spelled) continue;
@@ -219,11 +220,8 @@ export function layaPolicy(
       }
     }
   }
-  // Laya judges whether a name is an instruction. A topic mention ("when is DeepSeek cheapest?") must not pin a card.
-  if (choices && (choices.executor_intent === 'none' || choices.executor_intent === 'mention_only')) {
-    assignments.clear();
-    policy.excludeRuntimeIds = [];
-  }
+  // A topic mention ("when is DeepSeek cheapest?") must not pin a card. One the user plainly ruled out stays out.
+  if (topic) assignments.clear();
   policy.excludeRuntimeIds = [...new Set(policy.excludeRuntimeIds)];
   if (assignments.size > 1) conflict('Multiple executor assignments need clarification.');
   const assigned = assignments.size === 1 ? [...assignments][0] : undefined;

@@ -392,6 +392,16 @@ await step('a task runs a command, edits a file and runs it again', async () => 
   assert.ok(!flow.fileChangeNotice, 'the app says no file changed');
   return `${approvals} approvals`;
 });
+// Both come out as General when the model file is missing or can't be read.
+await step('it judges messages on this computer', async () => {
+  const tier = async (content) => (await app.api('/api/route/tier', { content }))?.tier;
+  const start = performance.now();
+  assert.equal(await tier('What does UTC stand for?'), 'light');
+  const first = Math.round(performance.now() - start);
+  const hard = 'Our service deadlocks about once a week in production. Find out why and fix it.';
+  assert.equal(await tier(hard), 'strong');
+  return `first answer after ${first} ms`;
+});
 await step('the chat and its trace open', async () => {
   await app.shot('en-chat');
   await app.click('.toolbar-trace');

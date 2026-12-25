@@ -507,6 +507,12 @@ test('a card named as the topic of a question is not assigned when Laya sees no 
     );
     assert.equal(policy.runtimeId, undefined);
     assert.deepEqual(policy.excludeRuntimeIds, []);
+    // A card the user ruled out stays out, even when the model saw no instruction in the message.
+    const banned = (message: string) =>
+      layaPolicy(state(message), inference({ executor_intent: intent }), {}, cards).excludeRuntimeIds;
+    assert.deepEqual(banned("Fix the login, but don't use DeepSeek"), ['api-deepseek']);
+    assert.deepEqual(banned('为什么大家都不用 DeepSeek 了'), []);
+    assert.deepEqual(banned("Don't use code blocks in the answer"), []);
   }
   const assigned = layaPolicy(
     state('这个问题用DeepSeek回答'),
