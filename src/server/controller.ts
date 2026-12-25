@@ -706,13 +706,9 @@ export class Controller extends EventEmitter {
     try {
       const decision = route(
         candidate,
-        this.snapshots
-          .filter((snapshot) =>
-            this.targets.some(
-              (target) => target.id === snapshot.id && target.enabled && !target.executionDisabledByUser,
-            ),
-          )
-          .map((snapshot) => this.health(snapshot)),
+        this.relayCatalogs().filter((snapshot) =>
+          this.targets.some((target) => target.id === snapshot.id && target.enabled && !target.executionDisabledByUser),
+        ),
         this.settings,
         this.routeCapacity(candidate),
       );
@@ -2693,6 +2689,14 @@ export class Controller extends EventEmitter {
       this.freeHealth.apply(this.accountHealth.apply(snapshot)),
       [...this.active.values()].map((entry) => entry.run).filter((run) => this.executing(run)),
     );
+  }
+  /** What may take over a run. Without its budget an API card with credit about to expire looks like plain pay-per-use. */
+  private relayCatalogs(): RuntimeSnapshot[] {
+    return this.snapshots.map((snapshot) => {
+      const target = this.targets.find((item) => item.id === snapshot.id);
+      const seen = this.health(snapshot);
+      return target?.apiBudget ? { ...seen, apiBudgetState: this.apiBudgetFor(target) } : seen;
+    });
   }
   /** `paths`: a state build's shared folder resolutions, passed only together with its display identity reader. */
   private identityGuard(
@@ -5508,13 +5512,9 @@ export class Controller extends EventEmitter {
     const triedSteps = new Set(
       [first, ...attempts].map((run) => contentRelayStep(target(run)?.provider, run.route.model)),
     );
-    const catalogs = this.snapshots
-      .map((snapshot) => this.health(snapshot))
-      .filter((snapshot) =>
-        this.targets.some(
-          (t) => t.id === snapshot.id && t.enabled && !t.executionDisabledByUser && !isRemovedMagpie(t),
-        ),
-      );
+    const catalogs = this.relayCatalogs().filter((snapshot) =>
+      this.targets.some((t) => t.id === snapshot.id && t.enabled && !t.executionDisabledByUser && !isRemovedMagpie(t)),
+    );
     const automatic = (input.toolApprovalMode ?? this.settings.toolApprovalMode ?? 'auto') === 'auto';
     const cursorModels = catalogs
       .filter((snapshot) =>
@@ -5671,13 +5671,9 @@ export class Controller extends EventEmitter {
       details,
     });
     if (chain.length >= maxRefusalVendors) return stop();
-    const catalogs = this.snapshots
-      .map((snapshot) => this.health(snapshot))
-      .filter((snapshot) =>
-        this.targets.some(
-          (t) => t.id === snapshot.id && t.enabled && !t.executionDisabledByUser && !isRemovedMagpie(t),
-        ),
-      );
+    const catalogs = this.relayCatalogs().filter((snapshot) =>
+      this.targets.some((t) => t.id === snapshot.id && t.enabled && !t.executionDisabledByUser && !isRemovedMagpie(t)),
+    );
     // Set aside every choice from a vendor that already refused: the whole executor when it carries only that
     // vendor (Claude Code, a second Anthropic card), otherwise just those models (Cursor, OpenRouter).
     const excludeRuntimeIds = new Set([...(input.excludeRuntimeIds ?? []), ...chain.map((run) => run.route.runtimeId)]);
@@ -5940,31 +5936,29 @@ export class Controller extends EventEmitter {
       }
       ancestor = ancestor.relay ? this.store.run(ancestor.relay.fromRunId) : undefined;
     }
-    const catalogs = this.snapshots
-      .map((snapshot) => this.health(snapshot))
-      .filter(
-        (snapshot) =>
-          snapshot.environment === 'native' &&
-          !isRetiredProvider(snapshot.provider) &&
-          snapshot.id !== 'codex-wsl' &&
-          snapshot.gateway !== 'magpie' &&
-          snapshot.installed &&
-          snapshot.capabilities.execute &&
-          !(input.executionPolicy === 'cli-only' && isApiHarness(snapshot.provider)) &&
-          !(input.executionPolicy === 'api-only' && !isApiHarness(snapshot.provider)) &&
-          !input.excludeProviders?.includes(snapshot.provider) &&
-          providerTermsAllow(snapshot.provider, input) &&
-          automaticExecutorAllowed({ ...input, automaticExecutorSelection: true }, this.settings, snapshot.id) &&
-          (!input.attachments?.some((file) => file.kind === 'image') || supportsImageInput(snapshot)) &&
-          this.targets.some(
-            (target) =>
-              target.id === snapshot.id &&
-              target.enabled &&
-              !target.executionDisabledByUser &&
-              !isRemovedMagpie(target) &&
-              (!isDirectPi(target) || this.settings.allowDirectPiApi),
-          ),
-      );
+    const catalogs = this.relayCatalogs().filter(
+      (snapshot) =>
+        snapshot.environment === 'native' &&
+        !isRetiredProvider(snapshot.provider) &&
+        snapshot.id !== 'codex-wsl' &&
+        snapshot.gateway !== 'magpie' &&
+        snapshot.installed &&
+        snapshot.capabilities.execute &&
+        !(input.executionPolicy === 'cli-only' && isApiHarness(snapshot.provider)) &&
+        !(input.executionPolicy === 'api-only' && !isApiHarness(snapshot.provider)) &&
+        !input.excludeProviders?.includes(snapshot.provider) &&
+        providerTermsAllow(snapshot.provider, input) &&
+        automaticExecutorAllowed({ ...input, automaticExecutorSelection: true }, this.settings, snapshot.id) &&
+        (!input.attachments?.some((file) => file.kind === 'image') || supportsImageInput(snapshot)) &&
+        this.targets.some(
+          (target) =>
+            target.id === snapshot.id &&
+            target.enabled &&
+            !target.executionDisabledByUser &&
+            !isRemovedMagpie(target) &&
+            (!isDirectPi(target) || this.settings.allowDirectPiApi),
+        ),
+    );
     // Exhausted accounts can return only through the real health latch and ordinary resource waiting.
     if (!catalogs.some((snapshot) => !excluded.has(snapshot.id)) && saved.errorCode === 'quota-or-rate-limit')
       for (const id of quotaOnly) if (!billingExcluded.has(id)) excluded.delete(id);

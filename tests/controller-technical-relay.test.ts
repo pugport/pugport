@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { apiBudgetPolicy, apiBudgetView } from '../src/server/api-budget.ts';
 import { Controller } from '../src/server/controller.ts';
 import { route } from '../src/server/routing.ts';
 import { handoffNoteIn } from '../src/shared/handoff-note.ts';
@@ -205,6 +206,37 @@ test('a refused model moves on when routing picked it, and stays put when the us
   assert.ok(!['a', 'alias-a'].includes(route(relay, f.snapshots, f.controller.settings).runtimeId));
   for (const pick of [{ runtimeId: 'a' }, { provider: 'grok' as const }, { model: 'grok-model' }])
     assert.equal(f.controller.technicalRelay({ ...automatic, ...pick }, f.previous), undefined);
+});
+
+test('an API card takes over with credit that is about to expire, never by plain pay-per-use', () => {
+  const day = 86_400_000;
+  for (const expiring of [true, false])
+    for (const pick of [{ runtimeId: 'a' }, {}]) {
+      const f = fixture();
+      const at = (ms: number) => new Date(Date.now() + ms).toISOString();
+      Object.assign(f.targets[3], {
+        provider: 'pi',
+        gateway: 'api',
+        accountFingerprint: undefined,
+        apiBudget: apiBudgetPolicy({ limitUsd: 5, ...(expiring && { expiresAt: at(3 * day) }) }, undefined, at(-day)),
+      });
+      Object.assign(f.snapshots[3], {
+        provider: 'pi',
+        gateway: 'api',
+        accountFingerprint: undefined,
+        models: [{ id: 'api-model', label: 'API model', efforts: [], price: { input: 1, output: 1 } }],
+      });
+      Object.assign(f.controller, {
+        apiBudgetFor: (target: RuntimeTarget) => target.apiBudget && apiBudgetView(target.apiBudget, 0, 0),
+      });
+      f.controller.settings.excludedExecutors = ['alias-a', 'b'];
+      f.previous.errorCode = 'runtime-network-error';
+      const { provider: _provider, model: _model, effort: _effort, executionPolicy: _policy, ...rest } = f.input;
+      const relay = f.controller.technicalRelay({ ...rest, runtimeId: undefined, ...pick }, f.previous);
+      if (!expiring) assert.equal(relay, undefined);
+      else if (pick.runtimeId) assert.equal(relay?.runtimeId, 'c');
+      else assert.deepEqual(relay?.excludeRuntimeIds, ['a', 'alias-a']);
+    }
 });
 
 test("an empty timeout relay adds no note of its own and keeps an earlier relay's note", () => {
