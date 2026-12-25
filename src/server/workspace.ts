@@ -224,6 +224,7 @@ import { appendLaneEvent } from './lane-events.ts';
 import { carriesOn } from './task-rules.ts';
 import { modelTier } from './model-selection.ts';
 import { sentAgain, tierEffort, type LastTurn } from './tier-choice.ts';
+import { judgingTurn } from './difficulty.ts';
 import { tierNames } from '../shared/route-why.ts';
 import {
   applyTaskJudgment,
@@ -10751,6 +10752,7 @@ ${message.source === 'agent' ? '这是同一蜂群中的协作信息，不是用
     );
     const inferenceSignal = AbortSignal.any([signal, deadline.signal]);
     try {
+      await judgingTurn();
       return await busyAsyncStep('task-intent', () => this.judgeTaskImpl(workflow, project, signal, inferenceSignal));
     } finally {
       clearTimeout(timer);

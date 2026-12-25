@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { SmallTransformer, type EncoderFile, type Table } from '../src/server/small-transformer.ts';
+import { productModule, SmallTransformer, type EncoderFile, type Table } from '../src/server/small-transformer.ts';
 
 // Small made-up weights: the runtime against the textbook formulas, written out without any of its shortcuts.
 const size = 32,
@@ -100,5 +100,24 @@ test('the small transformer computes what the formulas say, for lengths around i
     want.forEach((value, index) =>
       assert.ok(Math.abs(value - got[index]!) < 2e-3, `${length} pieces, number ${index}: ${got[index]} for ${value}`),
     );
+  }
+});
+
+test('the product is the same for either number of rows at a time', () => {
+  const [n, m, k] = [8, 12, 24],
+    w = n * k,
+    y = w + m * k;
+  for (const across of [2, 4] as const) {
+    const { memory, mul } = new WebAssembly.Instance(new WebAssembly.Module(productModule(1, across)))
+      .exports as unknown as { memory: WebAssembly.Memory; mul: (...numbers: number[]) => void };
+    const numbers = new Float32Array(memory.buffer);
+    for (let at = 0; at < y; at++) numbers[at] = random();
+    mul(0, w * 4, y * 4, n, m, k);
+    for (let one = 0; one < n; one++)
+      for (let other = 0; other < m; other++) {
+        let sum = 0;
+        for (let at = 0; at < k; at++) sum += numbers[one * k + at]! * numbers[w + other * k + at]!;
+        assert.ok(Math.abs(sum - numbers[y + one * m + other]!) < 1e-5, `${across} at a time: ${one}, ${other}`);
+      }
   }
 });

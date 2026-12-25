@@ -1,3 +1,4 @@
+import { setImmediate as nextTurn } from 'node:timers/promises';
 import type { RouteTier, Settings } from '../shared/types.ts';
 import { readMessage, type Reading } from './difficulty-model.ts';
 import {
@@ -182,6 +183,13 @@ function read(input: TaskInput): Reading {
   if (recent.size > 20) recent.delete(recent.keys().next().value!);
   return reading;
 }
+
+let line: Promise<void> = Promise.resolve();
+/**
+ * Resolves when it is this message's turn to be judged. A page of text takes some 60 ms; when five messages start at
+ * once, streams and requests get in between two of them.
+ */
+export const judgingTurn = () => (line = line.then(() => nextTurn()));
 
 let reported = false;
 export function judgeDifficulty(input: TaskInput, goal: Settings['routeGoal'] = 'balanced'): Difficulty {

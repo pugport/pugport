@@ -159,6 +159,7 @@ test('fixed provider and fixed model bypass both Laya and Jev while automatic ro
   const f = fixture(t);
   steadyMachine(f, t);
   f.controller.settings.laya = { mode: 'jev', shareTraining: false, recordTraining: false };
+  closeCalls(t, f.controller);
   let jevCalls = 0;
   const jev = new TaskJudge({
     enabled: () => true,

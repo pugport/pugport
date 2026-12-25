@@ -21,10 +21,11 @@ export type EncoderFile = {
 
 /**
  * WebAssembly for `mul(x, w, y, n, m, k)`: writes at y the n×m dot products of n rows of x with m rows of w, all k
- * floats long. Four rows of x meet two of w at a time, so that every number is read once for several products; n must
- * be a multiple of 4, m of 2 and k of 8. Written out byte by byte, so that no build tool or binary file is needed.
+ * floats long. Four rows of x meet several of w at a time, so that every number is read once for several products; n
+ * must be a multiple of 4, m of `across` and k of 8. Written out byte by byte, so that no build tool or binary file is
+ * needed.
  */
-function productModule(pages: number): Uint8Array<ArrayBuffer> {
+export function productModule(pages: number, across: 2 | 4): Uint8Array<ArrayBuffer> {
   const unsigned = (value: number): number[] =>
     value < 128 ? [value] : [(value & 127) | 128, ...unsigned(value >>> 7)];
   const section = (id: number, body: number[]) => [id, ...unsigned(body.length), ...body];
@@ -33,14 +34,14 @@ function productModule(pages: number): Uint8Array<ArrayBuffer> {
     v128 = 0x7b;
   const [x, w, y, n, m, k] = [0, 1, 2, 3, 4, 5];
   // Where each row in hand is being read or written, then what is left of the row of w and of its length.
-  const [xs, ws, ys] = [
-      [6, 7, 8, 9],
-      [10, 11],
-      [12, 13, 14, 15],
-    ],
-    [column, left] = [16, 17];
-  const sums = ws.map((_, index) => [18, 19, 20, 21].map((sum) => sum + 4 * index)),
-    [read, weight] = [[26, 27, 28, 29], 30];
+  let locals = 6;
+  const take = (count: number) => Array.from({ length: count }, () => locals++);
+  const [xs, ws, ys] = [take(4), take(across), take(4)],
+    [column, left] = take(2) as [number, number],
+    numbers = locals - 6;
+  const sums = ws.map(() => take(4)),
+    read = take(4),
+    weight = take(1)[0]!;
   const get = (local: number) => [0x20, local];
   const set = (local: number) => [0x21, local];
   /** Small numbers only: from 64 on a constant takes a second byte. */
@@ -75,44 +76,57 @@ function productModule(pages: number): Uint8Array<ArrayBuffer> {
       ]),
     ]),
     ...[...[...xs, ...ws].flatMap((from) => move(from, number(32))), ...repeat(left, 8), ...end],
-    // The rows of x again for the next two of w, which start one row further on.
+    // The rows of x again for the next rows of w, which start where the last of these ends.
     ...xs.flatMap((from) => move(from, bytes(k), subtract)),
-    ...ws.flatMap((from) => move(from, bytes(k))),
+    ...ws.flatMap((from) => move(from, [...bytes(k), ...number(across - 1), ...multiply])),
     ...ys.flatMap((to, row) => [
       ...sums.flatMap((sum, col) => [
         ...get(to),
         ...[0, 1, 2, 3].flatMap((lane) => [...get(sum[row]!), ...simd(0x1f), lane, ...(lane ? [0x92] : [])]),
         ...[0x38, 2, 4 * col],
       ]),
-      ...move(to, number(8)),
+      ...move(to, number(4 * across)),
     ]),
-    ...[...repeat(column, 2), ...end],
+    ...[...repeat(column, across), ...end],
     ...xs.flatMap((from) => move(from, [...bytes(k), ...number(4), ...multiply])),
     ...ys.flatMap((to) => move(to, [...bytes(m), ...number(3), ...multiply])),
     ...[...repeat(n, 4), ...end, ...end],
   ];
-  const locals = [2, 12, i32, 13, v128];
+  const declared = [2, numbers, i32, locals - 6 - numbers, v128];
   return Uint8Array.from([
     ...[0, 0x61, 0x73, 0x6d, 1, 0, 0, 0],
     ...section(1, [1, 0x60, 6, i32, i32, i32, i32, i32, i32, 0]),
     ...section(3, [1, 0]),
     ...section(5, [1, 0, ...unsigned(pages)]),
     ...section(7, [2, ...text('mul'), 0, 0, ...text('memory'), 2, 0]),
-    ...section(10, [1, ...unsigned(locals.length + body.length), ...locals, ...body]),
+    ...section(10, [1, ...unsigned(declared.length + body.length), ...declared, ...body]),
   ]);
 }
 
-/** The exact GELU, read from a table: 4096 steps between -8 and 8 are closer than the weights' own rounding. */
-const geluSteps = 4096,
-  geluReach = 8;
-const gelu = Float32Array.from({ length: geluSteps + 2 }, (_, index) => {
-  const x = (index / geluSteps) * 2 * geluReach - geluReach;
+/** A function read from a table: 4096 steps are closer than the weights' own rounding, and faster than the sums. */
+const steps = 4096;
+type Curve = { from: number; scale: number; values: Float32Array };
+const curve = (from: number, to: number, value: (x: number) => number): Curve => ({
+  from,
+  scale: steps / (to - from),
+  values: Float32Array.from({ length: steps + 2 }, (_, index) => value(from + (index / steps) * (to - from))),
+});
+const read = ({ from, scale, values }: Curve, x: number) => {
+  const place = (x - from) * scale,
+    low = Math.floor(place);
+  return values[low]! + (values[low + 1]! - values[low]!) * (place - low);
+};
+const reach = 8;
+const gelu = curve(-reach, reach, (x) => {
   // Abramowitz and Stegun 7.1.26: the error function to seven digits.
   const z = Math.abs(x) / Math.SQRT2,
     t = 1 / (1 + 0.3275911 * z);
   const poly = t * (0.254829592 + t * (-0.284496736 + t * (1.421413741 + t * (-1.453152027 + t * 1.061405429))));
   return (x * (1 + Math.sign(x) * (1 - poly * Math.exp(-z * z)))) / 2;
 });
+/** Shares of attention below a ten-millionth count as none. */
+const faintest = -16;
+const exponential = curve(faintest, 0, Math.exp);
 
 const fours = (rows: number) => Math.ceil(rows / 4) * 4;
 
@@ -154,7 +168,9 @@ export class SmallTransformer {
       mixed: take(rows * Math.max(d, rows)),
       wide: take(rows * wide),
     };
-    const instance = new WebAssembly.Instance(new WebAssembly.Module(productModule(Math.ceil((top * 4) / 65536))));
+    // As many sums at a time as the processor has registers for.
+    const code = productModule(Math.ceil((top * 4) / 65536), process.arch === 'arm64' ? 4 : 2);
+    const instance = new WebAssembly.Instance(new WebAssembly.Module(code));
     const { memory, mul } = instance.exports as unknown as {
       memory: WebAssembly.Memory;
       mul: SmallTransformer['mul'];
@@ -232,8 +248,10 @@ export class SmallTransformer {
           let highest = -Infinity,
             total = 0;
           for (let col = 0; col < n; col++) highest = Math.max(highest, memory[from + col]!);
-          for (let col = 0; col < n; col++)
-            total += memory[to + col] = Math.exp((memory[from + col]! - highest) * scale);
+          for (let col = 0; col < n; col++) {
+            const x = (memory[from + col]! - highest) * scale;
+            total += memory[to + col] = x > faintest ? read(exponential, x) : 0;
+          }
           for (let col = 0; col < padded; col++) memory[to + col] = col < n ? memory[to + col]! / total : 0;
         }
         this.mul(at.scores, values, at.mixed, fours(n), h, padded);
@@ -246,14 +264,7 @@ export class SmallTransformer {
       this.dense(at.x, weights.up, layer.up.bias, at.wide, n, d);
       for (let i = at.wide; i < at.wide + n * wide; i++) {
         const value = memory[i]!;
-        if (value >= geluReach) continue;
-        if (value <= -geluReach) {
-          memory[i] = 0;
-          continue;
-        }
-        const place = ((value + geluReach) / (2 * geluReach)) * geluSteps,
-          low = Math.floor(place);
-        memory[i] = gelu[low]! + (gelu[low + 1]! - gelu[low]!) * (place - low);
+        if (value < reach) memory[i] = value > -reach ? read(gelu, value) : 0;
       }
       this.dense(at.wide, weights.down, layer.down.bias, at.mixed, n, wide);
       this.settle(at.x, at.mixed, layer.norm2, n);

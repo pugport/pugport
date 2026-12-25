@@ -265,11 +265,11 @@ window.renderFixture();`,
         );
         await shot(`a11y-chip-focus-${appearance}`);
         await evaluate(
-          `[...document.querySelectorAll('.route-popover button')].find(el=>el.textContent==='高级' && el.getAttribute('aria-expanded')!=='true')?.click()`,
+          `[...document.querySelectorAll('.route-popover button')].find(el=>el.textContent==='更多选项' && el.getAttribute('aria-expanded')!=='true')?.click()`,
         );
         await settle();
-        // The first hint under 高级 is the task-understanding note (the 省钱 row was removed on purpose).
-        assert.match(await text('.route-popover small'), /自动理解任务/);
+        // The first hint under 更多选项 is the task-understanding note (the 省钱 row was removed on purpose).
+        assert.match(await text('.composer-advanced small'), /自动理解任务/);
         assert.equal(await evaluate(`!!document.querySelector('.composer-recovery-choice small')`), true);
         assert.equal(
           await evaluate(

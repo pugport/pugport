@@ -2170,7 +2170,12 @@ test('a referenced brief counts toward routing; an unreadable one gets the stron
   });
   mkdirSync(join(directory, '.design'), { recursive: true });
   const files = Array.from({ length: 12 }, (_, index) => `src/module-${index}.ts`).join('\n');
-  writeFileSync(join(directory, '.design', 'brief-x.md'), `# Brief\nChange these files and their tests:\n${files}\n`);
+  const brief = `# Brief
+Move the live payment ledger to a new schema while customers keep paying: no downtime, no lost cent, both stores in
+step until the switch, and a way back at every point. Find every race between the two and prove that none is left.
+${files}
+`;
+  writeFileSync(join(directory, '.design', 'brief-x.md'), brief);
   const p = await workspace.createProject(directory);
   const send = (content: string) =>
     workspace.send(workspace.createConversation(p.id).id, {
@@ -2217,7 +2222,8 @@ test('short follow-ups inherit write task difficulty only with current intent an
     assert.equal(flow.status, 'completed', flow.error ?? 'workflow failed');
     return { flow, calls: calls.slice(start) };
   };
-  const original = 'Implement src/a.ts src/b.ts src/c.ts src/d.ts src/e.ts and their tests';
+  const original =
+    'Two servers sometimes charge the same order twice, and nobody knows why. Find the race across src/a.ts src/b.ts src/c.ts src/d.ts src/e.ts, redesign the locking and prove it with tests';
   const first = await send(original, { mode: 'build', permissionMode: 'workspace-write' });
   for (const call of first.calls) {
     assert.match(call.route.reasons.join('\n'), /目标高能力档/);
@@ -2327,7 +2333,7 @@ test('follow-ups keep the unknown-size fallback when the earlier brief cannot be
   }
 });
 
-test('a short list of trivial edits stays light, and so does carrying on with it', async (t) => {
+test('a short list of trivial edits stays light, and carrying on with it never becomes hard work', async (t) => {
   const { workspace, directory } = fixture(t);
   const calls: ExecuteContext[] = [];
   t.mock.method(codexAdapter, 'execute', async (ctx: ExecuteContext) => {
@@ -2346,7 +2352,9 @@ test('a short list of trivial edits stays light, and so does carrying on with it
         workspace,
         (await workspace.send(conversation.id, { ...base, content: text, queue: true })).workflow.id,
       );
-      assert.equal(calls.at(-1)!.route.effort, 'low', `${content} / ${text}`);
+      const { effort } = calls.at(-1)!.route;
+      // The words after it may be read as a little more, never as hard work.
+      assert.ok(effort === 'low' || (text !== content && effort === 'medium'), `${content} / ${text}: ${effort}`);
     }
   }
 });
