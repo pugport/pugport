@@ -58,6 +58,48 @@ for (const change of ['none', 'account', 'permissions'] as const)
     if (change !== 'none') assert.ok(calls[2]!.input.prompt.includes('此前对话'));
   });
 
+for (const stop of ['before any reply, on another account', 'on the first turn after a rest'] as const)
+  test(`a turn the user stops ${stop} leaves the chat where it was`, async (t) => {
+    const f = fixture(t);
+    const rested = stop === 'on the first turn after a rest';
+    // The account is busy until its usage was read after the stop.
+    t.mock.method(f.controller, 'refresh', () => new Promise<void>((resolve) => setTimeout(resolve, 300)));
+    const calls: ExecuteContext[] = [];
+    const execute = async (ctx: ExecuteContext) => {
+      calls.push(ctx);
+      const at = new Date().toISOString();
+      const nativeSessionId = `session-${ctx.target.id}`;
+      ctx.emit({ at, type: 'session', data: { nativeSessionId } });
+      if (calls.length !== 2) return { nativeSessionId, output: 'Synthetic answer.' };
+      if (rested) ctx.emit({ at, type: 'text', text: 'Synthetic beginning.' });
+      return new Promise<never>((_resolve, reject) => {
+        ctx.signal.addEventListener('abort', () => reject(ctx.signal.reason), { once: true });
+        f.workspace.cancel(ctx.input.workflowId!);
+      });
+    };
+    t.mock.method(codexAdapter, 'execute', execute);
+    t.mock.method(claudeAdapter, 'execute', execute);
+    const conversation = f.workspace.createConversation((await f.workspace.createProject(f.directory)).id);
+    const say = async (runtimeId?: string) => {
+      const chat = { ...input, mode: 'chat' as const, permissionMode: 'read-only' as const, runtimeId };
+      return (await finished(f.workspace, (await f.workspace.send(conversation.id, chat)).workflow.id)).status;
+    };
+    assert.equal(await say('other'), 'completed');
+    if (rested) {
+      const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
+      f.controller.store.db
+        .prepare('INSERT INTO executor_cooldown(runtime_id,value) VALUES(?,?)')
+        .run('other', JSON.stringify({ provider: 'claude', streak: 1, observedAt: ago(2), retryAt: ago(1) }));
+    }
+    assert.equal(await say(rested ? undefined : 'mock'), 'cancelled');
+    assert.equal(await say(), 'completed');
+    assert.deepEqual(
+      calls.map((ctx) => ctx.target.id),
+      ['other', rested ? 'other' : 'mock', 'other'],
+    );
+    assert.equal(calls[2]!.nativeSessionId, 'session-other');
+  });
+
 test('continuation suffix reaches every vendor; clearing preserves the full prompt only', () => {
   const input = {
     prompt: 'full',

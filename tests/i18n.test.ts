@@ -210,8 +210,12 @@ test('route reasons and planning strategy reasons translate to English with numb
     ],
     ['Codex A：连续 3 次技术失败，冷却到 14:30', 'Codex A: 3 technical failures in a row; cooling down until 14:30'],
     [
-      'Codex A：技术失败后的冷却刚结束，先试跑一个任务，完成后再接新任务',
-      'Codex A: The cooldown after technical failures just ended; this account tries one task first and takes new ones once it completes',
+      'Codex A：技术失败后的冷却刚结束，先试跑一个任务，它有回应后再接新任务',
+      'Codex A: The cooldown after technical failures just ended; this account tries one task first and takes new ones once it replies',
+    ],
+    [
+      'Grok A 技术失败后正在试跑，这次改由 Cursor · 本机 的 grok-4.7 运行（同款模型 grok-4.7，计入 Cursor Models 额度）',
+      'Grok A is trying one task first after technical failures, so this run uses grok-4.7 on Cursor · Local (same model family grok-4.7, counted against Cursor Models)',
     ],
     [
       '上下文还在 claude-opus-4-6 的缓存里，继续用它；换模型要全部重读',

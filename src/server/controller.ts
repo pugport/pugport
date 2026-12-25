@@ -2677,7 +2677,10 @@ export class Controller extends EventEmitter {
   private health(snapshot: RuntimeSnapshot): RuntimeSnapshot {
     if (this.localApiStatus?.get(snapshot.id) === false)
       return { ...snapshot, status: 'error', note: localApiUnavailable };
-    return this.cooldown.apply(this.freeHealth.apply(this.accountHealth.apply(snapshot)));
+    return this.cooldown.apply(
+      this.freeHealth.apply(this.accountHealth.apply(snapshot)),
+      [...this.active.values()].map((entry) => entry.run).filter((run) => this.executing(run)),
+    );
   }
   /** `paths`: a state build's shared folder resolutions, passed only together with its display identity reader. */
   private identityGuard(

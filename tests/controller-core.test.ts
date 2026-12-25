@@ -1606,42 +1606,55 @@ test('cooldown raises one executor-failing notice on the third counted failure',
   assert.deepEqual(notices[0].source, { runtimeId: codex.id, label: codex.label, runId: 'cooldown-2' });
 });
 
-test('a rested account stays on trial until a run on it completes', async (t) => {
+test('one failure beside a healthy run: after the rest one task tries, and its first words let the others in', async (t) => {
   const f = fixture(t);
-  f.controller.snapshots = [observed(codex, f.now())];
-  let broken = true;
-  t.mock.method(codexAdapter, 'execute', async () => {
-    if (broken) throw runtimeError(new Error('synthetic'), { code: 'runtime-process-closed' });
-    return { output: 'done' };
+  t.mock.method(f.controller, 'refresh', async () => {});
+  // Runs are stamped with the real time, so a failure must be too.
+  const sync = () => f.advance(Date.now() - f.now());
+  sync();
+  const speak = new Map<string, () => void>();
+  t.mock.method(codexAdapter, 'execute', async (context: ExecuteContext) => {
+    if (context.input.prompt === 'breaks')
+      throw runtimeError(new Error('synthetic'), { code: 'runtime-process-closed' });
+    speak.set(context.input.prompt, () => context.emit({ at: new Date().toISOString(), type: 'text', text: 'Words' }));
+    return new Promise<never>((_resolve, reject) => {
+      context.signal.addEventListener('abort', () => reject(new Error('cancelled')), { once: true });
+    });
   });
-  const execute = async (id: string) => {
-    const run: RunRecord = {
-      id,
-      prompt: 'synthetic',
-      projectPath: f.directory,
-      kind: 'general',
-      status: 'running',
-      route: { runtimeId: codex.id, model: 'test-model', kind: 'general', reasons: [], warnings: [] },
-      startedAt: new Date(f.now()).toISOString(),
-      output: '',
-      events: [],
-    };
-    await f.controller.execute(
-      run,
-      { prompt: run.prompt, projectPath: f.directory, kind: 'general', permissionMode: 'read-only' },
-      codex,
-      new AbortController(),
-    );
-    return run.status;
+  const input = (prompt: string) => ({
+    prompt,
+    projectPath: f.directory,
+    kind: 'general' as const,
+    permissionMode: 'read-only' as const,
+  });
+  /** What the next task would get: the account, or why it waits. */
+  const next = () => {
+    const snapshot = observed(codex, f.now());
+    snapshot.quota.windows = [
+      { id: 'week', label: 'Week', usedPercent: 10, resetsAt: new Date(f.now() + 86_400_000).toISOString() },
+    ];
+    f.controller.snapshots = [snapshot];
+    try {
+      return f.controller.preview(input('next')).runtimeId;
+    } catch (error) {
+      if (!(error instanceof RouteUnavailableError)) throw error;
+      return error.kind;
+    }
   };
-  const probing = () => f.controller.cooldown.apply(observed(codex, f.now())).executorProbing;
-  assert.equal(await execute('breaks'), 'failed');
-  assert.equal(probing(), undefined);
-  f.advance(60_000);
-  assert.equal(probing(), true);
-  broken = false;
-  assert.equal(await execute('trial'), 'completed');
-  assert.equal(probing(), undefined);
+  assert.equal(next(), codex.id);
+  await f.controller.start(input('healthy'));
+  await t.waitFor(() => assert.ok(speak.has('healthy')));
+  sync();
+  const broken = await f.controller.start(input('breaks'));
+  await t.waitFor(() => assert.equal(f.controller.store.run(broken.id)?.status, 'failed'));
+  assert.equal(next(), 'quota', 'the account rests');
+  f.advance(61_000);
+  assert.equal(next(), codex.id, 'the healthy run is not the trial');
+  await f.controller.start(input('trial'));
+  await t.waitFor(() => assert.ok(speak.has('trial')));
+  assert.equal(next(), 'capacity', 'one task tries the account');
+  speak.get('trial')!();
+  await t.waitFor(() => assert.equal(next(), codex.id));
 });
 
 test('a follow-up is routed with the model and effort the chat last ran on', (t) => {

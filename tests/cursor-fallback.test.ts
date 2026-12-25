@@ -168,6 +168,37 @@ test('when every Grok account is below the reserve, the same model runs through 
   );
 });
 
+test('Cursor stands in while a service rests after failures, and while its first run after the rest is on trial', () => {
+  const failing = grok('grok-native', 'Grok · 本机', 30);
+  const resting = {
+    ...failing,
+    executorCooldown: {
+      reason: 'failures' as const,
+      streak: 1,
+      errorCode: 'runtime-network-error',
+      observedAt: iso(),
+      retryAt: iso(60_000),
+    },
+  };
+  const onTrial = { ...failing, executorProbing: true as const };
+  // PugPort's own choice of Grok, by a rule or a relay; one the user makes runs all the same.
+  const task = input({ automaticExecutorSelection: true });
+  for (const [source, note] of [
+    [resting, /Grok · 本机 连续技术失败，正在冷却，这次改由 Cursor · 本机 的 grok-4\.7-medium 运行/],
+    [onTrial, /Grok · 本机 技术失败后正在试跑，这次改由 Cursor · 本机 的 grok-4\.7-medium 运行/],
+  ] as const) {
+    const decision = run(task, [source, cursor]);
+    assert.equal(decision.runtimeId, 'cursor-native');
+    assert.match(decision.reasons[0]!, note);
+    // Another Grok account comes first.
+    assert.equal(run(task, [source, grok('grok-b', 'Grok B', 30), cursor]).runtimeId, 'grok-b');
+  }
+  assert.throws(
+    () => run(task, [onTrial]),
+    (error: unknown) => error instanceof RouteUnavailableError && error.kind === 'capacity',
+  );
+});
+
 test('adult material, a turned-off setting, a model Cursor lacks or an exhausted Cursor pool keep the wait', () => {
   const low = [grok('grok-native', 'Grok · 本机', 95), cursor];
   const waits = (value: RunInput, snapshots = low, config = settings) =>

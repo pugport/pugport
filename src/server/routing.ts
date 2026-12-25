@@ -89,6 +89,8 @@ export class RouteUnavailableError extends Error {
   sessionWait = false;
   /** A wait while PugPort starts the chosen local model server; not a reason to propose another route. */
   localServerStart = false;
+  /** Only the first run after a cooldown is in the way: Cursor may stand in, as it did during the cooldown. */
+  trial = false;
 
   constructor(kind: RouteUnavailableKind, reasons: string[], retryAt?: string) {
     super(reasons.join('\n') || '没有已登录且可用的账号。请打开连接页登录或安装 CLI。');
@@ -351,6 +353,7 @@ type Rejection = {
   runtimeId?: string;
   /** What RouteWhy.moved says of a chat that lived there, where `kind` would say it wrongly. */
   moved?: RouteWhy['moved'];
+  trial?: boolean;
 };
 
 /** The adapter can answer from the given text alone, with no file, search, shell, web or tool access. */
@@ -727,6 +730,7 @@ function unavailable(rejections: Rejection[]): RouteUnavailableError {
     chosen.retryAt === undefined ? undefined : new Date(chosen.retryAt).toISOString(),
   );
   error.technicalFallbackAllowed = eligible;
+  error.trial = immediate.length > 0 && immediate.every((rejection) => rejection.trial);
   return error;
 }
 
@@ -1400,7 +1404,7 @@ function routeAutomatic(
       }
     }
     const fallback =
-      error instanceof RouteUnavailableError && error.kind === 'quota'
+      error instanceof RouteUnavailableError && (error.kind === 'quota' || error.trial)
         ? cursorFallback(input, snapshots, settings, capacity, now)
         : undefined;
     if (!fallback) throw error;
@@ -1511,14 +1515,18 @@ function cursorFallback(
   const pool = selected.quotaPool;
   const effort = nativeEffort;
   const sourceLabel = pinned?.label ?? source.label;
-  const cooling = Date.parse(pinned?.executorCooldown?.retryAt ?? '') > now;
+  const cooling = Date.parse(source.executorCooldown?.retryAt ?? '') > now;
   const note = cooling
     ? pool
       ? `${sourceLabel} 连续技术失败，正在冷却，这次改由 ${cursor.label} 的 ${model} 运行（同款模型 ${family}，计入 ${cursorModelPoolLabel(pool)} 额度）`
       : `${sourceLabel} 连续技术失败，正在冷却，这次改由 ${cursor.label} 的 ${model} 运行（同款模型 ${family}）`
-    : pool
-      ? `${sourceLabel} 的额度已低于保留线，这次改由 ${cursor.label} 的 ${model} 运行（同款模型 ${family}，计入 ${cursorModelPoolLabel(pool)} 额度）`
-      : `${sourceLabel} 的额度已低于保留线，这次改由 ${cursor.label} 的 ${model} 运行（同款模型 ${family}）`;
+    : source.executorProbing
+      ? pool
+        ? `${sourceLabel} 技术失败后正在试跑，这次改由 ${cursor.label} 的 ${model} 运行（同款模型 ${family}，计入 ${cursorModelPoolLabel(pool)} 额度）`
+        : `${sourceLabel} 技术失败后正在试跑，这次改由 ${cursor.label} 的 ${model} 运行（同款模型 ${family}）`
+      : pool
+        ? `${sourceLabel} 的额度已低于保留线，这次改由 ${cursor.label} 的 ${model} 运行（同款模型 ${family}，计入 ${cursorModelPoolLabel(pool)} 额度）`
+        : `${sourceLabel} 的额度已低于保留线，这次改由 ${cursor.label} 的 ${model} 运行（同款模型 ${family}）`;
   return {
     input: {
       ...input,
@@ -1911,9 +1919,10 @@ function routeOnce(
     }
     const pool = quotaPoolKey(s);
     const inFlight = capacity instanceof Set ? 0 : (capacity.reservations.get(pool) ?? 0);
-    // One trial, not every waiting task at once: a run that completes ends it, a failure starts a longer rest.
-    if (automaticRoute && s.executorProbing && inFlight > 0) {
-      reject('技术失败后的冷却刚结束，先试跑一个任务，完成后再接新任务', 'capacity');
+    // One trial, not every waiting task at once: its first reply ends it, a failure starts a longer rest.
+    if (automaticRoute && s.executorProbing) {
+      reject('技术失败后的冷却刚结束，先试跑一个任务，它有回应后再接新任务', 'capacity');
+      rejections.at(-1)!.trial = true;
       continue;
     }
     if (s.apiBudgetState) {

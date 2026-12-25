@@ -1,6 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { isFreePreset } from '../shared/api-providers.ts';
 import type { ExecutorCooldown as Cooldown, RunRecord, RuntimeSnapshot, RuntimeTarget } from '../shared/types.ts';
+import { answered } from './continuation-input.ts';
 
 export type { ExecutorCooldown } from '../shared/types.ts';
 type Entry = Cooldown & { provider: RuntimeTarget['provider']; runId: string };
@@ -8,6 +9,8 @@ const codes = ['runtime-network-error', 'runtime-timeout', 'runtime-process-clos
 const networkCodes = ['runtime-network-error', 'runtime-timeout'];
 /** A failure this old says nothing about the executor now, so its streak and trial end. */
 const streakMs = 6 * 3_600_000;
+/** Something came back from the model, so the executor works again. */
+const answering = (run: RunRecord) => answered(run) || !!run.reasoning?.trim();
 
 export class ExecutorCooldownStore {
   constructor(
@@ -70,13 +73,20 @@ export class ExecutorCooldownStore {
       networkWide: networkCodes.includes(run.errorCode ?? '') && providers.size >= 2,
     };
   }
-  apply(snapshot: RuntimeSnapshot): RuntimeSnapshot {
+  /** `running`: the runs executing now, among which the trial after a rest is found. */
+  apply(snapshot: RuntimeSnapshot, running: RunRecord[] = []): RuntimeSnapshot {
     const { executorCooldown: _old, executorProbing: _probing, ...clean } = snapshot;
     if (isFreePreset(snapshot.apiProvider) || snapshot.costTier === 'free') return clean;
     const entry = this.get(snapshot.id);
     if (!entry) return clean;
-    // Rested, not proven: a completed run clears the entry, a new failure lengthens the rest.
-    if (Date.parse(entry.retryAt) <= this.now()) return { ...clean, executorProbing: true };
+    // Rested, not proven: the first run since the failure is on trial until it answers. One that was already going
+    // when another failed says nothing about it.
+    if (Date.parse(entry.retryAt) <= this.now()) {
+      const since = running.filter(
+        (run) => run.route.runtimeId === snapshot.id && Date.parse(run.startedAt) > Date.parse(entry.observedAt),
+      );
+      return since.length && !since.some(answering) ? { ...clean, executorProbing: true } : clean;
+    }
     const { provider: _provider, runId: _runId, ...cooldown } = entry;
     return { ...clean, executorCooldown: cooldown };
   }

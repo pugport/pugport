@@ -43,7 +43,7 @@ flowchart LR
 | Model and effort after filtering | [`src/server/model-selection.ts`](../src/server/model-selection.ts) | `selectAutomaticModel()` |
 | A chat with a warm prompt cache keeps its account, and a big one its model; the reason goes out as data in `RouteDecision.why` | `routing.ts` | `cacheTtlMs()`, `holds()`, `keepable` in `routeOnce()` |
 | Whether a message can go on in the native session a run left; one test for routing the message and for starting it | [`src/server/controller.ts`](../src/server/controller.ts) | `resumable()` |
-| Rest after repeated technical failures, then one trial run at a time | [`src/server/executor-cooldown.ts`](../src/server/executor-cooldown.ts) | `ExecutorCooldownStore.apply()` |
+| Rest after repeated technical failures, then one trial run until it answers | [`src/server/executor-cooldown.ts`](../src/server/executor-cooldown.ts) | `ExecutorCooldownStore.apply()` |
 | Whose fault a failed run was; only bad work makes an executor count as struggling | [`src/server/run-fault.ts`](../src/server/run-fault.ts) | `runFault()` |
 | Child tasks routed under the conversation's rules | [`src/server/conversation-routing.ts`](../src/server/conversation-routing.ts) | `routedDelegation()` |
 
