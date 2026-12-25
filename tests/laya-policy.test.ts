@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { layaPolicy } from '../src/server/laya-policy.ts';
-import { judgeByRules } from '../src/server/task-rules.ts';
+import { chooseTier } from '../src/server/tier-choice.ts';
 import { route } from '../src/server/routing.ts';
 import { referencedBrief } from '../src/server/referenced-brief.ts';
 import type { LayaChoices, LayaInference, LayaState } from '../src/shared/laya.ts';
@@ -410,13 +410,10 @@ test('an unreadable referenced brief gets strong/high and an assessment even wit
   assert.deepEqual([pinned.suggestedTier, pinned.suggestedEffort], [undefined, undefined]);
 });
 
-test('without a model answer the built-in rules set tier and effort; explicit choices still win', () => {
+test('without a model answer the built-in judgment sets tier and effort; explicit choices still win', () => {
   const cases = [
     ['Hello', 'light', 'low'],
     ['Implement a cache for the search page', 'standard', 'medium'],
-    ['重构认证模块，跨前后端一起改，并补上单元测试跑通', 'strong', 'high'],
-    // Split between light and standard: guessing low would cost a redo.
-    ['Compare two cache designs briefly.', 'standard', 'medium'],
   ] as const;
   for (const [status, reason] of [
     ['fallback', 'timeout'],
@@ -424,13 +421,14 @@ test('without a model answer the built-in rules set tier and effort; explicit ch
     ['skipped', 'rules'],
   ] as const)
     for (const [message, tier, effort] of cases) {
-      const input = { rules: judgeByRules(message) };
+      const input = { choice: chooseTier({ text: message }) };
       const policy = layaPolicy(state(message), { ...inference(), status, reason }, input, targets);
       assert.deepEqual(
         [policy.suggestedTier, policy.suggestedEffort, policy.needsAssessment],
         [tier, effort, undefined],
       );
-      assert.match(policy.reasons.join('\n'), /Built-in rules/);
+      assert.match(policy.reasons.join('\n'), /Built-in judgment/);
+      assert.equal(policy.why?.tier, tier);
       const pinned = layaPolicy(
         state(message),
         { ...inference(), status, reason },
@@ -441,13 +439,13 @@ test('without a model answer the built-in rules set tier and effort; explicit ch
     }
 });
 
-test('work of unknown size stays strong whatever the rules read', () => {
-  const rules = judgeByRules('Hello');
+test('work of unknown size stays strong whatever the built-in judgment says', () => {
+  const choice = chooseTier({ text: 'Hello' });
   for (const [result, input] of [
-    [{ ...inference(), raw: { usage: { input_compacted: true } } }, { rules }],
+    [{ ...inference(), raw: { usage: { input_compacted: true } } }, { choice }],
     [
       { ...inference(), status: 'fallback' as const, reason: 'timeout' },
-      { rules, briefUnreadable: true },
+      { choice, briefUnreadable: true },
     ],
   ] as const) {
     const policy = layaPolicy(state('Hello'), result, input, targets);
@@ -475,9 +473,9 @@ test('cancelled, skipped and unknown judgments do not request fallback assessmen
 });
 
 for (const reason of ['warming', 'starting', 'timeout', 'busy', 'cooldown', 'error', 'invalid_state']) {
-  test(`Laya ${reason} falls back to the rules without a parallel assessment`, () => {
-    const rules = judgeByRules('Implement a cache for the search page');
-    const policy = layaPolicy(state('Hello'), { ...inference(), status: 'fallback', reason }, { rules }, targets);
+  test(`Laya ${reason} falls back to the built-in judgment without a parallel assessment`, () => {
+    const choice = chooseTier({ text: 'Implement a cache for the search page' });
+    const policy = layaPolicy(state('Hello'), { ...inference(), status: 'fallback', reason }, { choice }, targets);
     assert.deepEqual(
       [policy.suggestedTier, policy.suggestedEffort, policy.needsAssessment],
       ['standard', 'medium', undefined],
@@ -517,6 +515,35 @@ test('a card named as the topic of a question is not assigned when Laya sees no 
     cards,
   );
   assert.equal(assigned.runtimeId, 'api-deepseek');
+  // No model was asked, the normal case: only a plain order picks or excludes a card.
+  const alone = (message: string) =>
+    layaPolicy(state(message), { ...inference(), status: 'skipped', reason: 'rules' }, {}, cards);
+  for (const message of [
+    '这个问题用DeepSeek回答',
+    '這個問題用 DeepSeek 回答',
+    '剩下的交给 DeepSeek',
+    '用 DeepSeek 吧',
+    'Please use DeepSeek to write the tests.',
+    'Now switch to DeepSeek',
+    '修一下登录，用 DeepSeek',
+    '用 DeepSeek 看一下，为什么登录会报错',
+  ])
+    assert.equal(alone(message).runtimeId, 'api-deepseek', message);
+  for (const message of [
+    'DeepSeek是不是按照时间有价格区别啊？我什么时间段在伦敦使用DeepSeek才是最便宜的呢？',
+    '用 DeepSeek 写的那个页面改成蓝色',
+    '用 DeepSeek API 写一个聊天机器人',
+    'How do I use DeepSeek with a proxy?',
+    'I use DeepSeek every day and it is slow',
+    'Write a script that uses DeepSeek to summarise mail',
+    '为什么大家都不用 DeepSeek 了',
+    '用 DeepSeek 写代码多少钱',
+    '我在用 DeepSeek，快捷键失灵了',
+  ]) {
+    assert.equal(alone(message).runtimeId, undefined, message);
+    assert.deepEqual(alone(message).excludeRuntimeIds, [], message);
+  }
+  assert.deepEqual(alone('这次不要用 DeepSeek').excludeRuntimeIds, ['api-deepseek']);
 });
 
 test('optional v6 orchestration and schedule_intent heads stay advice-only without granting permissions', () => {

@@ -1065,7 +1065,7 @@ app.get('/api/app-info', async (_req, res) =>
 );
 app.get('/api/laya/status', (_req, res) => {
   res.json({
-    settings: controller.settings.laya ?? { mode: 'cloud', recordTraining: true },
+    settings: controller.settings.laya ?? { mode: 'rules', recordTraining: true },
     status: controller.laya.status(),
     training: {
       directory: controller.layaReviews.directory,
@@ -1403,6 +1403,16 @@ app.post('/api/refresh', async (_req, res) => {
 app.post('/api/route', (req, res) => {
   const input = inputSchema.parse(req.body);
   res.json(controller.preview({ ...input, routingPrompt: input.prompt }));
+});
+const routeTier = z.enum(['light', 'standard', 'strong']);
+/** The tier the composer shows before a message is sent; judged on this computer, nothing is stored. */
+app.post('/api/route/tier', (req, res) => {
+  const { content, conversationId } = z
+    .object({ content: z.string().max(50_000), conversationId: z.string().min(1).max(200).optional() })
+    .strict()
+    .parse(req.body);
+  if (conversationId) workspace.requireConversation(conversationId);
+  res.json(workspace.tierPreview(content, conversationId));
 });
 app.post('/api/runs', async (req, res) => {
   if (Object.hasOwn(req.body, 'verificationCommand')) throw new DesktopPermissionRequired();
@@ -1747,6 +1757,8 @@ const messageSchema = z
     runtimeId: z.string().max(100).optional(),
     model: z.string().max(300).optional(),
     effort: z.string().max(40).optional(),
+    /** How strong a model this message gets, picked by the owner instead of judged. */
+    tier: routeTier.optional(),
     autoEscalate: z.boolean().default(true),
     allowExecutorFallback: z.boolean().optional(),
     verificationCommand: z.string().max(4000).optional(),
@@ -2203,7 +2215,7 @@ app.post('/api/conversations/:id/fork', (req, res) => {
 });
 /** The composer's choice when the owner resends: the resend follows it, not the earlier attempt's. */
 const resendSelection = z
-  .object({ runtimeId: z.string().max(200), model: z.string().max(400), effort: z.string().max(40) })
+  .object({ runtimeId: z.string().max(200), model: z.string().max(400), effort: z.string().max(40), tier: routeTier })
   .partial()
   .strict();
 app.post('/api/conversations/:id/messages/:messageId/edit-and-resend', async (req, res) => {
@@ -2214,8 +2226,11 @@ app.post('/api/conversations/:id/messages/:messageId/edit-and-resend', async (re
   res.status(201).json(await workspace.editAndResend(req.params.id, req.params.messageId, content, selection));
 });
 app.post('/api/conversations/:id/messages/:messageId/resend', async (req, res) => {
-  const { selection } = z.object({ selection: resendSelection.optional() }).strict().parse(req.body);
-  res.status(201).json(await workspace.resendMessage(req.params.id, req.params.messageId, selection));
+  const { selection, stronger } = z
+    .object({ selection: resendSelection.optional(), stronger: z.literal(true).optional() })
+    .strict()
+    .parse(req.body);
+  res.status(201).json(await workspace.resendMessage(req.params.id, req.params.messageId, selection, stronger));
 });
 app.post('/api/conversations/:id/messages/:messageId/search-answer', async (req, res) => {
   z.object({}).strict().parse(req.body);

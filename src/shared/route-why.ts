@@ -1,0 +1,35 @@
+import type { RouteTier, RouteWhy } from './types.ts';
+
+export const tierOrder: readonly RouteTier[] = ['light', 'standard', 'strong'];
+export const tierNames = { light: '轻量', standard: '常规', strong: '高能力' } as const;
+
+/** Why a message got its tier, as the line the trace keeps. */
+export function tierBasis({ tier, cause, from, signals }: RouteWhy): string {
+  const name = tierNames[tier];
+  if (cause === 'asked') return `你选了${name}档`;
+  if (from === 'strong') return '上次没解决，已是高能力档，这次多想一会儿';
+  if (from && cause === 'again') return `你说上次没解决，从${tierNames[from]}档升到${name}档`;
+  if (from && cause === 'struggled') return `上次没做成，从${tierNames[from]}档升到${name}档`;
+  return signals?.length ? `内置判断：${name}档（${signals.join('、')}）` : `内置判断：${name}档`;
+}
+
+const movedTo = {
+  quota: '换了账户：原来那个额度不够',
+  unavailable: '换了账户：原来那个暂时不能用',
+  tier: '换了账户：原来那个没有这一档的模型',
+  balance: '换了账户：让各账户的额度用得均匀',
+} as const satisfies Record<NonNullable<RouteWhy['moved']>, string>;
+
+/** The same under an answer, in as few words as possible: the tier with its main reason, then what changed. */
+export function whyLines(why: RouteWhy): string[] {
+  const { tier, cause, signals, moved } = why;
+  const first =
+    cause === 'kept'
+      ? '留在原来的模型：换一个要重读整段对话'
+      : cause !== 'judged'
+        ? tierBasis(why)
+        : signals?.[0]
+          ? `${tierNames[tier]}档：${signals[0]}`
+          : `${tierNames[tier]}档`;
+  return moved ? [first, movedTo[moved]] : [first];
+}

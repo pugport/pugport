@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { applyLayaRunHints, workflowLayaState, withLayaSourceBudget } from '../src/server/laya-workflow.ts';
 import type { LayaInference, LayaReviewRecord } from '../src/shared/laya.ts';
 import type { ConversationMessage, ExecuteContext, RunInput, RunRecord, Workflow } from '../src/shared/types.ts';
-import { fixture, finished, result } from './helpers/session-workspace.ts';
+import { closeCalls, fixture, finished, result } from './helpers/session-workspace.ts';
 import { codexAdapter } from '../src/server/adapters/codex.ts';
 import { layaInputCompacted, layaPolicy } from '../src/server/laya-policy.ts';
 import { claudeAdapter } from '../src/server/adapters/claude.ts';
@@ -36,6 +36,7 @@ const prediction: LayaInference = {
 test('an unresponsive classifier cannot prevent a real workflow from reaching its synthetic executor', async (t) => {
   const f = fixture(t);
   f.controller.settings.laya = { mode: 'cloud', shareTraining: false, enabled: true, recordTraining: false };
+  closeCalls(t, f.controller);
   t.mock.method(f.controller.laya, 'predict', () => new Promise<LayaInference>(() => {}));
   const execute = async () => result('completed', 'Ordinary chat continued');
   t.mock.method(codexAdapter, 'execute', execute);
@@ -210,6 +211,12 @@ test('advice preserves human pins and strict routes, applies only suggestions an
   assert.equal(modelPin.suggestedTier, undefined);
   assert.equal(modelPin.suggestedEffort, 'high');
   assert.deepEqual(automatic.category, base.category);
+  // An account without a model: the judged tier picks the model there, and the account stays.
+  const accountPin = applyLayaRunHints({ ...base, model: undefined, effort: undefined }, workflow);
+  assert.deepEqual(
+    [accountPin.runtimeId, accountPin.suggestedTier, accountPin.suggestedEffort],
+    ['pinned', 'strong', 'high'],
+  );
   assert.throws(() => applyLayaRunHints({ ...base, runtimeId: 'blocked' }, workflow), /排除/);
   const navigator = applyLayaRunHints({ ...base, runtimeId: 'blocked', runtimeIdFromMode: true }, workflow);
   assert.equal(navigator.runtimeId, undefined);
@@ -227,9 +234,10 @@ test('advice preserves human pins and strict routes, applies only suggestions an
   assert.equal(
     applyLayaRunHints(free, {
       ...workflow,
-      laya: { ...workflow.laya!, inference: { ...prediction, status: 'fallback' } },
+      laya: { ...workflow.laya!, inference: { ...prediction, status: 'skipped', reason: 'rules' } },
     }).runtimeId,
-    undefined,
+    'named',
+    'a card the message plainly orders holds without asking a model',
   );
 });
 
@@ -252,6 +260,7 @@ async function savedRecords(
 test('a real workflow records its question, full prediction and final route without executing a real model', async (t) => {
   const f = fixture(t);
   f.controller.settings.laya = { mode: 'cloud', shareTraining: false, enabled: true, recordTraining: true };
+  closeCalls(t, f.controller);
   const calls: ExecuteContext[] = [];
   t.mock.method(f.controller.laya, 'predict', async () => structuredClone(prediction));
   const execute = async (ctx: ExecuteContext) => {
@@ -289,6 +298,7 @@ test('recording opt-out and incognito skip training data; incognito does not cal
   let predictions = 0;
   const calls: ExecuteContext[] = [];
   f.controller.settings.laya = { mode: 'cloud', shareTraining: false, enabled: true, recordTraining: false };
+  closeCalls(t, f.controller);
   t.mock.method(f.controller.laya, 'predict', async () => {
     predictions++;
     return structuredClone(prediction);
@@ -337,6 +347,7 @@ test('compacted classification starts planning first and keeps parallel assessme
   f.controller.settings.maxConcurrentRuns = 2;
   f.controller.snapshots.find((snapshot) => snapshot.provider === 'claude')!.capabilities.toolless = true;
   f.controller.settings.laya = { mode: 'cloud', shareTraining: false, enabled: true, recordTraining: true };
+  closeCalls(t, f.controller);
   t.mock.method(f.controller.laya, 'predict', async () => ({
     ...structuredClone(prediction),
     raw: { usage: { input_compacted: true } },
@@ -490,6 +501,9 @@ test('queued assessment yields the only slot to the next foreground plan step', 
   const f = fixture(t);
   steadyMachine(f, t);
   f.controller.settings.maxConcurrentRuns = 1;
+  // This project keeps no records, so only a model on this computer may be asked.
+  f.controller.settings.laya = { mode: 'local', shareTraining: false };
+  closeCalls(t, f.controller);
   f.controller.snapshots.find((snapshot) => snapshot.provider === 'claude')!.capabilities.toolless = true;
   t.mock.method(f.controller.laya, 'predict', async () => ({
     ...structuredClone(prediction),

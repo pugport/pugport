@@ -1,22 +1,12 @@
 import { isSelfContainedChat, isSimpleFileLookup } from './planning-policy.ts';
 
 /**
- * The built-in difficulty rules: a hard rule settles a request outright, soft rules add points and the total picks a
- * tier. They read the current message only, take well under a millisecond and send nothing anywhere. An even
- * split is `close`, and only then is the Task Router model worth asking.
+ * What can be read off a message without a model: signs of hard or easy work, each with the words the interface shows.
+ * difficulty.ts weighs them together with the wording; nothing here leaves the computer.
  */
-export type RuleTier = 'light' | 'standard' | 'strong';
-export type TaskRuleResult = {
-  tier: RuleTier;
-  /** `sure`: far enough from the next tier to dispatch without a second opinion. */
-  confidence: 'sure' | 'close';
-  points?: number;
-  /** The rules that decided, strongest first, in the words the UI shows. */
-  reasons: string[];
-};
-
-type Facts = { text: string; size: number; steps: number; paths: number; folders: number };
-type SoftRule = { id: string; label: string; points: number; test: (facts: Facts) => boolean };
+export type Facts = { text: string; size: number; steps: number; paths: number; folders: number };
+/** `points`: how much a sign says about size by itself; used to sum up the message before this one. */
+type Sign = { id: string; label: string; points: number; test: (facts: Facts) => boolean };
 
 const latinWord = /[\p{Script=Latin}\d][\p{Script=Latin}\d'’_-]*/gu;
 const cjk = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/gu;
@@ -46,24 +36,21 @@ const stepFamilies = [
   /审查|评审|\breview\b|\brelecture\b/iu,
 ];
 
-const hardLight: Array<{ label: string; test: (facts: Facts) => boolean }> = [
-  { label: '问候或照着复述', test: ({ text }) => isSelfContainedChat(text) },
-  { label: '只找或只读一个文件', test: ({ text }) => isSimpleFileLookup(text) },
-];
-const hardStrong: Array<{ label: string; test: (facts: Facts) => boolean }> = [
-  { label: '涉及 5 个以上文件', test: ({ paths, text }) => Math.max(paths, statedFiles(text)) >= 5 },
-];
+/** Requests whose whole text fixes the answer: every one of them in the labelled messages was light work. */
+export const quickRequest = (text: string): string | undefined =>
+  isSelfContainedChat(text) ? '问候或照着复述' : isSimpleFileLookup(text) ? '只找或只读一个文件' : undefined;
 const statedFiles = (text: string) =>
   Math.max(0, ...[...text.matchAll(/(\d+)\s*个?\s*(?:files?\b|文件|fichiers\b)/giu)].map((match) => Number(match[1])));
+export const manyFiles = ({ paths, text }: Facts) => Math.max(paths, statedFiles(text)) >= 5;
 
-const listItems = (text: string) => (text.match(/^[ \t]*(?:\d+[.)、][ \t]*|[-*+][ \t]+)\S/gm) ?? []).length;
+export const listItems = (text: string) => (text.match(/^[ \t]*(?:\d+[.)、][ \t]*|[-*+][ \t]+)\S/gm) ?? []).length;
 
 const hardSubject =
   /架构|重构|分布式|跨服务|并发|迁移|协议|一致性|\b(?:architect\w*|refactor\w*|distributed|concurren\w*|migrat\w+|protocol|scheduler|consistency)\b/iu;
 const makes =
   /(?:实现|开发|搭建|做|写)(?:一个|个|一套|一份|一篇)|评审|审查|\b(?:implement|build|develop|design|review)\b|\bwrite (?:a|an|the)\b[^.\n]{0,30}\b(?:guide|report|script|spec|essay|plan)\b|\bbenefits and risks\b|优缺点|利弊/iu;
 
-export const softRules: SoftRule[] = [
+export const signs: Sign[] = [
   {
     id: 'risk',
     label: '涉及权限或数据迁移',
@@ -277,15 +264,7 @@ export const softRules: SoftRule[] = [
   },
 ];
 
-/** Tier boundaries on the points total: `standard` from here, `strong` from here. */
-export const tierBounds = { standard: 1, strong: 6 };
-/**
- * Totals where a third or more of the synthetic labelled questions needed the tier above, or where the top tier was
- * wrong as often as right, so a second opinion pays. Elsewhere mistakes are mostly one tier too high: a small cost.
- */
-const undecided = new Set([0, 4, 5, 6]);
-
-function facts(content: string): Facts {
+export function facts(content: string): Facts {
   const text = content.trim();
   const paths = [...new Set((text.match(pathToken) ?? []).map((path) => path.toLowerCase()))];
   return {
@@ -298,65 +277,9 @@ function facts(content: string): Facts {
   };
 }
 
-/** Without a second opinion, a request on the edge of `light` gets the ordinary tier: guessing low costs a redo. */
-export const settledTier = (result: TaskRuleResult): RuleTier =>
-  result.confidence === 'close' && result.tier === 'light' ? 'standard' : result.tier;
-
-/** Thinking effort that goes with each tier when nobody chose one. */
-export const tierEffort = { light: 'low', standard: 'medium', strong: 'high' } as const;
-
-/** The one-line explanation shown in the trace. */
-const tierNames = { light: '轻量', standard: '常规', strong: '高能力' } as const;
-export const tierBasis = (rules: TaskRuleResult, model?: RuleTier) =>
-  model
-    ? `内置规则拿不准，问了 Task Router：${tierNames[model]}档`
-    : `内置规则定级：${tierNames[settledTier(rules)]}档（${rules.reasons.join('、')}）`;
-
-/**
- * `before`: the task this message goes on with, when there is one. The larger of the two counts: "now add the missing
- * checks" is part of the big job, and staying on its model also keeps the chat's prompt cache.
- */
-export function judgeByRules(content: string, before?: string): TaskRuleResult {
-  const own = judgeText(content);
-  if (before?.trim()) {
-    const earlier = judgeText(before);
-    if (rank[earlier.tier] > rank[own.tier])
-      return { ...earlier, reasons: ['接着上一件事', ...earlier.reasons].slice(0, 3) };
-    return own;
-  }
-  if (!carriesOn.test(content.trim()) || rank[own.tier] > 0) return own;
-  return { ...own, confidence: 'close', reasons: ['接着上一件事'] };
-}
-
-function judgeText(content: string): TaskRuleResult {
-  const known = facts(content);
-  const light = hardLight.find((rule) => rule.test(known));
-  if (light) return { tier: 'light', confidence: 'sure', reasons: [light.label] };
-  const strong = hardStrong.find((rule) => rule.test(known));
-  if (strong) return { tier: 'strong', confidence: 'sure', reasons: [strong.label] };
-  const matched = softRules.filter((rule) => rule.test(known));
-  const points = matched.reduce((sum, rule) => sum + rule.points, 0);
-  // Small things add up: a list of them is ordinary work, whatever each one would be alone.
-  if (points < tierBounds.standard && listItems(known.text) >= 2)
-    return { tier: 'standard', confidence: 'sure', points, reasons: ['一次列出多件事'] };
-  const tier: RuleTier = points >= tierBounds.strong ? 'strong' : points >= tierBounds.standard ? 'standard' : 'light';
-  // Reasons that pushed towards the chosen tier come first; the opposite ones would only confuse the reader.
-  const reasons = matched
-    .filter((rule) => (tier === 'light' ? rule.points < 0 : rule.points > 0))
-    .sort((a, b) => Math.abs(b.points) - Math.abs(a.points))
-    .map((rule) => rule.label);
-  return {
-    tier,
-    confidence: undecided.has(points) ? 'close' : 'sure',
-    points,
-    reasons: reasons.length ? reasons.slice(0, 3) : ['没有明显的难度信号'],
-  };
-}
-
 /** "Keep going", "finish it": the size and the kind of work are in the message before, not in these words. */
 export const carriesOn =
   /^(?:请|那就|好(?:的)?[，,]?\s*|行[，,]?\s*)?(?:继续|接着|往下)|^(?!.*(?:怎么|如何|怎样|[?？]))[^。\n]{0,12}(?:做完|改好|弄好|搞定|做好|补完|收尾)(?![听看])[^。\n]{0,4}$|^(?:ok(?:ay)?[,.]?\s*|yes[,.]?\s*|please\s+)?(?:continue|go (?:on|ahead)|keep going|carry on|finish (?:it|this|that|the rest)|do (?:it|that|the rest))\b|^(?:oui[,.]?\s*)?(?:continue[rz]?|vas-y|termine[rz]?)\b/iu;
-const rank = { light: 0, standard: 1, strong: 2 } as const;
 
 /** Words that say "do not", so "不要运行" is never read as a request to run something. */
 const negated =

@@ -2,6 +2,7 @@ import { idleMachineReading } from './helpers/machine-reading.ts';
 import { localComputer } from '../src/server/platform/computer-context.ts';
 import { saveAttachment } from './helpers/attachments.ts';
 import { settledWorkflow as finish, workflowState, fixtureSignal } from './helpers/workflow-state.ts';
+import { closeCalls } from './helpers/session-workspace.ts';
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
@@ -46,6 +47,7 @@ const base: MessageInput = {
 
 test('private conversations never send cloud or Jev judgments', async (t) => {
   const { workspace, controller, directory } = fixture(t);
+  closeCalls(t, controller);
   let requests = 0;
   const fakeFetch: typeof fetch = async () => {
     requests++;
@@ -96,6 +98,7 @@ test('private conversations never send cloud or Jev judgments', async (t) => {
 
 test('cloud judgment and training sample retain user history only', async (t) => {
   const { workspace, controller, directory } = fixture(t);
+  closeCalls(t, controller);
   controller.settings.laya = { mode: 'cloud', shareTraining: false, recordTraining: true };
   const bodies: string[] = [];
   const cloud = new LayaRuntime({
@@ -152,8 +155,9 @@ test('cloud judgment and training sample retain user history only', async (t) =>
   assert.doesNotMatch(samples[0]!, /ASSISTANT_PRIVATE_SENTINEL/);
 });
 
-test('local and rules judgments retain their behavior for conversations with memory off', async (t) => {
+test('with memory off a model on this computer may still be asked, and the built-in judgment asks nobody', async (t) => {
   const { workspace, controller, directory } = fixture(t);
+  closeCalls(t, controller);
   const seen: string[] = [];
   t.mock.method(controller.laya, 'predict', async (state: Parameters<LayaRuntime['predict']>[0]) => {
     seen.push(state.recent_context);
@@ -173,10 +177,10 @@ test('local and rules judgments retain their behavior for conversations with mem
       content: 'Refactor the synthetic cache and check concurrency.',
     });
     const flow = await finish(workspace, sent.workflow.id);
-    assert.equal(flow.laya?.inference.reason, 'synthetic');
-    assert.match(seen.at(-1)!, /LOCAL_ASSISTANT_SENTINEL/);
+    assert.equal(flow.laya?.inference.reason, mode === 'local' ? 'synthetic' : 'rules');
   }
-  assert.equal(seen.length, 2);
+  assert.equal(seen.length, 1);
+  assert.match(seen[0]!, /LOCAL_ASSISTANT_SENTINEL/);
   project.localMemory = { exportEnabled: true, cliEnabled: false };
   workspace.store.save('project', project.id, project.id, project);
   controller.settings.laya = { mode: 'local', recordTraining: true };
@@ -2323,7 +2327,7 @@ test('follow-ups keep the unknown-size fallback when the earlier brief cannot be
   }
 });
 
-test('short follow-ups retain numbered and bulleted list floors without making simple tasks strong', async (t) => {
+test('a short list of trivial edits stays light, and so does carrying on with it', async (t) => {
   const { workspace, directory } = fixture(t);
   const calls: ExecuteContext[] = [];
   t.mock.method(codexAdapter, 'execute', async (ctx: ExecuteContext) => {
@@ -2331,18 +2335,18 @@ test('short follow-ups retain numbered and bulleted list floors without making s
     return { output: 'done' };
   });
   const project = await workspace.createProject(directory);
-  for (const [content, expected] of [
-    ['- Fix spelling\n* Rename the label', 'medium'],
-    ['1. Fix spelling\n2. Rename the label', 'medium'],
-    ['Fix spelling', 'low'],
+  for (const content of [
+    '- Fix spelling\n* Rename the label',
+    '1. Fix spelling\n2. Rename the label',
+    'Fix spelling',
   ]) {
     const conversation = workspace.createConversation(project.id);
-    for (const text of [content!, 'continue the previous task']) {
+    for (const text of [content, 'continue the previous task']) {
       await finish(
         workspace,
         (await workspace.send(conversation.id, { ...base, content: text, queue: true })).workflow.id,
       );
-      assert.equal(calls.at(-1)!.route.effort, text === content ? expected : 'medium', content);
+      assert.equal(calls.at(-1)!.route.effort, 'low', `${content} / ${text}`);
     }
   }
 });

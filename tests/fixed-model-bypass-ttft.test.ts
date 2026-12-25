@@ -12,7 +12,7 @@ import { TaskJudge } from '../src/server/task-judgment.ts';
 import { Workspace } from '../src/server/workspace.ts';
 import type { LayaInference } from '../src/shared/laya.ts';
 import type { Conversation, ExecuteContext, RunEvent, Workflow } from '../src/shared/types.ts';
-import { finished, fixture, result } from './helpers/session-workspace.ts';
+import { closeCalls, finished, fixture, result } from './helpers/session-workspace.ts';
 
 const okPrediction: LayaInference = {
   status: 'ok',
@@ -117,6 +117,7 @@ test('fixed card bypasses Laya in default auto, chat and build modes even when L
   const f = fixture(t);
   steadyMachine(f, t);
   f.controller.settings.laya = { mode: 'cloud', shareTraining: false, recordTraining: false };
+  closeCalls(t, f.controller);
   const predict = t.mock.method(f.controller.laya, 'predict', () => new Promise<LayaInference>(() => {}));
   const calls: ExecuteContext[] = [];
   const execute = async (ctx: ExecuteContext) => {
@@ -220,6 +221,7 @@ test('continue, pinned resend, steering and confirmation mode bypass Laya; resen
   const f = fixture(t);
   steadyMachine(f, t);
   f.controller.settings.laya = { mode: 'cloud', shareTraining: false, recordTraining: false };
+  closeCalls(t, f.controller);
   f.controller.settings.steerOnSend = true;
   for (const snapshot of f.controller.snapshots) snapshot.capabilities.steer = true;
   const predict = t.mock.method(f.controller.laya, 'predict', async () => structuredClone(okPrediction));
@@ -332,6 +334,7 @@ test('automatic effort-only turns and Navigator saved routes still invoke Laya',
   const f = fixture(t);
   steadyMachine(f, t);
   f.controller.settings.laya = { mode: 'cloud', shareTraining: false, recordTraining: false };
+  closeCalls(t, f.controller);
   const predict = t.mock.method(f.controller.laya, 'predict', async () => structuredClone(okPrediction));
   const execute = async () => result('completed', 'Synthetic reply');
   t.mock.method(codexAdapter, 'execute', execute);
@@ -339,7 +342,6 @@ test('automatic effort-only turns and Navigator saved routes still invoke Laya',
 
   const autoChat = await f.workspace.createGeneralConversation();
   const effortOnly = await f.workspace.send(autoChat.id, {
-    // The built-in rules are split on this one, so the model is asked.
     content: 'Refactor the payment module and check concurrency.',
     mode: 'auto',
     permissionMode: 'read-only',
@@ -372,6 +374,7 @@ test('local permission narrowing and pinned-card exclusion remain enforced when 
   const f = fixture(t);
   steadyMachine(f, t);
   f.controller.settings.laya = { mode: 'cloud', shareTraining: false, recordTraining: false };
+  closeCalls(t, f.controller);
   const predict = t.mock.method(f.controller.laya, 'predict', async () => structuredClone(okPrediction));
   const calls: ExecuteContext[] = [];
   t.mock.method(codexAdapter, 'execute', async (ctx: ExecuteContext) => {
@@ -414,6 +417,7 @@ test('Workspace.execute overlaps git baseline with judgeTask and still awaits ba
   const f = fixture(t);
   steadyMachine(f, t);
   f.controller.settings.laya = { mode: 'cloud', shareTraining: false, recordTraining: false };
+  closeCalls(t, f.controller);
   mkdirSync(join(f.directory, '.git'), { recursive: true });
 
   const releaseGit = deferred<void>();
@@ -463,6 +467,7 @@ test('Workspace.execute overlaps readVideos (and multiple video links) with sema
   const f = fixture(t);
   steadyMachine(f, t);
   f.controller.settings.laya = { mode: 'cloud', shareTraining: false, recordTraining: false };
+  closeCalls(t, f.controller);
   await f.workspace.close();
 
   const semanticEntered = deferred<void>();
@@ -659,6 +664,7 @@ test('Workspace.execute aborts and drains overlapped git baseline on early image
   const f = fixture(t);
   steadyMachine(f, t);
   f.controller.settings.laya = { mode: 'cloud', shareTraining: false, recordTraining: false };
+  closeCalls(t, f.controller);
   mkdirSync(join(f.directory, '.git'), { recursive: true });
   const project = await f.workspace.createProject(f.directory, 'Synthetic Early Exit Git');
 
@@ -712,6 +718,7 @@ test('fixed writable video-link turn stays webDriven; tool-less untrusted turn s
   const f = fixture(t);
   steadyMachine(f, t);
   f.controller.settings.laya = { mode: 'cloud', shareTraining: false, recordTraining: false };
+  closeCalls(t, f.controller);
   const predict = t.mock.method(f.controller.laya, 'predict', () => new Promise<LayaInference>(() => {}));
   let videoReadCalls = 0;
   t.mock.method(f.workspace.videoReader, 'read', async (link: { url: string }) => {
@@ -771,6 +778,7 @@ test('failing video link aborts sibling videoReader and drains handoff.resume be
   const f = fixture(t);
   steadyMachine(f, t);
   f.controller.settings.laya = { mode: 'cloud', shareTraining: false, recordTraining: false };
+  closeCalls(t, f.controller);
 
   const video1Entered = deferred<void>();
   const video2Entered = deferred<void>();
@@ -860,6 +868,7 @@ test('coordinator routing profile still classifies with Laya; Navigator model-ov
   const f = fixture(t);
   steadyMachine(f, t);
   f.controller.settings.laya = { mode: 'cloud', shareTraining: false, recordTraining: false };
+  closeCalls(t, f.controller);
   f.controller.settings.steerOnSend = true;
   for (const snapshot of f.controller.snapshots) snapshot.capabilities.steer = true;
   const predict = t.mock.method(f.controller.laya, 'predict', async () => structuredClone(okPrediction));

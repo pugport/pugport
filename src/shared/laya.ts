@@ -1,4 +1,5 @@
 export type LayaSettings = {
+  /** Who is asked when the built-in judgment is split; `rules`, the default, asks nobody. */
   mode?: 'cloud' | 'local' | 'jev' | 'rules';
   shareTraining?: boolean;
   /** Legacy local worker preference; mode now selects the judgment provider. */
@@ -8,8 +9,12 @@ export type LayaSettings = {
   checkpointPath?: string;
 };
 
+/** Messages PugPort never sees to answer them are shared only when the user switched that on themselves. */
 export function layaSharesTraining(settings: LayaSettings | undefined, region?: 'eu' | 'other'): boolean {
-  return (settings?.mode ?? 'cloud') === 'cloud' && (settings?.shareTraining ?? region === 'other');
+  const mode = settings?.mode ?? 'rules';
+  return mode === 'cloud'
+    ? (settings?.shareTraining ?? region === 'other')
+    : mode === 'rules' && settings?.shareTraining === true;
 }
 
 export type LayaState = {
@@ -91,8 +96,9 @@ export type LayaPolicy = {
   permissionMode?: 'read-only';
   prohibitCommands?: boolean;
   suggestedTier?: 'light' | 'standard' | 'strong';
-  suggestedEffort?: 'low' | 'medium' | 'high';
-  /** Where the tier came from: the built-in rules with their reasons, or the model asked when they were split. */
+  /** `xhigh` only after the strongest tier did not do it. */
+  suggestedEffort?: 'low' | 'medium' | 'high' | 'xhigh';
+  /** Where the tier came from: the built-in judgment with its reasons, or the model asked when that was split. */
   tierBasis?: string;
   /** The same as codes, for the interface. */
   why?: import('./types.ts').RouteWhy;

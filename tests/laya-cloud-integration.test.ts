@@ -9,7 +9,7 @@ import { readJevKey, saveJevKey, jevConfigured } from '../src/server/jev-config.
 import { secretsDirectory } from '../src/server/api-providers.ts';
 import { removeTreeOptions } from './helpers/temp-dir.ts';
 
-test('stored legacy CUDA settings migrate once to cloud and local remains available after restart', async () => {
+test('stored legacy CUDA settings adopt the built-in judgment and local remains available after restart', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'pugport-laya-migrate-'));
   const data = join(directory, 'data');
   try {
@@ -27,7 +27,7 @@ test('stored legacy CUDA settings migrate once to cloud and local remains availa
     seed.close();
     let controller = new Controller(directory, data);
     try {
-      assert.equal(controller.settings.laya?.mode, 'cloud');
+      assert.equal(controller.settings.laya?.mode, 'rules');
       assert.equal(controller.settings.laya?.pythonPath, 'C:/synthetic/python.exe');
       assert.equal(controller.settings.laya?.recordTraining, false);
       assert.equal(controller.settings.taskJudgment, 'local');
@@ -49,6 +49,30 @@ test('stored legacy CUDA settings migrate once to cloud and local remains availa
     } finally {
       await controller.close();
     }
+  } finally {
+    const path = resolve(directory);
+    assert.ok(path.startsWith(resolve(tmpdir()) + sep) && basename(path).startsWith('pugport-laya-migrate-'));
+    await rm(path, removeTreeOptions);
+  }
+});
+
+test('the cloud judge that 0.3.0 stored as its default gives way once; choosing it again holds', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'pugport-laya-migrate-'));
+  const data = join(directory, 'data');
+  const open = () => new Controller(directory, data);
+  try {
+    const seed = new Store(data);
+    seed.setConfig('settings', { laya: { enabled: false, recordTraining: true, mode: 'cloud' } });
+    seed.close();
+    let controller = open();
+    assert.equal(controller.settings.laya?.mode, 'rules');
+    assert.equal(controller.laya.status().state, 'disabled');
+    assert.equal(controller.store.config<{ laya?: { mode?: string } }>('settings', {}).laya?.mode, 'rules');
+    controller.updateSettings({ laya: { mode: 'cloud' } });
+    await controller.close();
+    controller = open();
+    assert.equal(controller.settings.laya?.mode, 'cloud');
+    await controller.close();
   } finally {
     const path = resolve(directory);
     assert.ok(path.startsWith(resolve(tmpdir()) + sep) && basename(path).startsWith('pugport-laya-migrate-'));

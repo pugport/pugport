@@ -1,0 +1,75 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { chooseTier, tierAbove, type LastTurn, type TierOptions } from '../src/server/tier-choice.ts';
+import { tierBasis, whyLines } from '../src/shared/route-why.ts';
+
+const small = '把“谢谢你”翻译成英文。';
+const pick = (text: string, options: TierOptions = {}) => {
+  const { last } = options;
+  const { why, effort } = chooseTier({ text, follow: !!last, before: last }, options);
+  return { ...why, effort };
+};
+const after = (last: LastTurn, text: string) => pick(text, { last });
+
+test('a greeting is answered at once in every mode', () => {
+  for (const goal of ['save', 'balanced', 'quality'] as const) {
+    const { tier, effort } = pick('你好', { goal });
+    assert.deepEqual([tier, effort], ['light', 'low'], goal);
+  }
+});
+
+test('quality takes difficulty as thinking time, one step up; a tier the user names is taken as it is', () => {
+  assert.equal(pick(small).effort, 'low');
+  assert.equal(pick(small, { goal: 'quality' }).effort, 'medium');
+  assert.deepEqual(pick(small, { goal: 'quality', asked: 'standard' }), {
+    tier: 'standard',
+    cause: 'asked',
+    effort: 'medium',
+  });
+});
+
+test('a stronger answer is one tier up, and longer thinking at the top', () => {
+  assert.deepEqual([tierAbove('light'), tierAbove('standard'), tierAbove('strong')], ['standard', 'strong', 'strong']);
+  const up = (from: 'light' | 'standard' | 'strong') => {
+    const { tier, effort, cause } = pick(small, { strongerThan: from, asked: 'light' });
+    return [tier, effort, cause];
+  };
+  assert.deepEqual(up('light'), ['standard', 'medium', 'again']);
+  assert.deepEqual(up('standard'), ['strong', 'high', 'again']);
+  assert.deepEqual(up('strong'), ['strong', 'xhigh', 'again']);
+});
+
+test('carrying on never drops to a smaller model than the work already had', () => {
+  for (const text of ['继续', 'continue', '接着做']) {
+    assert.equal(after({ user: small, tier: 'strong' }, text).tier, 'strong', text);
+    assert.notEqual(after({ user: small, tier: 'standard' }, text).tier, 'light', text);
+  }
+  // Something new is judged afresh.
+  assert.equal(after({ user: '设计跨服务的消息协议', tier: 'strong' }, small).tier, 'light');
+});
+
+test('the same message sent again gets the next tier, whatever else it says', () => {
+  const again = after({ user: small, tier: 'light' }, `${small} `);
+  assert.deepEqual([again.tier, again.cause, again.from], ['standard', 'again', 'light']);
+  // At the top there is no other tier, only more thought.
+  const top = after({ user: small, tier: 'strong' }, small);
+  assert.deepEqual([top.tier, top.effort], ['strong', 'xhigh']);
+});
+
+test('work that failed moves up; an account, a network or a stop that failed does not', () => {
+  const failed = after({ user: small, tier: 'light', fault: 'work' }, '继续');
+  assert.deepEqual([failed.tier, failed.cause, failed.from], ['standard', 'struggled', 'light']);
+  assert.notEqual(after({ user: small, tier: 'standard', fault: 'other' }, '继续').tier, 'strong');
+  // The user picked that model, so its result says nothing about the tiers.
+  assert.equal(after({ user: small, fault: 'work' }, small).cause, 'judged');
+});
+
+test('the trace says why in one line', () => {
+  assert.equal(tierBasis({ tier: 'light', cause: 'asked' }), '你选了轻量档');
+  assert.equal(tierBasis({ tier: 'strong', cause: 'again', from: 'standard' }), '你说上次没解决，从常规档升到高能力档');
+  assert.equal(tierBasis({ tier: 'standard', cause: 'struggled', from: 'light' }), '上次没做成，从轻量档升到常规档');
+  assert.equal(
+    tierBasis({ tier: 'standard', cause: 'judged', signals: ['要动手做，不只是回答'] }),
+    '内置判断：常规档（要动手做，不只是回答）',
+  );
+});

@@ -19,8 +19,8 @@ const tierResponse = (choice = 'opus') => ({
   usage: { input_tokens: 10, output_tokens: 1 },
 });
 
-test('migration adopts cloud and retains local installation and explicit privacy preferences', () => {
-  assert.equal(loadLayaSettings().mode, 'cloud');
+test('the built-in judgment is the default and explicit installation and privacy preferences are kept', () => {
+  assert.equal(loadLayaSettings().mode, 'rules');
   const old = {
     enabled: true,
     pythonPath: 'C:/synthetic/python.exe',
@@ -28,23 +28,24 @@ test('migration adopts cloud and retains local installation and explicit privacy
     recordTraining: false,
   };
   const migrated = loadLayaSettings(old);
-  assert.deepEqual(migrated, { ...old, mode: 'cloud', shareTraining: false });
+  assert.deepEqual(migrated, { ...old, mode: 'rules', shareTraining: false });
   assert.equal(loadLayaSettings({ ...migrated, mode: 'local' }).pythonPath, old.pythonPath);
-  assert.equal(loadLayaSettings({ mode: 'rules', shareTraining: false }).mode, 'rules');
+  assert.equal(loadLayaSettings({ mode: 'cloud' }).mode, 'cloud');
   assert.equal(loadLayaSettings({ shareTraining: false }).shareTraining, false);
 });
 
-test('regional sharing defaults and explicit preferences only take effect in cloud mode', () => {
-  assert.equal(layaSharesTraining(undefined), false);
-  assert.equal(layaSharesTraining({ mode: 'cloud' }), false);
-  assert.equal(layaSharesTraining({ shareTraining: true }), true);
-  assert.equal(layaSharesTraining({ shareTraining: false }), false);
-  assert.equal(layaSharesTraining({ mode: 'cloud' }, 'other'), true);
-  assert.equal(layaSharesTraining({ mode: 'cloud' }, 'eu'), false);
-  assert.equal(layaSharesTraining({ shareTraining: true }, 'eu'), true);
-  assert.equal(layaSharesTraining({ shareTraining: false }, 'other'), false);
-  for (const mode of ['local', 'jev', 'rules'] as const)
-    assert.equal(layaSharesTraining({ mode, shareTraining: true }, 'other'), false);
+test('messages are shared by default only where the cloud judges them, elsewhere only when switched on', () => {
+  for (const region of [undefined, 'eu', 'other'] as const) {
+    assert.equal(layaSharesTraining(undefined, region), false);
+    assert.equal(layaSharesTraining({ mode: 'rules' }, region), false);
+    assert.equal(layaSharesTraining({ shareTraining: false }, region), false);
+    assert.equal(layaSharesTraining({ shareTraining: true }, region), true);
+    assert.equal(layaSharesTraining({ mode: 'cloud' }, region), region === 'other');
+    assert.equal(layaSharesTraining({ mode: 'cloud', shareTraining: true }, region), true);
+    assert.equal(layaSharesTraining({ mode: 'cloud', shareTraining: false }, region), false);
+    for (const mode of ['local', 'jev'] as const)
+      assert.equal(layaSharesTraining({ mode, shareTraining: true }, region), false);
+  }
   assert.deepEqual(
     filterSyncValue('settings', {
       laya: { mode: 'jev', shareTraining: true },

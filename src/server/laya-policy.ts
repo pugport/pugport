@@ -2,7 +2,8 @@ import type { LayaInference, LayaPolicy, LayaState } from '../shared/laya.ts';
 import type { Provider, RuntimeTarget } from '../shared/types.ts';
 import { agentDirectory, normalizeAgentName, resolveAgent } from './agent-names.ts';
 import { providerNames } from '../shared/delegation.ts';
-import { settledTier, tierBasis, tierEffort, type TaskRuleResult } from './task-rules.ts';
+import type { TierChoice } from './tier-choice.ts';
+import { tierBasis, tierNames } from '../shared/route-why.ts';
 
 type PolicyInput = {
   runtimeId?: string;
@@ -14,8 +15,8 @@ type PolicyInput = {
   explicitWrite?: boolean;
   /** A write task points to a project brief that cannot be read: an implementation of unknown size. */
   briefUnreadable?: boolean;
-  /** What the built-in rules read from the same message; it stands whenever the model gives no answer. */
-  rules?: TaskRuleResult;
+  /** The tier decided on this computer; it stands whenever no model was asked or none answered. */
+  choice?: TierChoice;
 };
 const escape = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const uncertain =
@@ -60,6 +61,18 @@ function currentClause(clause: string): string {
   return clause;
 }
 
+/**
+ * With no model to say whether a name is an instruction or a topic, only a plain order counts: a polite lead-in, the
+ * verb, the name, then the work or nothing. "When is it cheapest to use DeepSeek?" picks no card.
+ */
+const separators = /[，,:：]/u;
+const leadIn =
+  /^(?:\s|请|請|麻烦|帮我|幫我|你|我们|我想|想|那|就|先|再|直接|改|都|全部|全程|剩下的?|接下来|然后|现在|以后|回答|任务|问题|問題|[这這](?:次|条|步|轮|里|个|個|件事|句|段|题)?|下一步|(?:ok(?:ay)?|now|then|please|just|so|and|instead|can|could|you|let'?s|for|this|the|rest|time|i want|i'd like|to|here)\b)*$/iu;
+const thenWork =
+  /^(?!\s*(?:写|寫|做|生成|开发|搭|建|画|改|跑)(?:出来|好)?的)\s*(?:$|[，,:：)）\]】]|来|來|去|做|写|寫|回答|回复|处理|處理|完成|继续|繼續|执行|跑|改|重|看|查|搜|分析|翻译|翻譯|总结|審|审|帮|幫|给|給|把|将|吧|就|接|负责|負責|试|試|再|(?:to|for|on|instead|please|now|here|and|with|write|answer|do|check|review|fix)\b)/iu;
+const asksAbout =
+  /什么|什麼|怎么|怎麼|怎样|如何|为何|为什么|為什麼|是不是|哪|多少|几|吗|嗎|呢|\b(?:what|when|how|why|which|who|whether|does|did|is|are|was|should)\b/iu;
+
 /** A deliberately narrow grammar: ambiguous prose stays with normal routing and a visible conflict. */
 export function layaPolicy(
   state: LayaState,
@@ -71,12 +84,12 @@ export function layaPolicy(
   const conflict = (reason: string) => {
     if (!policy.conflicts.includes(reason)) policy.conflicts.push(reason);
   };
-  const applyRules = (rules: TaskRuleResult) => {
-    const tier = settledTier(rules);
-    if (!input.model) policy.suggestedTier = tier;
-    if (!input.effort) policy.suggestedEffort = tierEffort[tier];
-    policy.tierBasis = tierBasis(rules);
-    policy.reasons.push(`Built-in rules: ${tier}.`);
+  const applyChoice = ({ why, effort }: TierChoice) => {
+    if (!input.model) policy.suggestedTier = why.tier;
+    if (!input.effort) policy.suggestedEffort = effort;
+    policy.why = why;
+    policy.tierBasis = tierBasis(why);
+    policy.reasons.push(`Built-in judgment: ${why.tier}.`);
   };
   const compacted = layaInputCompacted(inference);
   const choices = inference.status === 'ok' && !compacted ? inference.choices : undefined;
@@ -165,6 +178,11 @@ export function layaPolicy(
       const partial =
         token && directory.some((agent) => normalizeAgentName(agent.label).includes(normalizeAgentName(token)));
       if (!named && !partial) continue;
+      if (!choices) {
+        const before = clause.slice(0, match.index).split(separators).at(-1)!;
+        const after = tail.slice((named ? named.pattern.exec(tail)! : [token!])[0]!.length);
+        if (!leadIn.test(before) || !thenWork.test(after) || asksAbout.test(after.split(separators)[0]!)) continue;
+      }
       if (conditional) {
         conflict('Executor request is conditional or ambiguous; clarify the selection.');
         continue;
@@ -258,16 +276,19 @@ export function layaPolicy(
             choices.difficulty
           ] as LayaPolicy['suggestedEffort'];
       }
-      if (choices.difficulty !== 'unclear') {
-        if (input.rules && policy.suggestedTier) policy.tierBasis = tierBasis(input.rules, policy.suggestedTier);
-      } else if (input.rules) applyRules(input.rules);
+      if (choices.difficulty === 'unclear') {
+        if (input.choice) applyChoice(input.choice);
+      } else if (policy.suggestedTier) {
+        policy.why = { tier: policy.suggestedTier, cause: 'judged' };
+        policy.tierBasis = `内置判断拿不准，问了 Task Router：${tierNames[policy.suggestedTier]}档`;
+      }
       if (choices.orchestration) policy.suggestedOrchestration = choices.orchestration;
       if (choices.schedule_intent) policy.suggestedScheduleIntent = choices.schedule_intent;
     }
-  } else if (input.rules) applyRules(input.rules);
-  else policy.reasons.push('No model judgment and no rule result; ordinary routing applies.');
+  } else if (input.choice) applyChoice(input.choice);
+  else policy.reasons.push('No model judgment and no built-in one; ordinary routing applies.');
   // Only work whose size nobody can see gets the precaution: a message cut to fit, or a brief that cannot be read.
-  // A model that is busy, slow or offline is not a reason to spend the strongest model: the rules already answered.
+  // A model that is busy, slow or offline is not a reason to spend the strongest model: this computer has answered.
   if (compacted || input.briefUnreadable) {
     policy.needsAssessment = true;
     policy.reasons.push(
@@ -275,6 +296,7 @@ export function layaPolicy(
         ? 'Classifier input was compacted; use provisional strong/high advice and assess the full request in parallel.'
         : 'The referenced brief cannot be read; treat the task as an implementation of unknown size: provisional strong/high advice and a parallel assessment.',
     );
+    policy.why = { tier: 'strong', cause: 'judged', signals: ['看不到全部内容'] };
     policy.tierBasis = '任务大小看不全，先按高能力档处理';
     if (!input.model) policy.suggestedTier = 'strong';
     if (!input.effort) policy.suggestedEffort = 'high';

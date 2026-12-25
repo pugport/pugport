@@ -226,7 +226,7 @@ export class LayaRuntime {
       this.fail('invalid_settings');
       return;
     }
-    const mode = settings?.mode ?? 'cloud';
+    const mode = settings?.mode ?? 'rules';
     const python = settings?.pythonPath;
     const checkpoint = settings?.checkpointPath;
     const key = JSON.stringify([mode, python, checkpoint, process.env.LAYA_CLOUD_URL]);

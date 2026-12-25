@@ -8,7 +8,7 @@ import { localTaskJudgment } from '../src/server/task-judgment.ts';
 import { codexAdapter } from '../src/server/adapters/codex.ts';
 import { claudeAdapter } from '../src/server/adapters/claude.ts';
 import { saveApiKey } from '../src/server/api-providers.ts';
-import { fixture, finished, result } from './helpers/session-workspace.ts';
+import { closeCalls, fixture, finished, result } from './helpers/session-workspace.ts';
 
 const choices: LayaChoices = {
   task_type: 'conversation',
@@ -29,7 +29,6 @@ const prediction: LayaInference = {
   latencyMs: 750,
   choices,
 };
-// The built-in rules are split on this message, so the model is asked.
 const input: MessageInput = {
   content: '目标：理解 KV 缓存，比较内存占用。',
   mode: 'auto',
@@ -40,6 +39,8 @@ const input: MessageInput = {
 
 test('send has no model or usage call; mocked Laya changes the auto KV task into one reply before execution', async (t) => {
   const f = fixture(t);
+  f.controller.settings.laya = { mode: 'cloud', shareTraining: false };
+  closeCalls(t, f.controller);
   const previousSecrets = process.env.COMBORUNNER_SECRETS_DIR;
   process.env.COMBORUNNER_SECRETS_DIR = join(f.directory, 'synthetic-secrets');
   t.after(() => {
@@ -103,6 +104,7 @@ test('send has no model or usage call; mocked Laya changes the auto KV task into
 
 test('workflow reapplication preserves safety gates, fallback and explicit handling on both judgment paths', async (t) => {
   const f = fixture(t);
+  closeCalls(t, f.controller);
   // Exercise the queued workflow's execution boundary without starting a provider or planner.
   t.mock.method(f.workspace, 'tickQueue', async () => {});
   t.mock.method(globalThis, 'fetch', async () => {
@@ -216,13 +218,12 @@ test('workflow reapplication preserves safety gates, fallback and explicit handl
       ...(row.fallback ? { status: 'fallback', reason: row.fallback } : {}),
     };
     const conversation = await f.workspace.createGeneralConversation(row.name, row.incognito);
-    if (row.notRecorded) {
-      f.controller.settings.laya = { mode: 'cloud' };
+    f.controller.settings.laya = { mode: 'cloud', shareTraining: false };
+    if (row.notRecorded)
       f.workspace.store.save('conversation', conversation.id, conversation.projectId, {
         ...conversation,
         memory: 'off',
       });
-    } else f.controller.settings.laya = { mode: 'rules' };
     const sent = await f.workspace.send(
       conversation.id,
       { ...input, ...row.patch },

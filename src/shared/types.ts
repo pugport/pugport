@@ -1535,6 +1535,8 @@ export type MessageInput = {
   effort?: string;
   /** The size of model the user asked for, for this message only. Never a pin: account and model stay automatic. */
   tier?: RouteTier;
+  /** Server-set when the user asks for a stronger answer to the same message: the tier the last attempt ran on. */
+  strongerThan?: RouteTier;
   /** Host-only effort target for automatic selection, never a pin; public message schemas drop it. */
   suggestedEffort?: string;
   autoEscalate?: boolean;

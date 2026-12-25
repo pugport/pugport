@@ -225,12 +225,14 @@ function taskPolicy(input: RunInput, settings: Settings, task?: TaskFloor) {
       ? input.suggestedTier
       : undefined;
   const goal = settings.routeGoal ?? 'balanced';
-  // Outside quality mode Laya's judgment decides the main task's tier; the local text classifier only
-  // flags a conflict for the assessment (workspace judgeLaya). Quality mode keeps its strong floor.
-  const layaDecides = !!suggestedTier && input.agentChild !== true && goal !== 'quality';
+  // The user chose the tier for this message: it holds in every mode, and no rule moves it.
+  const asked = !!suggestedTier && input.tierWhy?.cause === 'asked';
+  // Outside quality mode the judged tier decides for the main task; the local text classifier only flags a conflict
+  // for the assessment (workspace judgeLaya). Quality mode keeps its strong floor.
+  const layaDecides = !!suggestedTier && input.agentChild !== true && (goal !== 'quality' || asked);
   if (suggestedTier) complex = suggestedTier === 'strong' || (input.agentChild !== true && !layaDecides && complex);
-  // Source evaluation keeps a strong floor even when the preliminary judgment calls it a routine lookup.
-  complex ||= research;
+  // Weighing sources is never light work; without a judged tier it keeps the strongest model.
+  complex ||= research && !layaDecides;
   const callerTier = input.agentChild === true && !!suggestedTier;
   // Named files raise the floor only for a request to change code, not to rename or translate a couple of files.
   const codeChange =
@@ -246,16 +248,19 @@ function taskPolicy(input: RunInput, settings: Settings, task?: TaskFloor) {
   // The swarm coordinator plans, splits and merges: it asks for the strongest tier, without refusing a light-only pin.
   const coordinator = input.coordinator === true && input.agentChild !== true;
   const preferLight =
-    goal === 'quality'
+    goal === 'quality' && !asked
       ? false
       : suggestedTier
-        ? !complex && !coordinator && suggestedTier === 'light'
+        ? !complex && !coordinator && suggestedTier === 'light' && (asked || !research)
         : goal === 'save'
           ? !complex && !coordinator
           : !complex && !coordinator && (kind === 'routine' || accepted?.complexity === 'simple' || lightMember);
-  const baseDemand = modelDemand(goal, complex || coordinator, preferLight && !routineFloor);
+  const baseDemand = {
+    ...modelDemand(asked ? 'balanced' : goal, complex || coordinator, preferLight && !routineFloor),
+    goal,
+  };
   const demand =
-    research || suggestedTier === 'strong' || (!callerTier && !layaDecides && (scopedComplex || fileCount >= 5))
+    suggestedTier === 'strong' || (!layaDecides && (research || (!callerTier && (scopedComplex || fileCount >= 5))))
       ? {
           ...baseDemand,
           tier: 'strong' as const,
@@ -265,7 +270,11 @@ function taskPolicy(input: RunInput, settings: Settings, task?: TaskFloor) {
   // Child callers may choose their effort; main-task advice cannot weaken an existing complexity requirement.
   let suggested =
     !input.effort && input.suggestedEffort && isEffortLevel(input.suggestedEffort) ? input.suggestedEffort : undefined;
-  if (suggested && routineFloor && effortLevels.indexOf(suggested) < effortLevels.indexOf('medium'))
+  if (
+    suggested &&
+    (routineFloor || (research && !asked)) &&
+    effortLevels.indexOf(suggested) < effortLevels.indexOf('medium')
+  )
     suggested = undefined;
   if (
     suggested &&

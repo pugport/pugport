@@ -520,7 +520,7 @@ test('ordinary lookups use the same task-based effort as children without overri
   assert.deepEqual([analysis.kind, analysis.model, analysis.effort], ['architecture', catalogs[0].strong, 'high']);
 });
 
-test('web research with judgment requires strong reasoning, while plain lookups keep their tier', () => {
+test('weighing web sources is never light work, unjudged it stays strong, and plain lookups keep their tier', () => {
   for (const catalog of catalogs) {
     const value = runtime(catalog);
     for (const prompt of [
@@ -528,10 +528,20 @@ test('web research with judgment requires strong reasoning, while plain lookups 
       '请联网查找资料，分析这个方案并评估是否可靠。',
       'Search the web for this proposal and assess whether its claims are credible.',
     ]) {
-      for (const suggestedTier of [undefined, 'light', 'standard'] as const) {
+      const unjudged = choose(value, 'standard', 'balanced', { prompt });
+      assert.deepEqual([unjudged.model, unjudged.effort], [catalog.strong, 'high']);
+      for (const suggestedTier of ['light', 'standard'] as const) {
         const decision = choose(value, 'standard', 'balanced', { prompt, suggestedTier });
-        assert.deepEqual([decision.model, decision.effort], [catalog.strong, 'high']);
+        assert.deepEqual([decision.model, decision.effort], [catalog.standard, 'medium']);
       }
+      // The user's own word for this message is obeyed.
+      const asked = choose(value, 'standard', 'balanced', {
+        prompt,
+        suggestedTier: 'light',
+        suggestedEffort: 'low',
+        tierWhy: { tier: 'light', cause: 'asked' },
+      });
+      assert.deepEqual([asked.model, asked.effort], [catalog.light, 'low']);
       const fallback = choose(value, 'standard', 'balanced', { prompt, taskJudgment: undefined });
       assert.deepEqual([fallback.model, fallback.effort], [catalog.strong, 'high']);
       const lowAdvice = choose(value, 'standard', 'balanced', {
@@ -539,7 +549,7 @@ test('web research with judgment requires strong reasoning, while plain lookups 
         suggestedTier: 'light',
         suggestedEffort: 'low',
       });
-      assert.deepEqual([lowAdvice.model, lowAdvice.effort], [catalog.strong, 'high']);
+      assert.deepEqual([lowAdvice.model, lowAdvice.effort], [catalog.standard, 'medium']);
       const pinned = choose(value, 'standard', 'balanced', { prompt, model: catalog.standard, effort: 'low' });
       assert.deepEqual([pinned.model, pinned.effort], [catalog.standard, 'low']);
     }

@@ -63,6 +63,14 @@ export function fixture(t: TestContext, resume = true) {
   });
   return { controller, workspace, directory };
 }
+/** Makes the built-in judgment a close call on every message, the only case in which a chosen model is asked. */
+export function closeCalls(t: TestContext, controller: Controller) {
+  const choose = controller.chooseTier.bind(controller);
+  t.mock.method(controller, 'chooseTier', (...args: Parameters<typeof choose>) => {
+    const choice = choose(...args);
+    return { ...choice, judged: { ...choice.judged, close: true } };
+  });
+}
 export async function finished(workspace: Workspace, id: string) {
   const deadline = Date.now() + 15000;
   while (Date.now() < deadline) {

@@ -1,4 +1,6 @@
-import { judgeByRules, settledTier, tierBasis, tierEffort } from './task-rules.ts';
+import { chooseTier, type TierOptions } from './tier-choice.ts';
+import { tierBasis } from '../shared/route-why.ts';
+import type { TaskInput } from './difficulty.ts';
 import { antigravityAdapter } from './adapters/antigravity.ts';
 import { memoryNoticeFromEvent, runMemoryNotices, withMemoryNotice } from '../shared/memory.ts';
 import { baselineCheckCommand, failingCheckFiles, preexistingCheckFailure } from './check-baseline.ts';
@@ -1054,6 +1056,12 @@ export class Controller extends EventEmitter {
       Reflect.deleteProperty(this.settings.externalCallers, 'gemini');
     }
     this.settings.laya = loadLayaSettings(storedSettings.laya);
+    // Until 0.3.0 every settings save stored the cloud judge, which was the default. Move to the built-in one once.
+    const cloudJudgeRetired =
+      this.settings.laya.mode === 'cloud' &&
+      !this.store.config<{ completed?: boolean }>('builtInJudgeMigration', {}).completed;
+    if (cloudJudgeRetired) this.settings.laya.mode = 'rules';
+    this.store.setConfig('builtInJudgeMigration', { completed: true });
     this.settings.taskJudgment = this.settings.laya.mode === 'jev' ? 'jev' : 'local';
     let layaRegion = this.store.config<{ region?: 'eu' | 'other' }>('layaRegion', {}).region;
     this.laya = new LayaRuntime({
@@ -1098,6 +1106,7 @@ export class Controller extends EventEmitter {
     const relocatedDefault = relocatedProjectPath(this.settings.defaultProjectPath, root);
     let settingsMigrated =
       !storedSettings.laya?.mode ||
+      cloudJudgeRetired ||
       retiredCaller ||
       relocatedDefault !== this.settings.defaultProjectPath ||
       legacyMagpiePreference !== undefined ||
@@ -4844,18 +4853,23 @@ export class Controller extends EventEmitter {
       )
     );
   }
+  /** The size of model a message needs, judged on this computer. */
+  chooseTier(input: TaskInput, options: Omit<TierOptions, 'goal'> = {}) {
+    return chooseTier(input, { ...options, goal: this.settings.routeGoal });
+  }
   /**
-   * What a message would get if sent now, read by the same built-in rules; nothing is asked or sent. Only the user's
+   * What a message would get if sent now, by the same built-in judgment; nothing is asked or sent. Only the user's
    * own words are judged: an assembled prompt carries history and file names that say nothing about the task's size.
    */
   preview(input: RunInput) {
     if (!input.suggestedTier && !input.model && !input.agentChild && !input.resumeRunId && input.routingPrompt) {
-      const rules = judgeByRules(input.routingPrompt);
+      const { why, effort } = this.chooseTier({ text: input.routingPrompt });
       input = {
         ...input,
-        suggestedTier: settledTier(rules),
-        tierBasis: tierBasis(rules),
-        ...(input.effort || input.suggestedEffort ? {} : { suggestedEffort: tierEffort[settledTier(rules)] }),
+        suggestedTier: why.tier,
+        tierWhy: why,
+        tierBasis: tierBasis(why),
+        ...(input.effort || input.suggestedEffort ? {} : { suggestedEffort: effort }),
       };
     }
     return this.previewAfterReset(input);
